@@ -2185,6 +2185,7 @@ struct ControlState {
     scopes: Vec<Vec<BindingId>>,
     scope_loans: Vec<ValueId>,
     scope_loan_floors: Vec<usize>,
+    metadata_scopes: Vec<usize>,
     ended_loans: std::collections::HashSet<ValueId>,
     defers: Vec<deferred::PendingDefer>,
     task_scopes: Vec<tasks::TaskScopeFrame>,
@@ -2402,6 +2403,7 @@ struct Builder<'hir, 'service> {
     /// opened. A loan taken inside the scope ends at every exit from it,
     /// including a loop back-edge, `break` and `return`.
     scope_loan_floors: Vec<usize>,
+    metadata_scopes: Vec<usize>,
     /// Scope loans a `let` binding names. Such a loan ends at the binding's
     /// last use rather than at the scope's exit: the point where the borrowed
     /// collection is next taken is past that last use, so the loan ends there

@@ -157,13 +157,31 @@ pub(crate) fn local_sender() -> HewCallerStamp {
     }
 }
 
+/// Borrowed only through synchronous admission setup. A mailbox retains
+/// the stamp and a snapshot of the metadata, never this invocation pointer.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct HewSender {
+    pub(crate) stamp: HewCallerStamp,
+    pub(crate) state: *const crate::coro_state::HewCoroState,
+}
+
+impl HewSender {
+    pub(crate) fn local() -> Self {
+        Self {
+            stamp: local_sender(),
+            state: std::ptr::null(),
+        }
+    }
+}
+
 /// Snapshot the author of a checked call, including helper calls during construction.
 /// # Safety
 /// `state` is a live checked invocation and `out` is writable for one stamp.
 #[no_mangle]
 pub unsafe extern "C" fn hew_coro_state_sender(
     state: *const crate::coro_state::HewCoroState,
-    out: *mut HewCallerStamp,
+    out: *mut HewSender,
 ) {
     // SAFETY: the caller retains its invocation throughout this snapshot.
     let id = unsafe { &*state }.execution().actor_turn.actor_id();
@@ -173,16 +191,21 @@ pub unsafe extern "C" fn hew_coro_state_sender(
         HewCallerStamp::actor(id)
     };
     // SAFETY: the caller supplies the complete output slot.
-    unsafe { out.write(caller) };
+    unsafe {
+        out.write(HewSender {
+            stamp: caller,
+            state,
+        });
+    }
 }
 
 /// Snapshot an unstructured host ingress sender through its existing runtime authority.
 /// # Safety
 /// `out` is writable for one stamp.
 #[no_mangle]
-pub unsafe extern "C" fn hew_local_sender(out: *mut HewCallerStamp) {
+pub unsafe extern "C" fn hew_local_sender(out: *mut HewSender) {
     // SAFETY: the caller supplies the complete output slot.
-    unsafe { out.write(local_sender()) };
+    unsafe { out.write(HewSender::local()) };
 }
 
 /// Read the delivery identity of the current actor turn.

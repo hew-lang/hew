@@ -106,6 +106,7 @@ impl<'checked> LowerCtx<'checked> {
             expr_types: &tc_output.expr_types,
             compile_time_values: tc_output.compile_time_values.clone(),
             typed_constants: tc_output.typed_constants.clone(),
+            metadata_keys: &tc_output.metadata_keys,
             type_facts: tc_output.type_facts.clone(),
             type_declarations: tc_output.type_fact_context.declarations().clone(),
             display_facts: hew_types::TypeFactService::new(

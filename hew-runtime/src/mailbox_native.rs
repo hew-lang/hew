@@ -79,7 +79,7 @@ pub unsafe extern "C" fn hew_actor_send_wait_new(
     waker: *const HewWaker,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
     obligated: i32,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> *mut HewNativeSend {
     // SAFETY: the caller supplies a unique unpublished wrapper and live waker.
@@ -96,6 +96,7 @@ pub unsafe extern "C" fn hew_actor_send_wait_new(
     }
     // SAFETY: the unpublished envelope's fields still belong to its source.
     unsafe {
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).state);
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
         (*envelope).transfer_waker = Some(match &waker {
@@ -105,7 +106,7 @@ pub unsafe extern "C" fn hew_actor_send_wait_new(
     };
     Box::into_raw(Box::new(HewNativeSend {
         // SAFETY: the caller retains its explicit stamp through this constructor.
-        caller: unsafe { *caller },
+        caller: unsafe { (*caller).stamp },
         obligated: obligated != 0,
         token,
         message,
@@ -134,7 +135,7 @@ pub unsafe extern "C" fn hew_actor_send_wait_new_inline(
     waker: *const HewWaker,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
     obligated: i32,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> *mut HewNativeSend {
     // SAFETY: the caller lends `src` for the synchronous copy into `envelope`.
@@ -149,6 +150,7 @@ pub unsafe extern "C" fn hew_actor_send_wait_new_inline(
     }
     // SAFETY: the unpublished envelope's fields still belong to its source.
     unsafe {
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).state);
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
         (*envelope).transfer_waker = Some(match &waker {
@@ -158,7 +160,7 @@ pub unsafe extern "C" fn hew_actor_send_wait_new_inline(
     };
     Box::into_raw(Box::new(HewNativeSend {
         // SAFETY: the caller retains its explicit stamp through this constructor.
-        caller: unsafe { *caller },
+        caller: unsafe { (*caller).stamp },
         obligated: obligated != 0,
         token,
         message,
@@ -575,7 +577,7 @@ mod tests {
                     waker.descriptor(),
                     None,
                     0,
-                    &crate::actor_caller::local_sender(),
+                    &crate::actor_caller::HewSender::local(),
                     core::ptr::null(),
                 );
                 drop(waker);

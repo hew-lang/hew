@@ -69,7 +69,7 @@ impl Checker {
     }
 
     /// Why `owner` is not data: the value it reaches and where.
-    fn not_data_reason(owner: &str, error: &NotData) -> String {
+    pub(super) fn not_data_reason(owner: &str, error: &NotData) -> String {
         format!(
             "{owner} reaches `{}`{}, {}",
             error.ty.user_facing(),

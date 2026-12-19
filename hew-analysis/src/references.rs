@@ -961,6 +961,13 @@ fn count_idents_in_expr_inner(expr: &Expr, counts: &mut HashMap<String, usize>) 
                 count_idents_in_expr(&val.0, counts);
             }
         }
+        Expr::With { bindings, body, .. } => {
+            for binding in bindings {
+                count_idents_in_expr(&binding.key.0, counts);
+                count_idents_in_expr(&binding.value.0, counts);
+            }
+            count_idents_in_block(body, counts);
+        }
         Expr::Block(block) | Expr::Scope { body: block } => {
             count_idents_in_block(block, counts);
         }

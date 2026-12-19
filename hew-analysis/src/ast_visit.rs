@@ -866,6 +866,17 @@ impl<'src, 'ast, V: AstVisitor<'ast>> AstWalker<'src, 'ast, V> {
                     self.walk_expr(&value.0, &value.1, body);
                 }
             }
+            Expr::With {
+                bindings,
+                body: inner_body,
+                ..
+            } => {
+                for binding in bindings {
+                    self.walk_expr(&binding.key.0, &binding.key.1, body);
+                    self.walk_expr(&binding.value.0, &binding.value.1, body);
+                }
+                self.walk_block(inner_body, body);
+            }
             Expr::Scope { body: inner_body }
             | Expr::ForkBlock { body: inner_body }
             | Expr::GenBlock { body: inner_body } => {

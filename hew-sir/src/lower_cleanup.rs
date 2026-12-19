@@ -27,6 +27,7 @@ pub(super) enum ExitStep {
         scope: TaskScopeId,
         mode: TaskScopeJoinMode,
     },
+    LeaveMetadata,
     EndLoan(ValueId),
     Destroy(ValueId),
     /// Run a pending defer. `view` is the binding environment its body is
@@ -195,6 +196,9 @@ impl Builder<'_, '_> {
                     }
                 }
             }
+            if self.metadata_scopes.contains(&index) {
+                steps.push(ExitStep::LeaveMetadata);
+            }
         }
         DrainPlan {
             steps,
@@ -289,6 +293,10 @@ impl Builder<'_, '_> {
                     Provenance::Synthesized,
                 )
             }
+            ExitStep::LeaveMetadata => self.emit_place_operation(
+                SemOpKind::MetadataScope { enter: false },
+                Provenance::Synthesized,
+            ),
             ExitStep::EndLoan(loan) => {
                 self.emit_place_operation(
                     SemOpKind::EndBorrow {

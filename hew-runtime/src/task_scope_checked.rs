@@ -57,6 +57,7 @@ enum TaskAccounting {
     reason = "independent task lifecycle and transfer gates may overlap"
 )]
 pub(super) struct CheckedTaskState {
+    pub(super) outgoing: crate::call_metadata::Metadata,
     invocation: Option<CheckedTaskInvocation>,
     accounting: TaskAccounting,
     layout: *const HewValueLayout,
@@ -573,6 +574,7 @@ unsafe fn spawn_invocation(
     invocation: CheckedTaskInvocation,
     layout: *const HewValueLayout,
     provider_layout: *const HewValueLayout,
+    parent: *const HewCoroState,
 ) -> *mut HewTask {
     // SAFETY: generated result layouts remain immutable and live through execution.
     let allocation = unsafe { layout.as_ref() }.map(|layout| {
@@ -591,6 +593,7 @@ unsafe fn spawn_invocation(
     unsafe {
         let task = hew_task_new();
         (*task).checked = Some(Mutex::new(CheckedTaskState {
+            outgoing: crate::call_metadata::outgoing(parent),
             _provider_code: crate::code_owner::CodeRoot::acquire(
                 provider_layout
                     .as_ref()
@@ -680,6 +683,7 @@ pub unsafe extern "C" fn hew_checked_task_spawn(
     layout: *const HewValueLayout,
     invocation_slot_bytes: u64,
     provider_layout: *const HewValueLayout,
+    parent: *const HewCoroState,
 ) -> *mut HewTask {
     // SAFETY: generated code transfers the owning carrier and writable source slot.
     unsafe {
@@ -699,6 +703,7 @@ pub unsafe extern "C" fn hew_checked_task_spawn(
             },
             layout,
             provider_layout,
+            parent,
         )
     }
 }
@@ -718,6 +723,7 @@ pub unsafe extern "C" fn hew_checked_task_invoke(
     layout: *const HewValueLayout,
     invocation_slot_bytes: u64,
     provider_layout: *const HewValueLayout,
+    parent: *const HewCoroState,
 ) -> *mut HewTask {
     // SAFETY: generated code supplies the exact descriptor and scoped slots.
     unsafe {
@@ -739,6 +745,7 @@ pub unsafe extern "C" fn hew_checked_task_invoke(
             },
             layout,
             provider_layout,
+            parent,
         )
     }
 }
@@ -783,6 +790,7 @@ pub unsafe extern "C" fn hew_checked_task_race(
             },
             layout,
             provider_layout,
+            ptr::null(),
         )
     }
 }

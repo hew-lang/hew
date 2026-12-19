@@ -231,6 +231,8 @@ impl Checker {
         // no bare spelling for them.
 
         // I/O and system
+        self.defs.builtin_callable("hew_deadline_remaining");
+        self.register_builtin_fn("deadline_remaining", vec![], Ty::option(Ty::Duration));
         self.register_builtin_fn("sleep", vec![Ty::Duration], Ty::Unit);
         for view in ["mailbox", "policy"] {
             self.register_builtin_fn(

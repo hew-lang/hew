@@ -612,9 +612,11 @@ pub mod actor_call_native;
 pub mod actor_caller;
 pub mod actor_native;
 pub mod actor_observe;
+pub mod call_metadata;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod duplex;
 pub mod execution_context;
+pub mod io_deadline;
 pub mod read_slot;
 pub mod reply_channel;
 pub mod request_deadline;

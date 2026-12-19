@@ -2915,6 +2915,20 @@ const schema19 = {
               minimum: 0,
               type: ["integer", "null"],
             },
+            enter: { type: "boolean" },
+            op: { const: "metadata.scope", type: "string" },
+          },
+          required: ["op", "enter"],
+          type: "object",
+        },
+        {
+          properties: {
+            dst: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: ["integer", "null"],
+            },
             duration: {
               format: "uint32",
               maximum: 4294967295,
@@ -5521,6 +5535,21 @@ const schema19 = {
               maximum: 4294967295,
               minimum: 0,
               type: "integer",
+            },
+            metadata: {
+              maxItems: 3,
+              minItems: 3,
+              prefixItems: [
+                { type: "string" },
+                { type: "string" },
+                {
+                  format: "uint32",
+                  maximum: 4294967295,
+                  minimum: 0,
+                  type: ["integer", "null"],
+                },
+              ],
+              type: ["array", "null"],
             },
             normal: { anyOf: [{ $ref: "#/$defs/Edge" }, { type: "null" }] },
             op: { const: "wire.codec", type: "string" },
@@ -11660,6 +11689,20 @@ const schema37 = {
         results: { items: { $ref: "#/$defs/ValueDef" }, type: "array" },
       },
       required: ["op", "capacity", "results"],
+      type: "object",
+    },
+    {
+      properties: {
+        dst: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: ["integer", "null"],
+        },
+        enter: { type: "boolean" },
+        op: { const: "metadata.scope", type: "string" },
+      },
+      required: ["op", "enter"],
       type: "object",
     },
     {
@@ -26676,7 +26719,7 @@ function validate85(
                     props1.op = true;
                     props1.results = true;
                   }
-                } else if (tag0 === "task_scope.enter") {
+                } else if (tag0 === "metadata.scope") {
                   const _errs517 = errors;
                   if (errors === _errs517) {
                     if (
@@ -26687,7 +26730,7 @@ function validate85(
                       let missing50;
                       if (
                         (data.op === undefined && (missing50 = "op")) ||
-                        (data.scope === undefined && (missing50 = "scope"))
+                        (data.enter === undefined && (missing50 = "enter"))
                       ) {
                         validate85.errors = [
                           {
@@ -26768,70 +26811,20 @@ function validate85(
                           var valid116 = true;
                         }
                         if (valid116) {
-                          if (data.duration !== undefined) {
-                            let data205 = data.duration;
+                          if (data.enter !== undefined) {
                             const _errs521 = errors;
-                            if (
-                              !(
-                                typeof data205 == "number" &&
-                                !(data205 % 1) &&
-                                !isNaN(data205) &&
-                                isFinite(data205)
-                              ) &&
-                              data205 !== null
-                            ) {
+                            if (typeof data.enter !== "boolean") {
                               validate85.errors = [
                                 {
-                                  instancePath: instancePath + "/duration",
+                                  instancePath: instancePath + "/enter",
                                   schemaPath:
-                                    "#/oneOf/50/properties/duration/type",
+                                    "#/oneOf/50/properties/enter/type",
                                   keyword: "type",
-                                  params: {
-                                    type: schema37.oneOf[50].properties.duration
-                                      .type,
-                                  },
-                                  message: "must be integer,null",
+                                  params: { type: "boolean" },
+                                  message: "must be boolean",
                                 },
                               ];
                               return false;
-                            }
-                            if (errors === _errs521) {
-                              if (
-                                typeof data205 == "number" &&
-                                isFinite(data205)
-                              ) {
-                                if (data205 > 4294967295 || isNaN(data205)) {
-                                  validate85.errors = [
-                                    {
-                                      instancePath: instancePath + "/duration",
-                                      schemaPath:
-                                        "#/oneOf/50/properties/duration/maximum",
-                                      keyword: "maximum",
-                                      params: {
-                                        comparison: "<=",
-                                        limit: 4294967295,
-                                      },
-                                      message: "must be <= 4294967295",
-                                    },
-                                  ];
-                                  return false;
-                                } else {
-                                  if (data205 < 0 || isNaN(data205)) {
-                                    validate85.errors = [
-                                      {
-                                        instancePath:
-                                          instancePath + "/duration",
-                                        schemaPath:
-                                          "#/oneOf/50/properties/duration/minimum",
-                                        keyword: "minimum",
-                                        params: { comparison: ">=", limit: 0 },
-                                        message: "must be >= 0",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                }
-                              }
                             }
                             var valid116 = _errs521 === errors;
                           } else {
@@ -26853,16 +26846,14 @@ function validate85(
                                 ];
                                 return false;
                               }
-                              if ("task_scope.enter" !== data206) {
+                              if ("metadata.scope" !== data206) {
                                 validate85.errors = [
                                   {
                                     instancePath: instancePath + "/op",
                                     schemaPath:
                                       "#/oneOf/50/properties/op/const",
                                     keyword: "const",
-                                    params: {
-                                      allowedValue: "task_scope.enter",
-                                    },
+                                    params: { allowedValue: "metadata.scope" },
                                     message: "must be equal to constant",
                                   },
                                 ];
@@ -26871,158 +26862,6 @@ function validate85(
                               var valid116 = _errs523 === errors;
                             } else {
                               var valid116 = true;
-                            }
-                            if (valid116) {
-                              if (data.parent !== undefined) {
-                                let data207 = data.parent;
-                                const _errs525 = errors;
-                                if (
-                                  !(
-                                    typeof data207 == "number" &&
-                                    !(data207 % 1) &&
-                                    !isNaN(data207) &&
-                                    isFinite(data207)
-                                  ) &&
-                                  data207 !== null
-                                ) {
-                                  validate85.errors = [
-                                    {
-                                      instancePath: instancePath + "/parent",
-                                      schemaPath:
-                                        "#/oneOf/50/properties/parent/type",
-                                      keyword: "type",
-                                      params: {
-                                        type: schema37.oneOf[50].properties
-                                          .parent.type,
-                                      },
-                                      message: "must be integer,null",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                                if (errors === _errs525) {
-                                  if (
-                                    typeof data207 == "number" &&
-                                    isFinite(data207)
-                                  ) {
-                                    if (
-                                      data207 > 4294967295 ||
-                                      isNaN(data207)
-                                    ) {
-                                      validate85.errors = [
-                                        {
-                                          instancePath:
-                                            instancePath + "/parent",
-                                          schemaPath:
-                                            "#/oneOf/50/properties/parent/maximum",
-                                          keyword: "maximum",
-                                          params: {
-                                            comparison: "<=",
-                                            limit: 4294967295,
-                                          },
-                                          message: "must be <= 4294967295",
-                                        },
-                                      ];
-                                      return false;
-                                    } else {
-                                      if (data207 < 0 || isNaN(data207)) {
-                                        validate85.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/parent",
-                                            schemaPath:
-                                              "#/oneOf/50/properties/parent/minimum",
-                                            keyword: "minimum",
-                                            params: {
-                                              comparison: ">=",
-                                              limit: 0,
-                                            },
-                                            message: "must be >= 0",
-                                          },
-                                        ];
-                                        return false;
-                                      }
-                                    }
-                                  }
-                                }
-                                var valid116 = _errs525 === errors;
-                              } else {
-                                var valid116 = true;
-                              }
-                              if (valid116) {
-                                if (data.scope !== undefined) {
-                                  let data208 = data.scope;
-                                  const _errs527 = errors;
-                                  if (
-                                    !(
-                                      typeof data208 == "number" &&
-                                      !(data208 % 1) &&
-                                      !isNaN(data208) &&
-                                      isFinite(data208)
-                                    )
-                                  ) {
-                                    validate85.errors = [
-                                      {
-                                        instancePath: instancePath + "/scope",
-                                        schemaPath:
-                                          "#/oneOf/50/properties/scope/type",
-                                        keyword: "type",
-                                        params: { type: "integer" },
-                                        message: "must be integer",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                  if (errors === _errs527) {
-                                    if (
-                                      typeof data208 == "number" &&
-                                      isFinite(data208)
-                                    ) {
-                                      if (
-                                        data208 > 4294967295 ||
-                                        isNaN(data208)
-                                      ) {
-                                        validate85.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/scope",
-                                            schemaPath:
-                                              "#/oneOf/50/properties/scope/maximum",
-                                            keyword: "maximum",
-                                            params: {
-                                              comparison: "<=",
-                                              limit: 4294967295,
-                                            },
-                                            message: "must be <= 4294967295",
-                                          },
-                                        ];
-                                        return false;
-                                      } else {
-                                        if (data208 < 0 || isNaN(data208)) {
-                                          validate85.errors = [
-                                            {
-                                              instancePath:
-                                                instancePath + "/scope",
-                                              schemaPath:
-                                                "#/oneOf/50/properties/scope/minimum",
-                                              keyword: "minimum",
-                                              params: {
-                                                comparison: ">=",
-                                                limit: 0,
-                                              },
-                                              message: "must be >= 0",
-                                            },
-                                          ];
-                                          return false;
-                                        }
-                                      }
-                                    }
-                                  }
-                                  var valid116 = _errs527 === errors;
-                                } else {
-                                  var valid116 = true;
-                                }
-                              }
                             }
                           }
                         }
@@ -27043,14 +26882,12 @@ function validate85(
                   if (props1 !== true) {
                     props1 = props1 || {};
                     props1.dst = true;
-                    props1.duration = true;
+                    props1.enter = true;
                     props1.op = true;
-                    props1.parent = true;
-                    props1.scope = true;
                   }
-                } else if (tag0 === "task_scope.close") {
-                  const _errs529 = errors;
-                  if (errors === _errs529) {
+                } else if (tag0 === "task_scope.enter") {
+                  const _errs525 = errors;
+                  if (errors === _errs525) {
                     if (
                       data &&
                       typeof data == "object" &&
@@ -27074,16 +26911,16 @@ function validate85(
                         return false;
                       } else {
                         if (data.dst !== undefined) {
-                          let data209 = data.dst;
-                          const _errs531 = errors;
+                          let data207 = data.dst;
+                          const _errs527 = errors;
                           if (
                             !(
-                              typeof data209 == "number" &&
-                              !(data209 % 1) &&
-                              !isNaN(data209) &&
-                              isFinite(data209)
+                              typeof data207 == "number" &&
+                              !(data207 % 1) &&
+                              !isNaN(data207) &&
+                              isFinite(data207)
                             ) &&
-                            data209 !== null
+                            data207 !== null
                           ) {
                             validate85.errors = [
                               {
@@ -27098,12 +26935,12 @@ function validate85(
                             ];
                             return false;
                           }
-                          if (errors === _errs531) {
+                          if (errors === _errs527) {
                             if (
-                              typeof data209 == "number" &&
-                              isFinite(data209)
+                              typeof data207 == "number" &&
+                              isFinite(data207)
                             ) {
-                              if (data209 > 4294967295 || isNaN(data209)) {
+                              if (data207 > 4294967295 || isNaN(data207)) {
                                 validate85.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
@@ -27119,7 +26956,7 @@ function validate85(
                                 ];
                                 return false;
                               } else {
-                                if (data209 < 0 || isNaN(data209)) {
+                                if (data207 < 0 || isNaN(data207)) {
                                   validate85.errors = [
                                     {
                                       instancePath: instancePath + "/dst",
@@ -27135,109 +26972,266 @@ function validate85(
                               }
                             }
                           }
-                          var valid118 = _errs531 === errors;
+                          var valid118 = _errs527 === errors;
                         } else {
                           var valid118 = true;
                         }
                         if (valid118) {
-                          if (data.op !== undefined) {
-                            let data210 = data.op;
-                            const _errs533 = errors;
-                            if (typeof data210 !== "string") {
+                          if (data.duration !== undefined) {
+                            let data208 = data.duration;
+                            const _errs529 = errors;
+                            if (
+                              !(
+                                typeof data208 == "number" &&
+                                !(data208 % 1) &&
+                                !isNaN(data208) &&
+                                isFinite(data208)
+                              ) &&
+                              data208 !== null
+                            ) {
                               validate85.errors = [
                                 {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/51/properties/op/type",
+                                  instancePath: instancePath + "/duration",
+                                  schemaPath:
+                                    "#/oneOf/51/properties/duration/type",
                                   keyword: "type",
-                                  params: { type: "string" },
-                                  message: "must be string",
+                                  params: {
+                                    type: schema37.oneOf[51].properties.duration
+                                      .type,
+                                  },
+                                  message: "must be integer,null",
                                 },
                               ];
                               return false;
                             }
-                            if ("task_scope.close" !== data210) {
-                              validate85.errors = [
-                                {
-                                  instancePath: instancePath + "/op",
-                                  schemaPath: "#/oneOf/51/properties/op/const",
-                                  keyword: "const",
-                                  params: { allowedValue: "task_scope.close" },
-                                  message: "must be equal to constant",
-                                },
-                              ];
-                              return false;
+                            if (errors === _errs529) {
+                              if (
+                                typeof data208 == "number" &&
+                                isFinite(data208)
+                              ) {
+                                if (data208 > 4294967295 || isNaN(data208)) {
+                                  validate85.errors = [
+                                    {
+                                      instancePath: instancePath + "/duration",
+                                      schemaPath:
+                                        "#/oneOf/51/properties/duration/maximum",
+                                      keyword: "maximum",
+                                      params: {
+                                        comparison: "<=",
+                                        limit: 4294967295,
+                                      },
+                                      message: "must be <= 4294967295",
+                                    },
+                                  ];
+                                  return false;
+                                } else {
+                                  if (data208 < 0 || isNaN(data208)) {
+                                    validate85.errors = [
+                                      {
+                                        instancePath:
+                                          instancePath + "/duration",
+                                        schemaPath:
+                                          "#/oneOf/51/properties/duration/minimum",
+                                        keyword: "minimum",
+                                        params: { comparison: ">=", limit: 0 },
+                                        message: "must be >= 0",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                }
+                              }
                             }
-                            var valid118 = _errs533 === errors;
+                            var valid118 = _errs529 === errors;
                           } else {
                             var valid118 = true;
                           }
                           if (valid118) {
-                            if (data.scope !== undefined) {
-                              let data211 = data.scope;
-                              const _errs535 = errors;
-                              if (
-                                !(
-                                  typeof data211 == "number" &&
-                                  !(data211 % 1) &&
-                                  !isNaN(data211) &&
-                                  isFinite(data211)
-                                )
-                              ) {
+                            if (data.op !== undefined) {
+                              let data209 = data.op;
+                              const _errs531 = errors;
+                              if (typeof data209 !== "string") {
                                 validate85.errors = [
                                   {
-                                    instancePath: instancePath + "/scope",
-                                    schemaPath:
-                                      "#/oneOf/51/properties/scope/type",
+                                    instancePath: instancePath + "/op",
+                                    schemaPath: "#/oneOf/51/properties/op/type",
                                     keyword: "type",
-                                    params: { type: "integer" },
-                                    message: "must be integer",
+                                    params: { type: "string" },
+                                    message: "must be string",
                                   },
                                 ];
                                 return false;
                               }
-                              if (errors === _errs535) {
+                              if ("task_scope.enter" !== data209) {
+                                validate85.errors = [
+                                  {
+                                    instancePath: instancePath + "/op",
+                                    schemaPath:
+                                      "#/oneOf/51/properties/op/const",
+                                    keyword: "const",
+                                    params: {
+                                      allowedValue: "task_scope.enter",
+                                    },
+                                    message: "must be equal to constant",
+                                  },
+                                ];
+                                return false;
+                              }
+                              var valid118 = _errs531 === errors;
+                            } else {
+                              var valid118 = true;
+                            }
+                            if (valid118) {
+                              if (data.parent !== undefined) {
+                                let data210 = data.parent;
+                                const _errs533 = errors;
                                 if (
-                                  typeof data211 == "number" &&
-                                  isFinite(data211)
+                                  !(
+                                    typeof data210 == "number" &&
+                                    !(data210 % 1) &&
+                                    !isNaN(data210) &&
+                                    isFinite(data210)
+                                  ) &&
+                                  data210 !== null
                                 ) {
-                                  if (data211 > 4294967295 || isNaN(data211)) {
+                                  validate85.errors = [
+                                    {
+                                      instancePath: instancePath + "/parent",
+                                      schemaPath:
+                                        "#/oneOf/51/properties/parent/type",
+                                      keyword: "type",
+                                      params: {
+                                        type: schema37.oneOf[51].properties
+                                          .parent.type,
+                                      },
+                                      message: "must be integer,null",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                                if (errors === _errs533) {
+                                  if (
+                                    typeof data210 == "number" &&
+                                    isFinite(data210)
+                                  ) {
+                                    if (
+                                      data210 > 4294967295 ||
+                                      isNaN(data210)
+                                    ) {
+                                      validate85.errors = [
+                                        {
+                                          instancePath:
+                                            instancePath + "/parent",
+                                          schemaPath:
+                                            "#/oneOf/51/properties/parent/maximum",
+                                          keyword: "maximum",
+                                          params: {
+                                            comparison: "<=",
+                                            limit: 4294967295,
+                                          },
+                                          message: "must be <= 4294967295",
+                                        },
+                                      ];
+                                      return false;
+                                    } else {
+                                      if (data210 < 0 || isNaN(data210)) {
+                                        validate85.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/parent",
+                                            schemaPath:
+                                              "#/oneOf/51/properties/parent/minimum",
+                                            keyword: "minimum",
+                                            params: {
+                                              comparison: ">=",
+                                              limit: 0,
+                                            },
+                                            message: "must be >= 0",
+                                          },
+                                        ];
+                                        return false;
+                                      }
+                                    }
+                                  }
+                                }
+                                var valid118 = _errs533 === errors;
+                              } else {
+                                var valid118 = true;
+                              }
+                              if (valid118) {
+                                if (data.scope !== undefined) {
+                                  let data211 = data.scope;
+                                  const _errs535 = errors;
+                                  if (
+                                    !(
+                                      typeof data211 == "number" &&
+                                      !(data211 % 1) &&
+                                      !isNaN(data211) &&
+                                      isFinite(data211)
+                                    )
+                                  ) {
                                     validate85.errors = [
                                       {
                                         instancePath: instancePath + "/scope",
                                         schemaPath:
-                                          "#/oneOf/51/properties/scope/maximum",
-                                        keyword: "maximum",
-                                        params: {
-                                          comparison: "<=",
-                                          limit: 4294967295,
-                                        },
-                                        message: "must be <= 4294967295",
+                                          "#/oneOf/51/properties/scope/type",
+                                        keyword: "type",
+                                        params: { type: "integer" },
+                                        message: "must be integer",
                                       },
                                     ];
                                     return false;
-                                  } else {
-                                    if (data211 < 0 || isNaN(data211)) {
-                                      validate85.errors = [
-                                        {
-                                          instancePath: instancePath + "/scope",
-                                          schemaPath:
-                                            "#/oneOf/51/properties/scope/minimum",
-                                          keyword: "minimum",
-                                          params: {
-                                            comparison: ">=",
-                                            limit: 0,
+                                  }
+                                  if (errors === _errs535) {
+                                    if (
+                                      typeof data211 == "number" &&
+                                      isFinite(data211)
+                                    ) {
+                                      if (
+                                        data211 > 4294967295 ||
+                                        isNaN(data211)
+                                      ) {
+                                        validate85.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/scope",
+                                            schemaPath:
+                                              "#/oneOf/51/properties/scope/maximum",
+                                            keyword: "maximum",
+                                            params: {
+                                              comparison: "<=",
+                                              limit: 4294967295,
+                                            },
+                                            message: "must be <= 4294967295",
                                           },
-                                          message: "must be >= 0",
-                                        },
-                                      ];
-                                      return false;
+                                        ];
+                                        return false;
+                                      } else {
+                                        if (data211 < 0 || isNaN(data211)) {
+                                          validate85.errors = [
+                                            {
+                                              instancePath:
+                                                instancePath + "/scope",
+                                              schemaPath:
+                                                "#/oneOf/51/properties/scope/minimum",
+                                              keyword: "minimum",
+                                              params: {
+                                                comparison: ">=",
+                                                limit: 0,
+                                              },
+                                              message: "must be >= 0",
+                                            },
+                                          ];
+                                          return false;
+                                        }
+                                      }
                                     }
                                   }
+                                  var valid118 = _errs535 === errors;
+                                } else {
+                                  var valid118 = true;
                                 }
                               }
-                              var valid118 = _errs535 === errors;
-                            } else {
-                              var valid118 = true;
                             }
                           }
                         }
@@ -27258,10 +27252,12 @@ function validate85(
                   if (props1 !== true) {
                     props1 = props1 || {};
                     props1.dst = true;
+                    props1.duration = true;
                     props1.op = true;
+                    props1.parent = true;
                     props1.scope = true;
                   }
-                } else if (tag0 === "task.race") {
+                } else if (tag0 === "task_scope.close") {
                   const _errs537 = errors;
                   if (errors === _errs537) {
                     if (
@@ -27272,12 +27268,7 @@ function validate85(
                       let missing52;
                       if (
                         (data.op === undefined && (missing52 = "op")) ||
-                        (data.dst === undefined && (missing52 = "dst")) ||
-                        (data.scope === undefined && (missing52 = "scope")) ||
-                        (data.members === undefined &&
-                          (missing52 = "members")) ||
-                        (data.member_slot_bytes === undefined &&
-                          (missing52 = "member_slot_bytes"))
+                        (data.scope === undefined && (missing52 = "scope"))
                       ) {
                         validate85.errors = [
                           {
@@ -27300,15 +27291,18 @@ function validate85(
                               !(data212 % 1) &&
                               !isNaN(data212) &&
                               isFinite(data212)
-                            )
+                            ) &&
+                            data212 !== null
                           ) {
                             validate85.errors = [
                               {
                                 instancePath: instancePath + "/dst",
                                 schemaPath: "#/oneOf/52/properties/dst/type",
                                 keyword: "type",
-                                params: { type: "integer" },
-                                message: "must be integer",
+                                params: {
+                                  type: schema37.oneOf[52].properties.dst.type,
+                                },
+                                message: "must be integer,null",
                               },
                             ];
                             return false;
@@ -27355,18 +27349,29 @@ function validate85(
                           var valid120 = true;
                         }
                         if (valid120) {
-                          if (data.member_slot_bytes !== undefined) {
+                          if (data.op !== undefined) {
+                            let data213 = data.op;
                             const _errs541 = errors;
-                            if (typeof data.member_slot_bytes !== "string") {
+                            if (typeof data213 !== "string") {
                               validate85.errors = [
                                 {
-                                  instancePath:
-                                    instancePath + "/member_slot_bytes",
-                                  schemaPath:
-                                    "#/oneOf/52/properties/member_slot_bytes/type",
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/52/properties/op/type",
                                   keyword: "type",
                                   params: { type: "string" },
                                   message: "must be string",
+                                },
+                              ];
+                              return false;
+                            }
+                            if ("task_scope.close" !== data213) {
+                              validate85.errors = [
+                                {
+                                  instancePath: instancePath + "/op",
+                                  schemaPath: "#/oneOf/52/properties/op/const",
+                                  keyword: "const",
+                                  params: { allowedValue: "task_scope.close" },
+                                  message: "must be equal to constant",
                                 },
                               ];
                               return false;
@@ -27376,217 +27381,72 @@ function validate85(
                             var valid120 = true;
                           }
                           if (valid120) {
-                            if (data.members !== undefined) {
-                              let data214 = data.members;
+                            if (data.scope !== undefined) {
+                              let data214 = data.scope;
                               const _errs543 = errors;
+                              if (
+                                !(
+                                  typeof data214 == "number" &&
+                                  !(data214 % 1) &&
+                                  !isNaN(data214) &&
+                                  isFinite(data214)
+                                )
+                              ) {
+                                validate85.errors = [
+                                  {
+                                    instancePath: instancePath + "/scope",
+                                    schemaPath:
+                                      "#/oneOf/52/properties/scope/type",
+                                    keyword: "type",
+                                    params: { type: "integer" },
+                                    message: "must be integer",
+                                  },
+                                ];
+                                return false;
+                              }
                               if (errors === _errs543) {
-                                if (Array.isArray(data214)) {
-                                  var valid121 = true;
-                                  const len10 = data214.length;
-                                  for (let i10 = 0; i10 < len10; i10++) {
-                                    let data215 = data214[i10];
-                                    const _errs545 = errors;
-                                    if (
-                                      !(
-                                        typeof data215 == "number" &&
-                                        !(data215 % 1) &&
-                                        !isNaN(data215) &&
-                                        isFinite(data215)
-                                      )
-                                    ) {
+                                if (
+                                  typeof data214 == "number" &&
+                                  isFinite(data214)
+                                ) {
+                                  if (data214 > 4294967295 || isNaN(data214)) {
+                                    validate85.errors = [
+                                      {
+                                        instancePath: instancePath + "/scope",
+                                        schemaPath:
+                                          "#/oneOf/52/properties/scope/maximum",
+                                        keyword: "maximum",
+                                        params: {
+                                          comparison: "<=",
+                                          limit: 4294967295,
+                                        },
+                                        message: "must be <= 4294967295",
+                                      },
+                                    ];
+                                    return false;
+                                  } else {
+                                    if (data214 < 0 || isNaN(data214)) {
                                       validate85.errors = [
                                         {
-                                          instancePath:
-                                            instancePath + "/members/" + i10,
+                                          instancePath: instancePath + "/scope",
                                           schemaPath:
-                                            "#/oneOf/52/properties/members/items/type",
-                                          keyword: "type",
-                                          params: { type: "integer" },
-                                          message: "must be integer",
+                                            "#/oneOf/52/properties/scope/minimum",
+                                          keyword: "minimum",
+                                          params: {
+                                            comparison: ">=",
+                                            limit: 0,
+                                          },
+                                          message: "must be >= 0",
                                         },
                                       ];
                                       return false;
                                     }
-                                    if (errors === _errs545) {
-                                      if (
-                                        typeof data215 == "number" &&
-                                        isFinite(data215)
-                                      ) {
-                                        if (
-                                          data215 > 4294967295 ||
-                                          isNaN(data215)
-                                        ) {
-                                          validate85.errors = [
-                                            {
-                                              instancePath:
-                                                instancePath +
-                                                "/members/" +
-                                                i10,
-                                              schemaPath:
-                                                "#/oneOf/52/properties/members/items/maximum",
-                                              keyword: "maximum",
-                                              params: {
-                                                comparison: "<=",
-                                                limit: 4294967295,
-                                              },
-                                              message: "must be <= 4294967295",
-                                            },
-                                          ];
-                                          return false;
-                                        } else {
-                                          if (data215 < 0 || isNaN(data215)) {
-                                            validate85.errors = [
-                                              {
-                                                instancePath:
-                                                  instancePath +
-                                                  "/members/" +
-                                                  i10,
-                                                schemaPath:
-                                                  "#/oneOf/52/properties/members/items/minimum",
-                                                keyword: "minimum",
-                                                params: {
-                                                  comparison: ">=",
-                                                  limit: 0,
-                                                },
-                                                message: "must be >= 0",
-                                              },
-                                            ];
-                                            return false;
-                                          }
-                                        }
-                                      }
-                                    }
-                                    var valid121 = _errs545 === errors;
-                                    if (!valid121) {
-                                      break;
-                                    }
                                   }
-                                } else {
-                                  validate85.errors = [
-                                    {
-                                      instancePath: instancePath + "/members",
-                                      schemaPath:
-                                        "#/oneOf/52/properties/members/type",
-                                      keyword: "type",
-                                      params: { type: "array" },
-                                      message: "must be array",
-                                    },
-                                  ];
-                                  return false;
                                 }
                               }
                               var valid120 = _errs543 === errors;
                             } else {
                               var valid120 = true;
-                            }
-                            if (valid120) {
-                              if (data.op !== undefined) {
-                                let data216 = data.op;
-                                const _errs547 = errors;
-                                if (typeof data216 !== "string") {
-                                  validate85.errors = [
-                                    {
-                                      instancePath: instancePath + "/op",
-                                      schemaPath:
-                                        "#/oneOf/52/properties/op/type",
-                                      keyword: "type",
-                                      params: { type: "string" },
-                                      message: "must be string",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                                if ("task.race" !== data216) {
-                                  validate85.errors = [
-                                    {
-                                      instancePath: instancePath + "/op",
-                                      schemaPath:
-                                        "#/oneOf/52/properties/op/const",
-                                      keyword: "const",
-                                      params: { allowedValue: "task.race" },
-                                      message: "must be equal to constant",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                                var valid120 = _errs547 === errors;
-                              } else {
-                                var valid120 = true;
-                              }
-                              if (valid120) {
-                                if (data.scope !== undefined) {
-                                  let data217 = data.scope;
-                                  const _errs549 = errors;
-                                  if (
-                                    !(
-                                      typeof data217 == "number" &&
-                                      !(data217 % 1) &&
-                                      !isNaN(data217) &&
-                                      isFinite(data217)
-                                    )
-                                  ) {
-                                    validate85.errors = [
-                                      {
-                                        instancePath: instancePath + "/scope",
-                                        schemaPath:
-                                          "#/oneOf/52/properties/scope/type",
-                                        keyword: "type",
-                                        params: { type: "integer" },
-                                        message: "must be integer",
-                                      },
-                                    ];
-                                    return false;
-                                  }
-                                  if (errors === _errs549) {
-                                    if (
-                                      typeof data217 == "number" &&
-                                      isFinite(data217)
-                                    ) {
-                                      if (
-                                        data217 > 4294967295 ||
-                                        isNaN(data217)
-                                      ) {
-                                        validate85.errors = [
-                                          {
-                                            instancePath:
-                                              instancePath + "/scope",
-                                            schemaPath:
-                                              "#/oneOf/52/properties/scope/maximum",
-                                            keyword: "maximum",
-                                            params: {
-                                              comparison: "<=",
-                                              limit: 4294967295,
-                                            },
-                                            message: "must be <= 4294967295",
-                                          },
-                                        ];
-                                        return false;
-                                      } else {
-                                        if (data217 < 0 || isNaN(data217)) {
-                                          validate85.errors = [
-                                            {
-                                              instancePath:
-                                                instancePath + "/scope",
-                                              schemaPath:
-                                                "#/oneOf/52/properties/scope/minimum",
-                                              keyword: "minimum",
-                                              params: {
-                                                comparison: ">=",
-                                                limit: 0,
-                                              },
-                                              message: "must be >= 0",
-                                            },
-                                          ];
-                                          return false;
-                                        }
-                                      }
-                                    }
-                                  }
-                                  var valid120 = _errs549 === errors;
-                                } else {
-                                  var valid120 = true;
-                                }
-                              }
                             }
                           }
                         }
@@ -27607,14 +27467,12 @@ function validate85(
                   if (props1 !== true) {
                     props1 = props1 || {};
                     props1.dst = true;
-                    props1.member_slot_bytes = true;
-                    props1.members = true;
                     props1.op = true;
                     props1.scope = true;
                   }
-                } else if (tag0 === "task.spawn") {
-                  const _errs551 = errors;
-                  if (errors === _errs551) {
+                } else if (tag0 === "task.race") {
+                  const _errs545 = errors;
+                  if (errors === _errs545) {
                     if (
                       data &&
                       typeof data == "object" &&
@@ -27625,8 +27483,10 @@ function validate85(
                         (data.op === undefined && (missing53 = "op")) ||
                         (data.dst === undefined && (missing53 = "dst")) ||
                         (data.scope === undefined && (missing53 = "scope")) ||
-                        (data.callable === undefined &&
-                          (missing53 = "callable"))
+                        (data.members === undefined &&
+                          (missing53 = "members")) ||
+                        (data.member_slot_bytes === undefined &&
+                          (missing53 = "member_slot_bytes"))
                       ) {
                         validate85.errors = [
                           {
@@ -27640,22 +27500,21 @@ function validate85(
                         ];
                         return false;
                       } else {
-                        if (data.callable !== undefined) {
-                          let data218 = data.callable;
-                          const _errs553 = errors;
+                        if (data.dst !== undefined) {
+                          let data215 = data.dst;
+                          const _errs547 = errors;
                           if (
                             !(
-                              typeof data218 == "number" &&
-                              !(data218 % 1) &&
-                              !isNaN(data218) &&
-                              isFinite(data218)
+                              typeof data215 == "number" &&
+                              !(data215 % 1) &&
+                              !isNaN(data215) &&
+                              isFinite(data215)
                             )
                           ) {
                             validate85.errors = [
                               {
-                                instancePath: instancePath + "/callable",
-                                schemaPath:
-                                  "#/oneOf/53/properties/callable/type",
+                                instancePath: instancePath + "/dst",
+                                schemaPath: "#/oneOf/53/properties/dst/type",
                                 keyword: "type",
                                 params: { type: "integer" },
                                 message: "must be integer",
@@ -27663,17 +27522,17 @@ function validate85(
                             ];
                             return false;
                           }
-                          if (errors === _errs553) {
+                          if (errors === _errs547) {
                             if (
-                              typeof data218 == "number" &&
-                              isFinite(data218)
+                              typeof data215 == "number" &&
+                              isFinite(data215)
                             ) {
-                              if (data218 > 4294967295 || isNaN(data218)) {
+                              if (data215 > 4294967295 || isNaN(data215)) {
                                 validate85.errors = [
                                   {
-                                    instancePath: instancePath + "/callable",
+                                    instancePath: instancePath + "/dst",
                                     schemaPath:
-                                      "#/oneOf/53/properties/callable/maximum",
+                                      "#/oneOf/53/properties/dst/maximum",
                                     keyword: "maximum",
                                     params: {
                                       comparison: "<=",
@@ -27684,12 +27543,12 @@ function validate85(
                                 ];
                                 return false;
                               } else {
-                                if (data218 < 0 || isNaN(data218)) {
+                                if (data215 < 0 || isNaN(data215)) {
                                   validate85.errors = [
                                     {
-                                      instancePath: instancePath + "/callable",
+                                      instancePath: instancePath + "/dst",
                                       schemaPath:
-                                        "#/oneOf/53/properties/callable/minimum",
+                                        "#/oneOf/53/properties/dst/minimum",
                                       keyword: "minimum",
                                       params: { comparison: ">=", limit: 0 },
                                       message: "must be >= 0",
@@ -27700,178 +27559,242 @@ function validate85(
                               }
                             }
                           }
-                          var valid123 = _errs553 === errors;
+                          var valid122 = _errs547 === errors;
                         } else {
-                          var valid123 = true;
+                          var valid122 = true;
                         }
-                        if (valid123) {
-                          if (data.dst !== undefined) {
-                            let data219 = data.dst;
-                            const _errs555 = errors;
-                            if (
-                              !(
-                                typeof data219 == "number" &&
-                                !(data219 % 1) &&
-                                !isNaN(data219) &&
-                                isFinite(data219)
-                              )
-                            ) {
+                        if (valid122) {
+                          if (data.member_slot_bytes !== undefined) {
+                            const _errs549 = errors;
+                            if (typeof data.member_slot_bytes !== "string") {
                               validate85.errors = [
                                 {
-                                  instancePath: instancePath + "/dst",
-                                  schemaPath: "#/oneOf/53/properties/dst/type",
+                                  instancePath:
+                                    instancePath + "/member_slot_bytes",
+                                  schemaPath:
+                                    "#/oneOf/53/properties/member_slot_bytes/type",
                                   keyword: "type",
-                                  params: { type: "integer" },
-                                  message: "must be integer",
+                                  params: { type: "string" },
+                                  message: "must be string",
                                 },
                               ];
                               return false;
                             }
-                            if (errors === _errs555) {
-                              if (
-                                typeof data219 == "number" &&
-                                isFinite(data219)
-                              ) {
-                                if (data219 > 4294967295 || isNaN(data219)) {
+                            var valid122 = _errs549 === errors;
+                          } else {
+                            var valid122 = true;
+                          }
+                          if (valid122) {
+                            if (data.members !== undefined) {
+                              let data217 = data.members;
+                              const _errs551 = errors;
+                              if (errors === _errs551) {
+                                if (Array.isArray(data217)) {
+                                  var valid123 = true;
+                                  const len10 = data217.length;
+                                  for (let i10 = 0; i10 < len10; i10++) {
+                                    let data218 = data217[i10];
+                                    const _errs553 = errors;
+                                    if (
+                                      !(
+                                        typeof data218 == "number" &&
+                                        !(data218 % 1) &&
+                                        !isNaN(data218) &&
+                                        isFinite(data218)
+                                      )
+                                    ) {
+                                      validate85.errors = [
+                                        {
+                                          instancePath:
+                                            instancePath + "/members/" + i10,
+                                          schemaPath:
+                                            "#/oneOf/53/properties/members/items/type",
+                                          keyword: "type",
+                                          params: { type: "integer" },
+                                          message: "must be integer",
+                                        },
+                                      ];
+                                      return false;
+                                    }
+                                    if (errors === _errs553) {
+                                      if (
+                                        typeof data218 == "number" &&
+                                        isFinite(data218)
+                                      ) {
+                                        if (
+                                          data218 > 4294967295 ||
+                                          isNaN(data218)
+                                        ) {
+                                          validate85.errors = [
+                                            {
+                                              instancePath:
+                                                instancePath +
+                                                "/members/" +
+                                                i10,
+                                              schemaPath:
+                                                "#/oneOf/53/properties/members/items/maximum",
+                                              keyword: "maximum",
+                                              params: {
+                                                comparison: "<=",
+                                                limit: 4294967295,
+                                              },
+                                              message: "must be <= 4294967295",
+                                            },
+                                          ];
+                                          return false;
+                                        } else {
+                                          if (data218 < 0 || isNaN(data218)) {
+                                            validate85.errors = [
+                                              {
+                                                instancePath:
+                                                  instancePath +
+                                                  "/members/" +
+                                                  i10,
+                                                schemaPath:
+                                                  "#/oneOf/53/properties/members/items/minimum",
+                                                keyword: "minimum",
+                                                params: {
+                                                  comparison: ">=",
+                                                  limit: 0,
+                                                },
+                                                message: "must be >= 0",
+                                              },
+                                            ];
+                                            return false;
+                                          }
+                                        }
+                                      }
+                                    }
+                                    var valid123 = _errs553 === errors;
+                                    if (!valid123) {
+                                      break;
+                                    }
+                                  }
+                                } else {
                                   validate85.errors = [
                                     {
-                                      instancePath: instancePath + "/dst",
+                                      instancePath: instancePath + "/members",
                                       schemaPath:
-                                        "#/oneOf/53/properties/dst/maximum",
-                                      keyword: "maximum",
-                                      params: {
-                                        comparison: "<=",
-                                        limit: 4294967295,
-                                      },
-                                      message: "must be <= 4294967295",
+                                        "#/oneOf/53/properties/members/type",
+                                      keyword: "type",
+                                      params: { type: "array" },
+                                      message: "must be array",
                                     },
                                   ];
                                   return false;
-                                } else {
-                                  if (data219 < 0 || isNaN(data219)) {
+                                }
+                              }
+                              var valid122 = _errs551 === errors;
+                            } else {
+                              var valid122 = true;
+                            }
+                            if (valid122) {
+                              if (data.op !== undefined) {
+                                let data219 = data.op;
+                                const _errs555 = errors;
+                                if (typeof data219 !== "string") {
+                                  validate85.errors = [
+                                    {
+                                      instancePath: instancePath + "/op",
+                                      schemaPath:
+                                        "#/oneOf/53/properties/op/type",
+                                      keyword: "type",
+                                      params: { type: "string" },
+                                      message: "must be string",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                                if ("task.race" !== data219) {
+                                  validate85.errors = [
+                                    {
+                                      instancePath: instancePath + "/op",
+                                      schemaPath:
+                                        "#/oneOf/53/properties/op/const",
+                                      keyword: "const",
+                                      params: { allowedValue: "task.race" },
+                                      message: "must be equal to constant",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                                var valid122 = _errs555 === errors;
+                              } else {
+                                var valid122 = true;
+                              }
+                              if (valid122) {
+                                if (data.scope !== undefined) {
+                                  let data220 = data.scope;
+                                  const _errs557 = errors;
+                                  if (
+                                    !(
+                                      typeof data220 == "number" &&
+                                      !(data220 % 1) &&
+                                      !isNaN(data220) &&
+                                      isFinite(data220)
+                                    )
+                                  ) {
                                     validate85.errors = [
                                       {
-                                        instancePath: instancePath + "/dst",
+                                        instancePath: instancePath + "/scope",
                                         schemaPath:
-                                          "#/oneOf/53/properties/dst/minimum",
-                                        keyword: "minimum",
-                                        params: { comparison: ">=", limit: 0 },
-                                        message: "must be >= 0",
+                                          "#/oneOf/53/properties/scope/type",
+                                        keyword: "type",
+                                        params: { type: "integer" },
+                                        message: "must be integer",
                                       },
                                     ];
                                     return false;
                                   }
-                                }
-                              }
-                            }
-                            var valid123 = _errs555 === errors;
-                          } else {
-                            var valid123 = true;
-                          }
-                          if (valid123) {
-                            if (data.op !== undefined) {
-                              let data220 = data.op;
-                              const _errs557 = errors;
-                              if (typeof data220 !== "string") {
-                                validate85.errors = [
-                                  {
-                                    instancePath: instancePath + "/op",
-                                    schemaPath: "#/oneOf/53/properties/op/type",
-                                    keyword: "type",
-                                    params: { type: "string" },
-                                    message: "must be string",
-                                  },
-                                ];
-                                return false;
-                              }
-                              if ("task.spawn" !== data220) {
-                                validate85.errors = [
-                                  {
-                                    instancePath: instancePath + "/op",
-                                    schemaPath:
-                                      "#/oneOf/53/properties/op/const",
-                                    keyword: "const",
-                                    params: { allowedValue: "task.spawn" },
-                                    message: "must be equal to constant",
-                                  },
-                                ];
-                                return false;
-                              }
-                              var valid123 = _errs557 === errors;
-                            } else {
-                              var valid123 = true;
-                            }
-                            if (valid123) {
-                              if (data.scope !== undefined) {
-                                let data221 = data.scope;
-                                const _errs559 = errors;
-                                if (
-                                  !(
-                                    typeof data221 == "number" &&
-                                    !(data221 % 1) &&
-                                    !isNaN(data221) &&
-                                    isFinite(data221)
-                                  )
-                                ) {
-                                  validate85.errors = [
-                                    {
-                                      instancePath: instancePath + "/scope",
-                                      schemaPath:
-                                        "#/oneOf/53/properties/scope/type",
-                                      keyword: "type",
-                                      params: { type: "integer" },
-                                      message: "must be integer",
-                                    },
-                                  ];
-                                  return false;
-                                }
-                                if (errors === _errs559) {
-                                  if (
-                                    typeof data221 == "number" &&
-                                    isFinite(data221)
-                                  ) {
+                                  if (errors === _errs557) {
                                     if (
-                                      data221 > 4294967295 ||
-                                      isNaN(data221)
+                                      typeof data220 == "number" &&
+                                      isFinite(data220)
                                     ) {
-                                      validate85.errors = [
-                                        {
-                                          instancePath: instancePath + "/scope",
-                                          schemaPath:
-                                            "#/oneOf/53/properties/scope/maximum",
-                                          keyword: "maximum",
-                                          params: {
-                                            comparison: "<=",
-                                            limit: 4294967295,
-                                          },
-                                          message: "must be <= 4294967295",
-                                        },
-                                      ];
-                                      return false;
-                                    } else {
-                                      if (data221 < 0 || isNaN(data221)) {
+                                      if (
+                                        data220 > 4294967295 ||
+                                        isNaN(data220)
+                                      ) {
                                         validate85.errors = [
                                           {
                                             instancePath:
                                               instancePath + "/scope",
                                             schemaPath:
-                                              "#/oneOf/53/properties/scope/minimum",
-                                            keyword: "minimum",
+                                              "#/oneOf/53/properties/scope/maximum",
+                                            keyword: "maximum",
                                             params: {
-                                              comparison: ">=",
-                                              limit: 0,
+                                              comparison: "<=",
+                                              limit: 4294967295,
                                             },
-                                            message: "must be >= 0",
+                                            message: "must be <= 4294967295",
                                           },
                                         ];
                                         return false;
+                                      } else {
+                                        if (data220 < 0 || isNaN(data220)) {
+                                          validate85.errors = [
+                                            {
+                                              instancePath:
+                                                instancePath + "/scope",
+                                              schemaPath:
+                                                "#/oneOf/53/properties/scope/minimum",
+                                              keyword: "minimum",
+                                              params: {
+                                                comparison: ">=",
+                                                limit: 0,
+                                              },
+                                              message: "must be >= 0",
+                                            },
+                                          ];
+                                          return false;
+                                        }
                                       }
                                     }
                                   }
+                                  var valid122 = _errs557 === errors;
+                                } else {
+                                  var valid122 = true;
                                 }
-                                var valid123 = _errs559 === errors;
-                              } else {
-                                var valid123 = true;
                               }
                             }
                           }
@@ -27892,14 +27815,15 @@ function validate85(
                   }
                   if (props1 !== true) {
                     props1 = props1 || {};
-                    props1.callable = true;
                     props1.dst = true;
+                    props1.member_slot_bytes = true;
+                    props1.members = true;
                     props1.op = true;
                     props1.scope = true;
                   }
-                } else if (tag0 === "task.invoke") {
-                  const _errs561 = errors;
-                  if (errors === _errs561) {
+                } else if (tag0 === "task.spawn") {
+                  const _errs559 = errors;
+                  if (errors === _errs559) {
                     if (
                       data &&
                       typeof data == "object" &&
@@ -27910,8 +27834,8 @@ function validate85(
                         (data.op === undefined && (missing54 = "op")) ||
                         (data.dst === undefined && (missing54 = "dst")) ||
                         (data.scope === undefined && (missing54 = "scope")) ||
-                        (data.callee === undefined && (missing54 = "callee")) ||
-                        (data.args === undefined && (missing54 = "args"))
+                        (data.callable === undefined &&
+                          (missing54 = "callable"))
                       ) {
                         validate85.errors = [
                           {
@@ -27925,19 +27849,304 @@ function validate85(
                         ];
                         return false;
                       } else {
-                        if (data.args !== undefined) {
-                          let data222 = data.args;
-                          const _errs563 = errors;
-                          if (errors === _errs563) {
-                            if (Array.isArray(data222)) {
-                              var valid126 = true;
-                              const len11 = data222.length;
-                              for (let i11 = 0; i11 < len11; i11++) {
-                                const _errs565 = errors;
+                        if (data.callable !== undefined) {
+                          let data221 = data.callable;
+                          const _errs561 = errors;
+                          if (
+                            !(
+                              typeof data221 == "number" &&
+                              !(data221 % 1) &&
+                              !isNaN(data221) &&
+                              isFinite(data221)
+                            )
+                          ) {
+                            validate85.errors = [
+                              {
+                                instancePath: instancePath + "/callable",
+                                schemaPath:
+                                  "#/oneOf/54/properties/callable/type",
+                                keyword: "type",
+                                params: { type: "integer" },
+                                message: "must be integer",
+                              },
+                            ];
+                            return false;
+                          }
+                          if (errors === _errs561) {
+                            if (
+                              typeof data221 == "number" &&
+                              isFinite(data221)
+                            ) {
+                              if (data221 > 4294967295 || isNaN(data221)) {
+                                validate85.errors = [
+                                  {
+                                    instancePath: instancePath + "/callable",
+                                    schemaPath:
+                                      "#/oneOf/54/properties/callable/maximum",
+                                    keyword: "maximum",
+                                    params: {
+                                      comparison: "<=",
+                                      limit: 4294967295,
+                                    },
+                                    message: "must be <= 4294967295",
+                                  },
+                                ];
+                                return false;
+                              } else {
+                                if (data221 < 0 || isNaN(data221)) {
+                                  validate85.errors = [
+                                    {
+                                      instancePath: instancePath + "/callable",
+                                      schemaPath:
+                                        "#/oneOf/54/properties/callable/minimum",
+                                      keyword: "minimum",
+                                      params: { comparison: ">=", limit: 0 },
+                                      message: "must be >= 0",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                              }
+                            }
+                          }
+                          var valid125 = _errs561 === errors;
+                        } else {
+                          var valid125 = true;
+                        }
+                        if (valid125) {
+                          if (data.dst !== undefined) {
+                            let data222 = data.dst;
+                            const _errs563 = errors;
+                            if (
+                              !(
+                                typeof data222 == "number" &&
+                                !(data222 % 1) &&
+                                !isNaN(data222) &&
+                                isFinite(data222)
+                              )
+                            ) {
+                              validate85.errors = [
+                                {
+                                  instancePath: instancePath + "/dst",
+                                  schemaPath: "#/oneOf/54/properties/dst/type",
+                                  keyword: "type",
+                                  params: { type: "integer" },
+                                  message: "must be integer",
+                                },
+                              ];
+                              return false;
+                            }
+                            if (errors === _errs563) {
+                              if (
+                                typeof data222 == "number" &&
+                                isFinite(data222)
+                              ) {
+                                if (data222 > 4294967295 || isNaN(data222)) {
+                                  validate85.errors = [
+                                    {
+                                      instancePath: instancePath + "/dst",
+                                      schemaPath:
+                                        "#/oneOf/54/properties/dst/maximum",
+                                      keyword: "maximum",
+                                      params: {
+                                        comparison: "<=",
+                                        limit: 4294967295,
+                                      },
+                                      message: "must be <= 4294967295",
+                                    },
+                                  ];
+                                  return false;
+                                } else {
+                                  if (data222 < 0 || isNaN(data222)) {
+                                    validate85.errors = [
+                                      {
+                                        instancePath: instancePath + "/dst",
+                                        schemaPath:
+                                          "#/oneOf/54/properties/dst/minimum",
+                                        keyword: "minimum",
+                                        params: { comparison: ">=", limit: 0 },
+                                        message: "must be >= 0",
+                                      },
+                                    ];
+                                    return false;
+                                  }
+                                }
+                              }
+                            }
+                            var valid125 = _errs563 === errors;
+                          } else {
+                            var valid125 = true;
+                          }
+                          if (valid125) {
+                            if (data.op !== undefined) {
+                              let data223 = data.op;
+                              const _errs565 = errors;
+                              if (typeof data223 !== "string") {
+                                validate85.errors = [
+                                  {
+                                    instancePath: instancePath + "/op",
+                                    schemaPath: "#/oneOf/54/properties/op/type",
+                                    keyword: "type",
+                                    params: { type: "string" },
+                                    message: "must be string",
+                                  },
+                                ];
+                                return false;
+                              }
+                              if ("task.spawn" !== data223) {
+                                validate85.errors = [
+                                  {
+                                    instancePath: instancePath + "/op",
+                                    schemaPath:
+                                      "#/oneOf/54/properties/op/const",
+                                    keyword: "const",
+                                    params: { allowedValue: "task.spawn" },
+                                    message: "must be equal to constant",
+                                  },
+                                ];
+                                return false;
+                              }
+                              var valid125 = _errs565 === errors;
+                            } else {
+                              var valid125 = true;
+                            }
+                            if (valid125) {
+                              if (data.scope !== undefined) {
+                                let data224 = data.scope;
+                                const _errs567 = errors;
                                 if (
-                                  !validate96(data222[i11], {
+                                  !(
+                                    typeof data224 == "number" &&
+                                    !(data224 % 1) &&
+                                    !isNaN(data224) &&
+                                    isFinite(data224)
+                                  )
+                                ) {
+                                  validate85.errors = [
+                                    {
+                                      instancePath: instancePath + "/scope",
+                                      schemaPath:
+                                        "#/oneOf/54/properties/scope/type",
+                                      keyword: "type",
+                                      params: { type: "integer" },
+                                      message: "must be integer",
+                                    },
+                                  ];
+                                  return false;
+                                }
+                                if (errors === _errs567) {
+                                  if (
+                                    typeof data224 == "number" &&
+                                    isFinite(data224)
+                                  ) {
+                                    if (
+                                      data224 > 4294967295 ||
+                                      isNaN(data224)
+                                    ) {
+                                      validate85.errors = [
+                                        {
+                                          instancePath: instancePath + "/scope",
+                                          schemaPath:
+                                            "#/oneOf/54/properties/scope/maximum",
+                                          keyword: "maximum",
+                                          params: {
+                                            comparison: "<=",
+                                            limit: 4294967295,
+                                          },
+                                          message: "must be <= 4294967295",
+                                        },
+                                      ];
+                                      return false;
+                                    } else {
+                                      if (data224 < 0 || isNaN(data224)) {
+                                        validate85.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/scope",
+                                            schemaPath:
+                                              "#/oneOf/54/properties/scope/minimum",
+                                            keyword: "minimum",
+                                            params: {
+                                              comparison: ">=",
+                                              limit: 0,
+                                            },
+                                            message: "must be >= 0",
+                                          },
+                                        ];
+                                        return false;
+                                      }
+                                    }
+                                  }
+                                }
+                                var valid125 = _errs567 === errors;
+                              } else {
+                                var valid125 = true;
+                              }
+                            }
+                          }
+                        }
+                      }
+                    } else {
+                      validate85.errors = [
+                        {
+                          instancePath,
+                          schemaPath: "#/oneOf/54/type",
+                          keyword: "type",
+                          params: { type: "object" },
+                          message: "must be object",
+                        },
+                      ];
+                      return false;
+                    }
+                  }
+                  if (props1 !== true) {
+                    props1 = props1 || {};
+                    props1.callable = true;
+                    props1.dst = true;
+                    props1.op = true;
+                    props1.scope = true;
+                  }
+                } else if (tag0 === "task.invoke") {
+                  const _errs569 = errors;
+                  if (errors === _errs569) {
+                    if (
+                      data &&
+                      typeof data == "object" &&
+                      !Array.isArray(data)
+                    ) {
+                      let missing55;
+                      if (
+                        (data.op === undefined && (missing55 = "op")) ||
+                        (data.dst === undefined && (missing55 = "dst")) ||
+                        (data.scope === undefined && (missing55 = "scope")) ||
+                        (data.callee === undefined && (missing55 = "callee")) ||
+                        (data.args === undefined && (missing55 = "args"))
+                      ) {
+                        validate85.errors = [
+                          {
+                            instancePath,
+                            schemaPath: "#/oneOf/55/required",
+                            keyword: "required",
+                            params: { missingProperty: missing55 },
+                            message:
+                              "must have required property '" + missing55 + "'",
+                          },
+                        ];
+                        return false;
+                      } else {
+                        if (data.args !== undefined) {
+                          let data225 = data.args;
+                          const _errs571 = errors;
+                          if (errors === _errs571) {
+                            if (Array.isArray(data225)) {
+                              var valid128 = true;
+                              const len11 = data225.length;
+                              for (let i11 = 0; i11 < len11; i11++) {
+                                const _errs573 = errors;
+                                if (
+                                  !validate96(data225[i11], {
                                     instancePath: instancePath + "/args/" + i11,
-                                    parentData: data222,
+                                    parentData: data225,
                                     parentDataProperty: i11,
                                     rootData,
                                     dynamicAnchors,
@@ -27949,8 +28158,8 @@ function validate85(
                                       : vErrors.concat(validate96.errors);
                                   errors = vErrors.length;
                                 }
-                                var valid126 = _errs565 === errors;
-                                if (!valid126) {
+                                var valid128 = _errs573 === errors;
+                                if (!valid128) {
                                   break;
                                 }
                               }
@@ -27958,7 +28167,7 @@ function validate85(
                               validate85.errors = [
                                 {
                                   instancePath: instancePath + "/args",
-                                  schemaPath: "#/oneOf/54/properties/args/type",
+                                  schemaPath: "#/oneOf/55/properties/args/type",
                                   keyword: "type",
                                   params: { type: "array" },
                                   message: "must be array",
@@ -27967,13 +28176,13 @@ function validate85(
                               return false;
                             }
                           }
-                          var valid125 = _errs563 === errors;
+                          var valid127 = _errs571 === errors;
                         } else {
-                          var valid125 = true;
+                          var valid127 = true;
                         }
-                        if (valid125) {
+                        if (valid127) {
                           if (data.callee !== undefined) {
-                            const _errs566 = errors;
+                            const _errs574 = errors;
                             if (
                               !validate100(data.callee, {
                                 instancePath: instancePath + "/callee",
@@ -27989,27 +28198,27 @@ function validate85(
                                   : vErrors.concat(validate100.errors);
                               errors = vErrors.length;
                             }
-                            var valid125 = _errs566 === errors;
+                            var valid127 = _errs574 === errors;
                           } else {
-                            var valid125 = true;
+                            var valid127 = true;
                           }
-                          if (valid125) {
+                          if (valid127) {
                             if (data.dst !== undefined) {
-                              let data225 = data.dst;
-                              const _errs567 = errors;
+                              let data228 = data.dst;
+                              const _errs575 = errors;
                               if (
                                 !(
-                                  typeof data225 == "number" &&
-                                  !(data225 % 1) &&
-                                  !isNaN(data225) &&
-                                  isFinite(data225)
+                                  typeof data228 == "number" &&
+                                  !(data228 % 1) &&
+                                  !isNaN(data228) &&
+                                  isFinite(data228)
                                 )
                               ) {
                                 validate85.errors = [
                                   {
                                     instancePath: instancePath + "/dst",
                                     schemaPath:
-                                      "#/oneOf/54/properties/dst/type",
+                                      "#/oneOf/55/properties/dst/type",
                                     keyword: "type",
                                     params: { type: "integer" },
                                     message: "must be integer",
@@ -28017,17 +28226,17 @@ function validate85(
                                 ];
                                 return false;
                               }
-                              if (errors === _errs567) {
+                              if (errors === _errs575) {
                                 if (
-                                  typeof data225 == "number" &&
-                                  isFinite(data225)
+                                  typeof data228 == "number" &&
+                                  isFinite(data228)
                                 ) {
-                                  if (data225 > 4294967295 || isNaN(data225)) {
+                                  if (data228 > 4294967295 || isNaN(data228)) {
                                     validate85.errors = [
                                       {
                                         instancePath: instancePath + "/dst",
                                         schemaPath:
-                                          "#/oneOf/54/properties/dst/maximum",
+                                          "#/oneOf/55/properties/dst/maximum",
                                         keyword: "maximum",
                                         params: {
                                           comparison: "<=",
@@ -28038,12 +28247,12 @@ function validate85(
                                     ];
                                     return false;
                                   } else {
-                                    if (data225 < 0 || isNaN(data225)) {
+                                    if (data228 < 0 || isNaN(data228)) {
                                       validate85.errors = [
                                         {
                                           instancePath: instancePath + "/dst",
                                           schemaPath:
-                                            "#/oneOf/54/properties/dst/minimum",
+                                            "#/oneOf/55/properties/dst/minimum",
                                           keyword: "minimum",
                                           params: {
                                             comparison: ">=",
@@ -28057,20 +28266,20 @@ function validate85(
                                   }
                                 }
                               }
-                              var valid125 = _errs567 === errors;
+                              var valid127 = _errs575 === errors;
                             } else {
-                              var valid125 = true;
+                              var valid127 = true;
                             }
-                            if (valid125) {
+                            if (valid127) {
                               if (data.op !== undefined) {
-                                let data226 = data.op;
-                                const _errs569 = errors;
-                                if (typeof data226 !== "string") {
+                                let data229 = data.op;
+                                const _errs577 = errors;
+                                if (typeof data229 !== "string") {
                                   validate85.errors = [
                                     {
                                       instancePath: instancePath + "/op",
                                       schemaPath:
-                                        "#/oneOf/54/properties/op/type",
+                                        "#/oneOf/55/properties/op/type",
                                       keyword: "type",
                                       params: { type: "string" },
                                       message: "must be string",
@@ -28078,12 +28287,12 @@ function validate85(
                                   ];
                                   return false;
                                 }
-                                if ("task.invoke" !== data226) {
+                                if ("task.invoke" !== data229) {
                                   validate85.errors = [
                                     {
                                       instancePath: instancePath + "/op",
                                       schemaPath:
-                                        "#/oneOf/54/properties/op/const",
+                                        "#/oneOf/55/properties/op/const",
                                       keyword: "const",
                                       params: { allowedValue: "task.invoke" },
                                       message: "must be equal to constant",
@@ -28091,27 +28300,27 @@ function validate85(
                                   ];
                                   return false;
                                 }
-                                var valid125 = _errs569 === errors;
+                                var valid127 = _errs577 === errors;
                               } else {
-                                var valid125 = true;
+                                var valid127 = true;
                               }
-                              if (valid125) {
+                              if (valid127) {
                                 if (data.scope !== undefined) {
-                                  let data227 = data.scope;
-                                  const _errs571 = errors;
+                                  let data230 = data.scope;
+                                  const _errs579 = errors;
                                   if (
                                     !(
-                                      typeof data227 == "number" &&
-                                      !(data227 % 1) &&
-                                      !isNaN(data227) &&
-                                      isFinite(data227)
+                                      typeof data230 == "number" &&
+                                      !(data230 % 1) &&
+                                      !isNaN(data230) &&
+                                      isFinite(data230)
                                     )
                                   ) {
                                     validate85.errors = [
                                       {
                                         instancePath: instancePath + "/scope",
                                         schemaPath:
-                                          "#/oneOf/54/properties/scope/type",
+                                          "#/oneOf/55/properties/scope/type",
                                         keyword: "type",
                                         params: { type: "integer" },
                                         message: "must be integer",
@@ -28119,21 +28328,21 @@ function validate85(
                                     ];
                                     return false;
                                   }
-                                  if (errors === _errs571) {
+                                  if (errors === _errs579) {
                                     if (
-                                      typeof data227 == "number" &&
-                                      isFinite(data227)
+                                      typeof data230 == "number" &&
+                                      isFinite(data230)
                                     ) {
                                       if (
-                                        data227 > 4294967295 ||
-                                        isNaN(data227)
+                                        data230 > 4294967295 ||
+                                        isNaN(data230)
                                       ) {
                                         validate85.errors = [
                                           {
                                             instancePath:
                                               instancePath + "/scope",
                                             schemaPath:
-                                              "#/oneOf/54/properties/scope/maximum",
+                                              "#/oneOf/55/properties/scope/maximum",
                                             keyword: "maximum",
                                             params: {
                                               comparison: "<=",
@@ -28144,13 +28353,13 @@ function validate85(
                                         ];
                                         return false;
                                       } else {
-                                        if (data227 < 0 || isNaN(data227)) {
+                                        if (data230 < 0 || isNaN(data230)) {
                                           validate85.errors = [
                                             {
                                               instancePath:
                                                 instancePath + "/scope",
                                               schemaPath:
-                                                "#/oneOf/54/properties/scope/minimum",
+                                                "#/oneOf/55/properties/scope/minimum",
                                               keyword: "minimum",
                                               params: {
                                                 comparison: ">=",
@@ -28164,9 +28373,9 @@ function validate85(
                                       }
                                     }
                                   }
-                                  var valid125 = _errs571 === errors;
+                                  var valid127 = _errs579 === errors;
                                 } else {
-                                  var valid125 = true;
+                                  var valid127 = true;
                                 }
                               }
                             }
@@ -28177,7 +28386,7 @@ function validate85(
                       validate85.errors = [
                         {
                           instancePath,
-                          schemaPath: "#/oneOf/54/type",
+                          schemaPath: "#/oneOf/55/type",
                           keyword: "type",
                           params: { type: "object" },
                           message: "must be object",
@@ -28497,6 +28706,21 @@ const schema49 = {
           maximum: 4294967295,
           minimum: 0,
           type: "integer",
+        },
+        metadata: {
+          maxItems: 3,
+          minItems: 3,
+          prefixItems: [
+            { type: "string" },
+            { type: "string" },
+            {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: ["integer", "null"],
+            },
+          ],
+          type: ["array", "null"],
         },
         normal: { anyOf: [{ $ref: "#/$defs/Edge" }, { type: "null" }] },
         op: { const: "wire.codec", type: "string" },
@@ -42090,77 +42314,193 @@ function validate115(
                                 var valid49 = true;
                               }
                               if (valid49) {
-                                if (data.normal !== undefined) {
-                                  let data84 = data.normal;
+                                if (data.metadata !== undefined) {
+                                  let data84 = data.metadata;
                                   const _errs219 = errors;
-                                  const _errs220 = errors;
-                                  let valid54 = false;
-                                  const _errs221 = errors;
                                   if (
-                                    !validate117(data84, {
-                                      instancePath: instancePath + "/normal",
-                                      parentData: data,
-                                      parentDataProperty: "normal",
-                                      rootData,
-                                      dynamicAnchors,
-                                    })
+                                    !Array.isArray(data84) &&
+                                    data84 !== null
                                   ) {
-                                    vErrors =
-                                      vErrors === null
-                                        ? validate117.errors
-                                        : vErrors.concat(validate117.errors);
-                                    errors = vErrors.length;
-                                  }
-                                  var _valid16 = _errs221 === errors;
-                                  valid54 = valid54 || _valid16;
-                                  if (_valid16) {
-                                    var props22 = {};
-                                    props22.args = true;
-                                    props22.to = true;
-                                  }
-                                  const _errs222 = errors;
-                                  if (data84 !== null) {
-                                    const err32 = {
-                                      instancePath: instancePath + "/normal",
-                                      schemaPath:
-                                        "#/oneOf/12/properties/normal/anyOf/1/type",
-                                      keyword: "type",
-                                      params: { type: "null" },
-                                      message: "must be null",
-                                    };
-                                    if (vErrors === null) {
-                                      vErrors = [err32];
-                                    } else {
-                                      vErrors.push(err32);
-                                    }
-                                    errors++;
-                                  }
-                                  var _valid16 = _errs222 === errors;
-                                  valid54 = valid54 || _valid16;
-                                  if (!valid54) {
-                                    const err33 = {
-                                      instancePath: instancePath + "/normal",
-                                      schemaPath:
-                                        "#/oneOf/12/properties/normal/anyOf",
-                                      keyword: "anyOf",
-                                      params: {},
-                                      message: "must match a schema in anyOf",
-                                    };
-                                    if (vErrors === null) {
-                                      vErrors = [err33];
-                                    } else {
-                                      vErrors.push(err33);
-                                    }
-                                    errors++;
-                                    validate115.errors = vErrors;
+                                    validate115.errors = [
+                                      {
+                                        instancePath:
+                                          instancePath + "/metadata",
+                                        schemaPath:
+                                          "#/oneOf/12/properties/metadata/type",
+                                        keyword: "type",
+                                        params: {
+                                          type: schema49.oneOf[12].properties
+                                            .metadata.type,
+                                        },
+                                        message: "must be array,null",
+                                      },
+                                    ];
                                     return false;
-                                  } else {
-                                    errors = _errs220;
-                                    if (vErrors !== null) {
-                                      if (_errs220) {
-                                        vErrors.length = _errs220;
+                                  }
+                                  if (errors === _errs219) {
+                                    if (Array.isArray(data84)) {
+                                      if (data84.length > 3) {
+                                        validate115.errors = [
+                                          {
+                                            instancePath:
+                                              instancePath + "/metadata",
+                                            schemaPath:
+                                              "#/oneOf/12/properties/metadata/maxItems",
+                                            keyword: "maxItems",
+                                            params: { limit: 3 },
+                                            message:
+                                              "must NOT have more than 3 items",
+                                          },
+                                        ];
+                                        return false;
                                       } else {
-                                        vErrors = null;
+                                        if (data84.length < 3) {
+                                          validate115.errors = [
+                                            {
+                                              instancePath:
+                                                instancePath + "/metadata",
+                                              schemaPath:
+                                                "#/oneOf/12/properties/metadata/minItems",
+                                              keyword: "minItems",
+                                              params: { limit: 3 },
+                                              message:
+                                                "must NOT have fewer than 3 items",
+                                            },
+                                          ];
+                                          return false;
+                                        } else {
+                                          const len9 = data84.length;
+                                          if (len9 > 0) {
+                                            const _errs221 = errors;
+                                            if (typeof data84[0] !== "string") {
+                                              validate115.errors = [
+                                                {
+                                                  instancePath:
+                                                    instancePath +
+                                                    "/metadata/0",
+                                                  schemaPath:
+                                                    "#/oneOf/12/properties/metadata/prefixItems/0/type",
+                                                  keyword: "type",
+                                                  params: { type: "string" },
+                                                  message: "must be string",
+                                                },
+                                              ];
+                                              return false;
+                                            }
+                                            var valid54 = _errs221 === errors;
+                                          }
+                                          if (valid54) {
+                                            if (len9 > 1) {
+                                              const _errs223 = errors;
+                                              if (
+                                                typeof data84[1] !== "string"
+                                              ) {
+                                                validate115.errors = [
+                                                  {
+                                                    instancePath:
+                                                      instancePath +
+                                                      "/metadata/1",
+                                                    schemaPath:
+                                                      "#/oneOf/12/properties/metadata/prefixItems/1/type",
+                                                    keyword: "type",
+                                                    params: { type: "string" },
+                                                    message: "must be string",
+                                                  },
+                                                ];
+                                                return false;
+                                              }
+                                              var valid54 = _errs223 === errors;
+                                            }
+                                            if (valid54) {
+                                              if (len9 > 2) {
+                                                let data87 = data84[2];
+                                                const _errs225 = errors;
+                                                if (
+                                                  !(
+                                                    typeof data87 == "number" &&
+                                                    !(data87 % 1) &&
+                                                    !isNaN(data87) &&
+                                                    isFinite(data87)
+                                                  ) &&
+                                                  data87 !== null
+                                                ) {
+                                                  validate115.errors = [
+                                                    {
+                                                      instancePath:
+                                                        instancePath +
+                                                        "/metadata/2",
+                                                      schemaPath:
+                                                        "#/oneOf/12/properties/metadata/prefixItems/2/type",
+                                                      keyword: "type",
+                                                      params: {
+                                                        type: schema49.oneOf[12]
+                                                          .properties.metadata
+                                                          .prefixItems[2].type,
+                                                      },
+                                                      message:
+                                                        "must be integer,null",
+                                                    },
+                                                  ];
+                                                  return false;
+                                                }
+                                                if (errors === _errs225) {
+                                                  if (
+                                                    typeof data87 == "number" &&
+                                                    isFinite(data87)
+                                                  ) {
+                                                    if (
+                                                      data87 > 4294967295 ||
+                                                      isNaN(data87)
+                                                    ) {
+                                                      validate115.errors = [
+                                                        {
+                                                          instancePath:
+                                                            instancePath +
+                                                            "/metadata/2",
+                                                          schemaPath:
+                                                            "#/oneOf/12/properties/metadata/prefixItems/2/maximum",
+                                                          keyword: "maximum",
+                                                          params: {
+                                                            comparison: "<=",
+                                                            limit: 4294967295,
+                                                          },
+                                                          message:
+                                                            "must be <= 4294967295",
+                                                        },
+                                                      ];
+                                                      return false;
+                                                    } else {
+                                                      if (
+                                                        data87 < 0 ||
+                                                        isNaN(data87)
+                                                      ) {
+                                                        validate115.errors = [
+                                                          {
+                                                            instancePath:
+                                                              instancePath +
+                                                              "/metadata/2",
+                                                            schemaPath:
+                                                              "#/oneOf/12/properties/metadata/prefixItems/2/minimum",
+                                                            keyword: "minimum",
+                                                            params: {
+                                                              comparison: ">=",
+                                                              limit: 0,
+                                                            },
+                                                            message:
+                                                              "must be >= 0",
+                                                          },
+                                                        ];
+                                                        return false;
+                                                      }
+                                                    }
+                                                  }
+                                                }
+                                                var valid54 =
+                                                  _errs225 === errors;
+                                              }
+                                            }
+                                          }
+                                        }
                                       }
                                     }
                                   }
@@ -42169,237 +42509,319 @@ function validate115(
                                   var valid49 = true;
                                 }
                                 if (valid49) {
-                                  if (data.op !== undefined) {
-                                    let data85 = data.op;
-                                    const _errs224 = errors;
-                                    if (typeof data85 !== "string") {
-                                      validate115.errors = [
-                                        {
-                                          instancePath: instancePath + "/op",
-                                          schemaPath:
-                                            "#/oneOf/12/properties/op/type",
-                                          keyword: "type",
-                                          params: { type: "string" },
-                                          message: "must be string",
-                                        },
-                                      ];
-                                      return false;
+                                  if (data.normal !== undefined) {
+                                    let data88 = data.normal;
+                                    const _errs227 = errors;
+                                    const _errs228 = errors;
+                                    let valid55 = false;
+                                    const _errs229 = errors;
+                                    if (
+                                      !validate117(data88, {
+                                        instancePath: instancePath + "/normal",
+                                        parentData: data,
+                                        parentDataProperty: "normal",
+                                        rootData,
+                                        dynamicAnchors,
+                                      })
+                                    ) {
+                                      vErrors =
+                                        vErrors === null
+                                          ? validate117.errors
+                                          : vErrors.concat(validate117.errors);
+                                      errors = vErrors.length;
                                     }
-                                    if ("wire.codec" !== data85) {
-                                      validate115.errors = [
-                                        {
-                                          instancePath: instancePath + "/op",
-                                          schemaPath:
-                                            "#/oneOf/12/properties/op/const",
-                                          keyword: "const",
-                                          params: {
-                                            allowedValue: "wire.codec",
-                                          },
-                                          message: "must be equal to constant",
-                                        },
-                                      ];
-                                      return false;
+                                    var _valid16 = _errs229 === errors;
+                                    valid55 = valid55 || _valid16;
+                                    if (_valid16) {
+                                      var props22 = {};
+                                      props22.args = true;
+                                      props22.to = true;
                                     }
-                                    var valid49 = _errs224 === errors;
+                                    const _errs230 = errors;
+                                    if (data88 !== null) {
+                                      const err32 = {
+                                        instancePath: instancePath + "/normal",
+                                        schemaPath:
+                                          "#/oneOf/12/properties/normal/anyOf/1/type",
+                                        keyword: "type",
+                                        params: { type: "null" },
+                                        message: "must be null",
+                                      };
+                                      if (vErrors === null) {
+                                        vErrors = [err32];
+                                      } else {
+                                        vErrors.push(err32);
+                                      }
+                                      errors++;
+                                    }
+                                    var _valid16 = _errs230 === errors;
+                                    valid55 = valid55 || _valid16;
+                                    if (!valid55) {
+                                      const err33 = {
+                                        instancePath: instancePath + "/normal",
+                                        schemaPath:
+                                          "#/oneOf/12/properties/normal/anyOf",
+                                        keyword: "anyOf",
+                                        params: {},
+                                        message: "must match a schema in anyOf",
+                                      };
+                                      if (vErrors === null) {
+                                        vErrors = [err33];
+                                      } else {
+                                        vErrors.push(err33);
+                                      }
+                                      errors++;
+                                      validate115.errors = vErrors;
+                                      return false;
+                                    } else {
+                                      errors = _errs228;
+                                      if (vErrors !== null) {
+                                        if (_errs228) {
+                                          vErrors.length = _errs228;
+                                        } else {
+                                          vErrors = null;
+                                        }
+                                      }
+                                    }
+                                    var valid49 = _errs227 === errors;
                                   } else {
                                     var valid49 = true;
                                   }
                                   if (valid49) {
-                                    if (data.request_shapes !== undefined) {
-                                      let data86 = data.request_shapes;
-                                      const _errs226 = errors;
-                                      const _errs227 = errors;
-                                      let valid55 = false;
-                                      const _errs228 = errors;
-                                      if (
-                                        !validate144(data86, {
-                                          instancePath:
-                                            instancePath + "/request_shapes",
-                                          parentData: data,
-                                          parentDataProperty: "request_shapes",
-                                          rootData,
-                                          dynamicAnchors,
-                                        })
-                                      ) {
-                                        vErrors =
-                                          vErrors === null
-                                            ? validate144.errors
-                                            : vErrors.concat(
-                                                validate144.errors,
-                                              );
-                                        errors = vErrors.length;
-                                      }
-                                      var _valid17 = _errs228 === errors;
-                                      valid55 = valid55 || _valid17;
-                                      if (_valid17) {
-                                        var props23 = {};
-                                        props23.failure = true;
-                                        props23.message = true;
-                                        props23.reason = true;
-                                        props23.request = true;
-                                      }
-                                      const _errs229 = errors;
-                                      if (data86 !== null) {
-                                        const err34 = {
-                                          instancePath:
-                                            instancePath + "/request_shapes",
-                                          schemaPath:
-                                            "#/oneOf/12/properties/request_shapes/anyOf/1/type",
-                                          keyword: "type",
-                                          params: { type: "null" },
-                                          message: "must be null",
-                                        };
-                                        if (vErrors === null) {
-                                          vErrors = [err34];
-                                        } else {
-                                          vErrors.push(err34);
-                                        }
-                                        errors++;
-                                      }
-                                      var _valid17 = _errs229 === errors;
-                                      valid55 = valid55 || _valid17;
-                                      if (!valid55) {
-                                        const err35 = {
-                                          instancePath:
-                                            instancePath + "/request_shapes",
-                                          schemaPath:
-                                            "#/oneOf/12/properties/request_shapes/anyOf",
-                                          keyword: "anyOf",
-                                          params: {},
-                                          message:
-                                            "must match a schema in anyOf",
-                                        };
-                                        if (vErrors === null) {
-                                          vErrors = [err35];
-                                        } else {
-                                          vErrors.push(err35);
-                                        }
-                                        errors++;
-                                        validate115.errors = vErrors;
+                                    if (data.op !== undefined) {
+                                      let data89 = data.op;
+                                      const _errs232 = errors;
+                                      if (typeof data89 !== "string") {
+                                        validate115.errors = [
+                                          {
+                                            instancePath: instancePath + "/op",
+                                            schemaPath:
+                                              "#/oneOf/12/properties/op/type",
+                                            keyword: "type",
+                                            params: { type: "string" },
+                                            message: "must be string",
+                                          },
+                                        ];
                                         return false;
-                                      } else {
-                                        errors = _errs227;
-                                        if (vErrors !== null) {
-                                          if (_errs227) {
-                                            vErrors.length = _errs227;
-                                          } else {
-                                            vErrors = null;
-                                          }
-                                        }
                                       }
-                                      var valid49 = _errs226 === errors;
+                                      if ("wire.codec" !== data89) {
+                                        validate115.errors = [
+                                          {
+                                            instancePath: instancePath + "/op",
+                                            schemaPath:
+                                              "#/oneOf/12/properties/op/const",
+                                            keyword: "const",
+                                            params: {
+                                              allowedValue: "wire.codec",
+                                            },
+                                            message:
+                                              "must be equal to constant",
+                                          },
+                                        ];
+                                        return false;
+                                      }
+                                      var valid49 = _errs232 === errors;
                                     } else {
                                       var valid49 = true;
                                     }
                                     if (valid49) {
-                                      if (data.result !== undefined) {
-                                        const _errs231 = errors;
+                                      if (data.request_shapes !== undefined) {
+                                        let data90 = data.request_shapes;
+                                        const _errs234 = errors;
+                                        const _errs235 = errors;
+                                        let valid56 = false;
+                                        const _errs236 = errors;
                                         if (
-                                          !validate146(data.result, {
+                                          !validate144(data90, {
                                             instancePath:
-                                              instancePath + "/result",
+                                              instancePath + "/request_shapes",
                                             parentData: data,
-                                            parentDataProperty: "result",
+                                            parentDataProperty:
+                                              "request_shapes",
                                             rootData,
                                             dynamicAnchors,
                                           })
                                         ) {
                                           vErrors =
                                             vErrors === null
-                                              ? validate146.errors
+                                              ? validate144.errors
                                               : vErrors.concat(
-                                                  validate146.errors,
+                                                  validate144.errors,
                                                 );
                                           errors = vErrors.length;
                                         }
-                                        var valid49 = _errs231 === errors;
+                                        var _valid17 = _errs236 === errors;
+                                        valid56 = valid56 || _valid17;
+                                        if (_valid17) {
+                                          var props23 = {};
+                                          props23.failure = true;
+                                          props23.message = true;
+                                          props23.reason = true;
+                                          props23.request = true;
+                                        }
+                                        const _errs237 = errors;
+                                        if (data90 !== null) {
+                                          const err34 = {
+                                            instancePath:
+                                              instancePath + "/request_shapes",
+                                            schemaPath:
+                                              "#/oneOf/12/properties/request_shapes/anyOf/1/type",
+                                            keyword: "type",
+                                            params: { type: "null" },
+                                            message: "must be null",
+                                          };
+                                          if (vErrors === null) {
+                                            vErrors = [err34];
+                                          } else {
+                                            vErrors.push(err34);
+                                          }
+                                          errors++;
+                                        }
+                                        var _valid17 = _errs237 === errors;
+                                        valid56 = valid56 || _valid17;
+                                        if (!valid56) {
+                                          const err35 = {
+                                            instancePath:
+                                              instancePath + "/request_shapes",
+                                            schemaPath:
+                                              "#/oneOf/12/properties/request_shapes/anyOf",
+                                            keyword: "anyOf",
+                                            params: {},
+                                            message:
+                                              "must match a schema in anyOf",
+                                          };
+                                          if (vErrors === null) {
+                                            vErrors = [err35];
+                                          } else {
+                                            vErrors.push(err35);
+                                          }
+                                          errors++;
+                                          validate115.errors = vErrors;
+                                          return false;
+                                        } else {
+                                          errors = _errs235;
+                                          if (vErrors !== null) {
+                                            if (_errs235) {
+                                              vErrors.length = _errs235;
+                                            } else {
+                                              vErrors = null;
+                                            }
+                                          }
+                                        }
+                                        var valid49 = _errs234 === errors;
                                       } else {
                                         var valid49 = true;
                                       }
                                       if (valid49) {
-                                        if (data.unwind !== undefined) {
-                                          let data88 = data.unwind;
-                                          const _errs232 = errors;
-                                          const _errs233 = errors;
-                                          let valid56 = false;
-                                          const _errs234 = errors;
+                                        if (data.result !== undefined) {
+                                          const _errs239 = errors;
                                           if (
-                                            !validate117(data88, {
+                                            !validate146(data.result, {
                                               instancePath:
-                                                instancePath + "/unwind",
+                                                instancePath + "/result",
                                               parentData: data,
-                                              parentDataProperty: "unwind",
+                                              parentDataProperty: "result",
                                               rootData,
                                               dynamicAnchors,
                                             })
                                           ) {
                                             vErrors =
                                               vErrors === null
-                                                ? validate117.errors
+                                                ? validate146.errors
                                                 : vErrors.concat(
-                                                    validate117.errors,
+                                                    validate146.errors,
                                                   );
                                             errors = vErrors.length;
                                           }
-                                          var _valid18 = _errs234 === errors;
-                                          valid56 = valid56 || _valid18;
-                                          if (_valid18) {
-                                            var props25 = {};
-                                            props25.args = true;
-                                            props25.to = true;
-                                          }
-                                          const _errs235 = errors;
-                                          if (data88 !== null) {
-                                            const err36 = {
-                                              instancePath:
-                                                instancePath + "/unwind",
-                                              schemaPath:
-                                                "#/oneOf/12/properties/unwind/anyOf/1/type",
-                                              keyword: "type",
-                                              params: { type: "null" },
-                                              message: "must be null",
-                                            };
-                                            if (vErrors === null) {
-                                              vErrors = [err36];
-                                            } else {
-                                              vErrors.push(err36);
-                                            }
-                                            errors++;
-                                          }
-                                          var _valid18 = _errs235 === errors;
-                                          valid56 = valid56 || _valid18;
-                                          if (!valid56) {
-                                            const err37 = {
-                                              instancePath:
-                                                instancePath + "/unwind",
-                                              schemaPath:
-                                                "#/oneOf/12/properties/unwind/anyOf",
-                                              keyword: "anyOf",
-                                              params: {},
-                                              message:
-                                                "must match a schema in anyOf",
-                                            };
-                                            if (vErrors === null) {
-                                              vErrors = [err37];
-                                            } else {
-                                              vErrors.push(err37);
-                                            }
-                                            errors++;
-                                            validate115.errors = vErrors;
-                                            return false;
-                                          } else {
-                                            errors = _errs233;
-                                            if (vErrors !== null) {
-                                              if (_errs233) {
-                                                vErrors.length = _errs233;
-                                              } else {
-                                                vErrors = null;
-                                              }
-                                            }
-                                          }
-                                          var valid49 = _errs232 === errors;
+                                          var valid49 = _errs239 === errors;
                                         } else {
                                           var valid49 = true;
+                                        }
+                                        if (valid49) {
+                                          if (data.unwind !== undefined) {
+                                            let data92 = data.unwind;
+                                            const _errs240 = errors;
+                                            const _errs241 = errors;
+                                            let valid57 = false;
+                                            const _errs242 = errors;
+                                            if (
+                                              !validate117(data92, {
+                                                instancePath:
+                                                  instancePath + "/unwind",
+                                                parentData: data,
+                                                parentDataProperty: "unwind",
+                                                rootData,
+                                                dynamicAnchors,
+                                              })
+                                            ) {
+                                              vErrors =
+                                                vErrors === null
+                                                  ? validate117.errors
+                                                  : vErrors.concat(
+                                                      validate117.errors,
+                                                    );
+                                              errors = vErrors.length;
+                                            }
+                                            var _valid18 = _errs242 === errors;
+                                            valid57 = valid57 || _valid18;
+                                            if (_valid18) {
+                                              var props25 = {};
+                                              props25.args = true;
+                                              props25.to = true;
+                                            }
+                                            const _errs243 = errors;
+                                            if (data92 !== null) {
+                                              const err36 = {
+                                                instancePath:
+                                                  instancePath + "/unwind",
+                                                schemaPath:
+                                                  "#/oneOf/12/properties/unwind/anyOf/1/type",
+                                                keyword: "type",
+                                                params: { type: "null" },
+                                                message: "must be null",
+                                              };
+                                              if (vErrors === null) {
+                                                vErrors = [err36];
+                                              } else {
+                                                vErrors.push(err36);
+                                              }
+                                              errors++;
+                                            }
+                                            var _valid18 = _errs243 === errors;
+                                            valid57 = valid57 || _valid18;
+                                            if (!valid57) {
+                                              const err37 = {
+                                                instancePath:
+                                                  instancePath + "/unwind",
+                                                schemaPath:
+                                                  "#/oneOf/12/properties/unwind/anyOf",
+                                                keyword: "anyOf",
+                                                params: {},
+                                                message:
+                                                  "must match a schema in anyOf",
+                                              };
+                                              if (vErrors === null) {
+                                                vErrors = [err37];
+                                              } else {
+                                                vErrors.push(err37);
+                                              }
+                                              errors++;
+                                              validate115.errors = vErrors;
+                                              return false;
+                                            } else {
+                                              errors = _errs241;
+                                              if (vErrors !== null) {
+                                                if (_errs241) {
+                                                  vErrors.length = _errs241;
+                                                } else {
+                                                  vErrors = null;
+                                                }
+                                              }
+                                            }
+                                            var valid49 = _errs240 === errors;
+                                          } else {
+                                            var valid49 = true;
+                                          }
                                         }
                                       }
                                     }
@@ -42433,6 +42855,7 @@ function validate115(
                 props2.decoded = true;
                 props2.direction = true;
                 props2.format = true;
+                props2.metadata = true;
                 props2.normal = true;
                 props2.op = true;
                 props2.request_shapes = true;
@@ -42440,8 +42863,8 @@ function validate115(
                 props2.unwind = true;
               }
             } else if (tag0 === "runtime.call") {
-              const _errs237 = errors;
-              if (errors === _errs237) {
+              const _errs245 = errors;
+              if (errors === _errs245) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing13;
                   if (
@@ -42463,16 +42886,16 @@ function validate115(
                     return false;
                   } else {
                     if (data.aggregate_result_shape !== undefined) {
-                      let data89 = data.aggregate_result_shape;
-                      const _errs239 = errors;
+                      let data93 = data.aggregate_result_shape;
+                      const _errs247 = errors;
                       if (
                         !(
-                          typeof data89 == "number" &&
-                          !(data89 % 1) &&
-                          !isNaN(data89) &&
-                          isFinite(data89)
+                          typeof data93 == "number" &&
+                          !(data93 % 1) &&
+                          !isNaN(data93) &&
+                          isFinite(data93)
                         ) &&
-                        data89 !== null
+                        data93 !== null
                       ) {
                         validate115.errors = [
                           {
@@ -42490,9 +42913,9 @@ function validate115(
                         ];
                         return false;
                       }
-                      if (errors === _errs239) {
-                        if (typeof data89 == "number" && isFinite(data89)) {
-                          if (data89 > 4294967295 || isNaN(data89)) {
+                      if (errors === _errs247) {
+                        if (typeof data93 == "number" && isFinite(data93)) {
+                          if (data93 > 4294967295 || isNaN(data93)) {
                             validate115.errors = [
                               {
                                 instancePath:
@@ -42506,7 +42929,7 @@ function validate115(
                             ];
                             return false;
                           } else {
-                            if (data89 < 0 || isNaN(data89)) {
+                            if (data93 < 0 || isNaN(data93)) {
                               validate115.errors = [
                                 {
                                   instancePath:
@@ -42523,24 +42946,24 @@ function validate115(
                           }
                         }
                       }
-                      var valid58 = _errs239 === errors;
+                      var valid59 = _errs247 === errors;
                     } else {
-                      var valid58 = true;
+                      var valid59 = true;
                     }
-                    if (valid58) {
+                    if (valid59) {
                       if (data.args !== undefined) {
-                        let data90 = data.args;
-                        const _errs241 = errors;
-                        if (errors === _errs241) {
-                          if (Array.isArray(data90)) {
-                            var valid59 = true;
-                            const len9 = data90.length;
-                            for (let i9 = 0; i9 < len9; i9++) {
-                              const _errs243 = errors;
+                        let data94 = data.args;
+                        const _errs249 = errors;
+                        if (errors === _errs249) {
+                          if (Array.isArray(data94)) {
+                            var valid60 = true;
+                            const len10 = data94.length;
+                            for (let i9 = 0; i9 < len10; i9++) {
+                              const _errs251 = errors;
                               if (
-                                !validate96(data90[i9], {
+                                !validate96(data94[i9], {
                                   instancePath: instancePath + "/args/" + i9,
-                                  parentData: data90,
+                                  parentData: data94,
                                   parentDataProperty: i9,
                                   rootData,
                                   dynamicAnchors,
@@ -42552,8 +42975,8 @@ function validate115(
                                     : vErrors.concat(validate96.errors);
                                 errors = vErrors.length;
                               }
-                              var valid59 = _errs243 === errors;
-                              if (!valid59) {
+                              var valid60 = _errs251 === errors;
+                              if (!valid60) {
                                 break;
                               }
                             }
@@ -42570,15 +42993,15 @@ function validate115(
                             return false;
                           }
                         }
-                        var valid58 = _errs241 === errors;
+                        var valid59 = _errs249 === errors;
                       } else {
-                        var valid58 = true;
+                        var valid59 = true;
                       }
-                      if (valid58) {
+                      if (valid59) {
                         if (data.callbacks !== undefined) {
-                          let data92 = data.callbacks;
-                          const _errs244 = errors;
-                          if (!Array.isArray(data92) && data92 !== null) {
+                          let data96 = data.callbacks;
+                          const _errs252 = errors;
+                          if (!Array.isArray(data96) && data96 !== null) {
                             validate115.errors = [
                               {
                                 instancePath: instancePath + "/callbacks",
@@ -42594,19 +43017,19 @@ function validate115(
                             ];
                             return false;
                           }
-                          if (errors === _errs244) {
-                            if (Array.isArray(data92)) {
-                              var valid60 = true;
-                              const len10 = data92.length;
-                              for (let i10 = 0; i10 < len10; i10++) {
-                                let data93 = data92[i10];
-                                const _errs246 = errors;
+                          if (errors === _errs252) {
+                            if (Array.isArray(data96)) {
+                              var valid61 = true;
+                              const len11 = data96.length;
+                              for (let i10 = 0; i10 < len11; i10++) {
+                                let data97 = data96[i10];
+                                const _errs254 = errors;
                                 if (
                                   !(
-                                    typeof data93 == "number" &&
-                                    !(data93 % 1) &&
-                                    !isNaN(data93) &&
-                                    isFinite(data93)
+                                    typeof data97 == "number" &&
+                                    !(data97 % 1) &&
+                                    !isNaN(data97) &&
+                                    isFinite(data97)
                                   )
                                 ) {
                                   validate115.errors = [
@@ -42622,12 +43045,12 @@ function validate115(
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs246) {
+                                if (errors === _errs254) {
                                   if (
-                                    typeof data93 == "number" &&
-                                    isFinite(data93)
+                                    typeof data97 == "number" &&
+                                    isFinite(data97)
                                   ) {
-                                    if (data93 > 4294967295 || isNaN(data93)) {
+                                    if (data97 > 4294967295 || isNaN(data97)) {
                                       validate115.errors = [
                                         {
                                           instancePath:
@@ -42644,7 +43067,7 @@ function validate115(
                                       ];
                                       return false;
                                     } else {
-                                      if (data93 < 0 || isNaN(data93)) {
+                                      if (data97 < 0 || isNaN(data97)) {
                                         validate115.errors = [
                                           {
                                             instancePath:
@@ -42666,27 +43089,27 @@ function validate115(
                                     }
                                   }
                                 }
-                                var valid60 = _errs246 === errors;
-                                if (!valid60) {
+                                var valid61 = _errs254 === errors;
+                                if (!valid61) {
                                   break;
                                 }
                               }
                             }
                           }
-                          var valid58 = _errs244 === errors;
+                          var valid59 = _errs252 === errors;
                         } else {
-                          var valid58 = true;
+                          var valid59 = true;
                         }
-                        if (valid58) {
+                        if (valid59) {
                           if (data.family !== undefined) {
-                            let data94 = data.family;
-                            const _errs248 = errors;
+                            let data98 = data.family;
+                            const _errs256 = errors;
                             if (
                               !(
-                                typeof data94 == "number" &&
-                                !(data94 % 1) &&
-                                !isNaN(data94) &&
-                                isFinite(data94)
+                                typeof data98 == "number" &&
+                                !(data98 % 1) &&
+                                !isNaN(data98) &&
+                                isFinite(data98)
                               )
                             ) {
                               validate115.errors = [
@@ -42701,12 +43124,12 @@ function validate115(
                               ];
                               return false;
                             }
-                            if (errors === _errs248) {
+                            if (errors === _errs256) {
                               if (
-                                typeof data94 == "number" &&
-                                isFinite(data94)
+                                typeof data98 == "number" &&
+                                isFinite(data98)
                               ) {
-                                if (data94 > 4294967295 || isNaN(data94)) {
+                                if (data98 > 4294967295 || isNaN(data98)) {
                                   validate115.errors = [
                                     {
                                       instancePath: instancePath + "/family",
@@ -42722,7 +43145,7 @@ function validate115(
                                   ];
                                   return false;
                                 } else {
-                                  if (data94 < 0 || isNaN(data94)) {
+                                  if (data98 < 0 || isNaN(data98)) {
                                     validate115.errors = [
                                       {
                                         instancePath: instancePath + "/family",
@@ -42738,17 +43161,17 @@ function validate115(
                                 }
                               }
                             }
-                            var valid58 = _errs248 === errors;
+                            var valid59 = _errs256 === errors;
                           } else {
-                            var valid58 = true;
+                            var valid59 = true;
                           }
-                          if (valid58) {
+                          if (valid59) {
                             if (data.keeps_inputs_on_failure !== undefined) {
-                              let data95 = data.keeps_inputs_on_failure;
-                              const _errs250 = errors;
+                              let data99 = data.keeps_inputs_on_failure;
+                              const _errs258 = errors;
                               if (
-                                typeof data95 !== "boolean" &&
-                                data95 !== null
+                                typeof data99 !== "boolean" &&
+                                data99 !== null
                               ) {
                                 validate115.errors = [
                                   {
@@ -42766,19 +43189,19 @@ function validate115(
                                 ];
                                 return false;
                               }
-                              var valid58 = _errs250 === errors;
+                              var valid59 = _errs258 === errors;
                             } else {
-                              var valid58 = true;
+                              var valid59 = true;
                             }
-                            if (valid58) {
+                            if (valid59) {
                               if (data.normal !== undefined) {
-                                let data96 = data.normal;
-                                const _errs252 = errors;
-                                const _errs253 = errors;
-                                let valid61 = false;
-                                const _errs254 = errors;
+                                let data100 = data.normal;
+                                const _errs260 = errors;
+                                const _errs261 = errors;
+                                let valid62 = false;
+                                const _errs262 = errors;
                                 if (
-                                  !validate117(data96, {
+                                  !validate117(data100, {
                                     instancePath: instancePath + "/normal",
                                     parentData: data,
                                     parentDataProperty: "normal",
@@ -42792,15 +43215,15 @@ function validate115(
                                       : vErrors.concat(validate117.errors);
                                   errors = vErrors.length;
                                 }
-                                var _valid19 = _errs254 === errors;
-                                valid61 = valid61 || _valid19;
+                                var _valid19 = _errs262 === errors;
+                                valid62 = valid62 || _valid19;
                                 if (_valid19) {
                                   var props26 = {};
                                   props26.args = true;
                                   props26.to = true;
                                 }
-                                const _errs255 = errors;
-                                if (data96 !== null) {
+                                const _errs263 = errors;
+                                if (data100 !== null) {
                                   const err38 = {
                                     instancePath: instancePath + "/normal",
                                     schemaPath:
@@ -42816,9 +43239,9 @@ function validate115(
                                   }
                                   errors++;
                                 }
-                                var _valid19 = _errs255 === errors;
-                                valid61 = valid61 || _valid19;
-                                if (!valid61) {
+                                var _valid19 = _errs263 === errors;
+                                valid62 = valid62 || _valid19;
+                                if (!valid62) {
                                   const err39 = {
                                     instancePath: instancePath + "/normal",
                                     schemaPath:
@@ -42836,24 +43259,24 @@ function validate115(
                                   validate115.errors = vErrors;
                                   return false;
                                 } else {
-                                  errors = _errs253;
+                                  errors = _errs261;
                                   if (vErrors !== null) {
-                                    if (_errs253) {
-                                      vErrors.length = _errs253;
+                                    if (_errs261) {
+                                      vErrors.length = _errs261;
                                     } else {
                                       vErrors = null;
                                     }
                                   }
                                 }
-                                var valid58 = _errs252 === errors;
+                                var valid59 = _errs260 === errors;
                               } else {
-                                var valid58 = true;
+                                var valid59 = true;
                               }
-                              if (valid58) {
+                              if (valid59) {
                                 if (data.op !== undefined) {
-                                  let data97 = data.op;
-                                  const _errs257 = errors;
-                                  if (typeof data97 !== "string") {
+                                  let data101 = data.op;
+                                  const _errs265 = errors;
+                                  if (typeof data101 !== "string") {
                                     validate115.errors = [
                                       {
                                         instancePath: instancePath + "/op",
@@ -42866,7 +43289,7 @@ function validate115(
                                     ];
                                     return false;
                                   }
-                                  if ("runtime.call" !== data97) {
+                                  if ("runtime.call" !== data101) {
                                     validate115.errors = [
                                       {
                                         instancePath: instancePath + "/op",
@@ -42881,17 +43304,17 @@ function validate115(
                                     ];
                                     return false;
                                   }
-                                  var valid58 = _errs257 === errors;
+                                  var valid59 = _errs265 === errors;
                                 } else {
-                                  var valid58 = true;
+                                  var valid59 = true;
                                 }
-                                if (valid58) {
+                                if (valid59) {
                                   if (data.releases_contents !== undefined) {
-                                    let data98 = data.releases_contents;
-                                    const _errs259 = errors;
+                                    let data102 = data.releases_contents;
+                                    const _errs267 = errors;
                                     if (
-                                      typeof data98 !== "boolean" &&
-                                      data98 !== null
+                                      typeof data102 !== "boolean" &&
+                                      data102 !== null
                                     ) {
                                       validate115.errors = [
                                         {
@@ -42909,19 +43332,19 @@ function validate115(
                                       ];
                                       return false;
                                     }
-                                    var valid58 = _errs259 === errors;
+                                    var valid59 = _errs267 === errors;
                                   } else {
-                                    var valid58 = true;
+                                    var valid59 = true;
                                   }
-                                  if (valid58) {
+                                  if (valid59) {
                                     if (data.request_shapes !== undefined) {
-                                      let data99 = data.request_shapes;
-                                      const _errs261 = errors;
-                                      const _errs262 = errors;
-                                      let valid62 = false;
-                                      const _errs263 = errors;
+                                      let data103 = data.request_shapes;
+                                      const _errs269 = errors;
+                                      const _errs270 = errors;
+                                      let valid63 = false;
+                                      const _errs271 = errors;
                                       if (
-                                        !validate144(data99, {
+                                        !validate144(data103, {
                                           instancePath:
                                             instancePath + "/request_shapes",
                                           parentData: data,
@@ -42938,8 +43361,8 @@ function validate115(
                                               );
                                         errors = vErrors.length;
                                       }
-                                      var _valid20 = _errs263 === errors;
-                                      valid62 = valid62 || _valid20;
+                                      var _valid20 = _errs271 === errors;
+                                      valid63 = valid63 || _valid20;
                                       if (_valid20) {
                                         var props27 = {};
                                         props27.failure = true;
@@ -42947,8 +43370,8 @@ function validate115(
                                         props27.reason = true;
                                         props27.request = true;
                                       }
-                                      const _errs264 = errors;
-                                      if (data99 !== null) {
+                                      const _errs272 = errors;
+                                      if (data103 !== null) {
                                         const err40 = {
                                           instancePath:
                                             instancePath + "/request_shapes",
@@ -42965,9 +43388,9 @@ function validate115(
                                         }
                                         errors++;
                                       }
-                                      var _valid20 = _errs264 === errors;
-                                      valid62 = valid62 || _valid20;
-                                      if (!valid62) {
+                                      var _valid20 = _errs272 === errors;
+                                      valid63 = valid63 || _valid20;
+                                      if (!valid63) {
                                         const err41 = {
                                           instancePath:
                                             instancePath + "/request_shapes",
@@ -42987,22 +43410,22 @@ function validate115(
                                         validate115.errors = vErrors;
                                         return false;
                                       } else {
-                                        errors = _errs262;
+                                        errors = _errs270;
                                         if (vErrors !== null) {
-                                          if (_errs262) {
-                                            vErrors.length = _errs262;
+                                          if (_errs270) {
+                                            vErrors.length = _errs270;
                                           } else {
                                             vErrors = null;
                                           }
                                         }
                                       }
-                                      var valid58 = _errs261 === errors;
+                                      var valid59 = _errs269 === errors;
                                     } else {
-                                      var valid58 = true;
+                                      var valid59 = true;
                                     }
-                                    if (valid58) {
+                                    if (valid59) {
                                       if (data.result !== undefined) {
-                                        const _errs266 = errors;
+                                        const _errs274 = errors;
                                         if (
                                           !validate146(data.result, {
                                             instancePath:
@@ -43021,21 +43444,21 @@ function validate115(
                                                 );
                                           errors = vErrors.length;
                                         }
-                                        var valid58 = _errs266 === errors;
+                                        var valid59 = _errs274 === errors;
                                       } else {
-                                        var valid58 = true;
+                                        var valid59 = true;
                                       }
-                                      if (valid58) {
+                                      if (valid59) {
                                         if (
                                           data.result_member_shapes !==
                                           undefined
                                         ) {
-                                          let data101 =
+                                          let data105 =
                                             data.result_member_shapes;
-                                          const _errs267 = errors;
+                                          const _errs275 = errors;
                                           if (
-                                            !Array.isArray(data101) &&
-                                            data101 !== null
+                                            !Array.isArray(data105) &&
+                                            data105 !== null
                                           ) {
                                             validate115.errors = [
                                               {
@@ -43055,26 +43478,26 @@ function validate115(
                                             ];
                                             return false;
                                           }
-                                          if (errors === _errs267) {
-                                            if (Array.isArray(data101)) {
-                                              var valid63 = true;
-                                              const len11 = data101.length;
+                                          if (errors === _errs275) {
+                                            if (Array.isArray(data105)) {
+                                              var valid64 = true;
+                                              const len12 = data105.length;
                                               for (
                                                 let i11 = 0;
-                                                i11 < len11;
+                                                i11 < len12;
                                                 i11++
                                               ) {
-                                                let data102 = data101[i11];
-                                                const _errs269 = errors;
+                                                let data106 = data105[i11];
+                                                const _errs277 = errors;
                                                 if (
                                                   !(
-                                                    typeof data102 ==
+                                                    typeof data106 ==
                                                       "number" &&
-                                                    !(data102 % 1) &&
-                                                    !isNaN(data102) &&
-                                                    isFinite(data102)
+                                                    !(data106 % 1) &&
+                                                    !isNaN(data106) &&
+                                                    isFinite(data106)
                                                   ) &&
-                                                  data102 !== null
+                                                  data106 !== null
                                                 ) {
                                                   validate115.errors = [
                                                     {
@@ -43097,15 +43520,15 @@ function validate115(
                                                   ];
                                                   return false;
                                                 }
-                                                if (errors === _errs269) {
+                                                if (errors === _errs277) {
                                                   if (
-                                                    typeof data102 ==
+                                                    typeof data106 ==
                                                       "number" &&
-                                                    isFinite(data102)
+                                                    isFinite(data106)
                                                   ) {
                                                     if (
-                                                      data102 > 4294967295 ||
-                                                      isNaN(data102)
+                                                      data106 > 4294967295 ||
+                                                      isNaN(data106)
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -43127,8 +43550,8 @@ function validate115(
                                                       return false;
                                                     } else {
                                                       if (
-                                                        data102 < 0 ||
-                                                        isNaN(data102)
+                                                        data106 < 0 ||
+                                                        isNaN(data106)
                                                       ) {
                                                         validate115.errors = [
                                                           {
@@ -43152,30 +43575,30 @@ function validate115(
                                                     }
                                                   }
                                                 }
-                                                var valid63 =
-                                                  _errs269 === errors;
-                                                if (!valid63) {
+                                                var valid64 =
+                                                  _errs277 === errors;
+                                                if (!valid64) {
                                                   break;
                                                 }
                                               }
                                             }
                                           }
-                                          var valid58 = _errs267 === errors;
+                                          var valid59 = _errs275 === errors;
                                         } else {
-                                          var valid58 = true;
+                                          var valid59 = true;
                                         }
-                                        if (valid58) {
+                                        if (valid59) {
                                           if (data.result_shape !== undefined) {
-                                            let data103 = data.result_shape;
-                                            const _errs271 = errors;
+                                            let data107 = data.result_shape;
+                                            const _errs279 = errors;
                                             if (
                                               !(
-                                                typeof data103 == "number" &&
-                                                !(data103 % 1) &&
-                                                !isNaN(data103) &&
-                                                isFinite(data103)
+                                                typeof data107 == "number" &&
+                                                !(data107 % 1) &&
+                                                !isNaN(data107) &&
+                                                isFinite(data107)
                                               ) &&
-                                              data103 !== null
+                                              data107 !== null
                                             ) {
                                               validate115.errors = [
                                                 {
@@ -43196,14 +43619,14 @@ function validate115(
                                               ];
                                               return false;
                                             }
-                                            if (errors === _errs271) {
+                                            if (errors === _errs279) {
                                               if (
-                                                typeof data103 == "number" &&
-                                                isFinite(data103)
+                                                typeof data107 == "number" &&
+                                                isFinite(data107)
                                               ) {
                                                 if (
-                                                  data103 > 4294967295 ||
-                                                  isNaN(data103)
+                                                  data107 > 4294967295 ||
+                                                  isNaN(data107)
                                                 ) {
                                                   validate115.errors = [
                                                     {
@@ -43224,8 +43647,8 @@ function validate115(
                                                   return false;
                                                 } else {
                                                   if (
-                                                    data103 < 0 ||
-                                                    isNaN(data103)
+                                                    data107 < 0 ||
+                                                    isNaN(data107)
                                                   ) {
                                                     validate115.errors = [
                                                       {
@@ -43247,21 +43670,21 @@ function validate115(
                                                 }
                                               }
                                             }
-                                            var valid58 = _errs271 === errors;
+                                            var valid59 = _errs279 === errors;
                                           } else {
-                                            var valid58 = true;
+                                            var valid59 = true;
                                           }
-                                          if (valid58) {
+                                          if (valid59) {
                                             if (
                                               data.shared_payload_type !==
                                               undefined
                                             ) {
-                                              let data104 =
+                                              let data108 =
                                                 data.shared_payload_type;
-                                              const _errs273 = errors;
+                                              const _errs281 = errors;
                                               if (
-                                                typeof data104 !== "string" &&
-                                                data104 !== null
+                                                typeof data108 !== "string" &&
+                                                data108 !== null
                                               ) {
                                                 validate115.errors = [
                                                   {
@@ -43283,25 +43706,25 @@ function validate115(
                                                 ];
                                                 return false;
                                               }
-                                              var valid58 = _errs273 === errors;
+                                              var valid59 = _errs281 === errors;
                                             } else {
-                                              var valid58 = true;
+                                              var valid59 = true;
                                             }
-                                            if (valid58) {
+                                            if (valid59) {
                                               if (
                                                 data.structural !== undefined
                                               ) {
-                                                let data105 = data.structural;
-                                                const _errs275 = errors;
+                                                let data109 = data.structural;
+                                                const _errs283 = errors;
                                                 if (
                                                   !(
-                                                    typeof data105 ==
+                                                    typeof data109 ==
                                                       "number" &&
-                                                    !(data105 % 1) &&
-                                                    !isNaN(data105) &&
-                                                    isFinite(data105)
+                                                    !(data109 % 1) &&
+                                                    !isNaN(data109) &&
+                                                    isFinite(data109)
                                                   ) &&
-                                                  data105 !== null
+                                                  data109 !== null
                                                 ) {
                                                   validate115.errors = [
                                                     {
@@ -43322,15 +43745,15 @@ function validate115(
                                                   ];
                                                   return false;
                                                 }
-                                                if (errors === _errs275) {
+                                                if (errors === _errs283) {
                                                   if (
-                                                    typeof data105 ==
+                                                    typeof data109 ==
                                                       "number" &&
-                                                    isFinite(data105)
+                                                    isFinite(data109)
                                                   ) {
                                                     if (
-                                                      data105 > 4294967295 ||
-                                                      isNaN(data105)
+                                                      data109 > 4294967295 ||
+                                                      isNaN(data109)
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -43351,8 +43774,8 @@ function validate115(
                                                       return false;
                                                     } else {
                                                       if (
-                                                        data105 < 0 ||
-                                                        isNaN(data105)
+                                                        data109 < 0 ||
+                                                        isNaN(data109)
                                                       ) {
                                                         validate115.errors = [
                                                           {
@@ -43375,20 +43798,20 @@ function validate115(
                                                     }
                                                   }
                                                 }
-                                                var valid58 =
-                                                  _errs275 === errors;
+                                                var valid59 =
+                                                  _errs283 === errors;
                                               } else {
-                                                var valid58 = true;
+                                                var valid59 = true;
                                               }
-                                              if (valid58) {
+                                              if (valid59) {
                                                 if (data.unwind !== undefined) {
-                                                  let data106 = data.unwind;
-                                                  const _errs277 = errors;
-                                                  const _errs278 = errors;
-                                                  let valid64 = false;
-                                                  const _errs279 = errors;
+                                                  let data110 = data.unwind;
+                                                  const _errs285 = errors;
+                                                  const _errs286 = errors;
+                                                  let valid65 = false;
+                                                  const _errs287 = errors;
                                                   if (
-                                                    !validate117(data106, {
+                                                    !validate117(data110, {
                                                       instancePath:
                                                         instancePath +
                                                         "/unwind",
@@ -43408,15 +43831,15 @@ function validate115(
                                                     errors = vErrors.length;
                                                   }
                                                   var _valid21 =
-                                                    _errs279 === errors;
-                                                  valid64 = valid64 || _valid21;
+                                                    _errs287 === errors;
+                                                  valid65 = valid65 || _valid21;
                                                   if (_valid21) {
                                                     var props29 = {};
                                                     props29.args = true;
                                                     props29.to = true;
                                                   }
-                                                  const _errs280 = errors;
-                                                  if (data106 !== null) {
+                                                  const _errs288 = errors;
+                                                  if (data110 !== null) {
                                                     const err42 = {
                                                       instancePath:
                                                         instancePath +
@@ -43435,9 +43858,9 @@ function validate115(
                                                     errors++;
                                                   }
                                                   var _valid21 =
-                                                    _errs280 === errors;
-                                                  valid64 = valid64 || _valid21;
-                                                  if (!valid64) {
+                                                    _errs288 === errors;
+                                                  valid65 = valid65 || _valid21;
+                                                  if (!valid65) {
                                                     const err43 = {
                                                       instancePath:
                                                         instancePath +
@@ -43459,34 +43882,34 @@ function validate115(
                                                       vErrors;
                                                     return false;
                                                   } else {
-                                                    errors = _errs278;
+                                                    errors = _errs286;
                                                     if (vErrors !== null) {
-                                                      if (_errs278) {
+                                                      if (_errs286) {
                                                         vErrors.length =
-                                                          _errs278;
+                                                          _errs286;
                                                       } else {
                                                         vErrors = null;
                                                       }
                                                     }
                                                   }
-                                                  var valid58 =
-                                                    _errs277 === errors;
+                                                  var valid59 =
+                                                    _errs285 === errors;
                                                 } else {
-                                                  var valid58 = true;
+                                                  var valid59 = true;
                                                 }
-                                                if (valid58) {
+                                                if (valid59) {
                                                   if (
                                                     data.variant_result_shapes !==
                                                     undefined
                                                   ) {
-                                                    let data107 =
+                                                    let data111 =
                                                       data.variant_result_shapes;
-                                                    const _errs282 = errors;
-                                                    const _errs283 = errors;
-                                                    let valid65 = false;
-                                                    const _errs284 = errors;
+                                                    const _errs290 = errors;
+                                                    const _errs291 = errors;
+                                                    let valid66 = false;
+                                                    const _errs292 = errors;
                                                     if (
-                                                      !validate183(data107, {
+                                                      !validate183(data111, {
                                                         instancePath:
                                                           instancePath +
                                                           "/variant_result_shapes",
@@ -43506,16 +43929,16 @@ function validate115(
                                                       errors = vErrors.length;
                                                     }
                                                     var _valid22 =
-                                                      _errs284 === errors;
-                                                    valid65 =
-                                                      valid65 || _valid22;
+                                                      _errs292 === errors;
+                                                    valid66 =
+                                                      valid66 || _valid22;
                                                     if (_valid22) {
                                                       var props30 = {};
                                                       props30.error = true;
                                                       props30.error_len = true;
                                                     }
-                                                    const _errs285 = errors;
-                                                    if (data107 !== null) {
+                                                    const _errs293 = errors;
+                                                    if (data111 !== null) {
                                                       const err44 = {
                                                         instancePath:
                                                           instancePath +
@@ -43536,10 +43959,10 @@ function validate115(
                                                       errors++;
                                                     }
                                                     var _valid22 =
-                                                      _errs285 === errors;
-                                                    valid65 =
-                                                      valid65 || _valid22;
-                                                    if (!valid65) {
+                                                      _errs293 === errors;
+                                                    valid66 =
+                                                      valid66 || _valid22;
+                                                    if (!valid66) {
                                                       const err45 = {
                                                         instancePath:
                                                           instancePath +
@@ -43561,20 +43984,20 @@ function validate115(
                                                         vErrors;
                                                       return false;
                                                     } else {
-                                                      errors = _errs283;
+                                                      errors = _errs291;
                                                       if (vErrors !== null) {
-                                                        if (_errs283) {
+                                                        if (_errs291) {
                                                           vErrors.length =
-                                                            _errs283;
+                                                            _errs291;
                                                         } else {
                                                           vErrors = null;
                                                         }
                                                       }
                                                     }
-                                                    var valid58 =
-                                                      _errs282 === errors;
+                                                    var valid59 =
+                                                      _errs290 === errors;
                                                   } else {
-                                                    var valid58 = true;
+                                                    var valid59 = true;
                                                   }
                                                 }
                                               }
@@ -43625,8 +44048,8 @@ function validate115(
                 props2.variant_result_shapes = true;
               }
             } else if (tag0 === "extern.call") {
-              const _errs287 = errors;
-              if (errors === _errs287) {
+              const _errs295 = errors;
+              if (errors === _errs295) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing14;
                   if (
@@ -43648,16 +44071,16 @@ function validate115(
                     return false;
                   } else {
                     if (data.aggregate_result_shape !== undefined) {
-                      let data108 = data.aggregate_result_shape;
-                      const _errs289 = errors;
+                      let data112 = data.aggregate_result_shape;
+                      const _errs297 = errors;
                       if (
                         !(
-                          typeof data108 == "number" &&
-                          !(data108 % 1) &&
-                          !isNaN(data108) &&
-                          isFinite(data108)
+                          typeof data112 == "number" &&
+                          !(data112 % 1) &&
+                          !isNaN(data112) &&
+                          isFinite(data112)
                         ) &&
-                        data108 !== null
+                        data112 !== null
                       ) {
                         validate115.errors = [
                           {
@@ -43675,9 +44098,9 @@ function validate115(
                         ];
                         return false;
                       }
-                      if (errors === _errs289) {
-                        if (typeof data108 == "number" && isFinite(data108)) {
-                          if (data108 > 4294967295 || isNaN(data108)) {
+                      if (errors === _errs297) {
+                        if (typeof data112 == "number" && isFinite(data112)) {
+                          if (data112 > 4294967295 || isNaN(data112)) {
                             validate115.errors = [
                               {
                                 instancePath:
@@ -43691,7 +44114,7 @@ function validate115(
                             ];
                             return false;
                           } else {
-                            if (data108 < 0 || isNaN(data108)) {
+                            if (data112 < 0 || isNaN(data112)) {
                               validate115.errors = [
                                 {
                                   instancePath:
@@ -43708,24 +44131,24 @@ function validate115(
                           }
                         }
                       }
-                      var valid67 = _errs289 === errors;
+                      var valid68 = _errs297 === errors;
                     } else {
-                      var valid67 = true;
+                      var valid68 = true;
                     }
-                    if (valid67) {
+                    if (valid68) {
                       if (data.args !== undefined) {
-                        let data109 = data.args;
-                        const _errs291 = errors;
-                        if (errors === _errs291) {
-                          if (Array.isArray(data109)) {
-                            var valid68 = true;
-                            const len12 = data109.length;
-                            for (let i12 = 0; i12 < len12; i12++) {
-                              const _errs293 = errors;
+                        let data113 = data.args;
+                        const _errs299 = errors;
+                        if (errors === _errs299) {
+                          if (Array.isArray(data113)) {
+                            var valid69 = true;
+                            const len13 = data113.length;
+                            for (let i12 = 0; i12 < len13; i12++) {
+                              const _errs301 = errors;
                               if (
-                                !validate96(data109[i12], {
+                                !validate96(data113[i12], {
                                   instancePath: instancePath + "/args/" + i12,
-                                  parentData: data109,
+                                  parentData: data113,
                                   parentDataProperty: i12,
                                   rootData,
                                   dynamicAnchors,
@@ -43737,8 +44160,8 @@ function validate115(
                                     : vErrors.concat(validate96.errors);
                                 errors = vErrors.length;
                               }
-                              var valid68 = _errs293 === errors;
-                              if (!valid68) {
+                              var valid69 = _errs301 === errors;
+                              if (!valid69) {
                                 break;
                               }
                             }
@@ -43755,20 +44178,20 @@ function validate115(
                             return false;
                           }
                         }
-                        var valid67 = _errs291 === errors;
+                        var valid68 = _errs299 === errors;
                       } else {
-                        var valid67 = true;
+                        var valid68 = true;
                       }
-                      if (valid67) {
+                      if (valid68) {
                         if (data.extern !== undefined) {
-                          let data111 = data.extern;
-                          const _errs294 = errors;
+                          let data115 = data.extern;
+                          const _errs302 = errors;
                           if (
                             !(
-                              typeof data111 == "number" &&
-                              !(data111 % 1) &&
-                              !isNaN(data111) &&
-                              isFinite(data111)
+                              typeof data115 == "number" &&
+                              !(data115 % 1) &&
+                              !isNaN(data115) &&
+                              isFinite(data115)
                             )
                           ) {
                             validate115.errors = [
@@ -43782,12 +44205,12 @@ function validate115(
                             ];
                             return false;
                           }
-                          if (errors === _errs294) {
+                          if (errors === _errs302) {
                             if (
-                              typeof data111 == "number" &&
-                              isFinite(data111)
+                              typeof data115 == "number" &&
+                              isFinite(data115)
                             ) {
-                              if (data111 > 4294967295 || isNaN(data111)) {
+                              if (data115 > 4294967295 || isNaN(data115)) {
                                 validate115.errors = [
                                   {
                                     instancePath: instancePath + "/extern",
@@ -43803,7 +44226,7 @@ function validate115(
                                 ];
                                 return false;
                               } else {
-                                if (data111 < 0 || isNaN(data111)) {
+                                if (data115 < 0 || isNaN(data115)) {
                                   validate115.errors = [
                                     {
                                       instancePath: instancePath + "/extern",
@@ -43819,19 +44242,19 @@ function validate115(
                               }
                             }
                           }
-                          var valid67 = _errs294 === errors;
+                          var valid68 = _errs302 === errors;
                         } else {
-                          var valid67 = true;
+                          var valid68 = true;
                         }
-                        if (valid67) {
+                        if (valid68) {
                           if (data.normal !== undefined) {
-                            let data112 = data.normal;
-                            const _errs296 = errors;
-                            const _errs297 = errors;
-                            let valid69 = false;
-                            const _errs298 = errors;
+                            let data116 = data.normal;
+                            const _errs304 = errors;
+                            const _errs305 = errors;
+                            let valid70 = false;
+                            const _errs306 = errors;
                             if (
-                              !validate117(data112, {
+                              !validate117(data116, {
                                 instancePath: instancePath + "/normal",
                                 parentData: data,
                                 parentDataProperty: "normal",
@@ -43845,15 +44268,15 @@ function validate115(
                                   : vErrors.concat(validate117.errors);
                               errors = vErrors.length;
                             }
-                            var _valid23 = _errs298 === errors;
-                            valid69 = valid69 || _valid23;
+                            var _valid23 = _errs306 === errors;
+                            valid70 = valid70 || _valid23;
                             if (_valid23) {
                               var props31 = {};
                               props31.args = true;
                               props31.to = true;
                             }
-                            const _errs299 = errors;
-                            if (data112 !== null) {
+                            const _errs307 = errors;
+                            if (data116 !== null) {
                               const err46 = {
                                 instancePath: instancePath + "/normal",
                                 schemaPath:
@@ -43869,9 +44292,9 @@ function validate115(
                               }
                               errors++;
                             }
-                            var _valid23 = _errs299 === errors;
-                            valid69 = valid69 || _valid23;
-                            if (!valid69) {
+                            var _valid23 = _errs307 === errors;
+                            valid70 = valid70 || _valid23;
+                            if (!valid70) {
                               const err47 = {
                                 instancePath: instancePath + "/normal",
                                 schemaPath:
@@ -43889,24 +44312,24 @@ function validate115(
                               validate115.errors = vErrors;
                               return false;
                             } else {
-                              errors = _errs297;
+                              errors = _errs305;
                               if (vErrors !== null) {
-                                if (_errs297) {
-                                  vErrors.length = _errs297;
+                                if (_errs305) {
+                                  vErrors.length = _errs305;
                                 } else {
                                   vErrors = null;
                                 }
                               }
                             }
-                            var valid67 = _errs296 === errors;
+                            var valid68 = _errs304 === errors;
                           } else {
-                            var valid67 = true;
+                            var valid68 = true;
                           }
-                          if (valid67) {
+                          if (valid68) {
                             if (data.op !== undefined) {
-                              let data113 = data.op;
-                              const _errs301 = errors;
-                              if (typeof data113 !== "string") {
+                              let data117 = data.op;
+                              const _errs309 = errors;
+                              if (typeof data117 !== "string") {
                                 validate115.errors = [
                                   {
                                     instancePath: instancePath + "/op",
@@ -43918,7 +44341,7 @@ function validate115(
                                 ];
                                 return false;
                               }
-                              if ("extern.call" !== data113) {
+                              if ("extern.call" !== data117) {
                                 validate115.errors = [
                                   {
                                     instancePath: instancePath + "/op",
@@ -43931,19 +44354,19 @@ function validate115(
                                 ];
                                 return false;
                               }
-                              var valid67 = _errs301 === errors;
+                              var valid68 = _errs309 === errors;
                             } else {
-                              var valid67 = true;
+                              var valid68 = true;
                             }
-                            if (valid67) {
+                            if (valid68) {
                               if (data.request_shapes !== undefined) {
-                                let data114 = data.request_shapes;
-                                const _errs303 = errors;
-                                const _errs304 = errors;
-                                let valid70 = false;
-                                const _errs305 = errors;
+                                let data118 = data.request_shapes;
+                                const _errs311 = errors;
+                                const _errs312 = errors;
+                                let valid71 = false;
+                                const _errs313 = errors;
                                 if (
-                                  !validate144(data114, {
+                                  !validate144(data118, {
                                     instancePath:
                                       instancePath + "/request_shapes",
                                     parentData: data,
@@ -43958,8 +44381,8 @@ function validate115(
                                       : vErrors.concat(validate144.errors);
                                   errors = vErrors.length;
                                 }
-                                var _valid24 = _errs305 === errors;
-                                valid70 = valid70 || _valid24;
+                                var _valid24 = _errs313 === errors;
+                                valid71 = valid71 || _valid24;
                                 if (_valid24) {
                                   var props32 = {};
                                   props32.failure = true;
@@ -43967,8 +44390,8 @@ function validate115(
                                   props32.reason = true;
                                   props32.request = true;
                                 }
-                                const _errs306 = errors;
-                                if (data114 !== null) {
+                                const _errs314 = errors;
+                                if (data118 !== null) {
                                   const err48 = {
                                     instancePath:
                                       instancePath + "/request_shapes",
@@ -43985,9 +44408,9 @@ function validate115(
                                   }
                                   errors++;
                                 }
-                                var _valid24 = _errs306 === errors;
-                                valid70 = valid70 || _valid24;
-                                if (!valid70) {
+                                var _valid24 = _errs314 === errors;
+                                valid71 = valid71 || _valid24;
+                                if (!valid71) {
                                   const err49 = {
                                     instancePath:
                                       instancePath + "/request_shapes",
@@ -44006,22 +44429,22 @@ function validate115(
                                   validate115.errors = vErrors;
                                   return false;
                                 } else {
-                                  errors = _errs304;
+                                  errors = _errs312;
                                   if (vErrors !== null) {
-                                    if (_errs304) {
-                                      vErrors.length = _errs304;
+                                    if (_errs312) {
+                                      vErrors.length = _errs312;
                                     } else {
                                       vErrors = null;
                                     }
                                   }
                                 }
-                                var valid67 = _errs303 === errors;
+                                var valid68 = _errs311 === errors;
                               } else {
-                                var valid67 = true;
+                                var valid68 = true;
                               }
-                              if (valid67) {
+                              if (valid68) {
                                 if (data.result !== undefined) {
-                                  const _errs308 = errors;
+                                  const _errs316 = errors;
                                   if (
                                     !validate146(data.result, {
                                       instancePath: instancePath + "/result",
@@ -44037,22 +44460,22 @@ function validate115(
                                         : vErrors.concat(validate146.errors);
                                     errors = vErrors.length;
                                   }
-                                  var valid67 = _errs308 === errors;
+                                  var valid68 = _errs316 === errors;
                                 } else {
-                                  var valid67 = true;
+                                  var valid68 = true;
                                 }
-                                if (valid67) {
+                                if (valid68) {
                                   if (data.result_resource !== undefined) {
-                                    let data116 = data.result_resource;
-                                    const _errs309 = errors;
+                                    let data120 = data.result_resource;
+                                    const _errs317 = errors;
                                     if (
                                       !(
-                                        typeof data116 == "number" &&
-                                        !(data116 % 1) &&
-                                        !isNaN(data116) &&
-                                        isFinite(data116)
+                                        typeof data120 == "number" &&
+                                        !(data120 % 1) &&
+                                        !isNaN(data120) &&
+                                        isFinite(data120)
                                       ) &&
-                                      data116 !== null
+                                      data120 !== null
                                     ) {
                                       validate115.errors = [
                                         {
@@ -44070,14 +44493,14 @@ function validate115(
                                       ];
                                       return false;
                                     }
-                                    if (errors === _errs309) {
+                                    if (errors === _errs317) {
                                       if (
-                                        typeof data116 == "number" &&
-                                        isFinite(data116)
+                                        typeof data120 == "number" &&
+                                        isFinite(data120)
                                       ) {
                                         if (
-                                          data116 > 4294967295 ||
-                                          isNaN(data116)
+                                          data120 > 4294967295 ||
+                                          isNaN(data120)
                                         ) {
                                           validate115.errors = [
                                             {
@@ -44096,7 +44519,7 @@ function validate115(
                                           ];
                                           return false;
                                         } else {
-                                          if (data116 < 0 || isNaN(data116)) {
+                                          if (data120 < 0 || isNaN(data120)) {
                                             validate115.errors = [
                                               {
                                                 instancePath:
@@ -44117,22 +44540,22 @@ function validate115(
                                         }
                                       }
                                     }
-                                    var valid67 = _errs309 === errors;
+                                    var valid68 = _errs317 === errors;
                                   } else {
-                                    var valid67 = true;
+                                    var valid68 = true;
                                   }
-                                  if (valid67) {
+                                  if (valid68) {
                                     if (data.result_shape !== undefined) {
-                                      let data117 = data.result_shape;
-                                      const _errs311 = errors;
+                                      let data121 = data.result_shape;
+                                      const _errs319 = errors;
                                       if (
                                         !(
-                                          typeof data117 == "number" &&
-                                          !(data117 % 1) &&
-                                          !isNaN(data117) &&
-                                          isFinite(data117)
+                                          typeof data121 == "number" &&
+                                          !(data121 % 1) &&
+                                          !isNaN(data121) &&
+                                          isFinite(data121)
                                         ) &&
-                                        data117 !== null
+                                        data121 !== null
                                       ) {
                                         validate115.errors = [
                                           {
@@ -44150,14 +44573,14 @@ function validate115(
                                         ];
                                         return false;
                                       }
-                                      if (errors === _errs311) {
+                                      if (errors === _errs319) {
                                         if (
-                                          typeof data117 == "number" &&
-                                          isFinite(data117)
+                                          typeof data121 == "number" &&
+                                          isFinite(data121)
                                         ) {
                                           if (
-                                            data117 > 4294967295 ||
-                                            isNaN(data117)
+                                            data121 > 4294967295 ||
+                                            isNaN(data121)
                                           ) {
                                             validate115.errors = [
                                               {
@@ -44177,7 +44600,7 @@ function validate115(
                                             ];
                                             return false;
                                           } else {
-                                            if (data117 < 0 || isNaN(data117)) {
+                                            if (data121 < 0 || isNaN(data121)) {
                                               validate115.errors = [
                                                 {
                                                   instancePath:
@@ -44198,19 +44621,19 @@ function validate115(
                                           }
                                         }
                                       }
-                                      var valid67 = _errs311 === errors;
+                                      var valid68 = _errs319 === errors;
                                     } else {
-                                      var valid67 = true;
+                                      var valid68 = true;
                                     }
-                                    if (valid67) {
+                                    if (valid68) {
                                       if (data.unwind !== undefined) {
-                                        let data118 = data.unwind;
-                                        const _errs313 = errors;
-                                        const _errs314 = errors;
-                                        let valid71 = false;
-                                        const _errs315 = errors;
+                                        let data122 = data.unwind;
+                                        const _errs321 = errors;
+                                        const _errs322 = errors;
+                                        let valid72 = false;
+                                        const _errs323 = errors;
                                         if (
-                                          !validate117(data118, {
+                                          !validate117(data122, {
                                             instancePath:
                                               instancePath + "/unwind",
                                             parentData: data,
@@ -44227,15 +44650,15 @@ function validate115(
                                                 );
                                           errors = vErrors.length;
                                         }
-                                        var _valid25 = _errs315 === errors;
-                                        valid71 = valid71 || _valid25;
+                                        var _valid25 = _errs323 === errors;
+                                        valid72 = valid72 || _valid25;
                                         if (_valid25) {
                                           var props34 = {};
                                           props34.args = true;
                                           props34.to = true;
                                         }
-                                        const _errs316 = errors;
-                                        if (data118 !== null) {
+                                        const _errs324 = errors;
+                                        if (data122 !== null) {
                                           const err50 = {
                                             instancePath:
                                               instancePath + "/unwind",
@@ -44252,9 +44675,9 @@ function validate115(
                                           }
                                           errors++;
                                         }
-                                        var _valid25 = _errs316 === errors;
-                                        valid71 = valid71 || _valid25;
-                                        if (!valid71) {
+                                        var _valid25 = _errs324 === errors;
+                                        valid72 = valid72 || _valid25;
+                                        if (!valid72) {
                                           const err51 = {
                                             instancePath:
                                               instancePath + "/unwind",
@@ -44274,18 +44697,18 @@ function validate115(
                                           validate115.errors = vErrors;
                                           return false;
                                         } else {
-                                          errors = _errs314;
+                                          errors = _errs322;
                                           if (vErrors !== null) {
-                                            if (_errs314) {
-                                              vErrors.length = _errs314;
+                                            if (_errs322) {
+                                              vErrors.length = _errs322;
                                             } else {
                                               vErrors = null;
                                             }
                                           }
                                         }
-                                        var valid67 = _errs313 === errors;
+                                        var valid68 = _errs321 === errors;
                                       } else {
-                                        var valid67 = true;
+                                        var valid68 = true;
                                       }
                                     }
                                   }
@@ -44324,8 +44747,8 @@ function validate115(
                 props2.unwind = true;
               }
             } else if (tag0 === "actor.call") {
-              const _errs318 = errors;
-              if (errors === _errs318) {
+              const _errs326 = errors;
+              if (errors === _errs326) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing15;
                   if (
@@ -44347,18 +44770,18 @@ function validate115(
                     return false;
                   } else {
                     if (data.args !== undefined) {
-                      let data119 = data.args;
-                      const _errs320 = errors;
-                      if (errors === _errs320) {
-                        if (Array.isArray(data119)) {
-                          var valid74 = true;
-                          const len13 = data119.length;
-                          for (let i13 = 0; i13 < len13; i13++) {
-                            const _errs322 = errors;
+                      let data123 = data.args;
+                      const _errs328 = errors;
+                      if (errors === _errs328) {
+                        if (Array.isArray(data123)) {
+                          var valid75 = true;
+                          const len14 = data123.length;
+                          for (let i13 = 0; i13 < len14; i13++) {
+                            const _errs330 = errors;
                             if (
-                              !validate96(data119[i13], {
+                              !validate96(data123[i13], {
                                 instancePath: instancePath + "/args/" + i13,
-                                parentData: data119,
+                                parentData: data123,
                                 parentDataProperty: i13,
                                 rootData,
                                 dynamicAnchors,
@@ -44370,8 +44793,8 @@ function validate115(
                                   : vErrors.concat(validate96.errors);
                               errors = vErrors.length;
                             }
-                            var valid74 = _errs322 === errors;
-                            if (!valid74) {
+                            var valid75 = _errs330 === errors;
+                            if (!valid75) {
                               break;
                             }
                           }
@@ -44388,22 +44811,22 @@ function validate115(
                           return false;
                         }
                       }
-                      var valid73 = _errs320 === errors;
+                      var valid74 = _errs328 === errors;
                     } else {
-                      var valid73 = true;
+                      var valid74 = true;
                     }
-                    if (valid73) {
+                    if (valid74) {
                       if (data.error_shape !== undefined) {
-                        let data121 = data.error_shape;
-                        const _errs323 = errors;
+                        let data125 = data.error_shape;
+                        const _errs331 = errors;
                         if (
                           !(
-                            typeof data121 == "number" &&
-                            !(data121 % 1) &&
-                            !isNaN(data121) &&
-                            isFinite(data121)
+                            typeof data125 == "number" &&
+                            !(data125 % 1) &&
+                            !isNaN(data125) &&
+                            isFinite(data125)
                           ) &&
-                          data121 !== null
+                          data125 !== null
                         ) {
                           validate115.errors = [
                             {
@@ -44420,9 +44843,9 @@ function validate115(
                           ];
                           return false;
                         }
-                        if (errors === _errs323) {
-                          if (typeof data121 == "number" && isFinite(data121)) {
-                            if (data121 > 4294967295 || isNaN(data121)) {
+                        if (errors === _errs331) {
+                          if (typeof data125 == "number" && isFinite(data125)) {
+                            if (data125 > 4294967295 || isNaN(data125)) {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/error_shape",
@@ -44438,7 +44861,7 @@ function validate115(
                               ];
                               return false;
                             } else {
-                              if (data121 < 0 || isNaN(data121)) {
+                              if (data125 < 0 || isNaN(data125)) {
                                 validate115.errors = [
                                   {
                                     instancePath: instancePath + "/error_shape",
@@ -44454,19 +44877,19 @@ function validate115(
                             }
                           }
                         }
-                        var valid73 = _errs323 === errors;
+                        var valid74 = _errs331 === errors;
                       } else {
-                        var valid73 = true;
+                        var valid74 = true;
                       }
-                      if (valid73) {
+                      if (valid74) {
                         if (data.normal !== undefined) {
-                          let data122 = data.normal;
-                          const _errs325 = errors;
-                          const _errs326 = errors;
-                          let valid75 = false;
-                          const _errs327 = errors;
+                          let data126 = data.normal;
+                          const _errs333 = errors;
+                          const _errs334 = errors;
+                          let valid76 = false;
+                          const _errs335 = errors;
                           if (
-                            !validate117(data122, {
+                            !validate117(data126, {
                               instancePath: instancePath + "/normal",
                               parentData: data,
                               parentDataProperty: "normal",
@@ -44480,15 +44903,15 @@ function validate115(
                                 : vErrors.concat(validate117.errors);
                             errors = vErrors.length;
                           }
-                          var _valid26 = _errs327 === errors;
-                          valid75 = valid75 || _valid26;
+                          var _valid26 = _errs335 === errors;
+                          valid76 = valid76 || _valid26;
                           if (_valid26) {
                             var props35 = {};
                             props35.args = true;
                             props35.to = true;
                           }
-                          const _errs328 = errors;
-                          if (data122 !== null) {
+                          const _errs336 = errors;
+                          if (data126 !== null) {
                             const err52 = {
                               instancePath: instancePath + "/normal",
                               schemaPath:
@@ -44504,9 +44927,9 @@ function validate115(
                             }
                             errors++;
                           }
-                          var _valid26 = _errs328 === errors;
-                          valid75 = valid75 || _valid26;
-                          if (!valid75) {
+                          var _valid26 = _errs336 === errors;
+                          valid76 = valid76 || _valid26;
+                          if (!valid76) {
                             const err53 = {
                               instancePath: instancePath + "/normal",
                               schemaPath: "#/oneOf/15/properties/normal/anyOf",
@@ -44523,24 +44946,24 @@ function validate115(
                             validate115.errors = vErrors;
                             return false;
                           } else {
-                            errors = _errs326;
+                            errors = _errs334;
                             if (vErrors !== null) {
-                              if (_errs326) {
-                                vErrors.length = _errs326;
+                              if (_errs334) {
+                                vErrors.length = _errs334;
                               } else {
                                 vErrors = null;
                               }
                             }
                           }
-                          var valid73 = _errs325 === errors;
+                          var valid74 = _errs333 === errors;
                         } else {
-                          var valid73 = true;
+                          var valid74 = true;
                         }
-                        if (valid73) {
+                        if (valid74) {
                           if (data.op !== undefined) {
-                            let data123 = data.op;
-                            const _errs330 = errors;
-                            if (typeof data123 !== "string") {
+                            let data127 = data.op;
+                            const _errs338 = errors;
+                            if (typeof data127 !== "string") {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -44552,7 +44975,7 @@ function validate115(
                               ];
                               return false;
                             }
-                            if ("actor.call" !== data123) {
+                            if ("actor.call" !== data127) {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -44564,13 +44987,13 @@ function validate115(
                               ];
                               return false;
                             }
-                            var valid73 = _errs330 === errors;
+                            var valid74 = _errs338 === errors;
                           } else {
-                            var valid73 = true;
+                            var valid74 = true;
                           }
-                          if (valid73) {
+                          if (valid74) {
                             if (data.operation !== undefined) {
-                              const _errs332 = errors;
+                              const _errs340 = errors;
                               if (
                                 !validate192(data.operation, {
                                   instancePath: instancePath + "/operation",
@@ -44586,19 +45009,19 @@ function validate115(
                                     : vErrors.concat(validate192.errors);
                                 errors = vErrors.length;
                               }
-                              var valid73 = _errs332 === errors;
+                              var valid74 = _errs340 === errors;
                             } else {
-                              var valid73 = true;
+                              var valid74 = true;
                             }
-                            if (valid73) {
+                            if (valid74) {
                               if (data.request_shapes !== undefined) {
-                                let data125 = data.request_shapes;
-                                const _errs333 = errors;
-                                const _errs334 = errors;
-                                let valid76 = false;
-                                const _errs335 = errors;
+                                let data129 = data.request_shapes;
+                                const _errs341 = errors;
+                                const _errs342 = errors;
+                                let valid77 = false;
+                                const _errs343 = errors;
                                 if (
-                                  !validate144(data125, {
+                                  !validate144(data129, {
                                     instancePath:
                                       instancePath + "/request_shapes",
                                     parentData: data,
@@ -44613,8 +45036,8 @@ function validate115(
                                       : vErrors.concat(validate144.errors);
                                   errors = vErrors.length;
                                 }
-                                var _valid27 = _errs335 === errors;
-                                valid76 = valid76 || _valid27;
+                                var _valid27 = _errs343 === errors;
+                                valid77 = valid77 || _valid27;
                                 if (_valid27) {
                                   var props37 = {};
                                   props37.failure = true;
@@ -44622,8 +45045,8 @@ function validate115(
                                   props37.reason = true;
                                   props37.request = true;
                                 }
-                                const _errs336 = errors;
-                                if (data125 !== null) {
+                                const _errs344 = errors;
+                                if (data129 !== null) {
                                   const err54 = {
                                     instancePath:
                                       instancePath + "/request_shapes",
@@ -44640,9 +45063,9 @@ function validate115(
                                   }
                                   errors++;
                                 }
-                                var _valid27 = _errs336 === errors;
-                                valid76 = valid76 || _valid27;
-                                if (!valid76) {
+                                var _valid27 = _errs344 === errors;
+                                valid77 = valid77 || _valid27;
+                                if (!valid77) {
                                   const err55 = {
                                     instancePath:
                                       instancePath + "/request_shapes",
@@ -44661,22 +45084,22 @@ function validate115(
                                   validate115.errors = vErrors;
                                   return false;
                                 } else {
-                                  errors = _errs334;
+                                  errors = _errs342;
                                   if (vErrors !== null) {
-                                    if (_errs334) {
-                                      vErrors.length = _errs334;
+                                    if (_errs342) {
+                                      vErrors.length = _errs342;
                                     } else {
                                       vErrors = null;
                                     }
                                   }
                                 }
-                                var valid73 = _errs333 === errors;
+                                var valid74 = _errs341 === errors;
                               } else {
-                                var valid73 = true;
+                                var valid74 = true;
                               }
-                              if (valid73) {
+                              if (valid74) {
                                 if (data.result !== undefined) {
-                                  const _errs338 = errors;
+                                  const _errs346 = errors;
                                   if (
                                     !validate146(data.result, {
                                       instancePath: instancePath + "/result",
@@ -44692,22 +45115,22 @@ function validate115(
                                         : vErrors.concat(validate146.errors);
                                     errors = vErrors.length;
                                   }
-                                  var valid73 = _errs338 === errors;
+                                  var valid74 = _errs346 === errors;
                                 } else {
-                                  var valid73 = true;
+                                  var valid74 = true;
                                 }
-                                if (valid73) {
+                                if (valid74) {
                                   if (data.result_shape !== undefined) {
-                                    let data127 = data.result_shape;
-                                    const _errs339 = errors;
+                                    let data131 = data.result_shape;
+                                    const _errs347 = errors;
                                     if (
                                       !(
-                                        typeof data127 == "number" &&
-                                        !(data127 % 1) &&
-                                        !isNaN(data127) &&
-                                        isFinite(data127)
+                                        typeof data131 == "number" &&
+                                        !(data131 % 1) &&
+                                        !isNaN(data131) &&
+                                        isFinite(data131)
                                       ) &&
-                                      data127 !== null
+                                      data131 !== null
                                     ) {
                                       validate115.errors = [
                                         {
@@ -44725,14 +45148,14 @@ function validate115(
                                       ];
                                       return false;
                                     }
-                                    if (errors === _errs339) {
+                                    if (errors === _errs347) {
                                       if (
-                                        typeof data127 == "number" &&
-                                        isFinite(data127)
+                                        typeof data131 == "number" &&
+                                        isFinite(data131)
                                       ) {
                                         if (
-                                          data127 > 4294967295 ||
-                                          isNaN(data127)
+                                          data131 > 4294967295 ||
+                                          isNaN(data131)
                                         ) {
                                           validate115.errors = [
                                             {
@@ -44750,7 +45173,7 @@ function validate115(
                                           ];
                                           return false;
                                         } else {
-                                          if (data127 < 0 || isNaN(data127)) {
+                                          if (data131 < 0 || isNaN(data131)) {
                                             validate115.errors = [
                                               {
                                                 instancePath:
@@ -44771,19 +45194,19 @@ function validate115(
                                         }
                                       }
                                     }
-                                    var valid73 = _errs339 === errors;
+                                    var valid74 = _errs347 === errors;
                                   } else {
-                                    var valid73 = true;
+                                    var valid74 = true;
                                   }
-                                  if (valid73) {
+                                  if (valid74) {
                                     if (data.submission_shapes !== undefined) {
-                                      let data128 = data.submission_shapes;
-                                      const _errs341 = errors;
-                                      const _errs342 = errors;
-                                      let valid77 = false;
-                                      const _errs343 = errors;
+                                      let data132 = data.submission_shapes;
+                                      const _errs349 = errors;
+                                      const _errs350 = errors;
+                                      let valid78 = false;
+                                      const _errs351 = errors;
                                       if (
-                                        !validate204(data128, {
+                                        !validate204(data132, {
                                           instancePath:
                                             instancePath + "/submission_shapes",
                                           parentData: data,
@@ -44801,16 +45224,16 @@ function validate115(
                                               );
                                         errors = vErrors.length;
                                       }
-                                      var _valid28 = _errs343 === errors;
-                                      valid77 = valid77 || _valid28;
+                                      var _valid28 = _errs351 === errors;
+                                      valid78 = valid78 || _valid28;
                                       if (_valid28) {
                                         var props39 = {};
                                         props39.failure = true;
                                         props39.reason = true;
                                         props39.success = true;
                                       }
-                                      const _errs344 = errors;
-                                      if (data128 !== null) {
+                                      const _errs352 = errors;
+                                      if (data132 !== null) {
                                         const err56 = {
                                           instancePath:
                                             instancePath + "/submission_shapes",
@@ -44827,9 +45250,9 @@ function validate115(
                                         }
                                         errors++;
                                       }
-                                      var _valid28 = _errs344 === errors;
-                                      valid77 = valid77 || _valid28;
-                                      if (!valid77) {
+                                      var _valid28 = _errs352 === errors;
+                                      valid78 = valid78 || _valid28;
+                                      if (!valid78) {
                                         const err57 = {
                                           instancePath:
                                             instancePath + "/submission_shapes",
@@ -44849,28 +45272,28 @@ function validate115(
                                         validate115.errors = vErrors;
                                         return false;
                                       } else {
-                                        errors = _errs342;
+                                        errors = _errs350;
                                         if (vErrors !== null) {
-                                          if (_errs342) {
-                                            vErrors.length = _errs342;
+                                          if (_errs350) {
+                                            vErrors.length = _errs350;
                                           } else {
                                             vErrors = null;
                                           }
                                         }
                                       }
-                                      var valid73 = _errs341 === errors;
+                                      var valid74 = _errs349 === errors;
                                     } else {
-                                      var valid73 = true;
+                                      var valid74 = true;
                                     }
-                                    if (valid73) {
+                                    if (valid74) {
                                       if (data.unwind !== undefined) {
-                                        let data129 = data.unwind;
-                                        const _errs346 = errors;
-                                        const _errs347 = errors;
-                                        let valid78 = false;
-                                        const _errs348 = errors;
+                                        let data133 = data.unwind;
+                                        const _errs354 = errors;
+                                        const _errs355 = errors;
+                                        let valid79 = false;
+                                        const _errs356 = errors;
                                         if (
-                                          !validate117(data129, {
+                                          !validate117(data133, {
                                             instancePath:
                                               instancePath + "/unwind",
                                             parentData: data,
@@ -44887,15 +45310,15 @@ function validate115(
                                                 );
                                           errors = vErrors.length;
                                         }
-                                        var _valid29 = _errs348 === errors;
-                                        valid78 = valid78 || _valid29;
+                                        var _valid29 = _errs356 === errors;
+                                        valid79 = valid79 || _valid29;
                                         if (_valid29) {
                                           var props40 = {};
                                           props40.args = true;
                                           props40.to = true;
                                         }
-                                        const _errs349 = errors;
-                                        if (data129 !== null) {
+                                        const _errs357 = errors;
+                                        if (data133 !== null) {
                                           const err58 = {
                                             instancePath:
                                               instancePath + "/unwind",
@@ -44912,9 +45335,9 @@ function validate115(
                                           }
                                           errors++;
                                         }
-                                        var _valid29 = _errs349 === errors;
-                                        valid78 = valid78 || _valid29;
-                                        if (!valid78) {
+                                        var _valid29 = _errs357 === errors;
+                                        valid79 = valid79 || _valid29;
+                                        if (!valid79) {
                                           const err59 = {
                                             instancePath:
                                               instancePath + "/unwind",
@@ -44934,18 +45357,18 @@ function validate115(
                                           validate115.errors = vErrors;
                                           return false;
                                         } else {
-                                          errors = _errs347;
+                                          errors = _errs355;
                                           if (vErrors !== null) {
-                                            if (_errs347) {
-                                              vErrors.length = _errs347;
+                                            if (_errs355) {
+                                              vErrors.length = _errs355;
                                             } else {
                                               vErrors = null;
                                             }
                                           }
                                         }
-                                        var valid73 = _errs346 === errors;
+                                        var valid74 = _errs354 === errors;
                                       } else {
-                                        var valid73 = true;
+                                        var valid74 = true;
                                       }
                                     }
                                   }
@@ -44984,8 +45407,8 @@ function validate115(
                 props2.unwind = true;
               }
             } else if (tag0 === "panic") {
-              const _errs351 = errors;
-              if (errors === _errs351) {
+              const _errs359 = errors;
+              if (errors === _errs359) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing16;
                   if (
@@ -45006,9 +45429,9 @@ function validate115(
                     return false;
                   } else {
                     if (data.assertion !== undefined) {
-                      let data130 = data.assertion;
-                      const _errs353 = errors;
-                      if (!Array.isArray(data130) && data130 !== null) {
+                      let data134 = data.assertion;
+                      const _errs361 = errors;
+                      if (!Array.isArray(data134) && data134 !== null) {
                         validate115.errors = [
                           {
                             instancePath: instancePath + "/assertion",
@@ -45023,9 +45446,9 @@ function validate115(
                         ];
                         return false;
                       }
-                      if (errors === _errs353) {
-                        if (Array.isArray(data130)) {
-                          if (data130.length > 3) {
+                      if (errors === _errs361) {
+                        if (Array.isArray(data134)) {
+                          if (data134.length > 3) {
                             validate115.errors = [
                               {
                                 instancePath: instancePath + "/assertion",
@@ -45038,7 +45461,7 @@ function validate115(
                             ];
                             return false;
                           } else {
-                            if (data130.length < 3) {
+                            if (data134.length < 3) {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/assertion",
@@ -45051,15 +45474,15 @@ function validate115(
                               ];
                               return false;
                             } else {
-                              var valid81 = true;
-                              const len14 = data130.length;
-                              for (let i14 = 0; i14 < len14; i14++) {
-                                const _errs355 = errors;
+                              var valid82 = true;
+                              const len15 = data134.length;
+                              for (let i14 = 0; i14 < len15; i14++) {
+                                const _errs363 = errors;
                                 if (
-                                  !validate96(data130[i14], {
+                                  !validate96(data134[i14], {
                                     instancePath:
                                       instancePath + "/assertion/" + i14,
-                                    parentData: data130,
+                                    parentData: data134,
                                     parentDataProperty: i14,
                                     rootData,
                                     dynamicAnchors,
@@ -45071,8 +45494,8 @@ function validate115(
                                       : vErrors.concat(validate96.errors);
                                   errors = vErrors.length;
                                 }
-                                var valid81 = _errs355 === errors;
-                                if (!valid81) {
+                                var valid82 = _errs363 === errors;
+                                if (!valid82) {
                                   break;
                                 }
                               }
@@ -45080,13 +45503,13 @@ function validate115(
                           }
                         }
                       }
-                      var valid80 = _errs353 === errors;
+                      var valid81 = _errs361 === errors;
                     } else {
-                      var valid80 = true;
+                      var valid81 = true;
                     }
-                    if (valid80) {
+                    if (valid81) {
                       if (data.cleanup !== undefined) {
-                        const _errs356 = errors;
+                        const _errs364 = errors;
                         if (
                           !validate117(data.cleanup, {
                             instancePath: instancePath + "/cleanup",
@@ -45102,13 +45525,13 @@ function validate115(
                               : vErrors.concat(validate117.errors);
                           errors = vErrors.length;
                         }
-                        var valid80 = _errs356 === errors;
+                        var valid81 = _errs364 === errors;
                       } else {
-                        var valid80 = true;
+                        var valid81 = true;
                       }
-                      if (valid80) {
+                      if (valid81) {
                         if (data.message !== undefined) {
-                          const _errs357 = errors;
+                          const _errs365 = errors;
                           if (
                             !validate96(data.message, {
                               instancePath: instancePath + "/message",
@@ -45124,15 +45547,15 @@ function validate115(
                                 : vErrors.concat(validate96.errors);
                             errors = vErrors.length;
                           }
-                          var valid80 = _errs357 === errors;
+                          var valid81 = _errs365 === errors;
                         } else {
-                          var valid80 = true;
+                          var valid81 = true;
                         }
-                        if (valid80) {
+                        if (valid81) {
                           if (data.op !== undefined) {
-                            let data134 = data.op;
-                            const _errs358 = errors;
-                            if (typeof data134 !== "string") {
+                            let data138 = data.op;
+                            const _errs366 = errors;
+                            if (typeof data138 !== "string") {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -45144,7 +45567,7 @@ function validate115(
                               ];
                               return false;
                             }
-                            if ("panic" !== data134) {
+                            if ("panic" !== data138) {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -45156,9 +45579,9 @@ function validate115(
                               ];
                               return false;
                             }
-                            var valid80 = _errs358 === errors;
+                            var valid81 = _errs366 === errors;
                           } else {
-                            var valid80 = true;
+                            var valid81 = true;
                           }
                         }
                       }
@@ -45185,8 +45608,8 @@ function validate115(
                 props2.op = true;
               }
             } else if (tag0 === "trap") {
-              const _errs360 = errors;
-              if (errors === _errs360) {
+              const _errs368 = errors;
+              if (errors === _errs368) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing17;
                   if (
@@ -45206,9 +45629,9 @@ function validate115(
                     return false;
                   } else {
                     if (data.op !== undefined) {
-                      let data135 = data.op;
-                      const _errs362 = errors;
-                      if (typeof data135 !== "string") {
+                      let data139 = data.op;
+                      const _errs370 = errors;
+                      if (typeof data139 !== "string") {
                         validate115.errors = [
                           {
                             instancePath: instancePath + "/op",
@@ -45220,7 +45643,7 @@ function validate115(
                         ];
                         return false;
                       }
-                      if ("trap" !== data135) {
+                      if ("trap" !== data139) {
                         validate115.errors = [
                           {
                             instancePath: instancePath + "/op",
@@ -45232,13 +45655,13 @@ function validate115(
                         ];
                         return false;
                       }
-                      var valid83 = _errs362 === errors;
+                      var valid84 = _errs370 === errors;
                     } else {
-                      var valid83 = true;
+                      var valid84 = true;
                     }
-                    if (valid83) {
+                    if (valid84) {
                       if (data.trap !== undefined) {
-                        const _errs364 = errors;
+                        const _errs372 = errors;
                         if (
                           !validate131(data.trap, {
                             instancePath: instancePath + "/trap",
@@ -45254,9 +45677,9 @@ function validate115(
                               : vErrors.concat(validate131.errors);
                           errors = vErrors.length;
                         }
-                        var valid83 = _errs364 === errors;
+                        var valid84 = _errs372 === errors;
                       } else {
-                        var valid83 = true;
+                        var valid84 = true;
                       }
                     }
                   }
@@ -45279,8 +45702,8 @@ function validate115(
                 props2.trap = true;
               }
             } else if (tag0 === "checked_raise") {
-              const _errs365 = errors;
-              if (errors === _errs365) {
+              const _errs373 = errors;
+              if (errors === _errs373) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing18;
                   if (
@@ -45301,7 +45724,7 @@ function validate115(
                     return false;
                   } else {
                     if (data.cleanup !== undefined) {
-                      const _errs367 = errors;
+                      const _errs375 = errors;
                       if (
                         !validate117(data.cleanup, {
                           instancePath: instancePath + "/cleanup",
@@ -45317,15 +45740,15 @@ function validate115(
                             : vErrors.concat(validate117.errors);
                         errors = vErrors.length;
                       }
-                      var valid85 = _errs367 === errors;
+                      var valid86 = _errs375 === errors;
                     } else {
-                      var valid85 = true;
+                      var valid86 = true;
                     }
-                    if (valid85) {
+                    if (valid86) {
                       if (data.op !== undefined) {
-                        let data138 = data.op;
-                        const _errs368 = errors;
-                        if (typeof data138 !== "string") {
+                        let data142 = data.op;
+                        const _errs376 = errors;
+                        if (typeof data142 !== "string") {
                           validate115.errors = [
                             {
                               instancePath: instancePath + "/op",
@@ -45337,7 +45760,7 @@ function validate115(
                           ];
                           return false;
                         }
-                        if ("checked_raise" !== data138) {
+                        if ("checked_raise" !== data142) {
                           validate115.errors = [
                             {
                               instancePath: instancePath + "/op",
@@ -45349,13 +45772,13 @@ function validate115(
                           ];
                           return false;
                         }
-                        var valid85 = _errs368 === errors;
+                        var valid86 = _errs376 === errors;
                       } else {
-                        var valid85 = true;
+                        var valid86 = true;
                       }
-                      if (valid85) {
+                      if (valid86) {
                         if (data.trap !== undefined) {
-                          const _errs370 = errors;
+                          const _errs378 = errors;
                           if (
                             !validate131(data.trap, {
                               instancePath: instancePath + "/trap",
@@ -45371,9 +45794,9 @@ function validate115(
                                 : vErrors.concat(validate131.errors);
                             errors = vErrors.length;
                           }
-                          var valid85 = _errs370 === errors;
+                          var valid86 = _errs378 === errors;
                         } else {
-                          var valid85 = true;
+                          var valid86 = true;
                         }
                       }
                     }
@@ -45398,8 +45821,8 @@ function validate115(
                 props2.trap = true;
               }
             } else if (tag0 === "cleanup.dispatch") {
-              const _errs371 = errors;
-              if (errors === _errs371) {
+              const _errs379 = errors;
+              if (errors === _errs379) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing19;
                   if (
@@ -45420,7 +45843,7 @@ function validate115(
                     return false;
                   } else {
                     if (data.fault !== undefined) {
-                      const _errs373 = errors;
+                      const _errs381 = errors;
                       if (
                         !validate117(data.fault, {
                           instancePath: instancePath + "/fault",
@@ -45436,13 +45859,13 @@ function validate115(
                             : vErrors.concat(validate117.errors);
                         errors = vErrors.length;
                       }
-                      var valid87 = _errs373 === errors;
+                      var valid88 = _errs381 === errors;
                     } else {
-                      var valid87 = true;
+                      var valid88 = true;
                     }
-                    if (valid87) {
+                    if (valid88) {
                       if (data.normal !== undefined) {
-                        const _errs374 = errors;
+                        const _errs382 = errors;
                         if (
                           !validate117(data.normal, {
                             instancePath: instancePath + "/normal",
@@ -45458,15 +45881,15 @@ function validate115(
                               : vErrors.concat(validate117.errors);
                           errors = vErrors.length;
                         }
-                        var valid87 = _errs374 === errors;
+                        var valid88 = _errs382 === errors;
                       } else {
-                        var valid87 = true;
+                        var valid88 = true;
                       }
-                      if (valid87) {
+                      if (valid88) {
                         if (data.op !== undefined) {
-                          let data142 = data.op;
-                          const _errs375 = errors;
-                          if (typeof data142 !== "string") {
+                          let data146 = data.op;
+                          const _errs383 = errors;
+                          if (typeof data146 !== "string") {
                             validate115.errors = [
                               {
                                 instancePath: instancePath + "/op",
@@ -45478,7 +45901,7 @@ function validate115(
                             ];
                             return false;
                           }
-                          if ("cleanup.dispatch" !== data142) {
+                          if ("cleanup.dispatch" !== data146) {
                             validate115.errors = [
                               {
                                 instancePath: instancePath + "/op",
@@ -45490,9 +45913,9 @@ function validate115(
                             ];
                             return false;
                           }
-                          var valid87 = _errs375 === errors;
+                          var valid88 = _errs383 === errors;
                         } else {
-                          var valid87 = true;
+                          var valid88 = true;
                         }
                       }
                     }
@@ -45517,8 +45940,8 @@ function validate115(
                 props2.op = true;
               }
             } else if (tag0 === "resume_unwind") {
-              const _errs377 = errors;
-              if (errors === _errs377) {
+              const _errs385 = errors;
+              if (errors === _errs385) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing20;
                   if (data.op === undefined && (missing20 = "op")) {
@@ -45535,13 +45958,13 @@ function validate115(
                     return false;
                   } else {
                     if (data.handback !== undefined) {
-                      let data143 = data.handback;
-                      const _errs379 = errors;
-                      const _errs380 = errors;
-                      let valid90 = false;
-                      const _errs381 = errors;
+                      let data147 = data.handback;
+                      const _errs387 = errors;
+                      const _errs388 = errors;
+                      let valid91 = false;
+                      const _errs389 = errors;
                       if (
-                        !validate96(data143, {
+                        !validate96(data147, {
                           instancePath: instancePath + "/handback",
                           parentData: data,
                           parentDataProperty: "handback",
@@ -45555,15 +45978,15 @@ function validate115(
                             : vErrors.concat(validate96.errors);
                         errors = vErrors.length;
                       }
-                      var _valid30 = _errs381 === errors;
-                      valid90 = valid90 || _valid30;
+                      var _valid30 = _errs389 === errors;
+                      valid91 = valid91 || _valid30;
                       if (_valid30) {
                         var props41 = {};
                         props41.decision = true;
                         props41.value = true;
                       }
-                      const _errs382 = errors;
-                      if (data143 !== null) {
+                      const _errs390 = errors;
+                      if (data147 !== null) {
                         const err60 = {
                           instancePath: instancePath + "/handback",
                           schemaPath:
@@ -45579,9 +46002,9 @@ function validate115(
                         }
                         errors++;
                       }
-                      var _valid30 = _errs382 === errors;
-                      valid90 = valid90 || _valid30;
-                      if (!valid90) {
+                      var _valid30 = _errs390 === errors;
+                      valid91 = valid91 || _valid30;
+                      if (!valid91) {
                         const err61 = {
                           instancePath: instancePath + "/handback",
                           schemaPath: "#/oneOf/20/properties/handback/anyOf",
@@ -45598,24 +46021,24 @@ function validate115(
                         validate115.errors = vErrors;
                         return false;
                       } else {
-                        errors = _errs380;
+                        errors = _errs388;
                         if (vErrors !== null) {
-                          if (_errs380) {
-                            vErrors.length = _errs380;
+                          if (_errs388) {
+                            vErrors.length = _errs388;
                           } else {
                             vErrors = null;
                           }
                         }
                       }
-                      var valid89 = _errs379 === errors;
+                      var valid90 = _errs387 === errors;
                     } else {
-                      var valid89 = true;
+                      var valid90 = true;
                     }
-                    if (valid89) {
+                    if (valid90) {
                       if (data.op !== undefined) {
-                        let data144 = data.op;
-                        const _errs384 = errors;
-                        if (typeof data144 !== "string") {
+                        let data148 = data.op;
+                        const _errs392 = errors;
+                        if (typeof data148 !== "string") {
                           validate115.errors = [
                             {
                               instancePath: instancePath + "/op",
@@ -45627,7 +46050,7 @@ function validate115(
                           ];
                           return false;
                         }
-                        if ("resume_unwind" !== data144) {
+                        if ("resume_unwind" !== data148) {
                           validate115.errors = [
                             {
                               instancePath: instancePath + "/op",
@@ -45639,9 +46062,9 @@ function validate115(
                           ];
                           return false;
                         }
-                        var valid89 = _errs384 === errors;
+                        var valid90 = _errs392 === errors;
                       } else {
-                        var valid89 = true;
+                        var valid90 = true;
                       }
                     }
                   }
@@ -45664,8 +46087,8 @@ function validate115(
                 props2.op = true;
               }
             } else if (tag0 === "enter_defer") {
-              const _errs386 = errors;
-              if (errors === _errs386) {
+              const _errs394 = errors;
+              if (errors === _errs394) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing21;
                   if (
@@ -45686,7 +46109,7 @@ function validate115(
                     return false;
                   } else {
                     if (data.body !== undefined) {
-                      const _errs388 = errors;
+                      const _errs396 = errors;
                       if (
                         !validate117(data.body, {
                           instancePath: instancePath + "/body",
@@ -45702,22 +46125,22 @@ function validate115(
                             : vErrors.concat(validate117.errors);
                         errors = vErrors.length;
                       }
-                      var valid92 = _errs388 === errors;
+                      var valid93 = _errs396 === errors;
                     } else {
-                      var valid92 = true;
+                      var valid93 = true;
                     }
-                    if (valid92) {
+                    if (valid93) {
                       if (data.defer !== undefined) {
-                        let data146 = data.defer;
-                        const _errs389 = errors;
+                        let data150 = data.defer;
+                        const _errs397 = errors;
                         if (
                           !(
-                            typeof data146 == "number" &&
-                            !(data146 % 1) &&
-                            !isNaN(data146) &&
-                            isFinite(data146)
+                            typeof data150 == "number" &&
+                            !(data150 % 1) &&
+                            !isNaN(data150) &&
+                            isFinite(data150)
                           ) &&
-                          data146 !== null
+                          data150 !== null
                         ) {
                           validate115.errors = [
                             {
@@ -45732,9 +46155,9 @@ function validate115(
                           ];
                           return false;
                         }
-                        if (errors === _errs389) {
-                          if (typeof data146 == "number" && isFinite(data146)) {
-                            if (data146 > 4294967295 || isNaN(data146)) {
+                        if (errors === _errs397) {
+                          if (typeof data150 == "number" && isFinite(data150)) {
+                            if (data150 > 4294967295 || isNaN(data150)) {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/defer",
@@ -45750,7 +46173,7 @@ function validate115(
                               ];
                               return false;
                             } else {
-                              if (data146 < 0 || isNaN(data146)) {
+                              if (data150 < 0 || isNaN(data150)) {
                                 validate115.errors = [
                                   {
                                     instancePath: instancePath + "/defer",
@@ -45766,15 +46189,15 @@ function validate115(
                             }
                           }
                         }
-                        var valid92 = _errs389 === errors;
+                        var valid93 = _errs397 === errors;
                       } else {
-                        var valid92 = true;
+                        var valid93 = true;
                       }
-                      if (valid92) {
+                      if (valid93) {
                         if (data.op !== undefined) {
-                          let data147 = data.op;
-                          const _errs391 = errors;
-                          if (typeof data147 !== "string") {
+                          let data151 = data.op;
+                          const _errs399 = errors;
+                          if (typeof data151 !== "string") {
                             validate115.errors = [
                               {
                                 instancePath: instancePath + "/op",
@@ -45786,7 +46209,7 @@ function validate115(
                             ];
                             return false;
                           }
-                          if ("enter_defer" !== data147) {
+                          if ("enter_defer" !== data151) {
                             validate115.errors = [
                               {
                                 instancePath: instancePath + "/op",
@@ -45798,20 +46221,20 @@ function validate115(
                             ];
                             return false;
                           }
-                          var valid92 = _errs391 === errors;
+                          var valid93 = _errs399 === errors;
                         } else {
-                          var valid92 = true;
+                          var valid93 = true;
                         }
-                        if (valid92) {
+                        if (valid93) {
                           if (data.park !== undefined) {
-                            let data148 = data.park;
-                            const _errs393 = errors;
+                            let data152 = data.park;
+                            const _errs401 = errors;
                             if (
                               !(
-                                typeof data148 == "number" &&
-                                !(data148 % 1) &&
-                                !isNaN(data148) &&
-                                isFinite(data148)
+                                typeof data152 == "number" &&
+                                !(data152 % 1) &&
+                                !isNaN(data152) &&
+                                isFinite(data152)
                               )
                             ) {
                               validate115.errors = [
@@ -45825,12 +46248,12 @@ function validate115(
                               ];
                               return false;
                             }
-                            if (errors === _errs393) {
+                            if (errors === _errs401) {
                               if (
-                                typeof data148 == "number" &&
-                                isFinite(data148)
+                                typeof data152 == "number" &&
+                                isFinite(data152)
                               ) {
-                                if (data148 > 4294967295 || isNaN(data148)) {
+                                if (data152 > 4294967295 || isNaN(data152)) {
                                   validate115.errors = [
                                     {
                                       instancePath: instancePath + "/park",
@@ -45846,7 +46269,7 @@ function validate115(
                                   ];
                                   return false;
                                 } else {
-                                  if (data148 < 0 || isNaN(data148)) {
+                                  if (data152 < 0 || isNaN(data152)) {
                                     validate115.errors = [
                                       {
                                         instancePath: instancePath + "/park",
@@ -45862,9 +46285,9 @@ function validate115(
                                 }
                               }
                             }
-                            var valid92 = _errs393 === errors;
+                            var valid93 = _errs401 === errors;
                           } else {
-                            var valid92 = true;
+                            var valid93 = true;
                           }
                         }
                       }
@@ -45891,8 +46314,8 @@ function validate115(
                 props2.park = true;
               }
             } else if (tag0 === "finish_defer") {
-              const _errs395 = errors;
-              if (errors === _errs395) {
+              const _errs403 = errors;
+              if (errors === _errs403) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing22;
                   if (
@@ -45913,16 +46336,16 @@ function validate115(
                     return false;
                   } else {
                     if (data.defer !== undefined) {
-                      let data149 = data.defer;
-                      const _errs397 = errors;
+                      let data153 = data.defer;
+                      const _errs405 = errors;
                       if (
                         !(
-                          typeof data149 == "number" &&
-                          !(data149 % 1) &&
-                          !isNaN(data149) &&
-                          isFinite(data149)
+                          typeof data153 == "number" &&
+                          !(data153 % 1) &&
+                          !isNaN(data153) &&
+                          isFinite(data153)
                         ) &&
-                        data149 !== null
+                        data153 !== null
                       ) {
                         validate115.errors = [
                           {
@@ -45937,9 +46360,9 @@ function validate115(
                         ];
                         return false;
                       }
-                      if (errors === _errs397) {
-                        if (typeof data149 == "number" && isFinite(data149)) {
-                          if (data149 > 4294967295 || isNaN(data149)) {
+                      if (errors === _errs405) {
+                        if (typeof data153 == "number" && isFinite(data153)) {
+                          if (data153 > 4294967295 || isNaN(data153)) {
                             validate115.errors = [
                               {
                                 instancePath: instancePath + "/defer",
@@ -45952,7 +46375,7 @@ function validate115(
                             ];
                             return false;
                           } else {
-                            if (data149 < 0 || isNaN(data149)) {
+                            if (data153 < 0 || isNaN(data153)) {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/defer",
@@ -45968,13 +46391,13 @@ function validate115(
                           }
                         }
                       }
-                      var valid94 = _errs397 === errors;
+                      var valid95 = _errs405 === errors;
                     } else {
-                      var valid94 = true;
+                      var valid95 = true;
                     }
-                    if (valid94) {
+                    if (valid95) {
                       if (data.next !== undefined) {
-                        const _errs399 = errors;
+                        const _errs407 = errors;
                         if (
                           !validate117(data.next, {
                             instancePath: instancePath + "/next",
@@ -45990,15 +46413,15 @@ function validate115(
                               : vErrors.concat(validate117.errors);
                           errors = vErrors.length;
                         }
-                        var valid94 = _errs399 === errors;
+                        var valid95 = _errs407 === errors;
                       } else {
-                        var valid94 = true;
+                        var valid95 = true;
                       }
-                      if (valid94) {
+                      if (valid95) {
                         if (data.op !== undefined) {
-                          let data151 = data.op;
-                          const _errs400 = errors;
-                          if (typeof data151 !== "string") {
+                          let data155 = data.op;
+                          const _errs408 = errors;
+                          if (typeof data155 !== "string") {
                             validate115.errors = [
                               {
                                 instancePath: instancePath + "/op",
@@ -46010,7 +46433,7 @@ function validate115(
                             ];
                             return false;
                           }
-                          if ("finish_defer" !== data151) {
+                          if ("finish_defer" !== data155) {
                             validate115.errors = [
                               {
                                 instancePath: instancePath + "/op",
@@ -46022,20 +46445,20 @@ function validate115(
                             ];
                             return false;
                           }
-                          var valid94 = _errs400 === errors;
+                          var valid95 = _errs408 === errors;
                         } else {
-                          var valid94 = true;
+                          var valid95 = true;
                         }
-                        if (valid94) {
+                        if (valid95) {
                           if (data.park !== undefined) {
-                            let data152 = data.park;
-                            const _errs402 = errors;
+                            let data156 = data.park;
+                            const _errs410 = errors;
                             if (
                               !(
-                                typeof data152 == "number" &&
-                                !(data152 % 1) &&
-                                !isNaN(data152) &&
-                                isFinite(data152)
+                                typeof data156 == "number" &&
+                                !(data156 % 1) &&
+                                !isNaN(data156) &&
+                                isFinite(data156)
                               )
                             ) {
                               validate115.errors = [
@@ -46049,12 +46472,12 @@ function validate115(
                               ];
                               return false;
                             }
-                            if (errors === _errs402) {
+                            if (errors === _errs410) {
                               if (
-                                typeof data152 == "number" &&
-                                isFinite(data152)
+                                typeof data156 == "number" &&
+                                isFinite(data156)
                               ) {
-                                if (data152 > 4294967295 || isNaN(data152)) {
+                                if (data156 > 4294967295 || isNaN(data156)) {
                                   validate115.errors = [
                                     {
                                       instancePath: instancePath + "/park",
@@ -46070,7 +46493,7 @@ function validate115(
                                   ];
                                   return false;
                                 } else {
-                                  if (data152 < 0 || isNaN(data152)) {
+                                  if (data156 < 0 || isNaN(data156)) {
                                     validate115.errors = [
                                       {
                                         instancePath: instancePath + "/park",
@@ -46086,9 +46509,9 @@ function validate115(
                                 }
                               }
                             }
-                            var valid94 = _errs402 === errors;
+                            var valid95 = _errs410 === errors;
                           } else {
-                            var valid94 = true;
+                            var valid95 = true;
                           }
                         }
                       }
@@ -46115,8 +46538,8 @@ function validate115(
                 props2.park = true;
               }
             } else if (tag0 === "recover_fault") {
-              const _errs404 = errors;
-              if (errors === _errs404) {
+              const _errs412 = errors;
+              if (errors === _errs412) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing23;
                   if (
@@ -46141,14 +46564,14 @@ function validate115(
                     return false;
                   } else {
                     if (data.deadline_variant !== undefined) {
-                      let data153 = data.deadline_variant;
-                      const _errs406 = errors;
+                      let data157 = data.deadline_variant;
+                      const _errs414 = errors;
                       if (
                         !(
-                          typeof data153 == "number" &&
-                          !(data153 % 1) &&
-                          !isNaN(data153) &&
-                          isFinite(data153)
+                          typeof data157 == "number" &&
+                          !(data157 % 1) &&
+                          !isNaN(data157) &&
+                          isFinite(data157)
                         )
                       ) {
                         validate115.errors = [
@@ -46163,9 +46586,9 @@ function validate115(
                         ];
                         return false;
                       }
-                      if (errors === _errs406) {
-                        if (typeof data153 == "number" && isFinite(data153)) {
-                          if (data153 > 4294967295 || isNaN(data153)) {
+                      if (errors === _errs414) {
+                        if (typeof data157 == "number" && isFinite(data157)) {
+                          if (data157 > 4294967295 || isNaN(data157)) {
                             validate115.errors = [
                               {
                                 instancePath:
@@ -46179,7 +46602,7 @@ function validate115(
                             ];
                             return false;
                           } else {
-                            if (data153 < 0 || isNaN(data153)) {
+                            if (data157 < 0 || isNaN(data157)) {
                               validate115.errors = [
                                 {
                                   instancePath:
@@ -46196,20 +46619,20 @@ function validate115(
                           }
                         }
                       }
-                      var valid96 = _errs406 === errors;
+                      var valid97 = _errs414 === errors;
                     } else {
-                      var valid96 = true;
+                      var valid97 = true;
                     }
-                    if (valid96) {
+                    if (valid97) {
                       if (data.fault_variant !== undefined) {
-                        let data154 = data.fault_variant;
-                        const _errs408 = errors;
+                        let data158 = data.fault_variant;
+                        const _errs416 = errors;
                         if (
                           !(
-                            typeof data154 == "number" &&
-                            !(data154 % 1) &&
-                            !isNaN(data154) &&
-                            isFinite(data154)
+                            typeof data158 == "number" &&
+                            !(data158 % 1) &&
+                            !isNaN(data158) &&
+                            isFinite(data158)
                           )
                         ) {
                           validate115.errors = [
@@ -46224,9 +46647,9 @@ function validate115(
                           ];
                           return false;
                         }
-                        if (errors === _errs408) {
-                          if (typeof data154 == "number" && isFinite(data154)) {
-                            if (data154 > 4294967295 || isNaN(data154)) {
+                        if (errors === _errs416) {
+                          if (typeof data158 == "number" && isFinite(data158)) {
+                            if (data158 > 4294967295 || isNaN(data158)) {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/fault_variant",
@@ -46242,7 +46665,7 @@ function validate115(
                               ];
                               return false;
                             } else {
-                              if (data154 < 0 || isNaN(data154)) {
+                              if (data158 < 0 || isNaN(data158)) {
                                 validate115.errors = [
                                   {
                                     instancePath:
@@ -46259,13 +46682,13 @@ function validate115(
                             }
                           }
                         }
-                        var valid96 = _errs408 === errors;
+                        var valid97 = _errs416 === errors;
                       } else {
-                        var valid96 = true;
+                        var valid97 = true;
                       }
-                      if (valid96) {
+                      if (valid97) {
                         if (data.normal !== undefined) {
-                          const _errs410 = errors;
+                          const _errs418 = errors;
                           if (
                             !validate117(data.normal, {
                               instancePath: instancePath + "/normal",
@@ -46281,15 +46704,15 @@ function validate115(
                                 : vErrors.concat(validate117.errors);
                             errors = vErrors.length;
                           }
-                          var valid96 = _errs410 === errors;
+                          var valid97 = _errs418 === errors;
                         } else {
-                          var valid96 = true;
+                          var valid97 = true;
                         }
-                        if (valid96) {
+                        if (valid97) {
                           if (data.op !== undefined) {
-                            let data156 = data.op;
-                            const _errs411 = errors;
-                            if (typeof data156 !== "string") {
+                            let data160 = data.op;
+                            const _errs419 = errors;
+                            if (typeof data160 !== "string") {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -46301,7 +46724,7 @@ function validate115(
                               ];
                               return false;
                             }
-                            if ("recover_fault" !== data156) {
+                            if ("recover_fault" !== data160) {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -46313,13 +46736,13 @@ function validate115(
                               ];
                               return false;
                             }
-                            var valid96 = _errs411 === errors;
+                            var valid97 = _errs419 === errors;
                           } else {
-                            var valid96 = true;
+                            var valid97 = true;
                           }
-                          if (valid96) {
+                          if (valid97) {
                             if (data.result !== undefined) {
-                              const _errs413 = errors;
+                              const _errs421 = errors;
                               if (
                                 !validate86(data.result, {
                                   instancePath: instancePath + "/result",
@@ -46335,22 +46758,22 @@ function validate115(
                                     : vErrors.concat(validate86.errors);
                                 errors = vErrors.length;
                               }
-                              var valid96 = _errs413 === errors;
+                              var valid97 = _errs421 === errors;
                             } else {
-                              var valid96 = true;
+                              var valid97 = true;
                             }
-                            if (valid96) {
+                            if (valid97) {
                               if (data.result_shape !== undefined) {
-                                let data158 = data.result_shape;
-                                const _errs414 = errors;
+                                let data162 = data.result_shape;
+                                const _errs422 = errors;
                                 if (
                                   !(
-                                    typeof data158 == "number" &&
-                                    !(data158 % 1) &&
-                                    !isNaN(data158) &&
-                                    isFinite(data158)
+                                    typeof data162 == "number" &&
+                                    !(data162 % 1) &&
+                                    !isNaN(data162) &&
+                                    isFinite(data162)
                                   ) &&
-                                  data158 !== null
+                                  data162 !== null
                                 ) {
                                   validate115.errors = [
                                     {
@@ -46368,14 +46791,14 @@ function validate115(
                                   ];
                                   return false;
                                 }
-                                if (errors === _errs414) {
+                                if (errors === _errs422) {
                                   if (
-                                    typeof data158 == "number" &&
-                                    isFinite(data158)
+                                    typeof data162 == "number" &&
+                                    isFinite(data162)
                                   ) {
                                     if (
-                                      data158 > 4294967295 ||
-                                      isNaN(data158)
+                                      data162 > 4294967295 ||
+                                      isNaN(data162)
                                     ) {
                                       validate115.errors = [
                                         {
@@ -46393,7 +46816,7 @@ function validate115(
                                       ];
                                       return false;
                                     } else {
-                                      if (data158 < 0 || isNaN(data158)) {
+                                      if (data162 < 0 || isNaN(data162)) {
                                         validate115.errors = [
                                           {
                                             instancePath:
@@ -46413,19 +46836,19 @@ function validate115(
                                     }
                                   }
                                 }
-                                var valid96 = _errs414 === errors;
+                                var valid97 = _errs422 === errors;
                               } else {
-                                var valid96 = true;
+                                var valid97 = true;
                               }
-                              if (valid96) {
+                              if (valid97) {
                                 if (data.unwind !== undefined) {
-                                  let data159 = data.unwind;
-                                  const _errs416 = errors;
-                                  const _errs417 = errors;
-                                  let valid97 = false;
-                                  const _errs418 = errors;
+                                  let data163 = data.unwind;
+                                  const _errs424 = errors;
+                                  const _errs425 = errors;
+                                  let valid98 = false;
+                                  const _errs426 = errors;
                                   if (
-                                    !validate117(data159, {
+                                    !validate117(data163, {
                                       instancePath: instancePath + "/unwind",
                                       parentData: data,
                                       parentDataProperty: "unwind",
@@ -46439,15 +46862,15 @@ function validate115(
                                         : vErrors.concat(validate117.errors);
                                     errors = vErrors.length;
                                   }
-                                  var _valid31 = _errs418 === errors;
-                                  valid97 = valid97 || _valid31;
+                                  var _valid31 = _errs426 === errors;
+                                  valid98 = valid98 || _valid31;
                                   if (_valid31) {
                                     var props42 = {};
                                     props42.args = true;
                                     props42.to = true;
                                   }
-                                  const _errs419 = errors;
-                                  if (data159 !== null) {
+                                  const _errs427 = errors;
+                                  if (data163 !== null) {
                                     const err62 = {
                                       instancePath: instancePath + "/unwind",
                                       schemaPath:
@@ -46463,9 +46886,9 @@ function validate115(
                                     }
                                     errors++;
                                   }
-                                  var _valid31 = _errs419 === errors;
-                                  valid97 = valid97 || _valid31;
-                                  if (!valid97) {
+                                  var _valid31 = _errs427 === errors;
+                                  valid98 = valid98 || _valid31;
+                                  if (!valid98) {
                                     const err63 = {
                                       instancePath: instancePath + "/unwind",
                                       schemaPath:
@@ -46483,18 +46906,18 @@ function validate115(
                                     validate115.errors = vErrors;
                                     return false;
                                   } else {
-                                    errors = _errs417;
+                                    errors = _errs425;
                                     if (vErrors !== null) {
-                                      if (_errs417) {
-                                        vErrors.length = _errs417;
+                                      if (_errs425) {
+                                        vErrors.length = _errs425;
                                       } else {
                                         vErrors = null;
                                       }
                                     }
                                   }
-                                  var valid96 = _errs416 === errors;
+                                  var valid97 = _errs424 === errors;
                                 } else {
-                                  var valid96 = true;
+                                  var valid97 = true;
                                 }
                               }
                             }
@@ -46527,8 +46950,8 @@ function validate115(
                 props2.unwind = true;
               }
             } else if (tag0 === "suspend") {
-              const _errs421 = errors;
-              if (errors === _errs421) {
+              const _errs429 = errors;
+              if (errors === _errs429) {
                 if (data && typeof data == "object" && !Array.isArray(data)) {
                   let missing24;
                   if (
@@ -46550,13 +46973,13 @@ function validate115(
                     return false;
                   } else {
                     if (data.cancel !== undefined) {
-                      let data160 = data.cancel;
-                      const _errs424 = errors;
-                      const _errs425 = errors;
-                      let valid100 = false;
-                      const _errs426 = errors;
+                      let data164 = data.cancel;
+                      const _errs432 = errors;
+                      const _errs433 = errors;
+                      let valid101 = false;
+                      const _errs434 = errors;
                       if (
-                        !validate117(data160, {
+                        !validate117(data164, {
                           instancePath: instancePath + "/cancel",
                           parentData: data,
                           parentDataProperty: "cancel",
@@ -46570,15 +46993,15 @@ function validate115(
                             : vErrors.concat(validate117.errors);
                         errors = vErrors.length;
                       }
-                      var _valid32 = _errs426 === errors;
-                      valid100 = valid100 || _valid32;
+                      var _valid32 = _errs434 === errors;
+                      valid101 = valid101 || _valid32;
                       if (_valid32) {
                         var props43 = {};
                         props43.args = true;
                         props43.to = true;
                       }
-                      const _errs427 = errors;
-                      if (data160 !== null) {
+                      const _errs435 = errors;
+                      if (data164 !== null) {
                         const err64 = {
                           instancePath: instancePath + "/cancel",
                           schemaPath:
@@ -46594,9 +47017,9 @@ function validate115(
                         }
                         errors++;
                       }
-                      var _valid32 = _errs427 === errors;
-                      valid100 = valid100 || _valid32;
-                      if (!valid100) {
+                      var _valid32 = _errs435 === errors;
+                      valid101 = valid101 || _valid32;
+                      if (!valid101) {
                         const err65 = {
                           instancePath: instancePath + "/cancel",
                           schemaPath: "#/oneOf/24/properties/cancel/anyOf",
@@ -46613,31 +47036,31 @@ function validate115(
                         validate115.errors = vErrors;
                         return false;
                       } else {
-                        errors = _errs425;
+                        errors = _errs433;
                         if (vErrors !== null) {
-                          if (_errs425) {
-                            vErrors.length = _errs425;
+                          if (_errs433) {
+                            vErrors.length = _errs433;
                           } else {
                             vErrors = null;
                           }
                         }
                       }
-                      var valid99 = _errs424 === errors;
+                      var valid100 = _errs432 === errors;
                     } else {
-                      var valid99 = true;
+                      var valid100 = true;
                     }
-                    if (valid99) {
+                    if (valid100) {
                       if (data.error_shape !== undefined) {
-                        let data161 = data.error_shape;
-                        const _errs429 = errors;
+                        let data165 = data.error_shape;
+                        const _errs437 = errors;
                         if (
                           !(
-                            typeof data161 == "number" &&
-                            !(data161 % 1) &&
-                            !isNaN(data161) &&
-                            isFinite(data161)
+                            typeof data165 == "number" &&
+                            !(data165 % 1) &&
+                            !isNaN(data165) &&
+                            isFinite(data165)
                           ) &&
-                          data161 !== null
+                          data165 !== null
                         ) {
                           validate115.errors = [
                             {
@@ -46654,9 +47077,9 @@ function validate115(
                           ];
                           return false;
                         }
-                        if (errors === _errs429) {
-                          if (typeof data161 == "number" && isFinite(data161)) {
-                            if (data161 > 4294967295 || isNaN(data161)) {
+                        if (errors === _errs437) {
+                          if (typeof data165 == "number" && isFinite(data165)) {
+                            if (data165 > 4294967295 || isNaN(data165)) {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/error_shape",
@@ -46672,7 +47095,7 @@ function validate115(
                               ];
                               return false;
                             } else {
-                              if (data161 < 0 || isNaN(data161)) {
+                              if (data165 < 0 || isNaN(data165)) {
                                 validate115.errors = [
                                   {
                                     instancePath: instancePath + "/error_shape",
@@ -46688,25 +47111,25 @@ function validate115(
                             }
                           }
                         }
-                        var valid99 = _errs429 === errors;
+                        var valid100 = _errs437 === errors;
                       } else {
-                        var valid99 = true;
+                        var valid100 = true;
                       }
-                      if (valid99) {
+                      if (valid100) {
                         if (data.inputs !== undefined) {
-                          let data162 = data.inputs;
-                          const _errs431 = errors;
-                          if (errors === _errs431) {
-                            if (Array.isArray(data162)) {
-                              var valid101 = true;
-                              const len15 = data162.length;
-                              for (let i15 = 0; i15 < len15; i15++) {
-                                const _errs433 = errors;
+                          let data166 = data.inputs;
+                          const _errs439 = errors;
+                          if (errors === _errs439) {
+                            if (Array.isArray(data166)) {
+                              var valid102 = true;
+                              const len16 = data166.length;
+                              for (let i15 = 0; i15 < len16; i15++) {
+                                const _errs441 = errors;
                                 if (
-                                  !validate96(data162[i15], {
+                                  !validate96(data166[i15], {
                                     instancePath:
                                       instancePath + "/inputs/" + i15,
-                                    parentData: data162,
+                                    parentData: data166,
                                     parentDataProperty: i15,
                                     rootData,
                                     dynamicAnchors,
@@ -46718,8 +47141,8 @@ function validate115(
                                       : vErrors.concat(validate96.errors);
                                   errors = vErrors.length;
                                 }
-                                var valid101 = _errs433 === errors;
-                                if (!valid101) {
+                                var valid102 = _errs441 === errors;
+                                if (!valid102) {
                                   break;
                                 }
                               }
@@ -46737,15 +47160,15 @@ function validate115(
                               return false;
                             }
                           }
-                          var valid99 = _errs431 === errors;
+                          var valid100 = _errs439 === errors;
                         } else {
-                          var valid99 = true;
+                          var valid100 = true;
                         }
-                        if (valid99) {
+                        if (valid100) {
                           if (data.op !== undefined) {
-                            let data164 = data.op;
-                            const _errs434 = errors;
-                            if (typeof data164 !== "string") {
+                            let data168 = data.op;
+                            const _errs442 = errors;
+                            if (typeof data168 !== "string") {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -46757,7 +47180,7 @@ function validate115(
                               ];
                               return false;
                             }
-                            if ("suspend" !== data164) {
+                            if ("suspend" !== data168) {
                               validate115.errors = [
                                 {
                                   instancePath: instancePath + "/op",
@@ -46769,19 +47192,19 @@ function validate115(
                               ];
                               return false;
                             }
-                            var valid99 = _errs434 === errors;
+                            var valid100 = _errs442 === errors;
                           } else {
-                            var valid99 = true;
+                            var valid100 = true;
                           }
-                          if (valid99) {
+                          if (valid100) {
                             if (data.request_shapes !== undefined) {
-                              let data165 = data.request_shapes;
-                              const _errs436 = errors;
-                              const _errs437 = errors;
-                              let valid102 = false;
-                              const _errs438 = errors;
+                              let data169 = data.request_shapes;
+                              const _errs444 = errors;
+                              const _errs445 = errors;
+                              let valid103 = false;
+                              const _errs446 = errors;
                               if (
-                                !validate144(data165, {
+                                !validate144(data169, {
                                   instancePath:
                                     instancePath + "/request_shapes",
                                   parentData: data,
@@ -46796,8 +47219,8 @@ function validate115(
                                     : vErrors.concat(validate144.errors);
                                 errors = vErrors.length;
                               }
-                              var _valid33 = _errs438 === errors;
-                              valid102 = valid102 || _valid33;
+                              var _valid33 = _errs446 === errors;
+                              valid103 = valid103 || _valid33;
                               if (_valid33) {
                                 var props44 = {};
                                 props44.failure = true;
@@ -46805,8 +47228,8 @@ function validate115(
                                 props44.reason = true;
                                 props44.request = true;
                               }
-                              const _errs439 = errors;
-                              if (data165 !== null) {
+                              const _errs447 = errors;
+                              if (data169 !== null) {
                                 const err66 = {
                                   instancePath:
                                     instancePath + "/request_shapes",
@@ -46823,9 +47246,9 @@ function validate115(
                                 }
                                 errors++;
                               }
-                              var _valid33 = _errs439 === errors;
-                              valid102 = valid102 || _valid33;
-                              if (!valid102) {
+                              var _valid33 = _errs447 === errors;
+                              valid103 = valid103 || _valid33;
+                              if (!valid103) {
                                 const err67 = {
                                   instancePath:
                                     instancePath + "/request_shapes",
@@ -46844,22 +47267,22 @@ function validate115(
                                 validate115.errors = vErrors;
                                 return false;
                               } else {
-                                errors = _errs437;
+                                errors = _errs445;
                                 if (vErrors !== null) {
-                                  if (_errs437) {
-                                    vErrors.length = _errs437;
+                                  if (_errs445) {
+                                    vErrors.length = _errs445;
                                   } else {
                                     vErrors = null;
                                   }
                                 }
                               }
-                              var valid99 = _errs436 === errors;
+                              var valid100 = _errs444 === errors;
                             } else {
-                              var valid99 = true;
+                              var valid100 = true;
                             }
-                            if (valid99) {
+                            if (valid100) {
                               if (data.result !== undefined) {
-                                const _errs441 = errors;
+                                const _errs449 = errors;
                                 if (
                                   !validate146(data.result, {
                                     instancePath: instancePath + "/result",
@@ -46875,22 +47298,22 @@ function validate115(
                                       : vErrors.concat(validate146.errors);
                                   errors = vErrors.length;
                                 }
-                                var valid99 = _errs441 === errors;
+                                var valid100 = _errs449 === errors;
                               } else {
-                                var valid99 = true;
+                                var valid100 = true;
                               }
-                              if (valid99) {
+                              if (valid100) {
                                 if (data.result_shape !== undefined) {
-                                  let data167 = data.result_shape;
-                                  const _errs442 = errors;
+                                  let data171 = data.result_shape;
+                                  const _errs450 = errors;
                                   if (
                                     !(
-                                      typeof data167 == "number" &&
-                                      !(data167 % 1) &&
-                                      !isNaN(data167) &&
-                                      isFinite(data167)
+                                      typeof data171 == "number" &&
+                                      !(data171 % 1) &&
+                                      !isNaN(data171) &&
+                                      isFinite(data171)
                                     ) &&
-                                    data167 !== null
+                                    data171 !== null
                                   ) {
                                     validate115.errors = [
                                       {
@@ -46908,14 +47331,14 @@ function validate115(
                                     ];
                                     return false;
                                   }
-                                  if (errors === _errs442) {
+                                  if (errors === _errs450) {
                                     if (
-                                      typeof data167 == "number" &&
-                                      isFinite(data167)
+                                      typeof data171 == "number" &&
+                                      isFinite(data171)
                                     ) {
                                       if (
-                                        data167 > 4294967295 ||
-                                        isNaN(data167)
+                                        data171 > 4294967295 ||
+                                        isNaN(data171)
                                       ) {
                                         validate115.errors = [
                                           {
@@ -46933,7 +47356,7 @@ function validate115(
                                         ];
                                         return false;
                                       } else {
-                                        if (data167 < 0 || isNaN(data167)) {
+                                        if (data171 < 0 || isNaN(data171)) {
                                           validate115.errors = [
                                             {
                                               instancePath:
@@ -46953,27 +47376,27 @@ function validate115(
                                       }
                                     }
                                   }
-                                  var valid99 = _errs442 === errors;
+                                  var valid100 = _errs450 === errors;
                                 } else {
-                                  var valid99 = true;
+                                  var valid100 = true;
                                 }
-                                if (valid99) {
+                                if (valid100) {
                                   if (data.resumes !== undefined) {
-                                    let data168 = data.resumes;
-                                    const _errs444 = errors;
-                                    if (errors === _errs444) {
-                                      if (Array.isArray(data168)) {
-                                        var valid103 = true;
-                                        const len16 = data168.length;
-                                        for (let i16 = 0; i16 < len16; i16++) {
-                                          const _errs446 = errors;
+                                    let data172 = data.resumes;
+                                    const _errs452 = errors;
+                                    if (errors === _errs452) {
+                                      if (Array.isArray(data172)) {
+                                        var valid104 = true;
+                                        const len17 = data172.length;
+                                        for (let i16 = 0; i16 < len17; i16++) {
+                                          const _errs454 = errors;
                                           if (
-                                            !validate117(data168[i16], {
+                                            !validate117(data172[i16], {
                                               instancePath:
                                                 instancePath +
                                                 "/resumes/" +
                                                 i16,
-                                              parentData: data168,
+                                              parentData: data172,
                                               parentDataProperty: i16,
                                               rootData,
                                               dynamicAnchors,
@@ -46987,8 +47410,8 @@ function validate115(
                                                   );
                                             errors = vErrors.length;
                                           }
-                                          var valid103 = _errs446 === errors;
-                                          if (!valid103) {
+                                          var valid104 = _errs454 === errors;
+                                          if (!valid104) {
                                             break;
                                           }
                                         }
@@ -47007,19 +47430,19 @@ function validate115(
                                         return false;
                                       }
                                     }
-                                    var valid99 = _errs444 === errors;
+                                    var valid100 = _errs452 === errors;
                                   } else {
-                                    var valid99 = true;
+                                    var valid100 = true;
                                   }
-                                  if (valid99) {
+                                  if (valid100) {
                                     if (data.unwind !== undefined) {
-                                      let data170 = data.unwind;
-                                      const _errs447 = errors;
-                                      const _errs448 = errors;
-                                      let valid104 = false;
-                                      const _errs449 = errors;
+                                      let data174 = data.unwind;
+                                      const _errs455 = errors;
+                                      const _errs456 = errors;
+                                      let valid105 = false;
+                                      const _errs457 = errors;
                                       if (
-                                        !validate117(data170, {
+                                        !validate117(data174, {
                                           instancePath:
                                             instancePath + "/unwind",
                                           parentData: data,
@@ -47036,15 +47459,15 @@ function validate115(
                                               );
                                         errors = vErrors.length;
                                       }
-                                      var _valid34 = _errs449 === errors;
-                                      valid104 = valid104 || _valid34;
+                                      var _valid34 = _errs457 === errors;
+                                      valid105 = valid105 || _valid34;
                                       if (_valid34) {
                                         var props46 = {};
                                         props46.args = true;
                                         props46.to = true;
                                       }
-                                      const _errs450 = errors;
-                                      if (data170 !== null) {
+                                      const _errs458 = errors;
+                                      if (data174 !== null) {
                                         const err68 = {
                                           instancePath:
                                             instancePath + "/unwind",
@@ -47061,9 +47484,9 @@ function validate115(
                                         }
                                         errors++;
                                       }
-                                      var _valid34 = _errs450 === errors;
-                                      valid104 = valid104 || _valid34;
-                                      if (!valid104) {
+                                      var _valid34 = _errs458 === errors;
+                                      valid105 = valid105 || _valid34;
+                                      if (!valid105) {
                                         const err69 = {
                                           instancePath:
                                             instancePath + "/unwind",
@@ -47083,25 +47506,25 @@ function validate115(
                                         validate115.errors = vErrors;
                                         return false;
                                       } else {
-                                        errors = _errs448;
+                                        errors = _errs456;
                                         if (vErrors !== null) {
-                                          if (_errs448) {
-                                            vErrors.length = _errs448;
+                                          if (_errs456) {
+                                            vErrors.length = _errs456;
                                           } else {
                                             vErrors = null;
                                           }
                                         }
                                       }
-                                      var valid99 = _errs447 === errors;
+                                      var valid100 = _errs455 === errors;
                                     } else {
-                                      var valid99 = true;
+                                      var valid100 = true;
                                     }
-                                    if (valid99) {
+                                    if (valid100) {
                                       const tag1 = data.kind;
                                       if (typeof tag1 == "string") {
                                         if (tag1 === "Sleep") {
-                                          const _errs452 = errors;
-                                          if (errors === _errs452) {
+                                          const _errs460 = errors;
+                                          if (errors === _errs460) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -47131,7 +47554,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs454 = errors;
+                                                  const _errs462 = errors;
                                                   if (data.detail !== null) {
                                                     validate115.errors = [
                                                       {
@@ -47149,17 +47572,17 @@ function validate115(
                                                     ];
                                                     return false;
                                                   }
-                                                  var valid107 =
-                                                    _errs454 === errors;
+                                                  var valid108 =
+                                                    _errs462 === errors;
                                                 } else {
-                                                  var valid107 = true;
+                                                  var valid108 = true;
                                                 }
-                                                if (valid107) {
+                                                if (valid108) {
                                                   if (data.kind !== undefined) {
-                                                    let data172 = data.kind;
-                                                    const _errs456 = errors;
+                                                    let data176 = data.kind;
+                                                    const _errs464 = errors;
                                                     if (
-                                                      typeof data172 !==
+                                                      typeof data176 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -47179,7 +47602,7 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    if ("Sleep" !== data172) {
+                                                    if ("Sleep" !== data176) {
                                                       validate115.errors = [
                                                         {
                                                           instancePath:
@@ -47198,10 +47621,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid107 =
-                                                      _errs456 === errors;
+                                                    var valid108 =
+                                                      _errs464 === errors;
                                                   } else {
-                                                    var valid107 = true;
+                                                    var valid108 = true;
                                                   }
                                                 }
                                               }
@@ -47232,8 +47655,8 @@ function validate115(
                                           props47.resumes = true;
                                           props47.unwind = true;
                                         } else if (tag1 === "SleepUntil") {
-                                          const _errs458 = errors;
-                                          if (errors === _errs458) {
+                                          const _errs466 = errors;
+                                          if (errors === _errs466) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -47263,7 +47686,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs460 = errors;
+                                                  const _errs468 = errors;
                                                   if (data.detail !== null) {
                                                     validate115.errors = [
                                                       {
@@ -47281,17 +47704,17 @@ function validate115(
                                                     ];
                                                     return false;
                                                   }
-                                                  var valid109 =
-                                                    _errs460 === errors;
+                                                  var valid110 =
+                                                    _errs468 === errors;
                                                 } else {
-                                                  var valid109 = true;
+                                                  var valid110 = true;
                                                 }
-                                                if (valid109) {
+                                                if (valid110) {
                                                   if (data.kind !== undefined) {
-                                                    let data174 = data.kind;
-                                                    const _errs462 = errors;
+                                                    let data178 = data.kind;
+                                                    const _errs470 = errors;
                                                     if (
-                                                      typeof data174 !==
+                                                      typeof data178 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -47312,7 +47735,7 @@ function validate115(
                                                       return false;
                                                     }
                                                     if (
-                                                      "SleepUntil" !== data174
+                                                      "SleepUntil" !== data178
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -47332,10 +47755,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid109 =
-                                                      _errs462 === errors;
+                                                    var valid110 =
+                                                      _errs470 === errors;
                                                   } else {
-                                                    var valid109 = true;
+                                                    var valid110 = true;
                                                   }
                                                 }
                                               }
@@ -47359,8 +47782,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "Await") {
-                                          const _errs464 = errors;
-                                          if (errors === _errs464) {
+                                          const _errs472 = errors;
+                                          if (errors === _errs472) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -47390,7 +47813,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs466 = errors;
+                                                  const _errs474 = errors;
                                                   if (data.detail !== null) {
                                                     validate115.errors = [
                                                       {
@@ -47408,17 +47831,17 @@ function validate115(
                                                     ];
                                                     return false;
                                                   }
-                                                  var valid111 =
-                                                    _errs466 === errors;
+                                                  var valid112 =
+                                                    _errs474 === errors;
                                                 } else {
-                                                  var valid111 = true;
+                                                  var valid112 = true;
                                                 }
-                                                if (valid111) {
+                                                if (valid112) {
                                                   if (data.kind !== undefined) {
-                                                    let data176 = data.kind;
-                                                    const _errs468 = errors;
+                                                    let data180 = data.kind;
+                                                    const _errs476 = errors;
                                                     if (
-                                                      typeof data176 !==
+                                                      typeof data180 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -47438,7 +47861,7 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    if ("Await" !== data176) {
+                                                    if ("Await" !== data180) {
                                                       validate115.errors = [
                                                         {
                                                           instancePath:
@@ -47457,10 +47880,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid111 =
-                                                      _errs468 === errors;
+                                                    var valid112 =
+                                                      _errs476 === errors;
                                                   } else {
-                                                    var valid111 = true;
+                                                    var valid112 = true;
                                                   }
                                                 }
                                               }
@@ -47484,8 +47907,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "ActorSend") {
-                                          const _errs470 = errors;
-                                          if (errors === _errs470) {
+                                          const _errs478 = errors;
+                                          if (errors === _errs478) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -47515,7 +47938,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs472 = errors;
+                                                  const _errs480 = errors;
                                                   if (data.detail !== null) {
                                                     validate115.errors = [
                                                       {
@@ -47533,17 +47956,17 @@ function validate115(
                                                     ];
                                                     return false;
                                                   }
-                                                  var valid113 =
-                                                    _errs472 === errors;
+                                                  var valid114 =
+                                                    _errs480 === errors;
                                                 } else {
-                                                  var valid113 = true;
+                                                  var valid114 = true;
                                                 }
-                                                if (valid113) {
+                                                if (valid114) {
                                                   if (data.kind !== undefined) {
-                                                    let data178 = data.kind;
-                                                    const _errs474 = errors;
+                                                    let data182 = data.kind;
+                                                    const _errs482 = errors;
                                                     if (
-                                                      typeof data178 !==
+                                                      typeof data182 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -47564,7 +47987,7 @@ function validate115(
                                                       return false;
                                                     }
                                                     if (
-                                                      "ActorSend" !== data178
+                                                      "ActorSend" !== data182
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -47584,10 +48007,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid113 =
-                                                      _errs474 === errors;
+                                                    var valid114 =
+                                                      _errs482 === errors;
                                                   } else {
-                                                    var valid113 = true;
+                                                    var valid114 = true;
                                                   }
                                                 }
                                               }
@@ -47611,8 +48034,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "RestartWait") {
-                                          const _errs476 = errors;
-                                          if (errors === _errs476) {
+                                          const _errs484 = errors;
+                                          if (errors === _errs484) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -47642,7 +48065,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs478 = errors;
+                                                  const _errs486 = errors;
                                                   if (data.detail !== null) {
                                                     validate115.errors = [
                                                       {
@@ -47660,17 +48083,17 @@ function validate115(
                                                     ];
                                                     return false;
                                                   }
-                                                  var valid115 =
-                                                    _errs478 === errors;
+                                                  var valid116 =
+                                                    _errs486 === errors;
                                                 } else {
-                                                  var valid115 = true;
+                                                  var valid116 = true;
                                                 }
-                                                if (valid115) {
+                                                if (valid116) {
                                                   if (data.kind !== undefined) {
-                                                    let data180 = data.kind;
-                                                    const _errs480 = errors;
+                                                    let data184 = data.kind;
+                                                    const _errs488 = errors;
                                                     if (
-                                                      typeof data180 !==
+                                                      typeof data184 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -47691,7 +48114,7 @@ function validate115(
                                                       return false;
                                                     }
                                                     if (
-                                                      "RestartWait" !== data180
+                                                      "RestartWait" !== data184
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -47711,10 +48134,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid115 =
-                                                      _errs480 === errors;
+                                                    var valid116 =
+                                                      _errs488 === errors;
                                                   } else {
-                                                    var valid115 = true;
+                                                    var valid116 = true;
                                                   }
                                                 }
                                               }
@@ -47738,8 +48161,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "Read") {
-                                          const _errs482 = errors;
-                                          if (errors === _errs482) {
+                                          const _errs490 = errors;
+                                          if (errors === _errs490) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -47769,7 +48192,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs484 = errors;
+                                                  const _errs492 = errors;
                                                   if (data.detail !== null) {
                                                     validate115.errors = [
                                                       {
@@ -47787,17 +48210,17 @@ function validate115(
                                                     ];
                                                     return false;
                                                   }
-                                                  var valid117 =
-                                                    _errs484 === errors;
+                                                  var valid118 =
+                                                    _errs492 === errors;
                                                 } else {
-                                                  var valid117 = true;
+                                                  var valid118 = true;
                                                 }
-                                                if (valid117) {
+                                                if (valid118) {
                                                   if (data.kind !== undefined) {
-                                                    let data182 = data.kind;
-                                                    const _errs486 = errors;
+                                                    let data186 = data.kind;
+                                                    const _errs494 = errors;
                                                     if (
-                                                      typeof data182 !==
+                                                      typeof data186 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -47817,7 +48240,7 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    if ("Read" !== data182) {
+                                                    if ("Read" !== data186) {
                                                       validate115.errors = [
                                                         {
                                                           instancePath:
@@ -47836,10 +48259,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid117 =
-                                                      _errs486 === errors;
+                                                    var valid118 =
+                                                      _errs494 === errors;
                                                   } else {
-                                                    var valid117 = true;
+                                                    var valid118 = true;
                                                   }
                                                 }
                                               }
@@ -47863,8 +48286,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "Accept") {
-                                          const _errs488 = errors;
-                                          if (errors === _errs488) {
+                                          const _errs496 = errors;
+                                          if (errors === _errs496) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -47894,7 +48317,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs490 = errors;
+                                                  const _errs498 = errors;
                                                   if (data.detail !== null) {
                                                     validate115.errors = [
                                                       {
@@ -47912,17 +48335,17 @@ function validate115(
                                                     ];
                                                     return false;
                                                   }
-                                                  var valid119 =
-                                                    _errs490 === errors;
+                                                  var valid120 =
+                                                    _errs498 === errors;
                                                 } else {
-                                                  var valid119 = true;
+                                                  var valid120 = true;
                                                 }
-                                                if (valid119) {
+                                                if (valid120) {
                                                   if (data.kind !== undefined) {
-                                                    let data184 = data.kind;
-                                                    const _errs492 = errors;
+                                                    let data188 = data.kind;
+                                                    const _errs500 = errors;
                                                     if (
-                                                      typeof data184 !==
+                                                      typeof data188 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -47942,7 +48365,7 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    if ("Accept" !== data184) {
+                                                    if ("Accept" !== data188) {
                                                       validate115.errors = [
                                                         {
                                                           instancePath:
@@ -47961,10 +48384,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid119 =
-                                                      _errs492 === errors;
+                                                    var valid120 =
+                                                      _errs500 === errors;
                                                   } else {
-                                                    var valid119 = true;
+                                                    var valid120 = true;
                                                   }
                                                 }
                                               }
@@ -47988,8 +48411,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "CallClosure") {
-                                          const _errs494 = errors;
-                                          if (errors === _errs494) {
+                                          const _errs502 = errors;
+                                          if (errors === _errs502) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -48019,7 +48442,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs496 = errors;
+                                                  const _errs504 = errors;
                                                   if (data.detail !== null) {
                                                     validate115.errors = [
                                                       {
@@ -48037,17 +48460,17 @@ function validate115(
                                                     ];
                                                     return false;
                                                   }
-                                                  var valid121 =
-                                                    _errs496 === errors;
+                                                  var valid122 =
+                                                    _errs504 === errors;
                                                 } else {
-                                                  var valid121 = true;
+                                                  var valid122 = true;
                                                 }
-                                                if (valid121) {
+                                                if (valid122) {
                                                   if (data.kind !== undefined) {
-                                                    let data186 = data.kind;
-                                                    const _errs498 = errors;
+                                                    let data190 = data.kind;
+                                                    const _errs506 = errors;
                                                     if (
-                                                      typeof data186 !==
+                                                      typeof data190 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -48068,7 +48491,7 @@ function validate115(
                                                       return false;
                                                     }
                                                     if (
-                                                      "CallClosure" !== data186
+                                                      "CallClosure" !== data190
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -48088,10 +48511,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid121 =
-                                                      _errs498 === errors;
+                                                    var valid122 =
+                                                      _errs506 === errors;
                                                   } else {
-                                                    var valid121 = true;
+                                                    var valid122 = true;
                                                   }
                                                 }
                                               }
@@ -48115,8 +48538,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "Timeout") {
-                                          const _errs500 = errors;
-                                          if (errors === _errs500) {
+                                          const _errs508 = errors;
+                                          if (errors === _errs508) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -48146,7 +48569,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs502 = errors;
+                                                  const _errs510 = errors;
                                                   if (data.detail !== null) {
                                                     validate115.errors = [
                                                       {
@@ -48164,17 +48587,17 @@ function validate115(
                                                     ];
                                                     return false;
                                                   }
-                                                  var valid123 =
-                                                    _errs502 === errors;
+                                                  var valid124 =
+                                                    _errs510 === errors;
                                                 } else {
-                                                  var valid123 = true;
+                                                  var valid124 = true;
                                                 }
-                                                if (valid123) {
+                                                if (valid124) {
                                                   if (data.kind !== undefined) {
-                                                    let data188 = data.kind;
-                                                    const _errs504 = errors;
+                                                    let data192 = data.kind;
+                                                    const _errs512 = errors;
                                                     if (
-                                                      typeof data188 !==
+                                                      typeof data192 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -48194,7 +48617,7 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    if ("Timeout" !== data188) {
+                                                    if ("Timeout" !== data192) {
                                                       validate115.errors = [
                                                         {
                                                           instancePath:
@@ -48213,10 +48636,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid123 =
-                                                      _errs504 === errors;
+                                                    var valid124 =
+                                                      _errs512 === errors;
                                                   } else {
-                                                    var valid123 = true;
+                                                    var valid124 = true;
                                                   }
                                                 }
                                               }
@@ -48240,8 +48663,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "ScopeDeadline") {
-                                          const _errs506 = errors;
-                                          if (errors === _errs506) {
+                                          const _errs514 = errors;
+                                          if (errors === _errs514) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -48271,7 +48694,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs508 = errors;
+                                                  const _errs516 = errors;
                                                   if (data.detail !== null) {
                                                     validate115.errors = [
                                                       {
@@ -48289,17 +48712,17 @@ function validate115(
                                                     ];
                                                     return false;
                                                   }
-                                                  var valid125 =
-                                                    _errs508 === errors;
+                                                  var valid126 =
+                                                    _errs516 === errors;
                                                 } else {
-                                                  var valid125 = true;
+                                                  var valid126 = true;
                                                 }
-                                                if (valid125) {
+                                                if (valid126) {
                                                   if (data.kind !== undefined) {
-                                                    let data190 = data.kind;
-                                                    const _errs510 = errors;
+                                                    let data194 = data.kind;
+                                                    const _errs518 = errors;
                                                     if (
-                                                      typeof data190 !==
+                                                      typeof data194 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -48321,7 +48744,7 @@ function validate115(
                                                     }
                                                     if (
                                                       "ScopeDeadline" !==
-                                                      data190
+                                                      data194
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -48341,10 +48764,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid125 =
-                                                      _errs510 === errors;
+                                                    var valid126 =
+                                                      _errs518 === errors;
                                                   } else {
-                                                    var valid125 = true;
+                                                    var valid126 = true;
                                                   }
                                                 }
                                               }
@@ -48368,8 +48791,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "Yield") {
-                                          const _errs512 = errors;
-                                          if (errors === _errs512) {
+                                          const _errs520 = errors;
+                                          if (errors === _errs520) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -48399,7 +48822,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs514 = errors;
+                                                  const _errs522 = errors;
                                                   if (data.detail !== null) {
                                                     validate115.errors = [
                                                       {
@@ -48417,17 +48840,17 @@ function validate115(
                                                     ];
                                                     return false;
                                                   }
-                                                  var valid127 =
-                                                    _errs514 === errors;
+                                                  var valid128 =
+                                                    _errs522 === errors;
                                                 } else {
-                                                  var valid127 = true;
+                                                  var valid128 = true;
                                                 }
-                                                if (valid127) {
+                                                if (valid128) {
                                                   if (data.kind !== undefined) {
-                                                    let data192 = data.kind;
-                                                    const _errs516 = errors;
+                                                    let data196 = data.kind;
+                                                    const _errs524 = errors;
                                                     if (
-                                                      typeof data192 !==
+                                                      typeof data196 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -48447,7 +48870,7 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    if ("Yield" !== data192) {
+                                                    if ("Yield" !== data196) {
                                                       validate115.errors = [
                                                         {
                                                           instancePath:
@@ -48466,10 +48889,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid127 =
-                                                      _errs516 === errors;
+                                                    var valid128 =
+                                                      _errs524 === errors;
                                                   } else {
-                                                    var valid127 = true;
+                                                    var valid128 = true;
                                                   }
                                                 }
                                               }
@@ -48493,8 +48916,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "GeneratorNext") {
-                                          const _errs518 = errors;
-                                          if (errors === _errs518) {
+                                          const _errs526 = errors;
+                                          if (errors === _errs526) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -48524,7 +48947,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs520 = errors;
+                                                  const _errs528 = errors;
                                                   if (data.detail !== null) {
                                                     validate115.errors = [
                                                       {
@@ -48542,17 +48965,17 @@ function validate115(
                                                     ];
                                                     return false;
                                                   }
-                                                  var valid129 =
-                                                    _errs520 === errors;
+                                                  var valid130 =
+                                                    _errs528 === errors;
                                                 } else {
-                                                  var valid129 = true;
+                                                  var valid130 = true;
                                                 }
-                                                if (valid129) {
+                                                if (valid130) {
                                                   if (data.kind !== undefined) {
-                                                    let data194 = data.kind;
-                                                    const _errs522 = errors;
+                                                    let data198 = data.kind;
+                                                    const _errs530 = errors;
                                                     if (
-                                                      typeof data194 !==
+                                                      typeof data198 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -48574,7 +48997,7 @@ function validate115(
                                                     }
                                                     if (
                                                       "GeneratorNext" !==
-                                                      data194
+                                                      data198
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -48594,10 +49017,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid129 =
-                                                      _errs522 === errors;
+                                                    var valid130 =
+                                                      _errs530 === errors;
                                                   } else {
-                                                    var valid129 = true;
+                                                    var valid130 = true;
                                                   }
                                                 }
                                               }
@@ -48621,8 +49044,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "Safepoint") {
-                                          const _errs524 = errors;
-                                          if (errors === _errs524) {
+                                          const _errs532 = errors;
+                                          if (errors === _errs532) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -48654,7 +49077,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs526 = errors;
+                                                  const _errs534 = errors;
                                                   if (
                                                     !validate227(data.detail, {
                                                       instancePath:
@@ -48675,17 +49098,17 @@ function validate115(
                                                           );
                                                     errors = vErrors.length;
                                                   }
-                                                  var valid131 =
-                                                    _errs526 === errors;
+                                                  var valid132 =
+                                                    _errs534 === errors;
                                                 } else {
-                                                  var valid131 = true;
+                                                  var valid132 = true;
                                                 }
-                                                if (valid131) {
+                                                if (valid132) {
                                                   if (data.kind !== undefined) {
-                                                    let data196 = data.kind;
-                                                    const _errs527 = errors;
+                                                    let data200 = data.kind;
+                                                    const _errs535 = errors;
                                                     if (
-                                                      typeof data196 !==
+                                                      typeof data200 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -48706,7 +49129,7 @@ function validate115(
                                                       return false;
                                                     }
                                                     if (
-                                                      "Safepoint" !== data196
+                                                      "Safepoint" !== data200
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -48726,10 +49149,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid131 =
-                                                      _errs527 === errors;
+                                                    var valid132 =
+                                                      _errs535 === errors;
                                                   } else {
-                                                    var valid131 = true;
+                                                    var valid132 = true;
                                                   }
                                                 }
                                               }
@@ -48753,8 +49176,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "ServiceAcquire") {
-                                          const _errs529 = errors;
-                                          if (errors === _errs529) {
+                                          const _errs537 = errors;
+                                          if (errors === _errs537) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -48786,7 +49209,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs531 = errors;
+                                                  const _errs539 = errors;
                                                   if (
                                                     !validate229(data.detail, {
                                                       instancePath:
@@ -48807,17 +49230,17 @@ function validate115(
                                                           );
                                                     errors = vErrors.length;
                                                   }
-                                                  var valid133 =
-                                                    _errs531 === errors;
+                                                  var valid134 =
+                                                    _errs539 === errors;
                                                 } else {
-                                                  var valid133 = true;
+                                                  var valid134 = true;
                                                 }
-                                                if (valid133) {
+                                                if (valid134) {
                                                   if (data.kind !== undefined) {
-                                                    let data198 = data.kind;
-                                                    const _errs532 = errors;
+                                                    let data202 = data.kind;
+                                                    const _errs540 = errors;
                                                     if (
-                                                      typeof data198 !==
+                                                      typeof data202 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -48839,7 +49262,7 @@ function validate115(
                                                     }
                                                     if (
                                                       "ServiceAcquire" !==
-                                                      data198
+                                                      data202
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -48859,10 +49282,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid133 =
-                                                      _errs532 === errors;
+                                                    var valid134 =
+                                                      _errs540 === errors;
                                                   } else {
-                                                    var valid133 = true;
+                                                    var valid134 = true;
                                                   }
                                                 }
                                               }
@@ -48888,8 +49311,8 @@ function validate115(
                                         } else if (
                                           tag1 === "SemaphoreAcquire"
                                         ) {
-                                          const _errs534 = errors;
-                                          if (errors === _errs534) {
+                                          const _errs542 = errors;
+                                          if (errors === _errs542) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -48921,7 +49344,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs536 = errors;
+                                                  const _errs544 = errors;
                                                   if (
                                                     !validate231(data.detail, {
                                                       instancePath:
@@ -48942,17 +49365,17 @@ function validate115(
                                                           );
                                                     errors = vErrors.length;
                                                   }
-                                                  var valid135 =
-                                                    _errs536 === errors;
+                                                  var valid136 =
+                                                    _errs544 === errors;
                                                 } else {
-                                                  var valid135 = true;
+                                                  var valid136 = true;
                                                 }
-                                                if (valid135) {
+                                                if (valid136) {
                                                   if (data.kind !== undefined) {
-                                                    let data200 = data.kind;
-                                                    const _errs537 = errors;
+                                                    let data204 = data.kind;
+                                                    const _errs545 = errors;
                                                     if (
-                                                      typeof data200 !==
+                                                      typeof data204 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -48974,7 +49397,7 @@ function validate115(
                                                     }
                                                     if (
                                                       "SemaphoreAcquire" !==
-                                                      data200
+                                                      data204
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -48994,10 +49417,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid135 =
-                                                      _errs537 === errors;
+                                                    var valid136 =
+                                                      _errs545 === errors;
                                                   } else {
-                                                    var valid135 = true;
+                                                    var valid136 = true;
                                                   }
                                                 }
                                               }
@@ -49021,8 +49444,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "NativeIo") {
-                                          const _errs539 = errors;
-                                          if (errors === _errs539) {
+                                          const _errs547 = errors;
+                                          if (errors === _errs547) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -49054,7 +49477,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs541 = errors;
+                                                  const _errs549 = errors;
                                                   if (
                                                     !validate235(data.detail, {
                                                       instancePath:
@@ -49075,17 +49498,17 @@ function validate115(
                                                           );
                                                     errors = vErrors.length;
                                                   }
-                                                  var valid137 =
-                                                    _errs541 === errors;
+                                                  var valid138 =
+                                                    _errs549 === errors;
                                                 } else {
-                                                  var valid137 = true;
+                                                  var valid138 = true;
                                                 }
-                                                if (valid137) {
+                                                if (valid138) {
                                                   if (data.kind !== undefined) {
-                                                    let data202 = data.kind;
-                                                    const _errs542 = errors;
+                                                    let data206 = data.kind;
+                                                    const _errs550 = errors;
                                                     if (
-                                                      typeof data202 !==
+                                                      typeof data206 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -49106,7 +49529,7 @@ function validate115(
                                                       return false;
                                                     }
                                                     if (
-                                                      "NativeIo" !== data202
+                                                      "NativeIo" !== data206
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -49126,10 +49549,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid137 =
-                                                      _errs542 === errors;
+                                                    var valid138 =
+                                                      _errs550 === errors;
                                                   } else {
-                                                    var valid137 = true;
+                                                    var valid138 = true;
                                                   }
                                                 }
                                               }
@@ -49153,8 +49576,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "Offload") {
-                                          const _errs544 = errors;
-                                          if (errors === _errs544) {
+                                          const _errs552 = errors;
+                                          if (errors === _errs552) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -49186,7 +49609,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs546 = errors;
+                                                  const _errs554 = errors;
                                                   if (
                                                     !validate239(data.detail, {
                                                       instancePath:
@@ -49207,17 +49630,17 @@ function validate115(
                                                           );
                                                     errors = vErrors.length;
                                                   }
-                                                  var valid139 =
-                                                    _errs546 === errors;
+                                                  var valid140 =
+                                                    _errs554 === errors;
                                                 } else {
-                                                  var valid139 = true;
+                                                  var valid140 = true;
                                                 }
-                                                if (valid139) {
+                                                if (valid140) {
                                                   if (data.kind !== undefined) {
-                                                    let data204 = data.kind;
-                                                    const _errs547 = errors;
+                                                    let data208 = data.kind;
+                                                    const _errs555 = errors;
                                                     if (
-                                                      typeof data204 !==
+                                                      typeof data208 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -49237,7 +49660,7 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    if ("Offload" !== data204) {
+                                                    if ("Offload" !== data208) {
                                                       validate115.errors = [
                                                         {
                                                           instancePath:
@@ -49256,10 +49679,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid139 =
-                                                      _errs547 === errors;
+                                                    var valid140 =
+                                                      _errs555 === errors;
                                                   } else {
-                                                    var valid139 = true;
+                                                    var valid140 = true;
                                                   }
                                                 }
                                               }
@@ -49283,8 +49706,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "Ask") {
-                                          const _errs549 = errors;
-                                          if (errors === _errs549) {
+                                          const _errs557 = errors;
+                                          if (errors === _errs557) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -49316,7 +49739,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs551 = errors;
+                                                  const _errs559 = errors;
                                                   if (
                                                     !validate241(data.detail, {
                                                       instancePath:
@@ -49337,17 +49760,17 @@ function validate115(
                                                           );
                                                     errors = vErrors.length;
                                                   }
-                                                  var valid141 =
-                                                    _errs551 === errors;
+                                                  var valid142 =
+                                                    _errs559 === errors;
                                                 } else {
-                                                  var valid141 = true;
+                                                  var valid142 = true;
                                                 }
-                                                if (valid141) {
+                                                if (valid142) {
                                                   if (data.kind !== undefined) {
-                                                    let data206 = data.kind;
-                                                    const _errs552 = errors;
+                                                    let data210 = data.kind;
+                                                    const _errs560 = errors;
                                                     if (
-                                                      typeof data206 !==
+                                                      typeof data210 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -49367,7 +49790,7 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    if ("Ask" !== data206) {
+                                                    if ("Ask" !== data210) {
                                                       validate115.errors = [
                                                         {
                                                           instancePath:
@@ -49385,10 +49808,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid141 =
-                                                      _errs552 === errors;
+                                                    var valid142 =
+                                                      _errs560 === errors;
                                                   } else {
-                                                    var valid141 = true;
+                                                    var valid142 = true;
                                                   }
                                                 }
                                               }
@@ -49412,8 +49835,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "Join") {
-                                          const _errs554 = errors;
-                                          if (errors === _errs554) {
+                                          const _errs562 = errors;
+                                          if (errors === _errs562) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -49445,7 +49868,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs556 = errors;
+                                                  const _errs564 = errors;
                                                   if (
                                                     !validate244(data.detail, {
                                                       instancePath:
@@ -49466,17 +49889,17 @@ function validate115(
                                                           );
                                                     errors = vErrors.length;
                                                   }
-                                                  var valid143 =
-                                                    _errs556 === errors;
+                                                  var valid144 =
+                                                    _errs564 === errors;
                                                 } else {
-                                                  var valid143 = true;
+                                                  var valid144 = true;
                                                 }
-                                                if (valid143) {
+                                                if (valid144) {
                                                   if (data.kind !== undefined) {
-                                                    let data208 = data.kind;
-                                                    const _errs557 = errors;
+                                                    let data212 = data.kind;
+                                                    const _errs565 = errors;
                                                     if (
-                                                      typeof data208 !==
+                                                      typeof data212 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -49496,7 +49919,7 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    if ("Join" !== data208) {
+                                                    if ("Join" !== data212) {
                                                       validate115.errors = [
                                                         {
                                                           instancePath:
@@ -49515,10 +49938,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid143 =
-                                                      _errs557 === errors;
+                                                    var valid144 =
+                                                      _errs565 === errors;
                                                   } else {
-                                                    var valid143 = true;
+                                                    var valid144 = true;
                                                   }
                                                 }
                                               }
@@ -49542,8 +49965,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "StreamSend") {
-                                          const _errs559 = errors;
-                                          if (errors === _errs559) {
+                                          const _errs567 = errors;
+                                          if (errors === _errs567) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -49575,7 +49998,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs561 = errors;
+                                                  const _errs569 = errors;
                                                   if (
                                                     !validate248(data.detail, {
                                                       instancePath:
@@ -49596,17 +50019,17 @@ function validate115(
                                                           );
                                                     errors = vErrors.length;
                                                   }
-                                                  var valid145 =
-                                                    _errs561 === errors;
+                                                  var valid146 =
+                                                    _errs569 === errors;
                                                 } else {
-                                                  var valid145 = true;
+                                                  var valid146 = true;
                                                 }
-                                                if (valid145) {
+                                                if (valid146) {
                                                   if (data.kind !== undefined) {
-                                                    let data210 = data.kind;
-                                                    const _errs562 = errors;
+                                                    let data214 = data.kind;
+                                                    const _errs570 = errors;
                                                     if (
-                                                      typeof data210 !==
+                                                      typeof data214 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -49627,7 +50050,7 @@ function validate115(
                                                       return false;
                                                     }
                                                     if (
-                                                      "StreamSend" !== data210
+                                                      "StreamSend" !== data214
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -49647,10 +50070,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid145 =
-                                                      _errs562 === errors;
+                                                    var valid146 =
+                                                      _errs570 === errors;
                                                   } else {
-                                                    var valid145 = true;
+                                                    var valid146 = true;
                                                   }
                                                 }
                                               }
@@ -49674,8 +50097,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "StreamNext") {
-                                          const _errs564 = errors;
-                                          if (errors === _errs564) {
+                                          const _errs572 = errors;
+                                          if (errors === _errs572) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -49707,7 +50130,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs566 = errors;
+                                                  const _errs574 = errors;
                                                   if (
                                                     !validate250(data.detail, {
                                                       instancePath:
@@ -49728,17 +50151,17 @@ function validate115(
                                                           );
                                                     errors = vErrors.length;
                                                   }
-                                                  var valid147 =
-                                                    _errs566 === errors;
+                                                  var valid148 =
+                                                    _errs574 === errors;
                                                 } else {
-                                                  var valid147 = true;
+                                                  var valid148 = true;
                                                 }
-                                                if (valid147) {
+                                                if (valid148) {
                                                   if (data.kind !== undefined) {
-                                                    let data212 = data.kind;
-                                                    const _errs567 = errors;
+                                                    let data216 = data.kind;
+                                                    const _errs575 = errors;
                                                     if (
-                                                      typeof data212 !==
+                                                      typeof data216 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -49759,7 +50182,7 @@ function validate115(
                                                       return false;
                                                     }
                                                     if (
-                                                      "StreamNext" !== data212
+                                                      "StreamNext" !== data216
                                                     ) {
                                                       validate115.errors = [
                                                         {
@@ -49779,10 +50202,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid147 =
-                                                      _errs567 === errors;
+                                                    var valid148 =
+                                                      _errs575 === errors;
                                                   } else {
-                                                    var valid147 = true;
+                                                    var valid148 = true;
                                                   }
                                                 }
                                               }
@@ -49806,8 +50229,8 @@ function validate115(
                                             props47.kind = true;
                                           }
                                         } else if (tag1 === "Select") {
-                                          const _errs569 = errors;
-                                          if (errors === _errs569) {
+                                          const _errs577 = errors;
+                                          if (errors === _errs577) {
                                             if (
                                               data &&
                                               typeof data == "object" &&
@@ -49839,7 +50262,7 @@ function validate115(
                                                 return false;
                                               } else {
                                                 if (data.detail !== undefined) {
-                                                  const _errs571 = errors;
+                                                  const _errs579 = errors;
                                                   if (
                                                     !validate252(data.detail, {
                                                       instancePath:
@@ -49860,17 +50283,17 @@ function validate115(
                                                           );
                                                     errors = vErrors.length;
                                                   }
-                                                  var valid149 =
-                                                    _errs571 === errors;
+                                                  var valid150 =
+                                                    _errs579 === errors;
                                                 } else {
-                                                  var valid149 = true;
+                                                  var valid150 = true;
                                                 }
-                                                if (valid149) {
+                                                if (valid150) {
                                                   if (data.kind !== undefined) {
-                                                    let data214 = data.kind;
-                                                    const _errs572 = errors;
+                                                    let data218 = data.kind;
+                                                    const _errs580 = errors;
                                                     if (
-                                                      typeof data214 !==
+                                                      typeof data218 !==
                                                       "string"
                                                     ) {
                                                       validate115.errors = [
@@ -49890,7 +50313,7 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    if ("Select" !== data214) {
+                                                    if ("Select" !== data218) {
                                                       validate115.errors = [
                                                         {
                                                           instancePath:
@@ -49909,10 +50332,10 @@ function validate115(
                                                       ];
                                                       return false;
                                                     }
-                                                    var valid149 =
-                                                      _errs572 === errors;
+                                                    var valid150 =
+                                                      _errs580 === errors;
                                                   } else {
-                                                    var valid149 = true;
+                                                    var valid150 = true;
                                                   }
                                                 }
                                               }

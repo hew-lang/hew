@@ -54,7 +54,7 @@ pub(crate) fn verify_operation_storage(
                 }
             }
         }
-        PhysicalOp::TaskScopeClose { .. } => {}
+        PhysicalOp::MetadataScope { .. } | PhysicalOp::TaskScopeClose { .. } => {}
         PhysicalOp::TaskRace {
             members,
             dest,
@@ -1033,7 +1033,7 @@ pub(crate) fn apply_operation(
                 initialized(function, state, *duration, block, "scope deadline")?;
             }
         }
-        PhysicalOp::TaskScopeClose { .. } => {}
+        PhysicalOp::MetadataScope { .. } | PhysicalOp::TaskScopeClose { .. } => {}
         PhysicalOp::TaskRace { members, dest, .. } => {
             for member in members {
                 initialized(function, state, *member, block, "race member")?;

@@ -150,6 +150,8 @@ pub struct HewExecutionContext {
     pub actor_link_target: Option<crate::monitor::HewNotificationTarget>,
     /// Wait record of the task being polled, or null outside a task.
     pub task_wait: *const crate::actor_native::wait_graph::TaskWait,
+    /// Immutable incoming delivery, independent of this dispatch span.
+    pub incoming: crate::call_metadata::DeliveryContext,
 }
 
 /// The message type of an execution that handles no message. Declared handlers
@@ -177,6 +179,7 @@ impl Default for HewExecutionContext {
             actor_message_type: NO_MESSAGE,
             actor_link_target: None,
             task_wait: std::ptr::null(),
+            incoming: crate::call_metadata::DeliveryContext::default(),
         }
     }
 }

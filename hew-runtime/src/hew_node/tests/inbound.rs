@@ -331,6 +331,7 @@ fn inbound_router_no_spawn_after_shutdown_started() {
             0,
             -1,
             crate::request_state::RequestKind::CallReject as u8,
+            ptr::null(),
         );
     }
 
@@ -451,6 +452,7 @@ fn node_stop_waits_to_free_connmgr_until_inbound_ask_error_worker_drains() {
                 0,
                 -1,
                 crate::request_state::RequestKind::CallReject as u8,
+                ptr::null(),
             );
         }
     });
@@ -573,6 +575,7 @@ fn node_stop_drain_waits_for_router_wedged_after_counter_increment() {
                 0,
                 -1,
                 crate::request_state::RequestKind::CallReject as u8,
+                ptr::null(),
             );
         }
     });
@@ -741,6 +744,7 @@ fn handle_inbound_ask_capture_safe_for_secondary_node_freed_connmgr() {
             0,
             crate::request_deadline::RequestDeadline::default(),
             crate::request_state::RequestKind::CallReject,
+            crate::call_metadata::DeliveryContext::default(),
         );
     });
 
@@ -787,6 +791,52 @@ unsafe fn free_manually_serviced_actor(actor: *mut crate::actor::HewActor) {
     assert_eq!(unsafe { crate::actor::hew_actor_free(actor) }, 0);
 }
 
+fn route_metadata_request(
+    manager: &connection::HewConnMgr,
+    peer_id: crate::node_identity::NodeId,
+    publication: u64,
+    location: Location,
+    grant_id: u64,
+    request_deadline: crate::request_deadline::RequestDeadline,
+    delivery: crate::call_metadata::DeliveryContext,
+) {
+    let wire = crate::envelope::EnvelopeFrame {
+        target: Some(location),
+        version: crate::envelope::WIRE_VERSION,
+        request_id: 42,
+        source: None,
+        payload: vec![7],
+        budget_ns: Some(60_000_000_000),
+        message: crate::envelope::EnvelopeMessage::Service {
+            handler: "tests.Counter.handle".into(),
+            grant_id,
+            kind: crate::request_state::RequestKind::CallReject,
+        },
+        delivery,
+    };
+    let bytes = crate::envelope::encode_envelope_frame(&wire).unwrap();
+    let mut decoded = crate::envelope::decode_envelope_frame(&bytes).unwrap();
+    // SAFETY: this authenticated connection and the decoded frame remain
+    // live for routing. The queued request must outlive this borrow.
+    unsafe {
+        node_inbound_router(
+            decoded.target.unwrap().into(),
+            c"tests.Counter.handle".as_ptr(),
+            decoded.payload.as_mut_ptr(),
+            decoded.payload.len(),
+            decoded.request_id,
+            366,
+            ptr::from_ref(manager).cast_mut(),
+            peer_id.into(),
+            publication,
+            grant_id,
+            request_deadline.raw(),
+            crate::request_state::RequestKind::CallReject as u8,
+            &raw const decoded.delivery,
+        );
+    }
+}
+
 #[test]
 fn queued_withdrawal_requires_the_exact_request_and_connection_publication() {
     let _guard = crate::runtime_test_guard();
@@ -818,20 +868,24 @@ fn queued_withdrawal_requires_the_exact_request_and_connection_publication() {
             )
             .unwrap();
         let request_deadline = crate::request_deadline::RequestDeadline::after(60_000_000_000);
-        handle_inbound_ask(
-            location,
-            "tests.Counter.handle",
-            &[7],
-            42,
-            366,
-            SendConnMgr(ptr::from_ref(manager).cast_mut()),
-            Arc::new(AtomicBool::new(false)),
-            crate::actor_caller::HewCallerStamp::peer(peer_id.into()),
-            publication,
-            offer.grant_id,
-            request_deadline,
-            crate::request_state::RequestKind::CallReject,
-        );
+        let delivery = crate::call_metadata::fixture(7);
+        let route = |context| {
+            route_metadata_request(
+                manager,
+                peer_id,
+                publication,
+                location,
+                offer.grant_id,
+                request_deadline,
+                context,
+            );
+        };
+        crate::call_metadata::hew_meta_register(1, 2);
+        let mut mismatch = crate::call_metadata::fixture(7);
+        Arc::make_mut(mismatch.metadata.0.as_mut().unwrap())[0].schema = 3;
+        route(mismatch);
+        assert_eq!(manager.inbound_ask_active.load(Ordering::Acquire), 0);
+        route(delivery.clone());
         assert_eq!(
             manager.inbound_ask_active.load(Ordering::Acquire),
             1,
@@ -844,6 +898,11 @@ fn queued_withdrawal_requires_the_exact_request_and_connection_publication() {
         // SAFETY: the test is the only consumer of this actor's mailbox.
         let message = unsafe { crate::mailbox::hew_mailbox_try_recv((*actor).mailbox.cast()) };
         assert!(!message.is_null(), "request was not queued");
+        // SAFETY: this test retains the dequeued node and envelope.
+        unsafe {
+            assert_eq!((*message).trace_context, delivery.trace);
+            assert_eq!((*(*message).envelope).delivery, delivery);
+        }
         assert_eq!(
             // SAFETY: the dequeued node retains its request envelope.
             unsafe { crate::request_state::message_deadline((*message).envelope) },
@@ -1036,6 +1095,7 @@ fn service_revocation_refuses_an_already_queued_dispatch_claim() {
             crate::platform::host_io::RemoteAdmissionSlot::from_native(Some(admission)),
             core::ptr::null(),
             core::ptr::null(),
+            crate::call_metadata::DeliveryContext::default(),
         )
     };
     drop(export);
@@ -1157,6 +1217,7 @@ fn mailbox_admission_precedes_dispatch_and_preserves_queued_authority() {
                     crate::platform::host_io::RemoteAdmissionSlot::from_native(Some(admission)),
                     core::ptr::null(),
                     core::ptr::null(),
+                    crate::call_metadata::DeliveryContext::default(),
                 )
             };
             // SAFETY: admission is ready while no actor worker has claimed the message.

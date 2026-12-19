@@ -222,6 +222,7 @@ fn envelope_frame(
         payload,
         request_id: 1,
         budget_ns: None,
+        delivery: hew_runtime::call_metadata::DeliveryContext::default(),
     }
 }
 
@@ -260,8 +261,8 @@ fn cddl_envelope_shape(frame: &EnvelopeFrame) {
     assert_published_schema("envelope-frame", &bytes);
     let value = decode_value(&bytes);
     let entries = map_entries(&value);
-    assert_eq!(entries.len(), 8);
-    assert_integer_keys_and_order(entries, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(entries.len(), 10);
+    assert_integer_keys_and_order(entries, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     assert_integer_value(find_field(entries, 1), i128::from(WIRE_VERSION));
     assert_integer_value(find_field(entries, 2), i128::from(FRAME_TYPE_ENVELOPE));
     assert_optional_location_value(find_field(entries, 3), frame.target);
@@ -360,6 +361,8 @@ fn well_formed_envelope_value_with_frame_type(frame_type: Value) -> Value {
         (int(6u64), Value::Bytes(vec![])),
         (int(7u64), int(1u64)),
         (int(8u64), Value::Null),
+        (int(9u64), Value::Array(vec![])),
+        (int(10u64), Value::Null),
     ])
 }
 
@@ -898,6 +901,7 @@ fn envelope_frame_serialises_to_cddl_shape() {
         payload: vec![0xaa, 0xbb],
         request_id: 30,
         budget_ns: None,
+        delivery: hew_runtime::call_metadata::DeliveryContext::default(),
     });
 }
 
@@ -941,6 +945,7 @@ fn public_encoder_preserves_integer_width_boundaries() {
             payload: vec![],
             request_id,
             budget_ns: None,
+            delivery: hew_runtime::call_metadata::DeliveryContext::default(),
         };
         cddl_envelope_shape(&frame);
         assert_eq!(
@@ -1055,6 +1060,7 @@ fn wait_probe_follows_a_request_without_payload_or_budget() {
         payload: Vec::new(),
         request_id: 11,
         budget_ns: None,
+        delivery: hew_runtime::call_metadata::DeliveryContext::default(),
     };
     for hops in [0, 3, WAIT_PROBE_MAX_HOPS] {
         let frame = EnvelopeFrame {
@@ -1138,6 +1144,7 @@ fn reply_status_round_trips_outside_handler_namespace() {
             source: None,
             request_id: 1,
             budget_ns: None,
+            delivery: hew_runtime::call_metadata::DeliveryContext::default(),
             message,
             ..minimal_envelope()
         };
@@ -1166,6 +1173,7 @@ fn encoded_frames_match_cddl_structural_rules() {
         payload: payload(256),
         request_id: u64::MAX,
         budget_ns: None,
+        delivery: hew_runtime::call_metadata::DeliveryContext::default(),
     });
 }
 
@@ -1180,17 +1188,17 @@ fn minimal_frames_preserve_wire_bytes() {
         vec![0xa4, 0x01, 0x0f, 0x02, 0x00, 0x03, 0x00, 0x04, 0x40]
     );
 
-    // a8 map(8), then k/v pairs: 1=>version, 2=>frame_type,
+    // aa map(10), then k/v pairs: 1=>version, 2=>frame_type,
     // 3=>target location, 4=>nil source, 5=>granted request, 6=>empty bstr,
-    // 7=>request_id, 8=>nil budget.
+    // 7=>request_id, 8=>nil budget, 9=>empty metadata, 10=>nil trace.
     assert_eq!(
         encode_envelope_frame(&minimal_envelope()).unwrap(),
         vec![
-            0xa8, 0x01, 0x0f, 0x02, 0x01, 0x03, 0xa4, 0x01, 0x50, 0x01, 0x01, 0x01, 0x01, 0x01,
+            0xaa, 0x01, 0x0f, 0x02, 0x01, 0x03, 0xa4, 0x01, 0x50, 0x01, 0x01, 0x01, 0x01, 0x01,
             0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x02, 0x01, 0x03,
             0x01, 0x04, 0x00, 0x04, 0xf6, 0x05, 0xa3, 0x01, 0x72, 0x74, 0x65, 0x73, 0x74, 0x73,
             0x2e, 0x41, 0x63, 0x74, 0x6f, 0x72, 0x2e, 0x68, 0x61, 0x6e, 0x64, 0x6c, 0x65, 0x02,
-            0x01, 0x03, 0x00, 0x06, 0x40, 0x07, 0x01, 0x08, 0xf6
+            0x01, 0x03, 0x00, 0x06, 0x40, 0x07, 0x01, 0x08, 0xf6, 0x09, 0x80, 0x0a, 0xf6
         ]
     );
 }
@@ -1207,6 +1215,7 @@ fn wrong_version_frame_is_rejected() {
         payload: vec![],
         request_id: 1,
         budget_ns: None,
+        delivery: hew_runtime::call_metadata::DeliveryContext::default(),
     };
     let bytes = to_cbor(&bogus);
 
@@ -1331,6 +1340,8 @@ fn decode_wire_frame_rejects_missing_and_duplicate_frame_type() {
         (int(6u64), Value::Bytes(vec![])),
         (int(7u64), int(1u64)),
         (int(8u64), Value::Null),
+        (int(9u64), Value::Array(vec![])),
+        (int(10u64), Value::Null),
     ]);
     assert!(matches!(
         decode_wire_frame(&value_to_cbor(&missing)),
@@ -1410,6 +1421,8 @@ fn array_payload_with_integer_keys_is_rejected() {
         (int(6u64), Value::Array(vec![int(0xaau8), int(0xbbu8)])),
         (int(7u64), int(1u64)),
         (int(8u64), Value::Null),
+        (int(9u64), Value::Array(vec![])),
+        (int(10u64), Value::Null),
     ]);
     assert!(matches!(
         decode_envelope_frame(&value_to_cbor(&array_payload)),
@@ -1441,6 +1454,8 @@ fn envelope_location_fields_reject_malformed_shapes() {
             (int(6u64), Value::Bytes(vec![])),
             (int(7u64), int(1u64)),
             (int(8u64), Value::Null),
+            (int(9u64), Value::Array(vec![])),
+            (int(10u64), Value::Null),
         ]);
         assert!(matches!(
             decode_envelope_frame(&value_to_cbor(&malformed)),
@@ -1457,6 +1472,8 @@ fn envelope_location_fields_reject_malformed_shapes() {
         (int(6u64), Value::Bytes(vec![])),
         (int(7u64), int(1u64)),
         (int(8u64), Value::Null),
+        (int(9u64), Value::Array(vec![])),
+        (int(10u64), Value::Null),
     ]);
     assert!(matches!(
         decode_envelope_frame(&value_to_cbor(&malformed_source)),
@@ -2833,4 +2850,69 @@ fn monitor_and_link_req_refuse_nested_unknown_duplicate_and_missing_fields() {
             }
         }
     }
+}
+
+#[test]
+fn incoming_context_round_trip() {
+    let Value::Map(mut fields) = decode_value(&to_cbor(&minimal_envelope())) else {
+        unreachable!()
+    };
+    fields.retain(|(key, _)| key != &int(9) && key != &int(10));
+    fields.push((
+        int(9),
+        Value::Array(vec![
+            Value::Array(vec![int(1), int(77), Value::Bytes(vec![4])]),
+            Value::Array(vec![int(2), int(77), Value::Bytes(vec![8])]),
+        ]),
+    ));
+    fields.push((
+        int(10),
+        Value::Array(vec![int(9), int(13), int(17), int(3), int(0)]),
+    ));
+    let bytes = to_cbor(&Value::Map(fields));
+    let frame = decode_envelope_frame(&bytes).expect("metadata and trace on a service request");
+    cddl_envelope_shape(&frame);
+    assert_eq!(to_cbor(&frame), bytes);
+    assert_eq!(
+        decode_value(&encode_envelope_frame(&frame).unwrap()),
+        decode_value(&bytes)
+    );
+}
+
+#[test]
+fn incoming_context_requires_canonical_values_and_a_service_request() {
+    let entry = |key, bytes| Value::Array(vec![int(key), int(77), Value::Bytes(bytes)]);
+    let trace = |hi, span| Value::Array(vec![int(hi), int(0), int(span), int(0), int(1)]);
+    let invalid = |frame: EnvelopeFrame, metadata: Vec<Value>, trace: Value| {
+        let Value::Map(mut fields) = decode_value(&to_cbor(&frame)) else {
+            unreachable!()
+        };
+        for (key, value) in &mut fields {
+            if *key == int(9) {
+                *value = Value::Array(metadata.clone());
+            }
+            if *key == int(10) {
+                *value = trace.clone();
+            }
+        }
+        let bytes = to_cbor(&Value::Map(fields));
+        assert!(decode_envelope_frame(&bytes).is_err());
+        assert!(decode_wire_frame(&bytes).is_err());
+        assert!(ciborium::de::from_reader::<EnvelopeFrame, _>(&*bytes).is_err());
+    };
+    for metadata in [
+        vec![entry(1, vec![1]), entry(1, vec![2])],
+        vec![entry(2, vec![1]), entry(1, vec![2])],
+        vec![entry(1, vec![0xff])],
+        vec![entry(1, vec![0, 0])],
+        vec![entry(1, vec![0; (1 << 20) + 1])],
+        (0..257).map(|i| entry(i, vec![0])).collect(),
+    ] {
+        invalid(minimal_envelope(), metadata, trace(1, 2));
+    }
+    invalid(minimal_envelope(), vec![], trace(0, 2));
+    invalid(minimal_envelope(), vec![], trace(1, 0));
+    let reply = envelope_frame(None, None, EnvelopeMessage::Reply, vec![]);
+    invalid(reply.clone(), vec![entry(1, vec![7])], Value::Null);
+    invalid(reply, vec![], trace(1, 2));
 }

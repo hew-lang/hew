@@ -167,6 +167,9 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_MALFORMED_STD_SOURCE`](E_MALFORMED_STD_SOURCE.md)                               | The standard library source is missing a declaration the language needs.                                                  |
 | [`E_MEMBER_TERMINATOR`](E_MEMBER_TERMINATOR.md)                                     | A field or member declaration is missing its closing `;`.                                                                 |
 | [`E_MESSAGE`](E_MESSAGE.md)                                                         | A diagnostic that has no more specific code.                                                                              |
+| [`E_META_DUPLICATE`](E_META_DUPLICATE.md)                                           | A metadata scope binds the same key twice.                                                                                |
+| [`E_META_KEY`](E_META_KEY.md)                                                       | Metadata requires a constant declared with `MetaKey.new()`.                                                               |
+| [`E_META_SCHEMA`](E_META_SCHEMA.md)                                                 | A metadata value must be Send and match its key’s wire schema.                                                            |
 | [`E_MISSING_ASSOC_TYPE_BINDING`](E_MISSING_ASSOC_TYPE_BINDING.md)                   | A `dyn Trait` type leaves out an associated type the trait declares.                                                      |
 | [`E_MISSING_CODEGEN_TRIPLE`](E_MISSING_CODEGEN_TRIPLE.md)                           | The selected target has no code generator configuration.                                                                  |
 | [`E_MISSING_FIELD`](E_MISSING_FIELD.md)                                             | A record or struct-variant literal leaves out a field its type declares.                                                  |

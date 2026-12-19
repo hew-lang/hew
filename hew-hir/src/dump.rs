@@ -709,6 +709,14 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
             dump_expr(defs, out, scope, indent + 4);
             dump_expr(defs, out, handler, indent + 4);
         }
+        HirExprKind::With { bindings, body } => {
+            writeln!(out, "{pad}  with").expect("write to string");
+            for (key, value) in bindings {
+                writeln!(out, "{pad}    key {key:?}").expect("write to string");
+                dump_expr(defs, out, value, indent + 4);
+            }
+            dump_block(defs, out, body, indent + 4);
+        }
         HirExprKind::ScopeDeadline { duration, body, .. } => {
             writeln!(out, "{pad}  scope-deadline").expect("write to string");
             dump_expr(defs, out, duration, indent + 4);

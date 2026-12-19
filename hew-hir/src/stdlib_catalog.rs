@@ -224,6 +224,7 @@ pub enum BuiltinTy {
     NodeConfig,
     /// Result<(), `NodeError`> returned by public node lifecycle operations.
     NodeResult,
+    OptionalDuration,
 }
 
 impl BuiltinTy {
@@ -294,6 +295,10 @@ impl BuiltinTy {
                     hew_types::KnownDecl::NodeConfig.path(),
                 ),
                 vec![],
+            ),
+            BuiltinTy::OptionalDuration => ResolvedTy::named_builtin(
+                hew_types::BuiltinType::Option,
+                vec![ResolvedTy::Duration],
             ),
             BuiltinTy::NodeResult => ResolvedTy::named_builtin(
                 hew_types::BuiltinType::Result,
@@ -507,6 +512,13 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         BuiltinClass::ClassA,
         EMPTY,
         BuiltinTy::Bytes,
+        BuiltinLinkage::CalleeNameDispatchOnly,
+    ),
+    direct(
+        "deadline_remaining",
+        BuiltinClass::ClassA,
+        EMPTY,
+        BuiltinTy::OptionalDuration,
         BuiltinLinkage::CalleeNameDispatchOnly,
     ),
     direct(

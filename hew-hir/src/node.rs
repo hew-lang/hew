@@ -988,6 +988,10 @@ impl HirExprKind {
             Self::Yield { value, .. } | Self::Return { value, .. } => {
                 optional(value, pending);
             }
+            Self::With { bindings, body } => {
+                pending.extend(std::mem::take(bindings).into_iter().map(|(_, value)| value));
+                block(body, pending);
+            }
             Self::Block(body)
             | Self::CollectionLiteralBlock(body)
             | Self::Scope { body, .. }
@@ -1431,6 +1435,11 @@ pub enum HirExprKind {
     FieldAccess {
         object: Box<HirExpr>,
         field: String,
+    },
+    /// Declaration-bound actor metadata evaluated once, in written order.
+    With {
+        bindings: Vec<(hew_types::actor_delivery::MetaKey, HirExpr)>,
+        body: HirBlock,
     },
     /// A value-producing lexical lifetime boundary for child tasks.
     /// Normal exits join children before publishing the body's result.

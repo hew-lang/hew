@@ -218,6 +218,12 @@ fn find_in_expr_inner(ctx: &LintCtx, levels: &LintLevels, expr: &Expr, out: &mut
                 find_in_expr(ctx, levels, &value.0, out);
             }
         }
+        Expr::With { bindings, body, .. } => {
+            for binding in bindings {
+                find_in_expr(ctx, levels, &binding.value.0, out);
+            }
+            find_in_block(ctx, levels, body, out);
+        }
         Expr::ScopeDeadline { duration, body } => {
             find_in_expr(ctx, levels, &duration.0, out);
             find_in_block(ctx, levels, body, out);
@@ -421,6 +427,7 @@ fn candidate_from_condition(condition: &Expr) -> Option<Candidate> {
             | Expr::Lambda { .. }
             | Expr::Spawn { .. }
             | Expr::SpawnLambdaActor { .. }
+            | Expr::With { .. }
             | Expr::Scope { .. }
             | Expr::ForkChild { .. }
             | Expr::ForkBlock { .. }
@@ -473,6 +480,7 @@ fn candidate_from_condition(condition: &Expr) -> Option<Candidate> {
         | Expr::Lambda { .. }
         | Expr::Spawn { .. }
         | Expr::SpawnLambdaActor { .. }
+        | Expr::With { .. }
         | Expr::Scope { .. }
         | Expr::ForkChild { .. }
         | Expr::ForkBlock { .. }
@@ -722,6 +730,12 @@ fn bounded_expr_has_sleep_inner(ctx: &LintCtx, (expr, span): &Spanned<Expr>) -> 
                     .iter()
                     .any(|(_, value)| bounded_expr_has_sleep(ctx, value))
         }
+        Expr::With { bindings, body, .. } => {
+            bindings
+                .iter()
+                .any(|binding| bounded_expr_has_sleep(ctx, &binding.value))
+                || bounded_contains_sleep(ctx, body)
+        }
         Expr::ScopeDeadline { duration, body } => {
             bounded_expr_has_sleep(ctx, duration) || bounded_contains_sleep(ctx, body)
         }
@@ -964,6 +978,12 @@ fn expr_assigns_identifier_inner(expr: &Expr, name: &str) -> bool {
                 || args
                     .iter()
                     .any(|(_, value)| expr_assigns_identifier(&value.0, name))
+        }
+        Expr::With { bindings, body, .. } => {
+            bindings
+                .iter()
+                .any(|binding| expr_assigns_identifier(&binding.value.0, name))
+                || assigns_identifier(body, name)
         }
         Expr::ScopeDeadline { duration, body } => {
             expr_assigns_identifier(&duration.0, name) || assigns_identifier(body, name)

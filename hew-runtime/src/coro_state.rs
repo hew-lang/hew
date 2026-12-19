@@ -37,6 +37,9 @@ pub(crate) struct InvocationContext {
     pub(crate) value_owner: Option<crate::owned_value_budget::ValueOwner>,
     pub(crate) actor_message_type: i32,
     pub(crate) actor_link_target: Option<crate::monitor::HewNotificationTarget>,
+    pub(crate) incoming: crate::call_metadata::DeliveryContext,
+    pub(crate) outgoing: crate::call_metadata::Metadata,
+    pub(crate) trace: crate::tracing::HewTraceContext,
     pub(crate) actor_caller: crate::actor_caller::HewCallerStamp,
     pub(crate) request_deadline: crate::request_deadline::RequestDeadline,
     budget: std::sync::Arc<AtomicU32>,
@@ -296,6 +299,9 @@ unsafe fn context_with_token(
         value_owner: crate::owned_value_budget::current_owner(),
         actor_message_type: crate::execution_context::NO_MESSAGE,
         actor_link_target: None,
+        incoming: crate::call_metadata::DeliveryContext::default(),
+        outgoing: crate::call_metadata::Metadata::default(),
+        trace: crate::tracing::HewTraceContext::default(),
         actor_caller: crate::actor_caller::HewCallerStamp::default(),
         request_deadline: crate::request_deadline::RequestDeadline::current(),
         budget,
@@ -419,6 +425,9 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
     context.actor_message_type = execution.actor_message_type;
     context.actor_link_target = execution.actor_link_target;
     context.actor_caller = execution.actor_caller;
+    context.incoming.clone_from(&execution.incoming);
+    context.outgoing.clone_from(&execution.outgoing);
+    context.trace = execution.trace;
     context.request_deadline = execution.request_deadline;
     context.rc_owner = Some(std::sync::Arc::default());
     context.value_owner.clone_from(&execution.value_owner);
@@ -535,6 +544,9 @@ unsafe fn owned_child(
     context.actor_message_type = execution.actor_message_type;
     context.actor_link_target = execution.actor_link_target;
     context.actor_caller = execution.actor_caller;
+    context.incoming.clone_from(&execution.incoming);
+    context.outgoing.clone_from(&execution.outgoing);
+    context.trace = execution.trace;
     context.request_deadline = deadline;
     HewCoroState::with_context(
         Box::into_raw(Box::new(context)),
@@ -583,7 +595,13 @@ pub(crate) unsafe fn wait_child(
         context.actor_message_type = execution.actor_message_type;
         context.actor_link_target = execution.actor_link_target;
         context.actor_caller = execution.actor_caller;
+        context.incoming.clone_from(&execution.incoming);
+        context.outgoing.clone_from(&execution.outgoing);
+        context.trace = execution.trace;
         context.request_deadline = execution.request_deadline;
+    } else {
+        // SAFETY: an ordinary host entry lends its lexical scope for this wait.
+        context.outgoing = unsafe { crate::call_metadata::outgoing(std::ptr::null()) };
     }
     // A report that faults this wait, such as a closed wait cycle, must wake
     // it through `waker`: resuming its actor's turn does not reach the stack.
@@ -731,32 +749,52 @@ pub unsafe extern "C" fn hew_coro_state_enter_token(
     state: *mut HewCoroState,
     token: *mut HewCancellationToken,
 ) {
-    // SAFETY: the executing frame exclusively owns its invocation record.
-    let state = unsafe { &mut *state };
-    let previous = state.invocation.context.cast::<InvocationContext>();
-    let execution = state.execution();
-    // SAFETY: the scope supplies a live token, retained by this new context.
-    unsafe { hew_cancel_token_retain(token) };
-    // SAFETY: the previous context stays live until this scope has left.
-    let mut context = unsafe {
-        context_with_token(
-            execution.waker.descriptor(),
-            token,
-            execution.budget.clone(),
+    // SAFETY: the caller owns this invocation and its live scope token.
+    unsafe { enter_lexical(state, Some(token)) };
+}
+
+/// Retain the current cancellation ancestry for a metadata block or
+/// subscribe to a child token for a structured concurrency scope.
+/// # Safety
+/// The caller exclusively owns the currently executing frame.
+pub(crate) unsafe fn enter_lexical(
+    state: *mut HewCoroState,
+    child: Option<*mut HewCancellationToken>,
+) {
+    // SAFETY: the parent retains its wait registration. A metadata scope
+    // shares it for its entire lifetime, nested within the parent.
+    unsafe {
+        let state = &mut *state;
+        let previous = state.invocation.context.cast::<InvocationContext>();
+        let context = state.execution();
+        let token = child.unwrap_or(context.token);
+        hew_cancel_token_retain(token);
+        let nested = InvocationContext {
             previous,
-        )
-    };
-    context.actor_turn = execution.actor_turn;
-    context.construction.clone_from(&execution.construction);
-    context.resumed_by_operation = execution.resumed_by_operation;
-    context.rc_owner.clone_from(&execution.rc_owner);
-    context.value_owner.clone_from(&execution.value_owner);
-    context.actor_message_type = execution.actor_message_type;
-    context.actor_link_target = execution.actor_link_target;
-    context.actor_caller = execution.actor_caller;
-    context.request_deadline = execution.request_deadline;
-    state.invocation.context = Box::into_raw(Box::new(context)).cast();
-    state.invocation.lexical_depth += 1;
+            token,
+            observer: child.map_or(std::ptr::null_mut(), |child| {
+                hew_cancel_observe(child, context.waker.descriptor())
+            }),
+            waker: context.waker.clone(),
+            budget: context.budget.clone(),
+            actor_turn: context.actor_turn,
+            actor_stream: None,
+            spawning_stage: None,
+            construction: context.construction.clone(),
+            resumed_by_operation: context.resumed_by_operation,
+            rc_owner: context.rc_owner.clone(),
+            value_owner: context.value_owner.clone(),
+            actor_message_type: context.actor_message_type,
+            actor_link_target: context.actor_link_target,
+            actor_caller: context.actor_caller,
+            request_deadline: context.request_deadline,
+            incoming: context.incoming.clone(),
+            outgoing: context.outgoing.clone(),
+            trace: context.trace,
+        };
+        state.invocation.context = Box::into_raw(Box::new(nested)).cast();
+        state.invocation.lexical_depth += 1;
+    }
 }
 
 /// Restore the enclosing execution context after lexical cleanup.

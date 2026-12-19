@@ -5289,6 +5289,67 @@ mod tests {
     }
 
     #[test]
+    fn incoming_context_survives_checked_resume() {
+        use crate::coro_exec::test_support::{ScratchFrame, ScratchFrameOwner};
+        use crate::execution_context::{HewExecutionContext, TestExecutionContext};
+
+        unsafe extern "C-unwind" fn inspect(frame: *mut c_void) {
+            // SAFETY: this activation owns the installed context and parked frame.
+            unsafe {
+                let context = &*crate::execution_context::current_context();
+                let actor = &*context.actor;
+                let invocation = actor.checked_invocation.load(Ordering::Acquire);
+                (*frame.cast::<ScratchFrame>()).resumes.store(
+                    u32::from(
+                        context.trace.trace_id_hi == 9
+                            && context.trace.trace_id_lo == 13
+                            && context.trace.span_id == 23
+                            && context.trace.parent_span_id == 17
+                            && context.incoming == crate::call_metadata::fixture(7),
+                    ),
+                    Ordering::Release,
+                );
+                crate::actor_native::hew_actor_coro_finish(invocation.cast(), ptr::null_mut());
+                (*frame.cast::<ScratchFrame>()).resume = None;
+            }
+        }
+
+        let _runtime = crate::runtime_test_guard();
+        let actor = stub_actor();
+        actor
+            .actor_state
+            .store(HewActorState::Running as i32, Ordering::Release);
+        let actor_ptr = (&raw const actor).cast_mut();
+        let frame = ScratchFrameOwner::new(1);
+        {
+            let _context = TestExecutionContext::install(HewExecutionContext {
+                actor: actor_ptr,
+                incoming: crate::call_metadata::fixture(7),
+                trace: crate::tracing::HewTraceContext {
+                    trace_id_hi: 9,
+                    trace_id_lo: 13,
+                    span_id: 23,
+                    parent_span_id: 17,
+                    flags: 0,
+                },
+                ..HewExecutionContext::default()
+            });
+            // SAFETY: the activation exclusively owns this invocation and frame.
+            unsafe {
+                crate::actor_native::hew_actor_coro_state_new();
+                (*frame.handle().cast::<ScratchFrame>()).resume = Some(inspect);
+                assert!(park_suspended_activation(actor_ptr, frame.handle()));
+            }
+        }
+        actor
+            .actor_state
+            .store(HewActorState::Runnable as i32, Ordering::Release);
+        activate_actor(actor_ptr);
+        assert_eq!(frame.resumes.load(Ordering::Acquire), 1, "resumed trace");
+        assert_eq!(frame.destroyed.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
     fn resumed_checked_crash_preserves_message_identity_after_invocation_cleanup() {
         unsafe extern "C-unwind" fn fail_after_resume(frame: *mut c_void) {
             let context = crate::execution_context::current_context();

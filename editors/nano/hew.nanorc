@@ -43,8 +43,8 @@ color brightmagenta "\<[0-9][0-9_]*\>"
 color brightmagenta "\<(true|false|None)\>"
 
 # Control flow keywords
-color brightwhite "\<(if|else|match|loop|for|while|break|continue|return|scope)\>"
-color brightwhite "\<(await|in|select|race|after|yield|defer)\>"
+color brightwhite "\<(if|else|match|loop|for|while|break|continue|return|with)\>"
+color brightwhite "\<(scope|await|in|select|race|after|yield|defer)\>"
 
 # Declaration keywords
 color green "\<(let|var|const|fn|macro|import|pub|package|indirect|enum)\>"

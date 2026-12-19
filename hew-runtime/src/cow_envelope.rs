@@ -62,6 +62,7 @@ pub struct HewMsgEnvelope {
     pub(crate) ingress_drop: Option<IngressDrop>,
     /// The same immutable request state retained by its optional reply owner.
     pub(crate) request: Option<std::sync::Arc<crate::request_state::RequestState>>,
+    pub(crate) delivery: crate::call_metadata::DeliveryContext,
     /// Canonical typed wrapper metadata, when supplied by a checked producer.
     pub(crate) layout: *const hew_cabi::value::HewValueLayout,
     pub(crate) value_owner: Option<crate::owned_value_budget::ValueOwner>,
@@ -197,6 +198,10 @@ pub unsafe fn new(
         ptr::write(&raw mut (*env).timer, None);
         (*env).ingress_drop = None;
         ptr::write(&raw mut (*env).request, None);
+        ptr::write(
+            &raw mut (*env).delivery,
+            crate::call_metadata::DeliveryContext::default(),
+        );
         (*env).layout = ptr::null();
         ptr::write(&raw mut (*env).value_owner, None);
         ptr::write(&raw mut (*env).transfer, None);

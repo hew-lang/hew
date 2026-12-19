@@ -875,6 +875,9 @@ pub enum PhysicalOp {
         parent: Option<hew_sir::TaskScopeId>,
         duration: Option<StorageId>,
     },
+    MetadataScope {
+        enter: bool,
+    },
     TaskScopeClose {
         scope: hew_sir::TaskScopeId,
     },

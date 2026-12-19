@@ -475,8 +475,7 @@ pub(crate) unsafe fn start_imported_actor_call(
     service: &ImportedService,
     dispatch: *const c_void,
     message: i32,
-    request: *mut c_void,
-    request_size: usize,
+    envelope: *mut crate::mailbox::HewMsgEnvelope,
     reply_size: usize,
     deadline_ns: i64,
     waker: *const crate::wake::HewWaker,
@@ -493,6 +492,16 @@ pub(crate) unsafe fn start_imported_actor_call(
     });
     // SAFETY: encoding is synchronous and the source retains its wrapper.
     unsafe {
+        let (request, request_size, delivery) = envelope.as_ref().map_or_else(
+            || {
+                (
+                    std::ptr::null_mut(),
+                    0,
+                    crate::call_metadata::DeliveryContext::default(),
+                )
+            },
+            |env| (env.payload, env.payload_size, env.delivery.clone()),
+        );
         super::remote_call::start_granted_call(
             target,
             dispatch,
@@ -503,6 +512,7 @@ pub(crate) unsafe fn start_imported_actor_call(
             deadline_ns,
             waker,
             mode.kind,
+            delivery,
         )
     }
 }

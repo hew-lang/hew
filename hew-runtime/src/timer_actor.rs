@@ -350,6 +350,7 @@ unsafe fn timer_new_with_envelope(
 ) -> *const OneShot {
     // SAFETY: the unpublished envelope belongs to this call.
     unsafe {
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture(invocation);
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
     };

@@ -107,6 +107,7 @@ struct TurnLocals {
         crate::parse_error_slot::ErrorSlotValue,
     >,
     spans: Vec<Span>,
+    metadata: Vec<crate::call_metadata::Metadata>,
     release_sinks: crate::release_walker::ParkedReleaseSinks,
     activations: u64,
 }
@@ -137,6 +138,7 @@ impl TurnLocals {
             ask_error: crate::actor::take_ask_error_for_park(),
             stream_error: crate::stream_error::take_for_park(),
             parse_errors: crate::parse_error_slot::take_for_park(),
+            metadata: crate::call_metadata::take_for_park(),
             spans: SPANS.with(|spans| std::mem::take(&mut *spans.borrow_mut())),
             release_sinks: crate::release_walker::take_release_sinks_for_park(),
             activations: crate::activation::take_for_park(),
@@ -157,6 +159,7 @@ impl TurnLocals {
         crate::stream_error::restore_after_park(self.stream_error);
         crate::parse_error_slot::restore_after_park(self.parse_errors);
         SPANS.with(|spans| *spans.borrow_mut() = self.spans);
+        crate::call_metadata::restore_after_park(self.metadata);
         crate::release_walker::restore_release_sinks_after_park(self.release_sinks);
         crate::activation::restore_after_park(self.activations);
     }

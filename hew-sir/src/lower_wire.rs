@@ -195,7 +195,9 @@ impl Builder<'_, '_> {
         let mut plan = self.service.wire_plans(&value_ty)?;
         let result_ty = self.ty(&expr.ty);
         self.service.require_type_facts(&result_ty)?;
-        let decode_result = if codec.is_serialize() {
+        let decode_result = if codec.is_serialize()
+            || matches!(codec.direction, hew_types::CodecDirection::MetaGet(_))
+        {
             None
         } else {
             // A failure decodes the reader's error through the plan of the
@@ -236,6 +238,59 @@ impl Builder<'_, '_> {
         };
         let mut loans = Vec::new();
         let operand = self.lower_call_read(input, &mut loans, true, true)?;
+        self.emit_wire_operation(codec, plan, decode_result, operand, result_ty, &loans)
+    }
+
+    pub(super) fn lower_with(
+        &mut self,
+        bindings: &[(hew_types::actor_delivery::MetaKey, hew_hir::HirExpr)],
+        body: &hew_hir::HirBlock,
+        binding_use: super::OwnedBindingUse,
+    ) -> Result<Option<Operand>, SirLoweringError> {
+        let floor = self.scopes.len();
+        let live = self.owned_live.clone();
+        // Evaluate all initializers in the enclosing context, in written order.
+        let mut values = Vec::with_capacity(bindings.len());
+        for (key, expr) in bindings {
+            let ty = self.ty(&expr.ty);
+            let plan = self.service.wire_plans(&ty)?;
+            let value = self.lower_expr(expr)?;
+            values.push((*key, plan, Operand { value }));
+        }
+        self.open_scope();
+        self.emit_place_operation(
+            crate::SemOpKind::MetadataScope { enter: true },
+            crate::Provenance::Synthesized,
+        )?;
+        self.metadata_scopes.push(floor);
+        for (key, plan, operand) in values {
+            let codec = Codec {
+                format: hew_types::CodecFormat::Cbor,
+                direction: hew_types::CodecDirection::MetaSet(key),
+            };
+            self.emit_wire_operation(codec, plan, None, operand, ResolvedTy::Bool, &[])?;
+        }
+        self.destroy_temporaries_since(live.clone(), None)?;
+        let result = self.lower_block(body, binding_use)?;
+        if self.is_open() {
+            self.end_scopes(floor)?;
+        }
+        self.leave_scope();
+        if self.is_open() {
+            self.destroy_temporaries_since(live, result.as_ref())?;
+        }
+        Ok(result)
+    }
+
+    fn emit_wire_operation(
+        &mut self,
+        codec: Codec,
+        plan: Arc<SemWirePlans>,
+        decode_result: Option<crate::SemWireDecodeResult>,
+        operand: Operand,
+        result_ty: ResolvedTy,
+        loans: &[ValueId],
+    ) -> Result<ValueId, SirLoweringError> {
         let live = self.owned_live.clone();
         let own = OwnKind::of_ty(&result_ty, self.service.checked_facts.rows())?;
         let raw = self.fresh_value();
@@ -273,11 +328,11 @@ impl Builder<'_, '_> {
         })?;
         self.current = unwind;
         self.owned_live = live.clone();
-        self.end_call_loans(&loans)?;
+        self.end_call_loans(loans)?;
         self.finish_fault_exit()?;
         self.current = normal;
         self.owned_live = live;
-        self.end_call_loans(&loans)?;
+        self.end_call_loans(loans)?;
         if own == OwnKind::Owned {
             self.owned_live.insert(value, result_ty);
         }

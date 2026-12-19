@@ -706,6 +706,16 @@ impl Builder<'_, '_> {
                 self.lower_borrowed_read(expr, &mut loans)?;
                 return self.end_call_loans(&loans);
             }
+            HirExprKind::With { bindings, body } => {
+                if let Some(value) = self.lower_with(bindings, body, OwnedBindingUse::Copy)? {
+                    if self.owned_live.contains_key(&value.value)
+                        && !live_before_expression.contains(&value.value)
+                    {
+                        self.emit_destroy(value.value)?;
+                    }
+                }
+                return Ok(());
+            }
             HirExprKind::Block(block) | HirExprKind::CollectionLiteralBlock(block) => {
                 let release_temporaries = matches!(expr.kind, HirExprKind::Block(_));
                 if let Some(value) = self.lower_scoped_block_with_temporaries(

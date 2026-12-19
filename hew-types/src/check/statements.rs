@@ -332,6 +332,7 @@ impl Checker {
             block_like,
             Expr::Block(_)
                 | Expr::UnsafeBlock(_)
+                | Expr::With { .. }
                 | Expr::Scope { .. }
                 | Expr::ScopeDeadline { .. }
                 | Expr::Select { .. }

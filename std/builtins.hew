@@ -71,6 +71,11 @@ pub enum Caller {
     Node(NodeId);
 }
 
+/// A declaration-bound key for a wire-encodable value carried by an actor call.
+/// Declare a constant with `MetaKey.new()` and bind it in a `with` expression.
+pub type MetaKey<T> {
+}
+
 /// One handler delivery, consumed by exactly one of `proceed` or `refuse`.
 #[linear]
 pub type Call<A> {
@@ -213,6 +218,7 @@ pub type Message<Target, Payload, Policy> {
     target: Target;
     message_id: u32;
     payload: Payload;
+    metadata: bytes;
 }
 
 /// Internal owner of an unaccepted completion request.
@@ -1655,6 +1661,13 @@ pub fn sleep(d: duration) {}
 /// }
 /// ```
 pub fn sleep_until(target: instant) {}
+
+/// Read the earlier of the incoming request deadline and the enclosing
+/// scope deadlines without waiting. Returns `None` when there is no deadline
+/// and `Some(0ns)` after expiry.
+pub fn deadline_remaining() -> Option<duration> {
+    .None
+}
 
 /// Terminate the program immediately with the given exit code.
 ///

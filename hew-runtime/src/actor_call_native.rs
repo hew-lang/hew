@@ -480,7 +480,7 @@ pub unsafe extern "C" fn hew_actor_call_init_in_place(
     policy: i32,
     payload_release: Option<HewValueReleaseStart>,
     reply_release: Option<HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     dispatch: *const c_void,
     payload_layout: *const hew_cabi::value::HewValueLayout,
     reply_layout: *const hew_cabi::value::HewValueLayout,
@@ -503,6 +503,7 @@ pub unsafe extern "C" fn hew_actor_call_init_in_place(
                 return ptr::null_mut();
             }
         };
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).state);
         actor_call_resume_into(
             Some(slot),
             token,
@@ -518,7 +519,7 @@ pub unsafe extern "C" fn hew_actor_call_init_in_place(
                 RequestKind::CallReject
             }),
             reply_release,
-            *caller,
+            (*caller).stamp,
             dispatch,
             crate::platform::host_io::RemoteAdmissionSlot::NONE,
             reply_layout,
@@ -551,7 +552,7 @@ pub unsafe extern "C" fn hew_actor_call_init_inline(
     policy: i32,
     payload_release: Option<HewValueReleaseStart>,
     reply_release: Option<HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     dispatch: *const c_void,
     payload_layout: *const hew_cabi::value::HewValueLayout,
     reply_layout: *const hew_cabi::value::HewValueLayout,
@@ -574,6 +575,7 @@ pub unsafe extern "C" fn hew_actor_call_init_inline(
                 return ptr::null_mut();
             }
         };
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).state);
         actor_call_resume_into(
             Some(slot),
             token,
@@ -589,7 +591,7 @@ pub unsafe extern "C" fn hew_actor_call_init_inline(
                 RequestKind::CallReject
             }),
             reply_release,
-            *caller,
+            (*caller).stamp,
             dispatch,
             crate::platform::host_io::RemoteAdmissionSlot::NONE,
             reply_layout,
@@ -621,6 +623,7 @@ pub(crate) unsafe fn actor_call_new(
     remote_admission: crate::platform::host_io::RemoteAdmissionSlot,
     payload_layout: *const hew_cabi::value::HewValueLayout,
     reply_layout: *const hew_cabi::value::HewValueLayout,
+    delivery: crate::call_metadata::DeliveryContext,
 ) -> *mut HewActorCall {
     let mut rejected_payload = ptr::null_mut();
     let envelope = if payload.is_null() {
@@ -643,6 +646,7 @@ pub(crate) unsafe fn actor_call_new(
         if !envelope.is_null() {
             // SAFETY: this unpublished envelope belongs to the operation.
             unsafe {
+                (*envelope).delivery = delivery;
                 (*envelope).release_start = payload_release;
                 crate::cow_envelope::set_layout(envelope, payload_layout);
             };
@@ -696,7 +700,7 @@ pub unsafe extern "C" fn hew_actor_call_resume_in_place(
     deadline_ns: i64,
     policy: i32,
     reply_release: Option<HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     dispatch: *const c_void,
     reply_layout: *const hew_cabi::value::HewValueLayout,
 ) -> *mut HewActorCall {
@@ -717,7 +721,7 @@ pub unsafe extern "C" fn hew_actor_call_resume_in_place(
                 RequestKind::CallReject
             }),
             reply_release,
-            *caller,
+            (*caller).stamp,
             dispatch,
             crate::platform::host_io::RemoteAdmissionSlot::NONE,
             reply_layout,
@@ -901,7 +905,7 @@ pub unsafe extern "C" fn hew_actor_submit_init_in_place(
     deadline_ns: i64,
     kind: u8,
     payload_release: Option<HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     dispatch: *const c_void,
     owns_target: bool,
     payload_layout: *const hew_cabi::value::HewValueLayout,
@@ -951,7 +955,7 @@ pub unsafe extern "C" fn hew_actor_submit_init_inline(
     deadline_ns: i64,
     kind: u8,
     payload_release: Option<HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     dispatch: *const c_void,
     owns_target: bool,
     payload_layout: *const hew_cabi::value::HewValueLayout,
@@ -996,7 +1000,7 @@ unsafe fn submit_init(
     deadline_ns: i64,
     kind: u8,
     payload_release: Option<HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     dispatch: *const c_void,
     owns_target: bool,
     payload_layout: *const hew_cabi::value::HewValueLayout,
@@ -1035,6 +1039,7 @@ unsafe fn submit_init(
                 return ptr::null_mut();
             }
         };
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).state);
         let operation = actor_call_resume_into(
             slot,
             token,
@@ -1046,7 +1051,7 @@ unsafe fn submit_init(
             deadline_ns,
             mode,
             None,
-            *caller,
+            (*caller).stamp,
             dispatch,
             crate::platform::host_io::RemoteAdmissionSlot::NONE,
             core::ptr::null(),
@@ -1309,7 +1314,7 @@ mod tests {
                 -1,
                 kind.submission_tag(immediate),
                 None,
-                &crate::actor_caller::local_sender(),
+                &crate::actor_caller::HewSender::local(),
                 ptr::null(),
                 false,
                 &raw const layout,
@@ -1366,6 +1371,10 @@ mod tests {
         // sequence on the real scheduler context.
         unsafe {
             let state = &mut *state.cast::<DispatchState>();
+            assert_eq!(
+                crate::call_metadata::DeliveryContext::incoming(),
+                crate::call_metadata::fixture(4)
+            );
             state.calls += 1;
             hew_actor_call_free(state.operation);
             state.operation = ptr::null_mut();
@@ -1447,6 +1456,9 @@ mod tests {
                     size_of::<*const AtomicUsize>(),
                     Some(drop_counted),
                 );
+                (*envelope).delivery = crate::call_metadata::fixture(4);
+                let metadata = Arc::downgrade((*envelope).delivery.metadata.0.as_ref().unwrap());
+                assert_eq!(metadata.strong_count(), 1);
                 let mailbox = crate::mailbox::hew_mailbox_new();
                 hew_reply_channel_retain(channel);
                 assert!(matches!(
@@ -1483,6 +1495,7 @@ mod tests {
                     state.operation = ptr::null_mut();
                     assert!(ready.take_ready());
                 }
+                assert_eq!(metadata.strong_count(), 0);
                 assert!(state.operation.is_null());
                 assert_eq!(state.calls, usize::from(dispatched));
                 assert_eq!(request_drops.load(Ordering::SeqCst), 1);

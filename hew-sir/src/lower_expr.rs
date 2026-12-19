@@ -652,6 +652,9 @@ impl Builder<'_, '_> {
                 self.owned_live.remove(&handle);
                 Ok(pattern)
             }
+            HirExprKind::With { bindings, body } => self.lower_with(bindings, body, binding_use)?
+                .map(|value| value.value)
+                .ok_or_else(|| SirLoweringError::from("metadata block has no value")),
             HirExprKind::Block(block) | HirExprKind::CollectionLiteralBlock(block) => {
                 let release_temporaries = matches!(expr.kind, HirExprKind::Block(_));
                 self.lower_scoped_block_with_temporaries(block, binding_use, release_temporaries)?

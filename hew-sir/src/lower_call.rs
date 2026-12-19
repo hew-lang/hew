@@ -2046,6 +2046,9 @@ impl Builder<'_, '_> {
             } => {
                 self.lower_actor_attachment_runtime(expr, *family, endpoints, args, value_required)
             }
+            CallTarget::Builtin { endpoint } if endpoint == "deadline_remaining" => {
+                self.lower_deadline_remaining(expr)
+            }
             CallTarget::Builtin { endpoint } if endpoint == "sleep" => {
                 self.lower_sleep(expr, args)?;
                 Ok(None)

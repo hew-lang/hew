@@ -336,6 +336,14 @@ impl Checker {
                     self.synthesize(expr, arg_span);
                 }
                 let receiver_ty = head.receiver_type(Vec::new());
+                if method == "new" && receiver_ty.head() == Some(crate::KnownDecl::MetaKey.head()) {
+                    self.report_error(
+                        TypeErrorKind::MetaKey,
+                        span,
+                        "`MetaKey.new()` can only initialize a `MetaKey<T>` constant".into(),
+                    );
+                    return Ty::Error;
+                }
                 let candidates = crate::method_resolution::collect_method_sigs_for_receiver(
                     &self.defs,
                     &self.type_defs,

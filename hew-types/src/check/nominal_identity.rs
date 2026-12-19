@@ -462,23 +462,22 @@ impl Checker {
         let Some(receiver) = self.expr_types.get(&key) else {
             return;
         };
-        let crate::Ty::Named { head, .. } = self.subst.resolve(receiver) else {
+        let receiver = self.subst.resolve(receiver);
+        let Some(nominal) = receiver.head().and_then(crate::TypeHead::nominal) else {
             return;
         };
-        let Some(nominal) = head.nominal() else {
-            return;
-        };
-        let Some(definition) = self.type_defs.get(&nominal) else {
-            return;
-        };
-        let index = if head == crate::KnownDecl::Call.head() && field.0.name.as_str() == "request" {
-            Some(0)
-        } else {
-            definition
-                .field_order
-                .iter()
-                .position(|name| name == field.0.name.as_str())
-        };
+        let name = field.0.name.as_str();
+        let index = self
+            .interceptor_view_field(&receiver, name)
+            .map(|(index, _)| index)
+            .or_else(|| {
+                self.type_defs.get(&nominal).and_then(|definition| {
+                    definition
+                        .field_order
+                        .iter()
+                        .position(|field| field == name)
+                })
+            });
         let Some(index) = index else {
             return;
         };

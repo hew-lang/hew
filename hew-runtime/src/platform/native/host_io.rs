@@ -380,17 +380,11 @@ pub(crate) unsafe fn try_start_imported_actor_call(
     let service = crate::lifetime::local_handles::current_imported_actor(token)?;
     // SAFETY: caller transfers `envelope` and borrows `waker` across initiation.
     let operation = unsafe {
-        let (payload, size) = envelope
-            .as_ref()
-            .map_or((std::ptr::null_mut(), 0), |envelope| {
-                (envelope.payload, envelope.payload_size)
-            });
         (hooks.call)(
             &service,
             dispatch,
             message,
-            payload,
-            size,
+            envelope,
             reply_size,
             deadline_ns,
             waker,

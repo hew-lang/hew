@@ -156,23 +156,40 @@ impl Builder<'_, '_> {
     fn intercept_fields(
         &self,
         ty: &ResolvedTy,
-    ) -> Result<Vec<(String, ResolvedTy)>, SirLoweringError> {
-        hew_types::actor_protocol::interceptor_fields(&self.service.module.defs, ty).ok_or_else(
-            || {
+    ) -> Result<std::collections::BTreeMap<String, (u32, ResolvedTy)>, SirLoweringError> {
+        hew_types::actor_protocol::interceptor_fields(&self.service.module.defs, ty)
+            .map(|fields| {
+                fields
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (name, ty))| {
+                        (
+                            name,
+                            (
+                                u32::try_from(index).expect("bounded interceptor fields"),
+                                ty,
+                            ),
+                        )
+                    })
+                    .collect()
+            })
+            .ok_or_else(|| {
                 SirLoweringError::from(format!(
                     "interceptor token `{}` has no concrete actor",
                     ty.user_facing()
                 ))
-            },
-        )
+            })
     }
 
     fn intercept_record(
         &mut self,
         ty: &ResolvedTy,
-        fields: Vec<ValueId>,
+        fields: &[(&str, ValueId)],
     ) -> Result<ValueId, SirLoweringError> {
         let shape = self.service.require_aggregate_shape(ty)?;
+        let layout = self.intercept_fields(ty)?;
+        let mut fields = fields.to_vec();
+        fields.sort_by_key(|(name, _)| layout[*name].0);
         let value = self.emit_typed(
             Provenance::Synthesized,
             ty,
@@ -180,11 +197,11 @@ impl Builder<'_, '_> {
                 shape,
                 fields: fields
                     .iter()
-                    .map(|value| Operand { value: *value })
+                    .map(|(_, value)| Operand { value: *value })
                     .collect(),
             },
         )?;
-        for field in fields {
+        for (_, field) in fields {
             self.owned_live.remove(&field);
         }
         Ok(value)
@@ -234,12 +251,13 @@ impl Builder<'_, '_> {
         &mut self,
         value: ValueId,
         ty: &ResolvedTy,
-    ) -> Result<Vec<ValueId>, SirLoweringError> {
+    ) -> Result<std::collections::BTreeMap<String, ValueId>, SirLoweringError> {
         let shape = self.service.require_aggregate_shape(ty)?;
+        let parts = self.emit_destructure_value(value, ty, shape, Provenance::Synthesized)?;
         Ok(self
-            .emit_destructure_value(value, ty, shape, Provenance::Synthesized)?
+            .intercept_fields(ty)?
             .into_iter()
-            .map(|field| field.id)
+            .map(|(name, (index, _))| (name, parts[index as usize].id))
             .collect())
     }
 
@@ -429,17 +447,17 @@ impl Builder<'_, '_> {
             arguments.push(value);
         }
         let request = self.intercept_variant(
-            &fields[0].1,
+            &fields["request"].1,
             u32::try_from(handler)
                 .map_err(|_| SirLoweringError::from("handler index exceeds u32"))?,
             arguments,
         )?;
-        self.service.require_variant_shape(&fields[1].1)?;
+        self.service.require_variant_shape(&fields["caller"].1)?;
         let caller = self
             .intercept_runtime(
                 hew_types::RuntimeCallFamily::ActorCaller,
                 Vec::new(),
-                &fields[1].1,
+                &fields["caller"].1,
             )?
             .ok_or(SirLoweringError::from("caller query returned no value"))?;
         let literal = self.service.intern_string(&descriptor.name);
@@ -454,21 +472,30 @@ impl Builder<'_, '_> {
             SemOpKind::ConstInteger(i128::from(descriptor.message_id)),
         )?;
         let stream = self.intercept_variant(
-            &fields[4].1,
+            &fields["<stream>"].1,
             u32::try_from(handler)
                 .map_err(|_| SirLoweringError::from("handler index exceeds u32"))?,
             self.stream_sink.iter().map(|(sink, _)| *sink).collect(),
         )?;
-        let call = self.intercept_record(&call_ty, vec![request, caller, name, message, stream])?;
+        let call = self.intercept_record(
+            &call_ty,
+            &[
+                ("request", request),
+                ("caller", caller),
+                ("handler", name),
+                ("message", message),
+                ("<stream>", stream),
+            ],
+        )?;
         let outcome = self
             .intercept_invoke(interceptor, vec![call])?
             .ok_or(SirLoweringError::from("interceptor returned no outcome"))?;
         let outcome_ty = self.intercept_type(hew_types::KnownDecl::Outcome, actor);
-        let response_ty = self.intercept_fields(&outcome_ty)?[0].1.clone();
+        let response_ty = self.intercept_fields(&outcome_ty)?["response"].1.clone();
         let parts = self.intercept_parts(outcome, &outcome_ty)?;
         let shape = self.service.require_variant_shape(&response_ty)?;
         let shape_info = self.service.variant_shapes[shape.0 as usize].clone();
-        let branches = self.emit_variant_switch(shape, &shape_info, parts[0])?;
+        let branches = self.emit_variant_switch(shape, &shape_info, parts["response"])?;
         let state = self.control_state();
         for branch in branches {
             self.restore_control_state(&state);
@@ -505,12 +532,27 @@ impl Builder<'_, '_> {
     ) -> Result<ValueId, SirLoweringError> {
         use InterceptorOperation as Op;
         let ty = self.ty(&receiver.ty);
+        if let Op::Meta(key) = operation {
+            let result_ty = self.ty(&expression.ty);
+            let ResolvedTy::Named { args, .. } = &result_ty else {
+                return Err("metadata lookup requires Option<T>".into());
+            };
+            self.service.require_variant_shape(&result_ty)?;
+            let codec = hew_types::Codec {
+                format: hew_types::CodecFormat::Cbor,
+                direction: hew_types::CodecDirection::MetaGet(key),
+            };
+            return self.lower_wire_codec(expression, codec, receiver, &args[0]);
+        }
         if !operation.consumes() {
-            let index = match operation {
-                Op::Caller | Op::Failed => 1,
-                Op::HandlerName | Op::Refused => 2,
+            let field = match operation {
+                Op::Caller => "caller",
+                Op::Failed => "failed",
+                Op::HandlerName => "handler",
+                Op::Refused => "refused",
                 _ => unreachable!(),
             };
+            let index = self.intercept_fields(&ty)?[field].0;
             let mut loans = Vec::new();
             let aggregate = self.lower_borrowed_read(receiver, &mut loans)?;
             let shape = self.service.require_aggregate_shape(&ty)?;
@@ -549,19 +591,25 @@ impl Builder<'_, '_> {
         let reason = self.lower_borrowed_read(&args[0], &mut loans)?.value;
         self.intercept_runtime(
             hew_types::RuntimeCallFamily::ActorRefusalLog,
-            vec![parts[3], parts[2], reason],
+            vec![parts["message"], parts["handler"], reason],
             &ResolvedTy::Unit,
         )?;
         self.end_call_loans(&loans)?;
         // A refused delivery never reaches its handler: its request is
         // abandoned, so a linear argument runs its abandonment action.
-        if self.owned_live.contains_key(&parts[0]) {
-            self.emit_abandon(parts[0])?;
+        if self.owned_live.contains_key(&parts["request"]) {
+            self.emit_abandon(parts["request"])?;
         }
-        for part in &parts[1..4] {
-            self.intercept_drop(*part)?;
+        for field in ["caller", "handler", "message"] {
+            self.intercept_drop(parts[field])?;
         }
-        self.intercept_outcome(&self.ty(&expression.ty), None, None, true, parts[4])
+        self.intercept_outcome(
+            &self.ty(&expression.ty),
+            None,
+            None,
+            true,
+            parts["<stream>"],
+        )
     }
 
     fn intercept_outcome(
@@ -572,7 +620,7 @@ impl Builder<'_, '_> {
         refused: bool,
         stream: ValueId,
     ) -> Result<ValueId, SirLoweringError> {
-        let response_ty = self.intercept_fields(ty)?[0].1.clone();
+        let response_ty = self.intercept_fields(ty)?["response"].1.clone();
         let shape = self.service.require_variant_shape(&response_ty)?;
         let role = if response.is_some() {
             crate::RuntimeVariantRole::OptionSome
@@ -593,7 +641,15 @@ impl Builder<'_, '_> {
             None => self.intercept_bool(false)?,
         };
         let refused = self.intercept_bool(refused)?;
-        self.intercept_record(ty, vec![response, failed, refused, stream])
+        self.intercept_record(
+            ty,
+            &[
+                ("response", response),
+                ("failed", failed),
+                ("refused", refused),
+                ("<stream>", stream),
+            ],
+        )
     }
 
     fn set_delivery_stage(&mut self, stage: crate::DeliveryStage) -> Result<(), SirLoweringError> {
@@ -617,19 +673,19 @@ impl Builder<'_, '_> {
         outcome_ty: &ResolvedTy,
         handlers: &[crate::SemActorHandler],
     ) -> Result<ValueId, SirLoweringError> {
-        let request_ty = self.intercept_fields(call_ty)?[0].1.clone();
-        let response_option = self.intercept_fields(outcome_ty)?[0].1.clone();
+        let request_ty = self.intercept_fields(call_ty)?["request"].1.clone();
+        let response_option = self.intercept_fields(outcome_ty)?["response"].1.clone();
         let ResolvedTy::Named { args, .. } = response_option else {
             return Err("outcome response has no Option payload".into());
         };
         let response_ty = &args[0];
         let parts = self.intercept_parts(call, call_ty)?;
-        for part in &parts[1..4] {
-            self.intercept_drop(*part)?;
+        for field in ["caller", "handler", "message"] {
+            self.intercept_drop(parts[field])?;
         }
         let shape = self.service.require_variant_shape(&request_ty)?;
         let descriptor = self.service.variant_shapes[shape.0 as usize].clone();
-        let branches = self.emit_variant_switch(shape, &descriptor, parts[0])?;
+        let branches = self.emit_variant_switch(shape, &descriptor, parts["request"])?;
         let inherited = self.control_state();
         let result = self.fresh_value();
         let join = self.new_block(vec![BlockArg {
@@ -646,14 +702,14 @@ impl Builder<'_, '_> {
                 .ok_or(SirLoweringError::from(
                     "request variant has no original handler",
                 ))?;
-            let stream_ty = self.intercept_fields(call_ty)?[4].1.clone();
+            let stream_ty = self.intercept_fields(call_ty)?["<stream>"].1.clone();
             let stream_shape = self.service.require_variant_shape(&stream_ty)?;
             let stream_descriptor = self.service.variant_shapes[stream_shape.0 as usize].clone();
             let sinks = self.emit_variant_destructure(
                 stream_shape,
                 branch.variant,
                 &stream_descriptor,
-                parts[4],
+                parts["<stream>"],
             )?;
             let mut arguments: Vec<_> = branch.fields.iter().map(|field| field.value).collect();
             let mut retained = Vec::new();
@@ -711,8 +767,8 @@ impl Builder<'_, '_> {
         }
         self.restore_control_state(&inherited);
         self.current = join;
-        self.owned_live.remove(&parts[0]);
-        self.owned_live.remove(&parts[4]);
+        self.owned_live.remove(&parts["request"]);
+        self.owned_live.remove(&parts["<stream>"]);
         self.owned_live.insert(result, outcome_ty.clone());
         Ok(result)
     }

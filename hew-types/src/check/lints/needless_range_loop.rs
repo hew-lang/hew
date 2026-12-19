@@ -219,6 +219,12 @@ fn find_in_expr_inner(ctx: &LintCtx, levels: &LintLevels, expr: &Expr, out: &mut
         Expr::Lambda { body, .. } | Expr::SpawnLambdaActor { body, .. } => {
             find_in_expr(ctx, levels, &body.0, out);
         }
+        Expr::With { bindings, body, .. } => {
+            for binding in bindings {
+                find_in_expr(ctx, levels, &binding.value.0, out);
+            }
+            find_in_block(ctx, levels, body, out);
+        }
         Expr::ScopeDeadline { duration, body } => {
             find_in_expr(ctx, levels, &duration.0, out);
             find_in_block(ctx, levels, body, out);
@@ -715,6 +721,12 @@ impl BodyScan<'_> {
                 }
             }
             Expr::ForkChild { expr } => self.expr(&expr.0),
+            Expr::With { bindings, body, .. } => {
+                for binding in bindings {
+                    self.expr(&binding.value.0);
+                }
+                self.block(body);
+            }
             Expr::ScopeDeadline { duration, body } => {
                 self.expr(&duration.0);
                 self.block(body);

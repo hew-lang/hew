@@ -166,6 +166,7 @@ impl<'ast> AstVisitor<'ast> for FoldingVisitor<'_> {
                 | Expr::Match { .. }
                 | Expr::Lambda { .. }
                 | Expr::SpawnLambdaActor { .. }
+                | Expr::With { .. }
                 | Expr::Scope { .. }
                 | Expr::UnsafeBlock(_)
         ) {

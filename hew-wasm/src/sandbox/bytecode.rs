@@ -666,6 +666,13 @@ pub enum OpKind {
         capacity: u32,
         results: Vec<ValueDef>,
     },
+    #[serde(rename = "metadata.scope")]
+    MetadataScope {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(deserialize_with = "present_nullable")]
+        dst: Option<Option<u32>>,
+        enter: bool,
+    },
     #[serde(rename = "task_scope.enter")]
     TaskScopeEnter {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -857,6 +864,8 @@ pub enum TermKind {
         codec: u32,
         format: u32,
         direction: CodecDirection,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata: Option<(String, String, Option<u32>)>,
         decoded: Option<DecodedCodec>,
         callbacks: BTreeMap<String, Vec<u32>>,
     },

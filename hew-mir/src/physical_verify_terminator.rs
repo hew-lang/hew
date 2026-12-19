@@ -1846,24 +1846,13 @@ pub(crate) fn verify_terminator(
             let ArgumentTransfer::Borrow(source) = input else {
                 return Err(PhysicalError::new("wire codec input must borrow its slot"));
             };
-            let input_ty = if codec.is_serialize() {
-                plan.root.clone()
-            } else {
-                codec.document_ty()
-            };
-            if slot(*source)?.ty != input_ty {
+            if !codec.accepts_input(&plan.root, &slot(*source)?.ty) {
                 return Err(PhysicalError::new(
                     "wire codec input type differs from its schema",
                 ));
             }
             let output = &slot(*result)?.ty;
-            let valid_result = if codec.is_serialize() {
-                *output == codec.document_ty()
-            } else if codec.direction == hew_types::CodecDirection::TestInput {
-                *output == plan.root
-            } else {
-                matches!(output, ResolvedTy::Named { head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Result), args, .. } if args.first() == Some(&plan.root))
-            };
+            let valid_result = codec.accepts_output(&plan.root, output);
             if !valid_result {
                 return Err(PhysicalError::new(
                     "wire codec result type differs from its direction",

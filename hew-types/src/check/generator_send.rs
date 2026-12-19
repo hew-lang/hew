@@ -67,6 +67,7 @@ impl Checker {
                 | Expr::IfLet { .. }
                 | Expr::Match { .. }
                 | Expr::Yield(_)
+                | Expr::With { .. }
                 | Expr::Scope { .. }
                 | Expr::ScopeDeadline { .. }
         ) {

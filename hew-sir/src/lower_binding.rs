@@ -178,6 +178,9 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn leave_scope(&mut self) {
+        if self.metadata_scopes.last() == Some(&(self.scopes.len() - 1)) {
+            self.metadata_scopes.pop();
+        }
         self.scope_loan_floors.pop();
         for binding in self.scopes.pop().expect("active declaration scope") {
             self.bindings.remove(&binding);

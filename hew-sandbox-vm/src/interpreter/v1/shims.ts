@@ -100,6 +100,7 @@ export interface ShimHost extends WasmBridgeOptions {
     passwordErrorDetail?: string;
     randomError?: number;
   };
+  deadlineRemaining(): bigint;
   monotonicTimeNanos(): bigint;
   fileError(
     operation: "HasError" | "LastErrorKind" | "LastErrno" | "LastError",
@@ -1818,6 +1819,8 @@ function popBack(_host: ShimHost, args: VmValue[]): VmValue {
 }
 
 const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
+  hew_deadline_remaining: (host) =>
+    int(saturatingI64(host.deadlineRemaining())),
   hew_deque_push_front: (_host, args) => {
     const queue = deque(args);
     queue.items.set(--queue.front, integer(args, 1));

@@ -197,6 +197,7 @@ impl Checker {
                 self.branch_value_candidates(expr)
             }
             Expr::Block(block)
+            | Expr::With { body: block, .. }
             | Expr::Scope { body: block }
             | Expr::ScopeDeadline { body: block, .. } => self.callable_candidates_for_block(block),
             Expr::UnsafeBlock(block) => self.callable_candidates_for_block(block),

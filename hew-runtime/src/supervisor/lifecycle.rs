@@ -3063,7 +3063,7 @@ pub(crate) mod tests {
                 mailbox::hew_mailbox_send(old_mailbox, 1, ptr::null_mut(), 0),
                 0
             );
-            let caller = crate::actor_caller::local_sender();
+            let caller = crate::actor_caller::HewSender::local();
             let wait = hew_actor_send_wait_new(
                 role,
                 7,

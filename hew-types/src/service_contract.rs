@@ -277,13 +277,17 @@ impl Operation {
         })
     }
 
+    pub(crate) fn digest(&self) -> Result<[u8; 32], String> {
+        let bytes = serde_json::to_vec(self).map_err(|error| error.to_string())?;
+        Ok(Sha256::digest(bytes).into())
+    }
+
     /// Bounded wire identity used for both grant selection and dispatch.
     ///
     /// # Errors
     /// Returns an error if the contract cannot be encoded.
     pub fn identity(&self) -> Result<String, String> {
-        let bytes = serde_json::to_vec(self).map_err(|error| error.to_string())?;
-        let digest = Sha256::digest(bytes);
+        let digest = self.digest()?;
         let mut identity = format!("{}#1:", self.declaration);
         for byte in digest {
             write!(identity, "{byte:02x}").map_err(|error| error.to_string())?;

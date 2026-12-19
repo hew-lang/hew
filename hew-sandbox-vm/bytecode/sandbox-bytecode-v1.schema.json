@@ -3474,6 +3474,25 @@
               "minimum": 0,
               "type": ["integer", "null"]
             },
+            "enter": {
+              "type": "boolean"
+            },
+            "op": {
+              "const": "metadata.scope",
+              "type": "string"
+            }
+          },
+          "required": ["op", "enter"],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "dst": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": ["integer", "null"]
+            },
             "duration": {
               "format": "uint32",
               "maximum": 4294967295,
@@ -7535,6 +7554,25 @@
               "maximum": 4294967295,
               "minimum": 0,
               "type": "integer"
+            },
+            "metadata": {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "format": "uint32",
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": ["integer", "null"]
+                }
+              ],
+              "type": ["array", "null"]
             },
             "normal": {
               "anyOf": [

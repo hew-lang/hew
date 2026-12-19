@@ -21,21 +21,22 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         call_value(self.builder, function, &args, "failure.field")
     }
 
-    fn failure_option(&self, ty: &ResolvedTy) -> CodegenResult<(&PhysicalVariantGlue, u32, u32)> {
+    pub(in crate::physical) fn option_tags(
+        &self,
+        ty: &ResolvedTy,
+    ) -> CodegenResult<(&PhysicalVariantGlue, u32, u32)> {
         let glue = self
             .module
             .variant_glue
             .iter()
             .find(|glue| glue.ty == *ty)
-            .ok_or_else(|| {
-                CodegenError::FailClosed("failure option lacks a variant recipe".into())
-            })?;
+            .ok_or_else(|| CodegenError::FailClosed("option lacks a variant recipe".into()))?;
         let some = glue
             .runtime_tag(RuntimeVariantRole::OptionSome)
-            .ok_or_else(|| CodegenError::FailClosed("failure option lacks Some".into()))?;
+            .ok_or_else(|| CodegenError::FailClosed("option lacks Some".into()))?;
         let none = glue
             .runtime_tag(RuntimeVariantRole::OptionNone)
-            .ok_or_else(|| CodegenError::FailClosed("failure option lacks None".into()))?;
+            .ok_or_else(|| CodegenError::FailClosed("option lacks None".into()))?;
         Ok((glue, some, none))
     }
 
@@ -46,7 +47,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         snapshot: PointerValue<'ctx>,
         frame: Option<IntValue<'ctx>>,
     ) -> CodegenResult<()> {
-        let (option, some, none) = self.failure_option(option_ty)?;
+        let (option, some, none) = self.option_tags(option_ty)?;
         let location_ty = &option.variants[some as usize].fields[0].ty;
         let layout =
             self.module.target.layout(location_ty).ok_or_else(|| {
@@ -144,7 +145,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         destination: PointerValue<'ctx>,
         snapshot: PointerValue<'ctx>,
     ) -> CodegenResult<()> {
-        let (option, some, none) = self.failure_option(option_ty)?;
+        let (option, some, none) = self.option_tags(option_ty)?;
         let vector_ty = &option.variants[some as usize].fields[0].ty;
         let vector = self
             .module
@@ -364,7 +365,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         snapshot: PointerValue<'ctx>,
         accessor: &str,
     ) -> CodegenResult<()> {
-        let (tag_option, some, none) = self.failure_option(option_ty)?;
+        let (tag_option, some, none) = self.option_tags(option_ty)?;
         let child_ty = &tag_option.variants[some as usize].fields[0].ty;
         let tag = self
             .failure_call(accessor, self.ctx.i32_type().into(), snapshot, None)?
@@ -515,7 +516,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             "hew_failure_drop_unaccounted",
             self.ctx.void_type().fn_type(&[pointer.into(); 2], false),
         )?;
-        let (trace, _, trace_none) = self.failure_option(&info.fields[4].ty)?;
+        let (trace, _, trace_none) = self.option_tags(&info.fields[4].ty)?;
         let trace_slot = field(4, "failure.refused.trace")?;
         let trace_descriptor = self
             .llvm
@@ -548,7 +549,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             .build_conditional_branch(accepted, finished, site_refused)
             .llvm_ctx("retry without trace")?;
         self.builder.position_at_end(site_refused);
-        let (site, _, site_none) = self.failure_option(&info.fields[3].ty)?;
+        let (site, _, site_none) = self.option_tags(&info.fields[3].ty)?;
         let site_slot = field(3, "failure.refused.site")?;
         let site_descriptor = self
             .llvm

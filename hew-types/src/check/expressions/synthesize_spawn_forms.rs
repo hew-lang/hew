@@ -339,15 +339,8 @@ impl Checker {
         field_span: Option<&Span>,
         span: &Span,
     ) -> Ty {
-        if matches!(resolved, Ty::Named { head, .. }
-            if (field == "request" && *head == crate::KnownDecl::Call.head())
-                || (field == "response" && *head == crate::KnownDecl::Outcome.head()))
-        {
-            if let Ok(ty) = crate::ResolvedTy::from_ty(resolved) {
-                if let Some(fields) = crate::actor_protocol::interceptor_fields(&self.defs, &ty) {
-                    return fields[0].1.to_ty();
-                }
-            }
+        if let Some((_, member)) = self.interceptor_view_field(resolved, field) {
+            return member.to_ty();
         }
 
         if self.reject_sealed_delivery_access(resolved, span) {

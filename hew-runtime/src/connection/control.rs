@@ -1002,6 +1002,7 @@ pub(super) fn refuse_unadmitted_request(
                 payload: vec![crate::hew_node::refusal_reason_code()],
                 request_id: request.request_id,
                 budget_ns: None,
+                delivery: crate::call_metadata::DeliveryContext::default(),
             })
             .ok()
         }

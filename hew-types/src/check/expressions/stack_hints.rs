@@ -195,6 +195,12 @@ impl Checker {
                 self.scan_expr_for_stack_hints(&left.0);
                 self.scan_expr_for_stack_hints(&right.0);
             }
+            Expr::With { bindings, body, .. } => {
+                for binding in bindings {
+                    self.scan_expr_for_stack_hints(&binding.value.0);
+                }
+                self.scan_block_for_stack_hints(body);
+            }
             Expr::Block(block) => self.scan_block_for_stack_hints(block),
             Expr::If {
                 condition,

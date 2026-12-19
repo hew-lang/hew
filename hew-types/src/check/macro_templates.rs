@@ -891,6 +891,13 @@ impl TemplateNames<'_> {
                     self.expr(value)?;
                 }
             }
+            Expr::With { bindings, body, .. } => {
+                for binding in bindings {
+                    self.expr(&mut binding.key)?;
+                    self.expr(&mut binding.value)?;
+                }
+                self.block(body)?;
+            }
             Expr::ScopeDeadline { duration, body } => {
                 self.expr(duration)?;
                 self.block(body)?;

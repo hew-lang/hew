@@ -6,6 +6,25 @@ use hew_parser::ast::Symbol;
 use std::collections::HashMap;
 
 impl Checker {
+    pub(super) fn interceptor_view_field(
+        &self,
+        receiver: &crate::Ty,
+        field: &str,
+    ) -> Option<(usize, crate::ResolvedTy)> {
+        use crate::actor_delivery::{sealed_fields, SealedFields};
+        if sealed_fields(receiver) != Some(SealedFields::InterceptorToken) {
+            return None;
+        }
+        let ty = crate::ResolvedTy::from_ty(receiver).ok()?;
+        if !crate::actor_protocol::is_interceptor_view(&ty, field) {
+            return None;
+        }
+        crate::actor_protocol::interceptor_fields(&self.defs, &ty)?
+            .into_iter()
+            .enumerate()
+            .find_map(|(index, (name, member))| (name == field).then_some((index, member)))
+    }
+
     pub(super) fn reject_interceptor_return(&mut self, ty: &crate::Ty, span: &super::Span) {
         if self.normalize_for_use(ty).contains_interceptor_token() {
             self.report_error(
@@ -62,6 +81,20 @@ impl Checker {
         };
         let (operation, result) = if *head == KnownDecl::Call.head() {
             match method {
+                "meta" => {
+                    let [super::CallArg::Positional(key)] = args else {
+                        self.report_error(
+                            super::TypeErrorKind::MetaKey,
+                            span,
+                            "`call.meta` expects one metadata key".into(),
+                        );
+                        return Some(Ty::Error);
+                    };
+                    let Some((key, value)) = self.metadata_key(key) else {
+                        return Some(Ty::Error);
+                    };
+                    (Op::Meta(key), Ty::option(value))
+                }
                 "caller" => (Op::Caller, nominal(KnownDecl::Caller, Vec::new())),
                 "handler_name" => (Op::HandlerName, Ty::String),
                 "proceed" => (
@@ -80,7 +113,7 @@ impl Checker {
         } else {
             return None;
         };
-        let expected = usize::from(operation == Op::Refuse);
+        let expected = usize::from(matches!(operation, Op::Refuse | Op::Meta(_)));
         if args.len() != expected {
             self.report_error(
                 super::TypeErrorKind::InvalidOperation,
@@ -89,7 +122,7 @@ impl Checker {
             );
             return Some(Ty::Error);
         }
-        for argument in args {
+        if let (Op::Refuse, [argument]) = (operation, args) {
             let (expr, span) = argument.expr();
             self.check_against(expr, span, &Ty::String);
         }

@@ -477,6 +477,7 @@ unsafe fn spawn(
             ptr::from_ref(layout),
             8,
             ptr::null(),
+            ptr::null(),
         );
         assert!(callable.environment.is_null());
         assert!(callable.descriptor.is_null());
@@ -560,6 +561,7 @@ fn managed_task_starts_after_adoption_and_keeps_result_slot_through_scope() {
             &raw const RESULT_LAYOUT,
             8,
             &raw const TASK_LAYOUT,
+            ptr::null(),
         );
         assert_eq!(CALLS.load(Ordering::SeqCst), 0);
         reservation

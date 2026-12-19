@@ -3406,3 +3406,62 @@ fn missing_checker_expr_types_fail_closed_with_boundary_violation() {
         );
     }
 }
+
+fn metadata_program(source: &str) -> Program {
+    use hew_parser::module::ModulePath;
+    let mut root = hew_parser::parse(source);
+    assert!(root.errors.is_empty(), "{:#?}", root.errors);
+    let mut modules = Vec::new();
+    for (item, _) in &mut root.program.items {
+        if let Item::Import(import) = item {
+            let keys = hew_parser::parse("pub const REGION: MetaKey<i64> = MetaKey.new();");
+            assert!(keys.errors.is_empty(), "{:#?}", keys.errors);
+            import.resolved_items = Some(keys.program.items.clone().into());
+            modules.push((
+                ModulePath::new([import.path.to_string()]),
+                keys.program.items,
+                vec![],
+            ));
+        }
+    }
+    program_with_modules(modules, root.program.items)
+}
+
+#[test]
+fn metadata_alias_and_qualified_constant_use_one_identity() {
+    let program = metadata_program(
+        "import auth.{self, REGION as HERE};
+         fn main() { with HERE: 4, auth.REGION: 5 {}; }",
+    );
+    let checked = Checker::new(ModuleRegistry::new(vec![])).check_program(&program);
+    assert_eq!(checked.errors.len(), 1, "{:#?}", checked.errors);
+    assert_eq!(checked.errors[0].kind.as_kind_str(), "E_META_DUPLICATE");
+}
+
+#[test]
+fn metadata_qualified_keys_preserve_module_identity_and_binding_order() {
+    let program = metadata_program(
+        "import auth;
+         import server;
+         fn main() { let value = with server.REGION: 4, auth.REGION: 5 { 6 }; }",
+    );
+    let checked = Checker::new(ModuleRegistry::new(vec![])).check_program(&program);
+    assert!(checked.errors.is_empty(), "{:#?}", checked.errors);
+    let lowered = lower_program(&program, &checked, &ResolutionCtx, TargetArch::host());
+    assert!(lowered.diagnostics.is_empty(), "{:#?}", lowered.diagnostics);
+    let HirExprKind::With { bindings, .. } =
+        &first_let_value(function_named(&lowered, "main")).kind
+    else {
+        panic!("expected metadata bindings");
+    };
+    assert_ne!(bindings[0].0.identity, bindings[1].0.identity);
+    assert_eq!(bindings[0].0.schema, bindings[1].0.schema);
+    assert!(matches!(
+        bindings[0].1.kind,
+        HirExprKind::Literal(HirLiteral::Integer(4))
+    ));
+    assert!(matches!(
+        bindings[1].1.kind,
+        HirExprKind::Literal(HirLiteral::Integer(5))
+    ));
+}

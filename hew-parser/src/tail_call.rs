@@ -192,6 +192,9 @@ fn expr_contains_defer_inner(expr: &Expr) -> bool {
         Expr::ScopeDeadline { duration, body } => {
             expr_contains_defer(&duration.0) || block_contains_defer(body)
         }
+        Expr::With { bindings, body, .. } => {
+            bindings.iter().any(|b| expr_contains_defer(&b.value.0)) || block_contains_defer(body)
+        }
         Expr::MachineEmit { fields, .. } => {
             fields.iter().any(|(_, expr)| expr_contains_defer(&expr.0))
         }
@@ -445,6 +448,12 @@ fn mark_expr_inner(expr: &mut Expr, is_tail_position: bool) {
         }
         Expr::ScopeDeadline { duration, body } => {
             mark_expr(&mut duration.0, false);
+            mark_block(body, false);
+        }
+        Expr::With { bindings, body, .. } => {
+            for binding in bindings {
+                mark_expr(&mut binding.value.0, false);
+            }
             mark_block(body, false);
         }
         Expr::Tuple(items) | Expr::Race(items) => {

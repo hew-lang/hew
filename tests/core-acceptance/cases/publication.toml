@@ -1,0 +1,10 @@
+[[case]]
+id = "publication"
+intent = "Repointing preserves grants until their own publication closes explicitly or at scope exit."
+source = "cases/publication.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "revoked\nrevoked\nrevoked\nrevoked\ndone\n"
+exit = 0

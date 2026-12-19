@@ -487,7 +487,7 @@ fn run_float_comparison_branches_for_f64_and_f32() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "28\n");
 }
 
-/// An enrolled mesh node loads its stable identity, registers an actor and
+/// An enrolled mesh node loads its stable identity, publishes an actor and
 /// shuts down; subsequent starts preserve the same identity file.
 #[test]
 fn run_node_peer_auth_surface_persists_keys_and_runs() {
@@ -522,7 +522,7 @@ fn main() {
     }
     let me = Node.identity_key();
     let counter = spawn Counter { count: 0 };
-    Node.register("counter", counter).expect("register");
+    let counter_publication = Node.publish("counter", counter, visibility: .Cluster).expect("publish");
     let _ = counter.increment(5);
     Node.shutdown();
     println(f"peer-auth ok id={me}");

@@ -37,7 +37,7 @@
 //!   harness blocks on that line before launching the client (readiness signal,
 //!   not a fixed sleep).
 //! * The client receives ordinary actor values from authenticated peer offers.
-//!   Registry lookup supplies discovery metadata and never callable authority.
+//!   A typed lookup also grants a handle. Cluster snapshots expose only locations.
 
 mod support;
 
@@ -54,9 +54,7 @@ use support::{hew_binary, repo_root, require_codegen};
 /// generous bound only guards a genuinely wedged node.
 const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Wall-clock ceiling for the client process to finish its scenario. The client
-/// retries lookup for ~5 s and each remote ask has a 5 s timeout; 40 s leaves
-/// headroom for loopback gossip under load without masking a true hang.
+/// Hang watchdog for a client process, including connection and gossip.
 const CLIENT_RUN_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// The shared distributed fixture is substantially larger than ordinary E2E
@@ -73,11 +71,20 @@ enum StderrExpectation {
     ExactOneRemoteLinkCrashIn(&'static str),
     NoCrashIn(&'static str),
     NoFaultDiagnostics,
+    PublicationTrap,
 }
 
 fn assert_stderr_expectation(stderr: &str, expectation: StderrExpectation, stdout: &str) {
     match expectation {
         StderrExpectation::Ignore => {}
+        StderrExpectation::PublicationTrap => {
+            assert_eq!(
+                stderr.matches("publication filter trapped").count(),
+                1,
+                "{stderr}"
+            );
+            assert_stderr_expectation(stderr, StderrExpectation::NoFaultDiagnostics, stdout);
+        }
         StderrExpectation::NoFaultDiagnostics => {
             assert!(
                 !stderr.lines().any(|line| {
@@ -1272,6 +1279,27 @@ fn remote_ask_under_partition_fails_closed_not_hang() {
     );
 }
 
+#[test]
+fn typed_publication_checks_visibility_before_contract_and_revokes_its_grants() {
+    let server_bin = compile_node("publication_server");
+    let client_bin = compile_node("publication_client");
+    let scene = SecureScenario {
+        kx_dir: support::distributed::credentials_with_region(
+            &["server", "client"],
+            Some(("client", "eu")),
+        ),
+        mesh: false,
+    };
+    let mut server = scene.spawn_binary(&server_bin, "server", "publication", &[]);
+    let reader = wait_for_server_ready(&mut server);
+    let client = scene.spawn_binary(&client_bin, "client", "publication", &[]);
+    let output = run_client_to_completion(client, 0, StderrExpectation::NoFaultDiagnostics);
+    assert!(output.contains("PASS client"), "{output}");
+    server.child.stdout = Some(reader.into_inner());
+    let output = run_client_to_completion(server, 0, StderrExpectation::PublicationTrap);
+    assert!(output.contains("PASS publisher"), "{output}");
+}
+
 fn independent_peers(scenario: &str) {
     let server_bin = compile_node("service_server");
     let client_bin = compile_node("service_client");
@@ -1328,7 +1356,7 @@ fn wire_check_accepts_fresh_tags_in_a_published_open_reply() {
 }
 
 #[test]
-fn live_acquire_accepts_fresh_tags_in_a_published_open_reply() {
+fn typed_lookup_accepts_fresh_tags_in_a_published_open_reply() {
     independent_peers("open_reply");
 }
 
@@ -1853,8 +1881,8 @@ fn node_identity_location_and_incarnation_cross_process() {
     );
 }
 
-/// Re-pointing discovery and issuing another grant preserve the captured actor
-/// identity and state while the newly supplied actor starts independently.
+/// Repointing preserves earlier grants. Closing the earlier publication leaves
+/// both the successor and an independent session export intact.
 #[test]
 fn captured_remote_ref_survives_name_repoint() {
     let stdout = run_two_process_scenario("repoint_preserves_ref");
@@ -2208,8 +2236,8 @@ fn discovery_locations_cannot_authorize_actor_operations() {
         std::fs::write(
             &source,
             format!(
-                "actor Observer {{ receive fn inspect() {{ \
-                 let target = Node.lookup(\"discovery-only\").expect(\"location\"); \
+                "import std.net.cluster; actor Observer {{ receive fn inspect() {{ \
+                 let target = cluster.wait_registered(\"discovery-only\").expect(\"location\"); \
                  let _ = {operation}; }} }} fn main() {{}}"
             ),
         )

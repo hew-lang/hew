@@ -19,31 +19,31 @@ supervisor ServiceRack {
 fn check_named_role() {
     let rack = spawn ServiceRack;
     let role = rack.service;
-    assert(Node.register("role", role).is_ok());
+    let role_publication = Node.publish("role", role, visibility: .Cluster).expect("publish");
     let occupant = role.instance().expect("direct occupant");
-    assert(Node.register("occupant", occupant).is_ok());
-    let direct = Node.lookup("occupant").expect("direct location");
-    let original = Node.lookup("role").expect("stable role location");
+    let occupant_publication = Node.publish("occupant", occupant, visibility: .Cluster).expect("publish");
+    let direct = cluster.wait_registered("occupant").expect("direct location");
+    let original = cluster.wait_registered("role").expect("stable role location");
     assert(original != direct);
     assert(role.ping().expect("first worker") == 42);
     stop(role);
     restarted(role);
     assert(role.ping().expect("replacement worker") == 42);
     stopped(occupant);
-    match Node.lookup("occupant") {
+    match Node.lookup<Service>("occupant") {
         .Err(.NotFound) => {}
         _ => panic("worker completion retained direct discovery"),
     }
-    assert(Node.lookup("role").expect("role survives worker completion") == original);
-    assert(Node.register("role-again", role).is_ok());
-    assert(Node.lookup("role-again").expect("same role") == original);
+    assert(cluster.wait_registered("role").expect("role survives worker completion") == original);
+    let role_again_publication = Node.publish("role-again", role, visibility: .Cluster).expect("publish");
+    assert(cluster.wait_registered("role-again").expect("same role") == original);
     stop(rack);
     stopped(rack);
-    match Node.lookup("role") {
+    match Node.lookup<Service>("role") {
         .Err(.NotFound) => {}
         _ => panic("terminal supervisor retained role discovery"),
     }
-    match Node.lookup("role-again") {
+    match Node.lookup<Service>("role-again") {
         .Err(.NotFound) => {}
         _ => panic("terminal supervisor retained role alias"),
     }
@@ -55,8 +55,8 @@ fn configured() -> NodeConfig {
     config
 }
 
-fn publish(service: Service) {
-    assert(Node.register("later", service).is_ok());
+fn publish(service: Service) -> Publication<Service> {
+    Node.publish("later", service, visibility: .Cluster).expect("publish")
 }
 
 fn main() {
@@ -77,34 +77,36 @@ fn main() {
     assert(initial.registrations.is_empty());
     scope {
         let service = spawn Service;
-        assert(Node.register("first", service).is_ok());
+        let first_publication = Node.publish("first", service, visibility: .Cluster).expect("publish");
         observation.changes.recv().expect("registration readiness");
         let current = observation.snapshot().expect("snapshot after recv");
         assert(current.registrations.len() == 1);
         assert(current.local_registrations().len() == 1);
         assert(current.registrations[0].name == "first");
-        assert(current.registrations[0].location == Node.lookup("first").expect("lookup"));
+        assert(Node.lookup<Service>("first").expect("typed lookup") is service);
         assert(cluster.wait_registered("first").expect("already registered") == current.registrations[0].location);
         scope {
             let publishing = fork publish(service);
             let location = cluster.wait_registered("later").expect("registration wait");
-            assert(location == Node.lookup("later").expect("later lookup"));
-            await publishing;
+            assert(location == current.registrations[0].location);
+            let later = await publishing;
+            assert(Node.lookup<Service>("later").expect("alias") is service);
+            later.close();
         };
         stop(service);
         stopped(service);
         assert(observation.snapshot().expect("retained handle withdrawal").registrations.is_empty());
         let predecessor = spawn Service;
         let replacement = spawn Service;
-        assert(Node.register("repointed", predecessor).is_ok());
-        assert(Node.register("repointed", replacement).is_ok());
-        let repointed = Node.lookup("repointed").expect("replacement location");
+        let original_publication = Node.publish("repointed", predecessor, visibility: .Cluster).expect("publish");
+        let replacement_publication = Node.publish("repointed", replacement, visibility: .Cluster).expect("publish");
+        let repointed = cluster.wait_registered("repointed").expect("replacement location");
         stop(predecessor);
         stopped(predecessor);
         let retained = observation.snapshot().expect("predecessor cleanup");
         assert(retained.registrations.len() == 1);
         assert(retained.registrations[0].location == repointed);
-        assert(Node.lookup("repointed").expect("replacement survives") == repointed);
+        assert(cluster.wait_registered("repointed").expect("replacement survives") == repointed);
         stop(replacement);
         stopped(replacement);
         assert(observation.snapshot().expect("replacement cleanup").registrations.is_empty());

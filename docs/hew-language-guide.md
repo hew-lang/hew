@@ -6298,11 +6298,12 @@ grant. The recipient receives an ordinary `Echo` handle and calls
 `echo.handle(7)` like a local actor; completion calls wait for the handler and
 return `Result`.
 
-`Node.lookup(name)` returns `Result<Location, LookupError>` for discovery. A
-`Location` describes identity but cannot authorize an actor call. Obtain call
-authority from an authenticated `Node.peer(node_id)` session and an explicit
-service offer. A client receiving a concrete actor type must be able to call
-every receive handler over the wire.
+To offer an actor by name, keep its `Node.publish` result alive. An admitted
+caller can obtain the handle with `Node.lookup<Echo>("echo")`. Both typed
+lookup and a direct session offer check the remote contract. A client
+receiving a concrete actor type must be able to call every receive handler
+over the wire. For discovery metadata alone, `cluster.wait_registered(name)`
+returns a `Location`, which cannot authorize a call.
 An imported service cannot be exported onward: `peer.export` refuses it with
 `ActorError.RoutingFailed`.
 
@@ -6354,7 +6355,7 @@ Before deploying a new version, run
 `hew wire check examples/distributed/kv_server.hew --against store.hew`
 to compare its service operations and data declarations with the published
 module. The client can import the file with `import store;` and receive
-the handle with `peer.receive_service<store.KeyValue>()`. Its normal calls
+the handle with `Node.lookup<store.KeyValue>("kv")`. Its normal calls
 such as `kv.get("hello")` need no stub implementation.
 
 To give another team a package, use a new directory with an importable
@@ -6385,9 +6386,11 @@ The module is the source of truth for compatibility checks. A generic
 operation keeps its dotted declaration. The compiler records its concrete
 type arguments even if no message field uses them.
 
-Use `service.acquire<store.KeyValue>("kv")` from `std.net.service` for a
-registered service. The provider offers a grant to the chosen peer and
-keeps it alive for the session. See the [closed worker](../examples/distributed/closed_worker/README.md)
+To wait for a server that publishes `"kv"` with `.Cluster`, first call
+`cluster.wait_registered("kv")` from `std.net.cluster`. Then call
+`Node.lookup<store.KeyValue>("kv")` to acquire a handle. The name can
+change between these operations, so handle the lookup result even after
+the wait succeeds. See the [closed worker](../examples/distributed/closed_worker/README.md)
 for separately compiled providers and recovery after an interrupted job.
 
 You can also write the interface by hand. For example, publish
@@ -6395,13 +6398,15 @@ You can also write the interface by hand. For example, publish
 declare `actor KeyValue: Reader` on the server. Only `get` crosses the
 boundary. Combine declarations with `interface Store: Reader + Writer {}`
 to expose both sets of operations through one actor. The compiler checks
-each signature against the implementation. The receiving peer checks the
-required operations, including nested request and reply schemas, before
-returning a handle. An identical contract takes priority, followed by the
-earliest compatible one. A mismatch returns `ActorError.Refused` or
-`ServiceError.Incompatible` before an interceptor or handler runs.
+each signature against the implementation. The publisher checks the
+requested operations, including nested request and reply schemas, before
+granting a handle.
+An incompatible lookup returns `LookupError.TypeMismatch` before an
+interceptor or handler runs. For session offers, the receiving peer gives
+priority to an identical contract, followed by the earliest compatible one.
+A mismatch returns `ActorError.Refused` or `ServiceError.Incompatible`.
 
-The compiler checks the encoded contract at `export` and `receive_service`.
+The compiler checks the encoded contract used for remote access.
 The descriptor may list up to 256 operations and must fit in 65,408 bytes so the complete offer fits in 64 KiB.
 Local actors need no offer. A peer without structural contract support is
 refused during the node handshake.
@@ -6488,6 +6493,11 @@ whose key you hold, `hew node admit --authority authority.key --key node.key
 For a node that keeps its key elsewhere, run `hew node identity --key node.key`
 there and enrol the printed credential with `--credential HEX` in place of
 `--key`.
+
+Add `--region eu` to `hew node admit` to include a region in the signed
+enrolment. A publication filter can read the authenticated `peer.id` and
+`peer.region`. Without a region the latter is the empty string.
+
 Install each enrolment alongside its matching key. Keep the authority key with
 the operator. The account that runs the node must own the files and have
 exclusive access. On Unix, run `install -m 600 issued.enrollment node.enrollment`
@@ -6519,8 +6529,8 @@ to restrict deployment to the necessary carriers.
 Unix sockets, TCP and QUIC mesh use TLS 1.3 with hybrid X25519 and ML-KEM-768.
 Each endpoint signs its node handshake and a value derived from this
 specific TLS session. Direct and relayed connections require membership
-and proof of signing key possession before routing. An actor export grants
-access separately.
+and proof of signing key possession before routing. Each actor needs its own
+publication or session grant.
 
 An enrolled client dials the server's address:
 
@@ -6544,9 +6554,10 @@ reference count, does not keep the actor alive, and cannot be constructed from
 raw integers. A location from before a same-key restart is stale even if the
 replacement process reuses the same actor slot.
 
-Names find actors in the same process. `Node.register(name, actor)` binds a
-name to an actor and remembers its type; `whereis<A>(name)` gives the handle
-back, but only as the type it was registered as:
+Use `Node.publish(name, actor, visibility: .Local)` to name an actor for
+other code in this process. The returned `Publication<Counter>` owns the
+name and the handles granted through it. A typed lookup returns an ordinary
+actor handle.
 
 ```hew
 actor Counter {
@@ -6559,26 +6570,39 @@ actor Counter {
 
 fn main() {
     let counter = spawn Counter { count: 0 };
-    Node.register("counter", counter).expect("register counter");
-    match whereis<Counter>("counter") {
+    let publication = Node.publish("counter", counter, visibility: .Local).expect("publish");
+    match Node.lookup<Counter>("counter") {
         .Ok(found) => println(f"count {found.increment().expect("increment")}"),
         .Err(error) => println(f"{error}"),
     }
-    Node.unregister("counter");
+    publication.close();
 }
 ```
 
-Registration works with or without a node. `Node.register` fails with
-`RegisterError.InvalidName` for an empty name and `RegisterError.Dead` for an
-actor that has ended; registering a name again repoints it. `whereis` answers
-`LookupError.NotFound` once the actor has ended and `LookupError.TypeMismatch`
-when the name holds another actor type.
+Choose `.Cluster` to admit every authenticated cluster member. Use a
+predicate such as `.Filter(|peer| peer.region == "eu")` to restrict access.
+The publisher runs the predicate at lookup. It must be sendable, must
+return a Boolean without waiting and cannot declare a failure. If it traps,
+the publisher records an event and denies the lookup. Excluded callers
+receive `LookupError.NotFound`, just as they would for a missing name.
+Filtered names stay out of cluster snapshots. Use typed lookup directly
+once the provider signals that the publication is ready.
 
-A running node also publishes each name cluster-wide, including names
-registered before it started. Other nodes see discovery metadata only:
-`Node.lookup(name)` returns `Result<Location, LookupError>`, and a `Location`
-cannot grant call authority or revoke an existing service grant. Repointing a
-name affects future lookups.
+Publishing works before `Node.start`. The node advertises existing cluster
+publications when it starts. Empty names and names containing NUL return
+`RegisterError.InvalidName`. Publishing an actor that has ended returns
+`RegisterError.Dead`. Use an actor or interface as the type argument to
+`Node.lookup<A>(name)`. If you publish a local `Counter` that implements
+`Reader`, callers can look it up as either `Counter` or `Reader`. A
+`Reader` handle exposes only the interface methods. Different
+specializations of a generic actor are different types.
+
+Keep the publication in scope while clients need access. Closing it or
+leaving its scope revokes the handles it granted. Later calls through those
+handles return `ActorError.Dead`. The original actor and independent grants
+stay usable. Publishing a replacement changes future lookups while existing
+handles keep addressing their original actor until their publication closes
+or the actor ends. An actor that ends withdraws its names.
 
 Remote monitors deliver one typed notification through `#[on(down)]`. A
 monitor lasts as long as its `MonitorRef`, so keep the reference for as long

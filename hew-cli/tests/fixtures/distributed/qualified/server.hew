@@ -15,7 +15,7 @@ fn main() {
     let intended = spawn active.Worker;
     let other = spawn sibling.Worker;
     let root = spawn Worker;
-    Node.register("server", intended).expect("register server");
+    let server_publication = Node.publish("server", intended, visibility: .Cluster).expect("publish");
     fs.write(f"{kx}/server.ready", f"{unsafe { hew_dist_bound_port() }}").expect("publish port");
     println("READY server");
     let peer = cluster.wait_registered("client").expect("client").node_id();

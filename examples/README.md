@@ -123,7 +123,7 @@ the new files and name it after its `id`.
 
 - **services/** -- Distributed service patterns that showcase Hew's actor model ([README](services/README.md)):
   - Circuit breaker, rate limiter, worker pool, pub/sub broker, health monitor, distributed counter
-- **quic_mesh/** -- Two-node QUIC demo that exports a `Counter` service over an authenticated session. Follow the [server setup](quic_mesh/server.hew) to enrol both signing keys under one authority, then launch each node with its own enrolment file.
+- **quic_mesh/** -- Two-node QUIC demo that publishes a `Counter` that an admitted client acquires with `Node.lookup<Counter>`. Follow the [server setup](quic_mesh/server.hew) to enrol both signing keys under one authority, then launch each node with its own enrolment file.
 - **quic_service/** -- Minimal QUIC client/server round-trip using only the public `std.net.quic` API
 - **Root-level network/distributed demos** -- `distributed_hello`, `sensor_mesh`, `http_server`, `static_server`, `mqtt_broker`, `chat_*`, `curl_client`, `actor_net_reader`, `network_file_reader`, and `http_json_demo` (HTTP fetch + JSON parse pipeline; requires internet access)
 

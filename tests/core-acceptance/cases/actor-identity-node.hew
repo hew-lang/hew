@@ -3,6 +3,7 @@
 // process, whether it spawned before the node started or under an earlier one.
 
 import std.link_monitor;
+import std.net.cluster;
 import std.os;
 
 actor Server {
@@ -47,21 +48,17 @@ fn configured() -> NodeConfig {
 }
 
 fn locate(name: string) {
-    match Node.lookup(name) {
-        .Ok(location) => {
-            let text = f"{location}";
-            println(f"{name} {text.split("/")[1].split("@")[0]}");
-        }
-        .Err(_) => println(f"{name} not found"),
-    }
+    let location = cluster.wait_registered(name).expect("published actor");
+    let text = f"{location}";
+    println(f"{name} {text.split("/")[1].split("@")[0]}");
 }
 
 fn main() {
     let server = spawn Server;
     Node.start(configured()).expect("start");
-    assert(Node.register("early", server).is_ok());
+    let early_publication = Node.publish("early", server, visibility: .Cluster).expect("publish");
     let client = spawn Client;
-    assert(Node.register("late", client).is_ok());
+    let late_publication = Node.publish("late", client, visibility: .Cluster).expect("publish");
     client.go(server).expect("go");
     locate("early");
     locate("late");
@@ -74,8 +71,7 @@ fn main() {
     let second = spawn Client;
     Node.shutdown();
     Node.start(configured()).expect("restart");
-    assert(Node.register("early", server).is_ok());
-    assert(Node.register("earlier", second).is_ok());
+    let earlier_publication = Node.publish("earlier", second, visibility: .Cluster).expect("publish");
     locate("early");
     locate("earlier");
     let third = spawn Client;

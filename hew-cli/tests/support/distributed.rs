@@ -2,6 +2,13 @@
 
 /// Install distinct node identities and operator-issued cluster enrolments.
 pub fn credentials(roles: &[&str]) -> tempfile::TempDir {
+    credentials_with_region(roles, None)
+}
+
+pub fn credentials_with_region(
+    roles: &[&str],
+    assignment: Option<(&str, &str)>,
+) -> tempfile::TempDir {
     use hew_runtime::cluster_admission;
     let kx_dir = tempfile::tempdir().expect("create cluster directory");
     let authority = kx_dir.path().join("authority.key");
@@ -9,12 +16,15 @@ pub fn credentials(roles: &[&str]) -> tempfile::TempDir {
     cluster_admission::authority_identity(&authority).expect("create authority");
     cluster_admission::authority_identity(&foreign).expect("create foreign authority");
     for role in roles {
+        let region =
+            assignment.and_then(|(assigned, region)| (assigned == *role).then_some(region));
         let key = kx_dir.path().join(format!("{role}.key"));
         let credential = hew_runtime::node_signer::NodeSigner::load_or_create(&key)
             .expect("create signing identity")
             .public();
         for (issuer, suffix) in [(&authority, "enrollment"), (&foreign, "foreign.enrollment")] {
-            let bundle = cluster_admission::issue(issuer, &credential).expect("issue enrolment");
+            let bundle = cluster_admission::issue_with_region(issuer, &credential, region)
+                .expect("issue enrolment");
             cluster_admission::write_bundle(
                 &kx_dir.path().join(format!("{role}.{suffix}")),
                 &bundle,
@@ -55,8 +65,12 @@ pub fn compiled_fixture(
         source.display()
     );
 
-    let cache_root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let key = fixture_key(compiler, &source, args);
+    // A concurrent O0 run must never evict an O2 executable between
+    // scenarios. Keep the lock and stale-input cleanup local to each build.
+    let (variant, key) = fixture_key(compiler, &source, args);
+    let cache_root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(name)
+        .join(format!("{variant:016x}"));
     let cached = cache_root.join(format!("{key:016x}"));
     let binary = hew_testutil::compiled_binary_path(&cached, name);
     if binary.is_file() {
@@ -135,7 +149,7 @@ pub fn compiled_fixture(
 
 /// Hash every input of a fixture compile. Files are stamped by size and
 /// modification time; the fixture itself by its text.
-fn fixture_key(compiler: &std::path::Path, source: &std::path::Path, args: &[&str]) -> u64 {
+fn fixture_key(compiler: &std::path::Path, source: &std::path::Path, args: &[&str]) -> (u64, u64) {
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::path::{Path, PathBuf};
 
@@ -170,6 +184,9 @@ fn fixture_key(compiler: &std::path::Path, source: &std::path::Path, args: &[&st
     }
 
     let mut hasher = DefaultHasher::new();
+    compiler.hash(&mut hasher);
+    args.hash(&mut hasher);
+    let variant = hasher.finish();
     stamp(&mut hasher, compiler);
     // The compiler links against the runtime archives staged beside it.
     if let Some(dir) = compiler.parent() {
@@ -189,6 +206,5 @@ fn fixture_key(compiler: &std::path::Path, source: &std::path::Path, args: &[&st
     std::fs::read(source)
         .expect("read fixture source")
         .hash(&mut hasher);
-    args.hash(&mut hasher);
-    hasher.finish()
+    (variant, hasher.finish())
 }

@@ -10,8 +10,8 @@
 //
 // This single-process demo keeps all actors together. A distributed deployment
 // can export the #[wire] handlers over authenticated peer sessions and pass
-// each recipient an ordinary Logger or Monitor handle. Node.lookup discovers
-// a Location only; it does not provide actor-call authority.
+// each recipient an ordinary Logger or Monitor handle. A published service
+// is also available by name through Node.lookup<Logger> or Node.lookup<Monitor>.
 actor Logger {
 
     // Simulate temperature with variation

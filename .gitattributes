@@ -4,6 +4,7 @@
 *.hew text eol=lf
 *.sh text eol=lf
 /scripts/wasi-sdk-files.txt text eol=lf
+/hew-cli/tests/fixtures/publication/*.c text eol=lf
 /hew-cli/tests/fixtures/test_ffi_package/Cargo.toml text eol=lf
 /hew-cli/tests/fixtures/test_ffi_package/hew.toml text eol=lf
 /hew-cli/tests/fixtures/test_ffi_package/src/*.rs text eol=lf

@@ -57,7 +57,7 @@ enum TaskAccounting {
     reason = "independent task lifecycle and transfer gates may overlap"
 )]
 pub(super) struct CheckedTaskState {
-    invocation: Option<CheckedTaskInvocation>,
+    invocation: Option<Box<CheckedTaskInvocation>>,
     accounting: TaskAccounting,
     layout: *const HewValueLayout,
     provider_layout: *const HewValueLayout,
@@ -72,7 +72,11 @@ pub(super) struct CheckedTaskState {
     status: i32,
     fault: *mut HewFault,
     order: u64,
-    waiters: Vec<Weak<TaskWake>>,
+    #[expect(
+        clippy::box_collection,
+        reason = "keep CheckedTaskState small while tasks without explicit waiters hold no waiter list"
+    )]
+    waiters: Option<Box<Vec<Weak<TaskWake>>>>,
     _result_code: crate::code_owner::CodeRoot,
     _provider_code: crate::code_owner::CodeRoot,
 }
@@ -239,15 +243,17 @@ unsafe fn complete(task: *mut HewTask, status: i32, fault: *mut HewFault) {
             } else {
                 None
             };
-            (std::mem::take(&mut state.waiters), failed_scope)
+            (state.waiters.take(), failed_scope)
         };
         if let Some(token) = failed_scope {
             hew_cancel_token_cancel(token, crate::fault::CHILD_FAULT_CANCELS_SCOPE);
             super::hew_cancel_token_release(token);
         }
-        for waiter in waiters.into_iter().filter_map(|waiter| waiter.upgrade()) {
-            if waiter.armed.load(Ordering::Acquire) {
-                waiter.waker.wake();
+        if let Some(waiters) = waiters {
+            for waiter in waiters.into_iter().filter_map(|waiter| waiter.upgrade()) {
+                if waiter.armed.load(Ordering::Acquire) {
+                    waiter.waker.wake();
+                }
             }
         }
     }
@@ -601,7 +607,7 @@ unsafe fn spawn_invocation(
                     .as_ref()
                     .map_or(ptr::null(), |layout| layout.code_owner),
             ),
-            invocation: Some(invocation),
+            invocation: Some(Box::new(invocation)),
             accounting: TaskAccounting::Scope,
             layout,
             provider_layout,
@@ -616,7 +622,7 @@ unsafe fn spawn_invocation(
             status: 0,
             fault: ptr::null_mut(),
             order: 0,
-            waiters: Vec::new(),
+            waiters: None,
         }));
         hew_task_scope_spawn(scope, task);
         retain(task);
@@ -865,8 +871,9 @@ impl HewCheckedTaskWait {
                     waker: unsafe { OwnedWaker::retain(&*waker) },
                     armed: AtomicBool::new(true),
                 });
-                state.waiters.retain(|waiter| waiter.strong_count() != 0);
-                state.waiters.push(Arc::downgrade(&wake));
+                let waiters = state.waiters.get_or_insert_with(Box::default);
+                waiters.retain(|waiter| waiter.strong_count() != 0);
+                waiters.push(Arc::downgrade(&wake));
                 Some(wake)
             }
         };

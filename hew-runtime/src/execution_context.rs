@@ -326,7 +326,7 @@ pub extern "C" fn hew_get_reply_channel() -> *mut c_void {
 /// on exit, otherwise the child's consumption corrupts the outer dispatch's
 /// fallback/orphan-reply routing (the scheduler reads that bit to decide whether
 /// to publish the outer ask's fallback reply).
-struct ReplyChannelSwap {
+pub(crate) struct ReplyChannelSwap {
     /// The context the swap mutated; restoration targets this exact context.
     ctx: *mut HewExecutionContext,
     /// The outer reply channel to restore on exit.
@@ -592,8 +592,8 @@ const _: () = {
 /// The dispatch state of a turn that parks, which the thread hands to the
 /// next turn it runs clear (see [`crate::turn_poll`]).
 pub(crate) struct ParkedDispatch {
-    context: *mut HewExecutionContext,
-    swaps: Vec<ReplyChannelSwap>,
+    pub(crate) context: *mut HewExecutionContext,
+    pub(crate) swaps: Vec<ReplyChannelSwap>,
 }
 
 /// Take this thread's dispatch state for a turn about to park.

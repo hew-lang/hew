@@ -242,6 +242,7 @@ pub extern "C" fn hew_memory_dealloc_count() -> u64 {
 }
 
 /// Return the approximate number of bytes currently live.
+#[no_mangle]
 #[must_use]
 pub extern "C" fn hew_memory_bytes_live() -> u64 {
     sample_peak()

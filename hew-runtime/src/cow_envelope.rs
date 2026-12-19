@@ -39,7 +39,7 @@ pub(crate) struct IngressDrop {
 
 /// Owned container for an actor message payload. One owner holds it at a time:
 /// the sender until admission, then the queued node, then the receiver.
-#[repr(C, align(16))]
+#[repr(align(16))]
 pub struct HewMsgEnvelope {
     /// Envelope contract bits; see [`crate::mailbox_header`].
     pub header_bits: AtomicU32,
@@ -65,7 +65,7 @@ pub struct HewMsgEnvelope {
     /// Canonical typed wrapper metadata, when supplied by a checked producer.
     pub(crate) layout: *const hew_cabi::value::HewValueLayout,
     pub(crate) value_owner: Option<crate::owned_value_budget::ValueOwner>,
-    pub(crate) transfer: Option<EnvelopeTransfer>,
+    pub(crate) transfer: Option<Box<EnvelopeTransfer>>,
     pub(crate) transfer_waker: Option<crate::wake::OwnedWaker>,
     code: Option<crate::code_owner::CodeRoot>,
     /// True when `payload` points into `inline_payload` rather than a heap block.

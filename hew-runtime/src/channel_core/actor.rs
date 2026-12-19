@@ -265,8 +265,7 @@ pub unsafe extern "C" fn hew_actor_stream_poll_release(
     // SAFETY: the handler bound its sink before entering user code.
     let binding = unsafe { &*state }
         .execution()
-        .actor_stream
-        .as_ref()
+        .actor_stream()
         .expect("producer");
     binding.core.finish_actor_stream_result(None);
     let inner = binding.core.locked();

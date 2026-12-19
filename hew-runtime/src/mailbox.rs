@@ -548,30 +548,30 @@ pub struct HewMsgNode {
     /// Intrusive MPSC next-pointer — must be the first field so that
     /// `*mut HewMsgNode` can be cast to/from `*mut MpscNode`.
     pub next: AtomicPtr<HewMsgNode>,
-    /// Application-defined message type tag.
-    pub msg_type: i32,
     /// Borrowed payload view for raw C message consumers.
     pub data: *mut c_void,
     /// Size of the borrowed raw C payload view.
     pub data_size: usize,
     /// Optional reply channel for the ask pattern (unused by mailbox).
     pub reply_channel: *mut c_void,
-    /// Completion and stream-start requests must survive mailbox overflow.
-    pub obligated: bool,
     /// Owned payload envelope; null only on queue stubs and detached nodes.
     pub envelope: *mut HewMsgEnvelope,
     /// Trace context captured when the message was enqueued.
     pub trace_context: HewTraceContext,
-    /// Payload classification for mailbox envelope routing.
-    /// `MailboxPayloadClass::Unit (0)` on all existing allocators (zero-init
-    /// backward-compatible). See `crate::mailbox_envelope::MailboxPayloadClass`.
-    pub payload_class: u8,
     /// Sender identity stamped by the admitting runtime.
     pub caller: crate::actor_caller::HewCallerStamp,
     /// Opaque handle for an associated `HewCancellationToken`.
     /// `CANCEL_TOKEN_NONE (0)` when no token is attached.
     /// Not serialized across nodes; `validate_cross_node_send_params` refuses it.
     pub cancel_token_handle: u64,
+    /// Application-defined message type tag.
+    pub msg_type: i32,
+    /// Completion and stream-start requests must survive mailbox overflow.
+    pub obligated: bool,
+    /// Payload classification for mailbox envelope routing.
+    /// `MailboxPayloadClass::Unit (0)` on all existing allocators (zero-init
+    /// backward-compatible). See `crate::mailbox_envelope::MailboxPayloadClass`.
+    pub payload_class: u8,
 }
 
 const _: () = {

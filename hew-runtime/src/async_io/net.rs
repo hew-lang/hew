@@ -299,13 +299,21 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
         .net
         .as_ref()
         .expect("advance runs only on readiness operations");
-    if matches!(*net.action.lock_or_recover(), Action::StdinLine) {
-        super::stdin::advance(operation, &net.slot);
-        return;
-    }
-    #[cfg(unix)]
-    if let Action::StreamRead(stream, deadline) = *net.action.lock_or_recover() {
-        advance_stream_read(operation, &net.slot, stream, deadline);
+    let kind = {
+        let action = net.action.lock_or_recover();
+        match *action {
+            Action::StdinLine => Some(None),
+            #[cfg(unix)]
+            Action::StreamRead(stream, deadline) => Some(Some((stream, deadline))),
+            _ => None,
+        }
+    };
+    if let Some(kind) = kind {
+        match kind {
+            None => super::stdin::advance(operation, &net.slot),
+            #[cfg(unix)]
+            Some((stream, deadline)) => advance_stream_read(operation, &net.slot, stream, deadline),
+        }
         return;
     }
     let (attempt, reading, action_guard) = {
@@ -370,6 +378,10 @@ fn advance_stream_read(
             Err(_) => {}
         }
     }
+    operation
+        .native
+        .pool_dispatched
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     operation.clear_deadline();
     super::file::read_stream(operation, stream, deadline);
 }

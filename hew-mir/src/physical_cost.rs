@@ -1362,6 +1362,15 @@ impl FunctionCostCtx<'_> {
         }
     }
 
+    // A fresh call borrows the target and may borrow a trailing metadata
+    // snapshot. Only the intervening payloads cross the ownership boundary.
+    fn delivery_payload(args: &[hew_sir::BoundaryOperand]) -> &[hew_sir::BoundaryOperand] {
+        match &args[1..] {
+            [payload @ .., last] if last.decision == BoundaryDecision::Borrow => payload,
+            payload => payload,
+        }
+    }
+
     fn collect_boundary_sends(
         &self,
         block: &SemBlock,
@@ -1372,12 +1381,12 @@ impl FunctionCostCtx<'_> {
                 kind: SuspendKind::Ask { .. },
                 inputs,
                 ..
-            } => &inputs[1..],
+            } => Self::delivery_payload(inputs),
             SemTerminator::ActorCall {
                 operation: ActorOperation::CallStart(_) | ActorOperation::StreamStart { .. },
                 args,
                 ..
-            } => &args[1..],
+            } => Self::delivery_payload(args),
             SemTerminator::ActorCall {
                 operation: ActorOperation::Submit { .. },
                 args,

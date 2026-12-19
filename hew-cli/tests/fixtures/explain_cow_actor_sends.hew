@@ -1,6 +1,9 @@
 // A live string needs a retain; a fresh string transfers its existing owner;
 // the integer payload uses a bit copy. The report reads these verified facts.
+const REGION: MetaKey<i64> = MetaKey.new();
+
 actor Printer {
+    receive fn write(data: bytes) {}
     receive fn print_message(msg: string) {}
 }
 
@@ -16,4 +19,7 @@ fn main() {
     println(greeting);
     let _ = printer.print_message("fresh");
     let _ = counter.increment(42);
+    with REGION: 3 {
+        let _ = printer.write("payload".to_bytes());
+    }
 }

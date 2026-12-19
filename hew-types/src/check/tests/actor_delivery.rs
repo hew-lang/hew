@@ -987,3 +987,35 @@ fn main() {
         published("to").result
     );
 }
+
+#[test]
+fn declared_actor_outputs_require_send_at_the_call() {
+    for (declaration, subject) in [
+        (
+            "receive fn next() -> Generator<i64, ()> { gen { yield 7; } }",
+            "reply",
+        ),
+        (
+            "receive gen fn next() -> Generator<i64, ()> { yield gen { yield 7; }; }",
+            "stream item",
+        ),
+        (
+            "receive gen fn next() -> Rc<i64> { yield Rc.new(7); }",
+            "stream item",
+        ),
+    ] {
+        let source = format!(
+            "actor Source {{ {declaration} }} fn main() {{ let source = spawn Source; let _ = source.next(); }}"
+        );
+        let output = check_source(&source);
+        assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+        let error = &output.errors[0];
+        assert_eq!(&source[error.span.clone()], "source.next()");
+        assert!(
+            error
+                .message
+                .starts_with(&format!("E_DUPLEX_NON_SEND: actor {subject} type")),
+            "{error:?}"
+        );
+    }
+}

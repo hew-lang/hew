@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-stream-read-cycle"
+intent = "A parked receive or select arm depends on the producing actor. A callback into its reader closes a cycle, whichever wait parks last."
+source = "cases/actor-stream-read-cycle.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "cycle\ncycle\n"
+exit = 1

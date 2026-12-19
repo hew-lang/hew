@@ -1,0 +1,21 @@
+actor Source {
+    receive gen fn items() -> i64 fails string {
+        defer {
+            panic("cleanup");
+        }
+        yield 7;
+        return error "bad";
+    }
+}
+
+fn main() {
+    let producer = spawn Source;
+    for item in producer.items() {
+        match item {
+            .Ok(n) => println(n),
+            .Err(.Failed(e)) => println(e),
+            .Err(.Trapped(info)) => println(info.message),
+            _ => panic("unexpected"),
+        }
+    }
+}

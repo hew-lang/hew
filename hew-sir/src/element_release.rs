@@ -180,7 +180,6 @@ pub(crate) fn refusals(
                     span: Some(span),
                     step: None,
                     help: vec![help.help().to_string()],
-                    generator: None,
                     source: function.source_origin.clone(),
                 },
             ));
@@ -253,7 +252,6 @@ pub(crate) fn seat_overwrite_refusals(
                     help: vec![
                         "take the value out on every path first, for example with `if let` or `match`, and consume it".to_string(),
                     ],
-                    generator: None,
                     source: function.source_origin.clone(),
                 },
             ));

@@ -1,0 +1,17 @@
+import std.stream;
+
+fn rows() -> Generator<i64, ()> {
+    gen { yield 3; yield 7; }
+}
+
+fn identity<T>(consume input: T) -> T {
+    input
+}
+
+fn main() {
+    let g = identity(rows());
+    println(g.next().expect("first"));
+    let s = stream.from_generator(g);
+    println(s.recv().expect("second"));
+    s.close();
+}

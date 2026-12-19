@@ -356,8 +356,8 @@ pub struct PhysicalCallable {
     pub return_ty: ResolvedTy,
     /// Ownership recipe for a result retained by an invocation adapter.
     /// Presence also marks that the private ABI carries a `result_out` slot:
-    /// every non-`Never`, non-`Unit` return plus generator bodies whose `Unit`
-    /// completion writes through `result_out`.
+    /// every value return and every generator body, including one whose
+    /// completion type is `Never`. Yields use the same slot as completion.
     pub return_recipe: Option<PhysicalValueRecipe>,
     /// The private body uses the resumable status/result/fault convention.
     /// Derived from verified suspension and call edges, then checked again
@@ -371,6 +371,10 @@ pub struct PhysicalCallable {
 }
 
 impl PhysicalCallable {
+    pub(super) fn requires_return_slot(ty: &ResolvedTy, generator: bool) -> bool {
+        generator || !matches!(ty, ResolvedTy::Unit | ResolvedTy::Never)
+    }
+
     /// Whether the private ABI passes a `result_out` pointer parameter.
     #[must_use]
     pub fn has_return_slot(&self) -> bool {

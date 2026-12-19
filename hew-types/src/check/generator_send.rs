@@ -25,21 +25,24 @@ pub(super) struct GeneratorCaptureScope {
 pub(crate) struct GeneratorFrameScan {
     /// The scope depth of the body's own bindings.
     floor: usize,
-    /// How many value-consuming expressions enclose the current point.
-    operands: usize,
-    /// Every value type the body has evaluated so far.
-    seen: Vec<Ty>,
+    /// Index of the first operand of each enclosing expression.
+    operands: Vec<usize>,
+    /// Evaluated operands still waiting on their siblings.
+    seen: Vec<(Ty, super::SpanKey)>,
     /// The iterables of the `for` loops enclosing the current point.
-    cursors: Vec<Ty>,
-    frame: Vec<Ty>,
+    cursors: Vec<(Ty, IndirectCallCandidates)>,
+    frame: Vec<(Ty, IndirectCallCandidates)>,
 }
 
 impl Checker {
     /// Record a value type the generator body being checked evaluates.
-    pub(super) fn note_generator_value(&mut self, ty: &Ty) {
+    pub(super) fn note_generator_value(&mut self, ty: &Ty, site: &super::SpanKey) {
         if let Some(scan) = &mut self.generator_frame {
-            if !ty.is_primitive() && !matches!(ty, Ty::String | Ty::Error | Ty::Never) {
-                scan.seen.push(ty.clone());
+            if !scan.operands.is_empty()
+                && !ty.is_primitive()
+                && !matches!(ty, Ty::String | Ty::Error | Ty::Never)
+            {
+                scan.seen.push((ty.clone(), site.clone()));
             }
         }
     }
@@ -72,13 +75,14 @@ impl Checker {
         ) {
             return false;
         }
-        scan.operands += 1;
+        scan.operands.push(scan.seen.len());
         true
     }
 
     pub(super) fn exit_generator_operand(&mut self, entered: bool) {
         if let (true, Some(scan)) = (entered, &mut self.generator_frame) {
-            scan.operands -= 1;
+            let start = scan.operands.pop().expect("entered generator operand");
+            scan.seen.truncate(start);
         }
     }
 
@@ -87,19 +91,26 @@ impl Checker {
         let Some(floor) = self.generator_frame.as_ref().map(|scan| scan.floor) else {
             return;
         };
-        let live: Vec<Ty> = self
+        let live: Vec<_> = self
             .env
             .unmoved_bindings_from(floor)
-            .map(|binding| binding.ty.clone())
+            .map(|binding| (binding.ty.clone(), binding.value_candidates.clone()))
             .collect();
         let Some(scan) = &mut self.generator_frame else {
             return;
         };
         scan.frame.extend(live);
         scan.frame.extend(scan.cursors.iter().cloned());
-        if scan.operands != 0 {
-            scan.frame.extend(scan.seen.iter().take(seen).cloned());
-        }
+        scan.frame
+            .extend(scan.seen.iter().take(seen).map(|(ty, key)| {
+                (
+                    ty.clone(),
+                    self.expression_value_candidates
+                        .get(key)
+                        .cloned()
+                        .unwrap_or_else(IndirectCallCandidates::unknown),
+                )
+            }));
     }
 
     /// Enter or leave a `for` loop whose cursor the frame holds meanwhile.
@@ -111,7 +122,13 @@ impl Checker {
         let Some(scan) = &mut self.generator_frame else {
             return false;
         };
-        scan.cursors.push(ty);
+        scan.cursors.push((
+            ty,
+            self.expression_value_candidates
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(IndirectCallCandidates::unknown),
+        ));
         true
     }
 
@@ -167,10 +184,56 @@ impl Checker {
             ty.for_each_child(&mut |child| collect(child, out));
         }
         let mut parameters = Vec::new();
-        for ty in self.generator_frame_types.get(body).into_iter().flatten() {
+        for ty in self
+            .registry
+            .generator_frame_types
+            .get(body)
+            .into_iter()
+            .flatten()
+        {
             collect(ty, &mut parameters);
         }
         parameters
+    }
+
+    fn record_generator_frame(
+        &mut self,
+        body: &effects::EffectBody,
+        frame_scan: Option<GeneratorFrameScan>,
+        captures: &[ClosureCaptureFact],
+        sources: &HashMap<crate::env::TypeBindingId, IndirectCallCandidates>,
+    ) {
+        // An unstarted generator already holds its parameters and captures.
+        let frame = self
+            .registry
+            .generator_frame_types
+            .entry(body.clone())
+            .or_default();
+        for (ty, candidates) in
+            frame_scan
+                .into_iter()
+                .flat_map(|scan| scan.frame)
+                .chain(captures.iter().map(|capture| {
+                    (
+                        capture.ty.clone(),
+                        sources
+                            .get(&capture.binding_id)
+                            .cloned()
+                            .unwrap_or_else(IndirectCallCandidates::unknown),
+                    )
+                }))
+        {
+            let ty = self.subst.resolve(&ty);
+            if ty.contains_generator() && !matches!(ty, Ty::Generator { .. }) {
+                self.generator_frame_sources
+                    .entry(body.clone())
+                    .or_default()
+                    .push((frame.len(), candidates));
+            } else if frame.contains(&ty) {
+                continue;
+            }
+            frame.push(ty);
+        }
     }
 
     pub(super) fn finish_generator_captures(
@@ -181,22 +244,7 @@ impl Checker {
     ) {
         let frame_scan = std::mem::replace(&mut self.generator_frame, previous.frame);
         let raw = std::mem::take(&mut self.lambda_capture_facts);
-        // An unstarted generator already holds its parameters and captures.
-        let mut frame_types: Vec<Ty> = Vec::new();
-        for ty in frame_scan
-            .into_iter()
-            .flat_map(|scan| scan.frame)
-            .chain(raw.iter().map(|capture| capture.ty.clone()))
-        {
-            let ty = self.subst.resolve(&ty);
-            if !frame_types.contains(&ty) {
-                frame_types.push(ty);
-            }
-        }
-        self.generator_frame_types
-            .entry(body.clone())
-            .or_default()
-            .extend(frame_types);
+        self.record_generator_frame(&body, frame_scan, &raw, &previous.sources);
         self.lambda_captures = previous.captures;
         self.lambda_capture_facts = previous.facts;
         self.lambda_capture_depth = previous.depth;
@@ -270,5 +318,420 @@ impl Checker {
             captures.push(capture);
         }
         self.generator_capture_facts.insert(body, captures);
+    }
+}
+
+impl Checker {
+    /// Preserve every possible producer, including the instantiated type
+    /// arguments at a factory call, through value-preserving annotations.
+    /// An incomplete set cannot confer a transfer right.
+    pub(super) fn generator_value_type(
+        &self,
+        ty: &Ty,
+        candidates: &IndirectCallCandidates,
+        actuals: usize,
+        environments: &mut super::task_lifetimes::OriginEnvironments,
+        graph: &effects::EffectGraph,
+    ) -> Option<Ty> {
+        use super::CallableCandidate;
+        let (yields, returns) = ty.as_generator()?;
+        let (origins, complete) =
+            self.resolve_callable_values(candidates, actuals, environments, Some(graph));
+        if !complete || origins.is_empty() {
+            return None;
+        }
+        let mut producers = Vec::new();
+        for origin in origins {
+            let source = match origin.candidate {
+                CallableCandidate::GeneratorCall(site)
+                | CallableCandidate::GeneratorBlock(site) => {
+                    self.normalize_for_use(self.expr_types.get(&site)?)
+                }
+                CallableCandidate::Generator(id) => self.fn_sigs.get(&id)?.return_type.clone(),
+                _ => return None,
+            };
+            let Ty::Generator {
+                producers: known, ..
+            } = source
+            else {
+                return None;
+            };
+            if known.is_empty() {
+                return None;
+            }
+            let types = environments.types(origin.actuals);
+            for producer in known {
+                let producer = producer.map(|arg| arg.substitute_type_params_parallel(types));
+                if !producers.contains(&producer) {
+                    producers.push(producer);
+                }
+            }
+        }
+        producers.sort_by(|a, b| a.body.cmp(&b.body));
+        Some(Ty::Generator {
+            yields: Box::new(yields.clone()),
+            returns: Box::new(returns.clone()),
+            producers,
+        })
+    }
+
+    pub(super) fn settle_generator_types(
+        &mut self,
+        types: &mut HashMap<super::SpanKey, Ty>,
+    ) -> HashSet<super::SpanKey> {
+        let mut environments = self.generator_environments();
+        let mut views = HashSet::new();
+        for (body, sources) in std::mem::take(&mut self.generator_frame_sources) {
+            for (index, candidates) in sources {
+                let ty = &self.registry.generator_frame_types[&body][index];
+                if let Some(settled) = self.project_generator_type(
+                    ty,
+                    &candidates,
+                    &[],
+                    0,
+                    &mut environments,
+                    &self.effect_graph,
+                ) {
+                    self.registry
+                        .generator_frame_types
+                        .get_mut(&body)
+                        .expect("checked frame")[index] = settled;
+                }
+            }
+        }
+        for (site, ty) in types {
+            if ty.as_generator().is_none() || matches!(ty, Ty::Generator { .. }) {
+                continue;
+            }
+            if let Some(candidates) = self.expression_value_candidates.get(site) {
+                if let Some(settled) = self.generator_value_type(
+                    ty,
+                    candidates,
+                    0,
+                    &mut environments,
+                    &self.effect_graph,
+                ) {
+                    views.insert(site.clone());
+                    *ty = self.finalize_type_for_handoff(&settled);
+                }
+            }
+        }
+        views
+    }
+}
+
+impl Checker {
+    /// The stream intrinsic constrains the actual frame like a generic
+    /// `G: Send`. Its library signature specifies only yield and return
+    /// types. A function value must preserve the same input requirement.
+    pub(super) fn record_generator_stream_input(&mut self, expr: &super::Expr, span: &super::Span) {
+        use super::{CallTarget, Expr, SpanKey};
+        use effects::SendOperand;
+        if !matches!(
+            self.selected_callable_target(span),
+            Some(CallTarget::Runtime(
+                crate::RuntimeCallFamily::StreamFromGenerator
+            ))
+        ) {
+            return;
+        }
+        let (site, operand) = match expr {
+            Expr::Call { args, .. } | Expr::MethodCall { args, .. } => {
+                let [argument] = args.as_slice() else { return };
+                (&argument.expr().1, SendOperand::Transfer)
+            }
+            _ => (span, SendOperand::Type),
+        };
+        let key = SpanKey::in_module(site, self.current_module_idx);
+        let Some(ty) = self.expr_types.get(&key) else {
+            return;
+        };
+        let input = if operand == SendOperand::Type {
+            let Some((_, [parameter], _)) = ty.callable_signature() else {
+                return;
+            };
+            parameter.ty.clone()
+        } else {
+            ty.clone()
+        };
+        self.record_send_obligation(&input, site, &[operand]);
+    }
+
+    /// Resolve the exact value constrained by a Send bound while the call's
+    /// argument environment and the selected declaration are still available.
+    pub(super) fn settle_generator_obligations(
+        &self,
+        output: &mut effects::SuspensionEffects,
+        graph: &effects::EffectGraph,
+    ) {
+        use effects::SendOperand;
+        let mut environments = self.generator_environments();
+        for (site, requirements) in &mut output.send_obligations {
+            for requirement in requirements {
+                if !requirement.ty.contains_generator() {
+                    continue;
+                }
+                let (candidates, projection) = match &requirement.operand {
+                    SendOperand::Transfer => (self.expression_value_candidates.get(site), &[][..]),
+                    SendOperand::ParameterFromEnd { index, projection } => (
+                        self.pending_callable_arguments
+                            .get(site)
+                            .and_then(|call| call.arguments.iter().rev().nth(*index)),
+                        projection.as_slice(),
+                    ),
+                    SendOperand::Type => continue,
+                };
+                let Some(candidates) = candidates else {
+                    continue;
+                };
+                if let Some(settled) = self.project_generator_type(
+                    &requirement.ty,
+                    candidates,
+                    projection,
+                    0,
+                    &mut environments,
+                    graph,
+                ) {
+                    requirement.ty = settled;
+                }
+            }
+        }
+    }
+
+    fn project_generator_type(
+        &self,
+        ty: &Ty,
+        candidates: &IndirectCallCandidates,
+        projection: &[effects::SendProjection],
+        actuals: usize,
+        environments: &mut super::task_lifetimes::OriginEnvironments,
+        graph: &effects::EffectGraph,
+    ) -> Option<Ty> {
+        use super::CallableCandidate;
+        use effects::SendProjection;
+        match projection {
+            [SendProjection::TupleField(index), rest @ ..] => self.project_generator_type(
+                ty,
+                &candidates.project_member(None, *index),
+                rest,
+                actuals,
+                environments,
+                graph,
+            ),
+            [SendProjection::CallableReturn, rest @ ..] => {
+                let (origins, complete) =
+                    self.resolve_callable_values(candidates, actuals, environments, Some(graph));
+                if !complete || origins.is_empty() {
+                    return None;
+                }
+                let (yields, returns) = ty.as_generator()?;
+                let mut producers = Vec::new();
+                for origin in origins {
+                    let owner = match origin.candidate {
+                        CallableCandidate::Declaration(id) => effects::EffectBody::Declaration(id),
+                        CallableCandidate::Closure(site) => effects::EffectBody::Closure(site),
+                        _ => return None,
+                    };
+                    let result = self.callable_return_candidates.get(&owner)?;
+                    let Ty::Generator {
+                        producers: alternatives,
+                        ..
+                    } = self.project_generator_type(
+                        ty,
+                        result,
+                        rest,
+                        origin.actuals,
+                        environments,
+                        graph,
+                    )?
+                    else {
+                        return None;
+                    };
+                    for producer in alternatives {
+                        if !producers.contains(&producer) {
+                            producers.push(producer);
+                        }
+                    }
+                }
+                producers.sort_by(|a, b| a.body.cmp(&b.body));
+                Some(Ty::Generator {
+                    yields: Box::new(yields.clone()),
+                    returns: Box::new(returns.clone()),
+                    producers,
+                })
+            }
+            [] => {
+                if let Ty::Named {
+                    head:
+                        crate::TypeHead::Builtin(
+                            kind @ (crate::BuiltinType::Vec | crate::BuiltinType::Option),
+                        ),
+                    args,
+                } = ty
+                {
+                    let [element] = args.as_slice() else {
+                        return None;
+                    };
+                    let settled = self.project_generator_type(
+                        element,
+                        candidates,
+                        &[],
+                        actuals,
+                        environments,
+                        graph,
+                    )?;
+                    return Some(Ty::builtin_named(*kind, vec![settled]));
+                }
+                if let Ty::Tuple(fields) = ty {
+                    return Some(Ty::Tuple(
+                        fields
+                            .iter()
+                            .enumerate()
+                            .map(|(index, field)| {
+                                self.project_generator_type(
+                                    field,
+                                    &candidates.project_member(None, index),
+                                    &[],
+                                    actuals,
+                                    environments,
+                                    graph,
+                                )
+                                .unwrap_or_else(|| field.clone())
+                            })
+                            .collect(),
+                    ));
+                }
+                self.generator_value_type(ty, candidates, actuals, environments, graph)
+            }
+        }
+    }
+}
+
+impl Checker {
+    pub(super) fn explain_written_generator(
+        &self,
+        ty: &Ty,
+        message: &mut String,
+        suggestions: &mut Vec<String>,
+    ) {
+        if self.registry.send_requires_written_generator(ty) {
+            message.push_str(". A written `Generator` type is local-only");
+            suggestions.clear();
+            suggestions.push("keep the generator type inferred or make the parameter generic, as in `fn hand_off<G: Send>(consume g: G)`".into());
+        }
+    }
+
+    pub(super) fn report_non_send(&mut self, ty: &Ty, span: &super::Span, mut message: String) {
+        let mut suggestions = Vec::new();
+        self.explain_written_generator(ty, &mut message, &mut suggestions);
+        self.report_error_with_suggestions(
+            crate::error::TypeErrorKind::InvalidSend,
+            span,
+            message,
+            suggestions,
+        );
+    }
+
+    /// Resolve a symbolic frame only in the generic instances that construct
+    /// it. A written generator parameter has no such substitution.
+    pub(super) fn check_generator_obligations(
+        &mut self,
+        output: &mut effects::SuspensionEffects,
+        graph: &effects::EffectGraph,
+    ) {
+        use crate::error::{TypeError, TypeErrorKind};
+        let mut errors = Vec::new();
+        for (site, requirements) in &output.send_obligations {
+            let mut checked = HashSet::new();
+            let mut accepted = true;
+            for requirement in requirements {
+                let ty = &requirement.ty;
+                if !ty.contains_generator() {
+                    continue;
+                }
+                let mut contexts = if ty.has_type_parameters() {
+                    output.call_owners.get(site).map_or_else(Vec::new, |owner| {
+                        self.effect_construction_contexts(owner, graph, &mut HashSet::new())
+                    })
+                } else {
+                    vec![(HashMap::new(), None)]
+                };
+                contexts.sort_by(|a, b| a.1.cmp(&b.1));
+                for (types, boundary) in contexts {
+                    let instance = ty.substitute_type_params_parallel(&types);
+                    if !checked.insert(instance.clone()) || self.type_is_send(&instance) {
+                        continue;
+                    }
+                    accepted = false;
+                    let (message, origin) = self.generator_send_failure(&instance);
+                    let mut error =
+                        TypeError::new(TypeErrorKind::InvalidSend, site.start..site.end, message);
+                    self.explain_written_generator(
+                        &instance,
+                        &mut error.message,
+                        &mut error.suggestions,
+                    );
+                    error.source_module =
+                        self.expr_type_source_modules.get(site).cloned().flatten();
+                    if let Some((call, module)) = boundary {
+                        error = error.with_note_source(
+                            call.start..call.end,
+                            "this call instantiates the generator's non-Send frame",
+                            module,
+                        );
+                    }
+                    if let Some(effects::EffectBody::GeneratorBlock(origin)) = origin {
+                        error = error.with_note_source(
+                            origin.start..origin.end,
+                            "this generator is constructed here",
+                            self.expr_type_source_modules.get(origin).cloned().flatten(),
+                        );
+                    }
+                    errors.push(error);
+                }
+            }
+            if requirements.iter().any(|req| {
+                req.ty.contains_generator() && req.operand == effects::SendOperand::Transfer
+            }) {
+                if let Some(fact) = output.fork_transfers.get_mut(site) {
+                    fact.is_send = accepted;
+                }
+            }
+        }
+        errors.sort_by_key(|error| error.span.start);
+        self.errors.extend(errors);
+    }
+
+    /// Explain a failed marker derivation using the same instantiated frame.
+    fn generator_send_failure<'a>(&self, ty: &'a Ty) -> (String, Option<&'a effects::EffectBody>) {
+        if let Ty::Generator { producers, .. } = ty {
+            for producer in producers {
+                let Some(frame) = self.registry.generator_frame(producer) else {
+                    continue;
+                };
+                for (member, concrete) in frame {
+                    if !self.type_is_send(&concrete) {
+                        let captured = self
+                            .generator_capture_facts
+                            .get(&producer.body)
+                            .is_some_and(|captures| {
+                                captures.iter().any(|capture| &capture.ty == member)
+                            });
+                        let role = if captured { "captured" } else { "retained" };
+                        return (
+                            format!(
+                                "generator cannot be sent: {role} `{}` is not proven Send",
+                                concrete.user_facing()
+                            ),
+                            Some(&producer.body),
+                        );
+                    }
+                }
+            }
+        }
+        (
+            format!("type `{}` does not guarantee Send", ty.user_facing()),
+            None,
+        )
     }
 }

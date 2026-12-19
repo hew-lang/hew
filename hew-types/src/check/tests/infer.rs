@@ -1321,3 +1321,41 @@ fn integer_only_operators_offer_a_hint_only_for_numeric_operands() {
         assert_eq!(&source[error.span.clone()], bound, "{source}");
     }
 }
+
+#[test]
+fn generator_send_follows_the_frame_through_a_factory_and_pull() {
+    let source = "
+        fn make() -> Generator<Rc<i64>, ()> {
+            gen { yield Rc.new(7); }
+        }
+        gen fn hold<T>(consume value: T) -> i64 { yield 7; let _ = value; }
+        fn main() {
+            let a: Generator<Rc<i64>, ()> = make();
+            let _ = a.next();
+            let after = a;
+            let good = hold(42);
+            let bad = hold(Rc.new(3));
+            let retained = gen { let local = Rc.new(5); yield 1; yield local.get(); };
+        }
+    ";
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    for (expr, send) in [
+        ("make()", true),
+        ("a", true),
+        ("hold(42)", true),
+        ("hold(Rc.new(3))", false),
+        (
+            "gen { let local = Rc.new(5); yield 1; yield local.get(); }",
+            false,
+        ),
+    ] {
+        let start = source.rfind(&format!("= {expr};")).unwrap() + 2;
+        let ty = &output.resolved_expr_types[&SpanKey::from(&(start..start + expr.len()))];
+        assert_eq!(
+            output.type_facts[ty].send,
+            crate::SendFact::Known(send),
+            "{expr} {ty:?}"
+        );
+    }
+}

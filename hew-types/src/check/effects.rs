@@ -168,8 +168,7 @@ pub struct SendObligation {
 pub struct SuspensionEffects {
     /// Checked state access and call convention for each private actor method.
     pub actor_method_inputs: HashMap<crate::DefId, ActorMethodFields>,
-    /// Type-level Send uses whose inferred generator capabilities require
-    /// instantiated retained-frame verification before execution.
+    /// Transfer and bound requirements settled against the inferred frame.
     pub send_obligations: HashMap<SpanKey, Vec<SendObligation>>,
     pub bodies: HashMap<EffectBody, SuspensionEffect>,
     pub calls: HashMap<SpanKey, SuspensionEffect>,
@@ -303,6 +302,7 @@ enum ObligationSlot {
     /// the trait method and the trait object, as the user wrote them.
     Dyn {
         method: String,
+        generator_next: bool,
         target: String,
         receiver: Ty,
     },
@@ -702,7 +702,7 @@ impl Checker {
             required: crate::traits::MarkerTrait::Send,
             context: "actor send",
             key: SpanKey::in_module(span, self.current_module_idx),
-            send_in_scope: !ty.contains_inferred_generator() && self.type_is_send(&ty),
+            send_in_scope: self.type_is_send(&ty),
             diagnostic_span: Some(error_span.clone()),
             ty,
             candidates: self.callable_candidates_for_expr(expr, span),
@@ -735,7 +735,7 @@ impl Checker {
             required: crate::traits::MarkerTrait::Send,
             context: "fork",
             key,
-            send_in_scope: !ty.contains_inferred_generator() && self.type_is_send(&ty),
+            send_in_scope: self.type_is_send(&ty),
             diagnostic_span: None,
             ty: ty.clone(),
             candidates,
@@ -818,6 +818,11 @@ impl Checker {
                     once: false,
                     key: SpanKey::in_module(span, self.current_module_idx),
                     slot: ObligationSlot::Dyn {
+                        generator_next: receiver.as_generator().is_some()
+                            && self
+                                .lang_items
+                                .get(crate::LangItem::IteratorNext.key())
+                                .is_some_and(|binding| binding.method_id == Some(method)),
                         method: self.defs.display(method).to_string(),
                         target: target.clone(),
                         receiver: receiver.clone(),
@@ -1596,46 +1601,24 @@ impl Checker {
         } in &graph.fork_transfers
         {
             let ty = self.subst.resolve(ty);
-            let (value_send, generator_requirements) = self.value_candidates_have_marker(
-                &ty,
-                candidates,
-                crate::traits::MarkerTrait::Send,
-                flows,
-                Some(graph),
-            );
             let proven = |marker| {
-                (!ty.contains_inferred_generator() && self.type_has_marker(&ty, marker))
-                    || if marker == crate::traits::MarkerTrait::Send {
-                        *send_in_scope || value_send
-                    } else {
-                        self.value_candidates_have_marker(
-                            &ty,
-                            candidates,
-                            marker,
-                            flows,
-                            Some(graph),
-                        )
-                        .0
-                    }
+                self.type_has_marker(&ty, marker)
+                    || (marker == crate::traits::MarkerTrait::Send && *send_in_scope)
+                    || self.value_candidates_have_marker(&ty, candidates, marker, flows, graph)
             };
-            let is_send = proven(crate::traits::MarkerTrait::Send);
-            let is_sync = proven(crate::traits::MarkerTrait::Sync);
             let deferred_generator_send =
                 *required == crate::traits::MarkerTrait::Send && ty.contains_generator();
-            if (is_send && *required == crate::traits::MarkerTrait::Send) || deferred_generator_send
-            {
+            let is_send = !deferred_generator_send && proven(crate::traits::MarkerTrait::Send);
+            let is_sync = proven(crate::traits::MarkerTrait::Sync);
+            if deferred_generator_send {
                 output
                     .send_obligations
                     .entry(key.clone())
                     .or_default()
-                    .extend(
-                        std::iter::once(ty.clone())
-                            .chain(generator_requirements)
-                            .map(|ty| SendObligation {
-                                ty,
-                                operand: SendOperand::Transfer,
-                            }),
-                    );
+                    .push(SendObligation {
+                        ty: ty.clone(),
+                        operand: SendOperand::Transfer,
+                    });
             }
             output.fork_transfers.insert(
                 key.clone(),
@@ -1645,7 +1628,12 @@ impl Checker {
                     acquisition: *acquisition,
                 },
             );
-            if !proven(*required) && !deferred_generator_send {
+            let permitted = if *required == crate::traits::MarkerTrait::Send {
+                is_send || deferred_generator_send
+            } else {
+                is_sync
+            };
+            if !permitted {
                 // A callback slot can already have diagnosed the exact capture.
                 if self.errors.iter().any(|error| {
                     error.kind == crate::error::TypeErrorKind::InvalidSend
@@ -1677,6 +1665,9 @@ impl Checker {
                 error.source_module.clone_from(source_module);
                 if *context == "actor send" {
                     error.suggestions.push("keep the resource inside one owning actor and send that actor a message instead — see the language guide, 'Own a resource with an actor'".into());
+                }
+                if *required == crate::traits::MarkerTrait::Send {
+                    self.explain_written_generator(&ty, &mut error.message, &mut error.suggestions);
                 }
                 self.errors.push(error);
             }
@@ -1732,7 +1723,7 @@ impl Checker {
                 (key.clone(), suspends)
             })
             .collect();
-        let nonwaiting_generators = self
+        let nonwaiting_generators: HashSet<_> = self
             .expression_value_candidates
             .iter()
             .filter(|(key, candidates)| {
@@ -1751,6 +1742,20 @@ impl Checker {
             .map(|obligation| {
                 if memo.is_some() {
                     Vec::new()
+                } else if matches!(
+                    obligation.slot,
+                    ObligationSlot::Dyn {
+                        generator_next: true,
+                        ..
+                    }
+                ) {
+                    // The blanket impl delegates to this particular producer.
+                    // Its abstract receiver alone cannot prove a synchronous pull.
+                    if nonwaiting_generators.contains(&obligation.key) {
+                        Vec::new()
+                    } else {
+                        solver.generator_obligation(obligation, flows)
+                    }
                 } else {
                     solver.obligation(obligation)
                 }
@@ -1937,6 +1942,9 @@ impl Checker {
                 ObligationSlot::Callable(slot) => format!(
                     "{subject} suspends via `{witness}`; `{slot}` never suspends, write `fn[suspends]`"
                 ),
+                ObligationSlot::Dyn { generator_next: true, target, .. } => format!(
+                    "E_DYN_SLOT_SUSPENDS: the generator can wait, so it cannot fill `Iterator::next` in `{target}`"
+                ),
                 ObligationSlot::Dyn { method, target, .. } => format!(
                     "E_DYN_SLOT_SUSPENDS: {subject} suspends via `{witness}`, so it cannot fill \
                      `{method}` in `{target}`; that trait method never suspends unless it is \
@@ -1968,6 +1976,21 @@ impl Checker {
                     message.clone(),
                 );
                 error.source_module = source_module;
+                if key != obligation.key
+                    && matches!(
+                        obligation.slot,
+                        ObligationSlot::Dyn {
+                            generator_next: true,
+                            ..
+                        }
+                    )
+                {
+                    error = error.with_note_source(
+                        obligation.key.start..obligation.key.end,
+                        "this use requires a generator that never waits",
+                        obligation.source_module.clone(),
+                    );
+                }
                 if let ObligationSlot::Callback(origin) = &obligation.slot {
                     error = error.with_note_source(
                         origin.span.clone(),
@@ -2000,6 +2023,16 @@ impl Checker {
             }
         }
         self.finish_fork_transfers(&graph, &mut output, flows);
+        self.settle_generator_obligations(&mut output, &graph);
+        // A literal instance must name its concrete frame before the check.
+        for requirements in output.send_obligations.values_mut() {
+            for requirement in requirements.iter_mut() {
+                requirement.ty = self.finalize_type_for_handoff(&requirement.ty);
+            }
+            let mut seen = HashSet::new();
+            requirements.retain(|requirement| seen.insert(requirement.clone()));
+        }
+        self.check_generator_obligations(&mut output, &graph);
         for site in graph.spawn_moves {
             output.fork_transfers.insert(
                 site,
@@ -2009,15 +2042,6 @@ impl Checker {
                     acquisition: crate::ClosureCaptureAcquisition::Move,
                 },
             );
-        }
-        // Both transfer checks append exact generator producers. Finalize the
-        // complete list together so a literal instance names its concrete frame.
-        for requirements in output.send_obligations.values_mut() {
-            for requirement in requirements.iter_mut() {
-                requirement.ty = self.finalize_type_for_handoff(&requirement.ty);
-            }
-            let mut seen = HashSet::new();
-            requirements.retain(|requirement| seen.insert(requirement.clone()));
         }
         output
     }

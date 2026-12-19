@@ -253,14 +253,18 @@ pub unsafe extern "C" fn hew_stream_read_start_native(
         )
     } else {
         match source.channel.clone() {
-            Some(core) if core.is_typed() => (
-                Backing::TypedRead(crate::channel_core::typed::TypedRead::new(
+            Some(core) if core.is_typed() => {
+                let mut read = crate::channel_core::typed::TypedRead::new(
                     core,
                     // SAFETY: the caller lends a live descriptor during construction.
                     Arc::new(unsafe { OwnedWaker::retain(&*waker) }),
-                )),
-                platform::host_io::StreamIoFields::EMPTY,
-            ),
+                );
+                read.wait = crate::channel_core::actor::ReadWait::new(parent);
+                (
+                    Backing::TypedRead(read),
+                    platform::host_io::StreamIoFields::EMPTY,
+                )
+            }
             Some(core) => (
                 Backing::Pipe(core),
                 platform::host_io::StreamIoFields::EMPTY,
@@ -510,7 +514,16 @@ pub unsafe extern "C" fn hew_stream_read_poll_native(operation: *mut HewNativeSt
     // SAFETY: the caller lends the live exclusive operation.
     let operation = unsafe { &mut **(*operation).state.get() };
     let (status, item) = match &mut operation.backing {
-        Backing::TypedRead(read) => (read.poll(), None),
+        Backing::TypedRead(read) => {
+            let status = read.poll();
+            if status == 0 {
+                operation.fault = read.wait.cycle();
+                if !operation.fault.is_null() {
+                    return 3;
+                }
+            }
+            (status, None)
+        }
         Backing::Pipe(core) => core.poll_recv_observed(&owner),
         Backing::Io(io) => {
             // SAFETY: the operation owns this live async request.
@@ -590,16 +603,8 @@ pub unsafe extern "C" fn hew_stream_operation_fault_native(
         }
         return fault;
     }
-    // SAFETY: the caller lends the live operation.
-    if let Backing::TypedRead(read) = &state.backing {
-        if let Some(code) = read.failure_code() {
-            return crate::fault::hew_fault_new(code);
-        }
-    }
     let message = match &state.backing {
-        Backing::TypedRead(read) => read
-            .fault_message()
-            .unwrap_or_else(|| "typed stream failed".to_owned()),
+        Backing::TypedRead(read) => return read.fault(),
         Backing::Pipe(core) => core.fault_message(),
         Backing::Io(io) => {
             // SAFETY: the operation owns this live async request.

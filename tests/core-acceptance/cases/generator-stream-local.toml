@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-stream-local"
+intent = "Erasing a generator as a stream refuses a non-Send frame even when the item is Send."
+source = "cases/generator-stream-local.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_SEND"
+line = 5
+column = 40

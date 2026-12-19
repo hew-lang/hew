@@ -296,6 +296,15 @@ pub unsafe extern "C" fn hew_actor_ask_wait_take_request(
 }
 
 impl HewNativeAsk {
+    /// The unique stream reader has just committed a transfer that
+    /// included this unopened request and its managed payload.
+    pub(crate) fn transfer_owner(&mut self, owner: Option<crate::owned_value_budget::ValueOwner>) {
+        // SAFETY: the reader exclusively owns this unadmitted request.
+        if let Some(envelope) = unsafe { self.envelope.as_mut() } {
+            envelope.value_owner = owner;
+        }
+    }
+
     /// Detach the unpublished envelope from this admission before resubmission.
     pub(crate) fn take_request(&mut self) -> *mut super::HewMsgEnvelope {
         let envelope = std::mem::replace(&mut self.envelope, std::ptr::null_mut());

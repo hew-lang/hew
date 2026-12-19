@@ -1,0 +1,18 @@
+fn forever() -> Generator<i64, ()> {
+    gen {
+        loop {
+            yield 1;
+        }
+    }
+}
+
+fn finished() -> Generator<string, string> {
+    gen { "done" }
+}
+
+fn main() {
+    let values = forever();
+    println(values.next().expect("first"));
+    let empty = finished();
+    println(empty.next().is_none());
+}

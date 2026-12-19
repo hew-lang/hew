@@ -100,12 +100,8 @@ pub struct SemClosureEntry {
 pub struct SemClosure {
     /// Exact source producer refinement for generator construction.
     pub generator_type: Option<ResolvedTy>,
-    /// Source Send demands whose retained-frame proof this instance owes.
-    pub generator_send_sites: Vec<SourceSite>,
     /// The source location of the generator or closure literal, when authored.
     pub origin: Option<SourceSite>,
-    /// Whether the checker proved that only lexical call sites can invoke this closure.
-    pub locally_invoked: bool,
     pub id: ClosureId,
     pub instance: ClosureInstanceKey,
     pub entries: Vec<SemClosureEntry>,
@@ -324,7 +320,7 @@ pub fn verify_callable_coercion(
 /// Verify a generator view that retains its producer and exact output owners.
 ///
 /// # Errors
-/// Refuses changed output types except for proved callable capability weakening.
+/// An unreachable output can widen to any type. Other changes require a verified view.
 pub fn verify_generator_coercion(
     source: &ResolvedTy,
     target: &ResolvedTy,
@@ -365,8 +361,10 @@ pub fn verify_generator_coercion(
     let (target_yield, target_return) =
         generator_parts(target).ok_or("generator coercion requires a target generator")?;
     for (source, target) in [(source_yield, target_yield), (source_return, target_return)] {
-        if source != target {
-            verify_callable_coercion(source, target, facts)?;
+        // A generator that loops forever never publishes a return value.
+        // A return-only generator likewise has no reachable yield.
+        if source != target && *source != ResolvedTy::Never {
+            verify_value_coercion(source, target, facts)?;
         }
     }
     Ok(())
@@ -612,9 +610,7 @@ mod tests {
             callables: vec![parent, body],
             closures: vec![SemClosure {
                 generator_type: None,
-                generator_send_sites: Vec::new(),
                 origin: None,
-                locally_invoked: false,
                 id: ClosureId(0),
                 instance: ClosureInstanceKey {
                     enclosing: CallableId(0),

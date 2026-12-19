@@ -993,7 +993,7 @@ impl Checker {
         span: &Span,
     ) -> Option<DynCoercion> {
         if concrete_type.canonical_lowering_name().is_none()
-            && !matches!(concrete_type, Ty::Named { .. })
+            && !matches!(concrete_type, Ty::Named { .. } | Ty::Generator { .. })
         {
             return None;
         }

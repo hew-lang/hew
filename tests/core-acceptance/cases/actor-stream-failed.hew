@@ -1,0 +1,20 @@
+actor Source {
+    receive gen fn items() -> i64 fails string {
+        yield 7;
+        return error "bad";
+    }
+}
+
+fn main() {
+    let producer = spawn Source;
+    let items = producer.items();
+    assert(items.recv().expect("first").expect("success") == 7);
+    match items.recv().expect("second") {
+        .Err(.Failed(reason)) => assert(reason == "bad"),
+        _ => panic("expected declared failure"),
+    }
+    assert(items.recv().is_none());
+    stop(producer);
+    stopped(producer);
+    println("failed");
+}

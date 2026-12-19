@@ -1,0 +1,30 @@
+import std.stream;
+
+actor Source {
+    mailbox 1 overflow fail;
+    var count: i64 = 0;
+    receive fn hold(ready: Sink<i64>, gate: Stream<i64>) {
+        ready.send(1).expect("ready");
+        gate.recv().expect("continue");
+    }
+    receive fn increment() {
+        count += 1;
+    }
+    receive gen fn rows() -> i64 fails string {
+        yield count;
+    }
+}
+
+fn main() {
+    let p = spawn Source;
+    let (go, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    let (ready, entered): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ready");
+    mailbox(p).hold(ready, gate).expect("hold");
+    entered.recv().expect("entered");
+    mailbox(p).increment().expect("queued");
+    let rows = p.rows();
+    assert(rows.try_recv().is_none());
+    go.send(1).expect("go");
+    println(rows.recv().expect("item").expect("first"));
+    assert(rows.recv().is_none());
+}

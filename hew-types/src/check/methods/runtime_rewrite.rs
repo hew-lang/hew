@@ -50,6 +50,7 @@ impl Checker {
                     self.defs.path(method)
                 ),
             };
+            self.check_actor_output_send(&self.subst.resolve(&elem_ty), "stream item", span);
             ActorMethodKind::StreamProducer(method, elem_ty)
         } else if matches!(resolved_reply, Ty::Unit) {
             ActorMethodKind::Message {
@@ -58,39 +59,7 @@ impl Checker {
                 policy: crate::actor_delivery::SendPolicy::Reject,
             }
         } else {
-            // Ask-shaped: the reply value crosses the actor boundary back to the
-            // caller, so `R` must be `Send` — the same obligation the lambda
-            // actor reply gate enforces (`E_DUPLEX_NON_SEND`, see
-            // `check_lambda_actor` in expressions.rs). Otherwise a non-Send
-            // reply type surfaces only at codegen, where the reply-drop
-            // classifier fails closed with a far less actionable diagnostic.
-            // Gating it here — at the single
-            // dispatch-recording chokepoint shared by every declared-actor ask
-            // site — turns it into a clean type error at the call.
-            //
-            // The guard requires a fully resolved, error-free type: an
-            // inference-in-progress reply (`Var`) or a reply that already carries
-            // an error must not mis-fire a spurious Send rejection (the
-            // admissibility output-contract pruner applies the same
-            // `!has_inference_var() && !contains_error()` discipline). Every
-            // value that is constructible and returnable in safe Hew is Send
-            // (handles are `Send + Copy`; `Stream`/`Sink`/`Duplex` are `Send`
-            // iff their element is), so in practice this fires only on genuinely
-            // non-transferable replies (`Rc`, and any record/tuple/enum that
-            // transitively carries one).
-            if !resolved_reply.has_inference_var()
-                && !resolved_reply.contains_error()
-                && !self.type_is_send(&resolved_reply)
-            {
-                self.report_error(
-                    TypeErrorKind::InvalidSend,
-                    span,
-                    format!(
-                        "E_DUPLEX_NON_SEND: lambda actor reply type `{}` is not Send",
-                        resolved_reply.user_facing()
-                    ),
-                );
-            }
+            self.check_actor_output_send(&resolved_reply, "reply", span);
             ActorMethodKind::Ask {
                 method,
                 reply_ty: reply_ty.clone(),
@@ -106,6 +75,21 @@ impl Checker {
         self.actor_method_dispatch
             .insert(SpanKey::in_module(span, self.current_module_idx), dispatch);
         call_ty
+    }
+
+    /// Each item crosses the same actor boundary as a completion reply.
+    /// Check the instantiated contract at dispatch, after substitution.
+    fn check_actor_output_send(&mut self, ty: &Ty, output: &str, span: &Span) {
+        if !ty.has_inference_var() && !ty.contains_error() && !self.type_is_send(ty) {
+            self.report_non_send(
+                ty,
+                span,
+                format!(
+                    "E_DUPLEX_NON_SEND: actor {output} type `{}` is not Send",
+                    ty.user_facing()
+                ),
+            );
+        }
     }
 
     pub(in crate::check) fn record_handle_method_call_receiver_kind_if_any(

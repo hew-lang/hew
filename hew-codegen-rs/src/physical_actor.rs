@@ -1807,7 +1807,56 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 "handler.body.status",
             )?;
         }
-        self.emit_actor_reply(&builder, ramp, actor, handler, output, fault, Some(&frame))?;
+        if handler.stream.is_some() {
+            // The body and its cleanup have finished. Keep only this adapter
+            // parked until the reader commits EOF or releases its endpoint.
+            let poll = self.ctx.append_basic_block(ramp, "stream.release.poll");
+            let pending = self.ctx.append_basic_block(ramp, "stream.release.pending");
+            let done = self.ctx.append_basic_block(ramp, "stream.release.done");
+            builder
+                .build_unconditional_branch(poll)
+                .llvm_ctx("wait for stream reader")?;
+            builder.position_at_end(poll);
+            let check = get_or_declare_external(
+                &self.llvm,
+                "hew_actor_stream_poll_release",
+                self.ctx
+                    .i32_type()
+                    .fn_type(&[ptr.into(), ptr.into()], false),
+            )?;
+            let failure = builder
+                .build_load(ptr, fault, "stream.fault")
+                .llvm_ctx("load producer fault")?;
+            let status = call_value(
+                &builder,
+                check,
+                &[child.into(), failure.into()],
+                "stream.released",
+            )?
+            .into_int_value();
+            let ready = builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    status,
+                    self.ctx.i32_type().const_zero(),
+                    "stream.done",
+                )
+                .llvm_ctx("test stream release")?;
+            builder
+                .build_conditional_branch(ready, done, pending)
+                .llvm_ctx("park until stream release")?;
+            builder.position_at_end(pending);
+            frame.suspend(
+                self.ctx,
+                &builder,
+                TurnWait::Named(HewTurnWait::Unnamed),
+                poll,
+                frame.invalid_destroy,
+            )?;
+            builder.position_at_end(done);
+        } else {
+            self.emit_actor_reply(&builder, ramp, actor, handler, output, fault, Some(&frame))?;
+        }
         let completion = self.ctx.create_builder();
         completion.position_before(
             &frame
@@ -2080,7 +2129,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             | ActorOperation::SupervisorChild { .. }
             | ActorOperation::SupervisorChildren { .. } => unreachable!("emitted above"),
             ActorOperation::StreamStart { message, .. } => {
-                self.emit_actor_stream_start(actor, message, &sources, unwind)?
+                self.emit_actor_stream_start(actor, message, &sources)?
             }
             ActorOperation::TimerSchedule {
                 message, policy, ..
@@ -2793,15 +2842,13 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(outcome.as_basic_value().into_int_value())
     }
 
-    /// The request waits for mailbox capacity like a completion call. A
-    /// refused request destroys the payload, closing the consumer's sink, and
-    /// faults the caller.
+    /// The stream owns the request until first pull. A declared failure edge
+    /// also supplies the item descriptor for terminal delivery errors.
     fn emit_actor_stream_start(
         &self,
         actor: &SemActor,
         message: u32,
         sources: &[StorageId],
-        unwind: Option<&PhysicalEdge>,
     ) -> CodegenResult<IntValue<'ctx>> {
         let [target, payload] = sources else {
             return Err(CodegenError::FailClosed(
@@ -2818,23 +2865,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let size_ty = self.ctx.ptr_sized_int_type(target_data, None);
         let size = target_data.get_abi_size(&wrapper_ty);
         let ptr = self.ctx.ptr_type(AddressSpace::default());
-        let use_inline = size <= hew_runtime::cow_envelope::INLINE_PAYLOAD_CAP as u64;
         let refused = self
             .ctx
             .append_basic_block(self.value, "stream.start.refused");
         let done = self.ctx.append_basic_block(self.value, "stream.start.done");
-        let (wrapper, inline_wrapper) = if use_inline {
-            let entry = self.value.get_first_basic_block().unwrap();
-            let slot = coro::entry_storage_aligned(
-                self.ctx,
-                entry,
-                wrapper_ty.into(),
-                16,
-                "stream.start.wrapper",
-            )?;
-            coro::emit_lifetime_start(self.ctx, self.llvm, &self.builder, slot)?;
-            (slot, Some(slot))
-        } else {
+        let wrapper = {
             let allocate = get_or_declare_external(
                 self.llvm,
                 "hew_actor_payload_try_alloc",
@@ -2858,12 +2893,59 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .build_conditional_branch(missing, refused, allocated)
                 .llvm_ctx("branch on request allocation")?;
             self.builder.position_at_end(allocated);
-            (wrapper, None)
+            wrapper
         };
         initialize_message_occupancy(self.module, self.ctx, &self.builder, handler, wrapper)?;
         let fields = self
             .load(*payload, "stream.start.payload")?
             .into_struct_value();
+        let sink_index = u32::try_from(handler.params.len() - 1)
+            .map_err(|_| CodegenError::FailClosed("stream sink index exceeds u32".into()))?;
+        let sink = self
+            .builder
+            .build_extract_value(fields, sink_index, "stream.result.sink")
+            .llvm_ctx("load actor stream sink")?;
+        if handler.declared_failure {
+            let item = handler.stream.as_ref().ok_or_else(|| {
+                CodegenError::FailClosed("failing stream lacks its item type".into())
+            })?;
+            let glue = self
+                .module
+                .variant_glue
+                .iter()
+                .find(|glue| &glue.ty == item)
+                .ok_or_else(|| {
+                    CodegenError::FailClosed("failing stream lacks its result recipe".into())
+                })?;
+            let writer = ask::ask_result_thunk(
+                self.ctx,
+                self.target_data,
+                self.llvm,
+                self.module,
+                glue,
+                item,
+                false,
+            )?;
+            let is_error = self.stream_error_test(glue)?;
+            let register = get_or_declare_external(
+                self.llvm,
+                "hew_actor_stream_result",
+                self.ctx
+                    .void_type()
+                    .fn_type(&[ptr.into(), ptr.into(), ptr.into()], false),
+            )?;
+            self.builder
+                .build_call(
+                    register,
+                    &[
+                        sink.into(),
+                        writer.as_global_value().as_pointer_value().into(),
+                        is_error.as_global_value().as_pointer_value().into(),
+                    ],
+                    "",
+                )
+                .llvm_ctx("bind actor stream failure writer")?;
+        }
         for (index, ty) in handler.params.iter().enumerate() {
             let index = u32::try_from(index)
                 .map_err(|_| CodegenError::FailClosed("request index exceeds u32".into()))?;
@@ -2889,18 +2971,41 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let mut request = CallArgs::new();
         request.push(self.load_actor_target(*target, "stream.start.target")?);
         request.push(self.ctx.i32_type().const_int(u64::from(message), false));
-        request.pass_wrapper(wrapper, use_inline);
+        request.pass_wrapper(wrapper, false);
         request.push(size_ty.const_int(size, false));
         request.push(drop.as_global_value().as_pointer_value());
-        let status = self.emit_actor_send_wait(
-            &request,
-            inline_wrapper,
-            message_release(self.llvm, self.ctx, actor.id, message),
-            message_layout(self.llvm, actor.id, message)?,
-            *payload,
-            unwind,
-            true,
+        let stamp = sender_stamp(
+            self.ctx,
+            self.llvm,
+            &self.builder,
+            self.frame.as_ref().map(|frame| frame.state),
         )?;
+        request.push(message_release(self.llvm, self.ctx, actor.id, message));
+        request.lend(stamp);
+        request.push(message_layout(self.llvm, actor.id, message)?);
+        request.push(sink);
+        let register = get_or_declare_external(
+            self.llvm,
+            "hew_actor_stream_request",
+            self.ctx.i32_type().fn_type(
+                &[
+                    size_ty.into(),
+                    self.ctx.i32_type().into(),
+                    ptr.into(),
+                    size_ty.into(),
+                    ptr.into(),
+                    ptr.into(),
+                    ptr.into(),
+                    ptr.into(),
+                    ptr.into(),
+                ],
+                false,
+            ),
+        )?;
+        let status = request
+            .value(&self.builder, register, "stream.request")?
+            .into_int_value();
+        coro::emit_lifetime_end(self.ctx, self.llvm, &self.builder, stamp)?;
         let taken = self
             .ctx
             .append_basic_block(self.value, "stream.start.taken");

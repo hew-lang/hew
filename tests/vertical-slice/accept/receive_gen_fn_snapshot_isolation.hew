@@ -1,10 +1,3 @@
-// A `receive gen fn` stream's read of actor state is a point-in-time
-// SNAPSHOT taken when the stream starts, not a live view. Draining the first
-// value of a stream started against `base=100`, then mutating `base` to 500
-// via an awaited ask (so the mutation is strictly ordered after the first
-// stream's snapshot), then draining the rest of that same stream must still
-// see the original snapshot. A second, freshly-started stream sees the new
-// value.
 actor Ticker {
     var base: i64;
     init(b: i64) {
@@ -23,24 +16,27 @@ actor Ticker {
     }
 }
 
+actor Reader {
+    receive fn run(t: Ticker) {
+        let stream = t.stream(1000);
+        assert(stream.recv().expect("first") == 100);
+        t.set_base(500).expect("unexpected success");
+        stream.close();
+    }
+}
+
 fn main() {
     let t = spawn Ticker { b: 100 };
-    let s1 = t.stream(3);
-    let head = s1.recv();
-    match head {
-        .Some(v) => println(f"{v}"),
-        .None => println("unexpected-close"),
+    let reader = spawn Reader;
+    match reader.run(t) {
+        .Err(.Trapped(info)) => {
+            assert(info.kind == CrashKind.WaitCycle);
+            println("cycle");
+        }
+        _ => panic("expected a wait cycle"),
     }
-    let updated = t.set_base(500);
-    match updated {
-        .Ok(_v) => {}
-        .Err(_e) => println("set_base failed"),
-    }
-    for v in s1 {
-        println(f"{v}");
-    }
-    let s2 = t.stream(3);
-    for v in s2 {
-        println(f"{v}");
+    assert(t.set_base(500).expect("after close") == 500);
+    for v in t.stream(3) {
+        println(v);
     }
 }

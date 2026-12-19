@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-stream-transfer"
+intent = "A new reader owns the unopened request and a partial transfer moves the obligation to release the actor."
+source = "cases/actor-stream-transfer.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "transferred\n"
+exit = 1

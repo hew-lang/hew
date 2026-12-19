@@ -307,8 +307,8 @@ impl Checker {
                             }
                         }
                         for capture in &non_send_captures {
-                            self.report_error(
-                                TypeErrorKind::InvalidSend,
+                            self.report_non_send(
+                                capture,
                                 span,
                                 format!(
                                     "E_DUPLEX_NON_SEND: cannot capture `{}` in a spawned actor: the type is not Send",
@@ -391,8 +391,8 @@ impl Checker {
                             .registry
                             .implements_marker(&resolved, MarkerTrait::Send)
                         {
-                            self.report_error(
-                                TypeErrorKind::InvalidSend,
+                            self.report_non_send(
+                                &resolved,
                                 span,
                                 format!(
                                     "E_DUPLEX_NON_SEND: lambda actor reply type `{}` is not Send",
@@ -409,8 +409,8 @@ impl Checker {
                 if !matches!(msg_ty, Ty::Unit | Ty::Var(_))
                     && !self.registry.implements_marker(&msg_ty, MarkerTrait::Send)
                 {
-                    self.report_error(
-                        TypeErrorKind::InvalidSend,
+                    self.report_non_send(
+                        &msg_ty,
                         span,
                         format!(
                             "E_DUPLEX_NON_SEND: lambda actor message type `{}` is not Send",
@@ -2265,6 +2265,7 @@ impl Checker {
         self.record_task_producer(expr, span);
         self.record_aggregate_field_sources(expr, span);
         self.record_call_argument_sources(expr, span);
+        self.record_generator_stream_input(expr, span);
         let key = SpanKey::in_module(span, self.current_module_idx);
         self.expression_value_candidates.remove(&key);
         let candidates = self.callable_candidates_for_expr(expr, span);

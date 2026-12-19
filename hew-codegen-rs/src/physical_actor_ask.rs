@@ -807,6 +807,55 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(value.into())
     }
 
+    /// The typed pipe commits a declared error at the point of admission.
+    /// A later cleanup fault still crashes the actor but cannot add a second
+    /// terminal item. Keep discriminant layout in the generated image.
+    pub(super) fn stream_error_test(
+        &self,
+        glue: &PhysicalVariantGlue,
+    ) -> CodegenResult<FunctionValue<'ctx>> {
+        let name = format!("__hew_stream_is_error_{}", glue.id.0);
+        if let Some(function) = self.llvm.get_function(&name) {
+            return Ok(function);
+        }
+        let err = glue
+            .runtime_tag(hew_mir::RuntimeVariantRole::ResultErr)
+            .ok_or_else(|| CodegenError::FailClosed("actor stream lacks Result.Err".into()))?;
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let i32_ty = self.ctx.i32_type();
+        let function = self.llvm.add_function(
+            &name,
+            i32_ty.fn_type(&[ptr.into()], false),
+            Some(Linkage::Internal),
+        );
+        let builder = self.ctx.create_builder();
+        builder.position_at_end(self.ctx.append_basic_block(function, "entry"));
+        let values = ValueEmitter {
+            builder: &builder,
+            value: function,
+            fault_sink: None,
+            ..self.value_emitter()
+        };
+        let layout = values.variant_layout(&glue.ty)?;
+        let slot = function.get_nth_param(0).unwrap().into_pointer_value();
+        let tag = values.load_variant_tag(values.variant_object_ptr(slot, layout)?, layout)?;
+        let failed = builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                tag,
+                tag.get_type().const_int(u64::from(err), false),
+                "stream.failed",
+            )
+            .llvm_ctx("classify actor stream item")?;
+        let status = builder
+            .build_int_z_extend(failed, i32_ty, "stream.is_error")
+            .llvm_ctx("widen actor stream error flag")?;
+        builder
+            .build_return(Some(&status))
+            .llvm_ctx("return actor stream error flag")?;
+        Ok(function)
+    }
+
     /// Store `status` and call the shared `__hew_ask_result_*` thunk, which
     /// writes `Ok(reply)` or `Err(ActorError.<role>)` into the result slot.
     pub(super) fn emit_ask_result(
@@ -854,7 +903,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
 /// The module-level function that writes one ask outcome: `Ok(reply)` for
 /// status zero, otherwise `Err(ActorError.<role>)` selected through a tag
 /// table indexed by the runtime status. One exists per result type and handler.
-fn ask_result_thunk<'ctx>(
+pub(super) fn ask_result_thunk<'ctx>(
     ctx: &'ctx Context,
     target_data: &TargetData,
     llvm: &Module<'ctx>,

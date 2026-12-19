@@ -4,7 +4,7 @@
 //! winning branch performs the ordinary await or receive.
 
 use super::{checked, retain, HewCheckedTaskWait, HewTask, COMPLETION_ORDER, PENDING, TAKEN};
-use crate::actor_call_native::{hew_actor_call_poll, HewActorCall};
+use crate::actor_call_native::HewActorCall;
 use crate::actor_native::wait_graph::{
     hew_actor_wait_edge_fault, hew_actor_wait_edge_free, hew_actor_wait_edge_pending,
     hew_actor_wait_edge_prepare, polled_in_turn, select_alternatives, Alternatives,
@@ -51,6 +51,7 @@ enum SelectSource {
         ready_order: Option<u64>,
         waker: Arc<OwnedWaker>,
         readable: *const HewAsyncIo,
+        deadline: crate::channel_core::actor_result::ReadDeadline,
         /// The actors a pending generator waits on. `None` when a source
         /// outside the graph can make the stream ready.
         waits_on: Option<Vec<ActorIncarnation>>,
@@ -77,7 +78,14 @@ pub struct HewCheckedTaskSelect {
 impl Drop for HewCheckedTaskSelect {
     fn drop(&mut self) {
         for source in &self.sources {
-            if let SelectSource::Stream { readable, .. } = source {
+            if let SelectSource::Stream {
+                stream, readable, ..
+            } = source
+            {
+                // SAFETY: selection cleanup still owns the exclusive observation.
+                if let Some(core) = unsafe { stream.as_ref() }.and_then(HewStream::pipe_core) {
+                    core.end_actor_read(false);
+                }
                 // SAFETY: the selection owns each watch, which reads nothing.
                 unsafe { hew_async_io_free(*readable) };
             }
@@ -209,6 +217,7 @@ pub unsafe extern "C" fn hew_checked_task_select_add_stream(
         // SAFETY: the caller's retained waker descriptor is live.
         waker: Arc::new(unsafe { OwnedWaker::retain(&*selection.waker) }),
         readable,
+        deadline: crate::channel_core::actor_result::ReadDeadline::default(),
         waits_on: None,
     });
 }
@@ -243,7 +252,7 @@ pub unsafe extern "C" fn hew_checked_task_select_arm_timer(
 #[no_mangle]
 pub unsafe extern "C" fn hew_checked_task_select_poll(selection: *mut HewCheckedTaskSelect) -> i64 {
     // SAFETY: caller retains the observation throughout this poll.
-    unsafe { poll(selection, false) }
+    unsafe { poll_selection(selection, false) }
 }
 
 /// Select the earliest completion, even when several sources are already ready.
@@ -256,10 +265,10 @@ pub unsafe extern "C" fn hew_checked_task_select_poll_first(
     selection: *mut HewCheckedTaskSelect,
 ) -> i64 {
     // SAFETY: caller retains the observation throughout this poll.
-    unsafe { poll(selection, true) }
+    unsafe { poll_selection(selection, true) }
 }
 
-unsafe fn poll(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> i64 {
+unsafe fn poll_selection(selection: *mut HewCheckedTaskSelect, first_completion: bool) -> i64 {
     // SAFETY: caller retains the observation throughout this poll.
     let selection = unsafe { &mut *selection };
     if selection.refusal.is_some() {
@@ -372,7 +381,7 @@ impl HewCheckedTaskSelect {
                         order
                     } else {
                         // SAFETY: readiness borrows the owned operation without taking.
-                        let status = unsafe { hew_actor_call_poll(*operation) };
+                        let status = unsafe { (**operation).poll() };
                         if status == -1 {
                             continue;
                         }
@@ -401,6 +410,7 @@ impl HewCheckedTaskSelect {
                     ready_order,
                     waker,
                     readable,
+                    deadline,
                     waits_on,
                 } => {
                     if let Some(order) = *ready_order {
@@ -412,7 +422,11 @@ impl HewCheckedTaskSelect {
                         // SAFETY: the stream is borrowed for the selection and
                         // the waker descriptor is live per the caller's contract.
                         let ready = match unsafe { (**stream).pipe_core() } {
-                            Some(core) => core.poll_recv_ready(waker) != 0,
+                            Some(core) if deadline.expired(core, waker) => true,
+                            Some(core) => {
+                                *waits_on = core.start_actor_read(waker).map(|actor| vec![actor]);
+                                core.poll_recv_ready(waker) != 0
+                            }
                             None if readable.is_null() => {
                                 if self.invocation.is_null()
                                     && matches!(
@@ -460,6 +474,10 @@ impl HewCheckedTaskSelect {
         if let Some((_, index)) = first {
             return Some(i64::try_from(index).unwrap_or(HEW_SELECT_POLL_ERROR));
         }
+        self.poll_timer()
+    }
+
+    fn poll_timer(&self) -> Option<i64> {
         if !self.timer.is_null() {
             // SAFETY: the selection owns its timer until detached.
             let status = unsafe { hew_coro_sleep_status(self.timer) };

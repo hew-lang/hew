@@ -246,6 +246,7 @@ impl crate::value_class::ClassDeclarations for CheckerClassDeclarations<'_> {
         body: &crate::ty::EffectBody,
     ) -> Option<std::borrow::Cow<'_, [ResolvedTy]>> {
         self.checker
+            .registry
             .generator_frame_types
             .get(body)
             .map(|frame| std::borrow::Cow::Owned(self.checker.resolved_generator_frame(frame)))
@@ -824,7 +825,8 @@ impl Checker {
             )
             .with_serial_layouts(self.serial_layouts.clone())
             .with_generator_frames(
-                self.generator_frame_types
+                self.registry
+                    .generator_frame_types
                     .iter()
                     .map(|(body, frame)| (body.clone(), self.resolved_generator_frame(frame)))
                     .collect(),
@@ -3300,7 +3302,7 @@ impl Checker {
             dyn_trait_method_calls: self.dyn_trait_method_calls.clone(),
             closure_capture_facts: self.closure_capture_facts.clone(),
             generator_capture_facts: self.generator_capture_facts.clone(),
-            generator_frame_types: self.generator_frame_types.clone(),
+            generator_frame_sources: self.generator_frame_sources.clone(),
             generator_frame: self.generator_frame.clone(),
             select_sources: self.select_sources.clone(),
             race_operands: self.race_operands.clone(),
@@ -3890,6 +3892,29 @@ impl Checker {
         let callable_argument_flows = self.finish_callable_argument_flows();
         self.solve_callback_arguments(&callable_argument_flows);
         self.classify_closure_escapes(program);
+
+        // Resolve any remaining type variables in expr_types via the
+        // substitution so the enrichment layer sees concrete types, then
+        // materialize surviving literal kinds at the checked-output boundary.
+        // A second pass is only needed when alias expansion or literal
+        // defaulting exposes an associated-type projection or inference var.
+        let has_type_aliases = !self.type_aliases.is_empty();
+        let mut resolved_expr_types: HashMap<SpanKey, Ty> =
+            HashMap::with_capacity(self.expr_types.len());
+        for (k, v) in &self.expr_types {
+            let mut resolved = self.finalize_type_for_handoff(v);
+            if let Some((ok_ty, err_ty)) = resolved_builtin_result_output_type_args.get(k) {
+                resolved = patch_builtin_result_output_type(resolved, ok_ty, err_ty);
+            }
+            if resolved.contains_assoc_type() || (has_type_aliases && ty_contains_var(&resolved)) {
+                resolved = self.finalize_type_for_handoff(&resolved);
+            }
+            resolved_expr_types.insert(k.clone(), resolved);
+        }
+
+        // Refine the final table while the producer and call environments
+        // are still available to the transfer and suspension checks.
+        let generator_views = self.settle_generator_types(&mut resolved_expr_types);
         let mut suspension_effects = self.finish_suspension_effects(&callable_argument_flows);
         self.finish_actor_callbacks(&mut suspension_effects);
         let mut resolved_call_type_args = std::mem::take(&mut self.call_type_args);
@@ -3934,13 +3959,6 @@ impl Checker {
             .collect();
         self.actor_method_dispatch = resolved_actor_method_dispatch;
 
-        // Move data out of Checker — it is not used after check_program.
-        // Resolve any remaining type variables in expr_types via the
-        // substitution so the enrichment layer sees concrete types, then
-        // materialize surviving literal kinds at the checked-output boundary.
-        // A second pass is only needed when alias expansion or literal
-        // defaulting exposes an associated-type projection or inference var.
-        let has_type_aliases = !self.type_aliases.is_empty();
         let ty_needs_repass = |ty: &Ty| ty.contains_assoc_type() || ty_contains_var(ty);
         let fn_sig_needs_repass = |sig: &FnSig| {
             ty_needs_repass(&sig.return_type)
@@ -3955,18 +3973,6 @@ impl Checker {
                 })
                 || type_def.methods.values().any(fn_sig_needs_repass)
         };
-        let mut resolved_expr_types: HashMap<SpanKey, Ty> =
-            HashMap::with_capacity(self.expr_types.len());
-        for (k, v) in &self.expr_types {
-            let mut resolved = self.finalize_type_for_handoff(v);
-            if let Some((ok_ty, err_ty)) = resolved_builtin_result_output_type_args.get(k) {
-                resolved = patch_builtin_result_output_type(resolved, ok_ty, err_ty);
-            }
-            if resolved.contains_assoc_type() || (has_type_aliases && ty_contains_var(&resolved)) {
-                resolved = self.finalize_type_for_handoff(&resolved);
-            }
-            resolved_expr_types.insert(k.clone(), resolved);
-        }
 
         // Resolve declarations against the live declaration table. Taking
         // `type_defs` here left `canonical_nominal_name` with nothing to prove
@@ -4341,6 +4347,7 @@ impl Checker {
             type_facts,
             type_fact_context: type_fact_context.with_defs(std::sync::Arc::clone(&defs)),
             resolved_expr_types: resolved_expr_types_typed,
+            generator_views,
             is_type_patterns: std::mem::take(&mut self.is_type_patterns),
             method_call_receiver_kinds: std::mem::take(&mut self.method_call_receiver_kinds),
             method_call_discharges_receiver: std::mem::take(

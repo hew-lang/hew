@@ -52,6 +52,15 @@ use crate::read_slot::{
 use crate::wake::{HewWaker, OwnedWaker, WakeTarget};
 
 #[cfg(not(hew_protocol_host))]
+pub(crate) mod actor;
+#[cfg(not(hew_protocol_host))]
+pub use actor::{hew_actor_stream_poll_release, hew_actor_stream_request};
+#[cfg(not(hew_protocol_host))]
+pub use actor_result::hew_actor_stream_result;
+#[cfg(not(hew_protocol_host))]
+#[path = "channel_core/actor_result.rs"]
+pub(crate) mod actor_result;
+#[cfg(not(hew_protocol_host))]
 #[path = "channel_core/close.rs"]
 pub(crate) mod close;
 #[path = "channel_core/item.rs"]
@@ -184,6 +193,8 @@ struct Inner {
     actor_stream_cancellation: Option<Arc<crate::coro_state::ActorStreamCancellation>>,
     /// A pipe has one actor-stream producer association for its entire lifetime.
     actor_stream_bound: bool,
+    #[cfg(not(hew_protocol_host))]
+    actor_result: Option<actor_result::ActorResult>,
 }
 
 /// Shared in-memory pipe state, held by `Arc` from BOTH the stream backing and
@@ -245,6 +256,8 @@ impl ChannelCore {
                 native_producers: SmallVec::new(),
                 actor_stream_cancellation: None,
                 actor_stream_bound: false,
+                #[cfg(not(hew_protocol_host))]
+                actor_result: None,
             }),
             #[cfg(all(not(target_arch = "wasm32"), not(hew_protocol_host)))]
             delivery: None,
@@ -272,6 +285,21 @@ impl ChannelCore {
             cancellation.close_reader();
         } else {
             inner.actor_stream_cancellation = Some(cancellation);
+            // A try_recv or losing select can leave the reader waiting on a
+            // later message before dispatch even binds this invocation.
+            #[cfg(not(hew_protocol_host))]
+            if let Some(state) = &mut inner.typed {
+                if let Some(producer) = &mut state.producer {
+                    let reader = state.binding.as_ref().map(|binding| binding.actor_turn);
+                    let installed = producer.rebind(reader);
+                    drop(inner);
+                    if let Some(actor) = reader.filter(|_| installed) {
+                        crate::actor_native::wait_graph::report_closed(actor);
+                    } else {
+                        crate::actor_native::wait_graph::join::report_cycle(false);
+                    }
+                }
+            }
         }
         true
     }
@@ -295,6 +323,8 @@ impl ChannelCore {
                 None
             }
         };
+        #[cfg(not(hew_protocol_host))]
+        self.retire_actor_stream();
         drop(removed);
     }
 
@@ -487,6 +517,13 @@ impl ChannelCore {
     pub fn poll_recv_ready(&self, waker: &Arc<OwnedWaker>) -> i32 {
         let mut inner = self.locked();
         if !inner.queue.is_empty() {
+            return 1;
+        }
+        #[cfg(not(hew_protocol_host))]
+        if matches!(
+            inner.actor_result,
+            Some(actor_result::ActorResult::Ready(_))
+        ) {
             return 1;
         }
         if inner.sink_fault {
@@ -1039,6 +1076,20 @@ impl ChannelCore {
             if inner.sink_handles > 0 {
                 return;
             }
+            #[cfg(not(hew_protocol_host))]
+            if let Some(actor_result::ActorResult::Pending(write, _)) = inner.actor_result {
+                if inner.actor_stream_bound {
+                    // The adapter publishes the outcome after cleanup.
+                    return;
+                }
+                // A request released before dispatch never entered the body.
+                inner.actor_result = Some(actor_result::ActorResult::Ready(
+                    actor_result::Terminal::refused(
+                        write,
+                        crate::internal::types::AskError::ActorStopped,
+                    ),
+                ));
+            }
             inner.sink_closed = true;
             consumer_wake = inner.consumer.take();
             native_consumer = inner
@@ -1144,6 +1195,14 @@ impl ChannelCore {
         let native_wakes;
         {
             let mut inner = self.locked();
+            #[cfg(not(hew_protocol_host))]
+            if inner.actor_result.is_some() {
+                // This sink has one owner. The adapter publishes its crash
+                // after the body releases that owner and all other locals.
+                drop(inner);
+                self.close_sink();
+                return (None, Vec::new());
+            }
             if !inner.sink_fault {
                 inner.sink_fault = true;
                 inner.fault_actor_id = Some(actor_id);

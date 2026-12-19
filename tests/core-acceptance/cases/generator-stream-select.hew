@@ -1,0 +1,18 @@
+import std.stream;
+
+gen fn work() -> i64 {
+    let task = fork {
+        42
+    };
+    yield await task;
+    yield 99;
+}
+
+fn main() {
+    let source = stream.from_generator(work());
+    let first = select {
+        value from source.recv() => value.expect("first"),
+    };
+    source.close();
+    println(first);
+}

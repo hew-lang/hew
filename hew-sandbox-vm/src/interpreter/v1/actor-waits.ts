@@ -41,6 +41,8 @@ export class ActorTurns<T> {
   constructor(
     /** Whether a context's frame is executing or queued to execute. */
     private readonly scheduled: (context: TurnContext<T>) => boolean,
+    private readonly releaseTarget: (actor: T) => T | undefined = () =>
+      undefined,
   ) {}
 
   context(
@@ -91,21 +93,42 @@ export class ActorTurns<T> {
     this.reportFrom(context);
   }
 
+  /** A nonblocking pull can return before its producer takes the turn. */
+  producerStarted(actor: T): void {
+    const reader = this.releaseTarget(actor);
+    if (reader !== undefined) this.report(reader);
+  }
+
   /** Park a context on a wait of its turn, and report a cycle it closes. */
   park(context: TurnContext<T>, wait: TurnWait<T>): void {
     context.state = wait;
     this.reportFrom(context, wait);
   }
 
+  /** The last sender can move as soon as work resumes. Its ownership is
+   * evidence only for this check at quiescence. */
+  checkPipeWait(context: TurnContext<T>, sender: T): boolean {
+    if (context.state !== "outside") return false;
+    const edge = { operation: "stream read", targets: [sender], producers: [] };
+    context.state = edge;
+    try {
+      return this.reportFrom(context);
+    } finally {
+      if (context.state === edge) context.state = "outside";
+    }
+  }
+
   /** A step of `context` can close a cycle through its turn, or through that
    * of a frame it runs for. */
-  private reportFrom(context: TurnContext<T>, closing?: TurnWait<T>): void {
+  private reportFrom(context: TurnContext<T>, closing?: TurnWait<T>): boolean {
     for (
       let running: TurnContext<T> | null = context;
       running !== null;
       running = running.invoker
     )
-      if (running.actor !== null && this.report(running.actor, closing)) return;
+      if (running.actor !== null && this.report(running.actor, closing))
+        return true;
+    return false;
   }
 
   /** The stuck turns reachable from `start`, or null when one can proceed. A
@@ -121,9 +144,16 @@ export class ActorTurns<T> {
     }> = [];
     const visit = (actor: T): boolean => {
       if (stuck.has(actor)) return true;
-      const turn = this.turns.get(actor);
+      // A later message cannot run until the reader releases the
+      // producer, even if the body is done or can still run ahead.
+      const release = actor !== start ? this.releaseTarget(actor) : undefined;
+      const turn =
+        release !== undefined
+          ? new Set<TurnContext<T>>()
+          : this.turns.get(actor);
       if (!turn) return false;
       const read: StuckTurn<T> = { targets: [], waits: [] };
+      if (release !== undefined) read.targets.push(release);
       stuck.set(actor, read);
       open.push({ contexts: turn.values(), actor, read, visited: 0 });
       return true;

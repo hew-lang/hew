@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-stream-lazy"
+intent = "The first pull admits a request once. Reading EOF releases its actor."
+source = "cases/actor-stream-lazy.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "0\n1\n"
+exit = 0

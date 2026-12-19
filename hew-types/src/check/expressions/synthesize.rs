@@ -1389,6 +1389,24 @@ impl Checker {
                     self.check_against(&val_expr.0, &val_expr.1, &success);
                     self.yield_ok_coercions
                         .insert(SpanKey::in_module(span, self.current_module_idx));
+                } else if let (
+                    Some((Ty::Var(item), _)),
+                    Ty::Generator {
+                        yields, returns, ..
+                    },
+                ) = (return_ty.as_generator(), &yield_ty)
+                {
+                    // Each yield of a nested generator adds an alternative
+                    // producer to the block's inferred item type.
+                    let item = *item;
+                    let view = Ty::generator((**yields).clone(), (**returns).clone());
+                    let actual = self.check_against(&val_expr.0, &val_expr.1, &view);
+                    if actual.as_generator().is_some() {
+                        let joined = self.unify_branches(&yield_ty, &actual, &val_expr.1);
+                        self.subst.insert(item, &joined).expect(
+                            "resolved alternatives cannot contain the bound yield variable",
+                        );
+                    }
                 } else {
                     self.check_against(&val_expr.0, &val_expr.1, &yield_ty);
                 }
@@ -2146,7 +2164,7 @@ impl Checker {
         self.expr_type_source_modules
             .insert(key.clone(), self.current_module.clone());
         self.record_expression_owner(&key);
-        self.note_generator_value(ty);
+        self.note_generator_value(ty, &key);
         self.expr_types.insert(key, ty.clone());
         if matches!(
             ty,

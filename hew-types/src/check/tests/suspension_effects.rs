@@ -1995,3 +1995,46 @@ fn callback_notes_keep_the_module_of_each_witness() {
         );
     }
 }
+
+#[test]
+fn dyn_iterator_observes_the_actual_generator() {
+    let source = r"
+        gen fn values(f: fn() -> i64) -> i64 { yield f(); }
+        fn pure() -> i64 { 7 }
+        fn waits() -> i64 { let task = fork { 7 }; await task }
+        #[nowait]
+        fn partial() -> Option<i64> {
+            var cursor: dyn Iterator<Item = i64> = gen { yield 1; yield 2; };
+            cursor.next()
+        }
+        fn main() {
+            let _ = partial();
+            let cursor: Generator<i64, ()> = values(pure);
+            let fast: dyn Iterator<Item = i64> = cursor;
+            let slow: dyn Iterator<Item = i64> = values(waits);
+        }";
+    let output = check_source(source);
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    let error = &output.errors[0];
+    assert_eq!(&source[error.span.clone()], "values(waits)");
+    assert!(error.message.contains("E_DYN_SLOT_SUSPENDS"), "{error:?}");
+}
+
+#[test]
+fn dyn_iterator_requires_the_yield_type_and_affine_ownership() {
+    for target in ["Iterator<Item = string>", "(Iterator<Item = i64> + Clone)"] {
+        let source = format!("fn main() {{ let it: dyn {target} = gen {{ yield 3; }}; }}");
+        let output = check_source(&source);
+        assert!(
+            output.errors.iter().any(|error| {
+                matches!(error.kind, crate::error::TypeErrorKind::Mismatch { .. })
+                    && &source[error.span.clone()] == "gen { yield 3; }"
+            }),
+            "{:?}",
+            output.errors
+        );
+        assert!(super::root_values(&output.dyn_trait_coercions)
+            .next()
+            .is_none());
+    }
+}

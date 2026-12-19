@@ -1,0 +1,9 @@
+import std.stream;
+
+fn erase(consume g: Generator<i64, ()>) -> stream.Stream<i64> {
+    stream.from_generator(g)
+}
+
+fn main() {
+    erase(gen { yield 1; }).close();
+}

@@ -1,0 +1,18 @@
+actor Source {
+    receive gen fn items() -> i64 fails string {
+        yield 7;
+        panic("broken");
+    }
+}
+
+fn main() {
+    let producer = spawn Source;
+    let items = producer.items();
+    assert(items.recv().expect("first").expect("success") == 7);
+    match items.recv().expect("second") {
+        .Err(.Trapped(info)) => assert(info.message.contains("broken")),
+        _ => panic("expected producer crash"),
+    }
+    assert(items.recv().is_none());
+    println("trapped");
+}

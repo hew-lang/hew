@@ -1,0 +1,12 @@
+[[case]]
+id = "actor-stream-join-gate"
+intent = "A task waits for an actor whose only wake requires the joining parent. The parent can release the gate after receiving a trapped completion."
+source = "cases/actor-stream-join-gate.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "7\n"
+exit = 0

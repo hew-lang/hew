@@ -1,0 +1,36 @@
+actor Producer {
+    receive gen fn values() -> i64 {
+        yield 7;
+    }
+    receive fn ping() {}
+}
+
+actor Consumer {
+    receive fn run(producer: Producer, blocking: bool) {
+        let values = producer.values();
+        if blocking {
+            assert(values.recv().expect("first") == 7);
+        } else {
+            // Admission can precede the producer's first turn.
+            let _ = values.try_recv();
+        }
+        producer.ping().expect("unexpected failure");
+        values.close();
+    }
+}
+
+fn main() {
+    let producer = spawn Producer;
+    for blocking in [true, false] {
+        let consumer = spawn Consumer;
+        match consumer.run(producer, blocking) {
+            .Err(.Trapped(info)) => {
+                assert(info.kind == CrashKind.WaitCycle);
+                println(info.message);
+            }
+            _ => println("no cycle"),
+        }
+    }
+    stop(producer);
+    stopped(producer);
+}

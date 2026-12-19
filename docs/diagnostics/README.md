@@ -70,7 +70,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_DETERMINISTIC_INDIRECT_CALL`](E_DETERMINISTIC_INDIRECT_CALL.md)                 | A program run with `--deterministic` calls a function value whose target the compiler cannot see.                         |
 | [`E_DETERMINISTIC_TYPECHECK_REQUIRED`](E_DETERMINISTIC_TYPECHECK_REQUIRED.md)       | A deterministic run needs a fully type-checked program.                                                                   |
 | [`E_DIVISION_BY_ZERO`](E_DIVISION_BY_ZERO.md)                                       | An integer or duration division or remainder uses a compile-time zero divisor.                                            |
-| [`E_DUPLEX_NON_SEND`](E_DUPLEX_NON_SEND.md)                                         | A value that cannot cross between actors was used as a lambda actor's message, reply or capture.                          |
+| [`E_DUPLEX_NON_SEND`](E_DUPLEX_NON_SEND.md)                                         | An actor message, reply, stream item or capture lacks a `Send` guarantee.                                                 |
 | [`E_DUPLICATE_DEFINITION`](E_DUPLICATE_DEFINITION.md)                               | The same name is declared twice where only one declaration is allowed.                                                    |
 | [`E_DUPLICATE_FIELD`](E_DUPLICATE_FIELD.md)                                         | A record literal or record pattern names the same field more than once.                                                   |
 | [`E_DUPLICATE_PARAMETER`](E_DUPLICATE_PARAMETER.md)                                 | Two parameters of one function have the same name.                                                                        |
@@ -185,7 +185,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_NOT_INDEXABLE`](E_NOT_INDEXABLE.md)                                             | `[]` is used on a value that does not support indexing.                                                                   |
 | [`E_NOT_ITERABLE`](E_NOT_ITERABLE.md)                                               | A `for` loop runs over a value that cannot be iterated.                                                                   |
 | [`E_NOT_MUTABLE`](E_NOT_MUTABLE.md)                                                 | A value was changed through a binding that was declared immutable.                                                        |
-| [`E_NOT_SEND`](E_NOT_SEND.md)                                                       | A value that cannot be shared safely was passed to another actor or task.                                                 |
+| [`E_NOT_SEND`](E_NOT_SEND.md)                                                       | A value lacks the `Send` guarantee required at a transfer or call.                                                        |
 | [`E_NOT_SERIALIZABLE`](E_NOT_SERIALIZABLE.md)                                       | A value that is not plain data was used where data is required.                                                           |
 | [`E_NO_COMPILATION_ROOTS`](E_NO_COMPILATION_ROOTS.md)                               | There is nothing to compile: no `fn main` and no public function to export.                                               |
 | [`E_NO_FAILURE_EDGE`](E_NO_FAILURE_EDGE.md)                                         | `return error` or `?` was used in a function that does not declare `fails`.                                               |

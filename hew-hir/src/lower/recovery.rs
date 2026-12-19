@@ -3,13 +3,21 @@
 use super::*;
 use hew_parser::ast::Ident;
 
+/// The checked item shape and its failure domain. A local generator
+/// declaring `fails ActorError<E>` still owns the entire error payload.
+#[derive(Debug, Clone)]
+pub(super) enum FailingGenerator {
+    Local(ResolvedTy),
+    Actor(ResolvedTy),
+}
+
 /// Where a failing `?` takes its error.
 pub(super) enum TryExit {
     /// `return Err(e)` from a body returning this `Result`.
     Return(ResolvedTy),
     /// Yield `Err(e)` as the last item of a failing generator with this item
     /// type, then complete it.
-    GeneratorItem(ResolvedTy),
+    GeneratorItem(FailingGenerator),
 }
 
 /// A variant of the prelude `Result`.
@@ -256,14 +264,34 @@ impl LowerCtx<'_> {
     pub(super) fn failing_generator_exit(
         &mut self,
         error: HirExpr,
-        item_ty: &ResolvedTy,
+        generator: &FailingGenerator,
         span: &Span,
     ) -> HirExpr {
+        let (FailingGenerator::Local(item_ty) | FailingGenerator::Actor(item_ty)) = generator;
         let Some((_, target)) = Self::resolved_result_parts(item_ty) else {
             return self.error_conversion_boundary(error, span, "failing generator item");
         };
-        let target = target.clone();
-        let error = self.apply_error_conversion(error, &target, span);
+        let error = if matches!(generator, FailingGenerator::Actor(_)) {
+            let ResolvedTy::Named { args, .. } = target else {
+                return self.error_conversion_boundary(error, span, "actor stream error");
+            };
+            let [declared, _] = args.as_slice() else {
+                return self.error_conversion_boundary(error, span, "actor stream error arguments");
+            };
+            let Some((owner, index, _)) = self.lookup_variant_ctor("Failed", Some(target)) else {
+                return self.error_conversion_boundary(error, span, "ActorError.Failed");
+            };
+            let converted = self.apply_error_conversion(error, declared, span);
+            self.synthetic_variant_ctor(
+                &owner,
+                index,
+                Some(vec![("0".to_string(), converted)]),
+                target.clone(),
+                span,
+            )
+        } else {
+            self.apply_error_conversion(error, target, span)
+        };
         let item = self.wrap_result_variant(error, item_ty, ResultVariant::Err, span);
         let yield_item = HirExpr {
             node: self.ids.node(),

@@ -107,11 +107,12 @@ fn main() {
     let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
     intake.hold(started_tx, gate).expect("hold");
     started.recv();
-    // Start the stream and prepare the completion call before filling the
-    // remaining slots. The reply cancels fill's wait for the worker to stop.
+    // Constructing the stream consumes no mailbox slot. Two completion
+    // requests occupy the protected slots while fill submits the updates.
     let values = worker.values();
     select {
         reply from worker.answer() => assert(reply.expect("answer") == 5),
+        other from worker.answer() => assert(other.expect("answer") == 5),
         _ from fill(worker, audit, release) => panic("worker stopped before answering"),
     };
     var sum = 0;

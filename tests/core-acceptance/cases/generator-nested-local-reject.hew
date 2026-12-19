@@ -1,0 +1,12 @@
+fn require_send<T: Send>(consume value: T) {}
+
+fn main() {
+    let local = Rc.new(7);
+    let items = gen {
+        yield gen { yield 7; };
+        yield gen { yield local.get(); };
+    };
+    for it in items {
+        require_send(it);
+    }
+}

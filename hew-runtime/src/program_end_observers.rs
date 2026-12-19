@@ -1,13 +1,15 @@
 //! Sticky Close readiness, shared by Hew waits and protocol admission.
 
 use super::queued_messages;
+use crate::actor_native::wait_graph::join;
+use crate::lifetime::live_actors::ActorIncarnation;
 use crate::util::MutexExt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Owner {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Owner {
     Library,
     Main,
     Task(usize),
@@ -33,19 +35,23 @@ impl Owner {
 
 type Notification = Box<dyn Fn() + Send + Sync>;
 
-pub(super) struct Observers {
+pub(crate) struct Observers {
     closed: bool,
     next: u64,
-    joins: BTreeMap<u64, (Owner, Vec<usize>)>,
+    pub(crate) joins: BTreeMap<u64, join::Join>,
+    pub(crate) calls: BTreeMap<u64, std::sync::Arc<join::Pending>>,
+    pub(crate) holds: BTreeMap<u64, (ActorIncarnation, Owner, bool)>,
     waits: BTreeMap<u64, (Owner, Notification)>,
 }
 
-pub(super) fn observers() -> MutexGuard<'static, Observers> {
+pub(crate) fn observers() -> MutexGuard<'static, Observers> {
     static OBSERVERS: Mutex<Observers> = Mutex::new(Observers {
         closed: false,
         next: 0,
         waits: BTreeMap::new(),
         joins: BTreeMap::new(),
+        calls: BTreeMap::new(),
+        holds: BTreeMap::new(),
     });
     OBSERVERS.lock_or_recover()
 }
@@ -56,12 +62,21 @@ pub(super) fn reset() {
         let mut observers = observers();
         observers.closed = false;
         observers.joins.clear();
-        std::mem::take(&mut observers.waits)
+        observers.holds.clear();
+        (
+            std::mem::take(&mut observers.calls),
+            std::mem::take(&mut observers.waits),
+        )
     };
     drop(stale);
 }
 
 impl Observers {
+    pub(crate) fn next_id(&mut self) -> u64 {
+        let id = self.next;
+        self.next += 1;
+        id
+    }
     /// Follow waits made exclusively on task completions. Each live child
     /// still counts its own work independently. A select with a stream,
     /// actor call or timer can make independent progress and has no join here.
@@ -76,7 +91,10 @@ impl Observers {
         if !passive.is_empty() {
             loop {
                 let before = passive.len();
-                for (owner, children) in self.joins.values() {
+                for join::Join {
+                    owner, children, ..
+                } in self.joins.values()
+                {
                     if children
                         .iter()
                         .any(|child| passive.contains(&Owner::Task(*child)))
@@ -149,6 +167,17 @@ pub(crate) fn observer_only_turn(actor: &crate::actor::HewActor) -> bool {
     queued_messages(actor) == 0 && observers().passive().contains(&Owner::Actor(actor.id))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn passive_tasks() -> usize {
+    let graph = observers();
+    let mut passive = graph.passive();
+    graph.add_parked_tasks(&mut passive);
+    passive
+        .iter()
+        .filter(|owner| matches!(owner, Owner::Task(_)))
+        .count()
+}
+
 pub(crate) fn observing_tasks() -> usize {
     observers()
         .passive()
@@ -175,8 +204,21 @@ impl TaskJoin {
     pub(crate) fn new(
         tasks: impl Iterator<Item = *mut crate::task_scope::HewTask>,
     ) -> Option<Self> {
+        Self::register(tasks, false)
+    }
+
+    pub(crate) fn drain(
+        tasks: impl Iterator<Item = *mut crate::task_scope::HewTask>,
+    ) -> Option<Self> {
+        Self::register(tasks, true)
+    }
+
+    fn register(
+        tasks: impl Iterator<Item = *mut crate::task_scope::HewTask>,
+        all: bool,
+    ) -> Option<Self> {
         let owner = Owner::current();
-        if !matches!(owner, Owner::Actor(_) | Owner::Task(_)) {
+        if owner == Owner::Library {
             return None;
         }
         let tasks: Vec<_> = tasks.map(|task| task as usize).collect();
@@ -184,9 +226,19 @@ impl TaskJoin {
             return None;
         }
         let mut observers = observers();
-        let id = observers.next;
-        observers.next += 1;
-        observers.joins.insert(id, (owner, tasks));
+        let id = observers.next_id();
+        observers.joins.insert(
+            id,
+            join::Join {
+                owner,
+                children: tasks,
+                all,
+                #[cfg(not(target_arch = "wasm32"))]
+                task: join::current_task(),
+            },
+        );
+        drop(observers);
+        join::report_cycle(false);
         Some(Self(id))
     }
 }

@@ -3099,20 +3099,25 @@ impl Checker {
             }
         }
 
-        let declared_ret = if let Some(sig) = declaration.and_then(|id| self.fn_sigs.get(&id)) {
-            if rf.is_generator {
-                sig.return_type
-                    .as_stream()
-                    .cloned()
-                    .unwrap_or_else(|| sig.return_type.clone())
-            } else {
-                sig.return_type.clone()
-            }
-        } else {
-            rf.return_type
-                .as_ref()
-                .map_or(Ty::Unit, |annotation| self.resolve_type_expr(annotation))
-        };
+        // The producer sees its own error E. Only the caller sees the
+        // protocol envelope ActorError<E> recorded in the signature.
+        let declared_ret = declaration
+            .filter(|id| !rf.is_generator || !self.receive_fails_methods.contains(id))
+            .and_then(|id| self.fn_sigs.get(&id))
+            .map(|sig| &sig.return_type)
+            .and_then(|ty| {
+                if rf.is_generator {
+                    ty.as_stream()
+                } else {
+                    Some(ty)
+                }
+            })
+            .cloned()
+            .unwrap_or_else(|| {
+                rf.return_type
+                    .as_ref()
+                    .map_or(Ty::Unit, |ty| self.resolve_type_expr(ty))
+            });
         if let Some((_, return_span)) = &rf.return_type {
             self.reject_dyn_message_type(&declared_ret, return_span);
         }

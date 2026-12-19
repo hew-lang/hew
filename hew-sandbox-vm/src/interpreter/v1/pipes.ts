@@ -16,6 +16,7 @@ interface PendingRead {
 
 interface Envelope {
   value: VmValue;
+  terminal?: boolean;
   release?: () => void;
 }
 
@@ -30,6 +31,16 @@ interface Receiver {
 type Pull = () => Promise<{ value: VmValue; accept(): void } | null>;
 
 interface Pipe {
+  pendingStart?: { payload: VmValue; start: () => void; withdraw: () => void };
+  acknowledge?: () => void;
+  terminalResult?: {
+    bound: boolean;
+    dead: VmValue;
+    timedOut: VmValue;
+    errTag: number;
+    declared: boolean;
+  };
+  readExpired?: boolean;
   pull?: Pull;
   capacity: number;
   queue: Envelope[];
@@ -175,6 +186,105 @@ export class Pipes {
     return !this.get(value).open;
   }
 
+  identity(value: VmValue): object {
+    return this.get(value).pipe;
+  }
+
+  /** Only the last live sender can prove a dependency on its holder. */
+  soleSender(stream: VmValue, sink: VmValue): boolean {
+    if (sink.kind !== "sink" || !isPipeHandle(sink)) return false;
+    const half = sink[endpoint];
+    return (
+      half.open && half.pipe.sinks === 1 && half.pipe === this.get(stream).pipe
+    );
+  }
+
+  deferStart(
+    sink: VmValue,
+    payload: VmValue,
+    start: () => void,
+    withdraw: () => void,
+    acknowledge: () => void,
+  ): void {
+    const pipe = this.get(sink).pipe;
+    pipe.pendingStart = { payload, start, withdraw };
+    pipe.acknowledge = acknowledge;
+  }
+
+  start(value: VmValue): void {
+    const pending = this.get(value).pipe.pendingStart;
+    if (pending && !this.get(value).pipe.readExpired) {
+      const admit = pending.start;
+      pending.start = () => {};
+      admit();
+    }
+  }
+
+  submitted(value: VmValue): void {
+    this.get(value).pipe.pendingStart = undefined;
+  }
+
+  private acknowledge(pipe: Pipe): void {
+    const done = pipe.acknowledge;
+    pipe.acknowledge = undefined;
+    done?.();
+  }
+
+  /** Keep the hidden sink open until the adapter knows the final outcome.
+   * A request discarded before its turn publishes Dead. */
+  prepareStreamResult(
+    sink: VmValue,
+    dead: VmValue,
+    timedOut: VmValue,
+    errTag: number,
+  ): void {
+    this.get(sink).pipe.terminalResult = {
+      bound: false,
+      dead,
+      timedOut,
+      errTag,
+      declared: false,
+    };
+  }
+
+  awaitsStreamResult(value: VmValue): boolean {
+    return this.get(value).pipe.terminalResult?.declared === false;
+  }
+
+  expireStreamResult(value: VmValue): void {
+    const pipe = this.get(value).pipe;
+    if (pipe.terminalResult?.declared !== false || pipe.queue.length > 0)
+      return;
+    pipe.pendingStart?.withdraw();
+    pipe.readExpired = true;
+    this.finishStreamResult(value, pipe.terminalResult.timedOut);
+  }
+
+  bindStreamResult(sink: VmValue): void {
+    const result = this.get(sink).pipe.terminalResult;
+    if (result) result.bound = true;
+  }
+
+  finishStreamResult(sink: VmValue, error?: VmValue): void {
+    const pipe = this.get(sink).pipe;
+    if (!pipe.terminalResult) return;
+    if (pipe.terminalResult.declared) error = undefined;
+    pipe.terminalResult = undefined;
+    // The handler and each enclosing interceptor own a hidden sink.
+    // Their individual releases defer the entire turn's EOF to this point.
+    pipe.sinks = 0;
+    if (error && pipe.readerOpen) {
+      const envelope = this.admit(pipe, error);
+      if (envelope) {
+        const reader = pipe.reading.shift();
+        envelope.terminal = true;
+        if (reader) this.deliver(pipe, envelope, reader.complete);
+        else pipe.queue.push(envelope);
+      }
+    }
+    this.flush(pipe);
+  }
+
   close(value: VmValue, fault: string | null = null): VmValue[] {
     const half = this.get(value);
     if (!half.open) return [];
@@ -182,10 +292,24 @@ export class Pipes {
     half.open = false;
     if (half.watchView) return [];
     if (half.kind === "sink") {
+      // A terminal actor outcome already closed every hidden sink.
+      if (half.pipe.sinks === 0) return [];
+      const result = half.pipe.terminalResult;
+      if (result) {
+        if (!result.bound) this.finishStreamResult(value, result.dead);
+        return [];
+      }
       half.pipe.sinks -= 1;
       half.pipe.fault ??= fault;
     } else {
       half.pipe.readerOpen = false;
+      const pending = half.pipe.pendingStart;
+      if (pending) {
+        half.pipe.pendingStart = undefined;
+        pending.withdraw();
+        discarded.push(pending.payload);
+      }
+      this.acknowledge(half.pipe);
       half.pipe.pull = undefined;
       if (half.pipe.receiver) this.managedReceivers--;
       half.pipe.receiver = undefined;
@@ -227,6 +351,14 @@ export class Pipes {
     const envelope = { value } as Envelope;
     try {
       envelope.release = pipe.receiver?.acquire(envelope);
+      if (
+        pipe.terminalResult &&
+        value.kind === "enum" &&
+        value.tag === pipe.terminalResult.errTag
+      ) {
+        pipe.terminalResult.declared = true;
+        envelope.terminal = true;
+      }
       return envelope;
     } catch (error) {
       if (!(error instanceof HeapExceeded)) throw error;
@@ -241,7 +373,8 @@ export class Pipes {
   }
 
   peerClosed(value: VmValue): boolean {
-    return !this.get(value).pipe.readerOpen;
+    const pipe = this.get(value).pipe;
+    return !pipe.readerOpen || !!pipe.readExpired;
   }
 
   readable(value: VmValue): boolean {
@@ -261,6 +394,17 @@ export class Pipes {
     return () => observers.delete(changed);
   }
 
+  /** Only a committed read releases the turn. A queued failure survives
+   * handler cleanup and a losing selection leaves it untouched. */
+  private deliver(
+    pipe: Pipe,
+    envelope: Envelope,
+    complete: PendingRead["complete"],
+  ): void {
+    if (envelope.terminal) this.acknowledge(pipe);
+    complete(envelope.value, null, envelope.release);
+  }
+
   send(
     value: VmValue,
     item: VmValue,
@@ -269,7 +413,7 @@ export class Pipes {
   ): () => void {
     const half = this.get(value);
     const pipe = half.pipe;
-    if (!half.open || !pipe.readerOpen) {
+    if (!half.open || !pipe.readerOpen || pipe.readExpired) {
       complete(1);
       return () => {};
     }
@@ -279,7 +423,7 @@ export class Pipes {
         complete(1);
         return () => {};
       }
-      pipe.reading.shift()!.complete(item, null, envelope.release);
+      this.deliver(pipe, envelope, pipe.reading.shift()!.complete);
       complete(0);
     } else if (pipe.queue.length < pipe.capacity) {
       const envelope = this.admit(pipe, item);
@@ -313,13 +457,13 @@ export class Pipes {
     const pipe = half.pipe;
     if (pipe.queue.length > 0) {
       const envelope = pipe.queue.shift()!;
-      complete(envelope.value, null, envelope.release);
+      this.deliver(pipe, envelope, complete);
       this.flush(pipe);
     } else if (pipe.sending.length > 0) {
       const sender = pipe.sending.shift()!;
       const envelope = this.admit(pipe, sender.value);
       if (envelope) {
-        complete(sender.value, null, envelope.release);
+        this.deliver(pipe, envelope, complete);
         sender.complete(0);
       } else {
         complete(null, pipe.fault);
@@ -331,6 +475,7 @@ export class Pipes {
       !pipe.readerOpen ||
       !park
     ) {
+      if (!pipe.sinks && pipe.fault === null) this.acknowledge(half.pipe);
       complete(null, pipe.fault);
     } else {
       const pending = { complete };
@@ -345,7 +490,7 @@ export class Pipes {
   }
 
   private flush(pipe: Pipe): void {
-    if (!pipe.readerOpen) {
+    if (!pipe.readerOpen || pipe.readExpired) {
       for (const sender of pipe.sending.splice(0)) sender.complete(1);
     } else {
       while (
@@ -359,7 +504,7 @@ export class Pipes {
           break;
         }
         const reader = pipe.reading.shift();
-        if (reader) reader.complete(sender.value, null, envelope.release);
+        if (reader) this.deliver(pipe, envelope, reader.complete);
         else pipe.queue.push(envelope);
         sender.complete(0);
       }
@@ -369,6 +514,8 @@ export class Pipes {
       pipe.queue.length === 0 &&
       (pipe.sinks === 0 || pipe.fault !== null || !pipe.readerOpen)
     ) {
+      if (pipe.reading.length && !pipe.sinks && pipe.fault === null)
+        this.acknowledge(pipe);
       for (const reader of pipe.reading.splice(0))
         reader.complete(null, pipe.fault);
     }
@@ -379,14 +526,19 @@ export class Pipes {
     for (const observer of [...pipe.observers]) observer();
   }
 
-  /** Only the unique receiving half owns admitted typed envelopes. */
+  /** Only the reader owns an unopened request and queued items. */
   managedRetained(value: VmValue): {
     identity: object;
+    request?: VmValue;
     queued: readonly { value: VmValue }[];
   } {
     const half = this.get(value);
     return {
       identity: !half.watchView && half.kind === "stream" ? half.pipe : half,
+      request:
+        half.open && half.kind === "stream" && !half.watchView
+          ? half.pipe.pendingStart?.payload
+          : undefined,
       queued:
         !half.watchView && half.open && half.kind === "stream"
           ? half.pipe.queue

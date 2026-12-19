@@ -123,6 +123,79 @@ impl Checker {
         self.expression_value_candidates.get(key).cloned()
     }
 
+    fn generator_vector_operation(
+        &self,
+        receiver: &Spanned<Expr>,
+        key: &SpanKey,
+    ) -> Option<crate::VecValueOp> {
+        let receiver = self
+            .expr_types
+            .get(&SpanKey::in_module(&receiver.1, self.current_module_idx))?;
+        if !receiver.contains_generator() {
+            return None;
+        }
+        let family = match self.selected_callable_target_at(key)? {
+            CallTarget::RuntimeCollection(method) => method.runtime_family()?,
+            CallTarget::Runtime(family) => *family,
+            _ => return None,
+        };
+        match family {
+            crate::RuntimeCallFamily::Vector(operation) => Some(operation),
+            _ => None,
+        }
+    }
+
+    fn vector_element_source(&self, receiver: &Spanned<Expr>, key: &SpanKey) -> bool {
+        use crate::{BuiltinType, VecValueOp};
+        matches!(
+            self.generator_vector_operation(receiver, key),
+            Some(
+                VecValueOp::Pop
+                    | VecValueOp::Remove
+                    | VecValueOp::Get
+                    | VecValueOp::GetBorrow
+                    | VecValueOp::Index
+                    | VecValueOp::IndexBorrow
+            )
+        ) || (self
+            .expr_types
+            .get(key)
+            .is_some_and(|ty| ty.named_builtin() == Some(BuiltinType::VecIter))
+            && self
+                .expr_types
+                .get(&SpanKey::in_module(&receiver.1, self.current_module_idx))
+                .is_some_and(|ty| {
+                    ty.named_builtin() == Some(BuiltinType::Vec) && ty.contains_generator()
+                }))
+    }
+
+    /// A runtime vector operation has no source body for `CallWriteback` to
+    /// resolve. Keep every possible remaining producer and join new elements.
+    fn record_generator_vector_update(
+        &mut self,
+        receiver: &Spanned<Expr>,
+        site: &SpanKey,
+        arguments: &[CallableDispatchActual],
+    ) {
+        use crate::VecValueOp;
+        let Some(operation) = self.generator_vector_operation(receiver, site) else {
+            return;
+        };
+        let mut sources = self.callable_candidates_for_expr(&receiver.0, &receiver.1);
+        match operation {
+            VecValueOp::Pop | VecValueOp::Remove | VecValueOp::Swap => {}
+            VecValueOp::Push | VecValueOp::Set | VecValueOp::Append => {
+                let Some(element) = arguments.last() else {
+                    return;
+                };
+                sources.join(element.candidates.clone());
+            }
+            VecValueOp::Clear => sources = IndirectCallCandidates::sequence(Vec::new()),
+            _ => return,
+        }
+        self.replace_place_value_candidates(receiver, sources);
+    }
+
     fn unerased_value_candidates(&self, expr: &Expr, span: &Span) -> IndirectCallCandidates {
         let key = SpanKey::in_module(span, self.current_module_idx);
         if let Some(candidates) =
@@ -186,6 +259,12 @@ impl Checker {
                     ) =>
             {
                 self.callable_sequence_candidates(args.iter().map(CallArg::expr))
+            }
+            Expr::MethodCall { receiver, .. }
+            | Expr::Index {
+                object: receiver, ..
+            } if self.vector_element_source(receiver, &key) => {
+                self.callable_candidates_for_expr(&receiver.0, &receiver.1)
             }
             Expr::Call { .. } | Expr::MethodCall { .. } | Expr::Index { .. }
                 if !matches!(expr, Expr::Index { .. })
@@ -671,6 +750,9 @@ impl Checker {
             )
         });
         let arguments = self.call_argument_value_sources(args, &key);
+        if let Some(receiver) = receiver {
+            self.record_generator_vector_update(receiver, &key, &arguments);
+        }
         self.record_callback_sites(&key, args);
         let generator = matches!(
             self.method_call_rewrites.get(&key),

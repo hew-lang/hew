@@ -276,6 +276,13 @@ pub unsafe extern "C" fn hew_reply_channel_poll_native(
     AskError::None as i32
 }
 
+/// # Safety
+/// The call retains this receiver for the borrow.
+pub(crate) unsafe fn call_waker(channel: *mut HewReplyChannel) -> Option<OwnedWaker> {
+    // SAFETY: the caller holds the channel and the lock pins its registration.
+    unsafe { (*channel).native.lock_or_recover().waker.clone() }
+}
+
 /// Observe completion without taking a reply or its embedded resources.
 /// Repeated observations return the same result until the receiver takes it.
 ///

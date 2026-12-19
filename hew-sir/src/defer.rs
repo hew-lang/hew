@@ -437,7 +437,6 @@ pub(crate) fn source_refusals(
                         message: format!("a deferred body cannot suspend: {}", suspension.reason),
                         span: Some(span),
                         step: None,
-                        generator: None,
                         source: function.source_origin.clone(),
                     },
                 ));

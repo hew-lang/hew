@@ -1,0 +1,11 @@
+fn main() {
+    var it: dyn Iterator<Item = i64> = gen {
+        defer {
+            println("closed");
+        }
+        yield 3;
+        panic("stop");
+    };
+    println(it.next().expect("first"));
+    println(it.next().expect("second"));
+}

@@ -1,0 +1,39 @@
+// Either the read or the producer's callback may be the last wait to park.
+actor Source {
+    receive gen fn rows(reader: Reader) -> i64 fails string {
+        let _ = reader.ping();
+        yield 7;
+    }
+}
+
+actor Reader {
+    receive fn ping() {}
+
+    receive fn read(source: Source, selecting: bool) -> bool {
+        let rows = source.rows(self);
+        let item = if selecting {
+            select {
+                row from rows.recv() => row,
+            }
+        } else {
+            rows.recv()
+        };
+        match item {
+            .Some(.Err(.Trapped(info))) => info.kind == CrashKind.WaitCycle && rows.recv().is_none(),
+            _ => false,
+        }
+    }
+}
+
+fn main() {
+    for selecting in [false, true] {
+        let source = spawn Source;
+        let reader = spawn Reader;
+        match reader.read(source, selecting) {
+            .Ok(cycle) => assert(cycle),
+            .Err(.Trapped(info)) => assert(info.kind == CrashKind.WaitCycle),
+            _ => panic("expected cycle"),
+        }
+        println("cycle");
+    }
+}

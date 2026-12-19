@@ -1,0 +1,44 @@
+fn lookup() -> i64 fails string {
+    return error "missing";
+}
+
+actor Producer {
+    // The interceptor retains a second hidden sink until the turn ends.
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        call.proceed()
+    }
+
+    receive gen fn rows() -> i64 fails string {
+        yield lookup()?;
+    }
+    receive gen fn data() -> Result<i64, string> {
+        yield .Err("data");
+        yield .Ok(9);
+    }
+}
+
+fn main() {
+    let producer = spawn Producer;
+    let rows: Stream<Result<i64, ActorError<string>>> = producer.rows();
+    match rows.recv().expect("error") {
+        .Err(error) => assert(error.split().expect("declared") == "missing"),
+        _ => panic("expected error"),
+    }
+    assert(rows.recv().is_none());
+    let data = producer.data();
+    assert(data.recv().expect("data") == .Err("data"));
+    assert(data.recv().expect("next") == .Ok(9));
+    assert(data.recv().is_none());
+    stop(producer);
+    stopped(producer);
+    let stopped_rows = producer.rows();
+    match stopped_rows.try_recv().expect("delivery") {
+        .Err(error) => match error.split() {
+            .Err(.Dead) => println("dead"),
+            _ => panic("expected delivery failure"),
+        }
+        _ => panic("expected error"),
+    }
+    assert(stopped_rows.try_recv().is_none());
+}

@@ -563,6 +563,10 @@ pub struct TypeCheckOutput {
     /// HIR lowering reads this map as its primary expression-type source; the
     /// `Ty`-typed `expr_types` map remains only for analysis and LSP readers.
     pub resolved_expr_types: HashMap<SpanKey, ResolvedTy>,
+    /// Expressions whose flow-refined producer set crosses a declared
+    /// Generator view, for example a factory return or a projected field.
+    /// Lowering must retain the declared ABI of those slots.
+    pub generator_views: HashSet<SpanKey>,
     /// Resolved source annotations, keyed by their defining file and span.
     pub declaration_type_parameters:
         HashMap<crate::DefId, (crate::ModuleId, Vec<Span>, Vec<crate::ParamHead>)>,
@@ -4245,10 +4249,9 @@ pub struct Checker {
     pub(super) closure_capture_facts: HashMap<SpanKey, Vec<ClosureCaptureFact>>,
     pub(super) generator_capture_facts:
         HashMap<super::effects::EffectBody, Vec<ClosureCaptureFact>>,
-    /// The types of the values each generator body evaluates or binds. A
-    /// suspended frame holds only such values, so the generator's class
-    /// joins over them.
-    pub(super) generator_frame_types: HashMap<super::effects::EffectBody, Vec<Ty>>,
+    /// Erased generator slots whose exact sources settle at the end of checking.
+    pub(super) generator_frame_sources:
+        HashMap<super::effects::EffectBody, Vec<(usize, IndirectCallCandidates)>>,
     /// What the generator body being checked can hold at its suspensions.
     pub(super) generator_frame: Option<super::generator_send::GeneratorFrameScan>,
     pub(super) select_sources: HashMap<SpanKey, Vec<CheckedSelectSource>>,
@@ -5051,7 +5054,7 @@ impl Checker {
             dyn_trait_method_calls: HashMap::new(),
             closure_capture_facts: HashMap::new(),
             generator_capture_facts: HashMap::new(),
-            generator_frame_types: HashMap::new(),
+            generator_frame_sources: HashMap::new(),
             generator_frame: None,
             select_sources: HashMap::new(),
             race_operands: HashMap::new(),

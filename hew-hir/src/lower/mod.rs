@@ -725,9 +725,9 @@ struct LowerCtx<'checked> {
     yield_ok_coercions: &'checked std::collections::HashSet<SpanKey>,
     /// See `TypeCheckOutput::failing_generators`.
     failing_generators: &'checked std::collections::HashSet<SpanKey>,
-    /// The item type, `Result<Y, E>`, of the failing generator whose body is
+    /// The item contract of the failing generator whose body is
     /// being lowered; `None` in any other body, nested callables included.
-    failing_generator_item: Option<ResolvedTy>,
+    failing_generator_item: Option<recovery::FailingGenerator>,
     result_return_coercions: &'checked HashMap<SpanKey, hew_types::ResultReturnKind>,
     recovery_kinds: &'checked HashMap<SpanKey, hew_types::check::RecoveryKind>,
     chain_values: Vec<HirExpr>,
@@ -803,6 +803,7 @@ struct LowerCtx<'checked> {
     /// Checker-resolved expression types, borrowed for the lowering transaction.
     /// Queries apply the current trait-default receiver without rewriting facts.
     resolved_expr_types: &'checked HashMap<SpanKey, ResolvedTy>,
+    generator_views: &'checked HashSet<SpanKey>,
     declaration_type_parameters: &'checked HashMap<
         hew_types::DefId,
         (hew_types::ModuleId, Vec<Span>, Vec<hew_types::ParamHead>),

@@ -2515,14 +2515,6 @@ mod tests {
                 source_origin: FunctionSourceOrigin::RootUnit,
             },
         }]));
-        errors.push(SessionError::Ownership(vec![SirDiagnostic {
-            function: "main".into(),
-            callable: None,
-            kind: SirDiagnosticKind::InvalidGeneratorSend {
-                message: "generator captures non-Send value".into(),
-                site: root_site.clone(),
-            },
-        }]));
         for &kind in SirOwnershipError::ALL {
             errors.push(SessionError::Refusals(vec![SirSourceRefusal {
                 help: Vec::new(),
@@ -2531,7 +2523,6 @@ mod tests {
                 source: FunctionSourceOrigin::RootUnit,
                 span: Some(16..26),
                 step: Some(step.clone()),
-                generator: None,
             }]));
             errors.push(SessionError::Lowering {
                 callable: None,

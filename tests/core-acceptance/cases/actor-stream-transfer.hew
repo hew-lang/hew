@@ -1,0 +1,34 @@
+actor Producer {
+    receive gen fn rows(label: string) -> string {
+        yield label;
+        yield "last";
+    }
+    receive fn ping() {}
+}
+
+actor Reader {
+    receive fn drain(consume rows: Stream<string>) {
+        assert(rows.recv().expect("first") == "first");
+        assert(rows.recv().expect("second") == "last");
+        assert(rows.recv().is_none());
+    }
+
+    receive fn hold(consume rows: Stream<string>, producer: Producer) {
+        producer.ping().expect("unexpected failure");
+        rows.close();
+    }
+}
+
+fn main() {
+    let producer = spawn Producer;
+    let reader = spawn Reader;
+    reader.drain(producer.rows("first")).expect("transferred request");
+    let rows = producer.rows("next");
+    assert(rows.recv().expect("first") == "next");
+    match reader.hold(rows, producer) {
+        .Err(.Trapped(info)) => assert(info.kind == CrashKind.WaitCycle),
+        _ => panic("expected cycle"),
+    }
+    producer.ping().expect("after close");
+    println("transferred");
+}

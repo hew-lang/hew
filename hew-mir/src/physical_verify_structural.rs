@@ -181,8 +181,8 @@ pub(crate) fn verify_physical_module(module: &PhysicalModule) -> Result<(), Phys
                     .iter()
                     .any(|entry| entry.body == callable.id)
         });
-        let expected_return_slot = callable.return_ty != ResolvedTy::Never
-            && (callable.return_ty != ResolvedTy::Unit || is_generator_body);
+        let expected_return_slot =
+            super::PhysicalCallable::requires_return_slot(&callable.return_ty, is_generator_body);
         if callable.has_return_slot() != expected_return_slot {
             return Err(PhysicalError::new(
                 "callable result lacks its ownership recipe",

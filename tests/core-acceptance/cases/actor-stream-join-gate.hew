@@ -1,0 +1,30 @@
+import std.stream;
+
+actor Source {
+    receive fn hold(started: stream.Sink<i64>, consume gate: stream.Stream<i64>) -> i64 {
+        started.send(1).expect("started");
+        gate.recv().expect("gate")
+    }
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+fn main() {
+    let source = spawn Source;
+    let (writer, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    let (started, ready): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("ready");
+    let holding = fork {
+        source.hold(started, gate)
+    };
+    assert(ready.recv().expect("ready") == 1);
+    let request = fork {
+        source.ping()
+    };
+    match await request {
+        .Err(.Trapped(info)) => assert(info.kind == CrashKind.WaitCycle),
+        _ => panic("expected a trapped call"),
+    }
+    writer.send(7).expect("release");
+    println((await holding).expect("finished"));
+}

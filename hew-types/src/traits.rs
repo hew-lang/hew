@@ -154,6 +154,9 @@ pub struct TraitRegistry {
     ///
     /// The declaration-owned binders used by each structural member set.
     type_params: HashMap<crate::TypeHead, Vec<crate::ParamHead>>,
+    /// Unstarted captures and values resident at a yield, indexed by the
+    /// inferred generator's producer. Class and Send share this frame.
+    pub(crate) generator_frame_types: HashMap<crate::ty::EffectBody, Vec<Ty>>,
 }
 
 /// One interned `(type, marker)` question. Derivation state is indexed by
@@ -436,7 +439,7 @@ impl TraitRegistry {
         marker: MarkerTrait,
         type_param_bound: &dyn Fn(crate::ParamHead, MarkerTrait) -> bool,
     ) -> bool {
-        self.derive_marker(ty, marker, MarkerDerivation::new(type_param_bound))
+        self.derive_marker(ty, marker, &mut MarkerDerivation::new(type_param_bound))
     }
 
     pub(crate) fn spawn_transfer(
@@ -446,14 +449,33 @@ impl TraitRegistry {
     ) -> bool {
         let mut visiting = MarkerDerivation::new(bound);
         visiting.spawn = true;
-        self.derive_marker(ty, MarkerTrait::Send, visiting)
+        self.derive_marker(ty, MarkerTrait::Send, &mut visiting)
+    }
+
+    /// An erased generator may be inside a record, closure or another frame.
+    /// Follow only the members Send actually requires, never a callable's
+    /// parameter types or a generator's yielded values.
+    pub(crate) fn send_requires_written_generator(&self, ty: &Ty) -> bool {
+        let mut proof = MarkerDerivation::new(&|_, _| false);
+        !self.derive_marker(ty, MarkerTrait::Send, &mut proof)
+            && proof.queries.iter().any(|query| {
+                query.marker == MarkerTrait::Send
+                    && !query.proven
+                    && matches!(
+                        query.ty.as_ref(),
+                        Ty::Named {
+                            head: crate::TypeHead::Builtin(BuiltinType::Generator),
+                            ..
+                        }
+                    )
+            })
     }
 
     fn derive_marker(
         &self,
         ty: &Ty,
         marker: MarkerTrait,
-        mut visiting: MarkerDerivation<'_>,
+        visiting: &mut MarkerDerivation<'_>,
     ) -> bool {
         // The first question interned is the root.
         visiting.query(ty, marker);
@@ -465,7 +487,7 @@ impl TraitRegistry {
             visiting.current = Some(id);
             let ty = visiting.queries[id].ty.clone();
             let marker = visiting.queries[id].marker;
-            if !self.evaluate_marker(&ty, marker, &mut visiting) {
+            if !self.evaluate_marker(&ty, marker, visiting) {
                 visiting.queries[id].proven = false;
                 for user in std::mem::take(&mut visiting.queries[id].users) {
                     visiting.schedule(user);
@@ -862,10 +884,18 @@ impl TraitRegistry {
             // meaningfully answered. Conservatively return `false` — callers
             // that need a marker on a projection must run projection-collapse
             // first.
-            // A producer type alone cannot certify its captured values. The
-            // checker proves each concrete Send use from value provenance and
-            // issues the corresponding retained-frame obligation.
-            Ty::Generator { .. } | Ty::Var(_) | Ty::AssocType { .. } => false,
+            Ty::Var(_) | Ty::AssocType { .. } => false,
+            // Yield and return operands leave the frame. Only the captured
+            // state and values held across a yield travel with the generator.
+            Ty::Generator { producers, .. } => {
+                marker == MarkerTrait::Send
+                    && !producers.is_empty()
+                    && producers.iter().all(|producer| {
+                        self.generator_frame(producer).is_some_and(|mut frame| {
+                            frame.all(|(_, member)| visiting.query(&member, marker))
+                        })
+                    })
+            }
 
             // Checker-expanded object bounds carry marker obligations directly,
             // by predicate identity; a declared trait spelled `Send` is not one.
@@ -886,6 +916,21 @@ impl TraitRegistry {
                 _ => false,
             },
         }
+    }
+
+    /// Pair each recorded frame member with its type at this construction.
+    /// The marker query and its diagnostic must see the same substitution.
+    pub(crate) fn generator_frame(
+        &self,
+        producer: &crate::ty::GeneratorProducer<Ty>,
+    ) -> Option<impl Iterator<Item = (&Ty, Ty)>> {
+        let frame = self.generator_frame_types.get(&producer.body)?;
+        let substitutions = producer.arguments.iter().cloned().collect();
+        Some(
+            frame
+                .iter()
+                .map(move |ty| (ty, ty.substitute_type_params_parallel(&substitutions))),
+        )
     }
 
     /// Check if a type is safe to send across actor boundaries.

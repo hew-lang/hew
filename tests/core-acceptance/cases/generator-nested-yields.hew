@@ -1,0 +1,12 @@
+fn require_send<T: Send>(consume value: T) {}
+
+fn main() {
+    let items = gen {
+        yield gen { yield 7; };
+        yield gen { yield 9; };
+    };
+    for it in items {
+        println(it.next().expect("first"));
+        require_send(it);
+    }
+}

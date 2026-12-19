@@ -2,6 +2,7 @@
 //! the selected reply or rejected request. Ordinary calls and select arms use
 //! this same operation; a borrowed task observation is a different lifetime.
 
+use crate::actor_native::wait_graph::join;
 use crate::coro_sleep::{
     hew_coro_sleep_free, hew_coro_sleep_status, hew_coro_sleep_until_new, HewCoroSleep,
 };
@@ -35,6 +36,7 @@ enum CallState {
 
 #[derive(Debug)]
 struct LocalCall {
+    joined: Option<Box<join::Call>>,
     admission: Option<HewNativeAsk>,
     channel: *mut HewReplyChannel,
     timer: *mut HewCoroSleep,
@@ -146,9 +148,14 @@ impl HewActorCall {
     pub(crate) fn failure_snapshot(&self) -> Option<Arc<crate::failure_snapshot::FailureSnapshot>> {
         match &self.route {
             // SAFETY: the operation retains its waiter-side channel until cleanup.
-            CallRoute::Local(local) => unsafe {
-                crate::reply_channel::published_failure(local.channel)
-            },
+            CallRoute::Local(local) => local
+                .joined
+                .as_ref()
+                .and_then(|call| call.failure())
+                .or_else(|| {
+                    // SAFETY: the call retains the channel until its cleanup.
+                    unsafe { crate::reply_channel::published_failure(local.channel) }
+                }),
             CallRoute::Imported(imported) => imported.failure_snapshot(),
         }
     }
@@ -158,6 +165,9 @@ impl HewActorCall {
             return;
         }
         self.cleanup_started = true;
+        if let CallRoute::Local(local) = &mut self.route {
+            local.joined = None;
+        }
         if matches!(self.state, CallState::TakenClean) && self.rejected_payload.is_null() {
             return;
         }
@@ -190,7 +200,7 @@ impl HewActorCall {
 
     /// Expiry prevents fresh admission; an already published reply retains its
     /// terminal outcome even when the caller resumes after the deadline.
-    unsafe fn poll(&mut self) -> i32 {
+    pub(crate) unsafe fn poll(&mut self) -> i32 {
         use crate::mailbox::SendOutcome;
         if let CallRoute::Imported(imported) = &self.route {
             return match self.state {
@@ -205,6 +215,12 @@ impl HewActorCall {
                     status
                 }
             };
+        }
+        if matches!(self.state, CallState::Waiting | CallState::Admitting)
+            && matches!(&self.route, CallRoute::Local(local) if local.joined.as_ref().is_some_and(|call| call.failure().is_some()))
+        {
+            self.state =
+                CallState::Ready(RequestOutcome::Completed(AskError::HandlerTrapped as i32));
         }
         match self.state {
             CallState::Ready(outcome) => return outcome.code(),
@@ -815,7 +831,8 @@ unsafe fn actor_call_resume_into(
             } else {
                 state
             }))
-        } else if deadline.raw() >= 0 || remote_admission.is_some() {
+        } else if deadline.raw() >= 0 || remote_admission.is_some() || join::root_owner().is_some()
+        {
             crate::reply_channel::configure_native_request(channel, deadline, remote_admission);
             crate::reply_channel::native_request_state(channel)
         } else {
@@ -841,6 +858,7 @@ unsafe fn actor_call_resume_into(
             slot,
             HewActorCall {
                 route: CallRoute::Local(LocalCall {
+                    joined: None,
                     admission,
                     channel,
                     timer,
@@ -1083,7 +1101,32 @@ pub unsafe extern "C" fn hew_actor_submit_take(
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_call_poll(operation: *mut HewActorCall) -> i32 {
     // SAFETY: the caller exclusively drives this live operation.
-    unsafe { (*operation).poll() }
+    let operation = unsafe { &mut *operation };
+    // SAFETY: the call retains its request and channel until cleanup.
+    let status = unsafe { operation.poll() };
+    if status != -1 || crate::actor_native::wait_graph::selecting() {
+        return status;
+    }
+    let (CallRoute::Local(local), Some(target)) = (&mut operation.route, operation.target) else {
+        return status;
+    };
+    if local.joined.is_some() || local.channel.is_null() {
+        return status;
+    }
+    let (Some(owner), Some(request)) = (join::root_owner(), local.request.as_ref()) else {
+        return status;
+    };
+    // SAFETY: this call pins the native channel for the borrow.
+    let wake = unsafe { crate::reply_channel::native::call_waker(local.channel) };
+    let Some(wake) = wake else { return status };
+    local.joined = Some(Box::new(join::Call::register(
+        owner,
+        target,
+        request.clone(),
+        wake,
+    )));
+    // SAFETY: registration may have settled this very call.
+    unsafe { operation.poll() }
 }
 
 /// Whether a ready status hands the unaccepted request back to the caller: a
@@ -1304,6 +1347,7 @@ mod tests {
                 );
                 let operation = Box::into_raw(Box::new(HewActorCall {
                     route: CallRoute::Local(LocalCall {
+                        joined: None,
                         admission: None,
                         channel,
                         timer: ptr::null_mut(),
@@ -1469,6 +1513,7 @@ mod tests {
             );
             let operation = Box::into_raw(Box::new(HewActorCall {
                 route: CallRoute::Local(LocalCall {
+                    joined: None,
                     admission: None,
                     channel,
                     timer: ptr::null_mut(),

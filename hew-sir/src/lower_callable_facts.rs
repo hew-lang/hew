@@ -3,9 +3,7 @@
 use super::{CallableId, DefId, HashMap, InstanceService, OpId, TypeCheckOutput};
 use hew_types::check::effects::SuspensionEffect;
 use hew_types::ty::EffectBody;
-use hew_types::{
-    CallableCandidate, DefTable, IndirectCallCandidates, Predicate, SpanKey, TypeParamId,
-};
+use hew_types::{CallableCandidate, IndirectCallCandidates, SpanKey};
 use std::collections::HashSet;
 
 pub(super) struct CallableFacts<'a> {
@@ -28,31 +26,6 @@ impl<'a> CallableFacts<'a> {
             })
     }
 
-    pub(super) fn send_parameters(&self, declaration: DefId) -> Vec<TypeParamId> {
-        self.checked
-            .fn_sigs
-            .get(&declaration)
-            .into_iter()
-            .flat_map(|signature| signature.bounds.iter())
-            .filter(|(_, bound)| bound.trait_id == DefTable::predicate(Predicate::Send))
-            .map(|(param, _)| *param)
-            .collect()
-    }
-
-    pub(super) fn send_obligations(
-        &self,
-        owner: &EffectBody,
-    ) -> Vec<(SpanKey, hew_types::check::effects::SendObligation)> {
-        self.checked
-            .suspension_effects
-            .send_obligations
-            .iter()
-            .filter(|(site, _)| {
-                self.checked.suspension_effects.call_owners.get(*site) == Some(owner)
-            })
-            .flat_map(|(site, types)| types.iter().cloned().map(|ty| (site.clone(), ty)))
-            .collect()
-    }
     pub(super) fn literal_expect_role(
         &self,
         declaration: DefId,
@@ -77,20 +50,21 @@ impl<'a> CallableFacts<'a> {
         })
     }
 
-    pub(super) fn is_iterator_next(&self, target: &hew_types::CallTarget) -> bool {
-        let hew_types::CallTarget::StaticTraitMethod {
-            declaring_trait,
-            method,
-        } = target
-        else {
-            return false;
-        };
-        self.checked
+    fn iterator_next(&self) -> Option<(DefId, DefId)> {
+        let binding = self
+            .checked
             .lang_items
-            .get(hew_types::LangItem::IteratorNext.key())
-            .is_some_and(|binding| {
-                binding.trait_id == Some(*declaring_trait) && binding.method_id == Some(*method)
-            })
+            .get(hew_types::LangItem::IteratorNext.key())?;
+        binding.trait_id.zip(binding.method_id)
+    }
+
+    pub(super) fn iterator_next_method(&self) -> Option<DefId> {
+        self.iterator_next().map(|(_, method)| method)
+    }
+
+    pub(super) fn is_iterator_next(&self, target: &hew_types::CallTarget) -> bool {
+        matches!(target, hew_types::CallTarget::StaticTraitMethod { declaring_trait, method }
+            if self.iterator_next() == Some((*declaring_trait, *method)))
     }
 
     pub(super) fn new(checked: &'a TypeCheckOutput) -> Self {
@@ -147,6 +121,18 @@ fn join(targets: &mut crate::CallableTargets, next: crate::CallableTargets) {
 }
 
 impl InstanceService<'_> {
+    pub(super) fn nonwaiting_generator(&self, site: hew_hir::SiteId) -> bool {
+        let proofs = &self
+            .callable_facts
+            .checked
+            .suspension_effects
+            .nonwaiting_generators;
+        self.module
+            .checked_sites
+            .get(&site)
+            .is_some_and(|key| proofs.contains(key))
+    }
+
     pub(super) fn record_application_effect(
         &mut self,
         caller: CallableId,

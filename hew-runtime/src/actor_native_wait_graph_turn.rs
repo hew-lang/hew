@@ -60,6 +60,9 @@ pub(crate) enum DispatchKind {
 pub(crate) struct ActorTurn {
     dispatch: AtomicU8,
     pub(crate) handler: WaitSlot,
+    /// While the reader holds an item, a new handler cannot start even
+    /// if the current stream producer finishes computing.
+    pub(crate) stream_release: WaitSlot,
     /// Null until a turn of this actor first forks a task.
     tasks: AtomicPtr<TurnTasks>,
 }
@@ -243,6 +246,20 @@ impl ActorTurn {
     /// Read a stuck turn, or `None` when some continuation of it is not
     /// pending in the graph.
     fn read(&self, actor: ActorIncarnation) -> Option<TurnRead> {
+        if let Some(handler) = self.stream_release.snapshot_if_pending() {
+            return Some(TurnRead {
+                actor,
+                handler,
+                release: true,
+                version: 0,
+                tasks: Vec::new(),
+                target: 0,
+            });
+        }
+        self.read_handler(actor)
+    }
+
+    fn read_handler(&self, actor: ActorIncarnation) -> Option<TurnRead> {
         let handler = self.handler.snapshot_if_pending()?;
         let version = match self.tasks() {
             None => 0,
@@ -259,14 +276,22 @@ impl ActorTurn {
             actor,
             version,
             handler,
+            release: false,
             tasks: Vec::new(),
             target: 0,
         })
     }
 
+    pub(crate) fn blocked(&self) -> bool {
+        self.handler.is_pending() || self.stream_release.is_pending()
+    }
+
     /// The first dependency of a turn that may be stuck, which refutes most
     /// walks before they start.
     fn first_dependency(&self) -> Option<ActorIncarnation> {
+        if let Some(node) = self.stream_release.snapshot_if_pending() {
+            return node.target(0);
+        }
         let handler = self.handler.snapshot_if_pending()?;
         let of_task = || {
             let members = lock(&self.tasks()?.members);
@@ -287,6 +312,9 @@ impl ActorTurn {
 
     /// Whether the turn has stayed stuck since `read`, apart from `own`.
     fn stuck_since(&self, read: &TurnRead, own: Option<&Continuation>) -> bool {
+        if read.release {
+            return self.stream_release.pending_since(&read.handler);
+        }
         let own_handler = matches!(own, Some(Continuation::Handler(actor)) if *actor == read.actor);
         let own_task = |task: &Arc<TaskWait>| matches!(own, Some(Continuation::Task(own)) if Arc::ptr_eq(task, own));
         (own_handler || self.handler.pending_since(&read.handler))
@@ -328,6 +356,7 @@ struct TurnRead {
     actor: ActorIncarnation,
     version: u64,
     handler: PendingNode,
+    release: bool,
     tasks: Vec<(Arc<TaskWait>, PendingNode)>,
     /// The next target to visit of the continuation read last.
     target: usize,
@@ -343,6 +372,9 @@ impl TurnRead {
             if let Some(target) = node.target(self.target) {
                 self.target += 1;
                 return Ok(Some(target));
+            }
+            if self.release {
+                return Ok(None);
             }
             let member = turns
                 .with_turn(self.actor, |turn| turn.member(self.tasks.len()))
@@ -370,11 +402,7 @@ pub(crate) fn refuted(actor: ActorIncarnation, turns: &impl Turns) -> bool {
     let dependency = turns
         .with_turn(actor, ActorTurn::first_dependency)
         .flatten();
-    !dependency.is_some_and(|target| {
-        turns
-            .with_turn(target, |turn| turn.handler.is_pending())
-            .unwrap_or(false)
-    })
+    !dependency.is_some_and(|target| turns.with_turn(target, ActorTurn::blocked).unwrap_or(false))
 }
 
 /// A set of turns, each read as stuck, whose dependencies all lie in it.
@@ -414,7 +442,9 @@ impl ClosedSet {
         is_remote: impl Fn(ActorIncarnation) -> bool,
     ) -> Option<(Self, Vec<ActorIncarnation>)> {
         let read = |actor| turns.with_turn(actor, |turn| turn.read(actor)).flatten();
-        let mut reads = vec![read(start)?];
+        let mut reads = vec![turns
+            .with_turn(start, |turn| turn.read_handler(start))
+            .flatten()?];
         let mut seen = FxHashSet::default();
         seen.insert(start);
         let mut open = vec![0];

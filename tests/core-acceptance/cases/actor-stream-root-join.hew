@@ -1,0 +1,51 @@
+actor Source {
+    var seen: i64 = 0;
+    receive gen fn values(count: i64) -> i64 {
+        for i in 0..count {
+            yield i;
+        }
+    }
+    receive fn ping() -> i64 {
+        seen += 1;
+        seen
+    }
+}
+
+fn main() {
+    let source = spawn Source;
+    for count in [100, 1] {
+        let rows = source.values(count);
+        assert(rows.recv().expect("first") == 0);
+        let outcome = if count == 100 {
+            source.ping()
+        } else {
+            let child = fork {
+                let request = fork {
+                    source.ping()
+                };
+                await request
+            };
+            await child
+        };
+        match outcome {
+            .Err(.Trapped(info)) => {
+                assert(info.kind == CrashKind.WaitCycle);
+                println(info.message);
+            }
+            _ => panic("expected a trapped call"),
+        }
+        rows.close();
+    }
+    // A withdrawn request must never run. A sibling can release this turn.
+    let rows = source.values(1);
+    assert(rows.recv().expect("last") == 0);
+    let closer = fork {
+        rows.close();
+    };
+    let request = fork {
+        source.ping()
+    };
+    assert((await request).expect("released") == 1);
+    let _ = await closer;
+    println("released");
+}

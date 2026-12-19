@@ -376,7 +376,7 @@ pub(crate) fn turns_moved() -> u64 {
 
 fn has_wake_source() -> bool {
     crate::activation::ACTIVE_ACTIVATIONS.load(Ordering::Acquire) != 0
-        || crate::task_scope::checked::TaskExecution::has_live_tasks()
+        || crate::task_scope::checked::TaskExecution::can_progress()
         || host_can_wake()
         || timer_armed()
         || crate::program_end::waking_parked()

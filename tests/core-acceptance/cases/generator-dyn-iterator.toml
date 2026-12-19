@@ -1,0 +1,12 @@
+[[case]]
+id = "generator-dyn-iterator"
+intent = "A vector owns two erased affine generators. Mutable dynamic dispatch advances each producer through its last yield and end. A partly consumed generator returned from a helper can also advance in defer and closes early."
+source = "cases/generator-dyn-iterator.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "13\nsecond\nclosed\n"
+exit = 0

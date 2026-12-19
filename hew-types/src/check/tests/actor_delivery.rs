@@ -1230,6 +1230,75 @@ fn main() {}
 }
 
 #[test]
+fn interceptor_waits_include_temporary_stream_receivers_and_wildcard_patterns() {
+    let source = r"
+import std.stream;
+actor Source {
+    receive gen fn items() -> i64 { yield 1; }
+}
+actor Target {
+    receive fn take(consume s: Stream<i64>) {}
+}
+gen fn nums() -> i64 { yield 1; }
+fn peek(s: Stream<i64>) {}
+actor Worker {
+    let src: Source;
+    let target: Target;
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let _ = src.items().try_recv();
+        let _ = stream.from_generator(nums()).try_recv();
+        match src.items() { _ => {} }
+        match stream.from_generator(nums()) { _ => {} }
+        let (_, n) = (src.items(), 2);
+        let (_, m) = (nums(), n);
+        let _ = (src.items(), m).1;
+        peek(src.items());
+        match mailbox(target, on_full: .Reject).take(src.items()) {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+        call.proceed()
+    }
+    receive fn run() {}
+}
+fn main() {}
+";
+    let output = super::collections::check_source_with_stdlib(source);
+    let mut waits = output
+        .errors
+        .iter()
+        .map(|error| {
+            assert_eq!(
+                error.kind.as_kind_str(),
+                "E_INTERCEPT_WAIT",
+                "{:#?}",
+                output.errors
+            );
+            error.span.clone()
+        })
+        .collect::<Vec<_>>();
+    waits.sort_by_key(|s| s.start);
+    let actual = waits
+        .iter()
+        .map(|s| source[s.clone()].trim())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        &[
+            "src.items().try_recv()",
+            "stream.from_generator(nums()).try_recv()",
+            "src.items()",
+            "stream.from_generator(nums())",
+            "src.items()",
+            "(src.items(), m).1",
+            "src.items()",
+            "mailbox(target, on_full: .Reject).take(src.items())",
+        ]
+    );
+}
+
+#[test]
 fn interceptor_groups_destructured_cleanup_but_preserves_nested_calls() {
     let source = r"
 type Ticket { output: Option<Sink<i64>>; }

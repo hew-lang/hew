@@ -101,24 +101,54 @@ impl ChannelCore {
     /// Body cleanup can release the sink before the adapter knows the final
     /// fault. Publish EOF only after the adapter has settled that fault.
     pub(crate) fn finish_actor_stream_result(&self, fault: Option<&HewFault>) {
+        let Some(fault) = fault else {
+            let mut inner = self.locked();
+            if !matches!(inner.actor_result, Some(ActorResult::Pending(..))) {
+                return;
+            }
+            inner.actor_result = Some(ActorResult::Ended);
+            drop(inner);
+            self.close_sink();
+            return;
+        };
+        let (status, snapshot) = match fault.code() {
+            HEW_FAULT_CANCELLED => (AskError::ActorStopped, None),
+            HEW_FAULT_DEADLINE => (AskError::Timeout, None),
+            HEW_FAULT_REFUSED => (AskError::Refused, None),
+            // SAFETY: the producer activation retains the fault's image
+            // until dispatch has finished copying its source details.
+            _ => (AskError::HandlerTrapped, unsafe { fault.snapshot() }),
+        };
+        self.finish_actor_stream_terminal(status, snapshot);
+    }
+
+    pub(crate) fn finish_actor_stream_trapped(
+        &self,
+        code: i32,
+        snapshot: Option<Arc<FailureSnapshot>>,
+    ) {
+        let (status, snapshot) = match code {
+            HEW_FAULT_CANCELLED => (AskError::ActorStopped, None),
+            HEW_FAULT_DEADLINE => (AskError::Timeout, None),
+            HEW_FAULT_REFUSED => (AskError::Refused, None),
+            _ => (AskError::HandlerTrapped, snapshot),
+        };
+        self.finish_actor_stream_terminal(status, snapshot);
+    }
+
+    pub(crate) fn finish_actor_stream_terminal(
+        &self,
+        status: AskError,
+        snapshot: Option<Arc<FailureSnapshot>>,
+    ) {
         let mut inner = self.locked();
         let Some(ActorResult::Pending(write, _)) = inner.actor_result else {
             return;
         };
-        inner.actor_result = Some(fault.map_or(ActorResult::Ended, |fault| {
-            let (status, snapshot) = match fault.code() {
-                HEW_FAULT_CANCELLED => (AskError::ActorStopped, None),
-                HEW_FAULT_DEADLINE => (AskError::Timeout, None),
-                HEW_FAULT_REFUSED => (AskError::Refused, None),
-                // SAFETY: the producer activation retains the fault's image
-                // until dispatch has finished copying its source details.
-                _ => (AskError::HandlerTrapped, unsafe { fault.snapshot() }),
-            };
-            ActorResult::Ready(Terminal {
-                write,
-                status,
-                snapshot,
-            })
+        inner.actor_result = Some(ActorResult::Ready(Terminal {
+            write,
+            status,
+            snapshot,
         }));
         drop(inner);
         self.close_sink();

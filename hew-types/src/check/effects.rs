@@ -1127,6 +1127,7 @@ impl Checker {
         self.record_cleanup_receiver(expr, span);
         self.record_value_operation_effects(expr, span);
         self.record_receiver_release_effect(&key);
+        self.record_temporary_subexpression_cleanups(expr, &key);
         let checked_invocation = self.selected_callable_target(span).is_some()
             || self.method_call_rewrites.contains_key(&key)
             || self.actor_method_dispatch.contains_key(&key)
@@ -1245,6 +1246,77 @@ impl Checker {
             if let Some(receiver) = self.effect_graph.receivers.get(key).cloned() {
                 self.record_owned_cleanup_effect(&receiver, &(key.start..key.end));
             }
+        }
+    }
+
+    fn method_call_consumes_receiver(&self, key: &SpanKey) -> bool {
+        if matches!(
+            self.method_call_rewrites.get(key),
+            Some(MethodCallRewrite::RewriteToFunction {
+                consumes_receiver: true,
+                ..
+            })
+        ) || self.actor_delivery_calls.contains_key(key)
+        {
+            return true;
+        }
+        if let Some(call) = self.dyn_trait_method_calls.get(key) {
+            return call.signature.consumes_receiver;
+        }
+        if let Some(id) = self.selected_callable_declaration_at(key) {
+            if let Some(sig) = self.fn_sigs.get(&id) {
+                return sig.consumes_receiver;
+            }
+        }
+        self.call_target(key).is_some_and(|target| match target {
+            CallTarget::Runtime(family) | CallTarget::DeclaredRuntime { family, .. } => {
+                family.consumes_receiver()
+            }
+            CallTarget::RuntimeCollection(method) => method
+                .runtime_family()
+                .is_some_and(crate::RuntimeCallFamily::consumes_receiver),
+            _ => false,
+        })
+    }
+
+    fn record_temporary_subexpression_cleanups(&mut self, expr: &Expr, key: &SpanKey) {
+        match expr {
+            Expr::MethodCall { receiver, .. } => {
+                if !self.method_call_consumes_receiver(key)
+                    && self.expr_place(&receiver.0).is_none()
+                    && !self.reads_affine_loan(&receiver.0, &receiver.1)
+                {
+                    let receiver_key = SpanKey::in_module(&receiver.1, self.current_module_idx);
+                    if let Some(ty) = self.expr_types.get(&receiver_key).cloned() {
+                        self.record_expression_cleanup_effect(&receiver.0, &receiver.1, &ty);
+                    }
+                }
+            }
+            Expr::FieldAccess { object, field } => {
+                if self.expr_place(&object.0).is_none()
+                    && !self.reads_affine_loan(&object.0, &object.1)
+                {
+                    let object_key = SpanKey::in_module(&object.1, self.current_module_idx);
+                    if let Some(ty) = self.expr_types.get(&object_key).cloned() {
+                        self.record_projected_temporary_cleanup(
+                            &object.0,
+                            &object.1,
+                            &ty,
+                            field.0.name.as_str(),
+                        );
+                    }
+                }
+            }
+            Expr::Index { object, .. }
+                if self.expr_place(&object.0).is_none()
+                    && !self.reads_affine_loan(&object.0, &object.1) =>
+            {
+                let object_key = SpanKey::in_module(&object.1, self.current_module_idx);
+                if let Some(ty) = self.expr_types.get(&object_key).cloned() {
+                    self.record_expression_cleanup_effect(&object.0, &object.1, &ty);
+                }
+            }
+            _ => {}
         }
     }
 

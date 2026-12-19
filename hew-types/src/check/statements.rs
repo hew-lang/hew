@@ -1742,6 +1742,22 @@ impl Checker {
                 if let Some(source) = value {
                     self.record_cleanup_initializer(&pattern.1, &source.1);
                     self.record_pattern_value_sources(pattern, &val_ty, source);
+                    if !matches!(pattern.0, Pattern::Wildcard) {
+                        self.record_pattern_discard_cleanups(
+                            pattern,
+                            &val_ty,
+                            source,
+                            borrowed_value,
+                        );
+                    }
+                    if else_block.is_some() {
+                        self.record_refutable_pattern_mismatch_cleanups(
+                            pattern,
+                            &val_ty,
+                            source,
+                            borrowed_value,
+                        );
+                    }
                 }
             }
             Stmt::Var {
@@ -2301,7 +2317,15 @@ impl Checker {
                     )
                 });
                 self.bind_scrutinee_pattern(pattern, &elem_ty, true, None, loan);
-                if let Some(source) = self.iteration_sources(iterable) {
+                let source = self.iteration_sources(iterable);
+                self.record_owned_element_pattern_discard_cleanups(
+                    pattern,
+                    &elem_ty,
+                    &iterable.1,
+                    loan,
+                    source.as_ref(),
+                );
+                if let Some(source) = source {
                     self.record_pattern_candidate_sources(pattern, &elem_ty, &source);
                 }
                 self.require_irrefutable_binding(pattern, &elem_ty, "for");
@@ -2467,6 +2491,12 @@ impl Checker {
             );
             self.record_arm_resolution(&arm.pattern.0, &arm.pattern.1, scrutinee_ty);
             self.record_pattern_value_sources(&arm.pattern, scrutinee_ty, scrutinee);
+            self.record_pattern_discard_cleanups(
+                &arm.pattern,
+                scrutinee_ty,
+                scrutinee,
+                scrutinee_loan,
+            );
 
             let mut guard_diverges = false;
             if let Some((guard, gs)) = &arm.guard {

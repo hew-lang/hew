@@ -220,7 +220,18 @@ pub unsafe extern "C" fn hew_actor_coro_finish(
     };
     // SAFETY: the invocation owns its bound pipe until state teardown.
     if let Some(binding) = unsafe { &*state }.execution().actor_stream.as_ref() {
-        binding.core.finish_actor_stream_result(fault.as_deref());
+        if fault.is_some() {
+            // Defer terminal stream publication until the activation publishes
+            // any supervisor crash ruling, matching ordinary trapped replies.
+            // SAFETY: `context` is the live dispatch context for this turn.
+            unsafe {
+                (*context)
+                    .deferred_actor_stream
+                    .set(std::sync::Arc::clone(&binding.core));
+            }
+        } else {
+            binding.core.finish_actor_stream_result(None);
+        }
     }
     let actor_state = &actor.checked_invocation;
     if actor_state
@@ -803,6 +814,10 @@ pub(crate) unsafe fn normalize_dispatch_completion(
             let _ = crate::reply_channel::hew_reply(channel, ptr::null_mut(), 0);
         }
     }
+    // SAFETY: this activation exclusively owns the execution context.
+    if let Some(stream) = unsafe { (*ctx).deferred_actor_stream.take() } {
+        stream.finish_actor_stream_terminal(crate::internal::types::AskError::Refused, None);
+    }
     None
 }
 
@@ -821,6 +836,10 @@ unsafe fn publish_unreplied_cancellation(ctx: *mut HewExecutionContext) {
     if !channel.is_null() && !crate::activation::current_reply_channel_consumed_on(ctx) {
         // SAFETY: the turn never published; this retires its one sender reference.
         unsafe { crate::reply_channel::hew_reply_channel_publish_cancelled(channel) };
+    }
+    // SAFETY: this activation exclusively owns the execution context.
+    if let Some(stream) = unsafe { (*ctx).deferred_actor_stream.take() } {
+        stream.finish_actor_stream_terminal(crate::internal::types::AskError::ActorStopped, None);
     }
 }
 

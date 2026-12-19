@@ -350,6 +350,7 @@ interface ActorStream {
   target?: ActorInstance;
   reading: boolean;
   acknowledged: boolean;
+  stage?: number;
   release?: () => void;
 }
 
@@ -1795,8 +1796,10 @@ class ExecutorV1 {
     actor: ActorInstance,
     fault: Fault = { kind: "trap", trap: "heap_exceeded" },
   ): void {
-    if (!actor.active) this.crashActor(actor, fault);
-    else {
+    if (!actor.active) {
+      fault.stage ??= actor.stream?.stage;
+      this.crashActor(actor, fault);
+    } else {
       // A suspended turn owns its frame until authored unwind and lexical
       // task drains finish. Admission must not retire its state underneath it.
       fault.stage ??= actor.active.stage;
@@ -7133,11 +7136,7 @@ class ExecutorV1 {
               managedLease = this.acquireActorMessage(actor, handler, fields);
             } catch (error) {
               if (!(error instanceof HeapExceeded)) throw error;
-              this.crashActor(
-                actor,
-                { kind: "trap", trap: "heap_exceeded" },
-                handler,
-              );
+              this.failActorBudget(actor);
               discard(error.message);
               return;
             }
@@ -8227,7 +8226,12 @@ class ExecutorV1 {
     for (const timer of [...actor.timers]) timer.cancel();
   }
 
-  private streamResult(result: number, reason: string, fault?: Fault): VmValue {
+  private streamResult(
+    result: number,
+    reason: string,
+    fault?: Fault,
+    budget?: ManagedBudget,
+  ): VmValue {
     const row = (this.pkg.managed_types ?? []).find(
       (row) => row.kind === "variant" && row.shape === result,
     );
@@ -8239,7 +8243,7 @@ class ExecutorV1 {
     const error = this.managed.row(type);
     if (error.kind !== "variant")
       throw new Error("actor stream error must be a variant");
-    return this.completion(result, error.shape, null, reason, fault);
+    return this.completion(result, error.shape, null, reason, fault, budget);
   }
 
   private prepareStreamResult(
@@ -8274,7 +8278,10 @@ class ExecutorV1 {
           : fault.kind === "panic" && fault.cancelled
             ? "Dead"
             : "Trapped";
-      item = this.streamResult(handler.result_shape!, reason, fault);
+      const stream = this.actorStreams.get(this.pipes.identity(sink));
+      const reader = stream?.reader;
+      const budget = reader && "layout" in reader ? reader.budget : undefined;
+      item = this.streamResult(handler.result_shape!, reason, fault, budget);
     }
     this.pipes.finishStreamResult(sink, item);
   }
@@ -8695,6 +8702,7 @@ class ExecutorV1 {
           returned: (value, released) => {
             this.host.observe.completedTurn();
             unwatchStream();
+            if (actor.stream) actor.stream.stage = frame.context.stage;
             actor.active = null;
             actor.turn = null;
             if (

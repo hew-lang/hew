@@ -5928,7 +5928,7 @@ NodeId, ActorId, Location, NodeConfig, SourceLocation
 ActorError, SendFailure, SendError, Delivery, OnFull
 LinkError, NodeError, LookupError, RegisterError, ScopeFailure
 MachineStepError, MachineStepInfo
-CrashInfo, CrashAction, CrashNotification, CrashKind, DownTarget
+CrashInfo, CrashAction, CrashNotification, CrashKind, DeliveryStage, DownTarget
 LinkPartition, MonitorId, DownReason, DownNotification, MonitorRef
 
 // Traits

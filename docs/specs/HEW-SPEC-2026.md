@@ -11090,10 +11090,11 @@ chose. The registry records `A`'s contract beside the name; a lookup whose
 Instantiations of one generic actor are different types. `A` must be an actor
 type or an interface.
 
-A `.Filter` predicate runs once per lookup on a bounded admission worker on
-the publishing node. It must be sendable, return a Boolean without waiting
-and have no failure edge. Do any waiting before publishing and capture the
-result. A trap or an evaluation that exceeds the node's filter budget denies
+`Visibility.Filter` takes a `fn[nowait, send](PeerInfo) -> bool` predicate.
+It runs once per lookup on a bounded admission worker on the publishing
+node. It cannot wait or declare a failure, and every capture must be
+`Send`. Do any waiting before publishing and capture the result.
+A trap or an evaluation that exceeds the node's filter budget denies
 the lookup with `LookupError.NotFound`. The publisher abandons the result,
 records a local publication-filter event and continues serving requests.
 `std.net.cluster.watch()` signals the change. The publisher's

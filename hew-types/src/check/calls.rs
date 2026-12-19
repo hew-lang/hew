@@ -1487,10 +1487,12 @@ impl Checker {
                     if let Some(param_ty) = expected_params.get(i) {
                         let (expr, arg_span) = arg.expr();
                         let expected_ty = param_ty.substitute_type_params_parallel(&subst_map);
-                        self.check_against(expr, arg_span, &expected_ty);
                         if owner == crate::KnownDecl::Visibility.nominal() {
-                            self.check_filter_transfer(expr, arg_span, &expected_ty);
+                            self.effect_graph
+                                .filter_arguments
+                                .insert(SpanKey::in_module(arg_span, self.current_module_idx));
                         }
+                        self.check_against(expr, arg_span, &expected_ty);
                         self.record_value_transfer(expr, arg_span);
                     }
                 }
@@ -2689,10 +2691,12 @@ impl Checker {
                         } else {
                             param_ty.substitute_type_params_parallel(&subst_map)
                         };
-                        self.check_against(expr, span, &expected_ty);
                         if owner == crate::KnownDecl::Visibility.nominal() {
-                            self.check_filter_transfer(expr, span, &expected_ty);
+                            self.effect_graph
+                                .filter_arguments
+                                .insert(SpanKey::in_module(span, self.current_module_idx));
                         }
+                        self.check_against(expr, span, &expected_ty);
                         self.record_value_transfer(expr, span);
                     }
                 }

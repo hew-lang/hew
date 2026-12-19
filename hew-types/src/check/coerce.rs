@@ -525,9 +525,27 @@ impl Checker {
     /// Two closure literals never share a type; a binding that holds either
     /// needs the written callable type.
     fn report_type_mismatch(&mut self, expected: &Ty, actual: &Ty, span: &Span) {
-        if let (Some((_, required, _)), Some((_, supplied, _))) =
+        if let (Some((target, required, _)), Some((source, supplied, _))) =
             (expected.callable_signature(), actual.callable_signature())
         {
+            // Explicitly suspending values fail coercion before effect solving.
+            if target.wait == crate::CallableWait::Nowait
+                && source.wait == crate::CallableWait::Suspends
+                && self
+                    .effect_graph
+                    .filter_arguments
+                    .contains(&SpanKey::in_module(span, self.current_module_idx))
+            {
+                self.report_error(
+                    TypeErrorKind::Mismatch {
+                        expected: expected.user_facing().to_string(),
+                        actual: actual.user_facing().to_string(),
+                    },
+                    span,
+                    super::effects::FILTER_WAIT_ADVICE.to_owned(),
+                );
+                return;
+            }
             if let Some(slot) = required.iter().zip(supplied).position(|(expected, actual)| {
                 matches!((expected.ty.callable_signature(), actual.ty.callable_signature()),
                     (Some((a, _, _)), Some((b, _, _))) if a.wait == crate::CallableWait::Parameter && b.wait == crate::CallableWait::Nowait)

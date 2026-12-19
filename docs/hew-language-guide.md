@@ -6727,8 +6727,9 @@ fn main() {
 
 Choose `.Cluster` to admit every authenticated cluster member. Use a
 predicate such as `.Filter(|peer| peer.region == "eu")` to restrict access.
-The publisher runs the predicate at lookup. It must be sendable, must
-return a Boolean without waiting and cannot declare a failure. Do any waiting
+The publisher runs the predicate at lookup. Its type is
+`fn[nowait, send](PeerInfo) -> bool`. Every capture must be `Send`, and
+the predicate cannot wait or declare a failure. Do any waiting
 before publishing and capture the result. If a predicate traps or exceeds
 its budget, the lookup receives `LookupError.NotFound`. The publisher records
 the name, peer ID and reason in `cluster.snapshot().filter_events` and wakes

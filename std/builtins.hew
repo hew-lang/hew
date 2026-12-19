@@ -420,7 +420,7 @@ pub type PeerInfo {
 pub enum Visibility {
     Local;
     Cluster;
-    Filter(fn(PeerInfo) -> bool);
+    Filter(fn[nowait, send](PeerInfo) -> bool);
 }
 
 /// Closing this lease revokes every handle acquired through it.

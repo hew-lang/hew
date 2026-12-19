@@ -133,7 +133,8 @@ fn main() -> i32 {
     input.send("hello\n".to_bytes()).expect("write child stdin");
     input.finish();
     var echoed = bytes.new();
-    for chunk in output {
+    for item in output {
+        let chunk = item.expect("read stdout");
         echoed.append(chunk);
     }
     assert(utf8.decode_lossy(echoed) == "hello\n");

@@ -33,12 +33,11 @@ fn main() {
         .Err(_) => println("crash-fallback"),
     }
     let peer = listener.accept().expect("accept");
-    // `recv()` is blocking and traps the calling actor on a transport
-    // failure instead of returning an `Err`, unlike the deleted
-    // `try_read()`; `None` is the orderly-EOF witness this probe needs.
+    // Only a clean EOF proves that the actor released its connection.
     match peer.recv() {
-        .None => println("peer-eof"),
-        .Some(_) => println("peer-data"),
+        .Ok(.None) => println("peer-eof"),
+        .Ok(.Some(_)) => println("peer-data"),
+        .Err(error) => panic(f"socket read failed: {error}"),
     }
     peer.close();
     listener.close();

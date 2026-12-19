@@ -28,8 +28,18 @@ export type BrowserDirectoryOwner = {
   closed: boolean;
 };
 export type BrowserFsOwner = BrowserFileOwner | BrowserDirectoryOwner;
+// std.fs reads these canonical tags for calls. A stream constructs the
+// same checked variant directly, with zero in place of a host OS errno.
+export const BROWSER_IO_KIND = {
+  IoErrorMessage: 0,
+  IoErrorNotFound: 1,
+  IoErrorPermissionDenied: 2,
+  IoErrorTimedOut: 4,
+  IoErrorUnsupported: 6,
+  IoErrorCancelled: 7,
+} as const;
 export interface BrowserIoError {
-  kind: number;
+  role: keyof typeof BROWSER_IO_KIND;
   message: string;
 }
 export interface BrowserIoResult {
@@ -141,20 +151,32 @@ function transferFailure(access: "read" | "write"): VmValue {
   return access === "read" ? bytesValue([]) : { kind: "i64", value: -1n };
 }
 
-function errorOf(error: unknown): BrowserIoError {
-  const name = error instanceof DOMException ? error.name : "";
+function ioRole(error: unknown): BrowserIoError["role"] {
+  if (!(error instanceof DOMException)) return "IoErrorMessage";
+  switch (error.name) {
+    case "NotFoundError":
+      return "IoErrorNotFound";
+    case "NotAllowedError":
+    case "SecurityError":
+      return "IoErrorPermissionDenied";
+    case "TimeoutError":
+      return "IoErrorTimedOut";
+    case "NotSupportedError":
+      return "IoErrorUnsupported";
+    case "AbortError":
+      return "IoErrorCancelled";
+    default:
+      return "IoErrorMessage";
+  }
+}
+
+export function errorOf(error: unknown): BrowserIoError {
   return {
-    kind:
-      name === "NotFoundError"
-        ? 1
-        : name === "NotAllowedError" || name === "SecurityError"
-          ? 2
-          : name === "NotSupportedError"
-            ? 6
-            : 0,
+    role: ioRole(error),
     message: error instanceof Error ? error.message : String(error),
   };
 }
+
 function pathOf(value: VmValue | undefined): string {
   if (value?.kind !== "string")
     throw new Error("directory operation requires a string path");

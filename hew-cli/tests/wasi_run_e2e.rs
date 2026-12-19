@@ -691,7 +691,8 @@ fn main() {
         .Err(error) => denied(error),
         .Ok(_) => panic("unexpected write handle"),
     }
-    match stream.open("input") {
+    let opened: Result<stream.Stream<Result<bytes, fs.IoError>>, fs.IoError> = stream.open("input");
+    match opened {
         .Err(error) => denied(error),
         .Ok(_) => panic("unexpected stream"),
     }

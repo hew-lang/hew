@@ -18,7 +18,8 @@ fn echo_through_cat() {
     input.send("ping".to_bytes()).expect("cat reads");
     input.finish();
     var echoed = bytes.new();
-    for chunk in output {
+    for item in output {
+        let chunk = item.expect("read stdout");
         echoed.append(chunk);
     }
     println(f"echoed {echoed == "ping".to_bytes()}");
@@ -36,7 +37,8 @@ fn select_on_silent_stdout() {
     };
     println(first);
     match output.recv() {
-        .Some(chunk) => println(f"then {chunk.len()} bytes"),
+        .Some(.Err(error)) => panic(f"read failed: {error}"),
+        .Some(.Ok(chunk)) => println(f"then {chunk.len()} bytes"),
         .None => panic("the late write must still arrive"),
     }
     println(f"sh {child.wait().expect("wait")}");

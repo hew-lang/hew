@@ -541,6 +541,373 @@ test("protobuf requires the message bridge and retires each owner once", async (
   assert.deepEqual(releases, [1, 1]);
 });
 
+// Script only the file snapshots. Each receive still goes through the checked
+// OPFS acquisition, scheduler, selection and managed result publication.
+async function runFileReader(t, source, getFile) {
+  const root = {
+    kind: "directory",
+    resolve: async (handle) => (handle === root ? [] : null),
+    getFileHandle: async (path) => ({ getFile: () => getFile(path) }),
+  };
+  const storage = Object.getOwnPropertyDescriptor(navigator, "storage");
+  Object.defineProperty(navigator, "storage", {
+    configurable: true,
+    value: { getDirectory: async () => root },
+  });
+  t.after(() => {
+    if (storage) Object.defineProperty(navigator, "storage", storage);
+    else delete navigator.storage;
+  });
+  const compiled = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(
+      source,
+      "sandbox-vm-export",
+    ),
+  );
+  assert.ok(compiled.bytecode, JSON.stringify(compiled.diagnostics));
+  const trace = await runBytecode(compiled.bytecode, {
+    ...wasmBridges,
+    directoryRoots: { read: root },
+  });
+  assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
+  assert.deepEqual(trace.final_state.stdout, ["reader still alive\n"]);
+}
+
+test("file streams deliver one rejected pull and keep the actor responsive", async (t) => {
+  const pulls = new Map();
+  await runFileReader(
+    t,
+    String.raw`
+    import std.fs;
+    import std.stream;
+
+    #[max_heap(256)]
+    actor Limited {
+        receive fn read(consume input: Stream<Result<bytes, fs.IoError>>) {
+            let _ = input.recv();
+        }
+    }
+
+    actor Reader {
+        receive fn read() {
+            let raw = stream.open("raw").expect("open");
+            assert(raw.recv().expect("data").expect("chunk") == b"ok\n");
+            match raw.try_recv() {
+                .Some(.Err(fs.IoError.PermissionDenied(code))) => assert(code == 0),
+                _ => panic("expected revoked permission"),
+            }
+            assert(raw.recv().is_none());
+
+            let lines = stream.open("lines").expect("open").lines();
+            assert(lines.recv().expect("data").expect("line") == "ok");
+            match lines.recv() {
+                .Some(.Err(fs.IoError.PermissionDenied(_))) => {}
+                _ => panic("expected line error"),
+            }
+            assert(lines.recv().is_none());
+
+            let frames: Stream<Result<string, stream.CodecError>> =
+                stream.open("frames").expect("open").frames(stream.Lines {});
+            assert(frames.recv().expect("data").expect("frame") == "ok");
+            match frames.recv() {
+                .Some(.Err(stream.CodecError.Io(fs.IoError.PermissionDenied(_)))) => {}
+                _ => panic("expected frame read error"),
+            }
+            assert(frames.recv().is_none());
+
+            let chunks = stream.open("chunks").expect("open").chunks(3);
+            var count = 0;
+            for item in chunks {
+                match item {
+                    .Ok(chunk) => assert(count == 0 && chunk == b"ok\n"),
+                    .Err(fs.IoError.PermissionDenied(_)) => assert(count == 1),
+                    _ => panic("wrong chunk error"),
+                }
+                count += 1;
+            }
+            assert(count == 2);
+
+            let clean = stream.open("clean").expect("open");
+            let selected = stream.open("selected").expect("open");
+            select {
+                data from clean.recv() => assert(data.expect("data").expect("chunk") == b"ok\n"),
+                _ from selected.recv() => panic("second arm won"),
+            };
+            assert(clean.recv().is_none());
+            assert(clean.recv().is_none());
+            assert(selected.recv().expect("data").expect("chunk") == b"ok\n");
+            select {
+                data from selected.recv() => match data {
+                    .Some(.Err(fs.IoError.Message(detail))) => assert(detail == "read failed"),
+                    _ => panic("expected selected failure"),
+                }
+                after 1s => panic("file must be ready"),
+            };
+            assert(selected.recv().is_none());
+        }
+
+        receive fn ping() { println("reader still alive"); }
+    }
+
+    fn main() {
+        let reader = spawn Reader;
+        reader.read().expect("reads");
+        let small = spawn Limited;
+        match small.read(stream.open("too-large").expect("open")) {
+            .Err(.Trapped(info)) => assert(match info.kind { .HeapExceeded => true, _ => false }),
+            _ => panic("allocation failure must fault"),
+        }
+        reader.ping().expect("ping");
+        stop(reader);
+        stopped(reader);
+    }
+  `,
+    async (path) => {
+      const n = (pulls.get(path) ?? 0) + 1;
+      pulls.set(path, n);
+      if (path === "too-large") return new Blob([new Uint8Array(4096)]);
+      if (n === 1 || path === "clean") return new Blob(["ok\n"]);
+      if (path === "selected") throw new Error("read failed");
+      throw new DOMException("revoked", "NotAllowedError");
+    },
+  );
+  assert.deepEqual(Object.fromEntries(pulls), {
+    raw: 2,
+    lines: 2,
+    frames: 2,
+    chunks: 2,
+    clean: 2,
+    selected: 2,
+    "too-large": 1,
+  });
+});
+
+test("an expired reader still receives ready bytes and EOF after a losing select", async (t) => {
+  const pulls = [];
+  await runFileReader(
+    t,
+    `
+    import std.fs;
+    import std.stream;
+
+    actor Reader {
+        receive fn read(consume ready: Stream<Result<bytes, fs.IoError>>,
+                        consume empty: Stream<Result<bytes, fs.IoError>>,
+                        consume failed: Stream<Result<bytes, fs.IoError>>, gate: Stream<i64>) {
+            gate.recv().expect("release after deadline");
+            let (send, win): (Sink<i64>, Stream<i64>) = stream.pipe(2).expect("pipe");
+            send.send(7).expect("queue");
+            send.send(8).expect("queue");
+            select {
+                v from win.recv() => assert(v.expect("first") == 7),
+                _ from ready.recv() => panic("lost bytes"),
+            };
+            assert(ready.try_recv().expect("data").expect("bytes") == b"bbbb");
+            assert(ready.recv().is_none());
+            assert(empty.recv().is_none());
+            select {
+                v from win.recv() => assert(v.expect("second") == 8),
+                _ from failed.recv() => panic("lost rejection"),
+            };
+            match failed.recv() {
+                .Some(.Err(fs.IoError.Message(message))) => assert(message == "reset"),
+                _ => panic("missing rejection"),
+            }
+            assert(failed.recv().is_none());
+        }
+
+        receive fn ping() { println("reader still alive"); }
+    }
+
+    fn main() {
+        let reader = spawn Reader;
+        let ready = stream.open("ready").expect("open");
+        let empty = stream.open("empty").expect("open");
+        let failed = stream.open("failed").expect("open");
+        let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+        scope within 10ms {
+            let _ = reader.read(ready, empty, failed, gate);
+        } handle failure {
+            match failure {
+                .Deadline { message } => {}
+                .Fault { message } => panic(message),
+            }
+        };
+        release.send(1).expect("release");
+        reader.ping().expect("ping");
+        stop(reader);
+        stopped(reader);
+    }
+  `,
+    async (path) => {
+      pulls.push(path);
+      if (path === "failed") throw new Error("reset");
+      return new Blob([path === "ready" ? "bbbb" : ""]);
+    },
+  );
+  assert.deepEqual(pulls, ["ready", "ready", "empty", "failed"]);
+});
+
+test("try_recv on a slow browser file snapshot returns None without blocking", async (t) => {
+  let pulls = 0;
+  let releasePending;
+  const started = Date.now();
+  await runFileReader(
+    t,
+    `
+    import std.fs;
+    import std.stream;
+
+    actor Reader {
+        receive fn read(consume input: Stream<Result<bytes, fs.IoError>>) {
+            assert(input.try_recv().is_none());
+            assert(input.recv().expect("ready").expect("bytes") == b"later");
+            assert(input.recv().is_none());
+        }
+
+        receive fn ping() { println("reader still alive"); }
+    }
+
+    fn main() {
+        let reader = spawn Reader;
+        let input = stream.open("slow").expect("open");
+        reader.read(input).expect("read");
+        reader.ping().expect("ping");
+        stop(reader);
+        stopped(reader);
+    }
+  `,
+    async () => {
+      pulls += 1;
+      if (pulls === 1) {
+        return await new Promise((resolve) => {
+          releasePending = () => resolve(new Blob(["unused"]));
+        });
+      }
+      return new Blob(["later"]);
+    },
+  );
+  releasePending?.();
+  assert.equal(pulls, 3);
+  assert.ok(Date.now() - started < 2000, "try_recv must not block on pending snapshot");
+});
+
+test("a chunk completed across expiry precedes the terminal timeout", async (t) => {
+  const pulls = [];
+  await runFileReader(
+    t,
+    `
+    import std.fs;
+    import std.stream;
+
+    actor Reader {
+        receive fn read(consume input: Stream<Result<bytes, fs.IoError>>,
+                        consume blocked: Stream<Result<bytes, fs.IoError>>) {
+            assert(input.recv().expect("data").expect("bytes") == b"abc");
+            match input.recv() {
+                .Some(.Err(fs.IoError.TimedOut(code))) => assert(code == 0),
+                _ => panic("expected deferred timeout"),
+            }
+            assert(input.recv().is_none());
+            match blocked.recv() {
+                .Some(.Err(fs.IoError.TimedOut(code))) => assert(code == 0),
+                _ => panic("expected pending timeout"),
+            }
+            assert(blocked.recv().is_none());
+        }
+
+        receive fn ping() { println("reader still alive"); }
+    }
+
+    fn main() {
+        let reader = spawn Reader;
+        let input = stream.open("input").expect("open").chunks(3);
+        let blocked = stream.open("blocked").expect("open");
+        scope within 10ms {
+            let _ = reader.read(input, blocked);
+        } handle failure {
+            match failure {
+                .Deadline { message } => {}
+                .Fault { message } => panic(message),
+            }
+        };
+        reader.ping().expect("ping");
+        stop(reader);
+        stopped(reader);
+    }
+  `,
+    async (path) => {
+      // Virtual timers fire before the scheduler processes host completions.
+      pulls.push(path);
+      if (path === "blocked") return new Promise(() => {});
+      return new Blob(["abc"]);
+    },
+  );
+  assert.deepEqual(pulls, ["input", "blocked"]);
+});
+
+test("try_recv completed across expiry still precedes the terminal timeout", async (t) => {
+  const pulls = [];
+  await runFileReader(
+    t,
+    `
+    import std.fs;
+    import std.stream;
+
+    actor Reader {
+        receive fn read(consume input: Stream<Result<bytes, fs.IoError>>) {
+            assert(input.try_recv().expect("data").expect("bytes") == b"abc");
+            match input.recv() {
+                .Some(.Err(fs.IoError.TimedOut(code))) => assert(code == 0),
+                _ => panic("expected deferred timeout after try_recv"),
+            }
+            assert(input.recv().is_none());
+        }
+
+        receive fn ping() { println("reader still alive"); }
+    }
+
+    fn main() {
+        let reader = spawn Reader;
+        let input = stream.open("input").expect("open");
+        scope within 10ms {
+            let _ = reader.read(input);
+        } handle failure {
+            match failure {
+                .Deadline { message } => {}
+                .Fault { message } => panic(message),
+            }
+        };
+        reader.ping().expect("ping");
+        stop(reader);
+        stopped(reader);
+    }
+  `,
+    async (path) => {
+      pulls.push(path);
+      return new Blob(["abc"]);
+    },
+  );
+  assert.deepEqual(pulls, ["input"]);
+});
+
+test("a crashed pipe producer still faults the reader after queued items", async () => {
+  const source = fs.readFileSync(
+    path.join(
+      repoRoot,
+      "tests/core-acceptance/cases/pipe-fault-main-message.hew",
+    ),
+    "utf8",
+  );
+  const result = await runProgram(source, "");
+  assert.equal(
+    result.stdout,
+    "producer crashed\nitem 1\n",
+    JSON.stringify(result),
+  );
+  assert.equal(result.exit_code, 1);
+});
+
 test("path inspection needs a read root and the shared glob matcher", async () => {
   const source = fs.readFileSync(
     path.join(repoRoot, "tests/core-acceptance/cases/path-inspection.hew"),

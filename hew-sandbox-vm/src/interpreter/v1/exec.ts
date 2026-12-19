@@ -1,6 +1,8 @@
 import { RuntimeObservation } from "./observe.js";
 import {
   BrowserDirectories,
+  BROWSER_IO_KIND,
+  errorOf as browserIoError,
   isFileAcquisition,
   type BrowserIoError,
   type DirectoryOperation,
@@ -100,7 +102,7 @@ import {
   sharedOperation,
   type ValueProgram,
 } from "./value-operations.js";
-import { Pipes } from "./pipes.js";
+import { Pipes, type FileSource } from "./pipes.js";
 import { Semaphores, type Acquisition } from "./semaphores.js";
 import { FrameScheduler } from "./scheduler.js";
 import { DeterministicIds } from "../../scheduler/ids.js";
@@ -1005,7 +1007,7 @@ class ExecutorV1 {
       },
       setFileError: (message) => {
         this.current.context.fileError =
-          message === null ? null : { kind: 0, message };
+          message === null ? null : { role: "IoErrorMessage", message };
       },
       fileError: (operation) => {
         const error = this.current.context.fileError;
@@ -1013,9 +1015,12 @@ class ExecutorV1 {
           case "HasError":
             return { kind: "bool", value: error != null };
           case "LastErrorKind":
-            return { kind: "i64", value: BigInt(error?.kind ?? 0) };
+            return {
+              kind: "i64",
+              value: BigInt(error ? BROWSER_IO_KIND[error.role] : 0),
+            };
           case "LastErrno":
-            if (error) error.kind = 0;
+            if (error) error.role = "IoErrorMessage";
             return { kind: "i64", value: 0n };
           case "LastError":
             this.current.context.fileError = null;
@@ -4760,39 +4765,9 @@ class ExecutorV1 {
           this.receiveGeneratorStream(act, term, adapter, option);
           return;
         }
-        const pull = this.pipes.source(stream);
-        if (pull) {
-          let waiting = true;
-          let accept: (() => void) | undefined;
-          const wake = this.park(
-            act,
-            term,
-            () => {
-              waiting = false;
-            },
-            () => {
-              if (!accept) return;
-              accept();
-              if (stream.remaining !== undefined) stream.remaining--;
-            },
-          );
-          this.scheduler.submitHost(
-            act.context.id,
-            pull(),
-            (item) => {
-              if (!waiting) return;
-              accept = item?.accept;
-              wake(wrap(item?.value ?? null));
-            },
-            (error) => {
-              if (waiting)
-                wake(UNIT, {
-                  kind: "panic",
-                  message:
-                    error instanceof Error ? error.message : String(error),
-                });
-            },
-          );
+        const source = this.pipes.source(stream);
+        if (source) {
+          this.receiveFileStream(act, term, stream, source, wrap);
           return;
         }
         if (term.result && term.result !== "never") {
@@ -4981,7 +4956,8 @@ class ExecutorV1 {
               ready.push({ index, order: 0 });
             } else if (value.kind === "stream") {
               const adapter = this.generatorStreams.get(value.channelId);
-              if (adapter) this.pollGeneratorStream(adapter);
+              if (adapter)
+                this.pollGeneratorStream(adapter, act.context.requestDeadline);
               const readable = adapter
                 ? adapter.pending !== null ||
                   adapter.generator.done ||
@@ -5824,6 +5800,161 @@ class ExecutorV1 {
     };
   }
 
+  /** The host owns only a file snapshot. Construct the checked
+   * Option<Result<bytes, IoError>> here before charging the reader. */
+  private receiveFileStream(
+    act: Activation,
+    term: Extract<TermV1, { op: "suspend"; kind: "StreamNext" }>,
+    stream: Extract<VmValue, { kind: "stream" }>,
+    source: FileSource,
+    wrap: (item: VmValue | null) => VmValue,
+  ): void {
+    const variant = (type?: number | null) => {
+      const row = type == null ? undefined : this.managed.row(type);
+      if (row?.kind !== "variant")
+        throw new Error("file stream lacks its checked result descriptor");
+      return row;
+    };
+    const option = variant(
+      term.result && term.result !== "never"
+        ? term.result.managed_type
+        : undefined,
+    );
+    const some = runtimeTag(this.pkg.variants[option.shape]!, "OptionSome");
+    const result = variant(option.cases[some]?.[0]);
+    const err = runtimeTag(this.pkg.variants[result.shape]!, "ResultErr");
+    const io = variant(result.cases[err]?.[0]);
+
+    let waiting = true;
+    let crossedDeadline = false;
+    let advance: (() => void) | undefined;
+    let eof = false;
+    let notReady = false;
+    let cancelDeadline: (() => void) | undefined;
+    let cancelNonblocking: (() => void) | undefined;
+    const wake = this.park(
+      act,
+      term,
+      () => {
+        waiting = false;
+        cancelDeadline?.();
+        cancelNonblocking?.();
+      },
+      () => {
+        // A nonblocking probe that saw no ready chunk leaves the stream open.
+        if (notReady) return;
+        // Cancellation and allocation failure take the unwind edge without
+        // committing the cursor, consuming a take slot or publishing EOF.
+        if (advance) {
+          advance();
+          // A deadline crossed during this pull follows the committed bytes.
+          // An already expired reader can still take each ready item or EOF.
+          source.timeoutPending = crossedDeadline;
+        } else this.pipes.finishSource(stream);
+        if (!eof && stream.remaining !== undefined) stream.remaining--;
+      },
+    );
+    const fail = ({ role, message }: BrowserIoError) => {
+      if (!waiting) return;
+      const detail: VmValue =
+        role === "IoErrorMessage"
+          ? stringValue(message)
+          : { kind: "i64", value: 0n };
+      const error = this.variant(io.shape, role, [detail]);
+      wake(wrap(this.variant(result.shape, "ResultErr", [error])));
+    };
+    const expire = () =>
+      fail({ role: "IoErrorTimedOut", message: "reader deadline elapsed" });
+    if (source.timeoutPending) {
+      expire();
+      return;
+    }
+    const deadline = act.context.requestDeadline;
+    const startedInTime =
+      deadline !== undefined && deadline > this.trace.virtualTimeMs;
+    const read = source.pull();
+    // Avoid unhandled rejections if a timeout or nonblocking probe wins first.
+    read.catch(() => {});
+    let timeout: Promise<undefined> | undefined;
+    let nonblocking: Promise<"pending"> | undefined;
+    if (!term.detail.park) {
+      nonblocking = new Promise((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          channel.port1.close();
+          channel.port2.close();
+          resolve("pending");
+        };
+        cancelNonblocking = () => {
+          channel.port1.close();
+          channel.port2.close();
+          resolve("pending");
+        };
+        channel.port2.postMessage(null);
+      });
+    } else if (deadline !== undefined) {
+      const active = startedInTime;
+      // Virtual time can reach the deadline before a fulfilled snapshot's
+      // promise callbacks run. Let the current host turn drain its microtasks
+      // before timing out a still-pending pull. Only acceptance moves a cursor.
+      timeout = new Promise((resolve) => {
+        let channel: MessageChannel | undefined;
+        const cancel = this.scheduler.at(deadline, () => {
+          crossedDeadline = active;
+          channel = new MessageChannel();
+          channel.port1.onmessage = () => resolve(undefined);
+          channel.port2.postMessage(null);
+        });
+        cancelDeadline = () => {
+          cancel();
+          channel?.port1.close();
+          channel?.port2.close();
+          resolve(undefined);
+        };
+      });
+    }
+    const race = nonblocking
+      ? Promise.race([read, nonblocking])
+      : timeout
+        ? Promise.race([read, timeout])
+        : read;
+    this.scheduler.submitHost(
+      act.context.id,
+      race,
+      (item) => {
+        if (!waiting) return;
+        if (item === "pending") {
+          if (deadline !== undefined && deadline <= this.trace.virtualTimeMs) {
+            expire();
+          } else {
+            notReady = true;
+            wake(wrap(null));
+          }
+          return;
+        }
+        if (item === undefined) {
+          expire();
+          return;
+        }
+        if (
+          item !== null &&
+          startedInTime &&
+          deadline <= this.trace.virtualTimeMs
+        ) {
+          crossedDeadline = true;
+        }
+        advance = item?.accept;
+        eof = item === null;
+        wake(
+          wrap(
+            item ? this.variant(result.shape, "ResultOk", [item.value]) : null,
+          ),
+        );
+      },
+      (error) => fail(browserIoError(error)),
+    );
+  }
+
   private receiveGeneratorStream(
     act: Activation,
     term: Extract<TermV1, { op: "suspend"; kind: "StreamNext" }>,
@@ -5856,13 +5987,16 @@ class ExecutorV1 {
           cancel?.(closeFault ?? fault),
         );
       };
-    this.pollGeneratorStream(adapter);
+    this.pollGeneratorStream(adapter, act.context.requestDeadline);
     this.parkInTurn(act, "next", [], [generator]);
   }
 
   /** Readiness drives the same producer as recv but leaves a published item
    * retained until the winning receive. Losing observations only detach. */
-  private pollGeneratorStream(adapter: GeneratorStream): void {
+  private pollGeneratorStream(
+    adapter: GeneratorStream,
+    deadline?: number,
+  ): void {
     const generator = adapter.generator;
     if (
       adapter.receiving ||
@@ -5871,6 +6005,9 @@ class ExecutorV1 {
       adapter.closed
     )
       return;
+    // A stream can cross actor turns. Nested transport pulls inherit the
+    // deadline of the reader driving this item, even after a transfer.
+    generator.frame.context.requestDeadline = deadline;
     adapter.receiving = true;
     generator.receive = (value, fault) => {
       adapter.receiving = false;

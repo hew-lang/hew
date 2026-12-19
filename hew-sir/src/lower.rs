@@ -1324,6 +1324,15 @@ fn expected_runtime_roles(
         TypeHead::Builtin(BuiltinType::Result) => {
             &[(Role::ResultOk, "Ok"), (Role::ResultErr, "Err")]
         }
+        head if *head == KnownDecl::IoError.head() => &[
+            (Role::IoErrorNotFound, "NotFound"),
+            (Role::IoErrorPermissionDenied, "PermissionDenied"),
+            (Role::IoErrorAlreadyExists, "AlreadyExists"),
+            (Role::IoErrorTimedOut, "TimedOut"),
+            (Role::IoErrorCancelled, "Cancelled"),
+            (Role::IoErrorUnsupported, "Unsupported"),
+            (Role::IoErrorMessage, "Message"),
+        ],
         TypeHead::Builtin(BuiltinType::SendError) => &[
             (Role::SendErrorFull, "Full"),
             (Role::SendErrorClosed, "Closed"),

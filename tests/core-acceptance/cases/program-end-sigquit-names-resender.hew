@@ -62,8 +62,10 @@ fn main() {
     let input = child.stdin().expect("child stdin");
     let out = child.stdout().expect("child stdout").lines();
     let err = child.stderr().expect("child stderr").lines();
-    if let .Some(line) = out.recv() {
-        println(f"child: {line}");
+    match out.recv() {
+        .Some(.Ok(line)) => println(f"child: {line}"),
+        .Some(.Err(error)) => panic(f"read stdout: {error}"),
+        .None => panic("child closed stdout before signalling readiness"),
     }
     let _ = process.run(f"kill -QUIT {child.id()}").expect("signal child");
     var held_open = false;
@@ -71,7 +73,8 @@ fn main() {
     var open = true;
     while open && !named {
         match err.recv() {
-            .Some(line) => {
+            .Some(.Err(error)) => panic(f"read stderr: {error}"),
+            .Some(.Ok(line)) => {
                 held_open = held_open || line.contains("held open by");
                 named = line.contains("Resender#");
             }
@@ -83,10 +86,11 @@ fn main() {
     println(f"report held open: {held_open}");
     println(f"report names Resender: {named}");
     input.finish();
-    for line in out {
+    for item in out {
+        let line = item.expect("read stdout");
         println(f"child: {line}");
     }
-    let _ = err.collect();
+    let _ = err.collect().expect("drain stderr");
     match child.wait() {
         .Ok(status) => println(f"child {status}"),
         .Err(e) => println(f"child wait failed {e}"),

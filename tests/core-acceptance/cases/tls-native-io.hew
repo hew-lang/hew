@@ -72,7 +72,7 @@ fn main() {
     let ready = peer.stdout().expect("peer stdout");
     var address = bytes.new();
     while address.len() < 2 {
-        address.append(ready.recv().expect("peer port"));
+        address.append(ready.recv().expect("peer port").expect("read succeeded"));
     }
     let port = (address[0] as i64) * 256 + (address[1] as i64);
     let ca = fs.read_bytes("ca.pem").expect("CA");
@@ -81,7 +81,7 @@ fn main() {
     let expected = b"HRWD";
     for index in 0..4 {
         while phases.len() <= index {
-            phases.append(ready.recv().expect("peer phase"));
+            phases.append(ready.recv().expect("peer phase").expect("read succeeded"));
         }
         assert(phases[index] == expected[index]);
         assert(probe.ping().expect("progress"));

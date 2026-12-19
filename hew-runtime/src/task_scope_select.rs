@@ -42,15 +42,20 @@ enum SelectSource {
     },
     /// An independently retained observation of a checked task handle.
     Task(HewCheckedTaskWait),
-    /// A borrowed stream plus the completion order stamped when its readiness
+    /// A borrowed receive plus the completion order stamped when its readiness
     /// was first observed. The selection never consumes an element: a pipe
     /// reports its queue, a socket stream owns a readability watch, and a
     /// file stream's next read never waits.
-    Stream {
-        stream: *mut HewStream,
+    Read {
+        /// A direct connection has only the reactor watch.
+        stream: Option<ptr::NonNull<HewStream>>,
         ready_order: Option<u64>,
         waker: Arc<OwnedWaker>,
         readable: *const HewAsyncIo,
+        /// Reactor handle watched by `readable`, for sharing across duplicate arms.
+        watch_key: Option<i32>,
+        /// True for the sole arm that owns and frees `readable`.
+        owns_readable: bool,
         deadline: crate::channel_core::actor_result::ReadDeadline,
         /// The actors a pending generator waits on. `None` when a source
         /// outside the graph can make the stream ready.
@@ -78,16 +83,24 @@ pub struct HewCheckedTaskSelect {
 impl Drop for HewCheckedTaskSelect {
     fn drop(&mut self) {
         for source in &self.sources {
-            if let SelectSource::Stream {
-                stream, readable, ..
+            if let SelectSource::Read {
+                stream,
+                readable,
+                owns_readable,
+                ..
             } = source
             {
-                // SAFETY: selection cleanup still owns the exclusive observation.
-                if let Some(core) = unsafe { stream.as_ref() }.and_then(HewStream::pipe_core) {
+                if let Some(core) = stream
+                    // SAFETY: selection cleanup still owns the exclusive observation.
+                    .map(|ptr| unsafe { ptr.as_ref() })
+                    .and_then(HewStream::pipe_core)
+                {
                     core.end_actor_read(false);
                 }
-                // SAFETY: the selection owns each watch, which reads nothing.
-                unsafe { hew_async_io_free(*readable) };
+                if *owns_readable {
+                    // SAFETY: the selection owns each watch, which reads nothing.
+                    unsafe { hew_async_io_free(*readable) };
+                }
             }
         }
         // SAFETY: the selection uniquely owns this timer and all observations.
@@ -197,29 +210,90 @@ pub unsafe extern "C" fn hew_checked_task_select_add_stream(
     // SAFETY: the caller owns the selection for the duration of this call.
     let selection = unsafe { &mut *selection };
     // SAFETY: the stream is a live borrowed handle per the caller's contract.
-    let readable = match unsafe { stream.as_ref() }.filter(|stream| stream.pipe_core().is_none()) {
-        Some(stream) => {
-            // SAFETY: stream backing and borrowed waker remain live for readiness registration.
-            let arm_result = unsafe { stream.arm_select_readiness(selection.waker) };
-            match arm_result {
-                Ok(watch) => watch,
-                Err(reason) => {
-                    selection.refusal.get_or_insert_with(|| reason.to_string());
-                    ptr::null()
+    let (readable, watch_key, owns_readable) =
+        match unsafe { stream.as_ref() }.filter(|stream| stream.pipe_core().is_none()) {
+            Some(stream) => {
+                let watch_key = stream.select_watch_handle();
+                if let Some(existing) = watch_key.and_then(|key| selection.find_watch(key)) {
+                    (existing, watch_key, false)
+                } else {
+                    // SAFETY: stream backing and borrowed waker remain live for readiness registration.
+                    let arm_result = unsafe { stream.arm_select_readiness(selection.waker) };
+                    match arm_result {
+                        Ok(watch) => (watch, watch_key, true),
+                        Err(reason) => {
+                            selection.refusal.get_or_insert_with(|| reason.to_string());
+                            (ptr::null(), None, false)
+                        }
+                    }
                 }
             }
-        }
-        None => ptr::null(),
+            None => (ptr::null(), None, false),
+        };
+    let Some(stream) = ptr::NonNull::new(stream) else {
+        selection
+            .refusal
+            .get_or_insert_with(|| "invalid stream receive".into());
+        return;
     };
-    selection.sources.push(SelectSource::Stream {
-        stream,
-        ready_order: None,
-        // SAFETY: the caller's retained waker descriptor is live.
-        waker: Arc::new(unsafe { OwnedWaker::retain(&*selection.waker) }),
-        readable,
-        deadline: crate::channel_core::actor_result::ReadDeadline::default(),
-        waits_on: None,
-    });
+    selection.add_read(Some(stream), readable, watch_key, owns_readable);
+}
+
+/// Watch the borrowed TCP handle without starting a receive. The winning
+/// branch invokes Connection.recv after the selection releases its watch.
+///
+/// # Safety
+/// The selection, its waker and the connection remain live until detach.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn hew_checked_task_select_add_connection(
+    selection: *mut HewCheckedTaskSelect,
+    connection: i32,
+) {
+    // SAFETY: the caller retains the exclusive observation.
+    let Some(selection) = (unsafe { selection.as_mut() }) else {
+        return;
+    };
+    if let Some(existing) = selection.find_watch(connection) {
+        selection.add_read(None, existing, Some(connection), false);
+        return;
+    }
+    // SAFETY: the connection and waker outlive this non-consuming watch.
+    let readable = unsafe { crate::async_io::start_readiness_watch(connection, selection.waker) };
+    selection.add_read(None, readable, Some(connection), true);
+}
+
+impl HewCheckedTaskSelect {
+    fn find_watch(&self, key: i32) -> Option<*const HewAsyncIo> {
+        self.sources.iter().find_map(|source| match source {
+            SelectSource::Read {
+                readable,
+                watch_key: Some(existing),
+                ..
+            } if *existing == key && !readable.is_null() => Some(*readable),
+            _ => None,
+        })
+    }
+
+    fn add_read(
+        &mut self,
+        stream: Option<ptr::NonNull<HewStream>>,
+        readable: *const HewAsyncIo,
+        watch_key: Option<i32>,
+        owns_readable: bool,
+    ) {
+        self.sources.push(SelectSource::Read {
+            stream,
+            ready_order: None,
+            // SAFETY: the caller's retained waker descriptor is live.
+            waker: Arc::new(unsafe { OwnedWaker::retain(&*self.waker) }),
+            readable,
+            watch_key,
+            owns_readable,
+            deadline: crate::channel_core::actor_result::ReadDeadline::default(),
+            waits_on: None,
+        });
+    }
 }
 
 /// Arm the selection's timer after every source has been registered.
@@ -281,6 +355,9 @@ unsafe fn poll_selection(selection: *mut HewCheckedTaskSelect, first_completion:
         unsafe { selection.rearm(alternatives.as_deref()) };
         // SAFETY: the selection's invocation polls it.
         if let Some(index) = unsafe { selection.poll_sources(first_completion) } {
+            if let Ok(arm) = usize::try_from(index) {
+                selection.notify_selected_winner(arm);
+            }
             return index;
         }
         // A source can resolve its target, or a generator park, only as it is
@@ -337,7 +414,7 @@ impl HewCheckedTaskSelect {
                     // SAFETY: the surrounding SIR lifetime retains every call.
                     targets.push(unsafe { &**operation }.target?);
                 }
-                SelectSource::Stream { waits_on, .. } => targets.extend(waits_on.as_ref()?),
+                SelectSource::Read { waits_on, .. } => targets.extend(waits_on.as_ref()?),
             }
         }
         Some(targets)
@@ -405,35 +482,38 @@ impl HewCheckedTaskSelect {
                     }
                     state.order
                 }
-                SelectSource::Stream {
+                SelectSource::Read {
                     stream,
                     ready_order,
                     waker,
                     readable,
                     deadline,
                     waits_on,
+                    ..
                 } => {
                     if let Some(order) = *ready_order {
                         order
                     } else {
-                        if stream.is_null() {
-                            return Some(HEW_SELECT_POLL_ERROR);
-                        }
-                        // SAFETY: the stream is borrowed for the selection and
-                        // the waker descriptor is live per the caller's contract.
-                        let ready = match unsafe { (**stream).pipe_core() } {
+                        // SAFETY: the selection retains this source through the
+                        // poll and visits one borrowed receiver at a time.
+                        let stream = stream.as_mut().map(|ptr| unsafe { ptr.as_mut() });
+                        let ready = match stream.as_deref().and_then(HewStream::pipe_core) {
                             Some(core) if deadline.expired(core, waker) => true,
                             Some(core) => {
                                 *waits_on = core.start_actor_read(waker).map(|actor| vec![actor]);
                                 core.poll_recv_ready(waker) != 0
                             }
+                            None if stream.as_deref().is_none_or(HewStream::is_transport)
+                                && deadline.observe(waker) =>
+                            {
+                                true
+                            }
                             None if readable.is_null() => {
+                                let Some(stream) = stream else {
+                                    return Some(HEW_SELECT_POLL_ERROR);
+                                };
                                 if self.invocation.is_null()
-                                    && matches!(
-                                        // SAFETY: the selection retains its Stream loan.
-                                        unsafe { (**stream).select_readiness() },
-                                        SelectReadiness::Generator
-                                    )
+                                    && stream.select_readiness() == SelectReadiness::Generator
                                 {
                                     return Some(HEW_SELECT_POLL_ERROR);
                                 }
@@ -443,7 +523,7 @@ impl HewCheckedTaskSelect {
                                     let collecting = (!self.invocation.is_null())
                                         .then(|| Alternatives::begin(self.invocation))
                                         .flatten();
-                                    let ready = (**stream).poll_select_generator(self.invocation);
+                                    let ready = stream.poll_select_generator(self.invocation);
                                     *waits_on = collecting.and_then(Alternatives::end);
                                     ready.unwrap_or(true)
                                 }
@@ -475,6 +555,15 @@ impl HewCheckedTaskSelect {
             return Some(i64::try_from(index).unwrap_or(HEW_SELECT_POLL_ERROR));
         }
         self.poll_timer()
+    }
+
+    fn notify_selected_winner(&self, index: usize) {
+        if let Some(SelectSource::Read { readable, .. }) = self.sources.get(index) {
+            if !readable.is_null() {
+                // SAFETY: the selection retains every live watch until drop.
+                unsafe { (**readable).mark_selected_read_timeout() };
+            }
+        }
     }
 
     fn poll_timer(&self) -> Option<i64> {

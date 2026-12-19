@@ -1,7 +1,9 @@
+import std.fs;
+
 import std.stream;
 
 actor Keeper {
-    var journal: Stream<string>;
+    var journal: Stream<Result<string, fs.IoError>>;
     #[on(stop)]
     fn stopping() {
         println("stop");
@@ -16,7 +18,7 @@ actor Keeper {
     }
 }
 
-fn open(path: string) -> Stream<string> {
+fn open(path: string) -> Stream<Result<string, fs.IoError>> {
     match stream.open(path) {
         .Ok(input) => input.lines(),
         .Err(_) => panic("fixture open failed"),

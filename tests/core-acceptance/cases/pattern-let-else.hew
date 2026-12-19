@@ -1,3 +1,5 @@
+import std.fs;
+
 import std.string;
 
 import std.stream;
@@ -127,7 +129,7 @@ fn describe_labeled(n: i64, label: string) -> string {
 }
 
 enum Source {
-    File(Stream<string>, string);
+    File(Stream<Result<string, fs.IoError>>, string);
     Missing;
 }
 
@@ -150,7 +152,7 @@ fn describe_source(has_file: i64) -> string {
     let .File(input, tag) = source(has_file) else {
         return "missing";
     };
-    tag + ":" + input.collect()
+    tag + ":" + input.collect().expect("read file")
 }
 
 fn main() {

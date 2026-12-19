@@ -9,7 +9,7 @@ actor RawPeer {
 
     receive fn serve() {
         let connection = listener.accept().expect("accept HTTP client");
-        let _request = connection.recv().expect("receive request");
+        let _request = connection.recv().expect("read socket").expect("receive request");
         connection.send(response).expect("send HTTP response");
         connection.close();
     }

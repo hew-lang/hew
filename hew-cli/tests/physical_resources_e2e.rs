@@ -77,24 +77,25 @@ fn file_resources_refuse_copy_and_borrowed_or_repeated_consumption() {
     require_codegen();
     let dir = tempdir();
     for (name, body, expected_exit, expected_diagnostic) in [
-        ("consumed", "let input = open(); input.close(); input.collect();", 1,
+        ("consumed", "let input = open(); input.close(); let _ = input.collect();", 1,
             "use of moved value `input`"),
         ("cloned", "let input = open(); let _copy = clone input;", 1,
-            "no method `clone` on `Stream<string>`"),
+            "no method `clone` on `Stream<Result<string, std.fs.IoError>>`"),
         ("record", "let reader = Reader { input: open() }; let _copy = clone reader;", 1,
-            "type `Reader` cannot be cloned because member `input` of type `Stream<string>` has no Clone capability"),
+            "type `Reader` cannot be cloned because member `input` of type `Stream<Result<string, std.fs.IoError>>` has no Clone capability"),
         ("capture", "let input = open(); let cb = move || input.collect(); let _copy = clone cb;", 1,
-            "type `fn[once, send]() -> string` cannot be cloned"),
+            "type `fn[once, send]() -> Result<string, std.fs.IoError>` cannot be cloned"),
         ("borrowed", "read_borrowed(open());", 1,
             "E_OWN_CONSUME_BORROWED"),
     ] {
         let extra_declaration = match name {
-            "borrowed" => "fn read_borrowed(input: Stream<string>) { input.close(); }",
+            "borrowed" => "fn read_borrowed(input: Stream<Result<string, fs.IoError>>) { input.close(); }",
             _ => "",
         };
-        let source = format!(r#"import std.stream;
-            type Reader {{ input: Stream<string>; }}
-            fn open() -> Stream<string> {{ match stream.open("resource.txt") {{
+        let source = format!(r#"import std.fs;
+            import std.stream;
+            type Reader {{ input: Stream<Result<string, fs.IoError>>; }}
+            fn open() -> Stream<Result<string, fs.IoError>> {{ match stream.open("resource.txt") {{
                 .Ok(input) => input.lines(), .Err(_) => panic("open failed"),
             }} }}
             {extra_declaration}

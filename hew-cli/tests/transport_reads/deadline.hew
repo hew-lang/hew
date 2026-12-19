@@ -1,0 +1,37 @@
+import std.net;
+import std.fs;
+
+actor Reader {
+    receive fn check() {
+        let listener = net.listen("127.0.0.1:0").expect("listen");
+        let client = net.connect(f"127.0.0.1:{listener.local_port()}").expect("connect");
+        let peer = listener.accept().expect("accept");
+        client.set_read_timeout(1ms).expect("read deadline");
+        match client.recv() {
+            .Err(fs.IoError.TimedOut(_)) => {}
+            _ => panic("direct deadline"),
+        }
+        let (input, output) = client.split();
+        assert(input.try_recv().is_none());
+        match input.recv() {
+            .Some(.Err(fs.IoError.TimedOut(_))) => {}
+            _ => panic("stream deadline"),
+        }
+        peer.send(b"late").expect("send after deadline");
+        assert(input.recv().is_none());
+        output.close();
+        peer.close();
+    }
+
+    receive fn ping() -> string {
+        "alive"
+    }
+}
+
+fn main() {
+    let reader = spawn Reader;
+    reader.check().expect("read deadline");
+    println(reader.ping().expect("ping"));
+    stop(reader);
+    stopped(reader);
+}

@@ -35,6 +35,13 @@ impl GeneratorStream {
             return 1;
         }
         let parent = if parent.is_null() {
+            // A try_recv uses the stream's private wake target but the current
+            // reader's deadline, even after transfer to another turn.
+            // SAFETY: the exclusive stream loan retains this polling invocation.
+            unsafe {
+                (*self.polling).execution_mut().request_deadline =
+                    crate::request_deadline::RequestDeadline::current();
+            };
             self.polling
         } else {
             parent

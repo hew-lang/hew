@@ -5568,7 +5568,7 @@ Signatures the rules fix:
 | `os.home_dir()` | `-> Option<string>` |
 | `fs.read(path)` | `-> Result<string, IoError>` (`InvalidUtf8` on bad UTF-8) |
 | `stream.pipe(capacity)` | `-> Result<(Sink<T>, Stream<T>), PipeError>` |
-| `stream.open(path)` | `-> Result<Stream<bytes>, fs.IoError>` |
+| `stream.open(path)` | `-> Result<Stream<Result<bytes, fs.IoError>>, fs.IoError>` |
 | `dns.resolve(host)`, `dns.resolve_timed(host, d)` | `-> Result<Vec<string>, NetError>` |
 | `observe.read(key)` | `-> Option<i64>` |
 | `observe.barrier()` | `-> Result<(), ObserveError>` |
@@ -5961,8 +5961,8 @@ Every acquisition and every operation that can fail reports it as a `Result`
 | `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body(encoding)` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`, `.headers()` → `Result<Vec<(string, string)>, NetError>`; `.respond*()` consumes the request; `.close()` abandons it |
 | `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()` → `Result<Vec<(string, string)>, HttpError>`, `.close()` |
 | `net.Listener`   | `net.listen(addr) -> Result<Listener, NetError>` | `.accept()` → `Result<net.Connection, NetError>`, `.close()` |
-| `net.Connection` | `listener.accept()` or `net.connect(addr)` | `.recv()` → `Option<bytes>`, `.send(data)` → `Result<(), SendError>`, `.finish()`, `.split()` → `(Stream<bytes>, Sink<bytes>)`, `.set_read_timeout(timeout)`, `.set_write_timeout(timeout)`, `.close()` |
-| `process.Child`  | `process.start(command) -> Result<Child, ProcessError>` | `.id()`, `.stdin()` → `Result<Sink<bytes>, ProcessError>`, `.stdout()`/`.stderr()` → `Result<Stream<bytes>, ProcessError>`, `.wait()` → `Result<ExitStatus, ProcessError>`, `.try_wait()` → `Result<Option<ExitStatus>, ProcessError>`, `.terminate()`, `.kill()` → `Result<(), ProcessError>`, `.close()` (§6.4.7) |
+| `net.Connection` | `listener.accept()` or `net.connect(addr)` | `.recv()` → `Option<bytes> fails fs.IoError`, `.send(data)` → `Result<(), SendError>`, `.finish()`, `.split()` → `(Stream<Result<bytes, fs.IoError>>, Sink<bytes>)`, `.set_read_timeout(timeout)`, `.set_write_timeout(timeout)`, `.close()` |
+| `process.Child`  | `process.start(command) -> Result<Child, ProcessError>` | `.id()`, `.stdin()` → `Result<Sink<bytes>, ProcessError>`, `.stdout()`/`.stderr()` → `Result<Stream<Result<bytes, fs.IoError>>, ProcessError>`, `.wait()` → `Result<ExitStatus, ProcessError>`, `.try_wait()` → `Result<Option<ExitStatus>, ProcessError>`, `.terminate()`, `.kill()` → `Result<(), ProcessError>`, `.close()` (§6.4.7) |
 
 Handle types are opaque — their internal representation is not accessible.
 They can be stored in variables, passed as function arguments, and
@@ -7311,10 +7311,13 @@ consumes that classification:
 - `<actor-expr>.<method>(<args>)` — a method-call expression on an actor
   expression. The receiver and handler identify a completion call; no `ask`
   marker is used.
-- `<stream-expr>.recv()` — a receive on a pipe `Stream<T>` (§6.4.5).
+- `<stream-expr>.recv()` — a receive on a `Stream<T>`, or a direct
+  `net.Connection.recv()` (§6.4.5, §6.4.7). A direct socket receive arm
+  observes descriptor readiness rather than starting an eager call during
+  preparation, so a losing arm leaves pending bytes and socket errors intact.
 - `<task-expr>` — an expression of type `Task<T>`, the handle `fork`
   produces (§4.4).
-- `<call-expr>` — an ordinary checked call, including a callable value.
+- `<call-expr>` — any other ordinary checked call, including a callable value.
   The call starts during source preparation and produces its ordinary result.
 - `after <duration-expr>` — the timer arm; carries no binding.
 
@@ -7353,7 +7356,7 @@ cleanup columns; the difference is which side initiates the teardown.
 | Form                       | Winning bind / type             | Winning error or trap at the source                                                                                                                                                                                       | Loser cleanup (a different arm won)                                                                                                                                                                       | Outer-cancellation cleanup (enclosing scope cancelled, `select` still pending)                                                                              |
 | -------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `<id> from <actor>.<method>(<args>)` | `id: Result<R, ActorError<E>>` for a reply type `R` | `ActorError` per HEW-DIST-SPEC §6 — `Partition`, `Timeout`, or `Dead` as observed by the caller. Traps in the callee are isolated by the mailbox boundary and do not propagate through the ask. | If the envelope has **not yet been dispatched**, withdraw it from the target actor's mailbox by correlation id — no `OrphanedAsk` is observed on either side. If it **has been dispatched**, the reply sink is tombstoned; a late reply arriving at the tombstoned sink is classified as `OrphanedAsk` and discarded silently (no caller-visible failure). | Same as loser cleanup: withdraw-or-tombstone by correlation id, late reply classified as `OrphanedAsk` and discarded.                                       |
-| `<id> from <rx>.recv()`    | `id: Option<T>` for `Stream<T>` | `None` is a normal winning value indicating end of data; `Some(value)` carries the received item. A faulted pipe traps the winner exactly as a plain `recv` would (§6.4.4).                              | Pending receive is withdrawn from the pipe core; the stream binding remains usable in the enclosing scope.                                                                                         | Same as loser cleanup: pending receive withdrawn, stream binding remains usable for the cancellation handler.                                             |
+| `<id> from <rx>.recv()`    | `id: Option<T>` for `Stream<T>`, or `Result<Option<bytes>, fs.IoError>` for `net.Connection` | `None` (or `Ok(None)`) is a normal winning value indicating end of data; `Some(value)` (or `Ok(Some(bytes))`) carries the received item. Transport read failures deliver a typed `fs.IoError` (§6.4.4, §6.4.7); a faulted ordinary pipe traps the winner exactly as a plain `recv` would (§6.4.4). | Pending receive or socket readiness watch is withdrawn without consuming bytes or clearing pending errors; the stream or connection binding remains usable in the enclosing scope. | Same as loser cleanup: pending receive or readiness watch withdrawn, binding remains usable for the cancellation handler. |
 | `<id> from <task>`         | `id: T` for `Task<T>`             | The task's own outcome, exactly as `await` would deliver it.                                                                                                                                                | The handle is not consumed: the losing task keeps running and its handle stays owned by the enclosing scope, which must still join it. Its registration is disarmed, never cancelled.                     | The registration is disarmed; the task takes the enclosing scope's ordinary cancellation.                                                                  |
 | `<id> from <call>` | The call's ordinary return type | A selected fault propagates as an ordinary call fault. | The select-local invocation is cancelled and drained before entering the winning arm. | The invocation is cancelled and drained before releasing its inputs. |
 | `after <duration>`         | no binding; arm type is `()`-shaped at the source | Timer expiry selects this arm; evaluating its duration follows ordinary expression rules.                                                                                                                                                                          | The timer is cancelled. No effect propagates.                                                                                                                                                            | The timer is cancelled. No effect propagates.                                                                                                              |
@@ -9213,9 +9216,10 @@ the session finishes receiving it first.
 import std.net;
 import std.os;
 import std.stream.{Sink, Stream};
+import std.fs;
 
 actor Session {
-    let input: Stream<bytes>;
+    let input: Stream<Result<bytes, fs.IoError>>;
     let output: Sink<bytes>;
 
     receive fn serve() {
@@ -9226,8 +9230,12 @@ actor Session {
                 chunk from input.recv() => chunk,
             };
             match next {
-                .Some(request) => {
+                .Some(.Ok(request)) => {
                     let _ = output.send(request);
+                }
+                .Some(.Err(error)) => {
+                    println(error);
+                    open = false;
                 }
                 .None => {
                     open = false;
@@ -9728,16 +9736,18 @@ one is not cloneable.
 
 ```
 stream.pipe<T>(capacity: i64) -> Result<(Sink<T>, Stream<T>), PipeError>
-stream.open(path: string)     -> Result<Stream<bytes>, fs.IoError>
+stream.open(path: string)     -> Result<Stream<Result<bytes, fs.IoError>>, fs.IoError>
 stream.forward<T>(consume from: Stream<T>, consume to: Sink<T>)
+stream.forward_io<T>(consume from: Stream<Result<T, fs.IoError>>, consume to: Sink<T>) fails fs.IoError
 stream.from_generator<T>(consume g: Generator<T, ()>) -> Stream<T>
-conn.split()                  -> (Stream<bytes>, Sink<bytes>)   // std.net
+conn.split()                  -> (Stream<Result<bytes, fs.IoError>>, Sink<bytes>)   // std.net
 ```
 
 The element type of `pipe` comes from use or from the binding's
 annotation. `open` reads a file as chunks of bytes. `forward` drains
 `from` into `to` and finishes `to` at EOF; it stops early once `to` takes
-no more. Bytes already read are forwarded even if Close takes effect while
+no more. `forward_io` forwards successful items and propagates a read error.
+Bytes already read are forwarded even if Close takes effect while
 either end is waiting. A deadline cut still aborts an unfinished transfer.
 
 `split` consumes a `Connection` and gives its two directions
@@ -9815,6 +9825,20 @@ A `for` loop over a stream that can fail binds `Result` items: `Ok` items,
 then at most one `Err` with the transport error, the producer's declared
 failure or the reader's deadline, then the end (§4.12).
 
+A file opened with `stream.open`, a socket read half and a child output pipe
+yield `Result<bytes, fs.IoError>`. A receive gives `Some(Ok(chunk))` for
+data, `None` at clean EOF and `Some(Err(error))` on failure. The reader's
+deadline gives `IoError.TimedOut` when the read would wait. Ready data or
+EOF wins over an expired deadline. If a synchronous file read crosses its
+deadline after reading a chunk, the chunk arrives first and the next read
+reports the timeout. Taking the error ends the stream. Later
+reads return `None` without polling the transport. An in-memory pipe carrying
+the same item type can send more items after an `Err`.
+
+On these transports, `lines()` yields `Result<string, fs.IoError>` and
+`chunks(n)` yields `Result<bytes, fs.IoError>`. Only clean EOF flushes
+a partial line or chunk. Collecting the lines returns `string fails fs.IoError`.
+
 A stream from a failing actor handler reports errors in the same domain as
 a completion call. Its final `Err` carries `ActorError<E>`. The producer's
 declared error is `.Failed(e)` and its crash is `.Trapped(info)`. A crash
@@ -9840,7 +9864,9 @@ other socket write failure traps.
 `Stream<T>` is a select source. `item from input.recv() => ...` binds
 `Option<T>` and `None` is a normal winning value (§4.11.1). Observing a
 stream takes nothing: a losing arm leaves every element, and every byte
-of a socket, for the next receive. A regular file stream is ready at
+of a socket, for the next receive. A direct `Connection.recv()` arm also
+observes readiness only. The winner performs the read and binds
+`Result<Option<bytes>, fs.IoError>`. A regular file stream is ready at
 once, since its next read never waits.
 
 `_ from os.wait_for_shutdown() => ...` observes Close (§5.9.3) and binds unit.
@@ -9861,7 +9887,7 @@ Each `Connection` it yields is owned by the receiver, and it buffers none:
 `try_recv` accepts a connection already waiting and otherwise returns
 `None` at once. It ends once a shutdown request
 (§5.9.3) closes listener admission, so `for conn in listener.incoming()` stops
-cleanly; an accept failure traps like a socket read failure (§6.4.4).
+cleanly; an accept failure traps the accepting actor.
 
 `watch_readable` and `watch_writable` observe foreign descriptors on Unix.
 Each returns a `Stream<()>` that yields when a read or write could make
@@ -9907,11 +9933,12 @@ fn serve(radio_fd: i32) {
 A child process's stdout or stderr stream (§6.4.7) is a select source on
 every native host, for data, EOF or an I/O failure. A losing selection leaves
 the next item available, and a cancelled receive returns without waiting for
-the child to produce data. A line, chunk or take adapter over a socket or child pipe
-stream, and a file stream over a pipe, device or terminal, whose next read
-can wait, are not select sources in edition 2026 (§2.1.1). The set of
-select sources only grows: admitting another stream kind refuses no
-program that compiles today and changes the meaning of none.
+the child to produce data. A line, chunk or take adapter over a socket or child
+pipe stream is also a select source: its checked producer advances without
+discarding a partial buffer when another arm wins. A file stream over a pipe,
+device or terminal, whose next read can wait, is not a select source in edition
+2026 (§2.1.1). The set of select sources only grows: admitting another stream
+kind refuses no program that compiles today and changes the meaning of none.
 
 #### 6.4.6 Codecs
 
@@ -9952,6 +9979,9 @@ character, `lines()` faults. A character split across Close decodes normally.
 `input.frames(codec)` consumes a `Stream<bytes>` and a `Codec<T> + Send`
 value, returning `Stream<Result<T, CodecError>>` for `T: Send`. The adapter
 buffers across chunk boundaries and yields every complete frame in order.
+On a `Stream<Result<bytes, fs.IoError>>` the same adapter reports a read
+failure as one terminal `Err(CodecError.Io(error))` and preserves the
+underlying `fs.IoError` even when a frame is incomplete.
 Malformed input, a complete frame that consumes no buffered bytes, or EOF
 with an incomplete frame produces one terminal `Err`, then EOF. Input and
 codec cleanup finishes before that error is delivered. A clean EOF with no
@@ -9996,10 +10026,11 @@ fn main() {
 
 #### 6.4.7 Sockets
 
-`std.net.Connection` speaks the same contract: `recv() -> Option<bytes>`,
+`std.net.Connection` provides `recv() -> Option<bytes> fails IoError`,
 `send(bytes) -> Result<(), SendError>`, `finish()`, `close()` and
-`split()`. A transport failure on `recv` is returned as a typed error
-(§6.4.4). A receive across Close waits for data or peer EOF (§5.9.3). A peer that has gone away is `SendError.Closed` and a passed write
+`split()`. A direct receive returns `Ok(Some(chunk))` for data, `Ok(None)`
+for clean EOF and `Err(error)` for a read failure. The error type is
+`std.fs.IoError` (§6.4.4). A receive across Close waits for data or peer EOF (§5.9.3). A peer that has gone away is `SendError.Closed` and a passed write
 timeout is `SendError.WriteTimedOut(n)` on `send`, on the connection and on its
 split sink alike (§6.4.4). The write timeout is `set_write_timeout` on the connection before `split()`.
 A socket send cancelled by `scope within` also leaves the stream position
@@ -10008,7 +10039,7 @@ unknown. See `std/net/net.hew` for the full API.
 A child process started by `std.process.start` with `Stdio.Piped` hands its
 pipes out once each: `child.stdin()` is a `Sink<bytes>` whose `finish()`
 gives the child end of input, and `child.stdout()` and `child.stderr()` are
-`Stream<bytes>` values; a second take, or a take of a stream that was not
+`Stream<Result<bytes, fs.IoError>>` values. A second take, or a take of a stream that was not
 piped, is `Err(ProcessError.NotPiped)`. A child that closed its stdin makes
 `send` report `SendError.Closed`. `child.wait()` suspends the calling task
 and yields `ExitStatus.Exited(code)` or `ExitStatus.Signalled(signal)`.
@@ -12617,7 +12648,6 @@ A row is removed when the toolchain enforces its rule.
 | Ambient deadlines for standard-library I/O; per-call `timeout:` only shortens; `deadline_remaining()` | [§4.5.1](#451-deadlines) | I/O does not draw on the caller's deadline, standard I/O calls take no `timeout:` argument, `deadline_remaining` is undefined, and the HTTP client's `set_timeout` sets one process-wide timeout. |
 | `race` is retired; the standard library provides `first_ok` | [§4.11.2](#4112-first-success-first_ok) | `race [...]` is accepted, and `first_ok` does not exist. |
 | Mailboxes are bounded by default; `mailbox unbounded` is written; queued messages and parked callers are both bounded | [§6](#6-backpressure-and-bounded-queues), [§6.1](#61-mailbox-declaration) | An actor without a `mailbox` clause has an unbounded mailbox, `mailbox unbounded` is a parse error, and parked callers are unbounded. |
-| A transport read failure is a typed error | [§6.4.4](#644-failure-disclosure-normative), [§6.4.7](#647-sockets) | A socket or file read failure traps the reading actor. |
 | One publish verb with visibility; `Node.lookup<A>` returns a handle; closing a `Publication` revokes handles | [§11](#11-distributed-computing) | `Node.register`, `Node.unregister` and `whereis<A>` (local only) are the surface, `Node.lookup` returns a `Location`, and remote handles come only from `peer.export` offers. |
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"

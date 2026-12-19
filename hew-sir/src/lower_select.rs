@@ -22,6 +22,11 @@ enum SelectSource {
         ty: ResolvedTy,
         output: ResolvedTy,
     },
+    /// The receiver is evaluated once and held through the winning call.
+    Connection {
+        receiver: ValueId,
+        loans: Vec<ValueId>,
+    },
     /// A borrowed pipe stream the winning arm receives from. `output` is
     /// the `Option<T>` the arm binds.
     Stream {
@@ -109,6 +114,29 @@ impl Builder<'_, '_> {
                             output: *output.clone(),
                         },
                     ));
+                }
+                HirSelectArmKind::ConnectionReceive { call } => {
+                    let hew_hir::HirExprKind::Call { args, .. } = &call.kind else {
+                        return Err("connection receive lacks its checked direct call".into());
+                    };
+                    let [receiver] = args.as_slice() else {
+                        return Err("connection receive requires one receiver".into());
+                    };
+                    let floor = loans.len();
+                    let operand = self.lower_borrowed_read(receiver, &mut loans)?;
+                    self.argument_receiver_loans
+                        .extend_from_slice(&loans[floor..]);
+                    sources.push((
+                        arm_index,
+                        SelectSource::Connection {
+                            receiver: operand.value,
+                            loans: loans[floor..].to_vec(),
+                        },
+                    ));
+                    inputs.push(BoundaryOperand {
+                        operand,
+                        decision: BoundaryDecision::Borrow,
+                    });
                 }
                 HirSelectArmKind::StreamNext { stream } => {
                     // The selection observes readiness only: the winning arm
@@ -286,7 +314,13 @@ impl Builder<'_, '_> {
             // The selected receiver keeps exactly its prepared borrow through
             // take. End every other observation loan before the branch runs.
             let selected_loans = match source {
-                Some((_, (_, SelectSource::Stream { loans, .. }))) => loans.as_slice(),
+                Some((
+                    _,
+                    (
+                        _,
+                        SelectSource::Stream { loans, .. } | SelectSource::Connection { loans, .. },
+                    ),
+                )) => loans.as_slice(),
                 _ => &[],
             };
             let ending: Vec<_> = loans
@@ -334,6 +368,19 @@ impl Builder<'_, '_> {
                             BindingTarget::Value(value) => *value,
                         };
                         (self.lower_task_await_value(value, output)?, output.clone())
+                    }
+                    SelectSource::Connection { receiver, loans } => {
+                        let HirSelectArmKind::ConnectionReceive { call } = &arm.kind else {
+                            return Err("connection receive lost its checked call".into());
+                        };
+                        let result = self.lower_direct_call_in_scope(
+                            call,
+                            true,
+                            None,
+                            &mut Vec::new(),
+                            Some((*receiver, loans)),
+                        )?;
+                        (result, self.ty(&call.ty))
                     }
                     SelectSource::Stream {
                         stream,

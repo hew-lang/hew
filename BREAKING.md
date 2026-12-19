@@ -264,6 +264,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   forward successful items. Captured child output can report
   `ProcessError.Io`. Update exhaustive matches on `CodecError` and
   `ProcessError`.
+- An actor without a `mailbox` declaration now queues at most 1,024
+  messages and parks at most 1,024 callers, where both were unbounded.
+  Declare `mailbox 256 waiters 32;` to set the two limits or
+  `mailbox unbounded;` to remove them. A call that finds the waiter list
+  full returns `ActorError.Rejected` with `SendError.Full` and the original
+  request, so generic helpers over completion calls take
+  `ActorError<E, Req>`.
 
 ### Behaviour changes
 
@@ -384,6 +391,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   A losing `select` arm leaves socket bytes and pending errors in place. A
   ready item or EOF wins over expiry, and a file read that crosses its
   deadline delivers its chunk before the terminal `IoError.TimedOut`.
+- `waiters 0` refuses any call that would park. The owning actor can
+  change either limit with `mailbox.set_capacity(n)` or
+  `mailbox.set_waiters(n)`; a lower limit applies to later admissions and
+  keeps work already accepted.
 
 ### Native, ABI and wire changes
 
@@ -557,6 +568,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   TCP uses `hew_tcp_read_stream` for a borrowed read view and
   `hew_checked_task_select_add_connection` to watch a direct receive. Rebuild
   native programs and embedders against the matching runtime.
+- Native clients of `hew_actor_construct_native` pass the new waiter
+  bound. Regenerate sandbox packages.
 
 ## Hew 0.14.0
 

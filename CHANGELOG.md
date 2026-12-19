@@ -98,6 +98,12 @@
   returns every error in failure order, and empty input gives `Err([])`.
 - Removed the unused `hew_runtime::pool` module (`HewActorPool`, `PoolStrategy`
   and `hew_pool_*`). Use a supervisor or track worker actors in Hew instead.
+- Actor mailboxes are bounded by default: 1,024 queued messages and 1,024
+  parked callers, under blocking overflow. `mailbox N waiters M;` sets both,
+  `waiters 0` refuses calls that would park, and `mailbox unbounded;`
+  removes the limits. The owning actor can change them with
+  `mailbox.set_capacity(n)` and `mailbox.set_waiters(n)`. A full waiter
+  list returns the sealed request for retry or redirection.
 - HTTP request and response header lookups reject empty or malformed names.
   `msgpack.to_json` rejects non-finite floats with `MsgpackError.UnsupportedValue`.
 - The Rust runtime adds `Dns`, `TlsConnect`, `QuicWait`, `Url`, `Password`,

@@ -3428,7 +3428,6 @@ pub(crate) fn operation_consumes_operands(kind: &SemOpKind) -> bool {
         kind,
         SemOpKind::GeneratorMake { .. }
             | SemOpKind::TaskSpawn { .. }
-            | SemOpKind::TaskRace { .. }
             | SemOpKind::ClosureMake { .. }
             | SemOpKind::GeneratorCoerce { .. }
             | SemOpKind::CallableCoerce { .. }

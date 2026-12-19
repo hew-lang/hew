@@ -46,8 +46,14 @@ fn peer(consume ready: stream.Stream<i64>, consume started: stream.Sink<i64>) ->
 fn main() {
     let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
     let (started_tx, started_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    println(await race [explicit_close(tx, started_rx), peer(rx, started_tx)]);
+    println(select {
+        v from explicit_close(tx, started_rx) => v,
+        v from peer(rx, started_tx) => v,
+    });
     let (implicit_tx, implicit_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
     let (implicit_started_tx, implicit_started_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    println(await race [implicit_close(implicit_tx, implicit_started_rx), peer(implicit_rx, implicit_started_tx)]);
+    println(select {
+        v from implicit_close(implicit_tx, implicit_started_rx) => v,
+        v from peer(implicit_rx, implicit_started_tx) => v,
+    });
 }

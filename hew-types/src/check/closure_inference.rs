@@ -420,11 +420,6 @@ fn esc_visit_expr_inner(
                 esc_visit_expr(&t.body.0, name, in_fork, acc, false);
             }
         }
-        Expr::Race(items) => {
-            for (e, _) in items {
-                esc_visit_arg(e, name, in_fork, acc);
-            }
-        }
         Expr::UnsafeBlock(block) => esc_visit_block(block, name, in_fork, acc),
         Expr::Yield(opt) => {
             if let Some(boxed) = opt {

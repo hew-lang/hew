@@ -1267,7 +1267,7 @@ fn collect_locals_from_expr_inner(expr: &Expr, offset: usize, locals: &mut Vec<C
         Expr::Unary { operand, .. } => {
             collect_locals_from_spanned_expr(operand, offset, locals);
         }
-        Expr::Tuple(exprs) | Expr::Race(exprs) => {
+        Expr::Tuple(exprs) => {
             for expr in exprs {
                 collect_locals_from_spanned_expr(expr, offset, locals);
             }

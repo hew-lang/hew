@@ -1257,7 +1257,6 @@ impl Checker {
             {
                 "await"
             }
-            Expr::Race(_) => "race",
             Expr::Select { .. } => "select",
             Expr::ForkChild { .. } | Expr::ForkBlock { .. } => "fork",
             Expr::ScopeDeadline { .. } => "scope within",

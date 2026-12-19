@@ -987,10 +987,6 @@ impl LowerCtx<'_> {
                 check_select_target_gate(self, &span);
                 self.lower_select(arms, timeout.as_deref(), span.clone())
             }
-            Expr::Race(branches) => {
-                check_race_target_gate(self, &span);
-                self.lower_race(branches, span.clone())
-            }
             Expr::Spawn { target, args, .. } => self.lower_spawn(target, args, span.clone()),
             Expr::SpawnLambdaActor { params, body, .. } => {
                 check_lambda_actor_target_gate(self, &span);

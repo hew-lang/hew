@@ -4,8 +4,8 @@
 pub const HEW_FAULT_CANCELLED: i32 = -1;
 /// An expired request deadline.
 pub const HEW_FAULT_DEADLINE: i32 = -2;
-/// Internal cancellation requested after another race child has completed.
-/// Only the owning race drain may suppress this completion diagnostic.
+/// Internal cancellation requested after another select call has completed.
+/// Only the owning select drain may suppress this completion diagnostic.
 pub(crate) const HEW_FAULT_RACE_LOST: i32 = -3;
 /// Delivery completion used only by a compiled interceptor wrapper.
 pub const HEW_FAULT_REFUSED: i32 = -4;

@@ -1,0 +1,12 @@
+[[case]]
+id = "first-ok"
+intent = "Empty input returns no errors. Rendezvous orders the failures and starts every producer before success. The parked loser cleans up before return."
+source = "cases/first-ok.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "first\nlast\ncleaned\nwinner\n"
+exit = 0

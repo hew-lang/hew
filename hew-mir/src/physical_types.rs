@@ -908,13 +908,6 @@ pub enum PhysicalOp {
     TaskScopeClose {
         scope: hew_sir::TaskScopeId,
     },
-    TaskRace {
-        scope: hew_sir::TaskScopeId,
-        members: Vec<StorageId>,
-        dest: StorageId,
-        output: Option<PhysicalValueRecipe>,
-        member_slot_bytes: u64,
-    },
     TaskInvoke {
         scope: hew_sir::TaskScopeId,
         callee: PhysicalInvocationCallee,

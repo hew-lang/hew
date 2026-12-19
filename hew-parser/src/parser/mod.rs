@@ -1045,7 +1045,7 @@ pub enum ParseDiagnosticKind {
     /// A retired `#[json(..)]`/`#[yaml(..)]` attribute or `json(..)`/`yaml(..)`
     /// wire modifier; `#[serial(..)]` replaces them.
     LegacySerialSpelling,
-    LegacyRaceBraces,
+    RaceRemoved,
     /// `spawn A { k: v }`: spawn keys are written in braces.
     LegacySpawnArgs,
     /// `child c: A(k: v)`: supervisor child keys are written in braces.
@@ -1119,7 +1119,7 @@ impl ParseDiagnosticKind {
             Self::ImportGlobRemoved => "E_IMPORT_GLOB_REMOVED",
             Self::UnitFailsArrow => "E_FAILS_UNIT_ARROW",
             Self::LegacySerialSpelling => "E_SERIAL_LEGACY_SPELLING",
-            Self::LegacyRaceBraces => "E_RACE_LEGACY_BRACES",
+            Self::RaceRemoved => "E_RACE_REMOVED",
             Self::LegacySpawnArgs => "E_SPAWN_PAREN_ARGS",
             Self::LegacyChildArgs => "E_CHILD_PAREN_ARGS",
             Self::SupervisorPoolRetired => "E_SUPERVISOR_POOL_RETIRED",
@@ -1187,7 +1187,7 @@ impl ParseDiagnosticKind {
             Self::LegacySerialSpelling => {
                 "Retired `#[json(..)]` / `#[yaml(..)]` attribute or modifier; use `#[serial(..)]`."
             }
-            Self::LegacyRaceBraces => "Retired braced syntax on `race`; use current `race` syntax.",
+            Self::RaceRemoved => "Use `select` for first completion or `std.concurrency.first_ok` for first success.",
             Self::LegacySpawnArgs => {
                 "`spawn` arguments used parentheses; write `spawn A { k: v }` with braces."
             }
@@ -1246,7 +1246,7 @@ impl ParseDiagnosticKind {
             Self::ImportGlobRemoved,
             Self::UnitFailsArrow,
             Self::LegacySerialSpelling,
-            Self::LegacyRaceBraces,
+            Self::RaceRemoved,
             Self::LegacySpawnArgs,
             Self::LegacyChildArgs,
             Self::SupervisorPoolRetired,

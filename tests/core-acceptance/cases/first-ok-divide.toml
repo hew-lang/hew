@@ -1,0 +1,12 @@
+[[case]]
+id = "first-ok-divide"
+intent = "A producer trap retains its native failure name through the result pipe."
+source = "cases/first-ok-divide.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "fault DivideByZero\n"
+exit = 0

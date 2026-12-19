@@ -679,6 +679,20 @@ impl LowerCtx<'_> {
                 Some(pattern.clone()),
             )
         };
+        let iterable = if matches!(
+            plan.kind,
+            Kind::Sequence {
+                iter_receiver: true,
+                ..
+            }
+        ) {
+            let Expr::MethodCall { receiver, .. } = &iterable.0 else {
+                return invalid_plan();
+            };
+            &**receiver
+        } else {
+            iterable
+        };
         let mut iter_init = self.lower_expr(iterable, IntentKind::Read);
         let iter_ty = match &plan.kind {
             Kind::Range => {
@@ -698,7 +712,9 @@ impl LowerCtx<'_> {
                     walks: None,
                 };
             }
-            Kind::Sequence { length, borrowed } => {
+            Kind::Sequence {
+                length, borrowed, ..
+            } => {
                 let source =
                     (*borrowed && self.for_in_iterable_is_place(iterable)).then_some(iterable);
                 return self.lower_for_sequence_index_desugar(

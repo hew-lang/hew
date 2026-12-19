@@ -106,15 +106,15 @@ actor Compute {
 
 fn main() {
     let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    println(await race [
-        busy(tx),
-        peer(rx),
-    ]);
+    println(select {
+        v from busy(tx) => v,
+        v from peer(rx) => v,
+    });
     let (tree_tx, tree_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    println(await race [
-        tree(tree_tx),
-        peer(tree_rx),
-    ]);
+    println(select {
+        v from tree(tree_tx) => v,
+        v from peer(tree_rx) => v,
+    });
     let (actor_tx, actor_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
     let target = spawn Compute { ready: actor_tx };
     mailbox(target).work().expect("submit");

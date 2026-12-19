@@ -108,10 +108,10 @@ fn main() {
     child.close();
     let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
     let (parked_tx, parked): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("parked");
-    let selected = await race [
-        winner(parked),
-        held_root(parked_tx, gate),
-    ];
+    let selected = select {
+        v from winner(parked) => v,
+        v from held_root(parked_tx, gate) => v,
+    };
     assert(selected == 7);
     let reopened = fs.open_read_dir("root").expect("root after cancellation");
     assert(reopened.read("child/value").expect("root usable") == "inside".to_bytes());

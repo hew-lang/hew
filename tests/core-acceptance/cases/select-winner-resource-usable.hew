@@ -1,4 +1,4 @@
-// The winning race operand returns a resource handle that stays usable in
+// The winning select operand returns a resource handle that stays usable in
 // the enclosing scope and is closed exactly once, by the caller. The losing
 // operand parks on a pipe nothing feeds.
 import std.stream;
@@ -28,10 +28,10 @@ fn make_after(label: string, gate: stream.Stream<i64>) -> Handle {
 
 fn main() {
     let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    let winner = await race [
-        make_after("slow", gate),
-        make("fast"),
-    ];
+    let winner = select {
+        v from make_after("slow", gate) => v,
+        v from make("fast") => v,
+    };
     println(winner.describe());
     winner.close();
 }

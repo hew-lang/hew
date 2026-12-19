@@ -71,7 +71,6 @@ mod methods;
 mod patterns;
 mod private_refs;
 mod program;
-mod race;
 mod recovery;
 mod registry;
 mod resource_lifecycles;
@@ -744,7 +743,6 @@ struct LowerCtx<'checked> {
         &'checked HashMap<hew_types::DefId, hew_types::SupervisorRestartBudget>,
     checked_call_effects: &'checked HashMap<SpanKey, hew_types::check::effects::SuspensionEffect>,
     select_sources: &'checked HashMap<SpanKey, Vec<hew_types::check::CheckedSelectSource>>,
-    race_operands: &'checked HashMap<SpanKey, Vec<hew_types::check::RaceOperandKind>>,
     task_scope_results: &'checked HashSet<SpanKey>,
     task_result_lifetimes: &'checked HashSet<SpanKey>,
     checked_fork_transfers: &'checked HashMap<SpanKey, hew_types::check::effects::ForkTransferFact>,

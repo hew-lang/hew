@@ -4100,7 +4100,6 @@ impl<'a> Formatter<'a> {
             | Expr::ForkBlock { .. }
             | Expr::ScopeDeadline { .. }
             | Expr::Select { .. }
-            | Expr::Race(_)
             | Expr::UnsafeBlock(_)
             | Expr::MachineEmit { .. }
             | Expr::GenBlock { .. } => false,
@@ -5344,12 +5343,6 @@ impl<'a> Formatter<'a> {
                 self.indent -= 1;
                 self.write_indent();
                 self.write("}");
-            }
-            Expr::Race(exprs) => {
-                // Laid out as the source laid it out, like an array literal.
-                self.write("race ");
-                let bounds = self.trailing_list(&expr.1, "]");
-                self.delimited_list("[", "]", exprs, bounds, false, true, Formatter::format_expr);
             }
             Expr::UnsafeBlock(block) => {
                 self.write("unsafe ");

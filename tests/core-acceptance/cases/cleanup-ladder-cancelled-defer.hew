@@ -1,4 +1,4 @@
-// A race cancels a body parked on a gate nothing feeds. Its defer runs before
+// A select cancels a body parked on a gate nothing feeds. Its defer runs before
 // its closable binding is released, and both run exactly once.
 import std.stream;
 
@@ -38,9 +38,9 @@ fn winner(ready: stream.Stream<i64>) -> i64 {
 fn main() {
     let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
     let (ready_tx, ready): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("ready");
-    let picked = await race [
-        winner(ready),
-        waiting(ready_tx, gate),
-    ];
+    let picked = select {
+        v from winner(ready) => v,
+        v from waiting(ready_tx, gate) => v,
+    };
     println("picked " + to_string(picked));
 }

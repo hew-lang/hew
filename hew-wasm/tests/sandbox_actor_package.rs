@@ -663,7 +663,7 @@ fn main() {
 }
 
 #[test]
-fn race_cancels_and_drains_the_loser_before_returning() {
+fn select_cancels_and_drains_the_loser_before_returning() {
     let trace = execute(
         r"
 fn delayed(value: i64, delay: duration) -> i64 {
@@ -672,7 +672,10 @@ fn delayed(value: i64, delay: duration) -> i64 {
     value
 }
 fn main() {
-    println(await race [delayed(1, 1ms), delayed(2, 10s)]);
+    println(select {
+        v from delayed(1, 1ms) => v,
+        v from delayed(2, 10s) => v,
+    });
 }
 ",
     );
@@ -1031,9 +1034,9 @@ fn a_generator_cleanup_fault_unwinds_its_consumer() {
 }
 
 #[test]
-fn generator_close_composes_with_race_cancellation() {
+fn generator_close_composes_with_select_cancellation() {
     let trace = execute(include_str!(
-        "../../tests/core-acceptance/cases/race-loser-generator-cleanup.hew"
+        "../../tests/core-acceptance/cases/select-loser-generator-cleanup.hew"
     ));
     assert_eq!(
         stdout(&trace),

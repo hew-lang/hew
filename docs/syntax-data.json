@@ -211,7 +211,6 @@
       "await",
       "in",
       "select",
-      "race",
       "after",
       "yield",
       "defer"
@@ -251,6 +250,7 @@
     "other": [
       "dyn",
       "unsafe",
+      "race",
       "is"
     ],
     "pointer_mutability": [

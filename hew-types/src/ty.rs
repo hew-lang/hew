@@ -662,7 +662,7 @@ pub enum Ty {
         traits: Vec<TraitObjectBound>,
     },
 
-    /// Inferred scoped task handle produced by `fork` or `race`.
+    /// Inferred scoped task handle produced by `fork`.
     /// Source annotations cannot name this type.
     Task(Box<Ty>),
 

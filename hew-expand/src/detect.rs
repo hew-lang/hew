@@ -297,7 +297,7 @@ fn expr_contains_macro_syntax_inner(expression: &Expr) -> bool {
             body: right,
             ..
         } => expr_contains_macro_syntax(left) || expr_contains_macro_syntax(right),
-        Expr::Tuple(values) | Expr::Race(values) | Expr::MacroInvocation { args: values, .. } => {
+        Expr::Tuple(values) | Expr::MacroInvocation { args: values, .. } => {
             values.iter().any(expr_contains_macro_syntax)
         }
         Expr::Array(values) => values

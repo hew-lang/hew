@@ -1,12 +1,14 @@
-// A vector of resources released at the end of `held` closes each element
+// A vector of resources released inside `held` closes each element
 // through the runtime release driver. The close's compute helper must still
 // yield to the queued peer, then complete exactly once despite cancellation
-// of its losing race operand.
+// of its losing select operand.
 import std.stream;
 
 fn finish_work() {
     var count = 0;
-    for _ in 0..40000 { count += 1; }
+    for _ in 0..40000 {
+        count += 1;
+    }
     println(f"finished {count}");
 }
 
@@ -15,6 +17,7 @@ type Ticket {
     label: string;
     ready: stream.Sink<i64>;
 }
+
 impl Ticket {
     fn close(consume self) {
         self.ready.try_send(1).expect("ready");
@@ -23,11 +26,15 @@ impl Ticket {
     }
 }
 
-fn held(consume ready: stream.Sink<i64>, consume peer_started: stream.Stream<i64>) -> i64 {
+fn held(consume ready: stream.Sink<i64>, consume peer_started: stream.Stream<i64>, gate: stream.Stream<i64>) -> i64 {
     peer_started.recv().expect("peer started");
-    var tickets: Vec<Ticket> = [];
-    tickets.push(Ticket { label: "in a vector", ready: ready });
-    1
+    {
+        var tickets: Vec<Ticket> = [];
+        tickets.push(Ticket { label: "in a vector", ready: ready });
+    };
+    // A delayed observer may see both calls ready. Keep only the peer eligible.
+    gate.recv();
+    panic("gate opened")
 }
 
 fn peer(consume ready: stream.Stream<i64>, consume started: stream.Sink<i64>) -> i64 {
@@ -42,5 +49,9 @@ fn peer(consume ready: stream.Stream<i64>, consume started: stream.Sink<i64>) ->
 fn main() {
     let (tx, rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
     let (started_tx, started_rx): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
-    println(await race [held(tx, started_rx), peer(rx, started_tx)]);
+    let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("gate");
+    println(select {
+        v from held(tx, started_rx, gate) => v,
+        v from peer(rx, started_tx) => v,
+    });
 }

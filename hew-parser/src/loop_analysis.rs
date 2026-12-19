@@ -335,9 +335,7 @@ fn ast_expr_has_break_inner(expr: &Expr, query: BreakQuery, depth: usize) -> boo
         }
 
         // ── Aggregate constructors ────────────────────────────────────────
-        Expr::Tuple(exprs) | Expr::Race(exprs) => {
-            exprs.iter().any(|e| ast_expr_has_break(&e.0, query, depth))
-        }
+        Expr::Tuple(exprs) => exprs.iter().any(|e| ast_expr_has_break(&e.0, query, depth)),
         Expr::Array(elements) => elements
             .iter()
             .any(|element| ast_expr_has_break(&element.expr().0, query, depth)),

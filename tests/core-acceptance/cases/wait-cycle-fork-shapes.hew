@@ -35,11 +35,11 @@ actor A {
         }
     }
 
-    receive fn raced(b: B, c: B) -> i64 {
-        match await race [
-            b.call_back(self),
-            c.call_back(self),
-        ] {
+    receive fn competing(b: B, c: B) -> i64 {
+        match select {
+            v from b.call_back(self) => v,
+            v from c.call_back(self) => v,
+        } {
             .Ok(v) => v,
             .Err(_) => 5,
         }
@@ -66,7 +66,7 @@ fn main() {
     println(a.joined(spawn B).expect("joined"));
     println(a.unawaited(spawn B).expect("unawaited"));
     println(a.selected(spawn B).expect("selected"));
-    println(a.raced(spawn B, spawn B).expect("raced"));
+    println(a.competing(spawn B, spawn B).expect("competing"));
     stop(a);
     stopped(a);
 }

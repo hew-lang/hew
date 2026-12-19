@@ -230,7 +230,7 @@ fn scan_expr_for_vec_index_gate_inner(
         Expr::Unary { operand, .. } => {
             scan_expr_for_vec_index_gate(operand, expr_types, diagnostics);
         }
-        Expr::Tuple(es) | Expr::Race(es) => {
+        Expr::Tuple(es) => {
             for e in es {
                 scan_expr_for_vec_index_gate(e, expr_types, diagnostics);
             }

@@ -2341,6 +2341,28 @@ fn plain_trait_objects_lend_the_slot_to_get_and_direct_iteration() {
 }
 
 #[test]
+fn only_direct_callable_iteration_can_borrow_the_vector() {
+    let output = check_source(
+        r"
+        fn walk(calls: Vec<fn() -> i64>) {
+            for call in calls.iter() { println(call()); }
+            let _snapshot = calls.iter();
+        }
+        ",
+    );
+    assert_eq!(output.errors.len(), 1, "{:#?}", output.errors);
+    assert!(output.errors[0].message.contains("E_ELEMENT_NO_COPY"));
+    assert!(output.for_loop_plans.values().any(|plan| matches!(
+        plan.kind,
+        crate::CheckedForLoopKind::Sequence {
+            borrowed: true,
+            iter_receiver: true,
+            ..
+        }
+    )));
+}
+
+#[test]
 fn plain_trait_object_copy_diagnostics_name_the_shared_bound() {
     let output = check_source(
         r"

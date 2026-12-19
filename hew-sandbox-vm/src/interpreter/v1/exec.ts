@@ -603,9 +603,7 @@ function sameValue(a: VmValue | null, b: VmValue | null): boolean {
 interface TaskEntry {
   handles: Set<VmValue>;
   scopeAlive: boolean;
-  members?: VmValue[];
   budget?: ManagedBudget;
-  memberBytes?: bigint;
   managedReply?: VmValue;
   managedResult?: VmValue;
   managedType?: number;
@@ -616,7 +614,6 @@ interface TaskEntry {
   callable?: VmValue;
   managedLease?: ManagedLease;
   taken?: boolean;
-  grouped: boolean;
   id: string;
   done: boolean;
   finishing: boolean;
@@ -1880,9 +1877,7 @@ class ExecutorV1 {
                       );
                     })(),
                 )
-              : 0n) +
-            this.managed.width(row.children[0]!) +
-            (task.memberBytes ?? 0n),
+              : 0n) + this.managed.width(row.children[0]!),
           children,
         };
       }
@@ -2533,130 +2528,6 @@ class ExecutorV1 {
         this.define(act, op.dst, { kind: "generator", id });
         return;
       }
-      case "task.race": {
-        const scope = act.scopes.get(op.scope);
-        if (!scope) throw new Error("race has no task scope");
-        const memberValues = op.members.map((operand) =>
-          this.read(act, operand),
-        );
-        const members = op.members.map((operand, index) => {
-          const member = this.taskFor(memberValues[index]!);
-          this.invalidate(act, operand);
-          if (member.grouped) throw new Error("race reuses a task handle");
-          member.grouped = true;
-          return member;
-        });
-        if (!members.length) throw new Error("race requires members");
-        const task = this.newTask(
-          act.context.actor?.budget,
-          act.managedTypes.get(op.dst),
-          BigInt(op.member_slot_bytes) * BigInt(members.length),
-          true,
-        );
-        task.members = memberValues;
-        scope.tasks.push(task);
-        let selected = false;
-        let winner: TaskEntry | null = null;
-        let value: VmValue = UNIT;
-        let failure: Fault | null = null;
-        let cancelled = false;
-        const losersCancelled = new Set<TaskEntry>();
-        const ready = () => {
-          if (task.done || task.finishing) return;
-          if (!selected) {
-            const first = members
-              .filter((member) => member.done)
-              .sort((a, b) => a.completedAt - b.completedAt)[0];
-            if (!first) return;
-            selected = true;
-            if (!first.fault) {
-              winner = first;
-              value = first.value;
-              first.value = UNIT;
-              first.taken = true;
-              task.value = value;
-              task.resultInitialized = true;
-            }
-          }
-          if (!cancelled) {
-            cancelled = true;
-            for (const member of members)
-              if (!member.done) {
-                losersCancelled.add(member);
-                member.cancel();
-              }
-          }
-          if (members.some((member) => !member.done)) return;
-          task.finishing = true;
-          for (const member of members) {
-            const index = member.changed.indexOf(ready);
-            if (index >= 0) member.changed.splice(index, 1);
-          }
-          for (const member of [...members].sort(
-            (a, b) => a.completedAt - b.completedAt,
-          )) {
-            if (
-              member.fault &&
-              !(
-                member.fault.kind === "panic" &&
-                member.fault.cancelled &&
-                losersCancelled.has(member)
-              )
-            )
-              failure = combineFaults(failure, member.fault);
-            member.fault = null;
-          }
-          const losers = members
-            .filter((member) => member !== winner)
-            .map((member) => {
-              const result = member.value;
-              return result;
-            });
-          this.closeValueAsync(
-            { kind: "vector", elementType: "race result", items: losers },
-            this.faultText(failure),
-            (closeFault) => {
-              for (const member of members)
-                if (member !== winner) {
-                  member.value = UNIT;
-                  member.taken = true;
-                }
-              failure = combineFaults(failure, closeFault);
-              const finish = (releaseFault: Fault | null = null) => {
-                failure = combineFaults(failure, releaseFault);
-                this.releaseRaceMembers(task);
-                this.settleTask(task, failure ? UNIT : value, failure);
-                for (const changed of [...scope.changed]) changed();
-              };
-              if (failure && winner)
-                this.closeValueAsync(
-                  value,
-                  this.faultText(failure),
-                  finish,
-                  act.context.actor,
-                  act.rcOwner,
-                );
-              else finish();
-            },
-            act.context.actor,
-            act.rcOwner,
-          );
-        };
-        task.cancel = () => {
-          if (task.done || task.finishing) return;
-          failure ??= {
-            kind: "panic",
-            message: "task cancelled",
-            cancelled: true,
-          };
-          selected = true;
-          ready();
-        };
-        for (const member of members) member.changed.push(ready);
-        this.define(act, op.dst, { kind: "task", id: task.id });
-        ready();
-        return;
-      }
       case "task.spawn":
       case "task.invoke": {
         const group = act.scopes.get(op.scope);
@@ -2700,7 +2571,6 @@ class ExecutorV1 {
         const task = this.newTask(
           act.context.actor?.budget,
           act.managedTypes.get(op.dst),
-          0n,
           true,
         );
         group.tasks.push(task);
@@ -2721,11 +2591,7 @@ class ExecutorV1 {
               fault = closeFault ?? fault;
             this.settleTask(task, value, fault);
             releaseReturn();
-            if (
-              !task.grouped &&
-              fault &&
-              !(fault.kind === "panic" && fault.cancelled)
-            ) {
+            if (fault && !(fault.kind === "panic" && fault.cancelled)) {
               for (const sibling of group.tasks)
                 if (!sibling.done) sibling.cancel();
               if (!group.joining) act.context.cancel?.(fault);
@@ -3533,7 +3399,13 @@ class ExecutorV1 {
       case "recover_fault": {
         const fault = act.fault;
         if (!fault) throw new Error("recover_fault has no pending fault");
-        if (fault.kind === "panic" && fault.cancelled) {
+        // A deadline belongs to its issuing scope. While that scope is
+        // still open this handler is unwinding on behalf of its parent.
+        if (
+          fault.kind === "panic" &&
+          (fault.cancelled ||
+            (fault.deadline && this.scopeDeadline(act, fault.primary ?? fault)))
+        ) {
           this.raiseFault(act, fault, term.unwind);
           return;
         }
@@ -3709,17 +3581,13 @@ class ExecutorV1 {
         return;
       }
       case "task.spawn":
-      case "task.invoke":
-      case "task.race": {
+      case "task.invoke": {
         const row = this.managed.row(type);
         if (row.kind !== "provider" || row.provider !== "task")
           throw new Error(
             "checked task lacks its canonical provider descriptor",
           );
-        const carrier =
-          op.op === "task.race"
-            ? BigInt(op.member_slot_bytes) * BigInt(op.members.length)
-            : BigInt(row.invocation_slot_bytes!);
+        const carrier = BigInt(row.invocation_slot_bytes!);
         const children: ManagedRoot[] = [];
         if (op.op === "task.invoke") {
           if ("dyn" in op.callee) {
@@ -4929,19 +4797,24 @@ class ExecutorV1 {
             this.parkInTurn(act, "join", [], []);
             return;
           }
-          if (cancellation) {
-            cancel(cancellation);
-            return;
-          }
           const failure =
             group.deadline ??
             group.tasks.find(
               (task) =>
-                !task.grouped &&
                 task.fault &&
                 !(task.fault.kind === "panic" && task.fault.cancelled),
             )?.fault;
-          wake(UNIT, mode === "propagate_fault" ? null : (failure ?? null));
+          if (cancellation) {
+            cancel(combineFaults(cancellation, failure ?? null)!);
+            return;
+          }
+          if (mode === "propagate_fault") {
+            // The unwind already carries the scope's primary fault. A
+            // cancellation alone must yield to a descendant's cleanup fault.
+            if (act.fault?.kind === "panic" && act.fault.cancelled && failure)
+              act.fault = combineFaults(act.fault, failure);
+            wake(UNIT);
+          } else wake(UNIT, failure ?? null);
         };
         // Cancellation requests descendant cleanup; it cannot bypass the
         // join barrier and let the parent retire their captured resources.
@@ -5444,12 +5317,9 @@ class ExecutorV1 {
     // Actor tasks already belong to their actor's turn. Main depends only
     // on the tasks being joined; a runnable sibling is not a way to wake it.
     if (!act.context.actor && act.context.waitingOnTasks) {
-      const pending = new Set(act.context.waitingOnTasks);
-      for (const task of pending) {
+      for (const task of act.context.waitingOnTasks) {
         if (task.done || task.close) continue;
-        if (task.members) {
-          for (const member of task.members) pending.add(this.taskFor(member));
-        } else targets.push(task.turn?.actor ?? undefined);
+        targets.push(task.turn?.actor ?? undefined);
       }
     }
     const actors = targets.filter((target) => target !== undefined);
@@ -5915,7 +5785,7 @@ class ExecutorV1 {
       ? null
       : fault.kind === "panic"
         ? fault.message
-        : (fault.message ?? trapMessage(fault.trap));
+        : (fault.message ?? faultInfo(fault)[1]);
   }
 
   private pipeFault(act: Activation): string | null {
@@ -6306,17 +6176,14 @@ class ExecutorV1 {
   private newTask(
     budget?: ManagedBudget,
     type?: number,
-    memberBytes = 0n,
     scopeAlive = false,
   ): TaskEntry {
     const task: TaskEntry = {
       handles: new Set(),
       scopeAlive,
       budget,
-      memberBytes,
       managedType: type,
       id: this.ids.task(),
-      grouped: false,
       done: false,
       finishing: false,
       value: UNIT,
@@ -6343,26 +6210,10 @@ class ExecutorV1 {
   private releaseTaskState(task: TaskEntry): void {
     if (task.scopeAlive || task.handles.size || !this.tasks.has(task.id))
       return;
-    this.releaseRaceMembers(task);
     task.managedLease?.release();
     task.managedLease = undefined;
     this.tasks.delete(task.id);
     task.budget?.changed();
-  }
-
-  private releaseRaceMembers(task: TaskEntry): void {
-    const members = task.members;
-    if (!members) return;
-    task.members = undefined;
-    task.memberBytes = 0n;
-    task.budget?.changed();
-    for (const value of members) {
-      if (value.kind !== "task") continue;
-      const member = this.tasks.get(value.id);
-      member?.handles.delete(value);
-      this.managed.retire(value);
-      if (member) this.releaseTaskState(member);
-    }
   }
 
   private taskFor(value: VmValue): TaskEntry {
@@ -11221,15 +11072,9 @@ class ExecutorV1 {
         for (const task of group.tasks) dependencies.add(task);
       }
     }
-    for (const task of dependencies) {
-      if (task.members)
-        for (const member of task.members)
-          dependencies.add(this.taskFor(member));
-    }
     const idle = [...dependencies].every(
       (task) =>
         task.done ||
-        !!task.members ||
         (!!task.frame &&
           this.onlyObservesShutdown(task.frame.context, visiting)),
     );

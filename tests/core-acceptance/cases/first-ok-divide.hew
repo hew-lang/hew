@@ -1,0 +1,24 @@
+import std.concurrency;
+
+fn divide(d: i64) -> Result<i64, string> {
+    Result.Ok(10 / d)
+}
+
+fn main() {
+    let z = 0;
+    let outcome = scope {
+        let calls: Vec<fn[send, suspends]() -> Result<i64, string>> = [
+            move || divide(z),
+        ];
+        match concurrency.first_ok(calls) {
+            .Ok(v) => f"ok {v}",
+            .Err(_) => "err",
+        }
+    } handle failure {
+        match failure {
+            .Fault { message } => f"fault {message}",
+            .Deadline { message } => "deadline",
+        }
+    };
+    println(outcome);
+}

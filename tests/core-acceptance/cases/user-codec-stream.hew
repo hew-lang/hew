@@ -288,10 +288,10 @@ fn encoder_cancellation(with_deadline: bool) {
         started.close();
     } else {
         let sibling = output.clone();
-        assert(await race [
-            encode_until_cancel(output, item),
-            encoder_peer(started, sibling),
-        ] == 7);
+        assert(select {
+            v from encode_until_cancel(output, item) => v,
+            v from encoder_peer(started, sibling) => v,
+        } == 7);
     }
     closed.close();
     let first = audit.recv().expect("first owner");

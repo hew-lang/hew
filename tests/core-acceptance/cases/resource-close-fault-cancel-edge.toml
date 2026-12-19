@@ -1,6 +1,6 @@
 [[case]]
 id = "resource-close-fault-cancel-edge"
-intent = "A close that fails on a cancellation edge releases the cancelled frame's owner and is recorded against the cancellation; the race consumes its own cancellation marker, so the close fault is the surviving failure rather than being discarded."
+intent = "A close that fails on a cancellation edge releases the cancelled frame's owner and is recorded against the cancellation; the select consumes its own cancellation marker, so the close fault is the surviving failure rather than being discarded."
 source = "cases/resource-close-fault-cancel-edge.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60

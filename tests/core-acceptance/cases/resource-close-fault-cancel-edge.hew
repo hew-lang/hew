@@ -1,6 +1,6 @@
-// A losing race operand is cancelled while holding a resource whose close
+// A losing select operand is cancelled while holding a resource whose close
 // fails. The frame releases the operand's owner on the cancellation edge and
-// records the close fault against the cancellation. The race then consumes its
+// records the close fault against the cancellation. The select then consumes its
 // own cancellation marker, which leaves the close fault as the surviving
 // failure: a cancellation is a request, and a cleanup that genuinely failed
 // during it is not something the request answers for.
@@ -33,9 +33,9 @@ fn winner(parked: stream.Stream<i64>) -> i64 {
 fn main() {
     let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
     let (parked_tx, parked): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("parked");
-    let picked = await race [
-        winner(parked),
-        cancelled(parked_tx, gate),
-    ];
+    let picked = select {
+        v from winner(parked) => v,
+        v from cancelled(parked_tx, gate) => v,
+    };
     println(f"picked {picked}");
 }

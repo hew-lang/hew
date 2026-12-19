@@ -166,9 +166,6 @@ fn dump_op(out: &mut String, op: &crate::SemOp) {
         SemOpKind::StreamPipe { capacity } => {
             writeln!(out, "stream.pipe {capacity}").expect("write to String");
         }
-        SemOpKind::TaskRace { scope, members } => {
-            writeln!(out, "task.race #{} {:?}", scope.0, members).expect("write to String");
-        }
         SemOpKind::TaskInvoke {
             scope,
             callee,

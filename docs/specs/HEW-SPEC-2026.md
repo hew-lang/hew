@@ -4637,7 +4637,7 @@ helper. The same closure is refused wherever else a `Send` value is required:
 as a message argument, an actor field or a `T: Send` type argument.
 
 ```hew,ignore
-fn first_ok<T: Send, E: Send>(calls: Vec<fn[send, suspends]() -> Result<T, E>>) -> Result<T, Vec<E>> {
+fn first_ok<T: Send, E: Send>(consume calls: Vec<fn[send, suspends]() -> Result<T, E>>) -> Result<T, Vec<E>> {
     // forks each call; accepted because every element is `fn[send]`
 }
 ```
@@ -7530,11 +7530,13 @@ let reply = select {
 ```
 
 A first-to-finish wait lets a fast failure beat a slower success. The standard
-library's `first_ok` waits instead for the first operation that returns `Ok`:
-it starts each operation, cancels and drains the rest once one succeeds, and
-returns the last error only when every operation failed. Its operations are
-callables; they cross into concurrent tasks, so each must be `Send`, which is
-inferred from its captures (§3.8.6).
+library function `std.concurrency.first_ok` starts every operation and waits
+for the first `Ok`. It cancels and drains the remaining operations before
+returning that success. If every operation fails, it returns `Err(errors)`
+with every error in the order the operations failed. An empty vector of
+operations gives `Err([])`. A producer fault propagates through the enclosing
+scope. The callables cross into concurrent tasks, so each must be `Send`,
+which is inferred from its captures (§3.8.6).
 
 Cancellation does not retract work already dispatched to another actor or
 undo an external effect. It waits for producers and consuming cleanup to stop;
@@ -12615,7 +12617,6 @@ A row is removed when the toolchain enforces its rule.
 | A trap during a delivery records its `DeliveryStage` | [§2.1.4](#214-actor-interceptors), [§2.1.1](#211-actor-message-protocol) | `CrashInfo` has no `stage`, so a caller cannot tell a trap in an interceptor before the handler from one in the handler. |
 | A borrowed-resource blocking call has its own attribute, exclusive borrow and thread pool | [§3.9.1](#391-extern-function-declaration) | No such form exists; `#[offload]` refuses `#[opaque]` handles. |
 | Ambient deadlines for standard-library I/O; per-call `timeout:` only shortens; `deadline_remaining()` | [§4.5.1](#451-deadlines) | I/O does not draw on the caller's deadline, standard I/O calls take no `timeout:` argument, `deadline_remaining` is undefined, and the HTTP client's `set_timeout` sets one process-wide timeout. |
-| `race` is retired; the standard library provides `first_ok` | [§4.11.2](#4112-first-success-first_ok) | `race [...]` is accepted, and `first_ok` does not exist. |
 | Mailboxes are bounded by default; `mailbox unbounded` is written; queued messages and parked callers are both bounded | [§6](#6-backpressure-and-bounded-queues), [§6.1](#61-mailbox-declaration) | An actor without a `mailbox` clause has an unbounded mailbox, `mailbox unbounded` is a parse error, and parked callers are unbounded. |
 | A transport read failure is a typed error | [§6.4.4](#644-failure-disclosure-normative), [§6.4.7](#647-sockets) | A socket or file read failure traps the reading actor. |
 | One publish verb with visibility; `Node.lookup<A>` returns a handle; closing a `Publication` revokes handles | [§11](#11-distributed-computing) | `Node.register`, `Node.unregister` and `whereis<A>` (local only) are the surface, `Node.lookup` returns a `Location`, and remote handles come only from `peer.export` offers. |

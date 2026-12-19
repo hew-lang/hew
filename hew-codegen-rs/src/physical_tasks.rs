@@ -20,11 +20,6 @@ impl ModuleEmitter<'_, '_> {
                     dest,
                     output: Some(output),
                     ..
-                }
-                | PhysicalOp::TaskRace {
-                    dest,
-                    output: Some(output),
-                    ..
                 } = op
                 {
                     self.emit_value_descriptor(
@@ -509,74 +504,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.clear_owned(source)?;
         }
         self.store(dest, task)
-    }
-
-    pub(super) fn emit_task_race(
-        &self,
-        scope: TaskScopeId,
-        members: &[StorageId],
-        dest: StorageId,
-        member_slot_bytes: u64,
-    ) -> CodegenResult<()> {
-        let count = u32::try_from(members.len())
-            .map_err(|_| CodegenError::FailClosed("too many race members".into()))?;
-        let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let array = self
-            .value_emitter()
-            .entry_scratch(pointer.array_type(count).into(), "race.members")?;
-        for (index, member) in members.iter().enumerate() {
-            let slot = unsafe {
-                self.builder.build_gep(
-                    pointer,
-                    array,
-                    &[self.ctx.i64_type().const_int(index as u64, false)],
-                    "race.member",
-                )
-            }
-            .llvm_ctx("address race member")?;
-            self.builder
-                .build_store(slot, self.load(*member, "race.task")?)
-                .llvm_ctx("write race member")?;
-        }
-        let descriptor = self.task_result_descriptor(dest)?;
-        let constructor = get_or_declare_external(
-            self.llvm,
-            "hew_checked_task_race",
-            pointer.fn_type(
-                &[
-                    pointer.into(),
-                    pointer.into(),
-                    self.ctx.i32_type().into(),
-                    pointer.into(),
-                    self.ctx.i64_type().into(),
-                    pointer.into(),
-                ],
-                false,
-            ),
-        )?;
-        let group = suspend::call_value(
-            &self.builder,
-            constructor,
-            &[
-                self.task_scope_handle(scope)?.into(),
-                array.into(),
-                self.ctx
-                    .i32_type()
-                    .const_int(u64::from(count), false)
-                    .into(),
-                descriptor.into(),
-                self.ctx
-                    .i64_type()
-                    .const_int(member_slot_bytes, false)
-                    .into(),
-                self.managed_value_layout(&self.storage(dest)?.ty)?.into(),
-            ],
-            "race.group",
-        )?;
-        for member in members {
-            self.clear_owned(*member)?;
-        }
-        self.store(dest, group)
     }
 
     /// Premature frame destruction and a successful uninhabited result both

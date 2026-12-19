@@ -1699,35 +1699,21 @@ impl Parser<'_> {
                 Expr::Select { arms, timeout }
             }
             Token::Race => {
+                self.error_at_with_kind_and_hint(
+                    "`race` has been retired".into(),
+                    self.peek_span(),
+                    "use `select { value from call() => value, ... }` for first completion or `std.concurrency.first_ok` for first success",
+                    ParseDiagnosticKind::RaceRemoved,
+                );
                 self.advance();
-                let legacy = self.peek() == Some(&Token::LeftBrace);
-                let open = self.peek_span().start;
-                let (left, right) = if legacy {
-                    (Token::LeftBrace, Token::RightBrace)
-                } else {
-                    (Token::LeftBracket, Token::RightBracket)
+                // Recover through the whole operand list, including nested calls.
+                let delimiter = match self.peek() {
+                    Some(Token::LeftBracket) => crate::macro_syntax::Delimiter::Bracket,
+                    Some(Token::LeftBrace) => crate::macro_syntax::Delimiter::Brace,
+                    _ => return None,
                 };
-                self.expect(&left)?;
-                let mut branches = Vec::new();
-                while !self.at_end() && self.peek() != Some(&right) {
-                    branches.push(self.parse_expr()?);
-                    if !self.eat(&Token::Comma) {
-                        break;
-                    }
-                }
-                self.expect(&right)?;
-                if legacy {
-                    let end = self.peek_span().start;
-                    self.error_at_with_kind_and_hint(
-                        "race uses brackets and returns a task".into(),
-                        start..end,
-                        "use `await race [ ... ]` to wait for the winning result",
-                        ParseDiagnosticKind::LegacyRaceBraces,
-                    );
-                    Expr::Await(Box::new((Expr::Race(branches), open..end)))
-                } else {
-                    Expr::Race(branches)
-                }
+                self.parse_token_tree(delimiter)?;
+                Expr::Tuple(Vec::new())
             }
             Token::Yield => {
                 self.advance();

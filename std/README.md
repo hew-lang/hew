@@ -74,7 +74,7 @@ cloneable elements. Iterator adapters consume the iterator they wrap.
 - **Collections and scans** — [`std.vec`](vec.hew), [`std.arena`](arena.hew), [`std.deque`](deque.hew), [`std.iter`](iter.hew), [`std.sort`](sort/sort.hew)
 - **Deferred values** — [`std.lazy`](lazy.hew): single-owner initialization on first demand, with independent value reads
 - **Keyed memoization** — [`std.cache`](cache.hew): independent cached values, renewable TTL and bounded FIFO or LRU eviction, with explicit fallible loaders
-- **Streams and coordination** — [`std.stream`](stream.hew), [`std.semaphore`](semaphore.hew), [`std.concurrency.lifecycle`](concurrency/lifecycle.hew)
+- **Streams and coordination** — [`std.stream`](stream.hew), [`std.semaphore`](semaphore.hew), [`std.concurrency`](concurrency.hew), [`std.concurrency.lifecycle`](concurrency/lifecycle.hew)
 - **Concurrent iteration** — [`std.pipeline`](pipeline/pipeline.hew): bounded prefetch and parallel mapping with input or completion order
 - **Work across nodes** — [`std.work`](work.hew): map a source on this node and on every enrolled node that joins to help
 - **Data formats and wire protocols** — [`std.encoding.json`](encoding/json/json.hew), [`std.encoding.yaml`](encoding/yaml/yaml.hew), [`std.encoding.toml`](encoding/toml/toml.hew), [`std.encoding.csv`](encoding/csv/csv.hew), [`std.encoding.xml`](encoding/xml/xml.hew)
@@ -176,6 +176,7 @@ Every shipped module under `std/` should appear here.
 | [`pipeline`](pipeline/pipeline.hew)      | `std.pipeline`              | Bounded prefetch and parallel map over owned iterators                   |
 | [`work`](work.hew)                       | `std.work`                  | Parallel map shared with helper nodes that join while it runs            |
 | [`semaphore`](semaphore.hew)             | `std.semaphore`             | Counting semaphore for concurrency control                               |
+| [`concurrency`](concurrency.hew)         | `std.concurrency`           | Structured waits over sendable operations                                |
 | [`lifecycle`](concurrency/lifecycle.hew) | `std.concurrency.lifecycle` | Generic resource-service lifecycle state machine                         |
 | [`link_monitor`](link_monitor.hew)       | `std.link_monitor`          | Actor monitor handles and partition policies                             |
 | [`toggle`](machines/toggle.hew)          | `std.machines.toggle`       | Minimal reusable two-state machine                                       |

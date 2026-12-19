@@ -278,7 +278,7 @@
         {
           "comment": "Control flow",
           "name": "keyword.control.hew",
-          "match": "\\b(after|await|break|continue|defer|else|for|if|in|loop|match|race|return|scope|select|while|yield)\\b"
+          "match": "\\b(after|await|break|continue|defer|else|for|if|in|loop|match|return|scope|select|while|yield)\\b"
         },
         {
           "comment": "Declarations",
@@ -313,7 +313,7 @@
         {
           "comment": "Other keywords",
           "name": "keyword.other.hew",
-          "match": "\\b(dyn|is|unsafe)\\b"
+          "match": "\\b(dyn|is|race|unsafe)\\b"
         },
         {
           "comment": "Boolean literals",

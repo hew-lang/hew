@@ -2,14 +2,14 @@ fn ready() -> i64 {
     7
 }
 
-#[max_heap(56)]
+#[max_heap(32)]
 actor Enough {
     receive fn run() -> i64 {
         scope {
-            let answer = await race [
-                ready(),
-                ready(),
-            ];
+            let answer = select {
+                v from ready() => v,
+                v from ready() => v,
+            };
             var values: Vec<i64> = Vec.new();
             values.push(1);
             assert(values.len() == 1);
@@ -18,26 +18,26 @@ actor Enough {
     }
 }
 
-#[max_heap(55)]
+#[max_heap(31)]
 actor Small {
     receive fn run() -> i64 {
         scope {
-            await race [
-                ready(),
-                ready(),
-            ]
+            select {
+                v from ready() => v,
+                v from ready() => v,
+            }
         }
     }
 }
 
 fn main() -> i64 {
     let enough = spawn Enough;
-    println(enough.run().expect("race fits"));
+    println(enough.run().expect("select fits"));
     stop(enough);
     stopped(enough);
     let small = spawn Small;
     match small.run() {
-        .Err(.Trapped(_)) => println("race limit"),
+        .Err(.Trapped(_)) => println("select limit"),
         _ => return 2,
     }
     stopped(small);

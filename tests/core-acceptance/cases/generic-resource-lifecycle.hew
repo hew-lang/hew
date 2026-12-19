@@ -49,6 +49,9 @@ fn main() {
     };
     let (_hold, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
     let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ready");
-    let picked = await race [winner(started), cancelled(ready, gate)];
+    let picked = select {
+        v from winner(started) => v,
+        v from cancelled(ready, gate) => v,
+    };
     println(f"picked {picked}");
 }

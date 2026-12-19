@@ -701,7 +701,7 @@ fn collect_inlay_hints_from_expr_inner(
                 collect_inlay_hints_from_expr(source, &expr.0, tc, index, hints);
             }
         }
-        Expr::Tuple(exprs) | Expr::Race(exprs) => {
+        Expr::Tuple(exprs) => {
             for expr in exprs {
                 collect_inlay_hints_from_expr(source, &expr.0, tc, index, hints);
             }

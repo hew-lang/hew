@@ -23,9 +23,16 @@ fn joined() -> i64 fails string {
 }
 
 fn failed_group() -> i64 fails string {
-    await race [
-        failure(),
-    ]?
+    (select {
+        v from failure() => v,
+    })?
+}
+
+fn quickest() -> i64 {
+    select {
+        v from ready() => v,
+        v from pending() => v,
+    }
 }
 
 fn notify(done: stream.Sink<i64>) -> i64 {
@@ -37,25 +44,17 @@ fn main() {
     let (done, notified): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
     let completed = fork notify(done);
     println(notified.recv().expect("completed notification"));
-    let group = race [
-        completed,
-        pending(),
-    ];
     println("created");
-    println(await group);
-    let nested = race [
-        race [
-            ready(),
-            pending(),
-        ],
-        pending(),
-    ];
-    println(await nested);
+    println(select {
+        v from completed => v,
+        v from pending() => v,
+    });
+    println(select {
+        v from quickest() => v,
+        v from pending() => v,
+    });
     scope {
-        let _ = race [
-            ready(),
-            pending(),
-        ];
+        fork quickest();
         println("background");
     };
     println("joined");

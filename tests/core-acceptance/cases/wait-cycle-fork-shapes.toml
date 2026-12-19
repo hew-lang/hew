@@ -1,6 +1,6 @@
 [[case]]
 id = "wait-cycle-fork-shapes"
-intent = "On the deterministic driver, a wait cycle is reported through every way a handler waits on its own tasks: nested forks, a scope, an unawaited fork, a selection and a race."
+intent = "On the deterministic driver, a wait cycle is reported through every way a handler waits on its own tasks: nested forks, a scope, an unawaited fork, a task selection and competing calls."
 source = "cases/wait-cycle-fork-shapes.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

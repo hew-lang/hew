@@ -280,7 +280,6 @@ fn eval_inner_inner(
         | Expr::MethodCall { .. }
         | Expr::StructInit { .. }
         | Expr::Select { .. }
-        | Expr::Race(_)
         | Expr::UnsafeBlock(_)
         | Expr::Yield(_)
         | Expr::Return(_)

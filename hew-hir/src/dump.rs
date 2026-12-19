@@ -605,12 +605,6 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
             writeln!(out, "{pad}  field-access .{field}").expect("write to string");
             dump_expr(defs, out, object, indent + 4);
         }
-        HirExprKind::TaskRace { members, .. } => {
-            writeln!(out, "{pad}  task-race").expect("write to string");
-            for member in members {
-                dump_expr(defs, out, member, indent + 4);
-            }
-        }
 
         HirExprKind::Scope { body, .. } => {
             writeln!(out, "{pad}  scope scope={}", body.scope).expect("write to string");

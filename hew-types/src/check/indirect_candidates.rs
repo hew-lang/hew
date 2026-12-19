@@ -123,7 +123,7 @@ impl Checker {
         self.expression_value_candidates.get(key).cloned()
     }
 
-    fn generator_vector_operation(
+    fn vector_runtime_op(
         &self,
         receiver: &Spanned<Expr>,
         key: &SpanKey,
@@ -131,7 +131,7 @@ impl Checker {
         let receiver = self
             .expr_types
             .get(&SpanKey::in_module(&receiver.1, self.current_module_idx))?;
-        if !receiver.contains_generator() {
+        if !Self::type_may_carry_value_candidates(&self.subst.resolve(receiver)) {
             return None;
         }
         let family = match self.selected_callable_target_at(key)? {
@@ -145,57 +145,61 @@ impl Checker {
         }
     }
 
-    fn vector_element_source(&self, receiver: &Spanned<Expr>, key: &SpanKey) -> bool {
-        use crate::{BuiltinType, VecValueOp};
-        matches!(
-            self.generator_vector_operation(receiver, key),
-            Some(
-                VecValueOp::Pop
-                    | VecValueOp::Remove
-                    | VecValueOp::Get
-                    | VecValueOp::GetBorrow
-                    | VecValueOp::Index
-                    | VecValueOp::IndexBorrow
-            )
-        ) || (self
-            .expr_types
-            .get(key)
-            .is_some_and(|ty| ty.named_builtin() == Some(BuiltinType::VecIter))
-            && self
-                .expr_types
-                .get(&SpanKey::in_module(&receiver.1, self.current_module_idx))
-                .is_some_and(|ty| {
-                    ty.named_builtin() == Some(BuiltinType::Vec) && ty.contains_generator()
-                }))
-    }
-
-    /// A runtime vector operation has no source body for `CallWriteback` to
-    /// resolve. Keep every possible remaining producer and join new elements.
-    fn record_generator_vector_update(
-        &mut self,
-        receiver: &Spanned<Expr>,
-        site: &SpanKey,
-        arguments: &[CallableDispatchActual],
-    ) {
+    fn vector_origins(
+        &self,
+        expr: &Expr,
+        span: &Span,
+        key: &SpanKey,
+    ) -> Option<IndirectCallCandidates> {
         use crate::VecValueOp;
-        let Some(operation) = self.generator_vector_operation(receiver, site) else {
-            return;
-        };
-        let mut sources = self.callable_candidates_for_expr(&receiver.0, &receiver.1);
-        match operation {
-            VecValueOp::Pop | VecValueOp::Remove | VecValueOp::Swap => {}
-            VecValueOp::Push | VecValueOp::Set | VecValueOp::Append => {
-                let Some(element) = arguments.last() else {
-                    return;
-                };
-                sources.join(element.candidates.clone());
+        match expr {
+            Expr::Array(values) => Some(IndirectCallCandidates::sequence(
+                values
+                    .iter()
+                    .map(|item| {
+                        let value = item.expr();
+                        let source = self.callable_candidates_for_expr(&value.0, &value.1);
+                        match item {
+                            hew_parser::ast::ArrayElement::Value(_) => source,
+                            hew_parser::ast::ArrayElement::Spread(_) => source.sequence_item(),
+                        }
+                    })
+                    .collect(),
+            )),
+            Expr::Call { .. } | Expr::MethodCall { .. }
+                if matches!(
+                    self.selected_callable_target(span),
+                    Some(CallTarget::Runtime(crate::RuntimeCallFamily::VecNew))
+                ) =>
+            {
+                Some(IndirectCallCandidates::sequence(Vec::new()))
             }
-            VecValueOp::Clear => sources = IndirectCallCandidates::sequence(Vec::new()),
-            _ => return,
+            Expr::MethodCall { receiver, .. }
+                if self.vector_method(key) == Some(crate::VecMethod::Clone) =>
+            {
+                Some(self.callable_candidates_for_expr(&receiver.0, &receiver.1))
+            }
+            Expr::MethodCall { receiver, .. }
+            | Expr::Index {
+                object: receiver, ..
+            } => match self.vector_runtime_op(receiver, key)? {
+                VecValueOp::Pop
+                | VecValueOp::Remove
+                | VecValueOp::Index
+                | VecValueOp::IndexBorrow => Some(
+                    self.callable_candidates_for_expr(&receiver.0, &receiver.1)
+                        .sequence_item(),
+                ),
+                VecValueOp::Get | VecValueOp::GetBorrow => {
+                    Some(IndirectCallCandidates::sequence(vec![self
+                        .callable_candidates_for_expr(&receiver.0, &receiver.1)
+                        .sequence_item()]))
+                }
+                _ => None,
+            },
+            _ => None,
         }
-        self.replace_place_value_candidates(receiver, sources);
     }
-
     fn unerased_value_candidates(&self, expr: &Expr, span: &Span) -> IndirectCallCandidates {
         let key = SpanKey::in_module(span, self.current_module_idx);
         if let Some(candidates) =
@@ -204,17 +208,17 @@ impl Checker {
             return candidates;
         }
 
+        if let Some(candidates) = self.vector_origins(expr, span, &key) {
+            return candidates;
+        }
         match expr {
-            Expr::ForkChild { .. } | Expr::ForkBlock { .. } | Expr::Race(_) => {
+            Expr::ForkChild { .. } | Expr::ForkBlock { .. } => {
                 IndirectCallCandidates::single(CallableCandidate::TaskProducer(key))
             }
             Expr::Await(value) => self
                 .callable_candidates_for_expr(&value.0, &value.1)
                 .task_results(),
             Expr::Tuple(values) => self.callable_sequence_candidates(values.iter()),
-            Expr::Array(values) => self.callable_sequence_candidates(
-                values.iter().map(hew_parser::ast::ArrayElement::expr),
-            ),
             Expr::Spawn { .. } | Expr::StructInit { .. } => {
                 IndirectCallCandidates::single(CallableCandidate::Aggregate(key))
             }
@@ -259,12 +263,6 @@ impl Checker {
                     ) =>
             {
                 self.callable_sequence_candidates(args.iter().map(CallArg::expr))
-            }
-            Expr::MethodCall { receiver, .. }
-            | Expr::Index {
-                object: receiver, ..
-            } if self.vector_element_source(receiver, &key) => {
-                self.callable_candidates_for_expr(&receiver.0, &receiver.1)
             }
             Expr::Call { .. } | Expr::MethodCall { .. } | Expr::Index { .. }
                 if !matches!(expr, Expr::Index { .. })
@@ -412,6 +410,49 @@ impl Checker {
         )
     }
 
+    /// Project through the checked cursor's vector field so both `iter()` and
+    /// `into_iter()` retain the actual caller's element origins.
+    pub(super) fn iteration_sources(
+        &self,
+        iterable: &Spanned<Expr>,
+    ) -> Option<IndirectCallCandidates> {
+        let key = SpanKey::in_module(&iterable.1, self.current_module_idx);
+        let ty = self.normalize_for_use(self.expr_types.get(&key)?);
+        let source = || self.callable_candidates_for_expr(&iterable.0, &iterable.1);
+        match &ty {
+            crate::Ty::Named {
+                head: crate::TypeHead::Builtin(crate::BuiltinType::Vec),
+                ..
+            }
+            | crate::Ty::Array(..)
+                if Self::type_may_carry_value_candidates(&ty) =>
+            {
+                Some(source().sequence_item())
+            }
+            crate::Ty::Named { head, args }
+                if *head == crate::KnownDecl::VecIter.head()
+                    && args.iter().any(Self::type_may_carry_value_candidates) =>
+            {
+                let definition = self.head_type_def(*head)?;
+                let index = definition.field_order.iter().position(|name| {
+                    matches!(
+                        definition.fields.get(name),
+                        Some(crate::Ty::Named {
+                            head: crate::TypeHead::Builtin(crate::BuiltinType::Vec),
+                            ..
+                        })
+                    )
+                })?;
+                Some(
+                    source()
+                        .project_member(head.declaration(&self.defs), index)
+                        .sequence_item(),
+                )
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn record_binding_value_candidates(
         &mut self,
         name: Ident,
@@ -533,6 +574,11 @@ impl Checker {
                 }
                 None => {}
             },
+            Expr::Index { object, .. } => {
+                let mut base = self.current_place_value_candidates(object);
+                base.join(IndirectCallCandidates::sequence(vec![candidates]));
+                self.replace_place_value_candidates(object, base);
+            }
             _ => {}
         }
     }
@@ -709,6 +755,42 @@ impl Checker {
         actuals
     }
 
+    fn vector_method(&self, key: &SpanKey) -> Option<crate::VecMethod> {
+        match self.resolved_calls.get(key)?.method_target.family {
+            crate::MethodTargetFamily::Vec(method) => Some(method),
+            _ => None,
+        }
+    }
+
+    /// A runtime vector operation has no source body for `CallWriteback` to
+    /// resolve. Retain every possible element across writes and removals so
+    /// subsequent reads and iterations observe the union, even on a loop back
+    /// edge.
+    fn record_vector_write(
+        &mut self,
+        key: &SpanKey,
+        receiver: &Spanned<Expr>,
+        args: &[CallableDispatchActual],
+    ) {
+        use crate::VecValueOp;
+        let Some(operation) = self.vector_runtime_op(receiver, key) else {
+            return;
+        };
+        let mut candidates = self.callable_candidates_for_expr(&receiver.0, &receiver.1);
+        match (operation, args) {
+            (VecValueOp::Pop | VecValueOp::Remove | VecValueOp::Swap, _) => {}
+            (VecValueOp::Push, [item]) | (VecValueOp::Set, [_, item]) => {
+                candidates.join(IndirectCallCandidates::sequence(vec![item
+                    .candidates
+                    .clone()]));
+            }
+            (VecValueOp::Append, [other]) => candidates.join(other.candidates.clone()),
+            (VecValueOp::Clear, _) => candidates = IndirectCallCandidates::sequence(Vec::new()),
+            _ => return,
+        }
+        self.replace_place_value_candidates(receiver, candidates);
+    }
+
     fn record_callback_sites(&mut self, key: &SpanKey, args: &[CallArg]) {
         let slots = self.call_argument_slots.get(key);
         for (index, arg) in args.iter().enumerate() {
@@ -750,10 +832,10 @@ impl Checker {
             )
         });
         let arguments = self.call_argument_value_sources(args, &key);
-        if let Some(receiver) = receiver {
-            self.record_generator_vector_update(receiver, &key, &arguments);
-        }
         self.record_callback_sites(&key, args);
+        if let Some(receiver) = receiver {
+            self.record_vector_write(&key, receiver, &arguments);
+        }
         let generator = matches!(
             self.method_call_rewrites.get(&key),
             Some(MethodCallRewrite::GeneratorNext { .. })

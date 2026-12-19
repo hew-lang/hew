@@ -5887,6 +5887,21 @@ fn foreign_item_is_rejected() {
 }
 
 #[test]
+fn retired_race_guides_both_spellings_to_select_and_first_ok() {
+    for form in ["race [ready()]", "race { ready() }"] {
+        let result = parse(&format!("fn main() {{ println(await {form}); }}"));
+        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+        let error = result
+            .errors
+            .iter()
+            .find(|error| error.kind == ParseDiagnosticKind::RaceRemoved)
+            .expect("retirement diagnostic");
+        let hint = error.hint.as_deref().expect("migration guidance");
+        assert!(hint.contains("select") && hint.contains("std.concurrency.first_ok"));
+    }
+}
+
+#[test]
 fn race_is_still_a_reserved_word() {
     let result = crate::parse("fn main() { let race = 1; }");
     assert!(

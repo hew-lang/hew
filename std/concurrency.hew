@@ -1,0 +1,49 @@
+//! Structured waits over sendable operations.
+
+import std.stream;
+
+/// Start every operation and return the first success after draining the rest.
+/// If none succeeds, return every error in completion order, or an empty vector
+/// for an empty input. A task fault propagates through the enclosing scope.
+pub fn first_ok<T: Send, E: Send>(consume calls: Vec<fn[send, suspends]() -> Result<T, E>>) -> Result<T, Vec<E>> {
+    let count = calls.len();
+    if calls.is_empty() {
+        return .Err(Vec.new());
+    }
+    let (output, input): (stream.Sink<Result<T, E>>, stream.Stream<Result<T, E>>) = stream.pipe(count).expect("results");
+    let (ready, started): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("launch");
+    let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("gate");
+    select {
+        value from launch(calls, output, ready, gate) => value,
+        value from collect_results(input, started) => value,
+    }
+}
+
+fn produce<T: Send, E: Send>(consume call: fn[send, suspends]() -> Result<T, E>, output: stream.Sink<Result<T, E>>) {
+    let _ = output.send(call());
+}
+
+fn launch<T: Send, E: Send>(consume calls: Vec<fn[send, suspends]() -> Result<T, E>>, output: stream.Sink<Result<T, E>>, ready: stream.Sink<i64>, gate: stream.Stream<i64>) -> Result<T, Vec<E>> {
+    scope {
+        let count = calls.len();
+        for call in calls.into_iter() {
+            fork produce(call, output.clone());
+        }
+        ready.send(count).expect("collector");
+        // Keep the producer scope live until select cancels and joins it.
+        gate.recv();
+        panic("first_ok gate closed")
+    }
+}
+
+fn collect_results<T: Send, E: Send>(input: stream.Stream<Result<T, E>>, started: stream.Stream<i64>) -> Result<T, Vec<E>> {
+    let count = started.recv().expect("launch");
+    var errors: Vec<E> = Vec.new();
+    while errors.len() < count {
+        match input.recv().expect("result") {
+            .Ok(value) => return .Ok(value),
+            .Err(error) => errors.push(error),
+        }
+    }
+    .Err(errors)
+}

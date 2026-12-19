@@ -1,6 +1,6 @@
 [[case]]
 id = "resource-close-task-results"
-intent = "Unclaimed scope results, unused await results and a race winner finish authored close before their enclosing continuation resumes."
+intent = "Unclaimed scope results, unused await results and a select winner finish authored close before their enclosing continuation resumes."
 source = "cases/resource-close-task-results.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 20
@@ -9,5 +9,5 @@ timeout_seconds = 20
 HEW_WORKERS = "1"
 
 [case.expected]
-stdout = "closed 1\nunclaimed done\nclosed 2\nunused await done\nclosed 3\nrace done\n"
+stdout = "closed 1\nunclaimed done\nclosed 2\nunused await done\nclosed 3\nselect done\n"
 exit = 0

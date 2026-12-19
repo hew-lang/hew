@@ -296,11 +296,30 @@ pub enum CheckedForLoopKind {
     Sequence {
         length: crate::RuntimeCallFamily,
         borrowed: bool,
+        /// The loop borrows the receiver of a direct `Vec.iter()` call.
+        iter_receiver: bool,
     },
     Stream,
     Generator,
     Iterator(Box<CheckedIteratorLoop>),
     Diverges,
+}
+
+impl CheckedForLoopKind {
+    pub(super) fn sequence(
+        item: Ty,
+        length: crate::RuntimeCallFamily,
+        borrowed: bool,
+    ) -> (Ty, Self) {
+        (
+            item,
+            Self::Sequence {
+                length,
+                borrowed,
+                iter_receiver: false,
+            },
+        )
+    }
 }
 
 /// The ordinary trait calls a checked iterable requires.
@@ -427,12 +446,6 @@ pub enum VecIterationMode {
     Borrow,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RaceOperandKind {
-    Invocation,
-    Task,
-}
-
 /// Result of type-checking a program.
 #[derive(Debug, Clone, Default)]
 pub struct TypeCheckOutput {
@@ -461,7 +474,6 @@ pub struct TypeCheckOutput {
     /// Ordinary checked program produced by machine normalization, when present.
     pub normalized_program: Option<std::sync::Arc<super::machine_normalize::NormalizedProgram>>,
     pub select_sources: HashMap<SpanKey, Vec<CheckedSelectSource>>,
-    pub race_operands: HashMap<SpanKey, Vec<RaceOperandKind>>,
     pub task_scope_results: HashSet<SpanKey>,
     pub task_result_lifetimes: HashSet<SpanKey>,
     /// Checked local recovery semantics; HIR must consume this fact.
@@ -1132,6 +1144,9 @@ pub enum CallableCandidate {
     TaskProducer(SpanKey),
     TaskResult(Box<CallableCandidate>),
     Sequence(Vec<IndirectCallCandidates>),
+    /// Any one element yielded by iteration, with the remaining projections
+    /// applied separately to each possible element.
+    SequenceItem(Box<Self>),
     Element {
         receiver: Box<CallableCandidate>,
         index: usize,
@@ -1234,6 +1249,7 @@ impl CallableCandidate {
             Self::AnyMember(_) => MAX_PROJECTION_DEPTH.min(limit),
             Self::Field { receiver, .. }
             | Self::Element { receiver, .. }
+            | Self::SequenceItem(receiver)
             | Self::TaskResult(receiver) => 1 + receiver.nesting_depth_capped(limit - 1),
             Self::Erasure { value, .. } => 1 + value.max_nesting_depth_capped(limit - 1),
             Self::Sequence(items) => {
@@ -1269,6 +1285,7 @@ impl CallableCandidate {
             Self::AnyMember(_) => out.push_unique(self.clone()),
             Self::Field { receiver, .. }
             | Self::Element { receiver, .. }
+            | Self::SequenceItem(receiver)
             | Self::TaskResult(receiver) => receiver.widen_to_any_member(out),
             Self::Erasure { value, .. } => value.widen_into(out),
             Self::Sequence(items) => {
@@ -1364,6 +1381,10 @@ impl IndirectCallCandidates {
         } else {
             Self::single(CallableCandidate::Sequence(values))
         }
+    }
+
+    pub(super) fn sequence_item(&self) -> Self {
+        self.project(|receiver| CallableCandidate::SequenceItem(Box::new(receiver)))
     }
 
     pub(super) fn task_results(self) -> Self {
@@ -4255,7 +4276,6 @@ pub struct Checker {
     /// What the generator body being checked can hold at its suspensions.
     pub(super) generator_frame: Option<super::generator_send::GeneratorFrameScan>,
     pub(super) select_sources: HashMap<SpanKey, Vec<CheckedSelectSource>>,
-    pub(super) race_operands: HashMap<SpanKey, Vec<RaceOperandKind>>,
     pub(super) task_lifetimes: super::task_lifetimes::TaskLifetimes,
     /// Per-closure escape classification keyed by closure literal span.
     /// Moved into `TypeCheckOutput::closure_escape_facts` at `check_program` exit.
@@ -4432,6 +4452,9 @@ pub struct Checker {
     /// exempt from the shadowing lints, except over an actor state field —
     /// see `check_shadowing`.
     pub(super) in_for_binding: bool,
+    /// Only the outer method call in a loop header can lend its receiver
+    /// directly to that loop. Nested calls still construct real cursors.
+    pub(super) direct_for_iterable: Option<SpanKey>,
     /// Record-pattern normal forms accumulated while checking.
     pub(super) pending_pattern_plans: HashMap<SpanKey, PatternPlan>,
     /// Invalid record patterns never publish a plan; this set prevents recovery
@@ -5062,7 +5085,6 @@ impl Checker {
             generator_frame_sources: HashMap::new(),
             generator_frame: None,
             select_sources: HashMap::new(),
-            race_operands: HashMap::new(),
             task_lifetimes: super::task_lifetimes::TaskLifetimes::default(),
             closure_escape_facts: HashMap::new(),
             constructor_signatures: HashMap::new(),
@@ -5093,6 +5115,7 @@ impl Checker {
             call_graph: HashMap::new(),
             current_function: None,
             in_for_binding: false,
+            direct_for_iterable: None,
             pending_pattern_plans: HashMap::new(),
             invalid_pattern_plan_spans: HashSet::new(),
             in_receive_fn: false,

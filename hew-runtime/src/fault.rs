@@ -842,7 +842,7 @@ pub unsafe extern "C" fn hew_fault_finish_cleanup(fault: *mut HewFault) -> *mut 
     Box::into_raw(fault)
 }
 
-/// Remove only the race's own cancellation marker. Ordinary cancellation,
+/// Remove only the select's own cancellation marker. Ordinary cancellation,
 /// deadlines and cleanup diagnostics retain their original order and ownership.
 ///
 /// # Safety

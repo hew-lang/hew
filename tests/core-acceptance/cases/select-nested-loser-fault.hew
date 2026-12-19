@@ -1,0 +1,38 @@
+import std.stream;
+
+fn loser(ready: stream.Sink<i64>, gate: stream.Stream<i64>) {
+    defer panic("loser cleanup fault");
+    ready.send(1).expect("started");
+    gate.recv();
+}
+
+fn launcher(consume ready: stream.Sink<i64>, consume gate: stream.Stream<i64>, hold: stream.Stream<i64>) -> i64 {
+    scope {
+        fork loser(ready, gate);
+        hold.recv();
+        panic("gate closed")
+    }
+}
+
+fn winner(started: stream.Stream<i64>) -> i64 {
+    started.recv().expect("started")
+}
+
+fn main() {
+    let (ready, started): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("start");
+    let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("gate");
+    let (_park, wait): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("wait");
+    let outcome = scope {
+        let result = select {
+            v from launcher(ready, gate, wait) => v,
+            v from winner(started) => v,
+        };
+        f"ok {result}"
+    } handle failure {
+        match failure {
+            .Fault { message } => f"fault {message}",
+            .Deadline { message } => "deadline",
+        }
+    };
+    println(outcome);
+}

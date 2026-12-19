@@ -1,6 +1,6 @@
 [[case]]
 id = "compute-safepoints-deterministic"
-intent = "One worker schedules a queued peer during a plain compute loop and recursive call tree, cancels both race losers, and runs deferred helper loops and owned cleanup exactly once."
+intent = "One worker schedules a queued peer during a plain compute loop and recursive call tree, cancels both select losers, and runs deferred helper loops and owned cleanup exactly once."
 source = "cases/compute-safepoints.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

@@ -1,6 +1,6 @@
 [[case]]
 id = "compute-close-safepoints"
-intent = "On the deterministic FIFO driver, explicit and implicit authored close calls yield from a nested compute helper to the queued peer, then complete exactly once despite cancellation of their losing race operand."
+intent = "On the deterministic FIFO driver, explicit and implicit authored close calls yield from a nested compute helper to the queued peer, then complete exactly once despite cancellation of their losing select operand."
 source = "cases/compute-close-safepoints.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

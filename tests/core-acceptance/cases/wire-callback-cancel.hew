@@ -26,9 +26,9 @@ fn winner() -> i64 {
 }
 
 fn main() {
-    let value = await race [
-        decode(),
-        winner(),
-    ];
+    let value = select {
+        v from decode() => v,
+        v from winner() => v,
+    };
     println(value);
 }

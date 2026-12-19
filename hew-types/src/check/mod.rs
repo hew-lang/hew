@@ -69,7 +69,6 @@ mod lints;
 mod literals;
 /// The one exhaustive AST walk, shared with tools that rewrite source.
 pub use lints::{walk_block, walk_expr, NodeVisitor};
-mod race;
 mod task_lifetimes;
 pub use self::lints::{directive_suppresses, LintId, LintLevel, LintLevels, LintSources};
 mod machine_control;
@@ -128,13 +127,12 @@ pub use self::types::{
     MethodCallRewrite, OpaqueResourceCandidateGraph, OpaqueResourceLifecycleCandidate,
     OpaqueResourceLifecycleConflict, OpaqueResourceLifecycleConflictKind, ParamBounds, PatternKind,
     PatternPlan, PayloadBinding, PayloadLiteralPattern, PayloadVariantPattern, PlanField, PlanSub,
-    RaceOperandKind, RcIntrinsicOp, ReceiverObligation, ReceiverUpdate, RecoveryKind,
-    ResolvedTraitDefault, ResultReturnKind, ScrutineeRead, SpanKey, SpawnSlot, StackHint,
-    StructuralWitness, SupervisorRestartBudget, TestEntryPlan, TraitRef, TryConversionKind,
-    TryWidthCastLowering, TypeAliasDef, TypeCheckOutput, TypeDef, TypeDefKind, TypeDefView,
-    UserComparisonDispatch, VariantConstructorField, VariantConstructorPlan,
-    VariantConstructorValue, VariantDef, VariantMatch, VecHigherOrderOp, WidthCastKind,
-    WidthCastLowering, WritableIndex,
+    RcIntrinsicOp, ReceiverObligation, ReceiverUpdate, RecoveryKind, ResolvedTraitDefault,
+    ResultReturnKind, ScrutineeRead, SpanKey, SpawnSlot, StackHint, StructuralWitness,
+    SupervisorRestartBudget, TestEntryPlan, TraitRef, TryConversionKind, TryWidthCastLowering,
+    TypeAliasDef, TypeCheckOutput, TypeDef, TypeDefKind, TypeDefView, UserComparisonDispatch,
+    VariantConstructorField, VariantConstructorPlan, VariantConstructorValue, VariantDef,
+    VariantMatch, VecHigherOrderOp, WidthCastKind, WidthCastLowering, WritableIndex,
 };
 use self::util::{
     collect_unresolved_inference_vars, first_infer_span_in_extern_fn,
@@ -3305,7 +3303,6 @@ impl Checker {
             generator_frame_sources: self.generator_frame_sources.clone(),
             generator_frame: self.generator_frame.clone(),
             select_sources: self.select_sources.clone(),
-            race_operands: self.race_operands.clone(),
             task_lifetimes: self.task_lifetimes.clone(),
             closure_escape_facts: self.closure_escape_facts.clone(),
             constructor_signatures: self.constructor_signatures.clone(),
@@ -3336,6 +3333,7 @@ impl Checker {
             call_graph: self.call_graph.clone(),
             current_function: self.current_function.clone(),
             in_for_binding: self.in_for_binding.clone(),
+            direct_for_iterable: self.direct_for_iterable.clone(),
             pending_pattern_plans: self.pending_pattern_plans.clone(),
             invalid_pattern_plan_spans: self.invalid_pattern_plan_spans.clone(),
             in_receive_fn: self.in_receive_fn.clone(),
@@ -4309,7 +4307,6 @@ impl Checker {
             resolved_binding_types,
             normalized_program: normalized_program.clone(),
             select_sources: std::mem::take(&mut self.select_sources),
-            race_operands: std::mem::take(&mut self.race_operands),
             task_scope_results: std::mem::take(&mut self.task_lifetimes.scope_results),
             task_result_lifetimes: self.task_lifetimes.checked_results(),
             suspension_effects,
@@ -5470,16 +5467,6 @@ impl Checker {
                         &t.body.1,
                         in_fork,
                         AnonContext::Other,
-                    );
-                }
-            }
-            Expr::Race(items) => {
-                for (e, s) in items {
-                    self.classify_escapes_in_expr(
-                        e,
-                        s,
-                        in_fork || matches!(expr, Expr::Race(_)),
-                        AnonContext::PassedToHigherOrder,
                     );
                 }
             }

@@ -202,31 +202,6 @@ fn main() -> i64 {
 }
 
 #[test]
-fn target_coroutine_unsupported_rejects_race_expr() {
-    let source = r"fn left() -> i64 { 1 }
-fn right() -> i64 { 2 }
-
-fn main() -> i64 {
-    await race [left(), right()]
-}
-";
-    let output = lower(source, TargetArch::Other);
-    assert!(
-        output.diagnostics.iter().any(|d| matches!(
-            d.kind,
-            HirDiagnosticKind::TargetCoroutineUnsupported { ref construct, .. }
-                if construct == "race expr"
-        )),
-        "Expected TargetCoroutineUnsupported for race expr, got: {:?}",
-        output.diagnostics
-    );
-    assert!(
-        output.into_result().is_err(),
-        "into_result() should fail with unsupported target gate"
-    );
-}
-
-#[test]
 fn target_coroutine_unsupported_rejects_gen_expr_and_gen_fn() {
     for source in [
         "fn main() { let g = gen { yield 1; }; }",
@@ -250,7 +225,7 @@ fn target_coroutine_unsupported_rejects_gen_expr_and_gen_fn() {
 }
 
 #[test]
-fn wasm32_target_accepts_select_race_and_generators() {
+fn wasm32_target_accepts_select_calls_and_generators() {
     let source = r"fn left() -> i64 { 1 }
 fn right() -> i64 { 2 }
 gen fn nums() -> i64 { yield 1; }
@@ -261,10 +236,10 @@ fn main() -> i64 {
         value from task => value,
         after 5ms => 0,
     };
-    let raced = await race [left(), right()];
+    let called = select { v from left() => v, v from right() => v };
     let _g = gen { yield 2; };
     let _f = nums();
-    selected + raced
+    selected + called
 }
 ";
     let output = lower(source, TargetArch::Wasm32);
@@ -273,10 +248,10 @@ fn main() -> i64 {
             .diagnostics
             .iter()
             .any(|d| matches!(d.kind, HirDiagnosticKind::TargetCoroutineUnsupported { .. })),
-        "wasm32 should admit select, race, and generator coroutines; got: {:?}",
+        "wasm32 should admit select calls and generator coroutines; got: {:?}",
         output.diagnostics
     );
     output
         .into_result()
-        .expect("wasm32 should lower select, race, and generators cleanly");
+        .expect("wasm32 should lower select calls and generators cleanly");
 }

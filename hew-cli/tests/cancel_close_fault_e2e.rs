@@ -127,46 +127,51 @@ fn main() {
 }
 
 #[test]
-fn cancelled_race_loser_with_clean_close_exits_zero() {
+fn cancelled_select_loser_with_clean_close_exits_zero() {
     require_codegen();
-    let source = r#"#[resource]
+    let source = r#"import std.stream;
+
+#[resource]
 type CleanGuard {
     id: i64;
 }
 
 impl CleanGuard {
     fn close(consume self) {
-        println("RACE_CLEAN_CLOSE");
+        println("SELECT_CLEAN_CLOSE");
     }
 }
 
-fn slow_loser() -> i64 {
+fn slow_loser(start: stream.Sink<i64>, gate: stream.Stream<i64>) -> i64 {
     let _guard = CleanGuard { id: 1 };
-    sleep(10s);
+    start.send(1).expect("started");
+    gate.recv();
     0
 }
 
-fn fast_winner() -> i64 {
-    sleep(10ms);
+fn fast_winner(started: stream.Stream<i64>) -> i64 {
+    started.recv().expect("started");
     7
 }
 
 fn main() {
-    let value = await race [
-        slow_loser(),
-        fast_winner(),
-    ];
+    let (start, started): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("start");
+    let (_hold, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(0).expect("gate");
+    let value = select {
+        v from slow_loser(start, gate) => v,
+        v from fast_winner(started) => v,
+    };
     println(value);
 }
 "#;
     for opt in ["0", "2"] {
-        let (code, stdout, stderr) = run_case("clean_race_cancel", source, opt);
+        let (code, stdout, stderr) = run_case("clean_select_cancel", source, opt);
         assert_eq!(
             code,
             Some(0),
-            "pure race cancellation with clean close must exit 0 at O{opt}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            "pure select cancellation with clean close must exit 0 at O{opt}\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
-        assert_eq!(stdout, "RACE_CLEAN_CLOSE\n7\n");
+        assert_eq!(stdout, "SELECT_CLEAN_CLOSE\n7\n");
         assert!(stderr.is_empty(), "unexpected stderr at O{opt}:\n{stderr}");
     }
 }

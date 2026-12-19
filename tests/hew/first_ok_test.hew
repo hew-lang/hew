@@ -1,0 +1,47 @@
+import std.concurrency;
+
+fn answer() -> Result<i64, string> {
+    .Ok(42)
+}
+
+#[test]
+fn first_success_from_known_operations() {
+    let calls: Vec<fn[send, suspends]() -> Result<i64, string>> = [|| Result.Err("miss"), answer];
+    match concurrency.first_ok(calls) {
+        .Ok(value) => assert(value == 42),
+        .Err(_) => panic("lost success"),
+    }
+}
+
+fn sum(calls: Vec<fn() -> i64>) -> i64 {
+    var total = 0;
+    for call in calls.iter() {
+        total = total + call();
+    }
+    total
+}
+
+#[test]
+fn iterate_borrowed_callables_twice() {
+    let n = 2;
+    let calls: Vec<fn() -> i64> = [|| 1, move || n];
+    assert(sum(calls) == 3);
+    assert(sum(calls) == 3);
+}
+
+#[test]
+fn nested_first_success_uses_its_own_operations() {
+    let calls: Vec<fn[send, suspends]() -> Result<i64, string>> = [
+        || {
+            let nested: Vec<fn[send, suspends]() -> Result<i64, string>> = [answer];
+            match concurrency.first_ok(nested) {
+                .Ok(value) => Result.Ok(value),
+                .Err(_) => Result.Err("nested failure"),
+            }
+        },
+    ];
+    match concurrency.first_ok(calls) {
+        .Ok(value) => assert(value == 42),
+        .Err(_) => panic("lost nested success"),
+    }
+}

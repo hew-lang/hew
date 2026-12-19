@@ -241,6 +241,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   failure gives one final `Err(.Failed(e))` and a producer crash one final
   `Err(.Trapped(info))`, then the end. `ActorError.split()` separates a
   declared failure from the other actor errors.
+- `race [..]` and `race {..}` are refused with `E_RACE_REMOVED`, and
+  `race` stays reserved. For the first completion, write
+  `select { v from a() => v, v from b() => v }`. For the first success, call
+  `std.concurrency.first_ok(calls)`; its `consume calls` parameter takes the
+  vector and its sendable operations.
 
 ### Behaviour changes
 
@@ -509,6 +514,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   `collection.copied_bytes_total` and `collection.traversed_slots_total`.
   User metrics whose rendered Prometheus names collide with them are now
   rejected at compile time and at runtime registration.
+- The C export `hew_checked_task_race` and the sandbox opcode `task.race`
+  are removed. Rebuild callers and sandbox packages.
 
 ## Hew 0.14.0
 

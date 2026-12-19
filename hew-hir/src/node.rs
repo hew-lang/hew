@@ -1038,11 +1038,9 @@ impl HirExprKind {
             Self::MachineVariantCtor { payload, .. } => {
                 pending.extend(payload.take().into_iter().flatten().map(|(_, value)| value));
             }
-            Self::TupleLiteral { elements }
-            | Self::ArrayLiteral { elements }
-            | Self::TaskRace {
-                members: elements, ..
-            } => pending.append(elements),
+            Self::TupleLiteral { elements } | Self::ArrayLiteral { elements } => {
+                pending.append(elements);
+            }
             Self::Select(select) => {
                 for arm in std::mem::take(&mut select.arms) {
                     pending.push(arm.body);
@@ -1436,11 +1434,6 @@ pub enum HirExprKind {
     /// Normal exits join children before publishing the body's result.
     Scope {
         body: HirBlock,
-        result_lifetime: HirTaskScopeResult,
-    },
-    /// Race owns its children and drains losers before publishing the result.
-    TaskRace {
-        members: Vec<HirExpr>,
         result_lifetime: HirTaskScopeResult,
     },
     /// `fork { ... }` inside a scope: an anonymous child task body.

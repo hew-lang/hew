@@ -586,7 +586,6 @@ impl NodeVisitor for EffectVisitor<'_> {
             | Expr::ForkBlock { .. }
             | Expr::ScopeDeadline { .. }
             | Expr::Select { .. }
-            | Expr::Race(_)
             | Expr::UnsafeBlock(_)
             | Expr::Yield(_)
             | Expr::Await(_)

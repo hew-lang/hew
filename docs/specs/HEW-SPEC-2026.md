@@ -12645,7 +12645,6 @@ A row is removed when the toolchain enforces its rule.
 | `race` is retired; the standard library provides `first_ok` | [§4.11.2](#4112-first-success-first_ok) | `race [...]` is accepted, and `first_ok` does not exist. |
 | Mailboxes are bounded by default; `mailbox unbounded` is written; queued messages and parked callers are both bounded | [§6](#6-backpressure-and-bounded-queues), [§6.1](#61-mailbox-declaration) | An actor without a `mailbox` clause has an unbounded mailbox, `mailbox unbounded` is a parse error, and parked callers are unbounded. |
 | A transport read failure is a typed error | [§6.4.4](#644-failure-disclosure-normative), [§6.4.7](#647-sockets) | A socket or file read failure traps the reading actor. |
-| One publish verb with visibility; `Node.lookup<A>` returns a handle; closing a `Publication` revokes handles | [§11](#11-distributed-computing) | `Node.register`, `Node.unregister` and `whereis<A>` (local only) are the surface, `Node.lookup` returns a `Location`, and remote handles come only from `peer.export` offers. |
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"
 [2]: https://www.erlang.org/docs/17/design_principles/sup_princ "Supervisor Behaviour - Restart Strategy"

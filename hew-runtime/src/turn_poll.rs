@@ -30,7 +30,7 @@ pub use wait::{
     hew_stackful_close_enter, hew_stackful_close_leave, hew_stackful_wait, hew_stackful_wait_begin,
     hew_stackful_wait_end,
 };
-pub(crate) use wait::{next_ticket, take_wait_park, wake_waiting_turn, WaitSignal};
+pub(crate) use wait::{next_ticket, take_wait_park, wake_waiting_turn, Deliver, WaitSignal};
 #[cfg(test)]
 pub(crate) use wait::{test_park_on_wait, test_wait_signal};
 
@@ -93,16 +93,12 @@ pub(crate) fn settle() {
     }
 }
 
-/// The thread-local state of a turn, carried across a park.
-struct TurnLocals {
-    poll: HewPoll,
-    dispatch: crate::execution_context::ParkedDispatch,
-    root: *mut crate::execution_context::HewExecutionContext,
-    owner: crate::lifetime::live_actors::ActorIncarnation,
-    polling_task: (usize, usize),
-    cleanup_scopes: crate::cont::ParkedCleanupScopes,
+/// Rarely non-empty thread-local state carried across a park out of line so
+/// `TurnLocals` stays small on parked fiber stacks without allocating when all
+/// cold slots are empty.
+struct TurnLocalsRare {
+    dispatch_swaps: Vec<crate::execution_context::ReplyChannelSwap>,
     last_error: Option<std::ffi::CString>,
-    ask_error: i32,
     stream_error: (crate::stream_error::LastStreamError, i64),
     parse_errors: std::collections::HashMap<
         crate::parse_error_slot::ErrorSlotKind,
@@ -110,11 +106,26 @@ struct TurnLocals {
     >,
     spans: Vec<Span>,
     release_sinks: crate::release_walker::ParkedReleaseSinks,
+}
+
+/// The thread-local state of a turn, carried across a park.
+struct TurnLocals {
+    poll: HewPoll,
+    dispatch_context: *mut crate::execution_context::HewExecutionContext,
+    root: *mut crate::execution_context::HewExecutionContext,
+    owner: crate::lifetime::live_actors::ActorIncarnation,
+    polling_task: (usize, usize),
+    /// Kept inline because every actor handler turn holds an active dispatch
+    /// crash-cleanup scope while parked.
+    cleanup_scopes: crate::cont::ParkedCleanupScopes,
+    ask_error: i32,
     activations: u64,
+    rare: Option<Box<TurnLocalsRare>>,
 }
 
 impl TurnLocals {
     /// Take the turn's state, leaving the thread as it is between turns.
+    #[inline(never)]
     fn take() -> Self {
         // SAFETY: this thread's own slot.
         let poll = unsafe {
@@ -128,38 +139,82 @@ impl TurnLocals {
                 },
             )
         };
+        let dispatch = crate::execution_context::take_for_park();
+        let last_error = crate::take_last_error_for_park();
+        let stream_error = crate::stream_error::take_for_park();
+        let parse_errors = crate::parse_error_slot::take_for_park();
+        let spans = SPANS.with(|spans| std::mem::take(&mut *spans.borrow_mut()));
+        let release_sinks = crate::release_walker::take_release_sinks_for_park();
+        let rare = if !dispatch.swaps.is_empty()
+            || last_error.is_some()
+            || !stream_error.0.is_empty()
+            || stream_error.1 != 0
+            || !parse_errors.is_empty()
+            || !spans.is_empty()
+            || !release_sinks.is_empty()
+        {
+            Some(Box::new(TurnLocalsRare {
+                dispatch_swaps: dispatch.swaps,
+                last_error,
+                stream_error,
+                parse_errors,
+                spans,
+                release_sinks,
+            }))
+        } else {
+            None
+        };
         Self {
             poll,
-            dispatch: crate::execution_context::take_for_park(),
+            dispatch_context: dispatch.context,
             root: crate::coro_root::take_root_for_park(),
             owner: crate::fault::take_owner_for_park(),
             polling_task: crate::task_scope::checked::executor::take_polling_task_for_park(),
             cleanup_scopes: crate::cont::take_cleanup_scopes_for_park(),
-            last_error: crate::take_last_error_for_park(),
             ask_error: crate::actor::take_ask_error_for_park(),
-            stream_error: crate::stream_error::take_for_park(),
-            parse_errors: crate::parse_error_slot::take_for_park(),
-            spans: SPANS.with(|spans| std::mem::take(&mut *spans.borrow_mut())),
-            release_sinks: crate::release_walker::take_release_sinks_for_park(),
             activations: crate::activation::take_for_park(),
+            rare,
         }
     }
 
     /// Put the turn's state back on the thread that resumed it.
+    #[inline(never)]
     fn restore(self) {
         // SAFETY: this thread's own slot.
         unsafe { *slots() = self.poll };
-        crate::execution_context::restore_after_park(self.dispatch);
+        let (dispatch_swaps, last_error, stream_error, parse_errors, spans, release_sinks) =
+            match self.rare {
+                Some(rare) => (
+                    rare.dispatch_swaps,
+                    rare.last_error,
+                    rare.stream_error,
+                    rare.parse_errors,
+                    rare.spans,
+                    rare.release_sinks,
+                ),
+                None => (
+                    Vec::new(),
+                    None,
+                    (crate::stream_error::LastStreamError::empty(), 0),
+                    std::collections::HashMap::new(),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            };
+        crate::execution_context::restore_after_park(crate::execution_context::ParkedDispatch {
+            context: self.dispatch_context,
+            swaps: dispatch_swaps,
+        });
         crate::coro_root::restore_root_after_park(self.root);
         crate::fault::restore_owner_after_park(self.owner);
         crate::task_scope::checked::executor::restore_polling_task_after_park(self.polling_task);
         crate::cont::restore_cleanup_scopes_after_park(self.cleanup_scopes);
-        crate::restore_last_error_after_park(self.last_error);
+        crate::restore_last_error_after_park(last_error);
         crate::actor::restore_ask_error_after_park(self.ask_error);
-        crate::stream_error::restore_after_park(self.stream_error);
-        crate::parse_error_slot::restore_after_park(self.parse_errors);
-        SPANS.with(|spans| *spans.borrow_mut() = self.spans);
-        crate::release_walker::restore_release_sinks_after_park(self.release_sinks);
+        crate::stream_error::restore_after_park(stream_error);
+        crate::parse_error_slot::restore_after_park(parse_errors);
+        SPANS.with(|slot| *slot.borrow_mut() = spans);
+        crate::release_walker::restore_release_sinks_after_park(release_sinks);
         crate::activation::restore_after_park(self.activations);
     }
 }
@@ -188,12 +243,23 @@ const PARK_FRAME_LIMIT: usize = 256;
 const PARK_FRAME_MAX: usize = crate::stack_limit::HEW_STACK_BYTES / 16;
 
 #[cfg(unix)]
+struct FrameWalk {
+    pcs: Vec<usize>,
+    cfas: Vec<usize>,
+    generated: Vec<bool>,
+}
+
+#[cfg(unix)]
 thread_local! {
-    /// The worker's frame-walk buffers (return addresses, then CFAs). They
-    /// live on the heap, not on the turn's stack: a parked stack keeps every
-    /// page it touched resident, and the walk runs on each park.
-    static FRAME_WALK: std::cell::RefCell<(Vec<usize>, Vec<usize>)> =
-        std::cell::RefCell::new((vec![0; PARK_FRAME_LIMIT], vec![0; PARK_FRAME_LIMIT]));
+    /// The worker's frame-walk buffers (return addresses, CFAs, and generated-
+    /// frame flags). They live on the heap, not on the turn's stack: a parked
+    /// stack keeps every page it touched resident, and the walk runs on each
+    /// park.
+    static FRAME_WALK: std::cell::RefCell<FrameWalk> = std::cell::RefCell::new(FrameWalk {
+        pcs: vec![0; PARK_FRAME_LIMIT],
+        cfas: vec![0; PARK_FRAME_LIMIT],
+        generated: Vec::with_capacity(PARK_FRAME_LIMIT),
+    });
 }
 
 /// Whether every frame between this poll and the base of the turn's stack is
@@ -208,13 +274,17 @@ fn only_generated_frames_above_the_turn() -> bool {
         let Ok(mut walk) = walk.try_borrow_mut() else {
             return false;
         };
-        let (pcs, cfas) = &mut *walk;
+        let FrameWalk {
+            pcs,
+            cfas,
+            generated,
+        } = &mut *walk;
         loop {
             // Skip the capture and this function; the poll's own frames come
             // before the first generated frame.
             let count = crate::signal::capture_current_frames(2, pcs, cfas);
             if count < pcs.len() {
-                return frames_above_the_turn_may_park(&pcs[..count], &cfas[..count]);
+                return frames_above_the_turn_may_park(&pcs[..count], &cfas[..count], generated);
             }
             if pcs.len() >= PARK_FRAME_MAX {
                 return false;
@@ -227,13 +297,23 @@ fn only_generated_frames_above_the_turn() -> bool {
 }
 
 #[cfg(unix)]
-fn frames_above_the_turn_may_park(pcs: &[usize], cfas: &[usize]) -> bool {
-    let generated: Vec<bool> = pcs
-        .iter()
-        .map(|pc| crate::symtab_abi::generated_at(pc.wrapping_sub(1)))
-        .collect();
-    let spans = SPANS.with(|spans| spans.borrow().clone());
-    frames_may_park(&generated, cfas, &spans, cfa_shift())
+fn frames_above_the_turn_may_park(
+    pcs: &[usize],
+    cfas: &[usize],
+    generated: &mut Vec<bool>,
+) -> bool {
+    generated.clear();
+    generated.extend(
+        pcs.iter()
+            .map(|pc| crate::symtab_abi::generated_at(pc.wrapping_sub(1))),
+    );
+    let shift = cfa_shift();
+    SPANS.with(|spans| {
+        let Ok(spans) = spans.try_borrow() else {
+            return false;
+        };
+        frames_may_park(generated, cfas, &spans, shift)
+    })
 }
 
 #[cfg(not(unix))]

@@ -265,10 +265,7 @@ fn root_segment<R>(
         // A turn parked at a poll is ready at once, as is one whose wait was
         // woken while it parked; otherwise the wake readies the root.
         let ready_now = match crate::turn_poll::take_wait_park() {
-            Some(signal) => {
-                let deliver = waker.clone();
-                !signal.arm(Box::new(move || deliver.wake()))
-            }
+            Some(signal) => !signal.arm(crate::turn_poll::Deliver::Waker(Box::new(waker.clone()))),
             None => true,
         };
         if ready_now {

@@ -345,6 +345,11 @@ pub(crate) fn publish_work(task: Arc<dyn crate::wake::scheduled::ReadyWork>) {
     publish(Participant::Task(task));
 }
 
+/// Accept a woken parked turn back onto the ready list.
+pub(crate) fn publish_parked(ticket: u64, background: bool) {
+    publish(Participant::Parked { ticket, background });
+}
+
 /// Accept a set readiness latch; its waiter resumes when the entry is picked.
 pub(crate) fn publish_root(readiness: Arc<Readiness>) {
     publish(Participant::Root(readiness));
@@ -528,9 +533,7 @@ fn run_participant(participant: Participant) {
     PARKED.with(|turns| turns.borrow_mut().insert(ticket, parked));
     // A turn that waits joins the ready list when its wait is woken.
     if let Some(signal) = crate::turn_poll::take_wait_park() {
-        if signal.arm(Box::new(move || {
-            publish(Participant::Parked { ticket, background });
-        })) {
+        if signal.arm(crate::turn_poll::Deliver::Driver { ticket, background }) {
             return;
         }
     }

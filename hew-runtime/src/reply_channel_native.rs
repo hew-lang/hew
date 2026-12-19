@@ -22,29 +22,43 @@ pub use operation::{
 };
 
 #[derive(Default)]
+pub(super) struct ReplyTransferGate {
+    owner: Option<usize>,
+    // The ordinary reply retains only its publisher. Keep that registration
+    // inline; competing ownership transfers can spill without changing the gate.
+    waiters: smallvec::SmallVec<[(usize, OwnedWaker); 1]>,
+}
+
+#[derive(Default)]
 pub(super) struct NativeReplyOwner {
     pub(super) waker: Option<OwnedWaker>,
     pub(super) parked: Option<crate::mailbox::ParkedAsk>,
     value_owner: Option<crate::owned_value_budget::ValueOwner>,
     payload_owned: bool,
     binding: Option<crate::owned_value_budget::transfer::DestinationBinding>,
-    gate: Option<usize>,
-    // The ordinary reply retains only its publisher. Keep that registration
-    // inline; competing ownership transfers can spill without changing the gate.
-    waiters: smallvec::SmallVec<[(usize, OwnedWaker); 1]>,
+    gate: Option<Box<ReplyTransferGate>>,
 }
 
 impl NativeReplyOwner {
+    pub(super) fn has_active_gate(&self) -> bool {
+        self.gate.as_ref().is_some_and(|gate| gate.owner.is_some())
+    }
+
+    fn gate_owner(&self) -> Option<usize> {
+        self.gate.as_ref().and_then(|gate| gate.owner)
+    }
+
     fn claim(&mut self, identity: usize, waker: Option<OwnedWaker>) -> bool {
-        if !self.waiters.iter().any(|(id, _)| *id == identity) {
+        let gate = self.gate.get_or_insert_with(Box::default);
+        if !gate.waiters.iter().any(|(id, _)| *id == identity) {
             if let Some(waker) = waker {
-                self.waiters.push((identity, waker));
+                gate.waiters.push((identity, waker));
             }
         }
-        if self.gate.is_some_and(|owner| owner != identity) {
+        if gate.owner.is_some_and(|owner| owner != identity) {
             return false;
         }
-        self.gate = Some(identity);
+        gate.owner = Some(identity);
         true
     }
 }
@@ -53,12 +67,16 @@ unsafe fn release_gate(channel: *const HewReplyChannel, identity: usize) {
     // SAFETY: every gate owner retains its receiving or sending channel reference.
     let wakes = unsafe {
         let mut owner = (*channel).native.lock_or_recover();
-        owner.waiters.retain(|(id, _)| *id != identity);
-        if owner.gate != Some(identity) {
+        let Some(gate) = owner.gate.as_mut() else {
+            return;
+        };
+        gate.waiters.retain(|(id, _)| *id != identity);
+        if gate.owner != Some(identity) {
             return;
         }
+        let wakes = std::mem::take(&mut gate.waiters);
         owner.gate = None;
-        std::mem::take(&mut owner.waiters)
+        wakes
     };
     for (_, wake) in wakes {
         wake.wake();
@@ -71,10 +89,15 @@ pub(super) unsafe fn wake_publishers(channel: *const HewReplyChannel) {
         (*channel)
             .native
             .lock_or_recover()
-            .waiters
-            .iter()
-            .map(|(_, wake)| wake.clone())
-            .collect::<Vec<_>>()
+            .gate
+            .as_ref()
+            .map(|gate| {
+                gate.waiters
+                    .iter()
+                    .map(|(_, wake)| wake.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
     };
     for wake in wakes {
         wake.wake();
@@ -119,7 +142,7 @@ pub(crate) unsafe fn visit_managed_reply(
         {
             return TRANSFER_PENDING;
         }
-        if kind == HewManagedWalkKind::AbortTransfer && owner.gate != Some(identity) {
+        if kind == HewManagedWalkKind::AbortTransfer && owner.gate_owner() != Some(identity) {
             drop(owner);
             release_gate(channel, identity);
             return 0;
@@ -205,7 +228,6 @@ pub unsafe extern "C" fn hew_reply_channel_new_native(
             payload_owned: false,
             binding: crate::owned_value_budget::transfer::current_binding(),
             gate: None,
-            waiters: smallvec::SmallVec::new(),
         };
         let native_reply_release = layout
             .as_ref()
@@ -543,13 +565,11 @@ mod tests {
                 let mut owner = (*channel).native.lock_or_recover();
                 assert!(owner.claim(1, Some(first.clone())));
                 assert!(owner.claim(1, Some(first.clone())));
-                assert_eq!(owner.waiters.len(), 1, "repeated polls reuse registration");
-                assert!(
-                    !owner.waiters.spilled(),
-                    "one publisher needs no allocation"
-                );
+                let gate = owner.gate.as_ref().expect("claimed transfer gate");
+                assert_eq!(gate.waiters.len(), 1, "repeated polls reuse registration");
+                assert!(!gate.waiters.spilled(), "one publisher needs no allocation");
                 assert!(!owner.claim(2, Some(second.clone())));
-                assert!(owner.waiters.spilled());
+                assert!(owner.gate.as_ref().expect("active gate").waiters.spilled());
             }
             // Cancellation must still reach the gate holder and its competitor.
             wake_publishers(channel);
@@ -561,9 +581,13 @@ mod tests {
             {
                 let mut owner = (*channel).native.lock_or_recover();
                 assert!(owner.gate.is_none());
-                assert!(owner.waiters.is_empty());
                 assert!(owner.claim(2, Some(second.clone())));
-                assert!(!owner.waiters.spilled());
+                assert!(!owner
+                    .gate
+                    .as_ref()
+                    .expect("reclaimed gate")
+                    .waiters
+                    .spilled());
             }
             release_gate(channel, 2);
             hew_reply_channel_free(channel);

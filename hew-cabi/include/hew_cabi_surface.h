@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1361u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1362u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1361] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1362] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -4599,6 +4599,9 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1361] = {
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
     {"hew_memory_alloc_count",
      "{\"native\": \"fn hew_memory_alloc_count() -> u64\"}", "native", "stable",
+     "not-applicable", "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_memory_bytes_live",
+     "{\"native\": \"fn hew_memory_bytes_live() -> u64\"}", "native", "stable",
      "not-applicable", "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_metric_counter_add",
      "{\"native\": \"fn hew_metric_counter_add( i64, i64)\", "

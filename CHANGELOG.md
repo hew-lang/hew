@@ -100,6 +100,16 @@
   to return a callable handle after visibility and contract checks. Closing a
   publication revokes its handles while preserving earlier leases on repointed
   names; explicit per-session `peer.export` grants remain available.
+- Standard-library I/O inherits the earliest scope or incoming request
+  deadline. A per-call `timeout:` can only shorten it. Read the budget with
+  the non-suspending `deadline_remaining()`. Handler I/O now reports expiry
+  after the caller stops waiting, while one-way messages spend their budget
+  on admission only. Removed the HTTP `set_timeout` setter and
+  `hew_http_set_timeout` export and the DNS `resolve_timed` and
+  `lookup_host_timed` wrappers. Offloads return `Result<T, OffloadError>`.
+  Child waits report `ProcessError.TimedOut` without terminating the child.
+  Files, DNS and network calls surface typed timeouts, including atomic
+  commit certainty and the number of bytes sent before interruption.
 - Generator `Send` is inferred from the frame; written `Generator` types
   are local-only. Non-waiting generators fill `dyn Iterator`, and
   `stream.from_generator` adapts a `Send` generator to a stream.

@@ -282,6 +282,19 @@ Old spellings and layouts quoted below are history, not current guidance.
   `Node.lookup<A>(name)` for an actor or interface, or use
   `cluster.snapshot()` and `cluster.wait_registered(name)` for location
   metadata. Handle `LookupError.AtCapacity` on remote lookups.
+- Replace `client.set_timeout(d)` with a per-operation `timeout:` argument
+  such as `client.get(url, timeout: 2s)`. The setter is removed. Replace
+  `dns.resolve_timed(host, d)` and `dns.lookup_host_timed(host, d)` with
+  `dns.resolve(host, timeout: d)` and `dns.lookup_host(host, timeout: d)`.
+- A call to an `#[offload]` extern declared to return `T` now yields
+  `Result<T, OffloadError>`. Match `OffloadError.TimedOut` and
+  `OffloadError.Failed` or propagate with `?`.
+- Handle `ProcessError.TimedOut(d)` as a new outcome of `Child.wait()`
+  without assuming the child was reaped. Files report `IoError.TimedOut`,
+  atomic replacement distinguishes `NotCommitted` before work starts from
+  `Uncertain` after detachment, DNS and network operations report
+  `NetError.TimedOut`, and TCP sends report `SendError.WriteTimedOut(n)`
+  with the committed prefix.
 
 ### Behaviour changes
 
@@ -413,8 +426,17 @@ Old spellings and layouts quoted below are history, not current guidance.
   `.Filter` names stay out of cluster gossip, and a trapping or over-budget
   filter predicate denies admission with `LookupError.NotFound` and records a
   `PublicationFilterEvent`.
+- Standard-library I/O inherits the earliest active scope or incoming
+  request deadline, and a per-call `timeout:` can only shorten it. Zero and
+  negative budgets expire immediately. Read the remaining budget with the
+  non-suspending `deadline_remaining()`. A claimed handler keeps running
+  after the incoming deadline, but subsequent typed I/O fails. One-way
+  handlers inherit no sender deadline after admission.
 
 ### Native, ABI and wire changes
+
+- The native `hew_http_set_timeout` export is removed. Rebuild callers of
+  `#[offload]` externs against the updated private ABI.
 
 - Compiled callers of `hew_actor_timer_new` and
   `hew_actor_timer_new_inline` pass the added rejection flag; rebuild them.

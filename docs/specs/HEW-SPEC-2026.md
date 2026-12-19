@@ -12698,7 +12698,6 @@ A row is removed when the toolchain enforces its rule.
 | Packages on different editions depend on each other | [Editions and release alignment](#editions-and-release-alignment) | Only edition 2026 exists, so no build mixes editions yet. |
 | An interceptor reads the incoming deadline, the trace context and caller-set metadata under typed `MetaKey<T>` keys | [§2.1.4](#214-actor-interceptors) | A call exposes only the request, the handler name and the caller; `MetaKey` does not exist and no metadata travels with a call. |
 | A borrowed-resource blocking call has its own attribute, exclusive borrow and thread pool | [§3.9.1](#391-extern-function-declaration) | No such form exists; `#[offload]` refuses `#[opaque]` handles. |
-| Ambient deadlines for standard-library I/O; per-call `timeout:` only shortens; `deadline_remaining()` | [§4.5.1](#451-deadlines) | I/O does not draw on the caller's deadline, standard I/O calls take no `timeout:` argument, `deadline_remaining` is undefined, and the HTTP client's `set_timeout` sets one process-wide timeout. |
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"
 [2]: https://www.erlang.org/docs/17/design_principles/sup_princ "Supervisor Behaviour - Restart Strategy"

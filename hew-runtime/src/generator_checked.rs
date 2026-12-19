@@ -102,6 +102,8 @@ pub struct HewCheckedGenerator {
     release: Option<Box<ReleaseDriver>>,
     /// The actors its pending body waits on, when a selection polled it there.
     parked: Option<Vec<ActorIncarnation>>,
+    /// The reader deadline installed on the last poll of this generator.
+    polled_deadline: crate::request_deadline::RequestDeadline,
     _code: [crate::code_owner::CodeRoot; 4],
 }
 
@@ -216,6 +218,7 @@ pub unsafe extern "C" fn hew_checked_generator_new(
         closed: false,
         release: None,
         parked: None,
+        polled_deadline: crate::request_deadline::RequestDeadline::default(),
     }))
 }
 
@@ -361,6 +364,9 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
     // after ownership moves to another actor between yields.
     // SAFETY: both invocation states remain live throughout this poll.
     unsafe { crate::coro_state::rebind_consumer(generator.state, parent) };
+    // SAFETY: the active producer was just rebound to this reader.
+    let rebound_deadline = unsafe { (*generator.state).execution().request_deadline };
+    let deadline_changed = rebound_deadline.raw() != generator.polled_deadline.raw();
     if closing {
         // SAFETY: this owner retains the child invocation state.
         unsafe { hew_coro_state_cancel(generator.state) };
@@ -382,7 +388,11 @@ pub unsafe extern "C" fn hew_checked_generator_poll(
         unsafe { hew_coro_state_resume_yield(generator.state) };
     }
     let ready = std::mem::take(&mut generator.relay.inner.lock_or_recover().0);
-    if starting || resuming_yield || (before == CoroStatus::Pending as i32 && ready) {
+    if starting
+        || resuming_yield
+        || (before == CoroStatus::Pending as i32 && (ready || deadline_changed))
+    {
+        generator.polled_deadline = rebound_deadline;
         // SAFETY: the consumer's state is retained for this poll.
         let collecting = unsafe {
             Alternatives::collecting()

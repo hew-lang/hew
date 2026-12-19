@@ -27,6 +27,12 @@ pub(super) struct NetOp {
     pub(super) started_by_root: bool,
 }
 
+impl NetOp {
+    pub(super) fn lock_action(&self) -> impl Drop + '_ {
+        self.action.lock_or_recover()
+    }
+}
+
 enum Action {
     Read,
     /// Completes once a read would make progress, consuming nothing: a
@@ -38,7 +44,10 @@ enum Action {
     /// A file stream's next read, which the pool runs once the watched
     /// descriptor would not make it wait.
     #[cfg(unix)]
-    StreamRead(super::file::StreamLoan),
+    StreamRead(
+        super::file::StreamLoan,
+        crate::request_deadline::RequestDeadline,
+    ),
     Write {
         data: WriteData,
         written: usize,
@@ -117,6 +126,9 @@ fn attempt(slot: &Slot, action: &mut Action) -> Attempt {
     }
     match action {
         Action::Read => {
+            if slot.take_read_timed_out() {
+                return Attempt::Done(Err(super::deadline::timed_out("TCP read")));
+            }
             let Some(channel) = slot.bytes() else {
                 return closed(&format!("read {}", slot.describe()));
             };
@@ -166,7 +178,7 @@ fn attempt(slot: &Slot, action: &mut Action) -> Attempt {
         }
         Action::StdinLine => unreachable!("standard input advances under its buffer lock"),
         #[cfg(unix)]
-        Action::StreamRead(_) => unreachable!("the pool reads a watched file stream"),
+        Action::StreamRead(_, _) => unreachable!("the pool reads a watched file stream"),
         Action::Write { data, written, .. } => {
             let Some(channel) = slot.bytes() else {
                 return closed(&format!("write {}", slot.describe()));
@@ -292,20 +304,23 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
         return;
     }
     #[cfg(unix)]
-    if let Action::StreamRead(stream) = *net.action.lock_or_recover() {
-        advance_stream_read(operation, &net.slot, stream);
+    if let Action::StreamRead(stream, deadline) = *net.action.lock_or_recover() {
+        advance_stream_read(operation, &net.slot, stream, deadline);
         return;
     }
-    let (attempt, reading) = {
+    let (attempt, reading, action_guard) = {
         let mut action = net.action.lock_or_recover();
-        (
-            attempt(&net.slot, &mut action),
-            matches!(*action, Action::Read),
-        )
+        if !operation.is_pending() {
+            return;
+        }
+        let reading = matches!(*action, Action::Read);
+        let attempt = attempt(&net.slot, &mut action);
+        (attempt, reading, action)
     };
     match attempt {
-        Attempt::Done(result) => operation.complete(result),
+        Attempt::Done(result) => operation.complete_with_guard(result, Some(action_guard)),
         Attempt::Blocked { progressed } => {
+            drop(action_guard);
             // A ready item, failure or EOF wins even at an expired deadline.
             // Arm the timer only once a nonblocking read would have to wait.
             if reading
@@ -340,6 +355,7 @@ fn advance_stream_read(
     operation: &Arc<HewAsyncIo>,
     slot: &Arc<Slot>,
     stream: super::file::StreamLoan,
+    deadline: crate::request_deadline::RequestDeadline,
 ) {
     if !slot.watch_ready() {
         if !operation.has_deadline() && !operation.arm_reader_deadline(None) {
@@ -355,7 +371,7 @@ fn advance_stream_read(
         }
     }
     operation.clear_deadline();
-    super::file::read_stream(operation, stream);
+    super::file::read_stream(operation, stream, deadline);
 }
 
 /// Admit a wait on a handle the program already holds. Shutdown does not
@@ -372,7 +388,7 @@ fn admit(slot: &Slot, action: &Action, direction: Direction) -> Result<(), IoFai
         Action::StdinLine => slot.is_stdin(),
         Action::Readiness => !slot.is_stdin(),
         #[cfg(unix)]
-        Action::StreamRead(_) => !slot.is_stdin(),
+        Action::StreamRead(_, _) => !slot.is_stdin(),
         _ => slot.bytes().is_some(),
     };
     if !kind_matches {
@@ -509,7 +525,10 @@ pub(crate) unsafe fn start_watched_stream_read(
     unsafe {
         start(
             handle,
-            Action::StreamRead(super::file::StreamLoan::new(stream)),
+            Action::StreamRead(
+                super::file::StreamLoan::new(stream),
+                crate::request_deadline::RequestDeadline::current(),
+            ),
             waker,
             Some(owner),
         )

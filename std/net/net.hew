@@ -637,6 +637,10 @@ impl ConnectionMethods for Connection {
 // ritual (rather than a trait method) so `#[resource]` can disarm the local
 // after an explicit close and synthesize the same close on lexical, crash,
 // cancellation, and suspended-frame exits.
+gen fn failed_connection_read(error: fs.IoError) -> Result<bytes, fs.IoError> {
+    yield .Err(error);
+}
+
 impl Connection {
     /// Close the connection and release resources.
     pub fn close(consume self) {
@@ -650,6 +654,19 @@ impl Connection {
     pub fn split(consume self) -> (Stream<Result<bytes, fs.IoError>>, Sink<bytes>) {
         unsafe {
             let pair = hew_tcp_stream_from_conn(self);
+            if !hew_stream_pair_is_valid(pair) {
+                let kind = hew_stream_last_error_kind() as i64;
+                let errno = hew_stream_last_errno() as i64;
+                let detail = hew_stream_last_error();
+                let message = if detail == "" {
+                    "net.Connection.split: failed to split connection"
+                } else {
+                    detail
+                };
+                let output: Sink<bytes> = stream.pair_sink(pair);
+                pair.close();
+                return (stream.from_generator(failed_connection_read(fs.io_error_from_detail(kind, errno, message))), output);
+            }
             let input: Stream<Result<bytes, fs.IoError>> = stream.pair_stream(pair);
             let output: Sink<bytes> = stream.pair_sink(pair);
             pair.close();

@@ -18,6 +18,7 @@ enum FileRequest {
     StreamRead(
         *mut crate::stream::HewStream,
         Arc<super::library::SocketCancellation>,
+        crate::request_deadline::RequestDeadline,
     ),
     SinkWrite {
         sink: *mut crate::stream::HewSink,
@@ -54,7 +55,7 @@ impl FileRequest {
                 unsafe { (**sink).native_pipe_handle() }
             }
             Self::SinkFinish(pending) => pending.native_pipe_handle(),
-            Self::StreamRead(stream, _) => {
+            Self::StreamRead(stream, _, _) => {
                 // SAFETY: this request retains the exclusive stream loan.
                 unsafe { (**stream).native_pipe_handle() }
             }
@@ -119,14 +120,15 @@ impl FileRequest {
                 // The source wrapper declares a status, not a byte count.
                 Ok(IoValue::Count(0))
             }
-            Self::StreamRead(stream, caller) => {
+            Self::StreamRead(stream, caller, deadline) => {
                 #[cfg(target_vendor = "apple")]
                 // SAFETY: the producer lease keeps the caller's exclusive loan live.
                 unsafe { (*stream).wait_to_read(&caller) }
                     .map_err(|error| IoFailure::from_io("read stream", &error))?;
                 drop(caller);
                 // SAFETY: the producer lease keeps the caller's exclusive loan live.
-                unsafe { crate::stream::native::read_content(stream) }.map(IoValue::StreamItem)
+                unsafe { crate::stream::native::read_content(stream, deadline) }
+                    .map(IoValue::StreamItem)
             }
             Self::SinkWrite { sink, content, .. } => {
                 // SAFETY: the producer lease keeps the caller's exclusive loan live.
@@ -226,7 +228,7 @@ unsafe fn submit(
     let mut operation = unsafe { HewAsyncIo::with_net(waker, None, stream_owner) };
     if let Ok(
         FileRequest::Open(_, caller)
-        | FileRequest::StreamRead(_, caller)
+        | FileRequest::StreamRead(_, caller, _)
         | FileRequest::ReadFile(_, caller)
         | FileRequest::WriteFile(_, _, caller),
     ) = &request
@@ -237,7 +239,7 @@ unsafe fn submit(
             .native
             .socket_cancel = Some(Arc::clone(caller));
     }
-    if let Ok(FileRequest::StreamRead(stream, _)) = &request {
+    if let Ok(FileRequest::StreamRead(stream, _, _)) = &request {
         // A regular file is ready at once. Only a backing that can wait
         // needs a timer while its worker is blocked.
         if crate::request_deadline::RequestDeadline::current().raw() >= 0
@@ -317,7 +319,11 @@ impl StreamLoan {
 
 /// Run the read `operation` waited to make, now that it would not wait.
 #[cfg(unix)]
-pub(super) fn read_stream(operation: &Arc<HewAsyncIo>, stream: StreamLoan) {
+pub(super) fn read_stream(
+    operation: &Arc<HewAsyncIo>,
+    stream: StreamLoan,
+    deadline: crate::request_deadline::RequestDeadline,
+) {
     let Some(pool) = shared_blocking_pool_opt() else {
         operation.complete(Err(IoFailure::invalid(
             "asynchronous file I/O requires an installed runtime",
@@ -327,7 +333,7 @@ pub(super) fn read_stream(operation: &Arc<HewAsyncIo>, stream: StreamLoan) {
     submit_to(
         pool,
         operation,
-        FileRequest::StreamRead(stream.0, Arc::default()),
+        FileRequest::StreamRead(stream.0, Arc::default(), deadline),
     );
 }
 
@@ -342,12 +348,13 @@ pub(crate) unsafe fn start_stream_read(
     waker: *const HewWaker,
     owner: Option<crate::owned_value_budget::ValueOwner>,
 ) -> *const HewAsyncIo {
+    let deadline = crate::request_deadline::RequestDeadline::current();
     // SAFETY: the caller keeps the borrowed heap handle live through quiescence.
     unsafe {
         submit(
             shared_blocking_pool_opt(),
             waker,
-            Ok(FileRequest::StreamRead(stream, Arc::default())),
+            Ok(FileRequest::StreamRead(stream, Arc::default(), deadline)),
             Some(owner),
         )
     }

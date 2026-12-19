@@ -5732,15 +5732,20 @@ class ExecutorV1 {
     let crossedDeadline = false;
     let advance: (() => void) | undefined;
     let eof = false;
+    let notReady = false;
     let cancelDeadline: (() => void) | undefined;
+    let cancelNonblocking: (() => void) | undefined;
     const wake = this.park(
       act,
       term,
       () => {
         waiting = false;
         cancelDeadline?.();
+        cancelNonblocking?.();
       },
       () => {
+        // A nonblocking probe that saw no ready chunk leaves the stream open.
+        if (notReady) return;
         // Cancellation and allocation failure take the unwind edge without
         // committing the cursor, consuming a take slot or publishing EOF.
         if (advance) {
@@ -5769,8 +5774,26 @@ class ExecutorV1 {
     }
     const deadline = act.context.requestDeadline;
     const read = source.pull();
+    // Avoid unhandled rejections if a timeout or nonblocking probe wins first.
+    read.catch(() => {});
     let timeout: Promise<undefined> | undefined;
-    if (deadline !== undefined) {
+    let nonblocking: Promise<"pending"> | undefined;
+    if (!term.detail.park) {
+      nonblocking = new Promise((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          channel.port1.close();
+          channel.port2.close();
+          resolve("pending");
+        };
+        cancelNonblocking = () => {
+          channel.port1.close();
+          channel.port2.close();
+          resolve("pending");
+        };
+        channel.port2.postMessage(null);
+      });
+    } else if (deadline !== undefined) {
       const active = deadline > this.trace.virtualTimeMs;
       // Virtual time can reach the deadline before a fulfilled snapshot's
       // promise callbacks run. Let the current host turn drain its microtasks
@@ -5791,11 +5814,25 @@ class ExecutorV1 {
         };
       });
     }
+    const race = nonblocking
+      ? Promise.race([read, nonblocking])
+      : timeout
+        ? Promise.race([read, timeout])
+        : read;
     this.scheduler.submitHost(
       act.context.id,
-      timeout ? Promise.race([read, timeout]) : read,
+      race,
       (item) => {
         if (!waiting) return;
+        if (item === "pending") {
+          if (deadline !== undefined && deadline <= this.trace.virtualTimeMs) {
+            expire();
+          } else {
+            notReady = true;
+            wake(wrap(null));
+          }
+          return;
+        }
         if (item === undefined) {
           expire();
           return;

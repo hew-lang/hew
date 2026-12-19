@@ -7313,10 +7313,13 @@ consumes that classification:
 - `<actor-expr>.<method>(<args>)` — a method-call expression on an actor
   expression. The receiver and handler identify a completion call; no `ask`
   marker is used.
-- `<stream-expr>.recv()` — a receive on a pipe `Stream<T>` (§6.4.5).
+- `<stream-expr>.recv()` — a receive on a `Stream<T>`, or a direct
+  `net.Connection.recv()` (§6.4.5, §6.4.7). A direct socket receive arm
+  observes descriptor readiness rather than starting an eager call during
+  preparation, so a losing arm leaves pending bytes and socket errors intact.
 - `<task-expr>` — an expression of type `Task<T>`, the handle `fork`
   produces (§4.4).
-- `<call-expr>` — an ordinary checked call, including a callable value.
+- `<call-expr>` — any other ordinary checked call, including a callable value.
   The call starts during source preparation and produces its ordinary result.
 - `after <duration-expr>` — the timer arm; carries no binding.
 
@@ -7355,7 +7358,7 @@ cleanup columns; the difference is which side initiates the teardown.
 | Form                       | Winning bind / type             | Winning error or trap at the source                                                                                                                                                                                       | Loser cleanup (a different arm won)                                                                                                                                                                       | Outer-cancellation cleanup (enclosing scope cancelled, `select` still pending)                                                                              |
 | -------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `<id> from <actor>.<method>(<args>)` | `id: Result<R, ActorError<E>>` for a reply type `R` | `ActorError` per HEW-DIST-SPEC §6 — `Partition`, `Timeout`, or `Dead` as observed by the caller. Traps in the callee are isolated by the mailbox boundary and do not propagate through the ask. | If the envelope has **not yet been dispatched**, withdraw it from the target actor's mailbox by correlation id — no `OrphanedAsk` is observed on either side. If it **has been dispatched**, the reply sink is tombstoned; a late reply arriving at the tombstoned sink is classified as `OrphanedAsk` and discarded silently (no caller-visible failure). | Same as loser cleanup: withdraw-or-tombstone by correlation id, late reply classified as `OrphanedAsk` and discarded.                                       |
-| `<id> from <rx>.recv()`    | `id: Option<T>` for `Stream<T>` | `None` is a normal winning value indicating end of data; `Some(value)` carries the received item. A faulted pipe traps the winner exactly as a plain `recv` would (§6.4.4).                              | Pending receive is withdrawn from the pipe core; the stream binding remains usable in the enclosing scope.                                                                                         | Same as loser cleanup: pending receive withdrawn, stream binding remains usable for the cancellation handler.                                             |
+| `<id> from <rx>.recv()`    | `id: Option<T>` for `Stream<T>`, or `Result<Option<bytes>, fs.IoError>` for `net.Connection` | `None` (or `Ok(None)`) is a normal winning value indicating end of data; `Some(value)` (or `Ok(Some(bytes))`) carries the received item. Transport read failures deliver a typed `fs.IoError` (§6.4.4, §6.4.7); a faulted ordinary pipe traps the winner exactly as a plain `recv` would (§6.4.4). | Pending receive or socket readiness watch is withdrawn without consuming bytes or clearing pending errors; the stream or connection binding remains usable in the enclosing scope. | Same as loser cleanup: pending receive or readiness watch withdrawn, binding remains usable for the cancellation handler. |
 | `<id> from <task>`         | `id: T` for `Task<T>`             | The task's own outcome, exactly as `await` would deliver it.                                                                                                                                                | The handle is not consumed: the losing task keeps running and its handle stays owned by the enclosing scope, which must still join it. Its registration is disarmed, never cancelled.                     | The registration is disarmed; the task takes the enclosing scope's ordinary cancellation.                                                                  |
 | `<id> from <call>` | The call's ordinary return type | A selected fault propagates as an ordinary call fault. | The select-local invocation is cancelled and drained before entering the winning arm. | The invocation is cancelled and drained before releasing its inputs. |
 | `after <duration>`         | no binding; arm type is `()`-shaped at the source | Timer expiry selects this arm; evaluating its duration follows ordinary expression rules.                                                                                                                                                                          | The timer is cancelled. No effect propagates.                                                                                                                                                            | The timer is cancelled. No effect propagates.                                                                                                              |
@@ -9934,11 +9937,12 @@ fn serve(radio_fd: i32) {
 A child process's stdout or stderr stream (§6.4.7) is a select source on
 every native host, for data, EOF or an I/O failure. A losing selection leaves
 the next item available, and a cancelled receive returns without waiting for
-the child to produce data. A line, chunk or take adapter over a socket or child pipe
-stream, and a file stream over a pipe, device or terminal, whose next read
-can wait, are not select sources in edition 2026 (§2.1.1). The set of
-select sources only grows: admitting another stream kind refuses no
-program that compiles today and changes the meaning of none.
+the child to produce data. A line, chunk or take adapter over a socket or child
+pipe stream is also a select source: its checked producer advances without
+discarding a partial buffer when another arm wins. A file stream over a pipe,
+device or terminal, whose next read can wait, is not a select source in edition
+2026 (§2.1.1). The set of select sources only grows: admitting another stream
+kind refuses no program that compiles today and changes the meaning of none.
 
 #### 6.4.6 Codecs
 

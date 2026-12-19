@@ -1,0 +1,79 @@
+import std.fs;
+import std.net;
+import std.stream;
+
+actor Primed {
+    receive fn observe_primed(consume lines: Stream<Result<string, fs.IoError>>, gate: Stream<i64>) {
+        gate.recv().expect("wait until expired");
+        select {
+            item from lines.recv() => match item {
+                .Some(.Err(fs.IoError.TimedOut(_))) => {}
+                _ => panic("expected immediate TimedOut on primed adapter"),
+            }
+            after 50ms => panic("primed adapter ignored reader deadline"),
+        };
+    }
+
+    receive fn ping() {
+        println("primed-alive");
+    }
+}
+
+actor SocketChecks {
+    receive fn check_timeout_and_dedup() {
+        // 1. Duplicate direct receive arms on an idle socket must share readiness
+        // and lose cleanly to `after 25ms` rather than triggering EBUSY readiness.
+        let idle = net.connect("ADDRESS").expect("connect idle");
+        idle.set_read_timeout(200ms).expect("idle timeout");
+        select {
+            _ from idle.recv() => panic("first duplicate arm falsely ready"),
+            _ from idle.recv() => panic("second duplicate arm falsely ready"),
+            after 25ms => {}
+        };
+        idle.close();
+
+        // 2. Socket selection must not restart the configured read timeout on the
+        // winning receive.
+        let timed = net.connect("ADDRESS").expect("connect timed");
+        timed.set_read_timeout(120ms).expect("timed timeout");
+        let started = instant.now();
+        select {
+            item from timed.recv() => match item {
+                .Err(fs.IoError.TimedOut(_)) => {}
+                _ => panic("expected socket read timeout"),
+            }
+            after 1s => panic("selection timer beat socket read timeout"),
+        };
+        let elapsed = instant.now().duration_since(started);
+        assert(elapsed < 220ms);
+        timed.close();
+        println("select-controls-ok");
+    }
+}
+
+fn main() {
+    // Prime a socket lines() adapter before entering an expired reader turn.
+    let conn = net.connect("ADDRESS").expect("connect primed");
+    let (input, output) = conn.split();
+    let lines = input.lines();
+    assert(lines.try_recv().is_none());
+    let primed = spawn Primed;
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    scope within 10ms {
+        let _ = primed.observe_primed(lines, gate);
+    } handle failure {
+        match failure {
+            .Deadline { .. } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    release.send(1).expect("release");
+    primed.ping().expect("ping");
+    stop(primed);
+    stopped(primed);
+    output.close();
+    let checks = spawn SocketChecks;
+    checks.check_timeout_and_dedup().expect("checks");
+    stop(checks);
+    stopped(checks);
+}

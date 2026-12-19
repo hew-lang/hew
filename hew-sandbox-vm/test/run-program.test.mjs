@@ -748,6 +748,50 @@ test("an expired reader still receives ready bytes and EOF after a losing select
   assert.deepEqual(pulls, ["ready", "ready", "empty", "failed"]);
 });
 
+test("try_recv on a slow browser file snapshot returns None without blocking", async (t) => {
+  let pulls = 0;
+  let releasePending;
+  const started = Date.now();
+  await runFileReader(
+    t,
+    `
+    import std.fs;
+    import std.stream;
+
+    actor Reader {
+        receive fn read(consume input: Stream<Result<bytes, fs.IoError>>) {
+            assert(input.try_recv().is_none());
+            assert(input.recv().expect("ready").expect("bytes") == b"later");
+            assert(input.recv().is_none());
+        }
+
+        receive fn ping() { println("reader still alive"); }
+    }
+
+    fn main() {
+        let reader = spawn Reader;
+        let input = stream.open("slow").expect("open");
+        reader.read(input).expect("read");
+        reader.ping().expect("ping");
+        stop(reader);
+        stopped(reader);
+    }
+  `,
+    async () => {
+      pulls += 1;
+      if (pulls === 1) {
+        return await new Promise((resolve) => {
+          releasePending = () => resolve(new Blob(["unused"]));
+        });
+      }
+      return new Blob(["later"]);
+    },
+  );
+  releasePending?.();
+  assert.equal(pulls, 3);
+  assert.ok(Date.now() - started < 2000, "try_recv must not block on pending snapshot");
+});
+
 test("a chunk completed across expiry precedes the terminal timeout", async (t) => {
   const pulls = [];
   await runFileReader(

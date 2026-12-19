@@ -342,6 +342,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         fault::hew_fault_set_site_in_image,
         actor_call_native::hew_actor_call_failure,
         actor_caller::hew_call_set_stage,
+        call_metadata::hew_call_trace,
         call_metadata::hew_meta_enter,
         call_metadata::hew_meta_leave,
         call_metadata::hew_meta_get,

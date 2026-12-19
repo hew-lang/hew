@@ -306,6 +306,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_TEST_SIGNATURE`](E_TEST_SIGNATURE.md)                                           | A `#[test]` function has a shape the test runner cannot call.                                                             |
 | [`E_TIMER_TARGET`](E_TIMER_TARGET.md)                                               | A timer was set on another actor.                                                                                         |
 | [`E_TIMER_WAIT`](E_TIMER_WAIT.md)                                                   | A timer was told to wait when the mailbox is full.                                                                        |
+| [`E_TRACE_CONTEXT`](E_TRACE_CONTEXT.md)                                             | Trace contexts are read-only and their identifiers are opaque.                                                            |
 | [`E_TRAIT_BOUND`](E_TRAIT_BOUND.md)                                                 | A type was used where a trait it does not implement is required.                                                          |
 | [`E_TRAIT_IMPL_EXTRA_METHOD`](E_TRAIT_IMPL_EXTRA_METHOD.md)                         | An `impl Trait for Type` block defines a method the trait does not declare.                                               |
 | [`E_TRAIT_IMPL_MISSING_METHOD`](E_TRAIT_IMPL_MISSING_METHOD.md)                     | An `impl Trait for Type` block leaves out a method the trait requires.                                                    |

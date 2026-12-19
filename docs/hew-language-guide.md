@@ -2245,6 +2245,8 @@ const REGION: MetaKey<i64> = MetaKey.new();
 actor Store {
     #[intercept]
     fn guard(call: Call<Self>) -> Outcome<Self> {
+        let span = call.trace().span_id;
+        assert(to_string(span).len() == 16);
         match call.meta(TENANT) {
             .Some(id) => println(id),
             .None => println("anonymous"),
@@ -2284,8 +2286,17 @@ Actor calls in the block carry the bindings across nodes too. Tasks
 forked in the block inherit them. Supervisor and actor interceptors read
 the same incoming values. A handler making its own outgoing call must set
 any metadata it wants to send. The incoming deadline is available through
-`deadline_remaining()`. The delivery keeps the caller's trace and span
-identifiers across suspension.
+`deadline_remaining()`. Use `let span = call.trace().span_id;` before
+`call.proceed()` to keep the sender's span across that wait. The handler's
+`@trace_span` identifies the receiving span.
+
+Both kinds of interceptor can read `call.trace()` even when trace recording
+is disabled. Its read-only `TraceContext` contains a 128-bit `trace_id` of
+type `TraceId` and two 64-bit identifiers, `span_id` and `parent_span_id`,
+of type `SpanId`. Both ID types are opaque. They implement `Copy`, `Send`,
+`Eq` and `Hash`, so you can compare them and use them as map keys.
+`Display` prints lowercase hexadecimal with leading zeroes, 32 digits for
+a trace and 16 for a span.
 
 ### Ask / request-reply
 

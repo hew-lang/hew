@@ -89,6 +89,56 @@ pub enum Caller {
     Node(NodeId);
 }
 
+/// Opaque 128-bit trace identity. The storage is private to the delivery ABI.
+pub type TraceId {
+    value: (u64, u64);
+}
+
+/// Opaque 64-bit span identity.
+pub type SpanId {
+    value: u64;
+}
+
+fn trace_hex_word(word: u64) -> string {
+    var digits = "";
+    var remaining = word;
+    var width = 16;
+    while width > 0 {
+        let digit = match remaining % 16 {
+            10 => "a",
+            11 => "b",
+            12 => "c",
+            13 => "d",
+            14 => "e",
+            15 => "f",
+            n => to_string(n),
+        };
+        digits = digit + digits;
+        remaining = remaining / 16;
+        width -= 1;
+    }
+    digits
+}
+
+impl Display for TraceId {
+    fn fmt(self) -> string {
+        trace_hex_word(self.value.0) + trace_hex_word(self.value.1)
+    }
+}
+
+impl Display for SpanId {
+    fn fmt(self) -> string {
+        trace_hex_word(self.value)
+    }
+}
+
+/// Read-only snapshot of the identifiers sent with a delivery.
+pub type TraceContext {
+    trace_id: TraceId;
+    span_id: SpanId;
+    parent_span_id: SpanId;
+}
+
 /// A declaration-bound key for a wire-encodable value carried by an actor call.
 /// Declare a constant with `MetaKey.new()` and bind it in a `with` expression.
 pub type MetaKey<T> {

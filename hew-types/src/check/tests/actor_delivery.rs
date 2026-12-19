@@ -1497,6 +1497,36 @@ fn main() {}
 }
 
 #[test]
+fn trace_identifiers_are_opaque_and_context_fields_are_read_only() {
+    for body in [
+        "let _ = t.trace_id.value;",
+        "let _ = t.span_id.value;",
+        "let _ = TraceId { value: (0, 0) };",
+        "let _ = SpanId { value: 0 };",
+        "let _ = TraceContext { trace_id: t.trace_id, span_id: t.span_id, parent_span_id: t.span_id };",
+        "t.span_id = t.parent_span_id;",
+        "t.trace_id = t.trace_id;",
+        "t.parent_span_id = t.span_id;",
+    ] {
+        let output = check_source(&format!("fn edit(var t: TraceContext) {{ {body} }} fn main() {{}}"));
+        assert!(output.errors.iter().any(|e| matches!(e.kind, TypeErrorKind::TraceContext)), "{body} {:#?}", output.errors);
+    }
+    for field in ["trace_id_hi", "trace_id_lo"] {
+        let output = check_source(&format!(
+            "fn read(t: TraceContext) {{ let _ = t.{field}; }} fn main() {{}}"
+        ));
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|e| e.kind.as_kind_str() == "E_UNDEFINED_FIELD"),
+            "{field} {:#?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
 fn metadata_scope_resolves_same_typed_keys_and_infers_lookup() {
     let output = check_source(
         r#"

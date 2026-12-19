@@ -1270,6 +1270,8 @@ pub enum TypeErrorKind {
     InterceptEscape,
     /// A delivery interceptor waits outside its continuation.
     InterceptWait,
+    /// An attempt to construct or mutate a trace snapshot or inspect its opaque identifiers.
+    TraceContext,
     /// A metadata key was not declared by a constant constructor.
     MetaKey,
     /// A single metadata scope assigned the same declaration twice.
@@ -1925,6 +1927,7 @@ impl TypeErrorKind {
             Self::UseAfterConsume => "E_USE_AFTER_CONSUME",
             Self::InterceptEscape => "E_INTERCEPT_ESCAPE",
             Self::InterceptWait => "E_INTERCEPT_WAIT",
+            Self::TraceContext => "E_TRACE_CONTEXT",
             Self::MetaKey => "E_META_KEY",
             Self::MetaDuplicate => "E_META_DUPLICATE",
             Self::MetaSchema => "E_META_SCHEMA",
@@ -2167,6 +2170,7 @@ impl TypeErrorKind {
             Self::UseAfterMove => "Owned value was used after being moved.",
             Self::UseAfterConsume => "Linear value was used after being consumed.",
             Self::InterceptEscape => "Actor interceptor `Call` or `Outcome` token escaped its protocol.",
+            Self::TraceContext => "Trace contexts are read-only and their identifiers are opaque.",
             Self::MetaKey => "Metadata requires a constant declared with `MetaKey.new()`.",
             Self::MetaDuplicate => "A metadata scope binds the same key twice.",
             Self::MetaSchema => "A metadata value must be Send and match its key’s wire schema.",
@@ -2470,6 +2474,7 @@ impl TypeErrorKind {
             Self::UseAfterConsume,
             Self::InterceptEscape,
             Self::InterceptWait,
+            Self::TraceContext,
             Self::MetaKey,
             Self::MetaDuplicate,
             Self::MetaSchema,

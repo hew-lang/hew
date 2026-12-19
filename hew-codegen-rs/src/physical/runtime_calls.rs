@@ -287,6 +287,33 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 )?;
                 let _ = self.runtime_call_value(function, &[], "node.shutdown")?;
             }
+            RuntimeCallFamily::ActorTrace => {
+                // Only the four words before the recording flags form the
+                // three opaque IDs. Check the prefix before lending the slot.
+                let result = required_result()?;
+                let layout = self.slot_layout(result)?;
+                if layout.size
+                    != std::mem::offset_of!(hew_runtime::tracing::HewTraceContext, flags) as u64
+                {
+                    return Err(CodegenError::FailClosed(
+                        "incoming trace identifier layout differs from the runtime ABI".into(),
+                    ));
+                }
+                let identifiers = llvm_type(self.ctx, &layout.repr)?;
+                let full = self
+                    .ctx
+                    .struct_type(&[identifiers, self.ctx.i8_type().into()], false);
+                let slot = self
+                    .value_emitter()
+                    .entry_scratch(full.into(), "incoming.trace")?;
+                let query = runtime_abi::declare(self.ctx, self.llvm, action.family.row().symbol)?;
+                self.runtime_call_void(query, &[slot.into()], "trace.query")?;
+                let value = self
+                    .builder
+                    .build_load(identifiers, slot, "trace.identifiers")
+                    .llvm_ctx("read incoming trace identifiers")?;
+                self.store(result, value)?;
+            }
             RuntimeCallFamily::ActorCaller => {
                 self.emit_actor_caller(variant_carrier(action)?, required_result()?)?;
             }

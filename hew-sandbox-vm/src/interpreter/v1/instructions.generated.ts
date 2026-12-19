@@ -794,6 +794,7 @@ export type RuntimeCallFamily =
   | "ActorLink"
   | "ActorMonitor"
   | "ActorCaller"
+  | "ActorTrace"
   | "ActorRefusalLog"
   | "ActorSetStage"
   | "ActorUnlink"

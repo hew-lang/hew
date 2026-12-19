@@ -1,0 +1,88 @@
+fn identifier<T: Copy + Send + Eq + Hash + Display>(value: T) -> T {
+    value
+}
+
+actor Store {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let incoming: TraceContext = call.trace();
+        match call.request {
+            .read { source } => {
+                assert(incoming.trace_id == source.trace_id);
+                assert(incoming.parent_span_id == source.span_id);
+                assert(incoming.span_id != source.span_id);
+            }
+        }
+        let result = call.proceed();
+        match result.response {
+            .Some(.read(receiving)) => {
+                assert(receiving != 0);
+                assert(to_string(incoming.span_id) != "0000000000000000");
+            }
+            _ => panic("missing receiving span"),
+        }
+        result
+    }
+
+    receive fn read(source: TraceContext) -> u64 {
+        @trace_span
+    }
+}
+
+supervisor Root {
+    #[intercept]
+    fn guard<A>(call: Call<A>) -> Outcome<A> {
+        let span = call.trace().span_id;
+        let incoming = call.trace();
+        let result = call.proceed();
+        assert(span == incoming.span_id);
+        assert(span != incoming.parent_span_id);
+        result
+    }
+    child store: Store;
+}
+
+actor Relay {
+    var context: Option<TraceContext> = .None;
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let incoming = call.trace();
+        let id: TraceId = identifier(incoming.trace_id);
+        let span: SpanId = identifier(incoming.span_id);
+        assert(to_string(id).len() == 32);
+        assert(to_string(id) != "00000000000000000000000000000000");
+        assert(to_string(span).len() == 16);
+        assert(to_string(span) != "0000000000000000");
+        assert(to_string(incoming.parent_span_id) == "0000000000000000");
+        var seen: HashMap<TraceId, SpanId> = HashMap.new();
+        seen.insert(id, span);
+        var spans: HashSet<SpanId> = HashSet.new();
+        spans.insert(span);
+        context = .Some(incoming);
+        let result = call.proceed();
+        let saved = context.take().expect("retained across the nested ask");
+        assert(seen.get(saved.trace_id) == .Some(saved.span_id));
+        assert(spans.contains(saved.span_id));
+        assert(saved.span_id == span);
+        result
+    }
+
+    receive fn run(store: Store) -> u64 {
+        let sender = @trace_span;
+        let source = context.expect("incoming context");
+        assert(store.read(source).expect("store") != sender);
+        sender
+    }
+}
+
+fn main() {
+    let root = spawn Root;
+    let relay = spawn Relay;
+    assert(relay.run(root.store).expect("relay") != 0);
+    stop(relay);
+    stopped(relay);
+    stop(root);
+    stopped(root);
+    println("trace preserved");
+}

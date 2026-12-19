@@ -22,6 +22,9 @@ pub const DECLARATIONS: &[KnownDecl] = &[
     KnownDecl::ActorRequestAdmission,
     KnownDecl::ActorId,
     KnownDecl::Caller,
+    KnownDecl::TraceId,
+    KnownDecl::SpanId,
+    KnownDecl::TraceContext,
     KnownDecl::MetaKey,
     KnownDecl::Call,
     KnownDecl::Outcome,
@@ -157,6 +160,7 @@ pub struct MetaKey {
 pub enum InterceptorOperation {
     Caller,
     HandlerName,
+    Trace,
     Meta(MetaKey),
     Proceed,
     Refuse,
@@ -389,6 +393,8 @@ pub enum SealedFields {
     InterceptorToken,
     /// An actor identity, constructed only by the builtins module.
     ActorIdentity,
+    /// A trace or span identifier with no source-visible representation.
+    TraceIdentity,
     /// A key whose constant declaration determines its identity.
     MetadataKey,
     /// A message, request or actor view.
@@ -405,6 +411,8 @@ pub fn sealed_fields(ty: &Ty) -> Option<SealedFields> {
         Some(SealedFields::InterceptorToken)
     } else if is(KnownDecl::ActorId) {
         Some(SealedFields::ActorIdentity)
+    } else if is(KnownDecl::TraceId) || is(KnownDecl::SpanId) {
+        Some(SealedFields::TraceIdentity)
     } else if is(KnownDecl::MetaKey) {
         Some(SealedFields::MetadataKey)
     } else if [

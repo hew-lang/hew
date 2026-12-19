@@ -1,0 +1,37 @@
+import std.fs;
+import std.stream;
+
+fn scripted(fail: bool) -> Stream<Result<bytes, fs.IoError>> {
+    let (sink, input): (Sink<Result<bytes, fs.IoError>>, Stream<Result<bytes, fs.IoError>>) = stream.pipe(4).expect("pipe");
+    sink.send(.Ok(b"a\n")).expect("first");
+    sink.send(.Ok(b"b")).expect("second");
+    if fail {
+        sink.send(.Err(.TimedOut(9))).expect("timeout");
+        sink.send(.Ok(b"after")).expect("after");
+    }
+    sink.close();
+    input
+}
+
+fn main() {
+    let lines = scripted(true).lines();
+    assert(lines.recv() == .Some(.Ok("a")));
+    assert(lines.recv() == .Some(.Err(.TimedOut(9))));
+    assert(lines.recv().is_none());
+    assert(scripted(false).lines().collect() == .Ok("ab"));
+    assert(scripted(true).lines().collect() == .Err(.TimedOut(9)));
+    let chunks = scripted(true).chunks(2);
+    assert(chunks.recv() == .Some(.Ok(b"a\n")));
+    assert(chunks.recv() == .Some(.Err(.TimedOut(9))));
+    assert(chunks.recv().is_none());
+    let frames: Stream<Result<string, stream.CodecError>> = scripted(true).frames(stream.Lines {});
+    assert(frames.recv() == .Some(.Ok("a")));
+    assert(frames.recv() == .Some(.Err(.Io(.TimedOut(9)))));
+    assert(frames.recv().is_none());
+    let (sink, input): (Sink<bytes>, Stream<bytes>) = stream.pipe(3).expect("output");
+    assert(stream.forward_io(scripted(true), sink) == .Err(.TimedOut(9)));
+    assert(input.recv() == .Some(b"a\n"));
+    assert(input.recv() == .Some(b"b"));
+    assert(input.recv().is_none());
+    println("typed");
+}

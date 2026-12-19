@@ -1,0 +1,25 @@
+import std.stream;
+
+fn main() {
+    let empty = stream.open("empty").expect("open empty file");
+    assert(empty.recv().is_none());
+    let input = stream.open("folder").expect("open directory");
+    match input.recv() {
+        .Some(.Err(error)) => assert(!to_string(error).is_empty()),
+        _ => panic("missing read error"),
+    }
+    assert(input.recv().is_none());
+    let probe = stream.open("folder").expect("open directory");
+    assert(probe.try_recv().expect("read").is_err());
+    assert(probe.recv().is_none());
+    let lines = stream.open("folder").expect("open directory").lines();
+    assert(lines.recv().expect("line error").is_err());
+    assert(lines.recv().is_none());
+    let chunks = stream.open("folder").expect("open directory").chunks(2);
+    assert(chunks.recv().expect("chunk error").is_err());
+    assert(chunks.recv().is_none());
+    let data = stream.open("data").expect("open data");
+    assert(data.try_recv().expect("chunk").expect("bytes") == b"ok");
+    assert(data.recv().is_none());
+    println("alive");
+}

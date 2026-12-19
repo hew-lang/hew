@@ -2,7 +2,8 @@
 
 A declaration reuses a name from the prelude.
 
-Names such as `Option`, `Result`, `Vec` and `println` are always in scope.
+The prelude protects names such as `Option`, `Result`, `MetaKey`,
+`TraceContext`, `TraceId` and `SpanId`.
 Redeclaring one would make code mean different things in different files.
 
 ## Example

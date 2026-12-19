@@ -409,6 +409,21 @@ fn read(value: i64) -> i64 {
 }
 
 #[test]
+fn metadata_prelude_types_cannot_be_shadowed() {
+    for name in ["MetaKey", "TraceContext", "TraceId", "SpanId"] {
+        let output = check_source(&format!("type {name} {{ value: i64; }}"));
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|error| error.kind == TypeErrorKind::PreludeDeclCollision),
+            "{name}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
 fn prelude_declarations_are_protected_before_source_registration() {
     let output = check_source("type Iterator {\n    value: i64;\n}\n");
     assert!(output

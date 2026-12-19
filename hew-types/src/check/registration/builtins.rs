@@ -1140,11 +1140,20 @@ impl Checker {
             .collect();
         // Option/Result construction and propagation, plus for-loop
         // conversion, are compiler desugarings whose declarations predate the
-        // corresponding lang-item annotations.
+        // corresponding lang-item annotations. Interceptor delivery types
+        // also require the canonical prelude declaration at every site.
         protected_names.extend(
-            ["Option", "Result", "IntoIterator"]
-                .into_iter()
-                .map(str::to_string),
+            [
+                "Option",
+                "Result",
+                "IntoIterator",
+                "MetaKey",
+                "TraceContext",
+                "TraceId",
+                "SpanId",
+            ]
+            .into_iter()
+            .map(str::to_string),
         );
 
         for export in prelude_exports {

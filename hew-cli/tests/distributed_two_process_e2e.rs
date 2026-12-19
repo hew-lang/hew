@@ -71,20 +71,11 @@ enum StderrExpectation {
     ExactOneRemoteLinkCrashIn(&'static str),
     NoCrashIn(&'static str),
     NoFaultDiagnostics,
-    PublicationTrap,
 }
 
 fn assert_stderr_expectation(stderr: &str, expectation: StderrExpectation, stdout: &str) {
     match expectation {
         StderrExpectation::Ignore => {}
-        StderrExpectation::PublicationTrap => {
-            assert_eq!(
-                stderr.matches("publication filter trapped").count(),
-                1,
-                "{stderr}"
-            );
-            assert_stderr_expectation(stderr, StderrExpectation::NoFaultDiagnostics, stdout);
-        }
         StderrExpectation::NoFaultDiagnostics => {
             assert!(
                 !stderr.lines().any(|line| {
@@ -1290,13 +1281,21 @@ fn typed_publication_checks_visibility_before_contract_and_revokes_its_grants() 
         ),
         mesh: false,
     };
-    let mut server = scene.spawn_binary(&server_bin, "server", "publication", &[]);
+    let mut server = scene.spawn_binary(
+        &server_bin,
+        "server",
+        "publication",
+        &[
+            ("HEW_NODE_GRANT_LIMIT", "2"),
+            ("HEW_NODE_FILTER_BUDGET_MS", "25"),
+        ],
+    );
     let reader = wait_for_server_ready(&mut server);
     let client = scene.spawn_binary(&client_bin, "client", "publication", &[]);
     let output = run_client_to_completion(client, 0, StderrExpectation::NoFaultDiagnostics);
     assert!(output.contains("PASS client"), "{output}");
     server.child.stdout = Some(reader.into_inner());
-    let output = run_client_to_completion(server, 0, StderrExpectation::PublicationTrap);
+    let output = run_client_to_completion(server, 0, StderrExpectation::NoFaultDiagnostics);
     assert!(output.contains("PASS publisher"), "{output}");
 }
 

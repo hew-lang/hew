@@ -42,11 +42,20 @@ pub type Registration {
     location: Location;
 }
 
+/// A failed predicate on this node. The peer is its display NodeId.
+/// The reason is "trap" or "budget".
+pub type PublicationFilterEvent {
+    name: string;
+    peer: string;
+    reason: string;
+}
+
 /// Immutable local knowledge, including both local and remote registrations.
 pub type Snapshot {
     local: Member;
     members: Vec<Member>;
     registrations: Vec<Registration>;
+    filter_events: Vec<PublicationFilterEvent>;
 }
 
 impl Snapshot {
@@ -130,7 +139,15 @@ fn read_snapshot(consume raw: NativeSnapshot) -> Snapshot fails ObserveError {
             hew_node_snapshot_registration(raw, index)
         });
     }
-    Snapshot { local: local, members: members, registrations: registrations }
+    var events: Vec<PublicationFilterEvent> = [];
+    for index in 0 .. unsafe {
+        hew_node_snapshot_filter_count(raw)
+    } {
+        events.push(unsafe {
+            hew_node_snapshot_filter_event(raw, index)
+        });
+    }
+    Snapshot { local: local, members: members, registrations: registrations, filter_events: events }
 }
 
 /// A single owner of one node-instance subscription.
@@ -249,5 +266,7 @@ extern "C" {
     fn hew_node_snapshot_count(snapshot: NativeSnapshot, registrations: bool) -> i64;
     fn hew_node_snapshot_member(snapshot: NativeSnapshot, index: i64) -> RawMember;
     fn hew_node_snapshot_registration(snapshot: NativeSnapshot, index: i64) -> Registration;
+    fn hew_node_snapshot_filter_count(snapshot: NativeSnapshot) -> i64;
+    fn hew_node_snapshot_filter_event(snapshot: NativeSnapshot, index: i64) -> PublicationFilterEvent;
     fn hew_node_snapshot_free(consume snapshot: NativeSnapshot);
 }

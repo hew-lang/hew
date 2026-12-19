@@ -494,21 +494,18 @@ fn reconnect_buried_peer(id_a: u16, id_b: u16, mutual: bool) {
     let _guard = crate::runtime_test_guard();
     let _swim_env = SwimTimingEnv::fast();
     crate::registry::hew_registry_clear();
-    let (node_a, port_a, node_b, port_b) = start_authorized_tcp_pair(id_a, id_b);
+    // Start the publisher first so B owns the process publication index.
+    let (node_b, port_b, node_a, port_a) = start_authorized_tcp_pair(id_b, id_a);
     let (a, b) = (node_a.as_ptr(), node_b.as_ptr());
 
     // B registers a name that A learns over the connection.
     crate::pid::hew_pid_set_local_node(id_b);
     let actor = spawn_remote_test_actor(noop_dispatch);
     crate::pid::hew_pid_set_local_node(id_a);
-    // SAFETY: the actor was just spawned.
-    let actor_id = unsafe { (*actor).id };
     let name = CString::new("buried-peer").expect("name");
     let addr_b = CString::new(format!("127.0.0.1:{port_b}")).expect("address");
     // SAFETY: both nodes run until the stops below.
-    unsafe {
-        assert_eq!(hew_node_register(b, name.as_ptr(), actor_id), 0);
-    }
+    let _publication = unsafe { publish_actor(&name, actor) };
     connect_started_nodes(&node_a, &node_b, &addr_b);
     let named_at_a = || {
         // SAFETY: node A and the name are live.

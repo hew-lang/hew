@@ -6582,10 +6582,18 @@ fn main() {
 Choose `.Cluster` to admit every authenticated cluster member. Use a
 predicate such as `.Filter(|peer| peer.region == "eu")` to restrict access.
 The publisher runs the predicate at lookup. It must be sendable, must
-return a Boolean without waiting and cannot declare a failure. If it traps,
-the publisher records an event and denies the lookup. Excluded callers
-receive `LookupError.NotFound`, just as they would for a missing name.
-Filtered names stay out of cluster snapshots. Use typed lookup directly
+return a Boolean without waiting and cannot declare a failure. Do any waiting
+before publishing and capture the result. If a predicate traps or exceeds
+its budget, the lookup receives `LookupError.NotFound`. The publisher records
+the name, peer ID and reason in `cluster.snapshot().filter_events` and wakes
+local watchers. Set `HEW_NODE_FILTER_BUDGET_MS` before startup to change
+the default 50 ms budget.
+
+Each recipient may hold 64 remote grants by default. Set
+`HEW_NODE_GRANT_LIMIT` before startup to change that limit (maximum 255 of
+256 slots). On `LookupError.AtCapacity`, release unneeded handles or retry
+when capacity becomes available. Excluded callers receive only
+`LookupError.NotFound`. Filtered names stay out of the registration list. Use typed lookup directly
 once the provider signals that the publication is ready.
 
 Publishing works before `Node.start`. The node advertises existing cluster

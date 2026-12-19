@@ -13802,6 +13802,55 @@
       "ownership": {
         "discharge_depth": "none",
         "params": [
+          "borrow"
+        ],
+        "release_symbol": "",
+        "resource_param_types": [
+          "std.net.cluster.NativeSnapshot"
+        ],
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_node_snapshot_filter_count( *const HewNodeSnapshot) -> i64"
+      },
+      "symbol": "hew_node_snapshot_filter_count"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "shallow",
+        "params": [
+          "borrow",
+          "borrow"
+        ],
+        "release_symbol": "hew_string_drop",
+        "resource_param_types": [
+          "std.net.cluster.NativeSnapshot",
+          ""
+        ],
+        "result": "fresh",
+        "result_retention": "transferred"
+      },
+      "signature": {
+        "native": "fn hew_node_snapshot_filter_event( *const HewNodeSnapshot, i64, ) -> PublicationFilterEvent"
+      },
+      "symbol": "hew_node_snapshot_filter_event"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [
           "consume"
         ],
         "release_symbol": "",

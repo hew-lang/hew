@@ -24,7 +24,7 @@ fn main() {
         .Err(.TypeMismatch) => {}
         _ => panic("expected contract mismatch"),
     }
-    for name in ["hidden", "denied", "trap"] {
+    for name in ["hidden", "denied", "trap", "overrun"] {
         // Visibility is checked before disclosing a contract mismatch.
         match Node.lookup<Incompatible>(name) {
             .Err(.NotFound) => {}
@@ -33,6 +33,14 @@ fn main() {
     }
     let allowed = Node.lookup<Ledger>("allowed").expect("admitted after trap");
     assert(allowed.read().expect("filtered read") == 42);
+    match Node.lookup<Ledger>("allowed") {
+        .Err(.AtCapacity) => {}
+        _ => panic("expected recipient quota"),
+    }
+    match Node.lookup<Ledger>("denied") {
+        .Err(.NotFound) => {}
+        _ => panic("quota disclosed a filtered name"),
+    }
     for item in cluster.snapshot().expect("names").registrations {
         assert(item.name == "ledger");
     }
@@ -44,6 +52,13 @@ fn main() {
         _ => panic("revoked lookup still callable"),
     }
     assert(allowed.read().expect("independent grant") == 42);
+    // Only this imported grant ends. The publisher reads its actor after
+    // seeing "verified" and before it acknowledges with "finished".
+    stop(allowed);
+    match allowed.read() {
+        .Err(.Dead) => {}
+        _ => panic("stopped import still callable"),
+    }
     let verified = Node.publish("verified", marker, visibility: .Cluster).expect("verified");
     let _ = cluster.wait_registered("finished").expect("publisher acknowledged");
     println("PASS client");

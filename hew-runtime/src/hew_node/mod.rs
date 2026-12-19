@@ -21,6 +21,7 @@ use crate::peer_binding::{PeerAuthSnapshot, TransportSelection as PeerTransport}
 use crate::routing::{self, HewRoutingTable};
 use crate::transport::{HewTransport, HewTransportOps};
 
+pub(crate) mod admission;
 mod api;
 mod dist_probes;
 mod inbound;
@@ -62,12 +63,12 @@ const _: () = assert!(
     "Hew requires 64-bit target for actor ID encoding"
 );
 
-/// Read an optional `u32` SWIM-timing override from the environment.
+/// Read an positive node configuration value from the environment.
 ///
 /// Returns `None` if the variable is unset or does not parse as a non-zero
 /// `u32`, so a malformed value falls back to the compiled default rather than
 /// silently disabling failure detection.
-fn swim_timing_env_u32(key: &str) -> Option<u32> {
+fn node_env_u32(key: &str) -> Option<u32> {
     let raw = crate::env::ENV_LOCK.read_access(|()| std::env::var(key).ok())?;
     raw.parse::<u32>().ok().filter(|v| *v > 0)
 }
@@ -86,13 +87,13 @@ fn cluster_config_from_env(local_route_slot: u16) -> ClusterConfig {
         local_node_id: local_route_slot,
         ..ClusterConfig::default()
     };
-    if let Some(v) = swim_timing_env_u32("HEW_SWIM_PROTOCOL_PERIOD_MS") {
+    if let Some(v) = node_env_u32("HEW_SWIM_PROTOCOL_PERIOD_MS") {
         cfg.protocol_period_ms = v;
     }
-    if let Some(v) = swim_timing_env_u32("HEW_SWIM_PING_TIMEOUT_MS") {
+    if let Some(v) = node_env_u32("HEW_SWIM_PING_TIMEOUT_MS") {
         cfg.ping_timeout_ms = v;
     }
-    if let Some(v) = swim_timing_env_u32("HEW_SWIM_SUSPECT_TIMEOUT_MS") {
+    if let Some(v) = node_env_u32("HEW_SWIM_SUSPECT_TIMEOUT_MS") {
         cfg.suspect_timeout_ms = v;
     }
     cfg
@@ -2294,43 +2295,13 @@ pub unsafe extern "C" fn hew_node_free(node: *mut HewNode) {
     }
 }
 
-/// Register a local actor ID under a name.
-///
-/// # Safety
-///
-/// - `node` must be valid.
-/// - `name` must be a valid NUL-terminated C string.
-pub unsafe extern "C" fn hew_node_register(
-    node: *mut HewNode,
-    name: *const c_char,
-    actor: u64,
-) -> c_int {
-    cabi_guard!(node.is_null() || name.is_null(), -1);
-    // SAFETY: caller guarantees node pointer validity.
-    let node = unsafe { &*node };
-    if node.registry.is_null() {
-        return -1;
-    }
-
-    let Some(location) = local_actor_location(node, actor) else {
-        set_last_error("hew_node_register: node has no authenticated Location authority");
-        return -1;
-    };
-    // SAFETY: the caller pins the node and its canonical registry.
-    let (status, observer) = unsafe { register_location(node, name, location) };
-    if let Some(observer) = observer {
-        observer.notify();
-    }
-    status
-}
-
 unsafe fn register_location(
     node: &HewNode,
     name: *const c_char,
     location: Location,
-) -> (c_int, Option<Arc<observation::NodeObservation>>) {
+) -> Option<Arc<observation::NodeObservation>> {
     if node.registry.is_null() {
-        return (-1, None);
+        return None;
     }
     // SAFETY: the caller lends a valid C name and pins this node.
     let key = unsafe { CStr::from_ptr(name) }
@@ -2352,11 +2323,11 @@ unsafe fn register_location(
         }
     };
     if !live {
-        return (-1, None);
+        return None;
     }
 
     if names.get(&key) == Some(&location) {
-        return (0, None);
+        return None;
     }
     names.insert(key.clone(), location);
 
@@ -2374,36 +2345,16 @@ unsafe fn register_location(
         }
     }
 
-    (0, Some(reg.observer()))
-}
-
-/// Unregister a named actor from this node.
-///
-/// Returns 0 on success, -1 on error.
-///
-/// # Safety
-///
-/// - `node` must be valid.
-/// - `name` must be a valid NUL-terminated C string.
-pub unsafe extern "C" fn hew_node_unregister(node: *mut HewNode, name: *const c_char) -> c_int {
-    cabi_guard!(node.is_null() || name.is_null(), -1);
-    // SAFETY: caller guarantees node pointer validity.
-    let node = unsafe { &*node };
-    // SAFETY: the caller pins the node and lends a valid C name.
-    let (status, observer) = unsafe { remove_location(node, name, None) };
-    if let Some(observer) = observer {
-        observer.notify();
-    }
-    status
+    Some(reg.observer())
 }
 
 unsafe fn remove_location(
     node: &HewNode,
     name: *const c_char,
-    expected: Option<Location>,
-) -> (c_int, Option<Arc<observation::NodeObservation>>) {
+    expected: Location,
+) -> Option<Arc<observation::NodeObservation>> {
     if node.registry.is_null() {
-        return (-1, None);
+        return None;
     }
 
     // SAFETY: name was checked non-null and is a valid C string by caller contract.
@@ -2415,13 +2366,10 @@ unsafe fn remove_location(
     let mut names = reg.remote_names.lock_or_recover();
     // The native registry may also have learned this name from another
     // origin. Closing a local publication cannot withdraw that location.
-    if expected.is_some() && names.get(&key).copied() != expected {
-        return (0, None);
+    if names.get(&key) != Some(&expected) {
+        return None;
     }
-    let removed_location = names.remove(&key);
-    let Some(removed_location) = removed_location else {
-        return (0, None);
-    };
+    let removed_location = names.remove(&key)?;
     // Propagate removal to cluster gossip.
     if !node.cluster.is_null() {
         let abi_location = HewLocation::from(removed_location);
@@ -2443,7 +2391,7 @@ unsafe fn remove_location(
         }
     }
 
-    (0, Some(reg.observer()))
+    Some(reg.observer())
 }
 
 /// Look up an exact actor location by name.

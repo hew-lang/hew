@@ -962,6 +962,178 @@ fn publish_ledger(pair: &Pair) -> *mut names::HewPublication {
     publication
 }
 
+/// Keep a predicate inside an uninterruptible foreign call. The same
+/// connection must carry a release and an unrelated successful lookup
+/// before the callback can return. No scheduling delay decides the result.
+#[test]
+fn blocked_filter_does_not_own_the_reader_or_issue_after_cancellation() {
+    use hew_cabi::callable::{HewCallableDescriptor, HewCallableValue};
+    use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
+    static FILTER: std::sync::LazyLock<Arc<super::super::inbound::TestGate>> =
+        std::sync::LazyLock::new(Arc::default);
+    unsafe extern "C" fn hold(
+        _: *mut c_void,
+        _: *const *mut c_void,
+        accepted: *mut c_void,
+        _: *mut *mut c_void,
+    ) -> i32 {
+        FILTER.hit();
+        // SAFETY: the publisher lends a writable Boolean result slot.
+        unsafe { accepted.cast::<bool>().write(true) };
+        0
+    }
+    const DESCRIPTOR: &HewCallableDescriptor = &HewCallableDescriptor {
+        environment: &HewValueLayout {
+            size: 0,
+            align: 1,
+            ownership_kind: HewTypeOwnershipKind::Plain,
+            clone_fn: None,
+            drop_fn: None,
+            release_start: None,
+            code_owner: ptr::null(),
+            managed: ptr::null(),
+        },
+        invoke_borrow: None,
+        invoke_once: None,
+        invoke_borrow_sync: Some(hold),
+        invoke_once_sync: None,
+        specializations: ptr::null(),
+    };
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(691, 692);
+    let ledger = publish_ledger(&pair);
+    let mut filter = HewCallableValue {
+        environment: ptr::null_mut(),
+        descriptor: DESCRIPTOR,
+    };
+    let data = service_contract(HANDLER).encode().unwrap();
+    let name = hew_cabi::string::string_from_str("held");
+    let mut held = ptr::null_mut();
+    // SAFETY: the pair holds the actor, the static predicate has no captures
+    // and the name, type slot and contract are borrowed only for publication.
+    unsafe {
+        let token = crate::lifetime::live_actors::ActorIncarnation::of(pair.actor).token();
+        assert_eq!(
+            names::hew_node_publish(
+                name,
+                token,
+                [1].as_ptr(),
+                1,
+                data.as_ptr(),
+                data.len(),
+                2,
+                &raw mut filter,
+                &raw mut held
+            ),
+            0
+        );
+        hew_cabi::string::string_release(name);
+    }
+    FILTER.arm(true);
+    let release = ReleaseGate(Arc::clone(&FILTER));
+    let exports = &pair.issuer_manager().service_exports;
+    let (ready, waker) = crate::wake::blocking::Readiness::new();
+    let acquire = |name| {
+        lookup::RemoteLookup::start(
+            pair.recipient_manager(),
+            name,
+            Some(service_contract(HANDLER)),
+            &waker,
+        )
+        .unwrap()
+    };
+    let operation = acquire("held");
+    assert!(FILTER.wait_until_entered());
+    exports.lookup_released.arm(false);
+    drop(operation);
+    assert!(exports.lookup_released.wait_until_entered());
+    let other = acquire("ledger");
+    while !other.ready() {
+        ready.wait();
+    }
+    let token = lookup::Lookup::Remote(other).take().unwrap();
+    exports.lookup_released.arm(false);
+    crate::actor_native::hew_actor_stop_native(token);
+    assert!(exports.lookup_released.wait_until_entered());
+    // SAFETY: the pair owns this live actor. A remote stop has no authority.
+    let actor = unsafe { crate::lifetime::live_actors::ActorIncarnation::of(pair.actor) };
+    assert!(names::live(actor.token()));
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    drop(release);
+    // SAFETY: the test owns both leases. The worker retains its own entry.
+    unsafe {
+        names::hew_publication_close(held);
+        names::hew_publication_close(ledger);
+    }
+    assert_eq!(exports.lookup_count_for_test(), 0);
+    pair.stop();
+}
+
+#[test]
+fn one_recipient_cannot_consume_the_node_grant_pool() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(687, 688);
+    let manager = pair.issuer_manager();
+    let exports = &manager.service_exports;
+    // SAFETY: the pair owns the live actor.
+    let target =
+        connection::local_location_for_actor(manager, unsafe { (*pair.actor).id }).unwrap();
+    let grant = |recipient, id| exports.export(recipient, id, target, service_contract(HANDLER));
+    let mut leases = Vec::new();
+    for id in 1..=256 {
+        match grant(pair.recipient_session(), id) {
+            Ok((lease, _)) => leases.push(lease),
+            Err(AskError::WorkerAtCapacity) => break,
+            Err(other) => panic!("unexpected refusal {other:?}"),
+        }
+    }
+    assert!(!leases.is_empty() && leases.len() < 256);
+    let mut successor = pair.recipient_session();
+    successor.session_incarnation += 1;
+    assert!(matches!(
+        grant(successor, 500),
+        Err(AskError::WorkerAtCapacity)
+    ));
+    let (other, _) =
+        grant(pair.issuer_session(), 501).expect("another identity still has capacity");
+    drop(leases);
+    drop(grant(pair.recipient_session(), 502).expect("released capacity"));
+    drop(other);
+    pair.stop();
+}
+
+#[test]
+fn release_before_admission_prevents_a_late_grant() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(689, 690);
+    let manager = pair.issuer_manager();
+    let exports = &manager.service_exports;
+    let peer = pair.recipient_session();
+    let pending = exports.begin_lookup(peer, 123).unwrap();
+    exports.release_lookup(peer, 123);
+    // Even a retry with the same identifier cannot authorize the old request.
+    let retry = exports.begin_lookup(peer, 123).unwrap();
+    // SAFETY: the pair owns the live actor.
+    let target =
+        connection::local_location_for_actor(manager, unsafe { (*pair.actor).id }).unwrap();
+    let grant = |token| {
+        exports.grant(
+            peer,
+            123,
+            target,
+            service_contract(HANDLER),
+            None,
+            Some(token),
+        )
+    };
+    assert!(matches!(grant(&pending), Err(AskError::Cancelled)));
+    assert_eq!(exports.lookup_count_for_test(), 0);
+    assert!(grant(&retry).is_ok());
+    exports.release_lookup(peer, 123);
+    assert_eq!(exports.lookup_count_for_test(), 0);
+    pair.stop();
+}
+
 /// Pause the reader after admission but before the reply is sent. Cancelling
 /// the operation must remove the pending waiter and return the issuer's grant,
 /// even if the reply subsequently crosses the withdrawal on the wire.
@@ -983,12 +1155,29 @@ fn cancelling_a_lookup_releases_the_in_flight_grant() {
     assert!(!operation.ready());
     let request = operation.request_for_test();
     assert!(reply_table().pending.lock().unwrap().contains_key(&request));
-    assert!(issuer.has_lookup_for_test(request));
+    assert_eq!(issuer.lookup_count_for_test(), 1);
     drop(operation);
     assert!(!reply_table().pending.lock().unwrap().contains_key(&request));
     drop(release);
     assert!(issuer.lookup_released.wait_until_entered());
-    assert!(!issuer.has_lookup_for_test(request));
+    assert_eq!(issuer.lookup_count_for_test(), 0);
+    // A reply can also win the race and sit untaken in the operation.
+    issuer.lookup_released.arm(false);
+    let (ready, waker) = crate::wake::blocking::Readiness::new();
+    let delivered = lookup::RemoteLookup::start(
+        pair.recipient_manager(),
+        "ledger",
+        Some(service_contract(HANDLER)),
+        &waker,
+    )
+    .unwrap();
+    while !delivered.ready() {
+        ready.wait();
+    }
+    assert_eq!(issuer.lookup_count_for_test(), 1);
+    drop(delivered);
+    assert!(issuer.lookup_released.wait_until_entered());
+    assert_eq!(issuer.lookup_count_for_test(), 0);
     // SAFETY: this test owns the sole publication lease.
     unsafe { names::hew_publication_close(publication) };
     pair.stop();

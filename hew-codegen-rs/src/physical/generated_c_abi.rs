@@ -798,6 +798,8 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_node_publish", Some(Abi::Scalar("pwpwpwippi", "")), None),
     ("hew_node_snapshot_count", Some(Abi::Scalar("pbl", "")), None),
     ("hew_node_snapshot_current", Some(Abi::Scalar("p", "")), None),
+    ("hew_node_snapshot_filter_count", Some(Abi::Scalar("pl", "")), None),
+    ("hew_node_snapshot_filter_event", Some(Abi::RecordResult("pl", "", &c_records::snapshot_filter_event::RECORD)), None),
     ("hew_node_snapshot_free", Some(Abi::Scalar("pv", "")), None),
     ("hew_node_snapshot_local", Some(Abi::RecordResult("p", "", &c_records::snapshot_member::RECORD)), None),
     ("hew_node_snapshot_member", Some(Abi::RecordResult("pl", "", &c_records::snapshot_member::RECORD)), None),

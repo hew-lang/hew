@@ -15,7 +15,7 @@ use hew_codec::contract::Contract;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 struct PeerSession {
     owner: Weak<ServiceExports>,
@@ -29,8 +29,8 @@ pub(crate) struct ImportedService {
     /// `stop` or `terminate` on the imported value: this node gave up the
     /// grant. The issuer still owns the actor's lifetime.
     released: AtomicBool,
-    /// A named grant is returned to the publisher with the last handle.
-    _lookup: Option<super::lookup::LookupLease>,
+    /// Return the named grant at explicit release or the last handle drop.
+    lookup: Mutex<Option<super::lookup::LookupLease>>,
 }
 
 impl ImportedService {
@@ -44,7 +44,7 @@ impl ImportedService {
         lookup: Option<super::lookup::LookupLease>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            _lookup: lookup,
+            lookup: Mutex::new(lookup),
             owner,
             offer,
             released: AtomicBool::new(false),
@@ -56,6 +56,8 @@ impl ImportedService {
     /// `stopped` returns at once; the remote actor keeps running.
     pub(crate) fn release(&self) {
         self.released.store(true, Ordering::Release);
+        let lease = self.lookup.lock_or_recover().take();
+        drop(lease);
     }
 
     pub(crate) fn is_released(&self) -> bool {
@@ -327,7 +329,7 @@ fn start_export(
         location,
         contract,
         publication,
-        false,
+        None,
     )?;
     let lease = ExportLease {
         owner: Arc::downgrade(&manager.service_exports),

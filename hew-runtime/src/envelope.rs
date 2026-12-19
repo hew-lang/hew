@@ -439,7 +439,7 @@ pub struct RegistryGossipPayload {
 }
 
 /// Key-derived node identity paired with its durable session incarnation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeSessionIdentity {
     /// Key-derived node identity.
     pub node_id: NodeId,

@@ -41,5 +41,7 @@ fn main() {
         hew_deque_len
     };
     assert(measure(q).expect("indirect borrow") == 0);
+    let captured = move |queue: Queue| measure(queue).expect("captured extern");
+    assert(captured(q) == 0);
     q.close();
 }

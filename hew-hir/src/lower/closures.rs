@@ -227,8 +227,8 @@ impl LowerCtx<'_> {
                 "expr_types has no callable type for closure literal span",
             );
         };
-        let closure_ty = match ResolvedTy::from_ty(&ty) {
-            Ok(ty) => ty,
+        let mut closure_ty = match ResolvedTy::from_ty(&ty) {
+            Ok(ty) => self.restore_type_declaration_facts(ty),
             Err(error) => return self.reject_closure_boundary(span, error.to_string()),
         };
         let Some((signature_params, ret_ty)) = Self::closure_signature_from_ty(&closure_ty) else {
@@ -260,6 +260,20 @@ impl LowerCtx<'_> {
             );
         };
         let captures = self.materialize_closure_captures(checker_facts, &span);
+        // The descriptor and the acquisition must use the same storage types.
+        let mut callable = &mut closure_ty;
+        while let ResolvedTy::GenericCallable {
+            callable: inner, ..
+        } = callable
+        {
+            callable = inner;
+        }
+        if let ResolvedTy::Closure {
+            captures: fields, ..
+        } = callable
+        {
+            *fields = captures.iter().map(|capture| capture.ty.clone()).collect();
+        }
         self.push_scope();
         let hir_params = params
             .iter()
@@ -319,7 +333,9 @@ impl LowerCtx<'_> {
     ) -> Vec<HirClosureCapture> {
         let mut captures = Vec::with_capacity(facts.len());
         for fact in facts {
-            let Some((binding, _)) = self.lookup_captured(fact.binding_id) else {
+            // Capture the binding's lowered representation. In particular,
+            // an extern function value now has a capture-free adapter body.
+            let Some((binding, ty)) = self.lookup_captured(fact.binding_id) else {
                 self.diagnostics.push(HirDiagnostic::new(
                     HirDiagnosticKind::CheckerBoundaryViolation {
                         name: fact.name,
@@ -329,20 +345,6 @@ impl LowerCtx<'_> {
                     "closure capture lost its checked binding identity",
                 ));
                 continue;
-            };
-            let ty = match ResolvedTy::from_ty(&fact.ty) {
-                Ok(ty) => self.restore_type_declaration_facts(ty),
-                Err(err) => {
-                    self.diagnostics.push(HirDiagnostic::new(
-                        HirDiagnosticKind::CheckerBoundaryViolation {
-                            name: fact.name.clone(),
-                            reason: err.to_string(),
-                        },
-                        span.clone(),
-                        "closure capture type failed checker-boundary conversion",
-                    ));
-                    continue;
-                }
             };
             captures.push(HirClosureCapture {
                 binding,

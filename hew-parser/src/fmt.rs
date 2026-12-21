@@ -8,7 +8,7 @@ use std::ops::Range;
 use finl_unicode::categories::CharacterCategories;
 
 use crate::ast::{
-    ActorDecl, ActorInit, Attribute, AttributeArg, BinaryOp, BinaryStep, Block, CallArg,
+    sym, ActorDecl, ActorInit, Attribute, AttributeArg, BinaryOp, BinaryStep, Block, CallArg,
     ChildClause, ChildSpec, CompoundAssignOp, ConditionItem, ConstDecl, ElseBlock, Expr,
     ExternBlock, ExternFnDecl, FieldDecl, FieldLabel, FnDecl, Ident, ImplDecl, ImportDecl,
     ImportSpec, IntRadix, Item, LambdaParam, Literal, MachineDecl, MachineState, MachineTransition,
@@ -18,7 +18,7 @@ use crate::ast::{
     Span, Spanned, Stmt, StopBound, StringPart, SupervisorDecl, SupervisorStrategy, TimeoutClause,
     TraitBound, TraitDecl, TraitItem, TraitMethod, TypeAliasDecl, TypeBodyItem, TypeDecl,
     TypeDeclKind, TypeExpr, TypeParam, UnaryOp, VariantDecl, VariantKind, Visibility, WhereClause,
-    WireMetadata, WireReserved, sym,
+    WireMetadata, WireReserved,
 };
 
 /// Format a duration in nanoseconds to the most natural unit suffix.
@@ -178,13 +178,7 @@ pub(crate) fn line_ending_spans_from_tokens(
     let mut index = 0;
     while index < tokens.len() {
         let raw_macro = match tokens.get(index..index + 3) {
-            Some(
-                [
-                    (Token::Identifier(name), _),
-                    (Token::Bang, _),
-                    (Token::LeftParen, _),
-                ],
-            ) => {
+            Some([(Token::Identifier(name), _), (Token::Bang, _), (Token::LeftParen, _)]) => {
                 !crate::macro_syntax::is_builtin_macro(name)
                     || index > 0 && matches!(tokens[index - 1].0, Token::Dot)
             }
@@ -6581,16 +6575,9 @@ mod tests {
             let parsed = parse(source);
             assert!(parsed.errors.is_empty(), "errors: {:?}", parsed.errors);
             let formatted = format_source(source, &parsed.program);
-            assert!(
-                formatted.contains(expected),
-                "comment was absorbed or moved:\n{formatted}"
-            );
+            assert!(formatted.contains(expected), "comment was absorbed or moved:\n{formatted}");
             let reparsed = parse(&formatted);
-            assert!(
-                reparsed.errors.is_empty(),
-                "errors: {:?}\n{formatted}",
-                reparsed.errors
-            );
+            assert!(reparsed.errors.is_empty(), "errors: {:?}\n{formatted}", reparsed.errors);
             assert_eq!(format_source(&formatted, &reparsed.program), formatted);
         }
     }
@@ -6819,8 +6806,7 @@ trait Fluent {
             "fn choose(x: bool) -> i64 {\n    if x {\n        println(1);\n        1\n    } else {\n        2\n    }\n}\n",
         ] {
             let parsed = parse(source);
-            let formatted = format_checked(source, &parsed.program)
-                .expect("preserve source behaviour and comments");
+            let formatted = format_checked(source, &parsed.program).expect("preserve source behaviour and comments");
             assert!(formatted.contains("if x {\n"), "{formatted}");
             assert_eq!(roundtrip_source(&formatted), formatted);
         }
@@ -8433,16 +8419,9 @@ enum Choice {
         ] {
             let parsed = parse(source);
             assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
-            for formatted in [
-                format_source(source, &parsed.program),
-                format_program(&parsed.program),
-            ] {
+            for formatted in [format_source(source, &parsed.program), format_program(&parsed.program)] {
                 let reparsed = parse(&formatted);
-                assert!(
-                    reparsed.errors.is_empty(),
-                    "{formatted}: {:?}",
-                    reparsed.errors
-                );
+                assert!(reparsed.errors.is_empty(), "{formatted}: {:?}", reparsed.errors);
                 assert!(
                     crate::ast_eq::program_eq_ignoring_spans(&parsed.program, &reparsed.program),
                     "wire metadata changed: {formatted}"

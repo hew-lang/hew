@@ -276,6 +276,7 @@ impl Builder<'_, '_> {
     ) -> Result<Option<Operand>, SirLoweringError> {
         let floor = self.scopes.len();
         let live = self.owned_live.clone();
+        let binding_site = self.current_site;
         // Evaluate all initializers in the enclosing context, in written order.
         let mut values = Vec::with_capacity(bindings.len());
         for (key, expr) in bindings {
@@ -284,7 +285,8 @@ impl Builder<'_, '_> {
             let value = self.lower_expr(expr)?;
             values.push((*key, plan, Operand { value }));
         }
-        self.open_scope();
+        let exit_site = body.exit.as_ref().map(|(site, _)| *site);
+        self.open_scope_at(exit_site);
         let mut parent = self.metadata_snapshot()?;
         for (key, plan, operand) in values {
             let codec = Codec {
@@ -305,7 +307,7 @@ impl Builder<'_, '_> {
         self.bind_source_value(snapshot, parent)?;
         self.service.metadata_bindings.insert(snapshot.id);
         let previous = self.metadata.replace(snapshot.id);
-        self.destroy_temporaries_since(live.clone(), None)?;
+        self.destroy_temporaries_since_at(live.clone(), None, binding_site)?;
         let result = self.lower_block(body, binding_use)?;
         if self.is_open() {
             self.end_scopes(floor)?;
@@ -313,7 +315,7 @@ impl Builder<'_, '_> {
         self.metadata = previous;
         self.leave_scope();
         if self.is_open() {
-            self.destroy_temporaries_since(live, result.as_ref())?;
+            self.destroy_temporaries_since_at(live, result.as_ref(), exit_site)?;
         }
         Ok(result)
     }

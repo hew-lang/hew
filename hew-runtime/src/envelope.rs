@@ -662,8 +662,7 @@ impl Serialize for EnvelopeFrame {
             .delivery
             .metadata
             .entries()
-            .iter()
-            .map(|entry| (entry.key, entry.schema, PayloadBytes(&entry.bytes)))
+            .map(|entry| (entry.key, entry.schema, PayloadBytes(entry.bytes)))
             .collect::<Vec<_>>();
         map.serialize_entry(&9u64, &entries)?;
         map.serialize_entry(&10u64, &self.delivery.trace_fields())?;
@@ -2197,8 +2196,7 @@ const MAX_METADATA_ENTRIES: usize = 256;
 const MAX_METADATA_BYTES: usize = 1 << 20;
 
 impl Metadata {
-    pub(crate) fn check_bounds(&self) -> Result<(), &'static str> {
-        let entries = self.entries();
+    pub(crate) fn check_bounds(entries: &[Entry<'_>]) -> Result<(), &'static str> {
         if entries.len() > MAX_METADATA_ENTRIES
             || entries.windows(2).any(|pair| pair[0].key >= pair[1].key)
         {
@@ -2220,7 +2218,7 @@ impl Metadata {
             sink.seq_begin(3);
             sink.u64(entry.key);
             sink.u64(entry.schema);
-            sink.bytes(&entry.bytes);
+            sink.bytes(entry.bytes);
             sink.seq_end();
         }
         sink.seq_end();
@@ -2250,16 +2248,10 @@ impl Metadata {
             entries.push(Entry {
                 key: value_to_u64(key, 9)?,
                 schema: value_to_u64(schema, 9)?,
-                bytes: bytes.as_slice().into(),
+                bytes,
             });
         }
-        Ok(Self(
-            (!entries.is_empty()).then(|| std::sync::Arc::new(entries)),
-        ))
-    }
-
-    pub(crate) fn recover(bytes: &[u8]) -> Result<Self, DecodeError> {
-        Self::decode(&parse_cbor_value(bytes)?)
+        Self::from_entries(&entries).map_err(|_| malformed())
     }
 }
 
@@ -2276,9 +2268,8 @@ impl DeliveryContext {
     }
 
     fn validate(&self) -> Result<(), &'static str> {
-        self.metadata.check_bounds()?;
         for entry in self.metadata.entries() {
-            Source::new(Format::Cbor, &entry.bytes).map_err(|_| "invalid metadata CBOR")?;
+            Source::new(Format::Cbor, entry.bytes).map_err(|_| "invalid metadata CBOR")?;
         }
         Ok(())
     }

@@ -13,6 +13,9 @@
 //! process-wide runtime allocation in either window without masking a
 //! sustained +1 allocation per ask (+512 blocks on every sample).
 //!
+//! The decorated case binds once outside the sample so each scalar ask
+//! measures the cost of carrying the snapshot through delivery.
+//!
 //! A calibration case that allocates one string per iteration proves the
 //! counter is connected, so an all-zero reading cannot pass silently.
 
@@ -25,6 +28,8 @@ const MAX_ALLOCATIONS_PER_REQUEST: i64 = 2;
 const DELTA_REQUESTS: i64 = 512;
 
 const SOURCE: &str = r#"
+const TENANT: MetaKey<i64> = MetaKey.new();
+
 type Quad {
     a: i64;
     b: i64;
@@ -73,6 +78,20 @@ actor Driver {
             panic("scalar replies were lost");
         }
         after - before
+    }
+
+    receive fn decorated(counter: Counter, count: i64) -> u64 {
+        with (TENANT: 42) {
+            let before = unsafe { hew_memory_alloc_count() };
+            for _ in 0..count {
+                match counter.increment() {
+                    .Ok(_) => {}
+                    .Err(_) => panic("decorated request failed"),
+                }
+            }
+            let after = unsafe { hew_memory_alloc_count() };
+            after - before
+        }
     }
 
     receive fn unit(counter: Counter, count: i64) -> u64 {
@@ -140,6 +159,11 @@ fn measure(driver: Driver, counter: Counter, shape: string, count: i64) -> u64 {
             .Ok(value) => value,
             .Err(_) => panic("driver request failed"),
         }
+    } else if shape == "decorated" {
+        match driver.decorated(counter, count) {
+            .Ok(value) => value,
+            .Err(_) => panic("driver request failed"),
+        }
     } else if shape == "unit" {
         match driver.unit(counter, count) {
             .Ok(value) => value,
@@ -178,7 +202,7 @@ fn main() {
         label: "a reply string well past any inline reply width",
     };
     let driver = spawn Driver { tag: "a calibration string past any inline width " };
-    for shape in ["calibrate", "scalar", "unit", "record", "text"] {
+    for shape in ["calibrate", "scalar", "unit", "record", "text", "decorated"] {
         sample(driver, counter, shape);
     }
 }
@@ -253,12 +277,18 @@ fn local_asks_stay_within_two_allocations() {
          {calibration}; the counter is not measuring this process"
     );
 
+    assert_eq!(
+        deltas.get("decorated"),
+        deltas.get("scalar"),
+        "carrying a metadata snapshot must not allocate per ask"
+    );
     let budget = MAX_ALLOCATIONS_PER_REQUEST * DELTA_REQUESTS;
-    for shape in ["scalar", "unit", "record", "text"] {
+    for shape in ["scalar", "unit", "record", "text", "decorated"] {
         let delta = deltas
             .get(shape)
             .copied()
             .unwrap_or_else(|| panic!("missing {shape} delta in:\n{stdout}"));
+        eprintln!("{shape} median of {delta} allocations over {DELTA_REQUESTS} local asks");
         assert!(
             delta <= budget,
             "{DELTA_REQUESTS} local asks with {shape} replies allocated a median {delta} blocks \

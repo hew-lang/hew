@@ -843,13 +843,25 @@ fn assert_metadata_refusal(
 ) {
     crate::call_metadata::register_i64_fixture(1, 2);
     let mut mismatch = crate::call_metadata::fixture(7);
-    Arc::make_mut(mismatch.metadata.0.as_mut().unwrap())[0].schema = 3;
+    mismatch.metadata =
+        crate::call_metadata::Metadata::from_entries(&[crate::call_metadata::Entry {
+            key: 1,
+            schema: 3,
+            bytes: &[7],
+        }])
+        .unwrap();
     route(mismatch);
     assert_eq!(manager.inbound_ask_active.load(Ordering::Acquire), 0);
     // Well-formed CBOR text, with the right declaration and fingerprint,
     // still cannot be decoded as the registered integer.
     let mut wrong_value = crate::call_metadata::fixture(7);
-    Arc::make_mut(wrong_value.metadata.0.as_mut().unwrap())[0].bytes = Arc::from([0x61, b'x']);
+    wrong_value.metadata =
+        crate::call_metadata::Metadata::from_entries(&[crate::call_metadata::Entry {
+            key: 1,
+            schema: 2,
+            bytes: &[0x61, b'x'],
+        }])
+        .unwrap();
     route(wrong_value);
     assert_eq!(
         manager.inbound_ask_active.load(Ordering::Acquire),

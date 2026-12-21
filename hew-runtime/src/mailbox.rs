@@ -7850,10 +7850,8 @@ mod tests {
             let second = keyed_envelope(7);
             (*first).delivery = crate::call_metadata::fixture(7);
             (*second).delivery = crate::call_metadata::fixture(8);
-            let original =
-                std::sync::Arc::downgrade((*first).delivery.metadata.0.as_ref().unwrap());
-            let replacement =
-                std::sync::Arc::downgrade((*second).delivery.metadata.0.as_ref().unwrap());
+            let original = (*first).delivery.metadata.clone();
+            let replacement = (*second).delivery.metadata.clone();
             assert!(matches!(
                 try_admit_native_request(
                     &*mb,
@@ -7891,8 +7889,8 @@ mod tests {
 
             assert!(matches!(reservation.publish(), SendOutcome::Coalesced));
 
-            assert_eq!(original.strong_count(), 0);
-            assert_eq!(replacement.strong_count(), 1);
+            assert_eq!(original.strong_count(), 1);
+            assert_eq!(replacement.strong_count(), 2);
             let node = hew_mailbox_try_recv(mb);
             assert!(!node.is_null());
             assert_eq!(
@@ -7912,7 +7910,7 @@ mod tests {
             assert_eq!((*node).payload_class, 2);
             assert_eq!((*node).cancel_token_handle, 0xDEAD_BEEF_CAFE_0001);
             hew_msg_node_free(node);
-            assert_eq!(replacement.strong_count(), 0);
+            assert_eq!(replacement.strong_count(), 1);
             assert_eq!(COALESCE_TEST_DROPS.load(Ordering::SeqCst), 2);
             hew_mailbox_free(mb);
         }

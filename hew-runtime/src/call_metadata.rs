@@ -7,7 +7,6 @@ use crate::coro_state::HewCoroState;
 use crate::internal::types::{HEW_TRAP_HEAP_EXCEEDED, HEW_TRAP_METADATA_LIMIT};
 use crate::tracing::HewTraceContext;
 use std::ffi::c_void;
-use std::sync::Arc;
 
 type Decoder =
     unsafe extern "C" fn(*mut c_void, *mut c_void, *mut *mut crate::fault::HewFault) -> i32;
@@ -72,13 +71,13 @@ pub(crate) fn unregister_code(owner: *const hew_cabi::code::HewCodeLeaseSlot) {
 
 /// An encoded value and its declaration and schema fingerprints.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct Entry {
+pub(crate) struct Entry<'a> {
     pub(crate) key: u64,
     pub(crate) schema: u64,
-    pub(crate) bytes: Arc<[u8]>,
+    pub(crate) bytes: &'a [u8],
 }
 
-impl Entry {
+impl Entry<'_> {
     /// # Safety
     /// The walk checks its cursor, publishes a complete owner to the caller's
     /// writable slot only on success, and rolls back any partial value.
@@ -136,39 +135,125 @@ impl Entry {
     }
 }
 
-/// Entries stay ordered by declaration. Sharing an empty map costs no allocation.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Metadata(pub(crate) Option<Arc<Vec<Entry>>>);
+/// A delivery retains the immutable binding buffer directly. Only binding and
+/// wire admission construct buffers. A send, fork or resume just takes a ref.
+#[derive(Debug)]
+pub(crate) struct Metadata(BytesTriple);
+
+// SAFETY: only sealed bytes are shared. The backing has an atomic refcount
+// and no code can mutate it through this private handle.
+unsafe impl Send for Metadata {}
+// SAFETY: shared access only lends immutable views tied to the owner.
+unsafe impl Sync for Metadata {}
+
+impl Default for Metadata {
+    fn default() -> Self {
+        Self(BytesTriple {
+            ptr: std::ptr::null_mut(),
+            offset: 0,
+            len: 0,
+        })
+    }
+}
+
+impl Clone for Metadata {
+    fn clone(&self) -> Self {
+        // SAFETY: self retains the sealed backing throughout capture.
+        unsafe { Self::from_snapshot(&raw const self.0) }
+    }
+}
+
+impl Drop for Metadata {
+    fn drop(&mut self) {
+        // SAFETY: each delivery owns one physical reference. The original
+        // lexical binding separately accounts for its source-language owner.
+        unsafe { crate::bytes::hew_bytes_drop(self.0.ptr) };
+    }
+}
+
+impl PartialEq for Metadata {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes() == other.bytes()
+    }
+}
+
+impl Eq for Metadata {}
 
 impl Metadata {
-    pub(crate) fn entries(&self) -> &[Entry] {
-        self.0.as_deref().map_or(&[], Vec::as_slice)
-    }
-
-    /// Ignore keys this process never consumes. A recognized declaration
-    /// must use the receiver's schema before its request can reach a mailbox.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn compatible(&self) -> bool {
-        self.entries().iter().all(Entry::compatible)
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: the immutable buffer remains live for this borrow.
+        unsafe { crate::codec::bytes_of(&raw const self.0) }
     }
 
     /// # Safety
-    /// A non-null pointer borrows an empty slot or a compiler-owned snapshot
-    /// published by `hew_meta_set`. No user-provided bytes enter this path.
+    /// A non-null pointer lends an empty slot or a snapshot sealed by
+    /// hew_meta_set. No user-provided bytes enter this path.
     unsafe fn from_snapshot(snapshot: *const BytesTriple) -> Self {
-        if snapshot.is_null() {
+        // SAFETY: the caller retains the slot through capture.
+        let Some(value) = (unsafe { snapshot.as_ref() }) else {
             return Self::default();
-        }
-        // SAFETY: the caller retains the private snapshot throughout capture.
-        let bytes = unsafe { crate::codec::bytes_of(snapshot) };
-        if bytes.is_empty() {
-            return Self::default();
-        }
-        Self::recover(bytes).unwrap_or_else(|_| std::process::abort())
+        };
+        // SAFETY: value is null-backed or owns a live bytes reference.
+        unsafe { crate::bytes::hew_bytes_clone_ref(value.ptr) };
+        Self(*value)
     }
 
-    fn bind(&mut self, entry: Entry) -> Result<(), &'static str> {
-        let entries = Arc::make_mut(self.0.get_or_insert_with(Arc::default));
+    /// Private buffer layout: count, then (key, schema, byte length, CBOR)
+    /// in key order. The wire codec always transmits triples, never this index.
+    fn pack(entries: &[Entry<'_>]) -> Result<Vec<u8>, &'static str> {
+        Self::check_bounds(entries)?;
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut bytes =
+            Vec::with_capacity(4 + entries.iter().map(|e| 20 + e.bytes.len()).sum::<usize>());
+        bytes.extend_from_slice(&u32::try_from(entries.len()).unwrap().to_le_bytes());
+        for entry in entries {
+            bytes.extend_from_slice(&entry.key.to_le_bytes());
+            bytes.extend_from_slice(&entry.schema.to_le_bytes());
+            bytes.extend_from_slice(&u32::try_from(entry.bytes.len()).unwrap().to_le_bytes());
+            bytes.extend_from_slice(entry.bytes);
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn from_entries(entries: &[Entry<'_>]) -> Result<Self, &'static str> {
+        crate::codec::owned_bytes(&Self::pack(entries)?)
+            .map(Self)
+            .ok_or("metadata exceeds the wire budget")
+    }
+
+    pub(crate) fn entries(&self) -> impl ExactSizeIterator<Item = Entry<'_>> {
+        fn take<const N: usize>(bytes: &mut &[u8]) -> [u8; N] {
+            let (field, rest) = bytes.split_first_chunk().expect("sealed metadata field");
+            *bytes = rest;
+            *field
+        }
+        let mut bytes = self.bytes();
+        let count = if bytes.is_empty() {
+            0
+        } else {
+            u32::from_le_bytes(take(&mut bytes))
+        };
+        (0..count).map(move |_| {
+            let key = u64::from_le_bytes(take(&mut bytes));
+            let schema = u64::from_le_bytes(take(&mut bytes));
+            let len = u32::from_le_bytes(take(&mut bytes));
+            Entry {
+                key,
+                schema,
+                bytes: bytes.split_off(..len as usize).unwrap(),
+            }
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn compatible(&self) -> bool {
+        self.entries().all(|entry| entry.compatible())
+    }
+
+    fn bind(&self, entry: Entry<'_>) -> Result<Vec<u8>, &'static str> {
+        let mut entries: Vec<_> = self.entries().collect();
         match entries.binary_search_by_key(&entry.key, |item| item.key) {
             Ok(i) if entries[i].schema != entry.schema => {
                 return Err("incompatible metadata schema")
@@ -176,7 +261,14 @@ impl Metadata {
             Ok(i) => entries[i] = entry,
             Err(i) => entries.insert(i, entry),
         }
-        self.check_bounds()
+        Self::pack(&entries)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn strong_count(&self) -> u32 {
+        assert!(!self.0.ptr.is_null());
+        // SAFETY: the test retains a nonempty snapshot while observing it.
+        unsafe { crate::bytes::owner_count(self.0.ptr) }
     }
 }
 
@@ -230,20 +322,14 @@ pub unsafe extern "C" fn hew_meta_set(
         return HEW_TRAP_METADATA_LIMIT;
     };
     // SAFETY: the compiler keeps the parent snapshot live through this walk.
-    let mut map = unsafe { Metadata::from_snapshot(parent) };
-    if map
-        .bind(Entry {
-            key,
-            schema,
-            bytes: bytes.into(),
-        })
-        .is_err()
-    {
+    let map = unsafe { Metadata::from_snapshot(parent) };
+    let Ok(bytes) = map.bind(Entry {
+        key,
+        schema,
+        bytes: &bytes,
+    }) else {
         return HEW_TRAP_METADATA_LIMIT;
-    }
-    let mut sink = hew_codec::Sink::new(hew_codec::Format::Cbor);
-    map.write(&mut sink);
-    let bytes = sink.finish();
+    };
     let size = bytes.len() as u64;
     let Ok(reservation) = crate::owned_value_budget::current_owner()
         .map(|owner| owner.reserve_new(size))
@@ -280,11 +366,9 @@ pub unsafe extern "C" fn hew_meta_get(
     decode: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut *mut crate::fault::HewFault) -> i32,
 ) -> i32 {
     let context = DeliveryContext::incoming();
-    let entries = context.metadata.entries();
-    let Ok(i) = entries.binary_search_by_key(&key, |item| item.key) else {
+    let Some(entry) = context.metadata.entries().find(|item| item.key == key) else {
         return 0;
     };
-    let entry = &entries[i];
     // SAFETY: the caller provides this declaration's walk and output slot.
     i32::from(schema == entry.schema && unsafe { entry.decode_into(out, decode) })
 }
@@ -302,11 +386,12 @@ pub unsafe extern "C" fn hew_call_trace(out: *mut HewTraceContext) {
 #[cfg(test)]
 pub(crate) fn fixture(value: u8) -> DeliveryContext {
     DeliveryContext {
-        metadata: Metadata(Some(Arc::new(vec![Entry {
+        metadata: Metadata::from_entries(&[Entry {
             key: 1,
             schema: 2,
-            bytes: Arc::from([value]),
-        }]))),
+            bytes: &[value],
+        }])
+        .unwrap(),
         trace: HewTraceContext {
             trace_id_hi: 9,
             trace_id_lo: 13,
@@ -380,7 +465,9 @@ mod tests {
         // SAFETY: the fixture keeps each private snapshot live through capture.
         unsafe {
             let captured = DeliveryContext::capture(&raw const inner);
+            assert_eq!(captured.metadata.strong_count(), 2);
             crate::bytes::hew_bytes_drop(inner.ptr);
+            assert_eq!(captured.metadata.strong_count(), 1);
             assert_eq!(captured.metadata, fixture(8).metadata);
             assert_eq!(
                 DeliveryContext::capture(&raw const outer).metadata,
@@ -507,16 +594,13 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn declared_wire_schema_rejects_a_mismatched_peer() {
-        let mut metadata = Metadata::default();
         let key = 0xcafe_f00d;
-        assert_eq!(
-            metadata.bind(Entry {
-                key,
-                schema: 12,
-                bytes: Arc::from([1])
-            }),
-            Ok(())
-        );
+        let metadata = Metadata::from_entries(&[Entry {
+            key,
+            schema: 12,
+            bytes: &[1],
+        }])
+        .unwrap();
         register_i64_fixture(key, 13);
         assert!(!metadata.compatible());
         assert!(Metadata::default().compatible());
@@ -562,13 +646,13 @@ mod tests {
         let mut entry = Entry {
             key: 0x5eed,
             schema: 44,
-            bytes: Arc::from([0x61, b'x']),
+            bytes: &[0x61, b'x'],
         };
         // SAFETY: registration copies the descriptor with its static callbacks.
         unsafe { hew_meta_register(entry.key, entry.schema, decode, &raw const layout) };
         assert!(entry.compatible());
         assert_eq!(DROPS.load(Ordering::Relaxed), 1);
-        entry.bytes = Arc::from([1]);
+        entry.bytes = &[1];
         assert!(!entry.compatible());
         assert_eq!(DROPS.load(Ordering::Relaxed), 1);
     }

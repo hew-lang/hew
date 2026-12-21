@@ -581,11 +581,12 @@ mod tests {
             );
         };
         let malformed =
-            crate::call_metadata::Metadata(Some(Arc::new(vec![crate::call_metadata::Entry {
+            crate::call_metadata::Metadata::from_entries(&[crate::call_metadata::Entry {
                 key: 73,
                 schema: 42,
-                bytes: Arc::from([0x61, b'x']),
-            }])));
+                bytes: &[0x61, b'x'],
+            }])
+            .unwrap();
         assert!(!malformed.compatible());
         assert_eq!(roots.load(Ordering::SeqCst), 0);
         let codec = lookup_request(dispatch_a(), 73).unwrap();

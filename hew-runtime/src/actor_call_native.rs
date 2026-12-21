@@ -1550,8 +1550,8 @@ mod tests {
                     Some(drop_counted),
                 );
                 (*envelope).delivery = crate::call_metadata::fixture(4);
-                let metadata = Arc::downgrade((*envelope).delivery.metadata.0.as_ref().unwrap());
-                assert_eq!(metadata.strong_count(), 1);
+                let metadata = (*envelope).delivery.metadata.clone();
+                assert_eq!(metadata.strong_count(), 2);
                 let mailbox = crate::mailbox::hew_mailbox_new();
                 hew_reply_channel_retain(channel);
                 assert!(matches!(
@@ -1588,7 +1588,7 @@ mod tests {
                     state.operation = ptr::null_mut();
                     assert!(ready.take_ready());
                 }
-                assert_eq!(metadata.strong_count(), 0);
+                assert_eq!(metadata.strong_count(), 1);
                 assert!(state.operation.is_null());
                 assert_eq!(state.calls, usize::from(dispatched));
                 assert_eq!(request_drops.load(Ordering::SeqCst), 1);

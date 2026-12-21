@@ -60,6 +60,12 @@ unsafe fn refcount(data_ptr: *mut u8) -> &'static AtomicU32 {
     unsafe { &*data_ptr.sub(HEADER_SIZE).cast::<AtomicU32>() }
 }
 
+#[cfg(test)]
+pub(crate) unsafe fn owner_count(data_ptr: *mut u8) -> u32 {
+    // SAFETY: the test retains a live backing while reading its count.
+    unsafe { refcount(data_ptr) }.load(Ordering::Acquire)
+}
+
 /// Read the capacity (u32) stored in the header preceding `data_ptr`.
 ///
 /// # Safety

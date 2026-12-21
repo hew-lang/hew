@@ -272,6 +272,12 @@ fn expr_contains_macro_syntax_inner(expression: &Expr) -> bool {
         | Expr::ForkBlock { body }
         | Expr::Block(body)
         | Expr::Scope { body } => block_contains_macro_syntax(body),
+        Expr::With { bindings, body, .. } => {
+            bindings
+                .iter()
+                .any(|binding| expr_contains_macro_syntax(&binding.value))
+                || block_contains_macro_syntax(body)
+        }
         Expr::UnsafeBlock(body) => block_contains_macro_syntax(body),
         Expr::Binary { first, steps } => {
             Expr::binary_operands(first, steps).any(expr_contains_macro_syntax)
@@ -474,6 +480,8 @@ mod tests {
             "macro m { () => expr { 1 } }",
             "emit_items!()",
             "fn f() -> i64 { m!(1) }",
+            "fn f() -> i64 { with KEY: m!(1) { 2 } }",
+            "fn f() -> i64 { with (KEY: 1) { m!(2) } }",
             "fn f() -> i64 { pkg.m!(1) }",
             "fn f() -> string { f\"val={m!(1)}\" }",
             "const X: i64 = m!(1);",

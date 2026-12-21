@@ -304,7 +304,7 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
         // publisher waker or entering/leaving the transfer gate.
         let (destination, binding) = {
             let mut owner = (*channel).native.lock_or_recover();
-            if owner.gate.is_none()
+            if !owner.has_active_gate()
                 && operation.transfer.is_none()
                 && crate::owned_value_budget::transfer::is_inert(
                     operation.owner.as_ref(),

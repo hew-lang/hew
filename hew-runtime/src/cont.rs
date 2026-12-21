@@ -203,14 +203,18 @@ fn next_crash_cleanup_token() -> Option<u64> {
         .ok()
 }
 
+/// Inline-2 stack of active dispatch crash-cleanup scopes so parking a turn
+/// avoids a fresh heap allocation when another turn runs on the same worker.
+type DispatchCrashCleanupScopes = smallvec::SmallVec<[*mut CrashCleanupRegistry; 2]>;
+
 thread_local! {
     /// Scheduler-bracketed cooperative crash domains. Ordinary handler and
     /// free-function stack owners attach here. Native and unwind-capable host
     /// recovery detach and drain the top scope; normal completion discards its state
     /// escrow only after generated lexical owners have retired their tokens.
     /// The production wasm32-wasip1 panic=abort artifact has no unwind edge.
-    static DISPATCH_CRASH_CLEANUP_SCOPES: RefCell<Vec<*mut CrashCleanupRegistry>> =
-        const { RefCell::new(Vec::new()) };
+    static DISPATCH_CRASH_CLEANUP_SCOPES: RefCell<DispatchCrashCleanupScopes> =
+        RefCell::new(DispatchCrashCleanupScopes::new());
 
     /// Non-zero while a detached registry is invoking generated finalizers.
     /// Registration and recovery APIs fail closed in this phase so re-entry
@@ -1598,7 +1602,7 @@ unsafe fn coro_done(handle: *mut c_void) -> bool {
 }
 
 /// The crash-cleanup scopes of a turn that parks.
-pub(crate) struct ParkedCleanupScopes(Vec<*mut CrashCleanupRegistry>);
+pub(crate) struct ParkedCleanupScopes(DispatchCrashCleanupScopes);
 
 /// Take this thread's dispatch crash-cleanup scopes, for a turn about to park.
 pub(crate) fn take_cleanup_scopes_for_park() -> ParkedCleanupScopes {

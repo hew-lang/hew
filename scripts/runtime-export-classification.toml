@@ -359,6 +359,7 @@ stable = [
   "hew_log_set_format",
   "hew_log_set_level",
   "hew_memory_alloc_count",
+  "hew_memory_bytes_live",
   "hew_metric_counter_add",
   "hew_metric_counter_inc",
   "hew_metric_counter_register",

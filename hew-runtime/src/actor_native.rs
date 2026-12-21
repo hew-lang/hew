@@ -101,8 +101,7 @@ fn normalize_actor_stream_cancellation(
     }
     let reader_closed = state
         .execution()
-        .actor_stream
-        .as_ref()
+        .actor_stream()
         .is_some_and(|binding| binding.cancellation.caused_cancellation(state));
     if !reader_closed {
         return Some(fault);
@@ -219,7 +218,7 @@ pub unsafe extern "C" fn hew_actor_coro_finish(
         None
     };
     // SAFETY: the invocation owns its bound pipe until state teardown.
-    if let Some(binding) = unsafe { &*state }.execution().actor_stream.as_ref() {
+    if let Some(binding) = unsafe { &*state }.execution().actor_stream() {
         if fault.is_some() {
             // Defer terminal stream publication until the activation publishes
             // any supervisor crash ruling, matching ordinary trapped replies.
@@ -931,19 +930,40 @@ mod tests {
     use std::ffi::c_void;
     use std::sync::atomic::Ordering;
 
+    struct OwnedTestCoroState(*mut crate::coro_state::HewCoroState);
+
+    impl std::ops::Deref for OwnedTestCoroState {
+        type Target = crate::coro_state::HewCoroState;
+
+        fn deref(&self) -> &Self::Target {
+            // SAFETY: `OwnedTestCoroState` uniquely owns a live invocation until `Drop`.
+            unsafe { &*self.0 }
+        }
+    }
+
+    impl std::ops::DerefMut for OwnedTestCoroState {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            // SAFETY: `OwnedTestCoroState` uniquely owns a live invocation until `Drop`.
+            unsafe { &mut *self.0 }
+        }
+    }
+
+    impl Drop for OwnedTestCoroState {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was allocated by `hew_coro_state_new` and is owned uniquely.
+            unsafe { crate::coro_state::hew_coro_state_free(self.0) };
+        }
+    }
+
     fn stream_invocation(
         core: Arc<crate::channel_core::ChannelCore>,
-    ) -> (
-        Box<crate::coro_state::HewCoroState>,
-        Arc<crate::wake::blocking::Readiness>,
-    ) {
+    ) -> (OwnedTestCoroState, Arc<crate::wake::blocking::Readiness>) {
         let (ready, waker) = crate::wake::blocking::Readiness::new();
         // SAFETY: the state retains this live waker descriptor.
         let state =
             unsafe { crate::coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut()) };
         assert!(!state.is_null());
-        // SAFETY: this test uniquely owns the newly allocated invocation.
-        let mut state = unsafe { Box::from_raw(state) };
+        let mut state = OwnedTestCoroState(state);
         assert!(state.bind_actor_stream(core));
         (state, ready)
     }

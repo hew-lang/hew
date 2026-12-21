@@ -36,12 +36,16 @@ pub(crate) struct LastStreamError {
 }
 
 impl LastStreamError {
-    const fn empty() -> Self {
+    pub(crate) const fn empty() -> Self {
         Self {
             message: None,
             errno: 0,
             kind: IO_ERROR_KIND_UNCLASSIFIED,
         }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.message.is_none() && self.errno == 0 && self.kind == IO_ERROR_KIND_UNCLASSIFIED
     }
 }
 

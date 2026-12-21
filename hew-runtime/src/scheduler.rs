@@ -1883,6 +1883,7 @@ struct ParkedTurns {
     )]
     waiting: std::collections::HashMap<u64, crate::fiber::ParkedTurn<'static>>,
     inbox: std::sync::Arc<crate::turn_poll::WorkerInbox>,
+    woken_buf: Vec<u64>,
     resume_next: bool,
 }
 
@@ -1907,6 +1908,7 @@ impl ParkedTurns {
             turns: std::collections::VecDeque::new(),
             waiting: std::collections::HashMap::new(),
             inbox,
+            woken_buf: Vec::new(),
             resume_next: false,
         }
     }
@@ -1921,7 +1923,7 @@ impl ParkedTurns {
         if let Some(signal) = crate::turn_poll::take_wait_park() {
             let ticket = crate::turn_poll::next_ticket();
             let inbox = std::sync::Arc::clone(&self.inbox);
-            if signal.arm(Box::new(move || inbox.deliver(ticket))) {
+            if signal.arm(crate::turn_poll::Deliver::Worker { inbox, ticket }) {
                 self.waiting.insert(ticket, turn);
                 return;
             }
@@ -1937,7 +1939,8 @@ impl ParkedTurns {
         if self.waiting.is_empty() {
             return;
         }
-        for ticket in self.inbox.take_woken() {
+        self.inbox.take_woken_into(&mut self.woken_buf);
+        for ticket in self.woken_buf.drain(..) {
             if let Some(turn) = self.waiting.remove(&ticket) {
                 crate::turn_poll::note_parked(1);
                 self.turns.push_back(turn);

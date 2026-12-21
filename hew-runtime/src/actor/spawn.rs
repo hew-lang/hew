@@ -859,7 +859,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
             let construction = &mut *construction;
             let execution = construction.execution_mut();
             execution.actor_turn = live_actors::ActorIncarnation::of(raw_actor);
-            if let Some(construction) = &execution.construction {
+            if let Some(construction) = execution.construction() {
                 construction.begin(execution.actor_turn);
             }
             if let Some(native) = actor.native.as_ref() {
@@ -965,7 +965,7 @@ pub unsafe extern "C" fn hew_actor_publish_native(
     unsafe {
         let execution = (*construction).execution_mut();
         execution.rc_owner = None;
-        if let Some(construction) = &execution.construction {
+        if let Some(construction) = execution.construction() {
             construction.end();
         }
     }
@@ -1024,7 +1024,7 @@ pub unsafe extern "C" fn hew_actor_abort_construction(
         let execution = (*construction).execution_mut();
         execution.rc_owner = None;
         execution.actor_turn = live_actors::ActorIncarnation::NONE;
-        if let Some(construction) = &execution.construction {
+        if let Some(construction) = execution.construction() {
             construction.end();
         }
         mailbox::mailbox_close_for_termination(actor.mailbox.cast());
@@ -1338,10 +1338,10 @@ unsafe fn admit_bound_native_request(
                 if let Some(waker) = (*envelope).transfer_waker.clone() {
                     value.set_waker(waker);
                 }
-                (*envelope).transfer = Some(crate::cow_envelope::EnvelopeTransfer {
+                (*envelope).transfer = Some(Box::new(crate::cow_envelope::EnvelopeTransfer {
                     target: identity,
                     value,
-                });
+                }));
             }
             // An inert transfer has no graph to freeze or commit.
             match (*envelope).transfer.as_mut() {

@@ -23,7 +23,36 @@ use crate::util::{CondvarExt, MutexExt};
 use crate::wake::HewWaker;
 
 /// How a parked wait resumes: run once, by the wake that ends it.
-type Deliver = Box<dyn FnOnce() + Send>;
+pub(crate) enum Deliver {
+    /// Queue a parked turn on a scheduler worker's wait inbox.
+    #[cfg(not(target_arch = "wasm32"))]
+    Worker {
+        inbox: Arc<WorkerInbox>,
+        ticket: u64,
+    },
+    /// Publish a parked turn back onto the single-thread process driver.
+    Driver { ticket: u64, background: bool },
+    /// Wake a retained readiness waker (used by process roots).
+    Waker(Box<crate::wake::OwnedWaker>),
+    /// Callback used by unit tests.
+    #[cfg(test)]
+    Test(Box<dyn FnOnce() + Send>),
+}
+
+impl Deliver {
+    fn run(self) {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Worker { inbox, ticket } => inbox.deliver(ticket),
+            Self::Driver { ticket, background } => {
+                crate::driver::publish_parked(ticket, background);
+            }
+            Self::Waker(waker) => (*waker).wake(),
+            #[cfg(test)]
+            Self::Test(callback) => callback(),
+        }
+    }
+}
 
 /// Where one wait of an ordinary function stands.
 enum Signal {
@@ -85,21 +114,22 @@ impl WaitSignal {
             }
         };
         if let Some(deliver) = deliver {
-            deliver();
+            deliver.run();
         }
     }
 
     /// Hand the signal how to resume the turn that just parked on it.
-    /// Returns `false`, dropping `deliver`, when a wake already arrived: the
-    /// turn is ready to resume now.
+    /// Returns `false`, dropping `deliver` outside the lock, when a wake
+    /// already arrived: the turn is ready to resume now.
     pub(crate) fn arm(&self, deliver: Deliver) -> bool {
         let mut state = self.state.lock_or_recover();
-        match *state {
-            Signal::Parking => {
-                *state = Signal::Armed(deliver);
-                true
-            }
-            _ => false,
+        if matches!(*state, Signal::Parking) {
+            *state = Signal::Armed(deliver);
+            true
+        } else {
+            drop(state);
+            drop(deliver);
+            false
         }
     }
 
@@ -459,15 +489,25 @@ impl WorkerInbox {
         self.pending.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Take the tickets of the woken turns.
-    pub(crate) fn take_woken(&self) -> Vec<u64> {
+    /// Take the tickets of the woken turns into `out`, swapping buffers so
+    /// both allocations are reused across wakes.
+    pub(crate) fn take_woken_into(&self, out: &mut Vec<u64>) {
+        out.clear();
         if !self.has_woken() {
-            return Vec::new();
+            return;
         }
         let mut inbox = self.woken.lock_or_recover();
         self.pending
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        std::mem::take(&mut inbox.tickets)
+        std::mem::swap(&mut inbox.tickets, out);
+    }
+
+    /// Take the tickets of the woken turns.
+    #[cfg(test)]
+    pub(crate) fn take_woken(&self) -> Vec<u64> {
+        let mut out = Vec::new();
+        self.take_woken_into(&mut out);
+        out
     }
 }
 
@@ -479,7 +519,7 @@ pub(crate) fn next_ticket() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::WaitSignal;
+    use super::{Deliver, WaitSignal};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -497,9 +537,9 @@ mod tests {
         let resumed = Arc::new(AtomicUsize::new(0));
         assert!(signal.begin_park());
         let count = Arc::clone(&resumed);
-        assert!(signal.arm(Box::new(move || {
+        assert!(signal.arm(Deliver::Test(Box::new(move || {
             count.fetch_add(1, Ordering::SeqCst);
-        })));
+        }))));
         signal.wake();
         signal.wake();
         assert_eq!(resumed.load(Ordering::SeqCst), 1);
@@ -511,7 +551,9 @@ mod tests {
         let signal = WaitSignal::new();
         assert!(signal.begin_park());
         signal.wake();
-        assert!(!signal.arm(Box::new(|| unreachable!("the turn is ready already"))));
+        assert!(!signal.arm(Deliver::Test(Box::new(|| {
+            unreachable!("the turn is ready already")
+        }))));
     }
 
     #[test]
@@ -537,5 +579,42 @@ mod tests {
         signal.block();
         thread.join().unwrap();
         assert!(!signal.take_wake());
+    }
+
+    #[test]
+    fn worker_inbox_take_woken_into_reuses_both_buffers() {
+        let inbox = super::WorkerInbox::default();
+        inbox.open(Arc::new(|| {}));
+        let mut buf = Vec::new();
+
+        // Warm up both `inbox.tickets` and `buf`.
+        inbox.deliver(1);
+        inbox.take_woken_into(&mut buf);
+        assert_eq!(buf, [1]);
+        inbox.deliver(2);
+        inbox.take_woken_into(&mut buf);
+        assert_eq!(buf, [2]);
+
+        let cap_a = buf.capacity();
+        let ptr_a = buf.as_ptr();
+        assert!(cap_a > 0);
+
+        inbox.deliver(3);
+        inbox.take_woken_into(&mut buf);
+        assert_eq!(buf, [3]);
+        let ptr_b = buf.as_ptr();
+        assert_ne!(ptr_a, ptr_b);
+
+        inbox.deliver(4);
+        inbox.take_woken_into(&mut buf);
+        assert_eq!(buf, [4]);
+        assert_eq!(buf.as_ptr(), ptr_a);
+        assert_eq!(buf.capacity(), cap_a);
+
+        // No pending wakes leaves `buf` empty while retaining its allocation.
+        inbox.take_woken_into(&mut buf);
+        assert!(buf.is_empty());
+        assert_eq!(buf.as_ptr(), ptr_a);
+        inbox.close();
     }
 }

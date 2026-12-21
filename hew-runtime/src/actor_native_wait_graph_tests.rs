@@ -481,7 +481,9 @@ fn a_construction_waits_for_its_actor_and_the_continuation_that_spawns_it() {
     // SAFETY: the fixture owns both states.
     let (construction, waker) = unsafe {
         let construction = Construction::new((*spawning.state).execution().waker(), None);
-        (*inner.state).execution_mut().construction = Some(construction.clone());
+        (*inner.state)
+            .execution_mut()
+            .set_construction(Some(construction.clone()));
         let waker = Construction::waker(&construction);
         (construction, waker)
     };

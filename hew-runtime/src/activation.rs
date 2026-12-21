@@ -350,7 +350,7 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
         let invocation = unsafe { &*invocation.cast::<crate::coro_state::HewCoroState>() };
         (
             invocation.execution().actor_message_type,
-            invocation.execution().actor_link_target,
+            invocation.execution().actor_link_target(),
             invocation.execution().actor_caller,
             invocation.execution().request_deadline,
         )
@@ -1150,7 +1150,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                                 .actor_message_type = msg_type;
                             (*invocation.cast::<crate::coro_state::HewCoroState>())
                                 .execution_mut()
-                                .actor_link_target = link_target;
+                                .set_actor_link_target(link_target);
                             (*invocation.cast::<crate::coro_state::HewCoroState>())
                                 .execution_mut()
                                 .actor_caller = caller;

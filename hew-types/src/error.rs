@@ -884,7 +884,7 @@ pub enum SupervisorErrorKind {
     ChildNotSupervisable,
     /// The set's member keys cannot be replayed.
     SetAffineKey,
-    /// A size expression has a non-integer type.
+    /// A size expression must have type `i64`.
     SetSizeType,
     /// A size is invalid or the initial count exceeds the set limit.
     SetSizeRange,
@@ -892,7 +892,7 @@ pub enum SupervisorErrorKind {
     /// `intensity:` restart budget.
     IntensityRestarts,
     /// `E_SUPERVISOR_INTENSITY_WINDOW`: the `intensity:` window is not a
-    /// positive whole number of seconds or exceeds the `u32` seconds range.
+    /// positive duration.
     IntensityWindow,
     /// `E_SUPERVISOR_SELF_SUPERVISION`: a supervisor declares itself as a child.
     SelfSupervision,
@@ -978,13 +978,13 @@ impl SupervisorErrorKind {
                 "Supervisor child type is neither an actor nor a nested supervisor."
             }
             Self::SetAffineKey => "A restartable children set requires copyable keys.",
-            Self::SetSizeType => "A children set's `count:` and `max:` must be integers.",
-            Self::SetSizeRange => "Children set sizes must be between 1 and 2147483647, with `count` at most `max` when both are given.",
+            Self::SetSizeType => "A children set's `count:` and `max:` must be `i64` expressions.",
+            Self::SetSizeRange => "Children set sizes must be between 0 and 2147483647, with `count` at most `max` when both are given.",
             Self::IntensityRestarts => {
                 "Supervisor `intensity:` restart budget is negative or out of range."
             }
             Self::IntensityWindow => {
-                "Supervisor `intensity:` window must be a positive whole number of seconds in the `u32` range."
+                "Supervisor `intensity:` window must be greater than 0ns."
             }
             Self::SelfSupervision => "A supervisor declares itself as a child.",
             Self::SupervisionCycle => "The supervisor child graph contains a cycle.",
@@ -1182,12 +1182,10 @@ pub enum TypeErrorKind {
     InvalidSend,
     /// Operation not supported for this type
     InvalidOperation,
-    /// A mailbox setter received a bound outside its allowed range.
+    /// A mailbox declaration has a bound outside its allowed range.
     MailboxBound,
-    /// An unbounded mailbox has no limits to change.
-    MailboxUnbounded,
-    /// Only the owning actor can change its mailbox limits.
-    MailboxOwner,
+    /// This operation requires an actor context.
+    ActorContextRequired,
     /// A sender may tighten admission only with .Reject.
     SenderAdmission,
     /// A one-shot timer can target only the current actor.
@@ -1893,8 +1891,7 @@ impl TypeErrorKind {
             Self::InvalidOperation => "InvalidOperation",
             Self::TimerTarget => "E_TIMER_TARGET",
             Self::MailboxBound => "E_MAILBOX_BOUND",
-            Self::MailboxUnbounded => "E_MAILBOX_UNBOUNDED",
-            Self::MailboxOwner => "E_MAILBOX_OWNER",
+            Self::ActorContextRequired => "E_ACTOR_CONTEXT_REQUIRED",
             Self::SenderAdmission => "E_SENDER_ADMISSION",
             Self::TimerWait => "E_TIMER_WAIT",
             Self::StringIndexAssign => "E_STRING_INDEX_ASSIGN",
@@ -2112,9 +2109,8 @@ impl TypeErrorKind {
             }
             Self::InvalidOperation => "Operation or construct is not supported for this type.",
             Self::TimerTarget => "One-shot timer can target only the current actor.",
-            Self::MailboxBound => "A mailbox setter received a bound outside its allowed range.",
-            Self::MailboxUnbounded => "An unbounded mailbox has no limits to change.",
-            Self::MailboxOwner => "Only the owning actor can change its mailbox limits.",
+            Self::MailboxBound => "A mailbox declaration has a bound outside its allowed range.",
+            Self::ActorContextRequired => "This operation requires an actor context.",
             Self::SenderAdmission => "A sender may tighten admission only with .Reject.",
             Self::TimerWait => "A timer cannot request `.Wait`.",
             Self::StringIndexAssign => "`string` values do not support scalar or range index assignment.",
@@ -2431,8 +2427,7 @@ impl TypeErrorKind {
             Self::InvalidOperation,
             Self::TimerTarget,
             Self::MailboxBound,
-            Self::MailboxUnbounded,
-            Self::MailboxOwner,
+            Self::ActorContextRequired,
             Self::SenderAdmission,
             Self::TimerWait,
             Self::StringIndexAssign,

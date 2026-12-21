@@ -124,7 +124,7 @@ fn generic_supervisor_infers_config_and_child_type_before_function_projection() 
     let output = check_source(
         r#"fn main() {
     let group = spawn Group { seed: "owned" };
-    let value: Result<string, ActorError<Never, _>> = group.worker.get();
+    let value: Result<string, ActorError> = group.worker.get();
     stop(group); stopped(group);
 }
 
@@ -202,7 +202,7 @@ supervisor Group<T>(seed: Vec<T>) {
 
 fn main() {
     let group = spawn Group { seed: ["owned"] };
-    let values: Result<Vec<string>, ActorError<Never, _>> = group.worker.get();
+    let values: Result<Vec<string>, ActorError> = group.worker.get();
     stop(group); stopped(group);
 }
 "#,
@@ -311,12 +311,14 @@ fn supervisor_set_sizes_enforce_count_and_max() {
         ("{} count: 1025", true),
         ("{} count: 2147483647", true),
         ("{} count: 2147483648", false),
-        ("{} count: 0", false),
+        ("{} count: 0", true),
+        ("{} count: 0 max: 0", true),
+        ("{} count: 1 max: 0", false),
         ("{} count: -1", false),
         ("{} count: 2 max: 1", false),
         ("{} max: 2147483647 count: 2147483647", true),
         ("max: 2147483648", false),
-        ("max: 0", false),
+        ("max: 0", true),
         ("max: -1", false),
     ] {
         let output = check_source(&format!(
@@ -457,16 +459,16 @@ fn supervisor_set_count_checks_evaluated_constants() {
                  strategy: one_for_all;
                  children workers: Worker {{}} count: {count};
              }}
-             const ZERO: i64 = 0;
-             const OFFSET: i64 = TWO - 2;
+             const NEGATIVE: i64 = -1;
+             const OFFSET: i64 = TWO - 3;
              const TWO: _ = 2;
-             const PENDING: _ = (0, Option.None);
+             const PENDING: _ = (-1, Option.None);
              fn takes(value: Option<i64>) {{}}
              fn main() {{ takes(PENDING.1); }}"
         ))
     };
-    let literal = check_count("0");
-    let constant = check_count("ZERO");
+    let literal = check_count("-1");
+    let constant = check_count("NEGATIVE");
     assert_eq!(literal.errors.len(), 1, "{:#?}", literal.errors);
     assert_eq!(constant.errors.len(), 1, "{:#?}", constant.errors);
     assert_eq!(
@@ -897,8 +899,8 @@ fn supervisor_rejects_private_child_actor_across_module_boundary() {
 }
 
 #[test]
-fn supervisor_intensity_window_requires_positive_whole_u32_seconds() {
-    for bad_window in ["1500ms", "500ms", "0s", "5000000000s", "1000000000000s"] {
+fn supervisor_intensity_requires_positive_duration_and_nonnegative_budget() {
+    for bad_window in ["0s", "2ms - 2ms", "-1ns"] {
         let output = check_source(&format!(
             "actor Worker {{ receive fn ping() -> i64 {{ 1 }} }}\n\
              supervisor Pool {{\n\
@@ -920,75 +922,49 @@ fn supervisor_intensity_window_requires_positive_whole_u32_seconds() {
         );
     }
 
-    let overflow_restarts = check_source(
+    let negative_restarts = check_source(
         "actor Worker {}\n\
          supervisor Pool {\n\
-             intensity: 5000000000 within 5s;\n\
+             intensity: 1 - 2 within 5s;\n\
              child w: Worker;\n\
          }\n",
     );
     assert!(
-        overflow_restarts.errors.iter().any(|e| matches!(
+        negative_restarts.errors.iter().any(|e| matches!(
             e.kind,
             TypeErrorKind::SupervisorError {
                 subkind: SupervisorErrorKind::IntensityRestarts
             }
         )),
         "out-of-range restarts must emit SupervisorIntensityRestarts: {:#?}",
-        overflow_restarts.errors
+        negative_restarts.errors
     );
 }
 
 #[test]
-fn supervisor_restart_budget_publishes_defaults_and_parsed_whole_seconds() {
+fn supervisor_restart_budget_folds_independent_limits() {
     let output = check_source(
-        "actor Worker {}\n\
-         supervisor Defaulted { child w: Worker; }\n\
-         supervisor Explicit { intensity: 3 within 2s; child w: Worker; }\n\
-         supervisor MillisWhole { intensity: 4 within 1000ms; child w: Worker; }\n\
-         supervisor Hours { intensity: 7 within 1h; child w: Worker; }\n\
-         supervisor HighBit { intensity: 2147483648 within 2147483648s; child w: Worker; }\n\
-         supervisor FullWidth { intensity: 4294967295 within 4294967295s; child w: Worker; }\n",
+        "const BASE: i64 = 3;
+         const SLICE: duration = 500us;
+         actor Worker {}
+         supervisor Defaulted { child w: Worker; }
+         supervisor Explicit { intensity: BASE + 1 within 2 * SLICE; child w: Worker; }
+         supervisor Dynamic(n: i64, grace: duration) { intensity: n + 1 within 2 * grace; child w: Worker stop: 2 * grace; }
+         supervisor Mixed(grace: duration) { intensity: 5000000000 within grace; child w: Worker; }
+         supervisor Large { intensity: 0 within 5000000000s; child w: Worker; }",
     );
     assert!(output.errors.is_empty(), "{:#?}", output.errors);
-    for (name, expected) in [
-        ("Defaulted", SupervisorRestartBudget::DEFAULT),
-        (
-            "Explicit",
-            SupervisorRestartBudget {
-                max_restarts: 3,
-                window_secs: 2,
-            },
-        ),
-        (
-            "MillisWhole",
-            SupervisorRestartBudget {
-                max_restarts: 4,
-                window_secs: 1,
-            },
-        ),
-        (
-            "Hours",
-            SupervisorRestartBudget {
-                max_restarts: 7,
-                window_secs: 3600,
-            },
-        ),
-        (
-            "HighBit",
-            SupervisorRestartBudget {
-                max_restarts: 2_147_483_648,
-                window_secs: 2_147_483_648,
-            },
-        ),
-        (
-            "FullWidth",
-            SupervisorRestartBudget {
-                max_restarts: u32::MAX,
-                window_secs: u32::MAX,
-            },
-        ),
+    for (name, max_restarts, window_ns) in [
+        ("Defaulted", Some(10), Some(5_000_000_000)),
+        ("Explicit", Some(4), Some(1_000_000)),
+        ("Dynamic", None, None),
+        ("Mixed", Some(5_000_000_000), None),
+        ("Large", Some(0), Some(5_000_000_000_000_000_000)),
     ] {
+        let expected = SupervisorRestartBudget {
+            max_restarts,
+            window_ns,
+        };
         let def = output
             .defs
             .lookup_path(name)

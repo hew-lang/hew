@@ -5945,7 +5945,8 @@ class ExecutorV1 {
       expire();
       return;
     }
-    const deadline = act.context.requestDeadline;
+    const cap = this.ioDeadline(act);
+    const deadline = cap === Infinity ? undefined : cap;
     const startedInTime =
       deadline !== undefined && deadline > this.trace.virtualTimeMs;
     const read = source.pull();
@@ -6028,6 +6029,7 @@ class ExecutorV1 {
         );
       },
       (error) => fail(browserIoError(error)),
+      deadline,
     );
   }
 

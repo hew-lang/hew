@@ -24,7 +24,10 @@ export class FrameScheduler {
   private replayIndex = 0;
   /// A frame has run since the clock last moved.
   private ranSinceClock = false;
-  private readonly pendingHostOperations = new Set<Promise<void>>();
+  private readonly pendingHostOperations = new Map<
+    Promise<void>,
+    number | undefined
+  >();
   private hostReady: (() => void) | undefined;
 
   /// A host operation retains its borrowed inputs until its completion is queued.
@@ -34,6 +37,7 @@ export class FrameScheduler {
     operation: Promise<T>,
     completed: (result: T) => void,
     failed: (error: unknown) => void,
+    readerDeadline?: number,
   ): void {
     let completion: Promise<void>;
     const deliver = (resume: () => void): void => {
@@ -46,13 +50,13 @@ export class FrameScheduler {
       (result) => deliver(() => completed(result)),
       (error: unknown) => deliver(() => failed(error)),
     );
-    this.pendingHostOperations.add(completion);
+    this.pendingHostOperations.set(completion, readerDeadline);
   }
 
   /// A terminal VM failure cannot execute more source instructions. Producers
   /// still drain before their continuations and borrowed frame references retire.
   async retireHost(): Promise<void> {
-    await Promise.all(this.pendingHostOperations);
+    await Promise.all(this.pendingHostOperations.keys());
     this.ready.length = 0;
     this.settling.length = 0;
     this.timers.clear();
@@ -242,10 +246,18 @@ export class FrameScheduler {
           this.fireTimers();
           continue;
         }
-        // Host promises settle on the JS event loop without advancing virtual
-        // time. Wait for in-flight host work before jumping the virtual clock
-        // to a future timer, or a positive I/O deadline expires immediately.
-        if (this.pendingHostOperations.size > 0) {
+        // Ordinary file calls can settle without moving virtual time. A
+        // transport pull, however, can be waiting for its own timer. Drive
+        // the clock through that deadline, then let the host publish a ready
+        // chunk or the timeout before advancing to any later timer.
+        let firstReader = Infinity;
+        for (const deadline of this.pendingHostOperations.values()) {
+          if (deadline !== undefined)
+            firstReader = Math.min(firstReader, deadline);
+        }
+        const driveReader =
+          !this.frozenClock && firstReader < Infinity && next <= firstReader;
+        if (this.pendingHostOperations.size > 0 && !driveReader) {
           await new Promise<void>((resolve) => {
             this.hostReady = resolve;
           });

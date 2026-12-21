@@ -383,7 +383,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         actor_native::hew_actor_payload_alloc,
         actor_native::hew_native_runtime_finish,
         actor::hew_actor_construct_native,
-        mailbox::hew_actor_set_mailbox_bound,
+        mailbox::hew_actor_mailbox_limits,
         actor::hew_actor_publish_native,
         actor::hew_actor_abort_construction,
         actor_names::hew_actor_register_type,

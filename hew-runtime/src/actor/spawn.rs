@@ -772,7 +772,7 @@ pub unsafe extern "C" fn hew_actor_construct_native(
         return crate::lifetime::local_handles::HewLocalPidId::INVALID;
     }
     // SAFETY: this actor has not been published yet.
-    unsafe { (*mailbox).set_waiters(usize::try_from(waiters).expect("validated waiter bound")) };
+    unsafe { (*mailbox).set_waiters(u32::try_from(waiters).expect("validated waiter bound")) };
     // Configure coalescing before the actor is published: no sender can reach
     // this mailbox yet, so the key matcher is in place for the first send.
     if coalesce_match.is_some() {

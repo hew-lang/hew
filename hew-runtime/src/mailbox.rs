@@ -1574,13 +1574,12 @@ enum Waiter {
 struct Waiters {
     /// Keep the next sender behind an unpublished native promotion.
     promoting: bool,
-    limit: usize,
     fifo: VecDeque<Waiter>,
 }
 
 impl Waiters {
-    fn full(&self) -> bool {
-        self.fifo.len() >= self.limit
+    fn full(&self, mailbox: &HewMailbox) -> bool {
+        self.fifo.len() >= mailbox.limits().1 as usize
     }
 
     fn idle(&self) -> bool {
@@ -1700,8 +1699,8 @@ pub struct HewMailbox {
     pub(crate) count: AtomicI64,
     /// Approximate system-queue message count for observability.
     sys_count: AtomicUsize,
-    /// Maximum user-queue capacity (`-1` or `0` = unbounded).
-    capacity: AtomicI64,
+    /// Upper half: capacity (zero for unbounded). Lower half: waiter credits.
+    limits: AtomicU64,
     /// Separate from the queue so close in a policy callback cannot deadlock.
     waiters: Mutex<Waiters>,
     readiness: crate::wake::ReadinessRegistrations,
@@ -1781,12 +1780,26 @@ impl HewMailbox {
         &self.readiness
     }
 
-    pub(crate) fn capacity(&self) -> i64 {
-        self.capacity.load(Ordering::Acquire)
+    fn limits(&self) -> (u32, u32) {
+        let word = self.limits.load(Ordering::Acquire);
+        // The low word is a separate field.
+        #[allow(clippy::cast_possible_truncation)]
+        ((word >> 32) as u32, word as u32)
     }
 
-    pub(crate) fn set_waiters(&self, limit: usize) {
-        self.waiters.lock_or_recover().limit = limit;
+    pub(crate) fn capacity(&self) -> i64 {
+        match self.limits().0 {
+            0 => -1,
+            capacity => i64::from(capacity),
+        }
+    }
+
+    pub(crate) fn set_waiters(&self, limit: u32) {
+        self.limits
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                Some((old & !u64::from(u32::MAX)) | u64::from(limit))
+            })
+            .expect("updating waiter credits cannot fail");
     }
 
     pub(crate) fn bind_wait_receiver(&self, receiver: ActorIncarnation) {
@@ -1832,7 +1845,7 @@ impl HewMailbox {
         }
         if let Some(entry) = registration {
             if entry.charged.is_none() {
-                if waiters.full() {
+                if waiters.full(self) {
                     return Err(SendOutcome::Failed);
                 }
                 waiters
@@ -1898,9 +1911,22 @@ impl HewMailbox {
         self.capacity_readiness().notify();
     }
 
-    fn set_capacity(&self, capacity: i64) {
+    fn resize(&self, capacity: u32, waiters: Option<u32>) {
+        // Serialize with slow admission and FIFO registration. The fast path
+        // sees the pair at once and never takes either lock.
         let mut queue = self.slow_path.lock_or_recover();
-        self.capacity.store(capacity, Ordering::Release);
+        let registrations = self.waiters.lock_or_recover();
+        let previous = self
+            .limits
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                let credits = waiters.map_or(old & u64::from(u32::MAX), u64::from);
+                Some((u64::from(capacity) << 32) | credits)
+            })
+            .expect("updating mailbox limits cannot fail");
+        drop(registrations);
+        if u64::from(capacity) <= previous >> 32 {
+            return;
+        }
         let promoted = self.promote_senders(&mut queue);
         drop(queue);
         Self::wake_promoted(&promoted);
@@ -2207,6 +2233,9 @@ pub unsafe extern "C" fn hew_mailbox_new_with_policy(
 }
 
 fn new_mailbox(cap: i64, policy: OverflowPolicy) -> *mut HewMailbox {
+    let Ok(initial) = u32::try_from(cap.max(0)) else {
+        return ptr::null_mut();
+    };
     let Some(user_fast) = MpscQueue::new() else {
         return ptr::null_mut();
     };
@@ -2226,13 +2255,12 @@ fn new_mailbox(cap: i64, policy: OverflowPolicy) -> *mut HewMailbox {
         }),
         count: AtomicI64::new(0),
         sys_count: AtomicUsize::new(0),
-        capacity: AtomicI64::new(cap),
+        limits: AtomicU64::new((u64::from(initial) << 32) | u64::from(initial)),
         weak: weak.clone(),
         receiver: std::sync::OnceLock::new(),
         readiness: crate::wake::ReadinessRegistrations::default(),
         waiters: Mutex::new(Waiters {
             promoting: false,
-            limit: usize::try_from(cap).unwrap_or(usize::MAX),
             fifo: VecDeque::new(),
         }),
         overflow: policy,
@@ -2473,7 +2501,7 @@ unsafe fn send_with_overflow(
                         if mb.is_closed() {
                             return SendOutcome::Closed;
                         }
-                        if waiters.full() {
+                        if waiters.full(mb) {
                             return SendOutcome::Failed;
                         }
                         waiters.fifo.push_back(Waiter::Foreign(id));
@@ -3277,7 +3305,7 @@ pub(crate) unsafe fn mailbox_await_send(
         unsafe { refuse_raw_node(node) };
         return (HewError::ErrActorStopped as i32, 0);
     }
-    if waiters.full() {
+    if waiters.full(mailbox) {
         drop(waiters);
         drop(queue);
         // SAFETY: refusal leaves the payload with its producer.
@@ -3377,7 +3405,7 @@ pub(crate) unsafe fn mailbox_send_with_reply_cooperative(
         unsafe { refuse_raw_node(node) };
         return HewError::ErrActorStopped as i32;
     }
-    if waiters.full() {
+    if waiters.full(mailbox) {
         drop(waiters);
         drop(queue);
         // SAFETY: refusal leaves the payload and reply with their producer.
@@ -4190,40 +4218,60 @@ pub unsafe extern "C" fn hew_mailbox_sys_len(mb: *const HewMailbox) -> usize {
     unsafe { &*mb }.sys_count.load(Ordering::Acquire)
 }
 
-/// Change a bound on the mailbox of the invoking actor only.
+/// Access only the mailbox of the invoking turn, including during construction.
+/// The private builtins adapter maps negative statuses to `MailboxError`.
 /// # Safety
 /// The compiler lends the active invocation for the duration of this call.
 #[no_mangle]
-pub unsafe extern "C" fn hew_actor_set_mailbox_bound(
+pub unsafe extern "C" fn hew_actor_mailbox_limits(
     state: *const crate::coro_state::HewCoroState,
-    waiters: i32,
-    value: i64,
-) -> i32 {
-    if state.is_null()
-        || !(0..=i64::from(i32::MAX)).contains(&value)
-        || (waiters == 0 && value == 0)
-    {
-        return 1;
-    }
+    operation: i64,
+    capacity: i64,
+    waiters: i64,
+) -> i64 {
     // SAFETY: generated code retains its current actor invocation.
-    let target = unsafe { &*state }.execution().actor_turn;
-    crate::lifetime::live_actors::with_live_incarnation(target, |actor| {
+    let Some(state) = (unsafe { state.as_ref() }) else {
+        return -1;
+    };
+    crate::lifetime::live_actors::with_live_incarnation(state.execution().actor_turn, |actor| {
         // SAFETY: the incarnation pin retains the mailbox during the change.
         let mailbox = unsafe { &*actor.actor().mailbox.cast::<HewMailbox>() };
-        if mailbox.capacity() <= 0 {
-            return 1;
+        mailbox.control(operation, capacity, waiters)
+    })
+    .unwrap_or(-1)
+}
+
+impl HewMailbox {
+    fn control(&self, operation: i64, capacity: i64, waiters: i64) -> i64 {
+        if self.is_closed() {
+            return -1;
         }
-        if waiters == 0 {
-            mailbox.set_capacity(value);
+        let (current_capacity, current_waiters) = self.limits();
+        if current_capacity == 0 {
+            return -2;
+        }
+        match operation {
+            4 => return i64::from(current_capacity),
+            5 => return i64::from(current_waiters),
+            1..=3 => {}
+            _ => return -1,
+        }
+        if operation != 2 && !(1..=i64::from(i32::MAX)).contains(&capacity) {
+            return -3;
+        }
+        if operation != 1 && !(0..=i64::from(i32::MAX)).contains(&waiters) {
+            return -4;
+        }
+        if operation == 2 {
+            self.set_waiters(u32::try_from(waiters).expect("validated waiter bound"));
         } else {
-            let Ok(limit) = usize::try_from(value) else {
-                return 1;
-            };
-            mailbox.set_waiters(limit);
+            self.resize(
+                u32::try_from(capacity).expect("validated capacity"),
+                (operation == 3).then(|| u32::try_from(waiters).expect("validated waiter bound")),
+            );
         }
         0
-    })
-    .unwrap_or(1)
+    }
 }
 
 /// Return the mailbox capacity. Returns `0` for unbounded mailboxes.
@@ -4362,6 +4410,33 @@ mod tests {
     use crate::execution_context::{HewExecutionContext, TestExecutionContext};
 
     #[test]
+    fn live_limits_preserve_each_other_and_refuse_invalid_or_closed_changes() {
+        // SAFETY: the fixture owns each mailbox until its final access.
+        unsafe {
+            let mb = hew_mailbox_new_bounded(3);
+            let mailbox = &*mb;
+            assert_eq!(mailbox.limits(), (3, 3));
+            assert_eq!(mailbox.control(1, 5, 0), 0);
+            assert_eq!(mailbox.limits(), (5, 3));
+            assert_eq!(mailbox.control(2, 0, 1), 0);
+            assert_eq!(mailbox.limits(), (5, 1));
+            assert_eq!(mailbox.control(3, 0, 9), -3);
+            assert_eq!(mailbox.control(3, 2, -1), -4);
+            assert_eq!(mailbox.limits(), (5, 1));
+            assert_eq!(mailbox.control(3, 2, 0), 0);
+            assert_eq!(mailbox.limits(), (2, 0));
+            mailbox_close(mb);
+            assert_eq!(mailbox.control(3, 4, 7), -1);
+            assert_eq!(mailbox.limits(), (2, 0));
+            hew_mailbox_free(mb);
+
+            let mb = hew_mailbox_new();
+            assert_eq!((*mb).control(3, 4, 7), -2);
+            hew_mailbox_free(mb);
+        }
+    }
+
+    #[test]
     fn native_and_cooperative_senders_share_fifo_across_wake_and_cancellation() {
         // SAFETY: the fixture pins each mailbox and registration through its
         // final admission or cancellation. Only this thread consumes nodes.
@@ -4420,7 +4495,7 @@ mod tests {
                     hew_msg_envelope_release(env);
                 } else {
                     let admission = attempt(&mut first).unwrap();
-                    mailbox.set_capacity(2);
+                    mailbox.resize(2, None);
                     assert_eq!(crate::read_slot::hew_read_slot_status(second), 0);
                     assert!(matches!(admission.publish(), SendOutcome::Enqueued));
                     take(2);
@@ -4452,7 +4527,7 @@ mod tests {
             for msg in 1..=2 {
                 assert_eq!(hew_mailbox_send(mb, msg, ptr::null_mut(), 0), 0);
             }
-            (*mb).set_capacity(1);
+            (*mb).resize(1, None);
             let slot = crate::read_slot::hew_read_slot_new();
             assert_eq!(
                 mailbox_await_send(mb, 3, ptr::null_mut(), 0, ptr::null_mut(), slot).0,
@@ -4496,7 +4571,7 @@ mod tests {
             for message in 1..=2 {
                 assert_eq!(hew_mailbox_send(mb, message, ptr::null_mut(), 0), 0);
             }
-            (*mb).set_capacity(1);
+            (*mb).resize(1, None);
             let (_hook, entered, release) = BlockPreWaitHookGuard::install(mb);
             let target = crate::send_ptr::SendPtr::new(mb);
             let producer = std::thread::spawn(move || {
@@ -4539,7 +4614,7 @@ mod tests {
                 for message in 1..=2 {
                     assert_eq!(hew_mailbox_send(mb, message, ptr::null_mut(), 0), 0);
                 }
-                (*mb).set_capacity(1);
+                (*mb).resize(1, None);
                 let outcome = hew_mailbox_send_fire_and_forget(
                     mb,
                     3,
@@ -7222,7 +7297,7 @@ mod tests {
                 assert!(matches!(attempt(&mut b), Err(SendOutcome::WouldWait)));
                 mailbox.set_waiters(0);
                 assert!(matches!(attempt(&mut c), Err(SendOutcome::Failed)));
-                mailbox.set_capacity(3);
+                assert_eq!(mailbox.control(3, 3, 0), 0);
                 assert!(ready.take_ready());
                 assert!(matches!(attempt(&mut b), Err(SendOutcome::WouldWait)));
                 let env = hew_msg_envelope_new(ptr::null_mut(), 0, None);

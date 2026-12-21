@@ -1178,7 +1178,7 @@ fn inbound_call_uses_the_destination_waiter_bound() {
         .unwrap();
 
     let (_ready, waker) = crate::wake::blocking::Readiness::new();
-    let start = |kind| {
+    let start = |kind, value| {
         let admission = super::super::service::RemoteAdmission::new(
             manager,
             location,
@@ -1210,26 +1210,34 @@ fn inbound_call_uses_the_destination_waiter_bound() {
                 crate::platform::host_io::RemoteAdmissionSlot::from_native(Some(admission)),
                 core::ptr::null(),
                 core::ptr::null(),
+                crate::call_metadata::fixture(value),
             )
         }
     };
     // SAFETY: only this test drives the mailbox and the four owned operations.
     unsafe {
-        let queued = start(RequestKind::SendDeclared);
+        let queued = start(RequestKind::SendDeclared, 1);
         assert_eq!(hew_actor_call_poll(queued), 0);
-        let parked = start(RequestKind::CallWait);
+        let parked = start(RequestKind::CallWait, 2);
         assert_eq!(hew_actor_call_poll(parked), -1);
-        let excess = start(RequestKind::SendDeclared);
+        let excess = start(RequestKind::SendDeclared, 3);
         assert_eq!(hew_actor_call_poll(excess), AskError::MailboxFull as i32);
         hew_actor_call_free(excess);
         hew_actor_call_free(parked);
-        let next = start(RequestKind::SendDeclared);
+        let next = start(RequestKind::SendDeclared, 4);
         assert_eq!(hew_actor_call_poll(next), -1);
-        crate::mailbox::hew_msg_node_free(crate::mailbox::hew_mailbox_try_recv(
-            (*actor).mailbox.cast(),
-        ));
+        let receive = |value| {
+            let message = crate::mailbox::hew_mailbox_try_recv((*actor).mailbox.cast());
+            assert!(!message.is_null());
+            let expected = crate::call_metadata::fixture(value);
+            assert_eq!((*message).trace_context, expected.trace);
+            assert_eq!((*(*message).envelope).delivery, expected);
+            crate::mailbox::hew_msg_node_free(message);
+        };
+        receive(1);
         assert_eq!(hew_actor_call_poll(next), 0);
         hew_actor_call_free(next);
+        receive(4);
         hew_actor_call_free(queued);
         drop(export);
         drop(claim);

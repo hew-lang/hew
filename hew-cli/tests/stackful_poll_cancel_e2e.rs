@@ -14,7 +14,8 @@ fn stackful_poll_observes_cancellation_arriving_while_parked() {
     defer println(f"DEFER_AT:{i}");
     // A native worker can start before the parent enqueues the sibling.
     // Only cancellation can finish this turn, regardless of that head start.
-    // The stackful poll runs at iteration `k * 4000 - 2` (3998, 7998, ...).
+    // The first poll runs at iteration 3998 on a target that switches
+    // stacks, and 3997 on one that lowers this function as a coroutine.
     // When `park_turn()` yields to `fail_now()`, `fail_now()` cancels the scope
     // while this frame is parked. On resume, `hew_stackful_poll` must observe
     // that cancellation immediately instead of running another 4000 iterations
@@ -45,6 +46,24 @@ fn main() {
     };
 }
 "#;
+    // A target that switches stacks counts this function's polls on the
+    // worker's countdown: its entry and 3998 iterations spend the 4000-tick
+    // budget, the last at i == 3998. Elsewhere `spin_and_mark` runs as a
+    // child coroutine on its fork's invocation countdown, where the fork
+    // body's entry safepoint spends one more tick, so the poll fires at
+    // i == 3997. This matches `hew_cabi::stack_switch::stackful_polls`.
+    let first_poll = if cfg!(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd"
+        ),
+    )) {
+        3998
+    } else {
+        3997
+    };
     let directory = tempdir();
     let input = directory.path().join("stackful_poll_cancel.hew");
     std::fs::write(&input, source).unwrap();
@@ -60,9 +79,9 @@ fn main() {
         assert!(output.status.success(), "{}", describe_output(&output));
 
         // Under the deterministic single-threaded driver, `spin_and_mark` parks
-        // on its first stackful safepoint (i == 3998), `fail_now` cancels the
-        // scope while it is parked, and `spin_and_mark` must unwind immediately
-        // on resume at i == 3998 without reaching i == 3999.
+        // on its first safepoint, `fail_now` cancels the scope while it is
+        // parked, and `spin_and_mark` must unwind immediately on resume at
+        // that same iteration.
         let mut det = Command::new(&binary);
         det.env("HEW_DETERMINISTIC", "");
         let output = run_bounded_command(det, format!("run deterministic stackful poll O{opt}"));
@@ -70,7 +89,7 @@ fn main() {
         assert!(output.stderr.is_empty(), "{}", describe_output(&output));
         assert_eq!(
             String::from_utf8_lossy(&output.stdout),
-            "FAIL_NOW\nFAIL_DEFER\nDEFER_AT:3998\nRECOVERED\n",
+            format!("FAIL_NOW\nFAIL_DEFER\nDEFER_AT:{first_poll}\nRECOVERED\n"),
             "stackful poll missed cancellation arriving while parked (deterministic O{opt})"
         );
 

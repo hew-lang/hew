@@ -1998,6 +1998,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     value,
                     protocol.actor,
                     protocol.message,
+                    protocol.policy,
                     *target,
                     result,
                 )?;

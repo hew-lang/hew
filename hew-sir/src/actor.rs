@@ -301,9 +301,9 @@ impl SemActor {
     }
 
     /// The receive protocol owns request parameter order and the reply value;
-    /// the call site owns the sealed message inside its `ActorError`, so the
-    /// caller supplies the complete checked error type. Source and downstream
-    /// verifiers consume this same signature.
+    /// the call site's admission policy determines whether its `ActorError`
+    /// can return a sealed message. Source and downstream verifiers consume
+    /// this same signature.
     ///
     /// # Errors
     /// Rejects an unknown protocol member or an unresolved reply type.
@@ -369,23 +369,30 @@ impl SemActor {
             return Err("ask must return the checked ActorError envelope".into());
         }
         let request = request.to_ty();
-        let (request_target, payload, policy) = hew_types::actor_delivery::message_parts(&request)
-            .ok_or("ask rejection lacks its addressed request type")?;
-        let (method, parameters, success, request_failure) =
-            hew_types::actor_delivery::request_parts(payload)
-                .ok_or("ask rejection lacks its sealed handler protocol")?;
-        if *request_target != protocol.target.to_ty()
-            || policy != protocol.policy
-            || (method.id.declaration() != handler.declaration
-                && !(self.is_lambda()
-                    && defs.kind(method.id.declaration())
-                        == hew_types::DeclarationKind::RequestProtocol))
-            || *parameters
-                != hew_types::Ty::Tuple(handler.params.iter().map(ResolvedTy::to_ty).collect())
-            || *success != reply.to_ty()
-            || *request_failure != failure.to_ty()
-        {
-            return Err("sealed request differs from the admitted handler protocol".into());
+        if protocol.policy == hew_types::actor_delivery::SendPolicy::Declared {
+            if protocol.sealed || request != hew_types::Ty::never_type() {
+                return Err("a waiting completion call cannot carry a sealed request".into());
+            }
+        } else {
+            let (request_target, payload, policy) =
+                hew_types::actor_delivery::message_parts(&request)
+                    .ok_or("ask rejection lacks its addressed request type")?;
+            let (method, parameters, success, request_failure) =
+                hew_types::actor_delivery::request_parts(payload)
+                    .ok_or("ask rejection lacks its sealed handler protocol")?;
+            if *request_target != protocol.target.to_ty()
+                || policy != protocol.policy
+                || (method.id.declaration() != handler.declaration
+                    && !(self.is_lambda()
+                        && defs.kind(method.id.declaration())
+                            == hew_types::DeclarationKind::RequestProtocol))
+                || *parameters
+                    != hew_types::Ty::Tuple(handler.params.iter().map(ResolvedTy::to_ty).collect())
+                || *success != reply.to_ty()
+                || *request_failure != failure.to_ty()
+            {
+                return Err("sealed request differs from the admitted handler protocol".into());
+            }
         }
         Ok(crate::SemSignature {
             failure_domain: hew_types::CallableFailureDomain::HewFault,

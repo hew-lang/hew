@@ -879,6 +879,7 @@ pub enum RuntimeVariantRole {
     CallerNode,
     ActorErrorDead,
     ActorErrorRestarting,
+    ActorErrorFull,
     ActorErrorTimedOut,
     ActorErrorNodeNotRunning,
     ActorErrorRoutingFailed,

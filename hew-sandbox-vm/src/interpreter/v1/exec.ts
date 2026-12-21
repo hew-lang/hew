@@ -7473,7 +7473,7 @@ class ExecutorV1 {
         const delivery = this.captureDelivery(act.context, args[2]);
         const [target, payload] = args;
         const fields = fieldsOf(payload!);
-        this.prepareStreamResult(
+        const resultShape = this.prepareStreamResult(
           fields.at(-1)!,
           operation.actor,
           operation.message,
@@ -7490,9 +7490,17 @@ class ExecutorV1 {
         const wait = (withdraw: () => void) => {
           removeWait = withdraw;
         };
-        const discard = (reason: string) => {
+        const discard = (
+          reason: string,
+          refusal: "Dead" | "Full" | "NodeNotRunning",
+        ) => {
           stream.refused = !this.pipes.awaitsStreamResult(sink);
           this.pipes.submitted(sink);
+          if (!stream.refused && resultShape !== undefined)
+            this.pipes.finishStreamResult(
+              sink,
+              this.streamResult(resultShape, refusal),
+            );
           const reader = "layout" in stream.reader ? stream.reader : null;
           this.closeValueAsync(
             payload!,
@@ -7506,7 +7514,7 @@ class ExecutorV1 {
         const admit = () => {
           if (withdrawn) return;
           if (this.refusesRootCall(act.context, target!)) {
-            discard("actor stream admission is closed");
+            discard("actor stream admission is closed", "NodeNotRunning");
             return;
           }
           // A role on its way back with its slot vacant takes the stream
@@ -7549,6 +7557,7 @@ class ExecutorV1 {
               closed
                 ? "stream producer is closed"
                 : "stream producer mailbox is full",
+              closed ? "Dead" : "Full",
             );
           } else {
             const handler = actor.layout.handlers.find(
@@ -7563,7 +7572,7 @@ class ExecutorV1 {
             } catch (error) {
               if (!(error instanceof HeapExceeded)) throw error;
               this.failActorBudget(actor);
-              discard(error.message);
+              discard(error.message, "Dead");
               return;
             }
             this.pipes.submitted(sink);
@@ -8347,11 +8356,12 @@ class ExecutorV1 {
       selectedTarget?.(actor);
       if (settled || closing) return;
       if (this.mailboxFull(actor)) {
-        removeWait =
-          protocol.policy === "reject"
-            ? undefined
-            : this.parkAdmission(actor, sender.context, attempt);
-        if (!removeWait) rejectSealed("SendErrorFull");
+        if (protocol.policy === "reject") {
+          rejectSealed("SendErrorFull");
+        } else {
+          removeWait = this.parkAdmission(actor, sender.context, attempt);
+          if (!removeWait) reject("Full");
+        }
         return;
       }
       let managedLease: ManagedLease | undefined;
@@ -8763,17 +8773,19 @@ class ExecutorV1 {
     sink: VmValue,
     actor: number,
     message: number,
-  ): void {
+  ): number | undefined {
     const handler = this.pkg.actors
       ?.find((row) => row.id === actor)
       ?.handlers.find((row) => row.message_id === message);
-    if (handler?.fallible)
-      this.pipes.prepareStreamResult(
-        sink,
-        this.streamResult(handler.result_shape!, "Dead"),
-        this.streamResult(handler.result_shape!, "TimedOut"),
-        runtimeTag(this.pkg.variants[handler.result_shape!]!, "ResultErr"),
-      );
+    if (!handler?.fallible) return undefined;
+    const shape = handler.result_shape!;
+    this.pipes.prepareStreamResult(
+      sink,
+      this.streamResult(shape, "Dead"),
+      this.streamResult(shape, "TimedOut"),
+      runtimeTag(this.pkg.variants[shape]!, "ResultErr"),
+    );
+    return shape;
   }
 
   private finishStreamResult(
@@ -12495,6 +12507,8 @@ function actorErrorRole(reason: string): RuntimeVariantRole {
       return "ActorErrorDead";
     case "Restarting":
       return "ActorErrorRestarting";
+    case "Full":
+      return "ActorErrorFull";
     case "TimedOut":
       return "ActorErrorTimedOut";
     case "NodeNotRunning":

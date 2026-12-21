@@ -91,6 +91,7 @@ fn runtime_role_name(role: SirRuntimeVariantRole) -> super::package::RuntimeVari
         Role::CallerNode => super::package::RuntimeVariantRole::CallerNode,
         Role::ActorErrorDead => super::package::RuntimeVariantRole::ActorErrorDead,
         Role::ActorErrorRestarting => super::package::RuntimeVariantRole::ActorErrorRestarting,
+        Role::ActorErrorFull => super::package::RuntimeVariantRole::ActorErrorFull,
         Role::ActorErrorTimedOut => super::package::RuntimeVariantRole::ActorErrorTimedOut,
         Role::ActorErrorNodeNotRunning => {
             super::package::RuntimeVariantRole::ActorErrorNodeNotRunning

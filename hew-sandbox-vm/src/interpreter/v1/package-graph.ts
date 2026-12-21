@@ -758,14 +758,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
             : term.op === "suspend" && term.kind === "Ask"
               ? term.detail
               : null;
-        // An old unbounded waiting call has no rejection payload. A
-        // bounded one can exhaust its waiter credits under either policy.
-        requestShapes(
-          term.request_shapes,
-          call !== null &&
-            (call.policy === "reject" ||
-              at(actors, call.actor, "actor").mailbox_capacity != null),
-        );
+        requestShapes(term.request_shapes, call?.policy === "reject");
       }
       switch (term.op) {
         case "materialize":

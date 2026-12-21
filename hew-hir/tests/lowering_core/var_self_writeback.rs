@@ -159,7 +159,10 @@ fn pair(value: Holder<string>) -> (i64, Holder<string>) {
     let HirExprKind::Block(block) = &then_expr.kind else {
         panic!("expected early-return block")
     };
-    let HirStmtKind::Return(Some(value)) = &block.statements[0].kind else {
+    let HirStmtKind::Return {
+        value: Some(value), ..
+    } = &block.statements[0].kind
+    else {
         panic!("expected explicit return")
     };
     assert_receiver_return(method, value);
@@ -317,7 +320,10 @@ fn main() -> i64 {
     let HirExprKind::Block(block) = &then_expr.kind else {
         unreachable!()
     };
-    let HirStmtKind::Return(Some(value)) = &block.statements[0].kind else {
+    let HirStmtKind::Return {
+        value: Some(value), ..
+    } = &block.statements[0].kind
+    else {
         unreachable!()
     };
     assert_receiver_return(method, value);

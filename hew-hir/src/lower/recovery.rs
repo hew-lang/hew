@@ -333,6 +333,7 @@ impl LowerCtx<'_> {
             tail: None,
             ty: ResolvedTy::Unit,
             span: span.clone(),
+            exit: None,
         };
         HirExpr {
             node: self.ids.node(),

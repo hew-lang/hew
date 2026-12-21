@@ -3338,7 +3338,7 @@ impl Builder<'_, '_> {
         Self::verify_extern_declaration_ownership(&signature, &obligations, result_owned)?;
         if signature.offload {
             let order = evaluation_sequence(evaluation_order, args.len());
-            return self.lower_offload_call(signature, args, &order, value_required);
+            return self.lower_offload_call(expr.site, signature, args, &order, value_required);
         }
         let read_only = decisions
             .iter()
@@ -3416,14 +3416,17 @@ impl Builder<'_, '_> {
         let id = OpId(self.ops);
         self.ops += 1;
         let normal_target = normal.target;
-        self.set_terminator(SemTerminator::ExternCall {
-            id,
-            signature: Box::new(signature),
-            args: lowered_args,
-            result,
-            normal,
-            unwind: CallUnwind::NotApplicable,
-        })?;
+        self.set_terminator_with_provenance(
+            SemTerminator::ExternCall {
+                id,
+                signature: Box::new(signature),
+                args: lowered_args,
+                result,
+                normal,
+                unwind: CallUnwind::NotApplicable,
+            },
+            Provenance::Site(expr.site),
+        )?;
         self.current = normal_target;
         self.owned_live = live_at_call;
         self.end_call_loans(&loans)?;
@@ -3450,6 +3453,7 @@ impl Builder<'_, '_> {
     /// suspension, never borrowed, and the call has no loans to drain.
     fn lower_offload_call(
         &mut self,
+        site: hew_hir::SiteId,
         signature: crate::ExternSignature,
         args: &[HirExpr],
         order: &[usize],
@@ -3492,20 +3496,23 @@ impl Builder<'_, '_> {
         let cancel = self.new_block(Vec::new());
         let unwind = self.new_block(Vec::new());
         let normal_target = normal.target;
-        self.set_terminator(SemTerminator::Suspend {
-            kind: crate::SuspendKind::Offload { function },
-            inputs,
-            result,
-            resumes: vec![normal],
-            cancel: Edge {
-                target: cancel,
-                args: Vec::new(),
+        self.set_terminator_with_provenance(
+            SemTerminator::Suspend {
+                kind: crate::SuspendKind::Offload { function },
+                inputs,
+                result,
+                resumes: vec![normal],
+                cancel: Edge {
+                    target: cancel,
+                    args: Vec::new(),
+                },
+                unwind: Edge {
+                    target: unwind,
+                    args: Vec::new(),
+                },
             },
-            unwind: Edge {
-                target: unwind,
-                args: Vec::new(),
-            },
-        })?;
+            Provenance::Site(site),
+        )?;
         for cleanup in [cancel, unwind] {
             self.current = cleanup;
             self.owned_live = live.clone();

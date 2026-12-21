@@ -356,6 +356,7 @@ impl LowerCtx<'_> {
             ty: body.ty.clone(),
             tail: Some(Box::new(body)),
             span: span.clone(),
+            exit: None,
         };
         let id = self.mint_body_item();
         self.pending_lambda_actors.push(HirActorDecl {

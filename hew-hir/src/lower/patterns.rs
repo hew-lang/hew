@@ -1696,7 +1696,8 @@ impl LowerCtx<'_> {
         span: &Span,
     ) -> HirExpr {
         let Some((first, rest)) = conditions.split_first() else {
-            let block = self.lower_block(body, result_ty);
+            let close = self.closing_brace_span(body_span);
+            let block = self.lower_block_with_close(body, result_ty, close);
             let ty = block.ty.clone();
             return HirExpr {
                 node: self.ids.node(),

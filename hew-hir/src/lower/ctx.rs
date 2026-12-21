@@ -37,6 +37,10 @@ impl<'checked> LowerCtx<'checked> {
             .map(|(key, signature)| (key.clone(), (ids.item(), signature.clone())))
             .collect();
         let mut context = Self {
+            source_origins: tc_output
+                .normalized_program
+                .as_ref()
+                .map(|normalized| normalized.source_origins.as_ref()),
             default_receivers: Vec::new(),
             ids,
             checked_sites: HashMap::new(),

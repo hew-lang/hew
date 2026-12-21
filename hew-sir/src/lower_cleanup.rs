@@ -77,6 +77,8 @@ pub(super) struct CleanupLadder {
 /// dispatched afterwards.
 pub(super) struct DrainPlan {
     steps: Vec<ExitStep>,
+    /// Owning lexical scope exit site for each entry in [`Self::steps`].
+    step_sites: Vec<Option<hew_hir::SiteId>>,
     /// On a fault drain, the ends of immutable bindings that every path has
     /// moved out, which run before the drain's defers: see
     /// [`Builder::plan_scope_drain`].
@@ -140,6 +142,7 @@ impl Builder<'_, '_> {
     /// below, and share one copy of each deferred body.
     pub(super) fn plan_scope_drain(&self, floor: usize, hoist: bool) -> DrainPlan {
         let mut steps = Vec::new();
+        let mut step_sites = Vec::new();
         let mut hoisted = Vec::new();
         let mut ran_defer = false;
         let mut ran = Vec::new();
@@ -162,11 +165,13 @@ impl Builder<'_, '_> {
         let mut loans = self.scope_loans.len();
         let mut seats = None;
         for index in (floor..self.scopes.len()).rev() {
+            let scope_site = self.scope_exit_sites.get(index).copied().flatten();
             while defers > 0 && self.defers[defers - 1].floor == index {
                 defers -= 1;
                 let seats = seats
                     .get_or_insert_with(|| std::rc::Rc::new(self.seats_after_ends(&hoisted_set)));
                 steps.push(self.defer_step(&self.defers[defers], seats, &ran));
+                step_sites.push(scope_site);
                 ran.push(self.defers[defers].id);
                 ran_defer = true;
             }
@@ -176,13 +181,14 @@ impl Builder<'_, '_> {
                 .copied()
                 .unwrap_or(loans)
                 .min(loans);
-            steps.extend(
-                self.scope_loans[loan_floor..loans]
-                    .iter()
-                    .rev()
-                    .filter(|loan| !self.ended_loans.contains(loan))
-                    .map(|&loan| ExitStep::EndLoan(loan)),
-            );
+            for &loan in self.scope_loans[loan_floor..loans]
+                .iter()
+                .rev()
+                .filter(|loan| !self.ended_loans.contains(loan))
+            {
+                steps.push(ExitStep::EndLoan(loan));
+                step_sites.push(scope_site);
+            }
             loans = loan_floor;
             for binding in self.scopes[index].iter().rev() {
                 let declaration = self.binding_declarations[binding];
@@ -190,14 +196,17 @@ impl Builder<'_, '_> {
                     let decl = &self.places[place.0 as usize];
                     if self.is_handed_back_receiver(*binding) {
                         steps.push(ExitStep::HandBackReceiver(place));
+                        step_sites.push(scope_site);
                     } else if decl.origin == PlaceOrigin::Local && !hoisted_set.contains(&place) {
                         steps.push(ExitStep::EndLifetime(place));
+                        step_sites.push(scope_site);
                     }
                 }
             }
         }
         DrainPlan {
             steps,
+            step_sites,
             hoisted: hoisted.into_iter().map(ExitStep::EndLifetime).collect(),
             ran_defer,
         }
@@ -266,28 +275,32 @@ impl Builder<'_, '_> {
         &mut self,
         step: &ExitStep,
         fault: bool,
+        exit_site: Option<hew_hir::SiteId>,
     ) -> Result<(), SirLoweringError> {
         match step {
             ExitStep::JoinScope { scope, mode } => {
                 let frame = self.task_scopes.pop().expect("active task scope");
                 debug_assert_eq!(frame.scope, *scope);
+                let provenance = exit_site
+                    .or(frame.exit_site)
+                    .map_or(Provenance::Synthesized, Provenance::Site);
                 let next = self.new_block(Vec::new());
-                self.set_terminator(SemTerminator::Suspend {
-                    kind: crate::SuspendKind::Join {
-                        scope: *scope,
-                        mode: *mode,
+                self.set_terminator_with_provenance(
+                    SemTerminator::Suspend {
+                        kind: crate::SuspendKind::Join {
+                            scope: *scope,
+                            mode: *mode,
+                        },
+                        inputs: Vec::new(),
+                        result: crate::CallResult::Unit,
+                        resumes: vec![edge(next)],
+                        cancel: edge(next),
+                        unwind: edge(next),
                     },
-                    inputs: Vec::new(),
-                    result: crate::CallResult::Unit,
-                    resumes: vec![edge(next)],
-                    cancel: edge(next),
-                    unwind: edge(next),
-                })?;
+                    provenance.clone(),
+                )?;
                 self.current = next;
-                self.emit_place_operation(
-                    SemOpKind::TaskScopeClose { scope: *scope },
-                    Provenance::Synthesized,
-                )
+                self.emit_place_operation(SemOpKind::TaskScopeClose { scope: *scope }, provenance)
             }
             ExitStep::EndLoan(loan) => {
                 self.emit_place_operation(
@@ -302,11 +315,14 @@ impl Builder<'_, '_> {
                 Ok(())
             }
             ExitStep::Destroy(value) => {
+                let provenance = exit_site
+                    .or(self.current_site)
+                    .map_or(Provenance::Synthesized, Provenance::Site);
                 self.emit_place_operation(
                     SemOpKind::DestroyValue {
                         value: crate::Operand { value: *value },
                     },
-                    Provenance::Synthesized,
+                    provenance,
                 )?;
                 self.owned_live.remove(value);
                 Ok(())
@@ -331,10 +347,10 @@ impl Builder<'_, '_> {
             }
             ExitStep::EndLifetime(place) => {
                 self.deferred_initialized.remove(place);
-                self.emit_place_operation(
-                    SemOpKind::EndLifetime { place: *place },
-                    Provenance::Synthesized,
-                )
+                let site =
+                    exit_site.or_else(|| self.place_scope_sites.get(place).copied().flatten());
+                let provenance = site.map_or(Provenance::Synthesized, Provenance::Site);
+                self.emit_place_operation(SemOpKind::EndLifetime { place: *place }, provenance)
             }
             ExitStep::HandBackReceiver(place) => self.take_receiver_for_caller(*place),
         }
@@ -362,20 +378,21 @@ impl Builder<'_, '_> {
     /// An owner that a binding's loan still names is released after the
     /// drain has ended that loan; the scopes are left first, so a failing
     /// release does not end their bindings again.
-    pub(super) fn drain_exit(
+    pub(super) fn drain_exit_at(
         &mut self,
         floor: usize,
         preserved: &BTreeMap<ValueId, ResolvedTy>,
+        exit_override: Option<hew_hir::SiteId>,
     ) -> Result<(), SirLoweringError> {
         let mut retained = preserved.clone();
         self.retain_loaned_owners(&mut retained)?;
-        self.destroy_live_since(&retained)?;
-        self.end_scopes(floor)?;
+        self.destroy_live_since_at(&retained, exit_override)?;
+        self.end_scopes_at(floor, exit_override)?;
         if retained.len() > preserved.len() {
             while self.scopes.len() > floor {
                 self.leave_scope();
             }
-            self.destroy_live_since(preserved)?;
+            self.destroy_live_since_at(preserved, exit_override)?;
         }
         Ok(())
     }
@@ -384,6 +401,14 @@ impl Builder<'_, '_> {
     /// context used to generate another successor. A failed drain escalates
     /// through the enclosing cleanup boundary instead of resuming the exit.
     pub(super) fn end_scopes(&mut self, floor: usize) -> Result<(), SirLoweringError> {
+        self.end_scopes_at(floor, None)
+    }
+
+    pub(super) fn end_scopes_at(
+        &mut self,
+        floor: usize,
+        exit_override: Option<hew_hir::SiteId>,
+    ) -> Result<(), SirLoweringError> {
         let plan = self.plan_scope_drain(floor, false);
         let entry = if self.cleanup_may_fail {
             super::Drain::FaultPending
@@ -391,14 +416,14 @@ impl Builder<'_, '_> {
             super::Drain::Clean
         };
         let previous_drain = std::mem::replace(&mut self.drain, entry);
-        for step in &plan.steps {
+        for (step, &scope_site) in plan.steps.iter().zip(&plan.step_sites) {
             if let ExitStep::EndLifetime(place) = step {
                 self.note_place_release_may_fault(*place);
                 if self.cleanup_may_fail {
                     self.drain = super::Drain::FaultPending;
                 }
             }
-            self.emit_exit_step(step, false)?;
+            self.emit_exit_step(step, false, exit_override.or(scope_site))?;
         }
         let loan_floor = self
             .scope_loan_floors
@@ -501,7 +526,7 @@ impl Builder<'_, '_> {
                 break;
             }
             self.current = block;
-            self.emit_exit_step(step, true)?;
+            self.emit_exit_step(step, true, None)?;
             if matches!(step, ExitStep::Defer { .. }) {
                 self.cleanup_ladder
                     .defer_exits

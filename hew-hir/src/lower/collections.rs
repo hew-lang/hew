@@ -335,6 +335,7 @@ impl LowerCtx<'_> {
             tail: Some(Box::new(tail)),
             ty,
             span: span.clone(),
+            exit: None,
         })
     }
 
@@ -599,6 +600,7 @@ impl LowerCtx<'_> {
                 tail: Some(Box::new(tail)),
                 ty: vec_ty.clone(),
                 span: span.clone(),
+                exit: None,
             }),
             vec_ty,
         )
@@ -920,6 +922,7 @@ impl LowerCtx<'_> {
                 tail: Some(Box::new(tail)),
                 ty: vec_ty.clone(),
                 span: span.clone(),
+                exit: None,
             }),
             vec_ty,
         )
@@ -1323,6 +1326,7 @@ impl LowerCtx<'_> {
                 tail: Some(Box::new(tail)),
                 ty: result_ty.clone(),
                 span,
+                exit: None,
             }),
             result_ty,
         )

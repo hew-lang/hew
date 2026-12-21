@@ -109,6 +109,12 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn declare_in_scope(&mut self, binding: BindingId) {
+        let exit_site = self.scope_exit_sites.last().copied().flatten();
+        if let Some(&declaration) = self.binding_declarations.get(&binding) {
+            if let BindingTarget::Place(place) = self.source_bindings[declaration].target {
+                self.place_scope_sites.insert(place, exit_site);
+            }
+        }
         self.scopes
             .last_mut()
             .expect("function declaration scope")
@@ -120,10 +126,14 @@ impl Builder<'_, '_> {
         if let BindingTarget::Place(place) = self.source_bindings[declaration].target {
             if self.places[place.0 as usize].origin == PlaceOrigin::Local {
                 self.note_place_release_may_fault(place);
-                self.emit_place_operation(
-                    SemOpKind::EndLifetime { place },
-                    Provenance::Synthesized,
-                )?;
+                let provenance = self
+                    .place_scope_sites
+                    .get(&place)
+                    .copied()
+                    .flatten()
+                    .or(self.current_site)
+                    .map_or(Provenance::Synthesized, Provenance::Site);
+                self.emit_place_operation(SemOpKind::EndLifetime { place }, provenance)?;
             }
         }
         Ok(())
@@ -179,12 +189,18 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn open_scope(&mut self) {
+        self.open_scope_at(None);
+    }
+
+    pub(super) fn open_scope_at(&mut self, exit_site: Option<hew_hir::SiteId>) {
         self.scopes.push(Vec::new());
+        self.scope_exit_sites.push(exit_site);
         self.scope_loan_floors.push(self.scope_loans.len());
     }
 
     pub(super) fn leave_scope(&mut self) {
         self.scope_loan_floors.pop();
+        self.scope_exit_sites.pop();
         for binding in self.scopes.pop().expect("active declaration scope") {
             self.bindings.remove(&binding);
             self.binding_declarations.remove(&binding);

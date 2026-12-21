@@ -126,8 +126,8 @@ impl Builder<'_, '_> {
                         self.end_call_loans(&loans)?;
                     }
                 }
-                HirStmtKind::Return(value) => {
-                    self.lower_function_return(value.as_ref(), false)?;
+                HirStmtKind::Return { value, site } => {
+                    self.lower_function_return(value.as_ref(), false, *site)?;
                 }
                 HirStmtKind::Assign {
                     compound,
@@ -203,7 +203,8 @@ impl Builder<'_, '_> {
     ) -> Result<Option<Operand>, SirLoweringError> {
         let floor = self.scopes.len();
         let live_before = release_temporaries.then(|| self.owned_live.clone());
-        self.open_scope();
+        let exit_site = block.exit.as_ref().map(|(site, _)| *site);
+        self.open_scope_at(exit_site);
         let result =
             self.lower_block_with_temporaries(block, tail_binding_use, release_temporaries)?;
         if self.is_open() {
@@ -213,7 +214,7 @@ impl Builder<'_, '_> {
             self.end_scopes(floor)?;
             self.leave_scope();
             if let Some(live_before) = live_before {
-                self.destroy_temporaries_since(live_before, result.as_ref())?;
+                self.destroy_temporaries_since_at(live_before, result.as_ref(), exit_site)?;
             }
         } else {
             self.leave_scope();
@@ -290,17 +291,18 @@ impl Builder<'_, '_> {
     /// sees predecessors with different live temporaries. The block's scope
     /// has already ended, so a failing release does not end its bindings
     /// again.
-    pub(super) fn destroy_temporaries_since(
+    pub(super) fn destroy_temporaries_since_at(
         &mut self,
         mut keep: std::collections::BTreeMap<ValueId, ResolvedTy>,
         result: Option<&Operand>,
+        exit_site: Option<hew_hir::SiteId>,
     ) -> Result<(), SirLoweringError> {
         if let Some(result) = result {
             if let Some(ty) = self.owned_live.get(&result.value) {
                 keep.insert(result.value, ty.clone());
             }
         }
-        self.destroy_live_since(&keep)
+        self.destroy_live_since_at(&keep, exit_site)
     }
 
     pub(super) fn lower_assignment(
@@ -714,7 +716,7 @@ impl Builder<'_, '_> {
             }
 
             HirExprKind::Return { value, failure } => {
-                return self.lower_function_return(value.as_deref(), *failure)
+                return self.lower_function_return(value.as_deref(), *failure, Some(expr.site))
             }
             HirExprKind::Call {
                 target: CallTarget::Builtin { endpoint },
@@ -786,10 +788,10 @@ impl Builder<'_, '_> {
                 return Ok(());
             }
             HirExprKind::Break { label } => {
-                return self.lower_loop_exit(false, label.as_deref());
+                return self.lower_loop_exit_at(false, label.as_deref(), Some(expr.site));
             }
             HirExprKind::Continue { label } => {
-                return self.lower_loop_exit(true, label.as_deref());
+                return self.lower_loop_exit_at(true, label.as_deref(), Some(expr.site));
             }
             HirExprKind::While {
                 label,
@@ -929,6 +931,7 @@ impl Builder<'_, '_> {
         &mut self,
         value: Option<&HirExpr>,
         failure: bool,
+        return_site: Option<hew_hir::SiteId>,
     ) -> Result<(), SirLoweringError> {
         if self.in_deferred_body() {
             return Err("return and error propagation cannot escape a deferred body".into());
@@ -960,7 +963,7 @@ impl Builder<'_, '_> {
         }
         let previous = self.failure_exit;
         self.failure_exit = failure;
-        let outcome = self.finish_return_value(value);
+        let outcome = self.finish_return_value_at(value, return_site);
         self.failure_exit = previous;
         outcome
     }

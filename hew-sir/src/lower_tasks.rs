@@ -82,16 +82,19 @@ pub(super) struct TaskScopeFrame {
     pub scope: TaskScopeId,
     pub depth: usize,
     pub calls_only: bool,
+    pub exit_site: Option<hew_hir::SiteId>,
 }
 
 impl Builder<'_, '_> {
     pub(super) fn enter_task_scope(&mut self) -> Result<TaskScopeId, SirLoweringError> {
-        self.enter_task_scope_with_deadline(None)
+        let exit_site = self.scope_exit_sites.last().copied().flatten();
+        self.enter_task_scope_with_deadline(None, exit_site)
     }
 
     fn enter_task_scope_with_deadline(
         &mut self,
         duration: Option<Operand>,
+        exit_site: Option<hew_hir::SiteId>,
     ) -> Result<TaskScopeId, SirLoweringError> {
         let scope = TaskScopeId(self.ops);
         self.emit_place_operation(
@@ -106,17 +109,26 @@ impl Builder<'_, '_> {
             scope,
             depth: self.scopes.len() - 1,
             calls_only: false,
+            exit_site,
         });
         Ok(scope)
     }
 
     /// Join the task scopes opened at or above `floor` on an ordinary exit.
     pub(super) fn finish_task_scopes(&mut self, floor: usize) -> Result<(), SirLoweringError> {
+        self.finish_task_scopes_at(floor, None)
+    }
+
+    pub(super) fn finish_task_scopes_at(
+        &mut self,
+        floor: usize,
+        exit_override: Option<hew_hir::SiteId>,
+    ) -> Result<(), SirLoweringError> {
         for step in self.plan_task_joins(floor, false) {
             let super::cleanup::ExitStep::JoinScope { scope, mode } = step else {
                 unreachable!()
             };
-            self.finish_task_scope(scope, mode)?;
+            self.finish_task_scope_at(scope, mode, exit_override)?;
         }
         Ok(())
     }
@@ -126,6 +138,15 @@ impl Builder<'_, '_> {
         scope: TaskScopeId,
         mode: crate::TaskScopeJoinMode,
     ) -> Result<(), SirLoweringError> {
+        self.finish_task_scope_at(scope, mode, None)
+    }
+
+    pub(super) fn finish_task_scope_at(
+        &mut self,
+        scope: TaskScopeId,
+        mode: crate::TaskScopeJoinMode,
+        exit_override: Option<hew_hir::SiteId>,
+    ) -> Result<(), SirLoweringError> {
         let frame = self
             .task_scopes
             .pop()
@@ -133,23 +154,29 @@ impl Builder<'_, '_> {
         if frame.scope != scope {
             return Err("task drain differs from its active scope".into());
         }
+        let provenance = exit_override
+            .or(frame.exit_site)
+            .map_or(Provenance::Synthesized, Provenance::Site);
         let live = self.owned_live.clone();
         let normal = self.new_block(Vec::new());
         let fault = self.new_block(Vec::new());
-        self.set_terminator(SemTerminator::Suspend {
-            kind: SuspendKind::Join { scope, mode },
-            inputs: Vec::new(),
-            result: CallResult::Unit,
-            resumes: vec![edge(normal)],
-            cancel: edge(fault),
-            unwind: edge(fault),
-        })?;
+        self.set_terminator_with_provenance(
+            SemTerminator::Suspend {
+                kind: SuspendKind::Join { scope, mode },
+                inputs: Vec::new(),
+                result: CallResult::Unit,
+                resumes: vec![edge(normal)],
+                cancel: edge(fault),
+                unwind: edge(fault),
+            },
+            provenance.clone(),
+        )?;
         self.current = fault;
-        self.emit_place_operation(SemOpKind::TaskScopeClose { scope }, Provenance::Synthesized)?;
+        self.emit_place_operation(SemOpKind::TaskScopeClose { scope }, provenance.clone())?;
         self.finish_fault_exit()?;
         self.current = normal;
         self.owned_live = live;
-        self.emit_place_operation(SemOpKind::TaskScopeClose { scope }, Provenance::Synthesized)?;
+        self.emit_place_operation(SemOpKind::TaskScopeClose { scope }, provenance)?;
         Ok(())
     }
 
@@ -195,8 +222,9 @@ impl Builder<'_, '_> {
             .transpose()?;
         let floor = self.scopes.len();
         let live_before = self.owned_live.clone();
-        self.open_scope();
-        self.enter_task_scope_with_deadline(duration)?;
+        let exit_site = body.exit.as_ref().map(|(site, _)| *site);
+        self.open_scope_at(exit_site);
+        self.enter_task_scope_with_deadline(duration, exit_site)?;
         let mut result = self.lower_block(body, OwnedBindingUse::Return)?;
         if self.is_open() {
             if !value_required
@@ -210,7 +238,7 @@ impl Builder<'_, '_> {
             self.finish_task_scopes(floor)?;
             self.end_scopes(floor)?;
             self.leave_scope();
-            self.destroy_temporaries_since(live_before, result.as_ref())?;
+            self.destroy_temporaries_since_at(live_before, result.as_ref(), exit_site)?;
         } else {
             self.leave_scope();
         }
@@ -281,13 +309,22 @@ impl Builder<'_, '_> {
             return Err("await result differs from its checked task output".into());
         }
         let task = self.lower_consuming_value(operand)?;
-        self.lower_task_await_value(task, &output)
+        self.lower_task_await_value_at(task, &output, Some(expression.site))
     }
 
     pub(super) fn lower_task_await_value(
         &mut self,
         task: ValueId,
         output: &ResolvedTy,
+    ) -> Result<Option<ValueId>, SirLoweringError> {
+        self.lower_task_await_value_at(task, output, None)
+    }
+
+    pub(super) fn lower_task_await_value_at(
+        &mut self,
+        task: ValueId,
+        output: &ResolvedTy,
+        site: Option<hew_hir::SiteId>,
     ) -> Result<Option<ValueId>, SirLoweringError> {
         self.owned_live.remove(&task);
         let live = self.owned_live.clone();
@@ -321,21 +358,27 @@ impl Builder<'_, '_> {
         let resumed = normal.target;
         let cancel = self.new_block(Vec::new());
         let unwind = self.new_block(Vec::new());
-        self.set_terminator(SemTerminator::Suspend {
-            kind: SuspendKind::Await,
-            inputs: vec![BoundaryOperand {
-                operand: Operand { value: task },
-                decision: BoundaryDecision::Move,
-            }],
-            result,
-            resumes: if *output == ResolvedTy::Never {
-                Vec::new()
-            } else {
-                vec![normal]
+        let provenance = site
+            .or(self.current_site)
+            .map_or(Provenance::Synthesized, Provenance::Site);
+        self.set_terminator_with_provenance(
+            SemTerminator::Suspend {
+                kind: SuspendKind::Await,
+                inputs: vec![BoundaryOperand {
+                    operand: Operand { value: task },
+                    decision: BoundaryDecision::Move,
+                }],
+                result,
+                resumes: if *output == ResolvedTy::Never {
+                    Vec::new()
+                } else {
+                    vec![normal]
+                },
+                cancel: edge(cancel),
+                unwind: edge(unwind),
             },
-            cancel: edge(cancel),
-            unwind: edge(unwind),
-        })?;
+            provenance,
+        )?;
         for cleanup in [cancel, unwind] {
             self.current = cleanup;
             self.owned_live = live.clone();

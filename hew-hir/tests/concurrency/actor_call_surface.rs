@@ -223,13 +223,15 @@ fn visit_block<'a>(block: &'a hew_hir::HirBlock, out: &mut Vec<&'a HirExpr>) {
         match &stmt.kind {
             HirStmtKind::Let(_, Some(expr))
             | HirStmtKind::Expr(expr)
-            | HirStmtKind::Return(Some(expr)) => visit_expr(expr, out),
+            | HirStmtKind::Return {
+                value: Some(expr), ..
+            } => visit_expr(expr, out),
             HirStmtKind::Destructure { value, .. } => visit_expr(value, out),
             HirStmtKind::Assign { target, value, .. } => {
                 visit_expr(target, out);
                 visit_expr(value, out);
             }
-            HirStmtKind::Let(_, None) | HirStmtKind::Return(None) => {}
+            HirStmtKind::Let(_, None) | HirStmtKind::Return { value: None, .. } => {}
             HirStmtKind::Defer { body, .. } => visit_expr(body, out),
         }
     }

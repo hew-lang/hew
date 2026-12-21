@@ -590,13 +590,15 @@ impl LowerCtx<'_> {
                 {
                     self.lower_map_literal(&[], &span)
                 } else {
-                    let block = self.lower_block(block, &ResolvedTy::Unit);
+                    let close = self.closing_brace_span(&span);
+                    let block = self.lower_block_with_close(block, &ResolvedTy::Unit, close);
                     let ty = block.ty.clone();
                     (HirExprKind::Block(block), ty)
                 }
             }
             Expr::Block(block) => {
-                let block = self.lower_block(block, &ResolvedTy::Unit);
+                let close = self.closing_brace_span(&span);
+                let block = self.lower_block_with_close(block, &ResolvedTy::Unit, close);
                 let ty = block.ty.clone();
                 (HirExprKind::Block(block), ty)
             }
@@ -815,7 +817,8 @@ impl LowerCtx<'_> {
                     return self.unsupported_expr(span, "scope result type is unresolved");
                 };
                 self.scope_depth += 1;
-                let hir_body = self.lower_block(body, &result_ty);
+                let close = self.closing_brace_span(&span);
+                let hir_body = self.lower_block_with_close(body, &result_ty, close);
                 self.scope_depth -= 1;
                 (
                     HirExprKind::Scope {
@@ -882,7 +885,8 @@ impl LowerCtx<'_> {
                 };
                 let captures = self.materialize_closure_captures(checker_facts, &span);
                 let lowered_body = self.with_current_return_type(output_ty.clone(), |ctx| {
-                    ctx.lower_block(body, &output_ty)
+                    let close = ctx.closing_brace_span(&span);
+                    ctx.lower_block_with_close(body, &output_ty, close)
                 });
                 (
                     HirExprKind::ForkBlock {
@@ -907,7 +911,8 @@ impl LowerCtx<'_> {
                 };
                 let duration = self.lower_expr(duration, IntentKind::Read);
                 self.scope_depth += 1;
-                let body = self.lower_block(body, &result_ty);
+                let close = self.closing_brace_span(&span);
+                let body = self.lower_block_with_close(body, &result_ty, close);
                 self.scope_depth -= 1;
                 (
                     HirExprKind::ScopeDeadline {
@@ -1139,7 +1144,8 @@ impl LowerCtx<'_> {
             }
             Expr::UnsafeBlock(block) => {
                 // `unsafe` is checker-only; HIR sees a plain block.
-                let hir_block = self.lower_block(block, &ResolvedTy::Unit);
+                let close = self.closing_brace_span(&span);
+                let hir_block = self.lower_block_with_close(block, &ResolvedTy::Unit, close);
                 let ty = hir_block.ty.clone();
                 (HirExprKind::Block(hir_block), ty)
             }

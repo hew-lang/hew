@@ -46,7 +46,9 @@ fn fallible_returns_use_one_result_representation_with_exact_payloads() {
         let lowered = lower(source);
         let function = function(&lowered, "f");
         let value = match &function.body.statements[0].kind {
-            HirStmtKind::Return(Some(value)) => value,
+            HirStmtKind::Return {
+                value: Some(value), ..
+            } => value,
             HirStmtKind::Expr(value) => {
                 let HirExprKind::Return {
                     value: Some(value), ..
@@ -169,7 +171,10 @@ fn local_handler_preserves_divergent_lexical_return() {
     let HirExprKind::Block(block) = &arms[1].body.kind else {
         panic!("handler block");
     };
-    assert!(matches!(block.statements[0].kind, HirStmtKind::Return(_)));
+    assert!(matches!(
+        block.statements[0].kind,
+        HirStmtKind::Return { .. }
+    ));
     assert_eq!(arms[1].body.ty, ResolvedTy::Never);
 }
 
@@ -278,6 +283,6 @@ fn required_optional_binding_preserves_payload_identity_and_failure_branch() {
     };
     assert!(matches!(
         else_block.statements[0].kind,
-        HirStmtKind::Return(_)
+        HirStmtKind::Return { .. }
     ));
 }

@@ -978,6 +978,14 @@ impl Builder<'_, '_> {
         &mut self,
         baseline: &BTreeMap<ValueId, ResolvedTy>,
     ) -> Result<(), SirLoweringError> {
+        self.destroy_live_since_at(baseline, None)
+    }
+
+    pub(super) fn destroy_live_since_at(
+        &mut self,
+        baseline: &BTreeMap<ValueId, ResolvedTy>,
+        exit_site: Option<hew_hir::SiteId>,
+    ) -> Result<(), SirLoweringError> {
         let values = self
             .owned_live
             .keys()
@@ -985,7 +993,7 @@ impl Builder<'_, '_> {
             .copied()
             .collect::<Vec<_>>();
         for value in values.into_iter().rev() {
-            self.emit_destroy(value)?;
+            self.emit_destroy_at(value, exit_site)?;
         }
         Ok(())
     }

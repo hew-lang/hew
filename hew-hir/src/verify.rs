@@ -67,6 +67,10 @@ pub struct HirSourceFacts {
     pub item_files: HashMap<crate::ids::ItemId, u32>,
     /// The `Self` type of each impl method body.
     pub item_receivers: HashMap<crate::ids::ItemId, hew_types::ResolvedTy>,
+    /// Sites corresponding to `return` statements or return expressions.
+    pub return_sites: HashSet<SiteId>,
+    /// Sites corresponding to lexical block closing delimiters.
+    pub scope_exit_sites: HashSet<SiteId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +129,8 @@ pub fn analyze_hir(module: &HirModule) -> HirAnalysis<'_> {
             scopes: verifier.scope_extents,
             item_files: module.item_files.clone(),
             item_receivers: module.item_receivers.clone(),
+            return_sites: verifier.return_sites,
+            scope_exit_sites: verifier.scope_exit_sites,
         },
         site_parents: verifier.site_parents,
     }
@@ -144,6 +150,8 @@ struct Verifier {
     current_scope: Option<ScopeId>,
     scope_extents: HashMap<ScopeId, HirScopeExtent>,
     scope_parts: HashMap<ScopeId, Vec<Range<usize>>>,
+    return_sites: HashSet<SiteId>,
+    scope_exit_sites: HashSet<SiteId>,
 }
 
 impl Verifier {
@@ -366,6 +374,10 @@ impl Verifier {
 
     fn block(&mut self, block: &HirBlock) {
         self.node(block.node, 0..0);
+        if let Some((site, span)) = &block.exit {
+            self.site(*site, span.clone());
+            self.scope_exit_sites.insert(*site);
+        }
         let enclosing = self.current_scope.replace(block.scope);
         self.scope_parts.entry(block.scope).or_insert_with(|| {
             block
@@ -405,10 +417,15 @@ impl Verifier {
                     self.expr(value);
                 }
                 HirStmtKind::Expr(expr) => self.expr(expr),
-                HirStmtKind::Return(Some(expr)) => {
-                    self.expr(expr);
+                HirStmtKind::Return { value, site } => {
+                    if let Some(site) = site {
+                        self.site(*site, stmt.span.clone());
+                        self.return_sites.insert(*site);
+                    }
+                    if let Some(expr) = value {
+                        self.expr(expr);
+                    }
                 }
-                HirStmtKind::Return(None) => {}
                 HirStmtKind::Defer { body, .. } => self.expr(body),
             }
         }
@@ -1197,6 +1214,7 @@ impl Verifier {
                 self.block(body);
             }
             HirExprKind::Return { value, .. } => {
+                self.return_sites.insert(expr.site);
                 if let Some(value) = value {
                     self.expr(value);
                 }
@@ -1487,6 +1505,7 @@ mod tests {
                 tail: Some(Box::new(tail)),
                 ty: ResolvedTy::Unit,
                 span: 0..0,
+                exit: None,
             },
             span: 0..0,
             is_generator: false,

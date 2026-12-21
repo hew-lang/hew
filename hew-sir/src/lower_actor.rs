@@ -1080,26 +1080,29 @@ impl Builder<'_, '_> {
             target,
             args: Vec::new(),
         };
-        self.set_terminator(SemTerminator::Suspend {
-            kind: crate::SuspendKind::Ask {
-                actor,
-                message,
-                policy,
-                sealed,
+        self.set_terminator_with_provenance(
+            SemTerminator::Suspend {
+                kind: crate::SuspendKind::Ask {
+                    actor,
+                    message,
+                    policy,
+                    sealed,
+                },
+                inputs,
+                result: CallResult::Value(ValueDef {
+                    id: raw,
+                    ty: output.clone(),
+                    own,
+                }),
+                resumes: vec![Edge {
+                    target: resumed,
+                    args: vec![Operand { value: raw }],
+                }],
+                cancel: edge(cancel),
+                unwind: edge(unwind),
             },
-            inputs,
-            result: CallResult::Value(ValueDef {
-                id: raw,
-                ty: output.clone(),
-                own,
-            }),
-            resumes: vec![Edge {
-                target: resumed,
-                args: vec![Operand { value: raw }],
-            }],
-            cancel: edge(cancel),
-            unwind: edge(unwind),
-        })?;
+            Provenance::Site(expression.site),
+        )?;
         let saved = self.control_state();
         for cleanup in [cancel, unwind] {
             self.restore_control_state(&saved);
@@ -1542,6 +1545,7 @@ impl Builder<'_, '_> {
                 )?
             });
         }
+        self.current_site = Some(expression.site);
         let result = self.emit_actor_call(operation, signature, args)?;
         self.destroy_actor_temporaries(retained, result)?;
         Ok(result)
@@ -1593,6 +1597,7 @@ impl Builder<'_, '_> {
                 tail: Some(Box::new(spawn)),
                 ty: self.ty(&expression.ty),
                 span: expression.span.clone(),
+                exit: None,
             },
             span: expression.span.clone(),
             is_generator: false,
@@ -2240,6 +2245,7 @@ impl Builder<'_, '_> {
         };
         let signature = self.actor_signature(&operation)?;
         self.service.require_signature_shapes(&signature)?;
+        self.current_site = Some(expression.site);
         self.emit_actor_call(operation, signature, inputs)?
             .ok_or_else(|| SirLoweringError::from("timer schedule has no cancellation handle"))
     }
@@ -2568,6 +2574,7 @@ impl Builder<'_, '_> {
             target: target_ty,
         };
         let signature = self.actor_signature(&operation)?;
+        self.current_site = Some(expression.site);
         if self
             .emit_actor_call(operation, signature, vec![target, payload])?
             .is_some()

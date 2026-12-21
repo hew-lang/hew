@@ -171,10 +171,10 @@ pub(super) fn scan_block_for_call_shape(
                 scan_expr_for_call_shape(target, callable, diagnostics);
                 scan_expr_for_call_shape(value, callable, diagnostics);
             }
-            HirStmtKind::Expr(e) | HirStmtKind::Return(Some(e)) => {
+            HirStmtKind::Expr(e) | HirStmtKind::Return { value: Some(e), .. } => {
                 scan_expr_for_call_shape(e, callable, diagnostics);
             }
-            HirStmtKind::Let(_, None) | HirStmtKind::Return(None) => {}
+            HirStmtKind::Let(_, None) | HirStmtKind::Return { value: None, .. } => {}
             HirStmtKind::Defer { body, .. } => {
                 scan_expr_for_call_shape(body, callable, diagnostics);
             }

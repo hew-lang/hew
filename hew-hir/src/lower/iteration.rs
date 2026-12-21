@@ -548,7 +548,8 @@ impl LowerCtx<'_> {
                 pattern_span.clone(),
             );
         }
-        let mut loop_body = self.lower_block(body, &ResolvedTy::Unit);
+        let close = self.closing_brace_span(&span);
+        let mut loop_body = self.lower_block_with_close(body, &ResolvedTy::Unit, close);
         loop_body.statements.splice(0..0, destructure);
         if string {
             let step =
@@ -641,6 +642,7 @@ impl LowerCtx<'_> {
             tail: None,
             ty: ResolvedTy::Unit,
             span,
+            exit: None,
         })
     }
 
@@ -702,7 +704,8 @@ impl LowerCtx<'_> {
                 } else {
                     self.bind(var_name, elem_ty, false, pattern.1.clone())
                 };
-                let body = self.lower_block(body, &ResolvedTy::Unit);
+                let close = self.closing_brace_span(&span);
+                let body = self.lower_block_with_close(body, &ResolvedTy::Unit, close);
                 self.pop_scope();
                 return HirExprKind::ForRange {
                     label: label.cloned(),
@@ -872,7 +875,8 @@ impl LowerCtx<'_> {
                 pattern.1.clone(),
             );
         }
-        let mut body_block = self.lower_block(body, &ResolvedTy::Unit);
+        let close = self.closing_brace_span(&span);
+        let mut body_block = self.lower_block_with_close(body, &ResolvedTy::Unit, close);
         if !body_prelude.is_empty() {
             body_prelude.extend(body_block.statements);
             body_block.statements = body_prelude;
@@ -1006,6 +1010,7 @@ impl LowerCtx<'_> {
             tail: None,
             ty: ResolvedTy::Unit,
             span,
+            exit: None,
         })
     }
 }

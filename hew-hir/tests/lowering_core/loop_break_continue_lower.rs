@@ -37,7 +37,9 @@ fn typecheck_and_lower(source: &str) -> hew_hir::LowerOutput {
 fn block_has_kind<F: Fn(&HirExprKind) -> bool + Copy>(block: &HirBlock, pred: F) -> bool {
     for stmt in &block.statements {
         match &stmt.kind {
-            HirStmtKind::Expr(e) | HirStmtKind::Let(_, Some(e)) | HirStmtKind::Return(Some(e)) => {
+            HirStmtKind::Expr(e)
+            | HirStmtKind::Let(_, Some(e))
+            | HirStmtKind::Return { value: Some(e), .. } => {
                 if expr_has_kind(e, pred) {
                     return true;
                 }
@@ -57,7 +59,7 @@ fn block_has_kind<F: Fn(&HirExprKind) -> bool + Copy>(block: &HirBlock, pred: F)
                     return true;
                 }
             }
-            HirStmtKind::Let(_, None) | HirStmtKind::Return(None) => {}
+            HirStmtKind::Let(_, None) | HirStmtKind::Return { value: None, .. } => {}
         }
     }
     if let Some(tail) = &block.tail {

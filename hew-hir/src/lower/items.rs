@@ -769,7 +769,11 @@ impl LowerCtx<'_> {
             None
         };
         let mut body = self.with_current_return_type(source_return_ty.clone(), |ctx| {
-            let mut body = ctx.lower_block(&func.body, &source_return_ty);
+            let mut body = ctx.lower_block_with_close(
+                &func.body,
+                &source_return_ty,
+                ctx.closing_brace_span(&span),
+            );
             if let Some(annotation) = func.return_type.as_ref().filter(|annotation| {
                 ctx.result_return_coercions
                     .contains_key(&ctx.mk_key(&annotation.1))
@@ -837,7 +841,8 @@ impl LowerCtx<'_> {
             .then(|| super::recovery::FailingGenerator::Local(yield_ty.clone()));
         let enclosing_failing = std::mem::replace(&mut self.failing_generator_item, failing);
         let gen_body = self.with_current_return_type(gen_return_ty.clone(), |ctx| {
-            ctx.lower_block(&func.body, &gen_return_ty)
+            let close = ctx.closing_brace_span(span);
+            ctx.lower_block_with_close(&func.body, &gen_return_ty, close)
         });
         self.failing_generator_item = enclosing_failing;
         self.generator_yield_tys.pop();
@@ -876,6 +881,7 @@ impl LowerCtx<'_> {
             tail: Some(Box::new(gen_block_expr)),
             ty: generator_ty.clone(),
             span: span.clone(),
+            exit: None,
         };
         (body, generator_ty)
     }

@@ -69,6 +69,7 @@ impl LowerCtx<'_> {
             tail: tail.map(Box::new),
             ty,
             span,
+            exit: None,
         }
     }
 
@@ -157,6 +158,7 @@ impl LowerCtx<'_> {
             tail: None,
             ty: ResolvedTy::Unit,
             span: span.clone(),
+            exit: None,
         };
         HirExpr {
             node: self.ids.node(),

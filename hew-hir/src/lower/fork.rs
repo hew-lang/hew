@@ -237,6 +237,7 @@ impl LowerCtx<'_> {
             statements,
             tail: Some(Box::new(tail)),
             span,
+            exit: None,
         }
     }
 

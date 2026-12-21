@@ -709,6 +709,10 @@ pub struct HirBlock {
     pub tail: Option<Box<HirExpr>>,
     pub ty: ResolvedTy,
     pub span: Span,
+    /// Source site and closing-delimiter span for lexical exit cleanup
+    /// (implicit closes and task scope joins). `None` for synthetic blocks
+    /// without an authored closing delimiter.
+    pub exit: Option<(SiteId, Span)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -770,7 +774,11 @@ pub enum HirStmtKind {
         first_store: bool,
     },
     Expr(HirExpr),
-    Return(Option<HirExpr>),
+    Return {
+        value: Option<HirExpr>,
+        /// Source site of the `return` statement for early-exit cleanup attribution.
+        site: Option<SiteId>,
+    },
     /// `defer <body>`, run at every exit of `scope_id` in LIFO order. Bindings
     /// are read at execution time, so mutable variables show their final
     /// value.
@@ -877,7 +885,7 @@ impl HirExprKind {
             optional(&mut block.tail, pending);
             for statement in std::mem::take(&mut block.statements) {
                 match statement.kind {
-                    HirStmtKind::Let(_, value) | HirStmtKind::Return(value) => {
+                    HirStmtKind::Let(_, value) | HirStmtKind::Return { value, .. } => {
                         pending.extend(value);
                     }
                     HirStmtKind::Expr(value) | HirStmtKind::Destructure { value, .. } => {
@@ -2082,6 +2090,7 @@ mod chain_tests {
                             tail: None,
                             ty: ResolvedTy::I64,
                             span: 0..1,
+                            exit: None,
                         }),
                         _ => HirExprKind::Block(super::HirBlock {
                             node: HirNodeId(1),
@@ -2090,6 +2099,7 @@ mod chain_tests {
                             tail: Some(Box::new(spine)),
                             ty: ResolvedTy::I64,
                             span: 0..1,
+                            exit: None,
                         }),
                     });
                 }

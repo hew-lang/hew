@@ -7,6 +7,7 @@ pub const VERSION: &str = env!("HEW_VERSION");
 pub const COMPILER_STACK_SIZE: usize = 64 * 1024 * 1024;
 
 mod compile_time;
+pub mod cost;
 mod coverage;
 mod diagnostics;
 mod frontend_options;
@@ -23,6 +24,9 @@ mod source_set;
 #[cfg(test)]
 mod tests;
 
+pub use cost::{
+    CostAction, CostCategory, CostEvent, CostReport, CostSpan, PhysicalBoundarySend, PhysicalError,
+};
 pub use coverage::{SourceCoverageCounter, SourceCoverageMap};
 pub use diagnostics::{
     hir_diagnostics_to_frontend, line_map_from_source, ownership_diagnostics_to_frontend,

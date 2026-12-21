@@ -107,6 +107,9 @@ struct DocumentState {
     /// resolution completed, which leaves the dependency set unknown.
     dependency_uris: Option<Vec<Url>>,
     diagnostics_by_uri: DiagnosticMap,
+    /// Verified per-line compiler cost report cached on clean semantic lowering,
+    /// cleared immediately on edits or errors.
+    cost_report: Option<hew_compile::CostReport>,
 }
 
 type DiagnosticMap = HashMap<Url, Vec<Diagnostic>>;
@@ -189,6 +192,8 @@ pub struct HewLanguageServer {
     rename_document_changes: RwLock<bool>,
     watched_files_supported: RwLock<bool>,
     diagnostic_refresh_supported: RwLock<bool>,
+    inlay_hint_refresh_supported: RwLock<bool>,
+    cost_inlay_hints: std::sync::atomic::AtomicBool,
     workspace_roots: RwLock<Vec<PathBuf>>,
     /// Cached, incrementally updated workspace index backing cross-file
     /// navigation, workspace-wide references, and unopened-importer rename checks.
@@ -230,6 +235,8 @@ impl HewLanguageServer {
             rename_document_changes: RwLock::new(false),
             watched_files_supported: RwLock::new(false),
             diagnostic_refresh_supported: RwLock::new(false),
+            inlay_hint_refresh_supported: RwLock::new(false),
+            cost_inlay_hints: std::sync::atomic::AtomicBool::new(false),
             workspace_roots: RwLock::new(Vec::new()),
             workspace_index: workspace_index::WorkspaceIndex::with_pkg_paths(
                 extra_pkg_paths.clone(),
@@ -454,6 +461,13 @@ impl LanguageServer for HewLanguageServer {
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
         handlers::text_sync::did_save(self, params);
+    }
+
+    async fn did_change_configuration(
+        &self,
+        params: tower_lsp_server::ls_types::DidChangeConfigurationParams,
+    ) {
+        handlers::text_sync::did_change_configuration(self, params).await;
     }
 
     async fn did_change_watched_files(

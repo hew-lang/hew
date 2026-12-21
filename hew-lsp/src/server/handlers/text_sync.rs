@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use serde_json::Value;
 use tower_lsp_server::jsonrpc::Result;
 use tower_lsp_server::ls_types::{
-    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    DidSaveTextDocumentParams, InitializeParams, InitializeResult, MessageType, ServerCapabilities,
-    Uri as Url,
+    DidChangeConfigurationParams, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, DidSaveTextDocumentParams, InitializeParams, InitializeResult,
+    MessageType, ServerCapabilities, Uri as Url,
 };
 
 use super::super::uri::FileUriExt;
@@ -84,6 +84,23 @@ pub(crate) fn build_initialize_result_from_caps_json(caps_json: Value) -> Result
     })
 }
 
+fn extract_cost_inlay_hints_setting(value: &Value) -> Option<bool> {
+    if let Some(enabled) = value.get("costInlayHints").and_then(Value::as_bool) {
+        return Some(enabled);
+    }
+    if let Some(enabled) = value
+        .get("inlayHints")
+        .and_then(|hints| hints.get("costs"))
+        .and_then(Value::as_bool)
+    {
+        return Some(enabled);
+    }
+    if let Some(hew) = value.get("hew") {
+        return extract_cost_inlay_hints_setting(hew);
+    }
+    None
+}
+
 pub(crate) fn initialize(
     server: &HewLanguageServer,
     params: &InitializeParams,
@@ -119,6 +136,24 @@ pub(crate) fn initialize(
             .and_then(|workspace| workspace.diagnostics.as_ref())
             .and_then(|diagnostics| diagnostics.refresh_support)
             .unwrap_or(false);
+    }
+    if let Ok(mut supported) = server.inlay_hint_refresh_supported.write() {
+        *supported = params
+            .capabilities
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.inlay_hint.as_ref())
+            .and_then(|hints| hints.refresh_support)
+            .unwrap_or(false);
+    }
+    if let Some(enabled) = params
+        .initialization_options
+        .as_ref()
+        .and_then(extract_cost_inlay_hints_setting)
+    {
+        server
+            .cost_inlay_hints
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
     }
     let capabilities = build_server_capabilities();
     build_initialize_result(&capabilities)
@@ -193,8 +228,29 @@ pub(crate) async fn did_change(server: &HewLanguageServer, params: DidChangeText
     let document = params.text_document;
     if let Some(change) = params.content_changes.into_iter().last() {
         record_open_text(server, &document.uri, &change.text, document.version);
+        if let Some(mut existing) = server.documents.get_mut(&document.uri) {
+            existing.cost_report = None;
+        }
         let _analysis = server.analysis_jobs.lock().await;
         server.reanalyze(&document.uri, &change.text);
+    }
+}
+
+pub(crate) async fn did_change_configuration(
+    server: &HewLanguageServer,
+    params: DidChangeConfigurationParams,
+) {
+    if let Some(enabled) = extract_cost_inlay_hints_setting(&params.settings) {
+        server
+            .cost_inlay_hints
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        let refresh = server
+            .inlay_hint_refresh_supported
+            .read()
+            .is_ok_and(|supported| *supported);
+        if refresh {
+            let _ = server.client.inlay_hint_refresh().await;
+        }
     }
 }
 

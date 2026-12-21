@@ -323,6 +323,7 @@ fn checked_frontend(source: &Source, mut state: hew_compile::DocumentFrontendSta
             type_output: output,
             dependency_uris: None,
             diagnostics_by_uri: HashMap::new(),
+            cost_report: None,
         },
     }
 }
@@ -639,6 +640,7 @@ fn legacy_documents(snapshot: &HashMap<Uri, OpenDocument>) -> dashmap::DashMap<U
                     type_output: None,
                     dependency_uris: None,
                     diagnostics_by_uri: HashMap::new(),
+                    cost_report: None,
                 },
             )
         })

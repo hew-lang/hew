@@ -345,12 +345,22 @@ pub(crate) fn hover(server: &HewLanguageServer, params: &HoverParams) -> Option<
         offset,
     );
     let generated = super::super::navigation::generated_expansion_at(uri, &doc, offset);
-    if result.is_none() && generated.is_none() {
+    let cost_matches = matching_cost_events(doc.cost_report.as_ref(), offset);
+    if result.is_none() && generated.is_none() && cost_matches.is_empty() {
         return None;
     }
     let range = result
         .as_ref()
         .and_then(|result| result.span)
+        .or_else(|| {
+            cost_matches
+                .first()
+                .and_then(|event| event.byte_span.as_ref())
+                .map(|span| hew_analysis::OffsetSpan {
+                    start: span.start,
+                    end: span.end,
+                })
+        })
         .map(|s| offset_range_to_lsp(&doc.source, &doc.line_offsets, s.start, s.end));
     let mut contents = result.map_or_else(String::new, |result| result.contents);
     if let Some(expansion) = generated {
@@ -367,6 +377,15 @@ pub(crate) fn hover(server: &HewLanguageServer, params: &HoverParams) -> Option<
             expansion.name,
             target.as_str()
         );
+    }
+    if !cost_matches.is_empty() {
+        if !contents.is_empty() {
+            contents.push_str("\n\n---\n\n");
+        }
+        contents.push_str("**Compiler costs:**");
+        for event in cost_matches {
+            let _ = write!(contents, "\n- {}", cost_hover_line(event));
+        }
     }
     Some(Hover {
         contents: HoverContents::Markup(MarkupContent {
@@ -441,11 +460,115 @@ pub(crate) fn inlay_hint(
 
     let analysis_hints =
         hew_analysis::inlay_hints::build_inlay_hints(&doc.source, &doc.parse_result, tc);
-    let lsp_hints: Vec<InlayHint> = analysis_hints
+    let mut lsp_hints: Vec<InlayHint> = analysis_hints
         .into_iter()
         .map(|hint| lsp_inlay_hint_from_analysis(&doc.source, &doc.line_offsets, hint))
+        .filter(|hint| position_in_range(hint.position, params.range))
         .collect();
+    if server
+        .cost_inlay_hints
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        if let Some(report) = &doc.cost_report {
+            for event in &report.events {
+                if let Some(hint) = lsp_cost_inlay_hint(&doc.source, &doc.line_offsets, event) {
+                    if position_in_range(hint.position, params.range) {
+                        lsp_hints.push(hint);
+                    }
+                }
+            }
+        }
+    }
     non_empty(lsp_hints)
+}
+
+fn position_in_range(position: Position, range: tower_lsp_server::ls_types::Range) -> bool {
+    (position.line > range.start.line
+        || (position.line == range.start.line && position.character >= range.start.character))
+        && (position.line < range.end.line
+            || (position.line == range.end.line && position.character <= range.end.character))
+}
+
+fn matching_cost_events(
+    report: Option<&hew_compile::CostReport>,
+    offset: usize,
+) -> Vec<&hew_compile::CostEvent> {
+    let Some(report) = report else {
+        return Vec::new();
+    };
+    let strict: Vec<_> = report
+        .events
+        .iter()
+        .filter(|event| {
+            event.byte_span.as_ref().is_some_and(|span| {
+                (span.start <= offset && offset < span.end)
+                    || (span.start == span.end && span.start == offset)
+            })
+        })
+        .collect();
+    if !strict.is_empty() {
+        return strict;
+    }
+    report
+        .events
+        .iter()
+        .filter(|event| {
+            event
+                .byte_span
+                .as_ref()
+                .is_some_and(|span| span.start <= offset && offset <= span.end)
+        })
+        .collect()
+}
+
+fn cost_inlay_label(event: &hew_compile::CostEvent) -> String {
+    match (&event.subject, event.category_kind) {
+        (Some(subject), hew_compile::CostCategory::Copy | hew_compile::CostCategory::Close) => {
+            format!("[{} {subject}: {}]", event.category, event.detail)
+        }
+        _ => format!("[{}: {}]", event.category, event.detail),
+    }
+}
+
+fn cost_hover_line(event: &hew_compile::CostEvent) -> String {
+    let head = match (&event.subject, event.category_kind) {
+        (Some(subject), hew_compile::CostCategory::Copy | hew_compile::CostCategory::Close) => {
+            format!("`{} {subject}`", event.category)
+        }
+        _ => format!("`{}`", event.category),
+    };
+    if event.generic_args.is_empty() {
+        format!("{head} — {} (`{}`)", event.detail, event.action)
+    } else {
+        format!(
+            "{head} — {} (`{}`, `[{}]`)",
+            event.detail,
+            event.action,
+            event.generic_args.join(", ")
+        )
+    }
+}
+
+fn lsp_cost_inlay_hint(
+    source: &str,
+    line_offsets: &[usize],
+    event: &hew_compile::CostEvent,
+) -> Option<InlayHint> {
+    let span = event.byte_span.as_ref()?;
+    let (line, col) = offset_to_line_col(source, line_offsets, span.start);
+    Some(InlayHint {
+        position: Position::new(
+            u32::try_from(line).expect("line offsets fit in u32"),
+            u32::try_from(col).expect("column offsets fit in u32"),
+        ),
+        label: InlayHintLabel::String(cost_inlay_label(event)),
+        kind: None,
+        text_edits: None,
+        tooltip: Some(InlayHintTooltip::String(cost_hover_line(event))),
+        padding_left: None,
+        padding_right: Some(true),
+        data: None,
+    })
 }
 
 pub(crate) fn signature_help(

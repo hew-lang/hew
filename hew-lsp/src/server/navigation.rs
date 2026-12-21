@@ -2100,6 +2100,7 @@ mod tests {
             type_output: None,
             dependency_uris: None,
             diagnostics_by_uri: HashMap::new(),
+            cost_report: None,
         }
     }
 

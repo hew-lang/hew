@@ -91,10 +91,15 @@ pub(crate) fn flush_json_diagnostics() {
     println!("{}", take_json_diagnostics());
 }
 
+/// Take the accumulated JSON diagnostics vector, clearing the accumulator.
+pub(crate) fn take_json_diagnostics_vec() -> Vec<JsonDiagnostic> {
+    JSON_DIAGNOSTICS.with(|d| std::mem::take(&mut *d.borrow_mut()))
+}
+
 /// The accumulated JSON diagnostics as the array `--format=json` prints,
 /// clearing the accumulator.
 pub(crate) fn take_json_diagnostics() -> String {
-    let diagnostics = JSON_DIAGNOSTICS.with(|d| std::mem::take(&mut *d.borrow_mut()));
+    let diagnostics = take_json_diagnostics_vec();
     // The array always serializes; `JsonDiagnostic` has no failing variants.
     serde_json::to_string_pretty(&diagnostics).unwrap_or_else(|error| {
         // Fail closed: never silently drop diagnostics. Emit a minimal

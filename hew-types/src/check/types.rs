@@ -507,9 +507,7 @@ pub struct TypeCheckOutput {
     pub supervisor_wiring: HashMap<SpanKey, Vec<(String, usize)>>,
     /// Dependency-first declaration indices, with declaration-order ties.
     pub supervisor_startup_order: HashMap<SpanKey, Vec<usize>>,
-    /// Checked supervisor restart budgets keyed by supervisor declaration
-    /// [`DefId`]. The checker parses the duration literal once and owns the
-    /// default (`10 within 5s`); `window_secs` is whole seconds (`u32`, `>= 1`).
+    /// Constant restart limits, including the default, keyed by declaration.
     pub supervisor_restart_budgets: HashMap<crate::DefId, SupervisorRestartBudget>,
     pub expr_types: HashMap<SpanKey, Ty>,
     /// Final checked types of authored lexical bindings, including unused
@@ -1543,31 +1541,19 @@ pub enum ChildrenOp {
     Retry,
 }
 
-/// Checked supervisor restart budget (`intensity: <max_restarts> within <window>`).
-///
-/// The checker owns the default (`10 within 5s`) and parses the duration literal
-/// once. Downstream stages (HIR, SIR, native codegen and the sandbox VM) read
-/// these numbers directly without re-parsing the window string.
-///
-/// # Units
-/// - `max_restarts`: maximum restart count allowed inside one window (`u32`).
-/// - `window_secs`: restart window length in **whole seconds** (`u32`, strictly
-///   positive: `>= 1`). Sub-second or fractional-second durations and values
-///   exceeding `u32::MAX` seconds are rejected by the checker with
-///   `E_SUPERVISOR_INTENSITY_WINDOW`.
+/// A folded bound is stored directly. Each `None` requires the corresponding
+/// checked expression to run at construction against the supervisor config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SupervisorRestartBudget {
-    /// Maximum number of restarts permitted inside `window_secs`.
-    pub max_restarts: u32,
-    /// Restart window length in whole seconds (`u32`, strictly positive).
-    pub window_secs: u32,
+    pub max_restarts: Option<i64>,
+    pub window_ns: Option<i64>,
 }
 
 impl SupervisorRestartBudget {
     /// Default restart budget when a supervisor omits `intensity:`: `10 within 5s`.
     pub const DEFAULT: Self = Self {
-        max_restarts: 10,
-        window_secs: 5,
+        max_restarts: Some(10),
+        window_ns: Some(5_000_000_000),
     };
 }
 
@@ -4751,7 +4737,8 @@ pub struct Checker {
     /// Insertion order preserves the dependency walk.
     pub(super) deferred_constants:
         indexmap::IndexMap<crate::DefId, super::constants::DeferredConstant>,
-    pub(super) deferred_set_sizes: Vec<super::items::DeferredSetSize>,
+    pub(super) deferred_mailbox_bounds: Vec<super::items::DeferredMailboxBounds>,
+    pub(super) deferred_supervisor_bounds: Vec<super::items::DeferredSupervisorBounds>,
     /// Constants currently on the dependency-evaluation stack (cycle detection).
     pub(super) evaluating_constants: Vec<crate::DefId>,
     /// Constants whose initializers have already been checked.
@@ -5236,7 +5223,8 @@ impl Checker {
             in_metadata_scope: false,
             metadata_keys: HashMap::new(),
             deferred_constants: indexmap::IndexMap::new(),
-            deferred_set_sizes: Vec::new(),
+            deferred_mailbox_bounds: Vec::new(),
+            deferred_supervisor_bounds: Vec::new(),
             evaluating_constants: Vec::new(),
             checked_constants: HashSet::new(),
             failed_constants: HashSet::new(),

@@ -2144,10 +2144,41 @@ pub struct ActorDecl {
 pub enum MailboxDecl {
     Unbounded,
     Bounded {
-        capacity: u32,
-        waiters: Option<u32>,
+        capacity: Box<Spanned<Expr>>,
+        waiters: Option<Box<Spanned<Expr>>>,
         overflow: Option<OverflowPolicy>,
+        /// Fields in written order. An empty list denotes the shorthand.
+        fields: Vec<Spanned<MailboxField>>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MailboxField {
+    Capacity,
+    Waiters,
+    Overflow,
+    Fallback,
+}
+
+impl ActorDecl {
+    /// Construction bindings follow non-deferred fields, then init parameters.
+    /// The name-through-type span distinguishes each read-only binding from
+    /// its field or init-body counterpart in the resolution table.
+    pub fn mailbox_inputs(
+        &self,
+        deferred: impl Fn(&FieldDecl) -> bool,
+    ) -> impl Iterator<Item = (Ident, &Spanned<TypeExpr>, Span, bool)> {
+        self.fields
+            .iter()
+            .filter(move |field| !deferred(field))
+            .map(|f| (f.name, &f.ty, f.name_span.start..f.ty.1.end, !f.is_mutable))
+            .chain(
+                self.init
+                    .iter()
+                    .flat_map(|init| &init.params)
+                    .map(|p| (p.name, &p.ty, p.name_span.start..p.ty.1.end, true)),
+            )
+    }
 }
 
 /// Mailbox overflow policy.

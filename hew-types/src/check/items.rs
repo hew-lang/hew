@@ -16,16 +16,121 @@ pub(super) struct ActorStateHole {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct DeferredSetSize {
-    count: Option<(Spanned<Expr>, Ty)>,
-    max: Option<(Spanned<Expr>, Ty)>,
-    supervisor: Ident,
-    child: Ident,
+pub(super) struct DeferredMailboxBounds {
+    identity: String,
     module_idx: u32,
     source_module: Option<String>,
+    capacity: Spanned<Expr>,
+    waiters: Option<Spanned<Expr>>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DeferredSupervisorBounds {
+    supervisor: Ident,
+    module_idx: u32,
+    source_module: Option<String>,
+    bounds: SupervisorBounds,
+}
+
+#[derive(Debug, Clone)]
+enum SupervisorBounds {
+    Intensity {
+        owner: crate::DefId,
+        intensity: hew_parser::ast::Intensity,
+    },
+    Set {
+        child: Ident,
+        count: Option<Spanned<Expr>>,
+        max: Option<Spanned<Expr>>,
+    },
 }
 
 impl Checker {
+    fn check_mailbox_bounds(&mut self, ad: &ActorDecl, identity: &str) {
+        let Some(MailboxDecl::Bounded {
+            capacity, waiters, ..
+        }) = &ad.mailbox
+        else {
+            return;
+        };
+        let deferred = self
+            .actor_deferred_fields
+            .get(identity)
+            .cloned()
+            .unwrap_or_default();
+        self.env.push_scope();
+        for (name, annotation, span, visible) in
+            ad.mailbox_inputs(|f| deferred.iter().any(|key| key == f.name.name.as_str()))
+        {
+            if visible {
+                let ty = self.resolve_type_expr(annotation);
+                self.env
+                    .define_param_with_span(name, ty, false, span.clone());
+                self.record_local_resolution(name, &span);
+            }
+        }
+        for expr in std::iter::once(capacity).chain(waiters) {
+            self.check_against(&expr.0, &expr.1, &Ty::I64);
+        }
+        self.env.pop_scope();
+        self.deferred_mailbox_bounds.push(DeferredMailboxBounds {
+            identity: identity.to_owned(),
+            module_idx: self.current_module_idx,
+            source_module: self.current_diagnostic_source_module(),
+            capacity: (**capacity).clone(),
+            waiters: waiters.as_deref().cloned(),
+        });
+    }
+
+    /// A constant half of a mixed declaration must still pass its own check.
+    pub(super) fn finish_mailbox_bounds(&mut self) {
+        for pending in std::mem::take(&mut self.deferred_mailbox_bounds) {
+            let mut check = |expr: &Spanned<Expr>, name: &str, min: i128| {
+                match self.eval_checked_scalar_const_expr_in_module(
+                    expr,
+                    &ResolvedTy::I64,
+                    pending.module_idx,
+                ) {
+                    Ok(ConstantValue::Integer(n)) if (min..=i128::from(i32::MAX)).contains(&n) => {
+                        return u32::try_from(n).ok()
+                    }
+                    Ok(ConstantValue::Integer(_))
+                    | Err(
+                        ConstEvalError::Overflow
+                        | ConstEvalError::ArithmeticOverflow
+                        | ConstEvalError::DivisionByZero
+                        | ConstEvalError::OutOfRange,
+                    ) => {}
+                    _ => return None,
+                }
+                let mut error = TypeError::new(
+                    TypeErrorKind::MailboxBound,
+                    expr.1.clone(),
+                    format!("mailbox {name} must be between {min} and {}", i32::MAX),
+                );
+                error.source_module.clone_from(&pending.source_module);
+                self.errors.push(error);
+                None
+            };
+            let capacity = check(&pending.capacity, "capacity", 1);
+            let waiters = pending
+                .waiters
+                .as_ref()
+                .map_or(capacity, |expr| check(expr, "waiters", 0));
+            if let (Some(capacity), Some(waiters), Some(protocol)) = (
+                capacity,
+                waiters,
+                self.actor_protocol_descriptors.get_mut(&pending.identity),
+            ) {
+                protocol.mailbox = crate::actor_protocol::MailboxContract::Bounded {
+                    capacity,
+                    waiters,
+                    overflow: protocol.mailbox.overflow(),
+                };
+            }
+        }
+    }
+
     /// The function's type parameters as a resolver scope. Every parameter is
     /// present, bounded or not, so a body annotation naming it binds the
     /// parameter rather than a same-named type or alias from another module.
@@ -328,7 +433,7 @@ impl Checker {
     /// - `wired_to` sibling ref type matches the dependent actor's init param type
     ///   (`E_SUPERVISOR_WIRED_TO_TYPE_MISMATCH`).
     /// - No `wired_to` dependency cycles (`E_SUPERVISOR_WIRED_CYCLE`).
-    /// - `intensity:` restart budget and whole-second window
+    /// - `intensity:` restart budget and positive duration window
     ///   (`E_SUPERVISOR_INTENSITY_RESTARTS` / `E_SUPERVISOR_INTENSITY_WINDOW`).
     pub(super) fn check_supervisor(&mut self, sd: &SupervisorDecl, span: &Span) {
         let scope = self.enter_primary_sig_scope(&[(Some(&sd.type_params), None)]);
@@ -352,9 +457,6 @@ impl Checker {
         // Resolve sibling identities and a deterministic dependency-first order.
         // The ordinary spawn checker below binds keys and checks complete types.
         self.check_supervisor_wired_to_cycles(sd, span);
-
-        // ── 7. Intensity restart-budget sanity ──────────────────────────────
-        self.check_supervisor_intensity(sd, span);
 
         // Child construction uses the ordinary spawn contract with retained
         // config parameters in scope. Each restart repeats this construction.
@@ -636,7 +738,7 @@ impl Checker {
             }
         }
 
-        self.check_supervisor_set_sizes(sd);
+        self.check_supervisor_bounds(sd, owner);
         if let Some(backoff) = &sd.backoff {
             self.check_supervisor_backoff(backoff);
         }
@@ -895,170 +997,130 @@ impl Checker {
         }
     }
 
-    fn check_supervisor_set_sizes(&mut self, sd: &SupervisorDecl) {
-        for child in &sd.children {
-            if child.kind != ChildKind::Set {
-                continue;
+    fn check_supervisor_bounds(&mut self, sd: &SupervisorDecl, owner: Option<crate::DefId>) {
+        let module_idx = self.current_module_idx;
+        let source_module = self.current_diagnostic_source_module();
+        let defer = |bounds| DeferredSupervisorBounds {
+            supervisor: sd.name,
+            module_idx,
+            source_module: source_module.clone(),
+            bounds,
+        };
+        if let Some(owner) = owner {
+            if let Some(intensity) = &sd.intensity {
+                self.check_against(&intensity.restarts.0, &intensity.restarts.1, &Ty::I64);
+                self.check_against(&intensity.window.0, &intensity.window.1, &Ty::Duration);
+                self.deferred_supervisor_bounds
+                    .push(defer(SupervisorBounds::Intensity {
+                        owner,
+                        intensity: intensity.clone(),
+                    }));
+            } else {
+                self.supervisor_restart_budgets
+                    .insert(owner, SupervisorRestartBudget::DEFAULT);
             }
-            let mut size = |name: &str, expr: &Spanned<Expr>| {
-                let ty = self.synthesize(&expr.0, &expr.1);
-                let resolved = self.normalize_for_use(&ty);
-                if !resolved.is_integer() && resolved != Ty::Error {
-                    self.report_error(
-                        TypeErrorKind::SupervisorError { subkind: SupervisorErrorKind::SetSizeType },
-                        &expr.1,
-                        format!("E_SUPERVISOR_SET_SIZE_TYPE: `{name}:` on children set `{}` must be an integer, found `{}`", child.name, resolved.user_facing()),
-                    );
+        }
+        for child in sd
+            .children
+            .iter()
+            .filter(|child| child.kind == ChildKind::Set)
+        {
+            for (name, expr) in [("count", &child.count), ("max", &child.max)] {
+                let Some(expr) = expr else { continue };
+                let first = self.errors.len();
+                self.check_against(&expr.0, &expr.1, &Ty::I64);
+                for error in &mut self.errors[first..] {
+                    if error.span == expr.1 && matches!(error.kind, TypeErrorKind::Mismatch { .. })
+                    {
+                        error.kind = TypeErrorKind::SupervisorError {
+                            subkind: SupervisorErrorKind::SetSizeType,
+                        };
+                        error.message = format!("E_SUPERVISOR_SET_SIZE_TYPE: `{name}:` on children set `{}` requires an i64 expression", child.name);
+                    }
                 }
-                (expr.clone(), ty)
-            };
-            let count = child.count.as_ref().map(|expr| size("count", expr));
-            let max = child.max.as_ref().map(|expr| size("max", expr));
-            self.deferred_set_sizes.push(DeferredSetSize {
-                count,
-                max,
-                supervisor: sd.name,
-                child: child.name,
-                module_idx: self.current_module_idx,
-                source_module: self.current_diagnostic_source_module(),
-            });
+            }
+            self.deferred_supervisor_bounds
+                .push(defer(SupervisorBounds::Set {
+                    child: child.name,
+                    count: child.count.clone(),
+                    max: child.max.clone(),
+                }));
         }
     }
 
-    /// Static sizes are checked after evaluating constants from every module.
-    /// Dynamic sizes are validated at construction, before starting any child.
-    pub(super) fn finish_supervisor_set_sizes(&mut self) {
-        for set in std::mem::take(&mut self.deferred_set_sizes) {
-            let mut check = |name: &str, expr: &Spanned<Expr>, ty: &Ty, limit: i128| {
-                let ty = ResolvedTy::from_ty(&self.finalize_type_for_handoff(ty)).ok()?;
-                match self.eval_checked_scalar_const_expr_in_module(expr, &ty, set.module_idx) {
-                    Ok(ConstantValue::Integer(n)) if (1..=limit).contains(&n) => return Some(n),
-                    Ok(ConstantValue::Integer(_))
-                    | Err(
+    /// Fold each bound independently once constants from every module have
+    /// been evaluated. Construction checks the same ranges before any spawn.
+    pub(super) fn finish_supervisor_bounds(&mut self) {
+        for pending in std::mem::take(&mut self.deferred_supervisor_bounds) {
+            let supervisor = pending.supervisor;
+            let mut check = |expr: &Spanned<Expr>,
+                             ty: ResolvedTy,
+                             minimum: i64,
+                             maximum: i64,
+                             subkind,
+                             message| {
+                let value = match self.eval_checked_scalar_const_expr_in_module(
+                    expr,
+                    &ty,
+                    pending.module_idx,
+                ) {
+                    Ok(ConstantValue::Integer(n)) => i64::try_from(n).ok(),
+                    Ok(ConstantValue::Duration(ns)) => Some(ns),
+                    Err(
                         ConstEvalError::Overflow
                         | ConstEvalError::ArithmeticOverflow
                         | ConstEvalError::DivisionByZero
                         | ConstEvalError::OutOfRange,
-                    ) => {}
+                    ) => None,
                     _ => return None,
+                };
+                if value.is_some_and(|n| (minimum..=maximum).contains(&n)) {
+                    return value;
                 }
                 let mut error = TypeError::new(
-                    TypeErrorKind::SupervisorError { subkind: SupervisorErrorKind::SetSizeRange },
+                    TypeErrorKind::SupervisorError { subkind },
                     expr.1.clone(),
-                    format!("E_SUPERVISOR_SET_SIZE_RANGE: `{name}:` on `{}.{}` must be between 1 and {limit}", set.supervisor, set.child),
+                    message,
                 );
-                error.source_module.clone_from(&set.source_module);
+                error.source_module.clone_from(&pending.source_module);
                 self.errors.push(error);
                 None
             };
-            let ceiling = i128::from(i32::MAX);
-            let max = set
-                .max
-                .as_ref()
-                .and_then(|(expr, ty)| check("max", expr, ty, ceiling))
-                .unwrap_or(ceiling);
-            if let Some((expr, ty)) = &set.count {
-                check("count", expr, ty, max);
+            match pending.bounds {
+                SupervisorBounds::Set { child, count, max } => {
+                    let mut size = |name: &str, expr: &Spanned<Expr>, limit: i64| {
+                        check(
+                        expr, ResolvedTy::I64, 0, limit, SupervisorErrorKind::SetSizeRange,
+                        format!("E_SUPERVISOR_SET_SIZE_RANGE: `{name}:` on `{supervisor}.{child}` must be between 0 and {limit}"),
+                    )
+                    };
+                    let ceiling = i64::from(i32::MAX);
+                    let limit = max
+                        .as_ref()
+                        .and_then(|expr| size("max", expr, ceiling))
+                        .unwrap_or(ceiling);
+                    if let Some(expr) = &count {
+                        size("count", expr, limit);
+                    }
+                }
+                SupervisorBounds::Intensity { owner, intensity } => {
+                    let max_restarts = check(
+                        &intensity.restarts, ResolvedTy::I64, 0, i64::MAX, SupervisorErrorKind::IntensityRestarts,
+                        format!("E_SUPERVISOR_INTENSITY_RESTARTS: supervisor `{supervisor}` requires a non-negative restart count"),
+                    );
+                    let window_ns = check(
+                        &intensity.window, ResolvedTy::Duration, 1, i64::MAX, SupervisorErrorKind::IntensityWindow,
+                        format!("E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor}` requires a restart window greater than 0ns"),
+                    );
+                    self.supervisor_restart_budgets.insert(
+                        owner,
+                        SupervisorRestartBudget {
+                            max_restarts,
+                            window_ns,
+                        },
+                    );
+                }
             }
-        }
-    }
-
-    /// Parse a supervisor `intensity:` duration literal into positive whole
-    /// seconds (`u32`). Returns `Err(message)` on any invalid, non-positive,
-    /// fractional-second, or out-of-range duration.
-    fn parse_supervisor_window_secs(supervisor_name: Ident, window: &str) -> Result<u32, String> {
-        const SECOND_NS: i64 = 1_000_000_000;
-        match hew_parser::parse_duration_ns(window) {
-            Some(ns) if ns <= 0 => Err(format!(
-                "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor_name}` has a non-positive \
-                 restart window `{window}`; the window must be a positive whole number of seconds"
-            )),
-            Some(ns) if ns % SECOND_NS != 0 => Err(format!(
-                "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor_name}` restart window \
-                 `{window}` must be a positive whole number of seconds"
-            )),
-            Some(ns) => u32::try_from(ns / SECOND_NS).map_err(|_| {
-                format!(
-                    "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor_name}` restart window \
-                     `{window}` exceeds the maximum supported range of {} seconds",
-                    u32::MAX
-                )
-            }),
-            None => Err(format!(
-                "E_SUPERVISOR_INTENSITY_WINDOW: supervisor `{supervisor_name}` window `{window}` \
-                 is not a valid duration literal or exceeds the supported range"
-            )),
-        }
-    }
-
-    /// Validate the `intensity: N within <duration>` restart budget and publish
-    /// the parsed `(max_restarts, window_secs)` fact keyed by supervisor
-    /// declaration `DefId`.
-    ///
-    /// The runtime window unit is whole seconds (`u32`, `>= 1`), and the
-    /// checker owns the default (`10 within 5s`) so downstream stages never
-    /// re-parse duration strings.
-    fn check_supervisor_intensity(&mut self, sd: &SupervisorDecl, span: &Span) {
-        let owner = self.named_item_declaration(sd.name);
-        let Some(intensity) = &sd.intensity else {
-            if let Some(owner) = owner {
-                self.supervisor_restart_budgets
-                    .insert(owner, SupervisorRestartBudget::DEFAULT);
-            }
-            return;
-        };
-        let max_restarts = if intensity.restarts < 0 {
-            self.errors.push(TypeError::new(
-                TypeErrorKind::SupervisorError {
-                    subkind: SupervisorErrorKind::IntensityRestarts,
-                },
-                span.clone(),
-                format!(
-                    "E_SUPERVISOR_INTENSITY_RESTARTS: supervisor `{}` has a negative restart \
-                     budget `{}`; `intensity:` requires a non-negative restart count",
-                    sd.name, intensity.restarts
-                ),
-            ));
-            SupervisorRestartBudget::DEFAULT.max_restarts
-        } else if let Ok(count) = u32::try_from(intensity.restarts) {
-            count
-        } else {
-            self.errors.push(TypeError::new(
-                TypeErrorKind::SupervisorError {
-                    subkind: SupervisorErrorKind::IntensityRestarts,
-                },
-                span.clone(),
-                format!(
-                    "E_SUPERVISOR_INTENSITY_RESTARTS: supervisor `{}` restart budget `{}` \
-                     exceeds the maximum supported count of {}",
-                    sd.name,
-                    intensity.restarts,
-                    u32::MAX
-                ),
-            ));
-            SupervisorRestartBudget::DEFAULT.max_restarts
-        };
-        let window_secs = match Self::parse_supervisor_window_secs(sd.name, &intensity.window) {
-            Ok(secs) => secs,
-            Err(message) => {
-                self.errors.push(TypeError::new(
-                    TypeErrorKind::SupervisorError {
-                        subkind: SupervisorErrorKind::IntensityWindow,
-                    },
-                    span.clone(),
-                    message,
-                ));
-                SupervisorRestartBudget::DEFAULT.window_secs
-            }
-        };
-        if let Some(owner) = owner {
-            self.supervisor_restart_budgets.insert(
-                owner,
-                SupervisorRestartBudget {
-                    max_restarts,
-                    window_secs,
-                },
-            );
         }
     }
 
@@ -1654,6 +1716,7 @@ impl Checker {
                 .unwrap_or_default();
             self.current_type_param_bounds.push(bounds);
         }
+        self.check_mailbox_bounds(ad, &identity);
         let previous_self = self
             .current_self_type
             .replace((identity.clone(), actor_ty.clone()));

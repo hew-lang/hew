@@ -3395,7 +3395,8 @@ impl Checker {
             in_metadata_scope: self.in_metadata_scope,
             metadata_keys: self.metadata_keys.clone(),
             deferred_constants: self.deferred_constants.clone(),
-            deferred_set_sizes: self.deferred_set_sizes.clone(),
+            deferred_mailbox_bounds: self.deferred_mailbox_bounds.clone(),
+            deferred_supervisor_bounds: self.deferred_supervisor_bounds.clone(),
             evaluating_constants: Vec::new(),
             checked_constants: self.checked_constants.clone(),
             failed_constants: self.failed_constants.clone(),
@@ -3765,7 +3766,8 @@ impl Checker {
         self.finish_literal_conversions();
         self.finish_variadic_arguments();
         self.finish_deferred_constants();
-        self.finish_supervisor_set_sizes();
+        self.finish_mailbox_bounds();
+        self.finish_supervisor_bounds();
         self.check_supervisor_child_cycles();
 
         for (source, span) in &self.expansions.used_imports {
@@ -5712,11 +5714,7 @@ fn build_actor_protocol_descriptors(
         descriptor.mailbox = match &ad.mailbox {
             None => descriptor.mailbox,
             Some(MailboxDecl::Unbounded) => MailboxContract::Unbounded,
-            Some(MailboxDecl::Bounded {
-                capacity,
-                waiters,
-                overflow,
-            }) => {
+            Some(MailboxDecl::Bounded { overflow, .. }) => {
                 let overflow = match overflow {
                     None | Some(OverflowPolicy::Block) => OverflowContract::Block,
                     Some(OverflowPolicy::DropNew) => OverflowContract::DropNew,
@@ -5730,11 +5728,7 @@ fn build_actor_protocol_descriptors(
                         },
                     },
                 };
-                MailboxContract::Bounded {
-                    capacity: *capacity,
-                    waiters: waiters.unwrap_or(*capacity),
-                    overflow,
-                }
+                MailboxContract::Construction { overflow }
             }
         };
         descriptors.insert(actor_identity, descriptor);

@@ -368,6 +368,7 @@ impl LowerCtx<'_> {
             type_params: Vec::new(),
             state_fields,
             init: None,
+            mailbox_bounds: None,
             receive_handlers: vec![HirActorReceiveFn {
                 declaration: identity.handler,
                 state_bindings,

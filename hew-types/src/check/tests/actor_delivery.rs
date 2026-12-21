@@ -1596,3 +1596,33 @@ fn metadata_wire_schema_tracks_tags_and_payloads() {
     assert_ne!(initial, schema("number: i64 @2"));
     assert_ne!(initial, schema("number: string @1"));
 }
+
+#[test]
+fn mailbox_declarations_check_each_constant_before_spawn() {
+    for limits in [
+        "capacity: BASE - 4; waiters: n;",
+        "capacity: n; waiters: BASE - 5;",
+        "capacity: BASE * 1073741824;",
+        "capacity: BASE; waiters: 1 / 0;",
+    ] {
+        let output = check_source(&format!(
+            "actor Gate {{ let n: i64; mailbox {{ {limits} }} receive fn run() {{}} }}
+             const BASE: i64 = 4; fn main() {{}}"
+        ));
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|e| matches!(e.kind, TypeErrorKind::MailboxBound)),
+            "{limits}: {:?}",
+            output.errors
+        );
+    }
+    for limits in ["true", "state", "late"] {
+        let output = check_source(&format!(
+            "actor Gate {{ var state: i64; let late: i64; init() {{ late = 3; }} mailbox {limits}; receive fn run() {{}} }}
+             fn main() {{}}"
+        ));
+        assert!(!output.errors.is_empty(), "{limits}");
+    }
+}

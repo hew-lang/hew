@@ -96,6 +96,16 @@ fn item_contains_macro_syntax_inner(
             TraitItem::AssociatedType { .. } => false,
         }),
         Item::Actor(actor) => {
+            if let Some(hew_parser::ast::MailboxDecl::Bounded {
+                capacity, waiters, ..
+            }) = &actor.mailbox
+            {
+                if expr_contains_macro_syntax(capacity)
+                    || waiters.as_deref().is_some_and(expr_contains_macro_syntax)
+                {
+                    return true;
+                }
+            }
             actor.init.as_ref().is_some_and(|init| {
                 params_contain_macro_syntax(&init.params) || block_contains_macro_syntax(&init.body)
             }) || actor.fields.iter().any(|field| {

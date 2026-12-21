@@ -2374,50 +2374,94 @@ impl<'a> Formatter<'a> {
             return;
         };
         self.write_indent();
+        use crate::ast::{MailboxField, OverflowFallback};
         let MailboxDecl::Bounded {
             capacity,
             waiters,
             overflow,
+            fields,
         } = mailbox
         else {
             self.write("mailbox unbounded;\n");
             return;
         };
-        if waiters.is_none() && overflow.is_none() {
-            self.write(&format!("mailbox {capacity};\n"));
+        if fields.is_empty() {
+            self.write("mailbox ");
+            self.format_expr(capacity);
+            self.write(";\n");
             return;
         }
-        self.write(&format!("mailbox {{ capacity: {capacity};"));
-        if let Some(waiters) = waiters {
-            self.write(&format!(" waiters: {waiters};"));
+        let multiline = decl.mailbox_span.as_ref().is_some_and(|span| {
+            self.source
+                .get(span.clone())
+                .is_some_and(|text| text.contains('\n'))
+                || self.has_comment_before(span.end)
+        });
+        self.write("mailbox {");
+        if multiline {
+            self.write("\n");
+            self.indent += 1;
         }
-        if let Some(policy) = overflow {
-            self.write(" overflow: ");
-            match policy {
-                OverflowPolicy::DropNew => self.write("drop_new"),
-                OverflowPolicy::DropOld => self.write("drop_old"),
-                OverflowPolicy::Block => self.write("block"),
-                OverflowPolicy::Fail => self.write("fail"),
-                OverflowPolicy::Coalesce {
-                    key_field,
-                    fallback,
-                } => {
-                    self.write("coalesce(");
-                    self.write_ident(*key_field);
-                    self.write(")");
-                    if let Some(fb) = fallback {
-                        self.write("; fallback: ");
-                        match fb {
-                            crate::ast::OverflowFallback::DropNew => self.write("drop_new"),
-                            crate::ast::OverflowFallback::DropOld => self.write("drop_old"),
-                            crate::ast::OverflowFallback::Fail => self.write("fail"),
+        for (field, span) in fields {
+            if multiline {
+                self.begin_member(span.start, false);
+                self.write_indent();
+            } else {
+                self.write(" ");
+            }
+            match field {
+                MailboxField::Capacity => {
+                    self.write("capacity: ");
+                    self.format_expr(capacity);
+                }
+                MailboxField::Waiters => {
+                    self.write("waiters: ");
+                    self.format_expr(waiters.as_ref().expect("written waiters"));
+                }
+                MailboxField::Overflow => {
+                    self.write("overflow: ");
+                    match overflow.as_ref().expect("written overflow") {
+                        OverflowPolicy::DropNew => self.write("drop_new"),
+                        OverflowPolicy::DropOld => self.write("drop_old"),
+                        OverflowPolicy::Block => self.write("block"),
+                        OverflowPolicy::Fail => self.write("fail"),
+                        OverflowPolicy::Coalesce { key_field, .. } => {
+                            self.write("coalesce(");
+                            self.write_ident(*key_field);
+                            self.write(")");
                         }
+                    }
+                }
+                MailboxField::Fallback => {
+                    if let Some(OverflowPolicy::Coalesce {
+                        fallback: Some(policy),
+                        ..
+                    }) = overflow
+                    {
+                        self.write("fallback: ");
+                        self.write(match policy {
+                            OverflowFallback::DropNew => "drop_new",
+                            OverflowFallback::DropOld => "drop_old",
+                            OverflowFallback::Fail => "fail",
+                        });
                     }
                 }
             }
             self.write(";");
+            if multiline {
+                self.write("\n");
+                self.end_member(span.end);
+            }
         }
-        self.write(" }\n");
+        if multiline {
+            if let Some(span) = &decl.mailbox_span {
+                self.flush_block_end_comments(span.end);
+            }
+            self.indent -= 1;
+            self.writeln("}");
+        } else {
+            self.write(" }\n");
+        }
     }
 
     #[expect(clippy::too_many_lines, reason = "machine formatting has many clauses")]

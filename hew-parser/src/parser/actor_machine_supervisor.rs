@@ -5,7 +5,7 @@
     reason = "grammar-area submodules share the parent parser namespace via the split"
 )]
 use super::*;
-use crate::ast::MailboxDecl;
+use crate::ast::{MailboxDecl, MailboxField};
 
 /// Which side of a machine transition head a state pattern occupies.
 ///
@@ -370,6 +370,7 @@ impl Parser<'_> {
                         capacity,
                         waiters: None,
                         overflow: None,
+                        fields: Vec::new(),
                     })
             };
             if matches!(self.peek(), Some(Token::Identifier("waiters" | "overflow"))) {
@@ -383,17 +384,19 @@ impl Parser<'_> {
         let mut waiters = None;
         let mut overflow = None;
         let mut fallback = None;
+        let mut fields = Vec::new();
         while !matches!(self.peek(), None | Some(Token::RightBrace)) {
             let Some(Token::Identifier(key)) = self.peek() else {
                 self.error("expected a mailbox field".to_string());
                 return None;
             };
             let key = *key;
-            let duplicate = match key {
-                "capacity" => capacity.is_some(),
-                "waiters" => waiters.is_some(),
-                "overflow" => overflow.is_some(),
-                "fallback" => fallback.is_some(),
+            let start = self.peek_span().start;
+            let field = match key {
+                "capacity" => MailboxField::Capacity,
+                "waiters" => MailboxField::Waiters,
+                "overflow" => MailboxField::Overflow,
+                "fallback" => MailboxField::Fallback,
                 _ => {
                     self.error_with_hint(
                         format!("unknown mailbox field `{key}`"),
@@ -402,18 +405,20 @@ impl Parser<'_> {
                     return None;
                 }
             };
-            if duplicate {
+            if fields.iter().any(|(seen, _)| *seen == field) {
                 self.error(format!("duplicate mailbox field `{key}`"));
+                return None;
             }
             self.advance_contextual_keyword();
             self.expect(&Token::Colon)?;
-            match key {
-                "capacity" => capacity = self.parse_mailbox_bound("capacity", 1),
-                "waiters" => waiters = self.parse_mailbox_bound("waiters", 0),
-                "overflow" => overflow = self.parse_overflow_policy(),
-                _ => fallback = self.parse_overflow_fallback(),
+            match field {
+                MailboxField::Capacity => capacity = self.parse_mailbox_bound("capacity", 1),
+                MailboxField::Waiters => waiters = self.parse_mailbox_bound("waiters", 0),
+                MailboxField::Overflow => overflow = self.parse_overflow_policy(),
+                MailboxField::Fallback => fallback = self.parse_overflow_fallback(),
             }
             self.expect_member_terminator("mailbox field");
+            fields.push((field, start..self.last_token_end));
         }
         if capacity.is_none() {
             self.error("a mailbox block requires `capacity`".to_string());
@@ -431,29 +436,37 @@ impl Parser<'_> {
             capacity: capacity?,
             waiters,
             overflow,
+            fields,
         })
     }
 
-    fn parse_mailbox_bound(&mut self, name: &str, min: u32) -> Option<u32> {
-        let span = self.peek_span();
-        let negative = self.eat(&Token::Minus);
-        if let Some(Token::Integer(n)) = self.peek() {
-            let value = parse_int_literal(n)
-                .ok()
-                .and_then(|(v, _)| u32::try_from(v).ok());
-            self.advance();
-            if !negative && value.is_some_and(|v| v >= min && i32::try_from(v).is_ok()) {
-                return value;
-            }
+    fn parse_mailbox_bound(&mut self, name: &str, min: u32) -> Option<Box<Spanned<Expr>>> {
+        if matches!(self.peek(), Some(Token::Semicolon | Token::RightBrace)) {
+            self.error(format!("expected a mailbox {name} expression"));
+            return None;
         }
-        self.error_at(
-            format!(
-                "mailbox {name} must be an integer from {min} to {}",
-                i32::MAX
-            ),
-            span,
-        );
-        None
+        let expr = self.parse_expr()?;
+        let literal = match &expr.0 {
+            Expr::Literal(Literal::Integer { value, .. }) => Some(*value),
+            Expr::Unary {
+                op: UnaryOp::Negate,
+                operand,
+            } => match operand.0 {
+                Expr::Literal(Literal::Integer { value, .. }) => value.checked_neg(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if literal.is_some_and(|n| !(i128::from(min)..=i128::from(i32::MAX)).contains(&n)) {
+            self.error_at(
+                format!(
+                    "mailbox {name} must be an integer from {min} to {}",
+                    i32::MAX
+                ),
+                expr.1.clone(),
+            );
+        }
+        Some(Box::new(expr))
     }
 
     fn parse_overflow_policy(&mut self) -> Option<OverflowPolicy> {

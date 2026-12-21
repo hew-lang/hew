@@ -238,6 +238,15 @@ impl<'a> Control<'a> {
                 }
             }
             Item::Actor(actor) => {
+                if let Some(hew_parser::ast::MailboxDecl::Bounded {
+                    capacity, waiters, ..
+                }) = &mut actor.mailbox
+                {
+                    self.expr(capacity)?;
+                    if let Some(expr) = waiters {
+                        self.expr(expr)?;
+                    }
+                }
                 if let Some(init) = &mut actor.init {
                     self.function_block(&mut init.body, &init.span)?;
                 }

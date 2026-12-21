@@ -115,6 +115,9 @@ fn mailbox_preserves_written_bounds_and_policy() {
         "",
         "mailbox unbounded;",
         "mailbox 256;",
+        "mailbox { capacity: 256; }",
+        "mailbox burst + 1;",
+        "mailbox { capacity: queue; waiters: burst * 2; }",
         "mailbox { capacity: 256; waiters: 32; }",
         "mailbox { capacity: 256; waiters: 32; overflow: block; }",
         "mailbox { capacity: 1; waiters: 0; overflow: coalesce(id); fallback: fail; }",
@@ -180,7 +183,7 @@ fn mailbox_fields_are_keyed_and_order_independent() {
     let parsed = parse(source);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
     assert!(format_source(source, &parsed.program)
-        .contains("mailbox { capacity: 2; waiters: 0; overflow: coalesce(id); fallback: fail; }"));
+        .contains("mailbox { fallback: fail; waiters: 0; overflow: coalesce(id); capacity: 2; }"));
     for clause in [
         "{}",
         "{ capacity: 1; };",
@@ -204,4 +207,15 @@ fn mailbox_fields_are_keyed_and_order_independent() {
             "{clause}"
         );
     }
+}
+
+#[test]
+fn mailbox_fidelity_keeps_comments_and_key_order() {
+    let source =
+        "actor Worker { mailbox {\n// no parking\nwaiters: 0;\ncapacity: size * 2; // burst\n} }";
+    let parsed = parse(source);
+    assert!(parsed.errors.is_empty());
+    let first = hew_parser::fmt::format_checked(source, &parsed.program).unwrap();
+    let second = hew_parser::fmt::format_checked(&first, &parse(&first).program).unwrap();
+    assert_eq!(first, second);
 }

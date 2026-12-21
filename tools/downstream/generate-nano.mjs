@@ -160,6 +160,7 @@ emitKeywords('Supervisor configuration', 'brightgreen',
 emitKeywords('Wire protocol', 'green', model.wire);
 emitKeywords('Machine keywords', 'green', model.machine);
 emitKeywords('Other keywords', 'green', model.other);
+emitKeywords('Retired keywords', 'red', model.retired);
 
 // Contextual words whose spelling alone is syntax enough to colour.
 emitKeywords('Contextual words', 'green', model.contextual);

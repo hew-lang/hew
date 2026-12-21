@@ -68,6 +68,7 @@ const categoryMap = {
   wire: { group: 'hewWire', keywords: [...model.wire, ...model.wireFieldQualifiers] },
   machine: { group: 'hewMachine', keywords: model.machine },
   other: { group: 'hewOther', keywords: model.other },
+  retired: { group: 'hewRetired', keywords: model.retired },
   logical: { group: 'hewBool', keywords: model.logical },
   none: { group: 'hewNone', keywords: model.none },
   supervisor_config: {

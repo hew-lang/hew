@@ -36,6 +36,7 @@ export function loadSyntaxModel(path) {
     machine: kw.machine,
     logical: kw.logical,
     other: kw.other,
+    retired: kw.retired,
     // Contextual words an editor with no parser may colour by spelling.
     contextual: [...positions.anywhere, ...positions.constant, ...positions.wire_field],
     overflowConstants: positions.constant,

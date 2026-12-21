@@ -1027,6 +1027,9 @@ pub enum KeywordCategory {
     Machine,
     Logical,
     Other,
+    /// Words still reserved after their syntax was retired; the parser answers
+    /// each with a migration diagnostic.
+    Retired,
 }
 
 impl KeywordCategory {
@@ -1046,6 +1049,7 @@ impl KeywordCategory {
             Self::Machine => "machine",
             Self::Logical => "logical",
             Self::Other => "other",
+            Self::Retired => "retired",
         }
     }
 }
@@ -1122,7 +1126,7 @@ define_keywords! {
     OneForOne  => "one_for_one" : SupervisorStrategy,
     OneForAll  => "one_for_all" : SupervisorStrategy,
     RestForOne => "rest_for_one" : SupervisorStrategy,
-    SimpleOneForOne => "simple_one_for_one" : Other,
+    SimpleOneForOne => "simple_one_for_one" : Retired,
     With       => "with" : ControlFlow,
     Scope      => "scope" : ControlFlow,
     Fork       => "fork" : Actors,
@@ -1142,7 +1146,7 @@ define_keywords! {
     Extern     => "extern" : Declarations,
     In         => "in" : ControlFlow,
     Select     => "select" : ControlFlow,
-    Race       => "race" : Other,
+    Race       => "race" : Retired,
     After      => "after" : ControlFlow,
     Gen        => "gen" : Declarations,
     Yield      => "yield" : ControlFlow,
@@ -1361,7 +1365,7 @@ mod tests {
             ("race", Token::Race),
             ("simple_one_for_one", Token::SimpleOneForOne),
         ] {
-            assert_eq!(token.keyword_category(), Some(KeywordCategory::Other));
+            assert_eq!(token.keyword_category(), Some(KeywordCategory::Retired));
             assert_eq!(tokens(word), [token]);
         }
     }

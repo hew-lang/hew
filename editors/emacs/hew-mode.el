@@ -68,8 +68,8 @@
     "package" "indirect" "enum" "trait" "impl" "type" "extern" "gen"
     "where" "as" "mut" "actor" "fork" "spawn" "receive" "init"
     "move" "supervisor" "child" "restart" "strategy" "reserved" "optional" "deprecated"
-    "machine" "state" "event" "on" "when" "entry" "exit" "simple_one_for_one"
-    "dyn" "unsafe" "race" "is")
+    "machine" "state" "event" "on" "when" "entry" "exit" "dyn"
+    "unsafe" "is" "simple_one_for_one" "race")
   "Hew language keywords.")
 
 (defconst hew-builtin-types

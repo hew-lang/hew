@@ -78,6 +78,7 @@ const keywordGroups = {
 const scopedKeywordCategories = [
   'control_flow', 'declarations', 'actors', 'supervisor', 'restart_policy',
   'supervisor_strategy', 'wire', 'wire_field', 'machine', 'other', 'logical',
+  'retired',
 ];
 const unscopedKeywordCategories = ['pointer_mutability'];
 
@@ -145,6 +146,37 @@ function updatePatterns(patterns, path) {
 }
 
 updatePatterns(grammar.patterns, 'patterns');
+
+// Retired keywords stay reserved, and the parser answers each with a
+// migration diagnostic. They share the invalid.removed.hew scope with the
+// hand-written retired spellings, so one generated rule, found by its
+// comment, carries them first in the keyword repository.
+const RETIRED_COMMENT = 'Retired keywords (generated): reserved, with a migration diagnostic';
+{
+  const keywordPatterns = grammar.repository.keywords.patterns;
+  const retiredPattern = {
+    comment: RETIRED_COMMENT,
+    name: 'invalid.removed.hew',
+    match: buildRegex(model.retired),
+  };
+  const existing = keywordPatterns.findIndex(p => p.comment === RETIRED_COMMENT);
+  if (existing >= 0) {
+    if (keywordPatterns[existing].match !== retiredPattern.match) {
+      changes.push({
+        scope: 'invalid.removed.hew', path: 'repository.keywords',
+        oldMatch: keywordPatterns[existing].match, newMatch: retiredPattern.match,
+        action: 'updated',
+      });
+    }
+    keywordPatterns[existing] = retiredPattern;
+  } else {
+    keywordPatterns.unshift(retiredPattern);
+    changes.push({
+      scope: 'invalid.removed.hew', path: 'repository.keywords',
+      newMatch: retiredPattern.match, action: 'added',
+    });
+  }
+}
 
 for (const [key, value] of Object.entries(grammar.repository)) {
   // Retired spellings are deliberately highlighted by hand and must not be

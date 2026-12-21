@@ -239,6 +239,11 @@
     "keywords": {
       "patterns": [
         {
+          "comment": "Retired keywords (generated): reserved, with a migration diagnostic",
+          "name": "invalid.removed.hew",
+          "match": "\\b(race|simple_one_for_one)\\b"
+        },
+        {
           "comment": "The contextual record field modifier before a field name and colon.",
           "name": "storage.modifier.private.hew",
           "match": "\\bprivate\\b(?=[ \\t]+[A-Za-z_][A-Za-z0-9_]*[ \\t]*:)"
@@ -313,7 +318,7 @@
         {
           "comment": "Other keywords",
           "name": "keyword.other.hew",
-          "match": "\\b(dyn|is|race|simple_one_for_one|unsafe)\\b"
+          "match": "\\b(dyn|is|unsafe)\\b"
         },
         {
           "comment": "Boolean literals",

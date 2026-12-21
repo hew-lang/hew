@@ -44,7 +44,8 @@ fn token_color(tok: &Token<'_>) -> &'static str {
             | KeywordCategory::Wire
             | KeywordCategory::WireField
             | KeywordCategory::Machine
-            | KeywordCategory::Other => KW,
+            | KeywordCategory::Other
+            | KeywordCategory::Retired => KW,
         };
     }
     if tok.operator_category().is_some() {

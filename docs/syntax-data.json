@@ -254,10 +254,8 @@
       "exit"
     ],
     "other": [
-      "simple_one_for_one",
       "dyn",
       "unsafe",
-      "race",
       "is"
     ],
     "pointer_mutability": [
@@ -267,6 +265,10 @@
       "permanent",
       "transient",
       "temporary"
+    ],
+    "retired": [
+      "simple_one_for_one",
+      "race"
     ],
     "supervisor": [
       "supervisor",

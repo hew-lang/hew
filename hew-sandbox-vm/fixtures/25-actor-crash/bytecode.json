@@ -12,7 +12,7 @@
           "message_id": 0,
           "name": "explode",
           "params": 0,
-          "reply": 4,
+          "reply": 3,
           "result_shape": null,
           "stage": 1,
           "streams": false
@@ -24,7 +24,7 @@
       "name": "Boom",
       "overflow": "block",
       "state_fields": [],
-      "state_type": 5,
+      "state_type": 4,
       "stop": []
     }
   ],
@@ -65,23 +65,7 @@
         "message"
       ],
       "id": 3,
-      "name": "SendFailure<Message<Boom, ActorRequest<Boom::explode<(), (), Never>>, DeclaredSend>>"
-    },
-    {
-      "fields": [
-        "target",
-        "message_id",
-        "payload"
-      ],
-      "id": 4,
-      "name": "Message<Boom, ActorRequest<Boom::explode<(), (), Never>>, DeclaredSend>"
-    },
-    {
-      "fields": [
-        "owner"
-      ],
-      "id": 5,
-      "name": "ActorRequest<Boom::explode<(), (), Never>>"
+      "name": "SendFailure<Never>"
     }
   ],
   "bytes": [],
@@ -139,7 +123,7 @@
             },
             "op": "call",
             "result": {
-              "managed_type": 16,
+              "managed_type": 12,
               "own": "owned",
               "value": 0
             },
@@ -186,7 +170,11 @@
               "to": 5
             },
             "op": "goto",
-            "span": null
+            "source_site": 2,
+            "span": {
+              "end": 333,
+              "start": 333
+            }
           }
         },
         {
@@ -221,7 +209,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 16,
+                  "managed_type": 12,
                   "own": "guaranteed",
                   "value": 2
                 }
@@ -230,7 +218,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 0,
-              "source_site": 2,
+              "source_site": 3,
               "span": {
                 "end": 237,
                 "start": 237
@@ -239,7 +227,7 @@
           ],
           "params": [
             {
-              "managed_type": 16,
+              "managed_type": 12,
               "own": "owned",
               "value": 1
             }
@@ -266,12 +254,12 @@
             "op": "suspend",
             "request_shapes": {
               "failure": 3,
-              "message": 4,
+              "message": null,
               "reason": 11,
-              "request": 5
+              "request": null
             },
             "result": {
-              "managed_type": 21,
+              "managed_type": 17,
               "own": "owned",
               "value": 3
             },
@@ -284,7 +272,7 @@
                 "to": 8
               }
             ],
-            "source_site": 2,
+            "source_site": 3,
             "span": {
               "end": 237,
               "start": 237
@@ -324,7 +312,7 @@
           ],
           "params": [
             {
-              "managed_type": 21,
+              "managed_type": 17,
               "own": "owned",
               "value": 4
             }
@@ -339,7 +327,7 @@
               "to": 14
             },
             "op": "cleanup.dispatch",
-            "source_site": 2,
+            "source_site": 3,
             "span": {
               "end": 237,
               "start": 237
@@ -363,7 +351,7 @@
               "to": 12
             },
             "op": "goto",
-            "source_site": 2,
+            "source_site": 3,
             "span": {
               "end": 237,
               "start": 237
@@ -387,7 +375,7 @@
               "to": 12
             },
             "op": "goto",
-            "source_site": 2,
+            "source_site": 3,
             "span": {
               "end": 237,
               "start": 237
@@ -401,7 +389,11 @@
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
-              "span": null
+              "source_site": 2,
+              "span": {
+                "end": 333,
+                "start": 333
+              }
             }
           ],
           "params": [],
@@ -424,7 +416,11 @@
               "to": 13
             },
             "op": "goto",
-            "span": null
+            "source_site": 2,
+            "span": {
+              "end": 333,
+              "start": 333
+            }
           }
         },
         {
@@ -446,29 +442,81 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "source_site": 2,
+              "source_site": 3,
               "span": {
                 "end": 237,
                 "start": 237
               },
               "value": 4
+            },
+            {
+              "definitions": [
+                {
+                  "managed_type": 12,
+                  "own": "guaranteed",
+                  "value": 5
+                }
+              ],
+              "dst": 5,
+              "op": "load.borrow",
+              "own": "guaranteed",
+              "place": 0,
+              "source_site": 4,
+              "span": {
+                "end": 271,
+                "start": 271
+              }
             }
           ],
           "params": [],
           "term": {
-            "fault": {
+            "cancel": {
               "args": [],
               "to": 20
             },
-            "normal": {
-              "args": [],
-              "to": 19
+            "detail": {
+              "actor": 0,
+              "message": 0,
+              "policy": "wait",
+              "sealed": false
             },
-            "op": "cleanup.dispatch",
-            "source_site": 2,
+            "error_shape": 9,
+            "inputs": [
+              {
+                "decision": "borrow",
+                "value": 5
+              }
+            ],
+            "kind": "Ask",
+            "op": "suspend",
+            "request_shapes": {
+              "failure": 3,
+              "message": null,
+              "reason": 11,
+              "request": null
+            },
+            "result": {
+              "managed_type": 17,
+              "own": "owned",
+              "value": 6
+            },
+            "result_shape": 8,
+            "resumes": [
+              {
+                "args": [
+                  6
+                ],
+                "to": 19
+              }
+            ],
+            "source_site": 4,
             "span": {
-              "end": 237,
-              "start": 237
+              "end": 271,
+              "start": 271
+            },
+            "unwind": {
+              "args": [],
+              "to": 21
             }
           }
         },
@@ -482,7 +530,7 @@
               "to": 17
             },
             "op": "goto",
-            "source_site": 2,
+            "source_site": 3,
             "span": {
               "end": 237,
               "start": 237
@@ -519,7 +567,11 @@
               "to": 18
             },
             "op": "goto",
-            "span": null
+            "source_site": 2,
+            "span": {
+              "end": 333,
+              "start": 333
+            }
           }
         },
         {
@@ -539,79 +591,46 @@
           "id": 19,
           "ops": [
             {
-              "definitions": [
-                {
-                  "managed_type": 16,
-                  "own": "guaranteed",
-                  "value": 5
-                }
-              ],
-              "dst": 5,
-              "op": "load.borrow",
-              "own": "guaranteed",
-              "place": 0,
-              "source_site": 3,
-              "span": {
-                "end": 271,
-                "start": 271
-              }
+              "borrow": 5,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
             }
           ],
-          "params": [],
+          "params": [
+            {
+              "managed_type": 17,
+              "own": "owned",
+              "value": 7
+            }
+          ],
           "term": {
-            "cancel": {
+            "fault": {
+              "args": [],
+              "to": 23
+            },
+            "normal": {
               "args": [],
               "to": 22
             },
-            "detail": {
-              "actor": 0,
-              "message": 0,
-              "policy": "wait",
-              "sealed": false
-            },
-            "error_shape": 9,
-            "inputs": [
-              {
-                "decision": "borrow",
-                "value": 5
-              }
-            ],
-            "kind": "Ask",
-            "op": "suspend",
-            "request_shapes": {
-              "failure": 3,
-              "message": 4,
-              "reason": 11,
-              "request": 5
-            },
-            "result": {
-              "managed_type": 21,
-              "own": "owned",
-              "value": 6
-            },
-            "result_shape": 8,
-            "resumes": [
-              {
-                "args": [
-                  6
-                ],
-                "to": 21
-              }
-            ],
-            "source_site": 3,
+            "op": "cleanup.dispatch",
+            "source_site": 4,
             "span": {
               "end": 271,
               "start": 271
-            },
-            "unwind": {
-              "args": [],
-              "to": 23
             }
           }
         },
         {
           "id": 20,
-          "ops": [],
+          "ops": [
+            {
+              "borrow": 5,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            }
+          ],
           "params": [],
           "term": {
             "edge": {
@@ -619,10 +638,10 @@
               "to": 12
             },
             "op": "goto",
-            "source_site": 2,
+            "source_site": 4,
             "span": {
-              "end": 237,
-              "start": 237
+              "end": 271,
+              "start": 271
             }
           }
         },
@@ -636,24 +655,14 @@
               "span": null
             }
           ],
-          "params": [
-            {
-              "managed_type": 21,
-              "own": "owned",
-              "value": 7
-            }
-          ],
+          "params": [],
           "term": {
-            "fault": {
+            "edge": {
               "args": [],
-              "to": 25
+              "to": 12
             },
-            "normal": {
-              "args": [],
-              "to": 24
-            },
-            "op": "cleanup.dispatch",
-            "source_site": 3,
+            "op": "goto",
+            "source_site": 4,
             "span": {
               "end": 271,
               "start": 271
@@ -662,54 +671,6 @@
         },
         {
           "id": 22,
-          "ops": [
-            {
-              "borrow": 5,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 12
-            },
-            "op": "goto",
-            "source_site": 3,
-            "span": {
-              "end": 271,
-              "start": 271
-            }
-          }
-        },
-        {
-          "id": 23,
-          "ops": [
-            {
-              "borrow": 5,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 12
-            },
-            "op": "goto",
-            "source_site": 3,
-            "span": {
-              "end": 271,
-              "start": 271
-            }
-          }
-        },
-        {
-          "id": 24,
           "ops": [],
           "params": [],
           "term": {
@@ -719,11 +680,11 @@
                   "args": [
                     8
                   ],
-                  "to": 29
+                  "to": 27
                 },
                 "fields": [
                   {
-                    "managed_type": 4,
+                    "managed_type": 3,
                     "own": "none",
                     "value": 8
                   }
@@ -735,11 +696,11 @@
                   "args": [
                     10
                   ],
-                  "to": 30
+                  "to": 28
                 },
                 "fields": [
                   {
-                    "managed_type": 6,
+                    "managed_type": 5,
                     "own": "owned",
                     "value": 10
                   }
@@ -750,7 +711,7 @@
             "op": "switch.variant",
             "scrutinee": 7,
             "shape": 8,
-            "source_site": 3,
+            "source_site": 4,
             "span": {
               "end": 271,
               "start": 271
@@ -758,16 +719,16 @@
           }
         },
         {
-          "id": 25,
+          "id": 23,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 27
+              "to": 25
             },
             "op": "goto",
-            "source_site": 3,
+            "source_site": 4,
             "span": {
               "end": 271,
               "start": 271
@@ -775,7 +736,7 @@
           }
         },
         {
-          "id": 26,
+          "id": 24,
           "ops": [
             {
               "dst": null,
@@ -795,20 +756,7 @@
           }
         },
         {
-          "id": 27,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 28
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 28,
+          "id": 25,
           "ops": [],
           "params": [],
           "term": {
@@ -817,15 +765,32 @@
               "to": 26
             },
             "op": "goto",
+            "source_site": 2,
+            "span": {
+              "end": 333,
+              "start": 333
+            }
+          }
+        },
+        {
+          "id": 26,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 24
+            },
+            "op": "goto",
             "span": null
           }
         },
         {
-          "id": 29,
+          "id": 27,
           "ops": [],
           "params": [
             {
-              "managed_type": 4,
+              "managed_type": 3,
               "own": "none",
               "value": 9
             }
@@ -833,19 +798,19 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 32
+              "to": 30
             },
             "normal": {
               "args": [
                 12
               ],
-              "to": 31
+              "to": 29
             },
             "op": "materialize",
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 3,
+                  "managed_type": 2,
                   "own": "owned",
                   "value": 12
                 }
@@ -853,14 +818,14 @@
               "dst": 12,
               "op": "const.str",
               "own": "owned",
-              "source_site": 4,
+              "source_site": 5,
               "span": {
                 "end": 316,
                 "start": 316
               },
               "str": 0
             },
-            "source_site": 4,
+            "source_site": 5,
             "span": {
               "end": 316,
               "start": 316
@@ -868,12 +833,12 @@
           }
         },
         {
-          "id": 30,
+          "id": 28,
           "ops": [
             {
               "definitions": [
                 {
-                  "managed_type": 2,
+                  "managed_type": 1,
                   "own": "none",
                   "value": 14
                 }
@@ -889,7 +854,7 @@
           ],
           "params": [
             {
-              "managed_type": 6,
+              "managed_type": 5,
               "own": "owned",
               "value": 11
             }
@@ -898,26 +863,26 @@
             "condition": 14,
             "else": {
               "args": [],
-              "to": 35
+              "to": 33
             },
             "op": "branch",
-            "source_site": 3,
+            "source_site": 4,
             "span": {
               "end": 271,
               "start": 271
             },
             "then": {
               "args": [],
-              "to": 34
+              "to": 32
             }
           }
         },
         {
-          "id": 31,
+          "id": 29,
           "ops": [],
           "params": [
             {
-              "managed_type": 3,
+              "managed_type": 2,
               "own": "owned",
               "value": 13
             }
@@ -927,10 +892,10 @@
               "args": [
                 13
               ],
-              "to": 50
+              "to": 43
             },
             "op": "goto",
-            "source_site": 4,
+            "source_site": 5,
             "span": {
               "end": 316,
               "start": 316
@@ -938,16 +903,16 @@
           }
         },
         {
-          "id": 32,
+          "id": 30,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 33
+              "to": 31
             },
             "op": "checked_raise",
-            "source_site": 4,
+            "source_site": 5,
             "span": {
               "end": 316,
               "start": 316
@@ -956,7 +921,7 @@
           }
         },
         {
-          "id": 33,
+          "id": 31,
           "ops": [],
           "params": [],
           "term": {
@@ -965,7 +930,7 @@
               "to": 12
             },
             "op": "goto",
-            "source_site": 4,
+            "source_site": 5,
             "span": {
               "end": 316,
               "start": 316
@@ -973,7 +938,7 @@
           }
         },
         {
-          "id": 34,
+          "id": 32,
           "ops": [
             {
               "dst": null,
@@ -989,19 +954,19 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 37
+              "to": 35
             },
             "normal": {
               "args": [
                 15
               ],
-              "to": 36
+              "to": 34
             },
             "op": "materialize",
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 3,
+                  "managed_type": 2,
                   "own": "owned",
                   "value": 15
                 }
@@ -1009,14 +974,80 @@
               "dst": 15,
               "op": "const.str",
               "own": "owned",
-              "source_site": 5,
+              "source_site": 6,
               "span": {
                 "end": 303,
                 "start": 303
               },
               "str": 1
             },
+            "source_site": 6,
+            "span": {
+              "end": 303,
+              "start": 303
+            }
+          }
+        },
+        {
+          "id": 33,
+          "ops": [],
+          "params": [],
+          "term": {
+            "failure": {
+              "args": [],
+              "to": 38
+            },
+            "normal": {
+              "args": [
+                17
+              ],
+              "to": 37
+            },
+            "op": "materialize",
+            "operation": {
+              "definitions": [
+                {
+                  "managed_type": 2,
+                  "own": "owned",
+                  "value": 17
+                }
+              ],
+              "dst": 17,
+              "op": "const.str",
+              "own": "owned",
+              "source_site": 5,
+              "span": {
+                "end": 316,
+                "start": 316
+              },
+              "str": 0
+            },
             "source_site": 5,
+            "span": {
+              "end": 316,
+              "start": 316
+            }
+          }
+        },
+        {
+          "id": 34,
+          "ops": [],
+          "params": [
+            {
+              "managed_type": 2,
+              "own": "owned",
+              "value": 16
+            }
+          ],
+          "term": {
+            "edge": {
+              "args": [
+                16
+              ],
+              "to": 43
+            },
+            "op": "goto",
+            "source_site": 6,
             "span": {
               "end": 303,
               "start": 303
@@ -1028,78 +1059,12 @@
           "ops": [],
           "params": [],
           "term": {
-            "failure": {
-              "args": [],
-              "to": 40
-            },
-            "normal": {
-              "args": [
-                17
-              ],
-              "to": 39
-            },
-            "op": "materialize",
-            "operation": {
-              "definitions": [
-                {
-                  "managed_type": 3,
-                  "own": "owned",
-                  "value": 17
-                }
-              ],
-              "dst": 17,
-              "op": "const.str",
-              "own": "owned",
-              "source_site": 4,
-              "span": {
-                "end": 316,
-                "start": 316
-              },
-              "str": 0
-            },
-            "source_site": 4,
-            "span": {
-              "end": 316,
-              "start": 316
-            }
-          }
-        },
-        {
-          "id": 36,
-          "ops": [],
-          "params": [
-            {
-              "managed_type": 3,
-              "own": "owned",
-              "value": 16
-            }
-          ],
-          "term": {
-            "edge": {
-              "args": [
-                16
-              ],
-              "to": 50
-            },
-            "op": "goto",
-            "source_site": 5,
-            "span": {
-              "end": 303,
-              "start": 303
-            }
-          }
-        },
-        {
-          "id": 37,
-          "ops": [],
-          "params": [],
-          "term": {
             "cleanup": {
               "args": [],
-              "to": 38
+              "to": 36
             },
             "op": "checked_raise",
-            "source_site": 5,
+            "source_site": 6,
             "span": {
               "end": 303,
               "start": 303
@@ -1108,7 +1073,7 @@
           }
         },
         {
-          "id": 38,
+          "id": 36,
           "ops": [],
           "params": [],
           "term": {
@@ -1117,7 +1082,7 @@
               "to": 12
             },
             "op": "goto",
-            "source_site": 5,
+            "source_site": 6,
             "span": {
               "end": 303,
               "start": 303
@@ -1125,12 +1090,12 @@
           }
         },
         {
-          "id": 39,
+          "id": 37,
           "ops": [
             {
               "dst": null,
               "op": "destroy_value",
-              "source_site": 4,
+              "source_site": 5,
               "span": {
                 "end": 316,
                 "start": 316
@@ -1140,22 +1105,55 @@
           ],
           "params": [
             {
-              "managed_type": 3,
+              "managed_type": 2,
               "own": "owned",
               "value": 18
             }
           ],
           "term": {
-            "fault": {
-              "args": [],
-              "to": 46
+            "edge": {
+              "args": [
+                18
+              ],
+              "to": 43
             },
-            "normal": {
+            "op": "goto",
+            "source_site": 5,
+            "span": {
+              "end": 316,
+              "start": 316
+            }
+          }
+        },
+        {
+          "id": 38,
+          "ops": [],
+          "params": [],
+          "term": {
+            "cleanup": {
               "args": [],
-              "to": 45
+              "to": 39
             },
-            "op": "cleanup.dispatch",
-            "source_site": 4,
+            "op": "checked_raise",
+            "source_site": 5,
+            "span": {
+              "end": 316,
+              "start": 316
+            },
+            "trap": "heap_exceeded"
+          }
+        },
+        {
+          "id": 39,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 41
+            },
+            "op": "goto",
+            "source_site": 5,
             "span": {
               "end": 316,
               "start": 316
@@ -1164,20 +1162,22 @@
         },
         {
           "id": 40,
-          "ops": [],
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 11
+            }
+          ],
           "params": [],
           "term": {
-            "cleanup": {
+            "edge": {
               "args": [],
-              "to": 41
+              "to": 11
             },
-            "op": "checked_raise",
-            "source_site": 4,
-            "span": {
-              "end": 316,
-              "start": 316
-            },
-            "trap": "heap_exceeded"
+            "op": "goto",
+            "span": null
           }
         },
         {
@@ -1187,31 +1187,24 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 43
+              "to": 42
             },
             "op": "goto",
-            "source_site": 4,
+            "source_site": 2,
             "span": {
-              "end": 316,
-              "start": 316
+              "end": 333,
+              "start": 333
             }
           }
         },
         {
           "id": 42,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 11
-            }
-          ],
+          "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 11
+              "to": 40
             },
             "op": "goto",
             "span": null
@@ -1220,117 +1213,9 @@
         {
           "id": 43,
           "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 44
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 44,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 42
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 45,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [
-                18
-              ],
-              "to": 50
-            },
-            "op": "goto",
-            "source_site": 4,
-            "span": {
-              "end": 316,
-              "start": 316
-            }
-          }
-        },
-        {
-          "id": 46,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 48
-            },
-            "op": "goto",
-            "source_site": 4,
-            "span": {
-              "end": 316,
-              "start": 316
-            }
-          }
-        },
-        {
-          "id": 47,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 18
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 11
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 48,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 49
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 49,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 47
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 50,
-          "ops": [],
           "params": [
             {
-              "managed_type": 3,
+              "managed_type": 2,
               "own": "owned",
               "value": 19
             }
@@ -1346,14 +1231,14 @@
             "family": 0,
             "normal": {
               "args": [],
-              "to": 51
+              "to": 44
             },
             "op": "runtime.call",
             "releases_contents": false,
             "result": null,
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 6,
+            "source_site": 7,
             "span": {
               "end": 257,
               "start": 257
@@ -1363,12 +1248,12 @@
           }
         },
         {
-          "id": 51,
+          "id": 44,
           "ops": [
             {
               "dst": null,
               "op": "destroy_value",
-              "source_site": 6,
+              "source_site": 7,
               "span": {
                 "end": 257,
                 "start": 257
@@ -1380,30 +1265,34 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 52
+              "to": 45
             },
             "op": "goto",
-            "source_site": 6,
+            "source_site": 2,
             "span": {
-              "end": 257,
-              "start": 257
+              "end": 333,
+              "start": 333
             }
           }
         },
         {
-          "id": 52,
+          "id": 45,
           "ops": [
             {
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
-              "span": null
+              "source_site": 2,
+              "span": {
+                "end": 333,
+                "start": 333
+              }
             }
           ],
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 6,
+            "source_site": 7,
             "span": {
               "end": 257,
               "start": 257
@@ -1419,7 +1308,7 @@
       "places": [
         {
           "id": 0,
-          "managed_type": 16,
+          "managed_type": 12,
           "origin": "local"
         }
       ],
@@ -1477,7 +1366,7 @@
             },
             "request_shapes": null,
             "result": {
-              "managed_type": 16,
+              "managed_type": 12,
               "own": "owned",
               "value": 0
             },
@@ -1551,7 +1440,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 16,
+              "managed_type": 12,
               "own": "owned",
               "value": 1
             }
@@ -1562,11 +1451,7 @@
               "to": 8
             },
             "op": "goto",
-            "source_site": 1,
-            "span": {
-              "end": 213,
-              "start": 213
-            }
+            "span": null
           }
         },
         {
@@ -1676,7 +1561,7 @@
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 3,
+                  "managed_type": 2,
                   "own": "owned",
                   "value": 2
                 }
@@ -1684,14 +1569,14 @@
               "dst": 2,
               "op": "const.str",
               "own": "owned",
-              "source_site": 8,
+              "source_site": 9,
               "span": {
                 "end": 139,
                 "start": 139
               },
               "str": 2
             },
-            "source_site": 8,
+            "source_site": 9,
             "span": {
               "end": 139,
               "start": 139
@@ -1727,7 +1612,11 @@
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
-              "span": null
+              "source_site": 10,
+              "span": {
+                "end": 183,
+                "start": 183
+              }
             }
           ],
           "params": [],
@@ -1750,7 +1639,11 @@
               "to": 6
             },
             "op": "goto",
-            "span": null
+            "source_site": 10,
+            "span": {
+              "end": 183,
+              "start": 183
+            }
           }
         },
         {
@@ -1771,7 +1664,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 3,
+              "managed_type": 2,
               "own": "owned",
               "value": 3
             }
@@ -1794,7 +1687,7 @@
             "result": null,
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 7,
+            "source_site": 8,
             "span": {
               "end": 131,
               "start": 131
@@ -1813,7 +1706,7 @@
               "to": 9
             },
             "op": "checked_raise",
-            "source_site": 8,
+            "source_site": 9,
             "span": {
               "end": 139,
               "start": 139
@@ -1831,7 +1724,7 @@
               "to": 5
             },
             "op": "goto",
-            "source_site": 8,
+            "source_site": 9,
             "span": {
               "end": 139,
               "start": 139
@@ -1844,7 +1737,7 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "source_site": 7,
+              "source_site": 8,
               "span": {
                 "end": 131,
                 "start": 131
@@ -1854,7 +1747,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 24,
+                  "managed_type": 20,
                   "own": "none",
                   "value": 4
                 }
@@ -1864,7 +1757,7 @@
               "op": "variant.make",
               "own": "none",
               "shape": 7,
-              "source_site": 9,
+              "source_site": 11,
               "span": {
                 "end": 159,
                 "start": 159
@@ -1879,10 +1772,10 @@
               "to": 11
             },
             "op": "goto",
-            "source_site": 9,
+            "source_site": 10,
             "span": {
-              "end": 159,
-              "start": 159
+              "end": 183,
+              "start": 183
             }
           }
         },
@@ -1893,13 +1786,17 @@
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
-              "span": null
+              "source_site": 10,
+              "span": {
+                "end": 183,
+                "start": 183
+              }
             }
           ],
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 9,
+            "source_site": 11,
             "span": {
               "end": 159,
               "start": 159
@@ -1916,12 +1813,12 @@
       "name": "__hew_actor_0_hook_crashed",
       "params": [
         {
-          "managed_type": 5,
+          "managed_type": 4,
           "own": "guaranteed",
           "value": 0
         },
         {
-          "managed_type": 23,
+          "managed_type": 19,
           "own": "owned",
           "value": 1
         }
@@ -1929,11 +1826,11 @@
       "places": [
         {
           "id": 0,
-          "managed_type": 23,
+          "managed_type": 19,
           "origin": "local"
         }
       ],
-      "source_site": 7
+      "source_site": 8
     },
     {
       "blocks": [
@@ -1986,7 +1883,7 @@
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 3,
+                  "managed_type": 2,
                   "own": "owned",
                   "value": 1
                 }
@@ -1994,14 +1891,14 @@
               "dst": 1,
               "op": "const.str",
               "own": "owned",
-              "source_site": 11,
+              "source_site": 13,
               "span": {
                 "end": 46,
                 "start": 46
               },
               "str": 3
             },
-            "source_site": 11,
+            "source_site": 13,
             "span": {
               "end": 46,
               "start": 46
@@ -2040,7 +1937,11 @@
               "to": 5
             },
             "op": "goto",
-            "span": null
+            "source_site": 14,
+            "span": {
+              "end": 60,
+              "start": 60
+            }
           }
         },
         {
@@ -2061,7 +1962,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 3,
+              "managed_type": 2,
               "own": "owned",
               "value": 2
             }
@@ -2077,7 +1978,7 @@
               "value": 2
             },
             "op": "panic",
-            "source_site": 11,
+            "source_site": 13,
             "span": {
               "end": 46,
               "start": 46
@@ -2094,7 +1995,7 @@
               "to": 8
             },
             "op": "checked_raise",
-            "source_site": 11,
+            "source_site": 13,
             "span": {
               "end": 46,
               "start": 46
@@ -2112,7 +2013,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 11,
+            "source_site": 13,
             "span": {
               "end": 46,
               "start": 46
@@ -2129,7 +2030,7 @@
               "to": 11
             },
             "op": "goto",
-            "source_site": 11,
+            "source_site": 13,
             "span": {
               "end": 46,
               "start": 46
@@ -2166,7 +2067,11 @@
               "to": 12
             },
             "op": "goto",
-            "span": null
+            "source_site": 14,
+            "span": {
+              "end": 60,
+              "start": 60
+            }
           }
         },
         {
@@ -2188,13 +2093,13 @@
       "name": "__hew_actor_0_Boom__explode",
       "params": [
         {
-          "managed_type": 5,
+          "managed_type": 4,
           "own": "guaranteed",
           "value": 0
         }
       ],
       "places": [],
-      "source_site": 10
+      "source_site": 12
     }
   ],
   "hew_version": "0.15.0",
@@ -2207,26 +2112,21 @@
     {
       "id": 1,
       "kind": "scalar",
-      "slot_bytes": "4"
-    },
-    {
-      "id": 2,
-      "kind": "scalar",
       "slot_bytes": "1"
     },
     {
-      "id": 3,
+      "id": 2,
       "kind": "string",
       "slot_bytes": "8"
     },
     {
-      "id": 4,
+      "id": 3,
       "kind": "scalar",
       "slot_bytes": "0"
     },
     {
       "fields": [],
-      "id": 5,
+      "id": 4,
       "kind": "aggregate",
       "release": [],
       "slot_bytes": "0"
@@ -2234,15 +2134,16 @@
     {
       "cases": [
         [
-          9
+          7
         ],
         [
-          7
+          6
         ],
         [],
         [
-          23
+          19
         ],
+        [],
         [],
         [],
         [],
@@ -2253,7 +2154,7 @@
         [],
         []
       ],
-      "id": 6,
+      "id": 5,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "72",
@@ -2276,6 +2177,7 @@
         [],
         [],
         [],
+        [],
         []
       ],
       "shape": 9,
@@ -2283,7 +2185,7 @@
     },
     {
       "cases": [],
-      "id": 7,
+      "id": 6,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -2293,60 +2195,25 @@
     },
     {
       "fields": [
-        16,
-        1,
-        10
+        22,
+        6
       ],
-      "id": 8,
-      "kind": "aggregate",
-      "release": [
-        2,
-        1,
-        0
-      ],
-      "shape": 4,
-      "slot_bytes": "20"
-    },
-    {
-      "fields": [
-        26,
-        8
-      ],
-      "id": 9,
+      "id": 7,
       "kind": "aggregate",
       "release": [
         1,
         0
       ],
       "shape": 3,
-      "slot_bytes": "32"
+      "slot_bytes": "16"
     },
     {
       "fields": [
-        11
-      ],
-      "id": 10,
-      "kind": "aggregate",
-      "release": [
-        0
-      ],
-      "shape": 5,
-      "slot_bytes": "8"
-    },
-    {
-      "children": [],
-      "id": 11,
-      "kind": "provider",
-      "provider": "opaque",
-      "slot_bytes": "8"
-    },
-    {
-      "fields": [
-        3,
+        2,
         0,
         0
       ],
-      "id": 12,
+      "id": 8,
       "kind": "aggregate",
       "release": [
         2,
@@ -2362,7 +2229,7 @@
         [],
         []
       ],
-      "id": 13,
+      "id": 9,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -2376,11 +2243,11 @@
     },
     {
       "fields": [
-        3,
-        17,
+        2,
+        13,
         0
       ],
-      "id": 14,
+      "id": 10,
       "kind": "aggregate",
       "release": [
         2,
@@ -2411,7 +2278,7 @@
         [],
         []
       ],
-      "id": 15,
+      "id": 11,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -2440,18 +2307,18 @@
     },
     {
       "category": "actor",
-      "id": 16,
+      "id": 12,
       "kind": "handle",
       "slot_bytes": "8"
     },
     {
       "cases": [
         [
-          12
+          8
         ],
         []
       ],
-      "id": 17,
+      "id": 13,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "28",
@@ -2467,11 +2334,11 @@
     {
       "cases": [
         [
-          13
+          9
         ],
         []
       ],
-      "id": 18,
+      "id": 14,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
@@ -2487,11 +2354,11 @@
     {
       "cases": [
         [
-          15
+          11
         ],
         []
       ],
-      "id": 19,
+      "id": 15,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
@@ -2507,11 +2374,11 @@
     {
       "cases": [
         [
-          22
+          18
         ],
         []
       ],
-      "id": 20,
+      "id": 16,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
@@ -2527,13 +2394,13 @@
     {
       "cases": [
         [
-          4
+          3
         ],
         [
-          6
+          5
         ]
       ],
-      "id": 21,
+      "id": 17,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "76",
@@ -2549,21 +2416,21 @@
       "slot_bytes": "76"
     },
     {
-      "element": 14,
-      "id": 22,
+      "element": 10,
+      "id": 18,
       "kind": "vector",
       "slot_bytes": "8"
     },
     {
       "fields": [
-        25,
-        19,
-        3,
-        17,
-        20,
-        18
+        21,
+        15,
+        2,
+        13,
+        16,
+        14
       ],
-      "id": 23,
+      "id": 19,
       "kind": "aggregate",
       "release": [
         5,
@@ -2582,7 +2449,7 @@
         [],
         []
       ],
-      "id": 24,
+      "id": 20,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -2604,7 +2471,7 @@
         [],
         []
       ],
-      "id": 25,
+      "id": 21,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -2640,7 +2507,7 @@
         [],
         []
       ],
-      "id": 26,
+      "id": 22,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
@@ -2673,11 +2540,7 @@
     "elements": "forward",
     "fields": "reverse"
   },
-  "resources": [
-    {
-      "kind": "actor_request"
-    }
-  ],
+  "resources": [],
   "runtime_families": [
     {
       "detail": {
@@ -2699,6 +2562,11 @@
       "column": 16,
       "file": "playground.hew",
       "line": 10
+    },
+    {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 13
     },
     {
       "column": 13,
@@ -2736,6 +2604,11 @@
       "line": 5
     },
     {
+      "column": 6,
+      "file": "playground.hew",
+      "line": 7
+    },
+    {
       "column": 9,
       "file": "playground.hew",
       "line": 6
@@ -2749,6 +2622,11 @@
       "column": 34,
       "file": "playground.hew",
       "line": 2
+    },
+    {
+      "column": 4,
+      "file": "playground.hew",
+      "line": 3
     }
   ],
   "strings": [
@@ -3025,7 +2903,7 @@
         }
       ],
       "id": 8,
-      "name": "Result<(), ActorError<Never, _>>",
+      "name": "Result<(), ActorError>",
       "runtime_tags": {
         "ResultErr": 1,
         "ResultOk": 0
@@ -3090,15 +2968,20 @@
         {
           "fields": [],
           "name": "Restarting"
+        },
+        {
+          "fields": [],
+          "name": "Full"
         }
       ],
       "id": 9,
-      "name": "ActorError<Never, _>",
+      "name": "ActorError",
       "runtime_tags": {
         "ActorErrorConnectionDropped": 9,
         "ActorErrorDead": 4,
         "ActorErrorEncodeFailed": 8,
         "ActorErrorFailed": 1,
+        "ActorErrorFull": 13,
         "ActorErrorMessageTooLarge": 11,
         "ActorErrorNodeNotRunning": 6,
         "ActorErrorPartition": 10,

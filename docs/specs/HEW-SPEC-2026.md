@@ -1068,8 +1068,9 @@ Two declarations with the same value type identify distinct keys. An imported
 key such as `auth.REGION` keeps its identity. Incompatible schemas for the
 same declaration are rejected.
 
-`with (TENANT: t, auth.REGION: r) { store.read() }` evaluates the values
-once in written order and produces the block's result. Binding a key twice
+Both `with TENANT: t, auth.REGION: r { store.read() }` and
+`with (TENANT: t, auth.REGION: r) { store.read() }` evaluate the values
+once in written order and produce the block's result. Binding a key twice
 in one list is an error. An inner `with` may override a key for its block.
 Leaving the block restores the enclosing bindings.
 
@@ -11205,14 +11206,17 @@ do not establish separate language variants when an implementation lags.
 ### Metadata scopes (experimental, §1.2 and §2.1.4)
 
 ```ebnf
-with_expression = "with", "(", bindings, [","], ")", block ;
+with_expression = "with", (bindings | "(", bindings, [","], ")"), block ;
 bindings        = meta_binding, { ",", meta_binding } ;
 meta_binding    = identifier, { ".", identifier }, ":", expression ;
 ```
 
 A `with` expression can stand alone as a statement ending at the closing
 brace. The parenthesized binding list admits any expression as a value,
-including record literals.
+including record literals. In a bare list the opening brace starts the
+body. Parenthesize a record literal there or use a parenthesized list.
+Both forms share one expression node and `hew fmt` preserves the
+delimiters the author wrote.
 
 ### Member terminators and list separators
 

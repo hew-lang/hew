@@ -348,19 +348,6 @@ impl SemActor {
         }
         let [reply, error] = result_parts(&protocol.result)
             .ok_or("a completion call must return its checked Result")?;
-        // The handler declares either the reply itself, or `R fails E` — whose
-        // `Err` becomes the envelope's `Failed(E)`, so the call's success arm is
-        // `R` and its declared failure is the envelope's first argument.
-        let declared_failure = match error {
-            ResolvedTy::Named { args, .. } => args.first(),
-            _ => None,
-        };
-        let matches_protocol = handler.return_ty == *reply
-            || result_parts(&handler.return_ty)
-                .is_some_and(|[ok, err]| ok == reply && Some(err) == declared_failure);
-        if !matches_protocol {
-            return Err("ask reply differs from its receive protocol".into());
-        }
         let ResolvedTy::Named { head, args, .. } = error else {
             return Err("ask lacks its completion envelope".into());
         };
@@ -369,6 +356,16 @@ impl SemActor {
         };
         if *head != hew_types::KnownDecl::ActorError.head() {
             return Err("ask must return the checked ActorError envelope".into());
+        }
+        // A Result returned as data is the entire reply. Only a declared
+        // `fails E` moves the inner error into ActorError.Failed.
+        let matches_protocol = if handler.declared_failure {
+            result_parts(&handler.return_ty).is_some_and(|[ok, err]| ok == reply && err == failure)
+        } else {
+            handler.return_ty == *reply && failure.to_ty() == hew_types::Ty::never_type()
+        };
+        if !matches_protocol {
+            return Err("ask reply differs from its receive protocol".into());
         }
         let request = request.to_ty();
         if protocol.policy == hew_types::actor_delivery::SendPolicy::Declared {

@@ -29,6 +29,35 @@ fn lower_source(source: &str) -> hew_sir::LoweredModule {
 }
 
 #[test]
+fn bare_call_signature_keeps_the_handler_failure_separate_from_its_reply() {
+    use hew_types::{actor_delivery::SendPolicy, Ty};
+    let module = lower_source(
+        r"actor Counter {
+            receive fn read() -> Result<i64, string> { .Ok(1) }
+        }
+        fn main() { let c = spawn Counter; let _ = c.read(); }",
+    )
+    .module;
+    let actor = &module.actors[0];
+    let signature = |reply, error, request| {
+        let result = Ty::result(reply, Ty::actor_error_with_request(error, request));
+        actor.ask_signature(
+            &module.defs,
+            actor.handlers[0].message_id,
+            &actor.handle_ty,
+            ResolvedTy::from_ty(&result).unwrap(),
+            SendPolicy::Declared,
+            false,
+        )
+    };
+    let reply = Ty::result(Ty::I64, Ty::String);
+    assert!(signature(reply.clone(), Ty::never_type(), Ty::never_type()).is_ok());
+    assert!(signature(Ty::I64, Ty::String, Ty::never_type()).is_err());
+    assert!(signature(reply.clone(), Ty::String, Ty::never_type()).is_err());
+    assert!(signature(reply, Ty::never_type(), Ty::String).is_err());
+}
+
+#[test]
 fn task_publication_has_a_refusal_cleanup_before_consuming_inputs() {
     use hew_sir::SemOpKind;
     let module = lower_source(

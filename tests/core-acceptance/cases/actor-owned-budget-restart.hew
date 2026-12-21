@@ -26,7 +26,7 @@ supervisor Group {
     child buffer: Buffer;
 }
 
-fn heap_exceeded(result: Result<(), ActorError>) -> bool {
+fn heap_exceeded<Req>(result: Result<(), ActorError<Never, Req>>) -> bool {
     match result {
         .Err(.Trapped(info)) => match info.kind {
             .HeapExceeded => true,

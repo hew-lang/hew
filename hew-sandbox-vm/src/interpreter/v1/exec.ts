@@ -380,7 +380,14 @@ interface ActorInstance {
   timers: Set<ActorTimer>;
   disposals: VmValue[];
   disposalLeases: ManagedLease[];
-  admission: Set<() => void>;
+  // Queue length is the occupied count. VM admission is synchronous from
+  // the capacity check through publication. Only callers own waiter credits.
+  admission: {
+    capacity: number | null;
+    waiterLimit: number;
+    callers: Map<() => void, FrameContext>;
+    timers: Set<() => void>;
+  };
   busy: boolean;
   constructing: boolean;
   /// Main may hand accepted work to an actor it finishes spawning after Close.
@@ -4697,7 +4704,10 @@ class ExecutorV1 {
           act,
           term,
           () => {
-            if (producer) producer.reading = false;
+            if (producer) {
+              producer.reading = false;
+              this.pipes.pauseStart(stream);
+            }
             cancelDeadline?.();
             cancelWait();
           },
@@ -4895,21 +4905,30 @@ class ExecutorV1 {
             wake({ kind: "i64", value: BigInt(sources.length) }),
           );
         }
-        sources.forEach((value) => {
-          if (value.kind === "stream") {
+        for (const value of sources) {
+          let armReady = false;
+          if (value.kind === "stream" && value.remaining === 0n) {
+            armReady = true;
+          } else if (value.kind === "stream") {
             const adapter = this.generatorStreams.get(value.channelId);
             if (adapter) {
+              this.pollGeneratorStream(adapter, act.context);
               adapter.observers.add(choose);
               unwatch.push(() => adapter.observers.delete(choose));
+              armReady =
+                adapter.pending !== null ||
+                adapter.generator.done ||
+                adapter.closed;
             } else {
               const producer = this.actorStreams.get(
                 this.pipes.identity(value),
               );
-              if (producer && value.remaining !== 0n) {
+              if (producer) {
                 producer.reader = this.waitOwner(act.context);
                 producer.reading = true;
                 unwatch.push(() => {
                   producer.reading = false;
+                  this.pipes.pauseStart(value);
                 });
                 if (
                   deadline !== undefined &&
@@ -4920,6 +4939,7 @@ class ExecutorV1 {
                 if (!expired(value)) this.pipes.start(value);
               }
               unwatch.push(this.pipes.observe(value, choose));
+              armReady = this.pipes.readable(value) || expired(value);
             }
           } else {
             const task = this.taskFor(value);
@@ -4928,8 +4948,10 @@ class ExecutorV1 {
               const index = task.changed.indexOf(choose);
               if (index >= 0) task.changed.splice(index, 1);
             });
+            armReady = task.done;
           }
-        });
+          if (armReady && term.detail.order !== "completion") break;
+        }
         choose();
         return;
       }
@@ -6901,7 +6923,12 @@ class ExecutorV1 {
           timers: new Set(),
           disposals: [],
           disposalLeases: [],
-          admission: new Set(),
+          admission: {
+            capacity: layout.mailbox_capacity ?? null,
+            waiterLimit: layout.mailbox_waiters ?? layout.mailbox_capacity ?? 0,
+            callers: new Map(),
+            timers: new Set(),
+          },
           busy: true,
           constructing: true,
           restarting: act.context.restart ?? false,
@@ -7060,6 +7087,35 @@ class ExecutorV1 {
         else start();
         return;
       }
+      case "mailbox_set_bound": {
+        const actor = act.context.actor;
+        const value = args[0];
+        if (
+          !actor ||
+          actor.layout.id !== operation.actor ||
+          actor.admission.capacity === null ||
+          value?.kind !== "i64"
+        )
+          throw new Error("mailbox setter lost its checked owner or bound");
+        if (
+          value.value < (operation.waiters ? 0n : 1n) ||
+          value.value > 2147483647n
+        ) {
+          const message = operation.waiters
+            ? "mailbox waiter bound must be in 0..=2147483647"
+            : "mailbox capacity must be in 1..=2147483647";
+          this.raiseFault(act, { kind: "panic", message }, term.unwind);
+          return;
+        }
+        if (operation.waiters)
+          actor.admission.waiterLimit = Number(value.value);
+        else {
+          actor.admission.capacity = Number(value.value);
+          this.wakeAdmission(actor);
+        }
+        this.completeShim(act, term, UNIT);
+        return;
+      }
       case "timer_schedule": {
         const [target, after, overdue, hasOverdue, payload] = args;
         const actor = this.actorFor(target!);
@@ -7200,8 +7256,8 @@ class ExecutorV1 {
         this.actorStreams.set(this.pipes.identity(sink), stream);
         let withdrawn = false;
         let removeWait = () => {};
-        const wait = (waiters: Array<() => void> | Set<() => void>) => {
-          removeWait = this.onCallReady(waiters, admit);
+        const wait = (withdraw: () => void) => {
+          removeWait = withdraw;
         };
         const discard = (reason: string) => {
           stream.refused = !this.pipes.awaitsStreamResult(sink);
@@ -7238,7 +7294,7 @@ class ExecutorV1 {
                 for (const waiter of waiters.splice(0)) waiter();
               },
             );
-            wait(waiters);
+            wait(this.onCallReady(waiters, admit));
             const removeRoleWait = removeWait;
             removeWait = () => {
               removeRoleWait();
@@ -7248,16 +7304,22 @@ class ExecutorV1 {
           }
           const actor = this.actorFor(target!);
           stream.target = actor;
-          if (!actor.alive || actor.closing) {
-            discard("stream producer is closed");
-          } else {
-            if (
-              actor.layout.mailbox_capacity != null &&
-              actor.mailbox.length >= actor.layout.mailbox_capacity
-            ) {
-              wait(actor.admission);
+          const closed = this.refusesSender(actor, act.context.actor);
+          const full = this.mailboxFull(actor);
+          if (!closed && full) {
+            const withdraw = this.parkAdmission(actor, act.context, admit);
+            if (withdraw) {
+              wait(withdraw);
               return;
             }
+          }
+          if (closed || full) {
+            discard(
+              closed
+                ? "stream producer is closed"
+                : "stream producer mailbox is full",
+            );
+          } else {
             const handler = actor.layout.handlers.find(
               (handler) =>
                 handler.message_id === operation.message && handler.streams,
@@ -7293,8 +7355,13 @@ class ExecutorV1 {
           payload!,
           admit,
           () => {
+            removeWait();
+            removeWait = () => {};
+          },
+          () => {
             withdrawn = true;
             removeWait();
+            removeWait = () => {};
           },
           () => {
             stream.acknowledged = true;
@@ -7455,7 +7522,12 @@ class ExecutorV1 {
             return;
           }
           if (status === "would_wait") {
-            removeWait = this.onCallReady(actor.admission, submit);
+            const withdraw = this.parkAdmission(actor, act.context, submit);
+            if (!withdraw) {
+              finish(rejected("Full"));
+              return;
+            }
+            removeWait = withdraw;
             wake ??= this.parkCall(act, term, (done) => {
               withdrawn = true;
               removeWait();
@@ -7857,6 +7929,7 @@ class ExecutorV1 {
     const deadline = this.requestDeadline(this.current);
     let cancelTimer: (() => void) | undefined;
     let message: ActorMessage | undefined;
+    let removeWait: (() => void) | undefined;
     const caller: CallerStamp = owner
       ? { kind: "Actor", identity: owner.identity }
       : { kind: "Task" };
@@ -7995,15 +8068,12 @@ class ExecutorV1 {
         throw new Error(`actor ${actor.id} has no message ${protocol.message}`);
       selectedTarget?.(actor);
       if (settled || closing) return;
-      const full =
-        actor.layout.mailbox_capacity != null &&
-        actor.mailbox.length >= actor.layout.mailbox_capacity;
-      if (full) {
-        if (protocol.policy === "reject") {
-          rejectSealed("SendErrorFull");
-        } else {
-          actor.admission.add(attempt);
-        }
+      if (this.mailboxFull(actor)) {
+        removeWait =
+          protocol.policy === "reject"
+            ? undefined
+            : this.parkAdmission(actor, sender.context, attempt);
+        if (!removeWait) rejectSealed("SendErrorFull");
         return;
       }
       let managedLease: ManagedLease | undefined;
@@ -8038,7 +8108,9 @@ class ExecutorV1 {
       });
       this.dispatchActor(actor);
     };
-    const withdrawQueued = () => {
+    const withdrawRequest = () => {
+      removeWait?.();
+      removeWait = undefined;
       if (!message || !receiver) return;
       const index = receiver.mailbox.indexOf(message);
       if (index < 0) return;
@@ -8058,7 +8130,7 @@ class ExecutorV1 {
         ),
         () => {
           if (settled || closing) return;
-          withdrawQueued();
+          withdrawRequest();
           if (admitted) finish(null, "TimedOut");
           else reject("TimedOut");
         },
@@ -8069,7 +8141,7 @@ class ExecutorV1 {
       const wasSettled = settled;
       settled = true;
       cancelTimer?.();
-      withdrawQueued();
+      withdrawRequest();
       if (admitted || (wasSettled && !closing)) done(null);
       else closeRequest(done);
     };
@@ -8119,11 +8191,40 @@ class ExecutorV1 {
     });
   }
 
+  private mailboxFull(actor: ActorInstance): boolean {
+    const { capacity } = actor.admission;
+    return capacity !== null && actor.mailbox.length >= capacity;
+  }
+
+  private parkAdmission(
+    actor: ActorInstance,
+    sender: FrameContext,
+    retry: () => void,
+  ): (() => void) | undefined {
+    const { callers, capacity, waiterLimit } = actor.admission;
+    if (capacity === null || callers.size >= waiterLimit) return undefined;
+    callers.set(retry, sender);
+    return () => callers.delete(retry);
+  }
+
   private wakeAdmission(actor: ActorInstance): void {
-    // Retry once per wake. A retry can register for the next free slot.
-    const ready = [...actor.admission];
-    actor.admission.clear();
-    for (const admit of ready) admit();
+    const { callers, timers } = actor.admission;
+    // Consume only the credit being promoted. Other callers retain their
+    // place and credit even if the actor has since lowered either bound.
+    for (const [retry, sender] of callers) {
+      if (this.mailboxFull(actor) && !this.refusesSender(actor, sender.actor)) {
+        if (this.phase === "running") break;
+        if (!this.refusesRootCall(sender, actor.handle)) continue;
+      }
+      callers.delete(retry);
+      retry();
+    }
+    // Timer deliveries watch readiness without suspending a caller.
+    for (const submit of timers) {
+      if (this.mailboxFull(actor) && actor.alive && !actor.closing) break;
+      timers.delete(submit);
+      submit();
+    }
   }
 
   private queueDisposal(actor: ActorInstance, message: ActorMessage): void {
@@ -8149,9 +8250,7 @@ class ExecutorV1 {
     | "closed"
     | "trapped" {
     if (!actor.alive || actor.closing) return "closed";
-    const full =
-      actor.layout.mailbox_capacity != null &&
-      actor.mailbox.length >= actor.layout.mailbox_capacity;
+    const full = this.mailboxFull(actor);
     let declared = full ? actor.layout.overflow : null;
     const acquire = () => {
       try {
@@ -8278,10 +8377,10 @@ class ExecutorV1 {
       const status = this.admitActorMessage(actor, message);
       if (status === "accepted" || status === "discarded") return;
       if (status === "would_wait" && policy === "declared") {
-        actor.admission.add(submit);
+        actor.admission.timers.add(submit);
         timer.withdraw = () => {
           timer.withdraw = undefined;
-          actor.admission.delete(submit);
+          actor.admission.timers.delete(submit);
           this.queueDisposal(actor, message);
           this.dispatchActor(actor);
         };
@@ -11336,7 +11435,7 @@ class ExecutorV1 {
       for (const timer of actor.timers)
         if (timer.dueAt === undefined || timer.dueAt > this.trace.virtualTimeMs)
           timer.cancel();
-      // Parked root senders retry and are refused; others park again.
+      // Parked root senders retry and are refused. Other callers stay parked.
       this.wakeAdmission(actor);
     }
     for (const wake of this.shutdownObservers.values()) wake();

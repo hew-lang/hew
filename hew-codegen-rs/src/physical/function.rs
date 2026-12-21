@@ -1240,7 +1240,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let bytes = self.module.string_literals.get(id).ok_or_else(|| {
                     CodegenError::FailClosed(format!("missing physical string literal {}", id.0))
                 })?;
-                if let Some(literal) = self.static_string(bytes)? {
+                if let Some(literal) = self.static_string(bytes) {
                     return self.store(dest, literal.into());
                 }
                 self.emit_literal(dest, bytes.as_bytes(), "hew_string_literal_new")
@@ -1289,18 +1289,23 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// The empty string is the canonical null. None for an image that can be
     /// unloaded while its values live on (a hew-live generation), where a
     /// pointer into the image would dangle.
-    pub(super) fn static_string(&self, text: &str) -> CodegenResult<Option<PointerValue<'ctx>>> {
-        if text.is_empty() {
-            return Ok(Some(
-                self.ctx.ptr_type(AddressSpace::default()).const_null(),
-            ));
-        }
-        if self
-            .llvm
-            .get_global(hew_cabi::live::SYMBOL_CODE_OWNER)
-            .is_some()
+    pub(super) fn static_string(&self, text: &str) -> Option<PointerValue<'ctx>> {
+        if !text.is_empty()
+            && self
+                .llvm
+                .get_global(hew_cabi::live::SYMBOL_CODE_OWNER)
+                .is_some()
         {
-            return Ok(None);
+            return None;
+        }
+        Some(self.borrowed_string_literal(text))
+    }
+
+    /// A caller that copies the text during this invocation can also borrow
+    /// it from a live generation. The pointer must not escape that generation.
+    pub(super) fn borrowed_string_literal(&self, text: &str) -> PointerValue<'ctx> {
+        if text.is_empty() {
+            return self.ctx.ptr_type(AddressSpace::default()).const_null();
         }
         let word = self.ctx.ptr_sized_int_type(self.target_data, None);
         let word_bytes = self.target_data.get_abi_size(&word);
@@ -1354,7 +1359,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         global.set_initializer(&value);
         global.set_constant(true);
         global.set_alignment(u32::try_from(word_bytes).unwrap_or(8));
-        Ok(Some(global.as_pointer_value()))
+        global.as_pointer_value()
     }
 
     fn emit_literal(&self, dest: StorageId, bytes: &[u8], symbol: &str) -> CodegenResult<()> {

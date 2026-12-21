@@ -4,14 +4,14 @@ fn supplied() -> i64 { support.take(9) }
 #[confined]
 fn supplied_actor() {
     let counter = spawn support.Counter { seed: 9 };
-    assert(counter.read(1) == .Ok(10));
+    assert(counter.read(1).expect("actor reply") == 10);
     stop(counter);
     stopped(counter);
 }
 #[confined]
 fn supplied_supervisor() {
     let group = spawn support.Group { seed: 9 };
-    assert(group.counter.read(1) == .Ok(10));
+    assert(group.counter.read(1).expect("actor reply") == 10);
     stop(group);
     stopped(group);
 }

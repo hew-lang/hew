@@ -100,7 +100,7 @@ fn main() {
         }
         println(f"once it stops: {seen}");
     }
-    println(f"replacement: {group.held.ping():?}");
+    println(f"replacement: {group.held.ping().expect("actor reply")}");
     stop(group);
     stopped(group);
 }

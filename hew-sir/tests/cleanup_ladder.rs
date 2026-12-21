@@ -146,7 +146,7 @@ fn chain(function: &SemFunction, start: BlockId) -> Vec<BlockId> {
 #[test]
 fn borrowed_asks_share_the_remaining_fault_cleanup_suffix() {
     let module = lower_source(
-        r#"fn pair(first: Store, second: Store) -> i64 fails ActorError {
+        r#"fn pair(first: Store, second: Store) -> i64 fails ActorError<Never, _> {
     let lease = Lease { name: "a" };
     let one = first.get("k")?;
     let two = second.get("jj")?;
@@ -174,7 +174,7 @@ fn borrowed_asks_share_the_remaining_fault_cleanup_suffix() {
 #[test]
 fn a_site_with_one_more_temporary_enters_one_rung_above_the_shared_suffix() {
     let module = lower_source(
-        r#"fn temp(store: Store) -> i64 fails ActorError {
+        r#"fn temp(store: Store) -> i64 fails ActorError<Never, _> {
     let lease = Lease { name: "a" };
     let one = store.get("k")?;
     join(f"t{one}", store.get("j")?)
@@ -213,7 +213,7 @@ fn a_site_with_one_more_temporary_enters_one_rung_above_the_shared_suffix() {
 #[test]
 fn a_defer_rung_dispatches_its_outcome_and_no_other_fault_rung_does() {
     let module = lower_source(
-        r#"fn deferred(store: Store) -> i64 fails ActorError {
+        r#"fn deferred(store: Store) -> i64 fails ActorError<Never, _> {
     let lease = Lease { name: "a" };
     defer println("deferred");
     let one = store.get("k")?;
@@ -254,7 +254,7 @@ fn a_defer_reading_rewritten_places_keeps_one_shared_suffix() {
     // ask borrows its target and runs the same deferred body whatever has
     // been stored there since.
     let module = lower_source(
-        r#"fn track(store: Store, label: string) -> i64 fails ActorError {
+        r#"fn track(store: Store, label: string) -> i64 fails ActorError<Never, _> {
     var n = 1;
     var text = label;
     defer println(f"{text} {n}");
@@ -276,9 +276,10 @@ fn a_defer_reading_rewritten_places_keeps_one_shared_suffix() {
         .iter()
         .filter(|block| matches!(block.terminator, SemTerminator::EnterDefer { .. }))
         .count();
-    // One body for the shared fault rung, two per `?` (returning the owned
-    // error or failing to materialize it), and one for the final value.
-    assert_eq!(defers, 8);
+    // One shared fault rung, one error return per `?` and the final value.
+    // A rejected request is affine. Propagation moves the error into the
+    // result, so no fallible copy needs a second defer at the call site.
+    assert_eq!(defers, 1 + rungs.len() + 1);
     assert_eq!(resume_unwinds(track), 1);
 }
 
@@ -292,7 +293,7 @@ fn moved_out_immutable_bindings_share_one_fault_defer_ladder() {
     lease.name.len()
 }
 
-fn moved_sequence(store: Store) -> i64 fails ActorError {
+fn moved_sequence(store: Store) -> i64 fails ActorError<Never, _> {
     defer println("cleanup");
     let a = Lease { name: "a" };
     let t1 = take_lease(a);

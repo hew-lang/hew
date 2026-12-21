@@ -26,6 +26,82 @@ impl Checker {
         .then_some(view)
     }
 
+    /// The mailbox belongs to the executing turn, never to a handle chosen
+    /// by the caller. Field defaults execute before the actor is constructed.
+    pub(super) fn check_mailbox_setter(
+        &mut self,
+        method: &str,
+        generic: bool,
+        args: &[CallArg],
+        span: &Span,
+    ) -> Ty {
+        let callee = format!("`mailbox.{method}`");
+        if !self.in_lambda_actor_body {
+            let owner = self
+                .current_actor_type
+                .as_ref()
+                .and_then(Ty::head)
+                .and_then(crate::TypeHead::nominal)
+                .map(crate::NominalId::declaration)
+                .filter(|owner| {
+                    self.reports_actor_state_at_exit()
+                        && self.effect_graph.current_body
+                            != Some(super::effects::EffectBody::Declaration(*owner))
+                });
+            let Some(owner) = owner else {
+                self.report_error_with_suggestions(
+                    TypeErrorKind::MailboxOwner,
+                    span,
+                    format!("{callee} is only available inside the owning actor's turn"),
+                    vec!["move this call into a receive handler on the owning actor".to_string()],
+                );
+                return Ty::Error;
+            };
+            if self
+                .actor_protocol_descriptors
+                .get(self.defs.path(owner))
+                .is_some_and(|protocol| {
+                    matches!(
+                        protocol.mailbox,
+                        crate::actor_protocol::MailboxContract::Unbounded
+                    )
+                })
+            {
+                self.report_error_with_suggestions(
+                    TypeErrorKind::MailboxUnbounded,
+                    span,
+                    format!("{callee} cannot change an unbounded mailbox"),
+                    vec!["remove `mailbox unbounded;` to use the default bounds or declare explicit limits".to_string()],
+                );
+                return Ty::Error;
+            }
+        }
+        if generic {
+            self.report_error(
+                TypeErrorKind::InvalidOperation,
+                span,
+                format!("{callee} takes no type arguments"),
+            );
+            return Ty::Error;
+        }
+        if !self.check_arity(args, 1, &callee, span)
+            || self.refuse_named_arguments(args, &callee, span)
+        {
+            self.synthesize_call_arguments(args);
+            return Ty::Error;
+        }
+        let (value, value_span) = args[0].expr();
+        self.check_against(value, value_span, &Ty::I64);
+        self.actor_delivery_calls.insert(
+            SpanKey::in_module(span, self.current_module_idx),
+            ActorDeliveryCall::MailboxSetBound {
+                waiters: method == "set_waiters",
+            },
+        );
+        self.record_submission_suspension(span, false);
+        Ty::Unit
+    }
+
     /// Only a bounded blocking destination can park a local submission.
     /// A wire handler can also wait for the peer's acknowledgement. Recovered
     /// messages carry a payload tuple and a dispatch index, so account for
@@ -39,8 +115,10 @@ impl Checker {
     ) -> delivery::Admission {
         use crate::actor_protocol::{MailboxContract, OverflowContract};
         let Some((head, _)) = target.actor_handle_identity() else {
-            // Lambda actors have local, unbounded mailboxes.
-            return if self.in_interceptor_body() {
+            // Lambda actors have the default blocking mailbox and no wire handlers.
+            return if policy == SendPolicy::Declared {
+                delivery::Admission::Acknowledged
+            } else if self.in_interceptor_body() {
                 delivery::Admission::Immediate
             } else {
                 delivery::Admission::Local
@@ -660,9 +738,8 @@ impl Checker {
         params: &[Ty],
     ) -> Ty {
         let completion = self.completion_call_type(method, reply);
-        if policy != SendPolicy::Reject {
-            return completion;
-        }
+        // A waiting caller can also be refused when no waiter credit
+        // remains. Both admission policies return the sealed request.
         let request_head = self.register_request_protocol(method);
         let (success, error) = completion.as_result().unwrap();
         let Ty::Named { args, .. } = error else {

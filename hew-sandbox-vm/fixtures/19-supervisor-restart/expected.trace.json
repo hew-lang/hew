@@ -279,14 +279,14 @@
       "type": "state.snapshot"
     },
     {
-      "budget_remaining": 946,
+      "budget_remaining": 945,
       "id": "actor:a2",
       "id_kind": "actor",
       "message": "actor.scheduler-step",
       "phase": "run",
       "seq": 28,
       "span": null,
-      "step_count": 54,
+      "step_count": 55,
       "type": "step.committed"
     },
     {
@@ -320,14 +320,14 @@
       "type": "state.snapshot"
     },
     {
-      "budget_remaining": 942,
+      "budget_remaining": 941,
       "id": "actor:root",
       "id_kind": "actor",
       "message": "actor.scheduler-step",
       "phase": "run",
       "seq": 32,
       "span": null,
-      "step_count": 58,
+      "step_count": 59,
       "type": "step.committed"
     },
     {
@@ -368,7 +368,7 @@
     }
   ],
   "final_state": {
-    "budget_remaining": 924,
+    "budget_remaining": 923,
     "diagnostics": [],
     "exit_code": 0,
     "globals": [],
@@ -395,7 +395,7 @@
     "stdout": [
       "done\n"
     ],
-    "step_count": 76,
+    "step_count": 77,
     "virtual_clock": {
       "current_ms": 0,
       "epoch_ms": 0,

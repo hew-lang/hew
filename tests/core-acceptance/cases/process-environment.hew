@@ -91,7 +91,7 @@ fn main() -> i32 {
     let first = spawn Probe;
     let second = spawn Probe;
     let tasks = [fork first.run(program, "first"), fork second.run(program, "second")];
-    for result in await tasks {
+    for result in (await tasks).into_iter() {
         assert(result.expect("concurrent probe answers"));
     }
     assert(os.env("HEW_PROCESS_AMBIENT") == .Some("ambient"));

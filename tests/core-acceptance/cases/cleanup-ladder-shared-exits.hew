@@ -18,14 +18,14 @@ actor Store {
     }
 }
 
-fn pair(first: Store, second: Store) -> i64 fails ActorError {
+fn pair(first: Store, second: Store) -> i64 fails ActorError<Never, _> {
     let lease = Lease { name: "a" };
     let one = first.get("k")?;
     let two = second.get("jj")?;
     one + two
 }
 
-fn show(label: string, result: Result<i64, ActorError>) {
+fn show<Req>(label: string, result: Result<i64, ActorError<Never, Req>>) {
     match result {
         .Ok(v) => println(f"{label} ok {v}"),
         .Err(e) => println(f"{label} err {e}"),

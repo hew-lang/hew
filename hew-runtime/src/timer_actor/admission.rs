@@ -118,8 +118,8 @@ impl Attempt {
         let mailbox = unsafe { &*pin.actor().mailbox.cast::<HewMailbox>() };
         // Register before testing capacity so a racing dequeue cannot be
         // missed. The mailbox holds only a weak registration.
-        if mailbox.capacity > 0 {
-            mailbox.native_capacity.register(&pending.waker);
+        if mailbox.capacity() > 0 {
+            mailbox.capacity_readiness().register(&pending.waker);
         }
         // SAFETY: the pin retains the target, and the attempt lock protects
         // the bound envelope until the mailbox accepts or discards it.

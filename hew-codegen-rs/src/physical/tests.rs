@@ -3216,7 +3216,9 @@ actor Leaf {
 
 fn descend(leaf: Leaf, depth: i64) -> i64 {
     if depth == 0 {
-        return leaf.add(41).expect("leaf answers");
+        let reply = leaf.add(41);
+        assert(reply.is_ok());
+        return reply.expect("leaf answers");
     }
     descend(leaf, depth - 1)
 }
@@ -3250,26 +3252,28 @@ fn main() -> i64 {
         .unwrap();
         llvm.verify().unwrap();
 
-        let expect_fn = llvm
+        // Borrow the same aggregate through a synchronous callee. Consuming
+        // it in expect can suspend while the sealed request is released.
+        let is_ok = llvm
             .get_functions()
-            .find(|f| f.get_name().to_string_lossy().contains("Result::expect"))
-            .expect("internal Result::expect");
-        assert_eq!(expect_fn.get_linkage(), Linkage::Internal);
+            .find(|f| f.get_name().to_string_lossy().contains("Result::is_ok"))
+            .expect("internal Result::is_ok");
+        assert_eq!(is_ok.get_linkage(), Linkage::Internal);
         assert!(
-            expect_fn
+            is_ok
                 .get_enum_attribute(AttributeLoc::Param(0), readonly)
                 .is_some(),
             "wasm32 indirect input param should keep readonly"
         );
         assert!(
-            expect_fn
-                .get_enum_attribute(AttributeLoc::Param(2), writeonly)
+            is_ok
+                .get_enum_attribute(AttributeLoc::Param(1), writeonly)
                 .is_some(),
             "wasm32 result_out should keep writeonly"
         );
-        for index in 0..expect_fn.count_params() {
+        for index in 0..is_ok.count_params() {
             assert!(
-                expect_fn
+                is_ok
                     .get_enum_attribute(AttributeLoc::Param(index), captures)
                     .is_none(),
                 "wasm32 pre-split internal callee param {index} must omit captures(none)"

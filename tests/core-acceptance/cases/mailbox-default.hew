@@ -1,0 +1,38 @@
+import std.stream;
+
+actor Queue {
+    var total: i64 = 0;
+    receive fn hold(entered: Sink<i64>, gate: Stream<i64>) {
+        entered.send(1).expect("entered");
+        gate.recv();
+    }
+    receive fn add(value: i64) {
+        total = total + value;
+    }
+    receive fn sum() -> i64 {
+        total
+    }
+}
+
+fn main() {
+    let worker = spawn Queue;
+    let inbox = mailbox(worker, on_full: .Reject);
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("started");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    inbox.hold(ready, gate).expect("hold");
+    started.recv();
+    for i in 0..1024 {
+        assert(inbox.add(1).expect("queued") == Delivery.Accepted);
+    }
+    match inbox.add(7) {
+        .Err(ActorError.Rejected(failure)) => {
+            assert(failure.reason == SendError.Full);
+            release.send(1).expect("release");
+            failure.message.to(mailbox(worker)).expect("retained");
+        }
+        _ => panic("expected Full on message 1025"),
+    }
+    println(worker.sum().expect("sum"));
+    stop(worker);
+    stopped(worker);
+}

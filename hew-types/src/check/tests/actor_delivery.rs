@@ -235,8 +235,8 @@ fn used_delivery_outcomes_outside_statement_position_are_accepted() {
          receive fn process(n: i64) -> i64 { n * 2 } }";
 
     for signature_and_body in [
-        "fn inspect() -> Result<i64, ActorError<Never>> { let d = policy(spawn Doubler); d.process(5) }",
-        "fn inspect() fails ActorError<Never> { let d = policy(spawn Doubler); \
+        "fn inspect() -> Result<i64, ActorError<Never, _>> { let d = policy(spawn Doubler); d.process(5) }",
+        "fn inspect() fails ActorError<Never, _> { let d = policy(spawn Doubler); \
          let _ = d.process(5)?; }",
     ] {
         let source = format!("{ACTOR} {signature_and_body} fn main() {{ let _ = inspect(); }}");
@@ -336,8 +336,8 @@ fn a_call_on_a_handle_completes_with_a_unit_result() {
         .expect("completion call type");
     let (success, failure) = call.as_result().expect("completion result");
     assert_eq!(success, &crate::Ty::Unit, "{call:?}");
-    // The handler declares no `fails`, so the error can never be `Failed`: the
-    // failure and rejection parameters are both the uninhabited `Never`.
+    // The handler cannot fail, but even a bare handle can be refused
+    // when the last waiter credit is taken.
     let crate::Ty::Named {
         head: name_head,
         args,
@@ -347,11 +347,14 @@ fn a_call_on_a_handle_completes_with_a_unit_result() {
         panic!("completion error is not nominal: {failure:?}");
     };
     assert_eq!(name_head.spelling(), crate::KnownDecl::ActorError.path());
-    assert_eq!(
-        args.as_slice(),
-        [crate::Ty::never_type(), crate::Ty::never_type()],
-        "{failure:?}"
-    );
+    assert_eq!(args[0], crate::Ty::never_type());
+    let (_, payload, policy) =
+        crate::actor_delivery::message_parts(&args[1]).expect("addressed request");
+    assert_eq!(policy, SendPolicy::Declared);
+    let (_, params, reply, _) =
+        crate::actor_delivery::request_parts(payload).expect("sealed completion");
+    assert_eq!(params, &crate::Ty::Tuple(vec![crate::Ty::I64]));
+    assert_eq!(reply, success);
 }
 
 /// A mailbox view only submits, so a value-returning handler has no reply to
@@ -775,9 +778,15 @@ fn submission_effects_follow_the_destination_and_recovery_view() {
     use SuspensionEffect::{MaySuspend, Never};
     let source = r"
         actor Gate { mailbox 1; receive fn take() {} }
+        actor Implicit { receive fn take() {} }
+        actor Unlimited { mailbox unbounded; receive fn take() {} }
         actor Quick { mailbox 1 overflow fail; receive fn take() {} }
         fn main() {
             let gate = spawn Gate;
+            let implicit = mailbox(spawn Implicit);
+            let unlimited = mailbox(spawn Unlimited);
+            let _ = implicit.take();
+            let _ = unlimited.take();
             let quick = spawn Quick;
             let alias = mailbox(quick);
             let tight = mailbox(gate, on_full: .Reject);
@@ -805,7 +814,9 @@ fn submission_effects_follow_the_destination_and_recovery_view() {
     let output = check_source(source);
     assert!(output.errors.is_empty(), "{:?}", output.errors);
     for (call, expected) in [
-        ("send(1)", Never),
+        ("send(1)", MaySuspend),
+        ("implicit.take()", MaySuspend),
+        ("unlimited.take()", Never),
         ("lambda(2)", MaySuspend),
         ("alias.take()", Never),
         ("policy(quick).take()", MaySuspend),
@@ -1018,6 +1029,170 @@ fn declared_actor_outputs_require_send_at_the_call() {
             "{error:?}"
         );
     }
+}
+
+#[test]
+fn mailbox_setters_require_the_owning_turn() {
+    for method in ["set_capacity", "set_waiters"] {
+        for source in [
+            format!("fn main() {{ mailbox.{method}(1); }}"),
+            format!("fn main() {{ select {{ _ from mailbox.{method}(1) => {{}} }} }}"),
+            format!("actor A {{ receive fn f() {{ let later = || {{ mailbox.{method}(1); }}; }} }}"),
+            format!("actor A {{ receive fn f() {{ scope {{ let work = fork mailbox.{method}(1); }} }} }}"),
+            format!("actor A {{ receive fn f() {{ select {{ _ from mailbox.{method}(1) => {{}} }} }} }}"),
+        ] {
+            let output = check_source(&source);
+            assert_eq!(output.errors.len(), 1, "{source}: {:?}", output.errors);
+            let error = &output.errors[0];
+            assert_eq!(error.kind.as_kind_str(), "E_MAILBOX_OWNER");
+            assert!(error.message.contains(method), "{error:?}");
+            assert!(error.suggestions.iter().any(|help| help.contains("receive")), "{error:?}");
+        }
+    }
+}
+
+#[test]
+fn mailbox_setters_require_a_bounded_mailbox() {
+    for method in ["set_capacity", "set_waiters"] {
+        let output = check_source(&format!(
+            "actor A {{ mailbox unbounded; receive fn f() {{ mailbox.{method}(1); }} }}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+        let error = &output.errors[0];
+        assert_eq!(error.kind.as_kind_str(), "E_MAILBOX_UNBOUNDED");
+        assert!(error.message.contains(method), "{error:?}");
+        assert!(
+            error
+                .suggestions
+                .iter()
+                .any(|help| help.contains("mailbox unbounded")),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn mailbox_setters_check_constant_bounds_and_accept_dynamic_bounds() {
+    for (call, minimum) in [
+        ("set_capacity(0)", 1),
+        ("set_capacity(2147483648)", 1),
+        ("set_waiters(-1)", 0),
+        ("set_waiters(2147483647 + 1)", 0),
+    ] {
+        let output = check_source(&format!(
+            "actor A {{ receive fn f() {{ mailbox.{call}; }} }}"
+        ));
+        assert_eq!(output.errors.len(), 1, "{call}: {:?}", output.errors);
+        let error = &output.errors[0];
+        assert_eq!(error.kind.as_kind_str(), "E_MAILBOX_BOUND");
+        assert!(
+            error.message.contains(&format!("{minimum}..=2147483647")),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .suggestions
+                .iter()
+                .any(|help| help.contains(&format!("({minimum})"))),
+            "{error:?}"
+        );
+    }
+    let output = check_source(
+        "actor A { receive fn f(n: i64) { mailbox.set_capacity(n); mailbox.set_waiters(0); } }
+         fn main() { let f = actor |n: i64| { mailbox.set_waiters(n); }; }",
+    );
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
+
+#[test]
+fn mailbox_setters_cannot_run_on_a_callback_snapshot() {
+    let output = check_source(
+        "fn apply(f: fn(i64) -> i64, n: i64) -> i64 { f(n) }
+         actor A {
+             fn resize(n: i64) -> i64 { mailbox.set_waiters(n); n }
+             receive fn work() { let _ = apply(|n| resize(n), 1); }
+         }",
+    );
+    assert!(
+        output.errors.iter().any(|error| matches!(
+            error.kind,
+            TypeErrorKind::ActorMethodOutsideActor {
+                reason: crate::error::ActorMethodRefusal::MethodWrites
+            }
+        )),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn a_sealed_request_does_not_derive_structural_equality() {
+    let output = check_source(
+        r"actor Worker {
+        receive fn value() -> i64 { 42 }
+    }
+    fn main() {
+        let worker = spawn Worker;
+        assert(worker.value() == .Ok(42));
+    }",
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::NotComparable),
+        "{:?}",
+        output.errors
+    );
+}
+
+#[test]
+fn bare_actor_error_annotation_explains_the_completion_request() {
+    for (fails, annotation) in [
+        ("", "ActorError<Never, _>"),
+        ("fails string", "ActorError<string, _>"),
+    ] {
+        let source = format!(
+            "actor C {{ receive fn bump() -> i64 {fails} {{ 1 }} }}
+             fn main() {{ let c = spawn C; let r: Result<i64, ActorError> = c.bump();
+                          match r {{ .Ok(v) => println(v), .Err(_) => println(0) }} }}"
+        );
+        let output = check_source(&source);
+        assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+        let error = &output.errors[0];
+        assert_eq!(error.kind.as_kind_str(), "E_TYPE_MISMATCH");
+        assert!(
+            error
+                .suggestions
+                .iter()
+                .any(|help| help.contains(annotation) && help.contains("request")),
+            "{error:?}"
+        );
+        let fixed = check_source(&source.replace("ActorError", annotation));
+        assert!(fixed.errors.is_empty(), "{:?}", fixed.errors);
+    }
+}
+
+#[test]
+fn mismatched_completion_requests_name_the_handlers() {
+    let output = check_source(
+        r"actor Worker {
+        receive fn first() -> i64 { 1 }
+        receive fn second() -> i64 { 2 }
+    }
+    fn choose(worker: Worker, flag: bool) {
+        let _ = if flag { worker.first() } else { worker.second() };
+    }
+    fn main() {}",
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.message.contains("first") && error.message.contains("second")),
+        "{:?}",
+        output.errors
+    );
 }
 
 fn assert_interceptor_waits(source: &str, expected: &[&str]) {

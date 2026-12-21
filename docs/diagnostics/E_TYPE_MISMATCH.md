@@ -35,3 +35,24 @@ fn main() {
     println(double(small as i64));
 }
 ```
+
+An actor completion call can return its sealed request if admission fails.
+Bare `ActorError` means `ActorError<Never, Never>`, which has no place for
+that request. Omit the annotation to infer the full result type, or write
+`ActorError<Never, _>` for a handler without a `fails` clause. For a handler
+that declares `fails E`, use `ActorError<E, _>` with that error type.
+
+```hew
+actor Counter {
+    receive fn bump() -> i64 {
+        1
+    }
+}
+
+fn main() {
+    let counter = spawn Counter;
+    let result: Result<i64, ActorError<Never, _>> = counter.bump();
+    println(result.expect("counter replies"));
+    stop(counter);
+}
+```

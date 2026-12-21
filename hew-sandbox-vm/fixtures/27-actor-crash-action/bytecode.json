@@ -12,17 +12,19 @@
           "message_id": 0,
           "name": "fail",
           "params": 0,
-          "reply": 3,
+          "reply": 4,
           "result_shape": null,
           "stage": 1,
           "streams": false
         }
       ],
       "id": 0,
+      "mailbox_capacity": 1024,
+      "mailbox_waiters": 1024,
       "name": "Worker",
       "overflow": "block",
       "state_fields": [],
-      "state_type": 4,
+      "state_type": 5,
       "stop": []
     }
   ],
@@ -63,7 +65,23 @@
         "message"
       ],
       "id": 3,
-      "name": "SendFailure<Never>"
+      "name": "SendFailure<Message<Worker, ActorRequest<Worker::fail<(), (), Never>>, DeclaredSend>>"
+    },
+    {
+      "fields": [
+        "target",
+        "message_id",
+        "payload"
+      ],
+      "id": 4,
+      "name": "Message<Worker, ActorRequest<Worker::fail<(), (), Never>>, DeclaredSend>"
+    },
+    {
+      "fields": [
+        "owner"
+      ],
+      "id": 5,
+      "name": "ActorRequest<Worker::fail<(), (), Never>>"
     }
   ],
   "bytes": [],
@@ -126,7 +144,7 @@
             },
             "request_shapes": null,
             "result": {
-              "managed_type": 13,
+              "managed_type": 17,
               "own": "owned",
               "value": 0
             },
@@ -214,7 +232,7 @@
           ],
           "params": [
             {
-              "managed_type": 13,
+              "managed_type": 17,
               "own": "owned",
               "value": 1
             }
@@ -234,7 +252,7 @@
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 13,
+                  "managed_type": 17,
                   "own": "owned",
                   "value": 2
                 }
@@ -278,7 +296,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 13,
+              "managed_type": 17,
               "own": "owned",
               "value": 3
             }
@@ -305,7 +323,7 @@
             },
             "request_shapes": null,
             "result": {
-              "managed_type": 12,
+              "managed_type": 16,
               "own": "owned",
               "value": 4
             },
@@ -426,7 +444,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 12,
+                  "managed_type": 16,
                   "own": "guaranteed",
                   "value": 6
                 }
@@ -444,7 +462,7 @@
           ],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 16,
               "own": "owned",
               "value": 5
             }
@@ -471,12 +489,12 @@
             "op": "suspend",
             "request_shapes": {
               "failure": 3,
-              "message": null,
+              "message": 4,
               "reason": 11,
-              "request": null
+              "request": 5
             },
             "result": {
-              "managed_type": 18,
+              "managed_type": 22,
               "own": "owned",
               "value": 7
             },
@@ -529,7 +547,7 @@
           ],
           "params": [
             {
-              "managed_type": 18,
+              "managed_type": 22,
               "own": "owned",
               "value": 8
             }
@@ -661,39 +679,19 @@
           ],
           "params": [],
           "term": {
-            "failure": {
+            "fault": {
               "args": [],
               "to": 28
             },
             "normal": {
-              "args": [
-                9
-              ],
+              "args": [],
               "to": 27
             },
-            "op": "materialize",
-            "operation": {
-              "definitions": [
-                {
-                  "managed_type": 12,
-                  "own": "owned",
-                  "value": 9
-                }
-              ],
-              "dst": 9,
-              "op": "load.copy",
-              "own": "owned",
-              "place": 1,
-              "source_site": 4,
-              "span": {
-                "end": 383,
-                "start": 383
-              }
-            },
-            "source_site": 5,
+            "op": "cleanup.dispatch",
+            "source_site": 3,
             "span": {
-              "end": 373,
-              "start": 373
+              "end": 354,
+              "start": 354
             }
           }
         },
@@ -763,9 +761,67 @@
         {
           "id": 27,
           "ops": [],
+          "params": [],
+          "term": {
+            "failure": {
+              "args": [],
+              "to": 30
+            },
+            "normal": {
+              "args": [
+                9
+              ],
+              "to": 29
+            },
+            "op": "materialize",
+            "operation": {
+              "definitions": [
+                {
+                  "managed_type": 16,
+                  "own": "owned",
+                  "value": 9
+                }
+              ],
+              "dst": 9,
+              "op": "load.copy",
+              "own": "owned",
+              "place": 1,
+              "source_site": 4,
+              "span": {
+                "end": 383,
+                "start": 383
+              }
+            },
+            "source_site": 5,
+            "span": {
+              "end": 373,
+              "start": 373
+            }
+          }
+        },
+        {
+          "id": 28,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 20
+            },
+            "op": "goto",
+            "source_site": 3,
+            "span": {
+              "end": 354,
+              "start": 354
+            }
+          }
+        },
+        {
+          "id": 29,
+          "ops": [],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 16,
               "own": "owned",
               "value": 10
             }
@@ -780,7 +836,7 @@
             "error_shape": null,
             "normal": {
               "args": [],
-              "to": 30
+              "to": 32
             },
             "op": "actor.call",
             "operation": {
@@ -798,18 +854,18 @@
             "submission_shapes": null,
             "unwind": {
               "args": [],
-              "to": 31
+              "to": 33
             }
           }
         },
         {
-          "id": 28,
+          "id": 30,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 29
+              "to": 31
             },
             "op": "checked_raise",
             "source_site": 5,
@@ -821,7 +877,7 @@
           }
         },
         {
-          "id": 29,
+          "id": 31,
           "ops": [],
           "params": [],
           "term": {
@@ -838,7 +894,7 @@
           }
         },
         {
-          "id": 30,
+          "id": 32,
           "ops": [
             {
               "dst": null,
@@ -853,7 +909,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 12,
+                  "managed_type": 16,
                   "own": "guaranteed",
                   "value": 11
                 }
@@ -873,7 +929,7 @@
           "term": {
             "cancel": {
               "args": [],
-              "to": 36
+              "to": 38
             },
             "detail": {
               "actor": 0,
@@ -892,12 +948,12 @@
             "op": "suspend",
             "request_shapes": {
               "failure": 3,
-              "message": null,
+              "message": 4,
               "reason": 11,
-              "request": null
+              "request": 5
             },
             "result": {
-              "managed_type": 18,
+              "managed_type": 22,
               "own": "owned",
               "value": 12
             },
@@ -907,7 +963,7 @@
                 "args": [
                   12
                 ],
-                "to": 35
+                "to": 37
               }
             ],
             "source_site": 6,
@@ -917,18 +973,18 @@
             },
             "unwind": {
               "args": [],
-              "to": 37
+              "to": 39
             }
           }
         },
         {
-          "id": 31,
+          "id": 33,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 33
+              "to": 35
             },
             "op": "goto",
             "source_site": 5,
@@ -939,7 +995,7 @@
           }
         },
         {
-          "id": 32,
+          "id": 34,
           "ops": [
             {
               "dst": null,
@@ -959,7 +1015,20 @@
           }
         },
         {
-          "id": 33,
+          "id": 35,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 36
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 36,
           "ops": [],
           "params": [],
           "term": {
@@ -972,20 +1041,7 @@
           }
         },
         {
-          "id": 34,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 32
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 35,
+          "id": 37,
           "ops": [
             {
               "borrow": 11,
@@ -996,7 +1052,7 @@
           ],
           "params": [
             {
-              "managed_type": 18,
+              "managed_type": 22,
               "own": "owned",
               "value": 13
             }
@@ -1004,11 +1060,11 @@
           "term": {
             "fault": {
               "args": [],
-              "to": 39
+              "to": 41
             },
             "normal": {
               "args": [],
-              "to": 38
+              "to": 40
             },
             "op": "cleanup.dispatch",
             "source_site": 6,
@@ -1019,55 +1075,55 @@
           }
         },
         {
-          "id": 36,
-          "ops": [
-            {
-              "borrow": 11,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 20
-            },
-            "op": "goto",
-            "source_site": 6,
-            "span": {
-              "end": 410,
-              "start": 410
-            }
-          }
-        },
-        {
-          "id": 37,
-          "ops": [
-            {
-              "borrow": 11,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 20
-            },
-            "op": "goto",
-            "source_site": 6,
-            "span": {
-              "end": 410,
-              "start": 410
-            }
-          }
-        },
-        {
           "id": 38,
+          "ops": [
+            {
+              "borrow": 11,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 20
+            },
+            "op": "goto",
+            "source_site": 6,
+            "span": {
+              "end": 410,
+              "start": 410
+            }
+          }
+        },
+        {
+          "id": 39,
+          "ops": [
+            {
+              "borrow": 11,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 20
+            },
+            "op": "goto",
+            "source_site": 6,
+            "span": {
+              "end": 410,
+              "start": 410
+            }
+          }
+        },
+        {
+          "id": 40,
           "ops": [],
           "params": [],
           "term": {
@@ -1077,11 +1133,11 @@
                   "args": [
                     14
                   ],
-                  "to": 43
+                  "to": 45
                 },
                 "fields": [
                   {
-                    "managed_type": 3,
+                    "managed_type": 4,
                     "own": "none",
                     "value": 14
                   }
@@ -1093,11 +1149,11 @@
                   "args": [
                     16
                   ],
-                  "to": 44
+                  "to": 46
                 },
                 "fields": [
                   {
-                    "managed_type": 5,
+                    "managed_type": 6,
                     "own": "owned",
                     "value": 16
                   }
@@ -1116,13 +1172,13 @@
           }
         },
         {
-          "id": 39,
+          "id": 41,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 41
+              "to": 43
             },
             "op": "goto",
             "source_site": 6,
@@ -1133,7 +1189,7 @@
           }
         },
         {
-          "id": 40,
+          "id": 42,
           "ops": [
             {
               "dst": null,
@@ -1153,7 +1209,20 @@
           }
         },
         {
-          "id": 41,
+          "id": 43,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 44
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 44,
           "ops": [],
           "params": [],
           "term": {
@@ -1166,24 +1235,11 @@
           }
         },
         {
-          "id": 42,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 40
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 43,
+          "id": 45,
           "ops": [],
           "params": [
             {
-              "managed_type": 3,
+              "managed_type": 4,
               "own": "none",
               "value": 15
             }
@@ -1191,19 +1247,19 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 46
+              "to": 48
             },
             "normal": {
               "args": [
                 18
               ],
-              "to": 45
+              "to": 47
             },
             "op": "materialize",
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 2,
+                  "managed_type": 3,
                   "own": "owned",
                   "value": 18
                 }
@@ -1226,12 +1282,12 @@
           }
         },
         {
-          "id": 44,
+          "id": 46,
           "ops": [
             {
               "definitions": [
                 {
-                  "managed_type": 1,
+                  "managed_type": 2,
                   "own": "none",
                   "value": 20
                 }
@@ -1247,7 +1303,7 @@
           ],
           "params": [
             {
-              "managed_type": 5,
+              "managed_type": 6,
               "own": "owned",
               "value": 17
             }
@@ -1256,7 +1312,7 @@
             "condition": 20,
             "else": {
               "args": [],
-              "to": 49
+              "to": 51
             },
             "op": "branch",
             "source_site": 6,
@@ -1266,16 +1322,16 @@
             },
             "then": {
               "args": [],
-              "to": 48
+              "to": 50
             }
           }
         },
         {
-          "id": 45,
+          "id": 47,
           "ops": [],
           "params": [
             {
-              "managed_type": 2,
+              "managed_type": 3,
               "own": "owned",
               "value": 19
             }
@@ -1285,7 +1341,7 @@
               "args": [
                 19
               ],
-              "to": 59
+              "to": 66
             },
             "op": "goto",
             "source_site": 7,
@@ -1296,13 +1352,13 @@
           }
         },
         {
-          "id": 46,
+          "id": 48,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 47
+              "to": 49
             },
             "op": "checked_raise",
             "source_site": 7,
@@ -1314,7 +1370,7 @@
           }
         },
         {
-          "id": 47,
+          "id": 49,
           "ops": [],
           "params": [],
           "term": {
@@ -1331,7 +1387,7 @@
           }
         },
         {
-          "id": 48,
+          "id": 50,
           "ops": [
             {
               "dst": null,
@@ -1347,19 +1403,19 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 51
+              "to": 53
             },
             "normal": {
               "args": [
                 21
               ],
-              "to": 50
+              "to": 52
             },
             "op": "materialize",
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 2,
+                  "managed_type": 3,
                   "own": "owned",
                   "value": 21
                 }
@@ -1382,25 +1438,25 @@
           }
         },
         {
-          "id": 49,
+          "id": 51,
           "ops": [],
           "params": [],
           "term": {
             "failure": {
               "args": [],
-              "to": 54
+              "to": 56
             },
             "normal": {
               "args": [
                 23
               ],
-              "to": 53
+              "to": 55
             },
             "op": "materialize",
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 2,
+                  "managed_type": 3,
                   "own": "owned",
                   "value": 23
                 }
@@ -1423,11 +1479,11 @@
           }
         },
         {
-          "id": 50,
+          "id": 52,
           "ops": [],
           "params": [
             {
-              "managed_type": 2,
+              "managed_type": 3,
               "own": "owned",
               "value": 22
             }
@@ -1437,7 +1493,7 @@
               "args": [
                 22
               ],
-              "to": 59
+              "to": 66
             },
             "op": "goto",
             "source_site": 8,
@@ -1448,13 +1504,13 @@
           }
         },
         {
-          "id": 51,
+          "id": 53,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 52
+              "to": 54
             },
             "op": "checked_raise",
             "source_site": 8,
@@ -1466,7 +1522,7 @@
           }
         },
         {
-          "id": 52,
+          "id": 54,
           "ops": [],
           "params": [],
           "term": {
@@ -1483,7 +1539,7 @@
           }
         },
         {
-          "id": 53,
+          "id": 55,
           "ops": [
             {
               "dst": null,
@@ -1498,19 +1554,21 @@
           ],
           "params": [
             {
-              "managed_type": 2,
+              "managed_type": 3,
               "own": "owned",
               "value": 24
             }
           ],
           "term": {
-            "edge": {
-              "args": [
-                24
-              ],
-              "to": 59
+            "fault": {
+              "args": [],
+              "to": 62
             },
-            "op": "goto",
+            "normal": {
+              "args": [],
+              "to": 61
+            },
+            "op": "cleanup.dispatch",
             "source_site": 7,
             "span": {
               "end": 472,
@@ -1519,13 +1577,13 @@
           }
         },
         {
-          "id": 54,
+          "id": 56,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 55
+              "to": 57
             },
             "op": "checked_raise",
             "source_site": 7,
@@ -1537,13 +1595,13 @@
           }
         },
         {
-          "id": 55,
+          "id": 57,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 57
+              "to": 59
             },
             "op": "goto",
             "source_site": 7,
@@ -1554,7 +1612,7 @@
           }
         },
         {
-          "id": 56,
+          "id": 58,
           "ops": [
             {
               "dst": null,
@@ -1574,7 +1632,20 @@
           }
         },
         {
-          "id": 57,
+          "id": 59,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 60
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 60,
           "ops": [],
           "params": [],
           "term": {
@@ -1587,24 +1658,93 @@
           }
         },
         {
-          "id": 58,
+          "id": 61,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [
+                24
+              ],
+              "to": 66
+            },
+            "op": "goto",
+            "source_site": 7,
+            "span": {
+              "end": 472,
+              "start": 472
+            }
+          }
+        },
+        {
+          "id": 62,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 56
+              "to": 64
+            },
+            "op": "goto",
+            "source_site": 7,
+            "span": {
+              "end": 472,
+              "start": 472
+            }
+          }
+        },
+        {
+          "id": 63,
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 24
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 19
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 59,
+          "id": 64,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 65
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 65,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 63
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 66,
           "ops": [],
           "params": [
             {
-              "managed_type": 2,
+              "managed_type": 3,
               "own": "owned",
               "value": 25
             }
@@ -1620,7 +1760,7 @@
             "family": 0,
             "normal": {
               "args": [],
-              "to": 60
+              "to": 67
             },
             "op": "runtime.call",
             "releases_contents": false,
@@ -1637,7 +1777,7 @@
           }
         },
         {
-          "id": 60,
+          "id": 67,
           "ops": [
             {
               "dst": null,
@@ -1654,19 +1794,19 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 62
+              "to": 69
             },
             "normal": {
               "args": [
                 26
               ],
-              "to": 61
+              "to": 68
             },
             "op": "materialize",
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 13,
+                  "managed_type": 17,
                   "own": "owned",
                   "value": 26
                 }
@@ -1689,11 +1829,11 @@
           }
         },
         {
-          "id": 61,
+          "id": 68,
           "ops": [],
           "params": [
             {
-              "managed_type": 13,
+              "managed_type": 17,
               "own": "owned",
               "value": 27
             }
@@ -1708,7 +1848,7 @@
             "error_shape": null,
             "normal": {
               "args": [],
-              "to": 64
+              "to": 71
             },
             "op": "actor.call",
             "operation": {
@@ -1726,18 +1866,18 @@
             "submission_shapes": null,
             "unwind": {
               "args": [],
-              "to": 65
+              "to": 72
             }
           }
         },
         {
-          "id": 62,
+          "id": 69,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 63
+              "to": 70
             },
             "op": "checked_raise",
             "source_site": 11,
@@ -1749,7 +1889,7 @@
           }
         },
         {
-          "id": 63,
+          "id": 70,
           "ops": [],
           "params": [],
           "term": {
@@ -1766,12 +1906,12 @@
           }
         },
         {
-          "id": 64,
+          "id": 71,
           "ops": [
             {
               "definitions": [
                 {
-                  "managed_type": 3,
+                  "managed_type": 4,
                   "own": "none",
                   "value": 28
                 }
@@ -1800,19 +1940,19 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 70
+              "to": 77
             },
             "normal": {
               "args": [
                 29
               ],
-              "to": 69
+              "to": 76
             },
             "op": "materialize",
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 13,
+                  "managed_type": 17,
                   "own": "owned",
                   "value": 29
                 }
@@ -1835,13 +1975,13 @@
           }
         },
         {
-          "id": 65,
+          "id": 72,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 67
+              "to": 74
             },
             "op": "goto",
             "source_site": 11,
@@ -1852,7 +1992,7 @@
           }
         },
         {
-          "id": 66,
+          "id": 73,
           "ops": [
             {
               "dst": null,
@@ -1872,37 +2012,37 @@
           }
         },
         {
-          "id": 67,
+          "id": 74,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 68
+              "to": 75
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 68,
+          "id": 75,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 66
+              "to": 73
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 69,
+          "id": 76,
           "ops": [],
           "params": [
             {
-              "managed_type": 13,
+              "managed_type": 17,
               "own": "owned",
               "value": 30
             }
@@ -1919,7 +2059,7 @@
               "args": [
                 31
               ],
-              "to": 72
+              "to": 79
             },
             "op": "actor.call",
             "operation": {
@@ -1928,7 +2068,7 @@
             },
             "request_shapes": null,
             "result": {
-              "managed_type": 23,
+              "managed_type": 27,
               "own": "none",
               "value": 31
             },
@@ -1945,18 +2085,18 @@
             },
             "unwind": {
               "args": [],
-              "to": 73
+              "to": 80
             }
           }
         },
         {
-          "id": 70,
+          "id": 77,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 71
+              "to": 78
             },
             "op": "checked_raise",
             "source_site": 13,
@@ -1968,7 +2108,7 @@
           }
         },
         {
-          "id": 71,
+          "id": 78,
           "ops": [],
           "params": [],
           "term": {
@@ -1985,7 +2125,7 @@
           }
         },
         {
-          "id": 72,
+          "id": 79,
           "ops": [
             {
               "dst": null,
@@ -2000,7 +2140,7 @@
           ],
           "params": [
             {
-              "managed_type": 23,
+              "managed_type": 27,
               "own": "none",
               "value": 32
             }
@@ -2008,7 +2148,7 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 77
+              "to": 84
             },
             "op": "goto",
             "source_site": 13,
@@ -2019,13 +2159,13 @@
           }
         },
         {
-          "id": 73,
+          "id": 80,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 75
+              "to": 82
             },
             "op": "goto",
             "source_site": 13,
@@ -2036,7 +2176,7 @@
           }
         },
         {
-          "id": 74,
+          "id": 81,
           "ops": [
             {
               "dst": null,
@@ -2056,33 +2196,33 @@
           }
         },
         {
-          "id": 75,
+          "id": 82,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 76
+              "to": 83
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 76,
+          "id": 83,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 74
+              "to": 81
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 77,
+          "id": 84,
           "ops": [
             {
               "dst": null,
@@ -2116,12 +2256,12 @@
       "places": [
         {
           "id": 0,
-          "managed_type": 13,
+          "managed_type": 17,
           "origin": "local"
         },
         {
           "id": 1,
-          "managed_type": 12,
+          "managed_type": 16,
           "origin": "local"
         }
       ],
@@ -2179,7 +2319,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 21,
+                  "managed_type": 25,
                   "own": "none",
                   "value": 2
                 }
@@ -2309,12 +2449,12 @@
       "name": "__hew_actor_0_hook_crashed",
       "params": [
         {
-          "managed_type": 4,
+          "managed_type": 5,
           "own": "guaranteed",
           "value": 0
         },
         {
-          "managed_type": 20,
+          "managed_type": 24,
           "own": "owned",
           "value": 1
         }
@@ -2322,7 +2462,7 @@
       "places": [
         {
           "id": 0,
-          "managed_type": 20,
+          "managed_type": 24,
           "origin": "local"
         }
       ],
@@ -2379,7 +2519,7 @@
             "operation": {
               "definitions": [
                 {
-                  "managed_type": 2,
+                  "managed_type": 3,
                   "own": "owned",
                   "value": 1
                 }
@@ -2454,7 +2594,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 2,
+              "managed_type": 3,
               "own": "owned",
               "value": 2
             }
@@ -2581,7 +2721,7 @@
       "name": "__hew_actor_0_Worker__fail",
       "params": [
         {
-          "managed_type": 4,
+          "managed_type": 5,
           "own": "guaranteed",
           "value": 0
         }
@@ -2649,7 +2789,7 @@
             },
             "op": "call",
             "result": {
-              "managed_type": 12,
+              "managed_type": 16,
               "own": "owned",
               "value": 1
             },
@@ -2737,7 +2877,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 16,
               "own": "owned",
               "value": 2
             }
@@ -2802,7 +2942,7 @@
       "name": "__hew_supervisor_0_child_0",
       "params": [
         {
-          "managed_type": 13,
+          "managed_type": 17,
           "own": "owned",
           "value": 0
         }
@@ -2810,7 +2950,7 @@
       "places": [
         {
           "id": 0,
-          "managed_type": 13,
+          "managed_type": 17,
           "origin": "local"
         }
       ],
@@ -2868,7 +3008,7 @@
             },
             "request_shapes": null,
             "result": {
-              "managed_type": 12,
+              "managed_type": 16,
               "own": "owned",
               "value": 0
             },
@@ -2942,7 +3082,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 12,
+              "managed_type": 16,
               "own": "owned",
               "value": 1
             }
@@ -3013,21 +3153,26 @@
     {
       "id": 1,
       "kind": "scalar",
-      "slot_bytes": "1"
+      "slot_bytes": "4"
     },
     {
       "id": 2,
+      "kind": "scalar",
+      "slot_bytes": "1"
+    },
+    {
+      "id": 3,
       "kind": "string",
       "slot_bytes": "8"
     },
     {
-      "id": 3,
+      "id": 4,
       "kind": "scalar",
       "slot_bytes": "0"
     },
     {
       "fields": [],
-      "id": 4,
+      "id": 5,
       "kind": "aggregate",
       "release": [],
       "slot_bytes": "0"
@@ -3035,14 +3180,14 @@
     {
       "cases": [
         [
-          7
+          9
         ],
         [
-          6
+          7
         ],
         [],
         [
-          20
+          24
         ],
         [],
         [],
@@ -3054,7 +3199,7 @@
         [],
         []
       ],
-      "id": 5,
+      "id": 6,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "72",
@@ -3084,7 +3229,7 @@
     },
     {
       "cases": [],
-      "id": 6,
+      "id": 7,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -3094,25 +3239,60 @@
     },
     {
       "fields": [
-        24,
-        6
+        16,
+        1,
+        10
       ],
-      "id": 7,
+      "id": 8,
+      "kind": "aggregate",
+      "release": [
+        2,
+        1,
+        0
+      ],
+      "shape": 4,
+      "slot_bytes": "20"
+    },
+    {
+      "fields": [
+        28,
+        8
+      ],
+      "id": 9,
       "kind": "aggregate",
       "release": [
         1,
         0
       ],
       "shape": 3,
-      "slot_bytes": "16"
+      "slot_bytes": "32"
     },
     {
       "fields": [
-        2,
+        11
+      ],
+      "id": 10,
+      "kind": "aggregate",
+      "release": [
+        0
+      ],
+      "shape": 5,
+      "slot_bytes": "8"
+    },
+    {
+      "children": [],
+      "id": 11,
+      "kind": "provider",
+      "provider": "opaque",
+      "slot_bytes": "8"
+    },
+    {
+      "fields": [
+        3,
         0,
         0
       ],
-      "id": 8,
+      "id": 12,
       "kind": "aggregate",
       "release": [
         2,
@@ -3128,7 +3308,7 @@
         [],
         []
       ],
-      "id": 9,
+      "id": 13,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -3142,11 +3322,11 @@
     },
     {
       "fields": [
-        2,
-        14,
+        3,
+        18,
         0
       ],
-      "id": 10,
+      "id": 14,
       "kind": "aggregate",
       "release": [
         2,
@@ -3177,7 +3357,7 @@
         [],
         []
       ],
-      "id": 11,
+      "id": 15,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -3206,24 +3386,24 @@
     },
     {
       "category": "actor",
-      "id": 12,
+      "id": 16,
       "kind": "handle",
       "slot_bytes": "8"
     },
     {
       "category": "actor",
-      "id": 13,
+      "id": 17,
       "kind": "handle",
       "slot_bytes": "8"
     },
     {
       "cases": [
         [
-          8
+          12
         ],
         []
       ],
-      "id": 14,
+      "id": 18,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "28",
@@ -3239,11 +3419,11 @@
     {
       "cases": [
         [
-          9
+          13
         ],
         []
       ],
-      "id": 15,
+      "id": 19,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
@@ -3259,11 +3439,11 @@
     {
       "cases": [
         [
-          11
+          15
         ],
         []
       ],
-      "id": 16,
+      "id": 20,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
@@ -3279,11 +3459,11 @@
     {
       "cases": [
         [
-          19
+          23
         ],
         []
       ],
-      "id": 17,
+      "id": 21,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
@@ -3299,13 +3479,13 @@
     {
       "cases": [
         [
-          3
+          4
         ],
         [
-          5
+          6
         ]
       ],
-      "id": 18,
+      "id": 22,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "76",
@@ -3321,21 +3501,21 @@
       "slot_bytes": "76"
     },
     {
-      "element": 10,
-      "id": 19,
+      "element": 14,
+      "id": 23,
       "kind": "vector",
       "slot_bytes": "8"
     },
     {
       "fields": [
-        22,
-        16,
-        2,
-        14,
-        17,
-        15
+        26,
+        20,
+        3,
+        18,
+        21,
+        19
       ],
-      "id": 20,
+      "id": 24,
       "kind": "aggregate",
       "release": [
         5,
@@ -3354,7 +3534,7 @@
         [],
         []
       ],
-      "id": 21,
+      "id": 25,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -3376,7 +3556,7 @@
         [],
         []
       ],
-      "id": 22,
+      "id": 26,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -3397,12 +3577,12 @@
         [],
         [],
         [
-          22
+          26
         ],
         [],
         []
       ],
-      "id": 23,
+      "id": 27,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
@@ -3438,7 +3618,7 @@
         [],
         []
       ],
-      "id": 24,
+      "id": 28,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
@@ -3471,7 +3651,11 @@
     "elements": "forward",
     "fields": "reverse"
   },
-  "resources": [],
+  "resources": [
+    {
+      "kind": "actor_request"
+    }
+  ],
   "runtime_families": [
     {
       "detail": {
@@ -3869,7 +4053,7 @@
         }
       ],
       "id": 8,
-      "name": "Result<(), ActorError>",
+      "name": "Result<(), ActorError<Never, _>>",
       "runtime_tags": {
         "ResultErr": 1,
         "ResultOk": 0
@@ -3937,7 +4121,7 @@
         }
       ],
       "id": 9,
-      "name": "ActorError",
+      "name": "ActorError<Never, _>",
       "runtime_tags": {
         "ActorErrorConnectionDropped": 9,
         "ActorErrorDead": 4,

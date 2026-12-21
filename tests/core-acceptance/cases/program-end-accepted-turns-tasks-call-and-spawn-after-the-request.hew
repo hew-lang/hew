@@ -18,7 +18,7 @@ actor Worker {
     }
 }
 
-fn show(answer: Result<i64, ActorError<Never, Never>>) -> string {
+fn show<Req>(answer: Result<i64, ActorError<Never, Req>>) -> string {
     match answer {
         .Ok(value) => f"{value}",
         .Err(error) => f"{error}",

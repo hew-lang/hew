@@ -567,7 +567,7 @@ impl Checker {
                 vec!["omit `+ Clone` to transfer a single owner, or box a cloneable value".to_string()],
             );
         } else if *expected != Ty::Error && *actual != Ty::Error {
-            let help = self.unwrap_mismatch_help(expected, actual);
+            let help = self.mismatch_help(expected, actual);
             self.report_error_with_spelling_suggestions(
                 kind,
                 span,
@@ -579,12 +579,23 @@ impl Checker {
         }
     }
 
-    /// A `Result` or `Option` where its payload was expected: say how to get
-    /// at the payload, since the value cannot be used as one directly.
-    fn unwrap_mismatch_help(&self, expected: &Ty, actual: &Ty) -> Option<String> {
+    /// Explain a missing request type or how to extract an expected payload.
+    fn mismatch_help(&self, expected: &Ty, actual: &Ty) -> Option<String> {
         let expected = self.subst.resolve(expected);
         let actual = self.subst.resolve(actual);
         if let Some((ok, error)) = actual.as_result() {
+            let missing_request = matches!(
+                expected.as_result(),
+                Some((_, Ty::Named { head, args }))
+                    if *head == crate::KnownDecl::ActorError.head()
+                        && args.get(1) == Some(&Ty::never_type())
+            );
+            if missing_request && completion_request(error).is_some() {
+                return Some(format!(
+                    "use `{}` to infer the sealed request returned if admission is refused",
+                    error.user_facing()
+                ));
+            }
             if self.subst.resolve(ok) != expected {
                 return None;
             }
@@ -1634,6 +1645,20 @@ fn type_expr_mentions_self(expr: &TypeExpr) -> bool {
     }
 }
 
+fn completion_request(
+    error: &Ty,
+) -> Option<(crate::NominalHead, crate::actor_delivery::SendPolicy)> {
+    let Ty::Named { head, args } = error else {
+        return None;
+    };
+    if *head != crate::KnownDecl::ActorError.head() {
+        return None;
+    }
+    let (_, payload, policy) = crate::actor_delivery::message_parts(args.get(1)?)?;
+    let (method, ..) = crate::actor_delivery::request_parts(payload)?;
+    Some((method, policy))
+}
+
 /// Render a mismatched pair so the two sides can be told apart.
 ///
 /// A builtin the catalog presents under a bare spelling - the channel endpoints
@@ -1645,6 +1670,21 @@ fn disambiguate_mismatch_labels(expected: &Ty, actual: &Ty) -> (String, String) 
     let actual_label = actual.user_facing().to_string();
     if expected_label != actual_label {
         return (expected_label, actual_label);
+    }
+    // The source spelling hides the sealed request behind an inference
+    // hole. Name its handler when the two holes stand for different calls.
+    let request = |ty: &Ty| {
+        let (method, policy) = completion_request(ty.as_result().map_or(ty, |(_, error)| error))?;
+        let view = match policy {
+            crate::actor_delivery::SendPolicy::Declared => "declared",
+            crate::actor_delivery::SendPolicy::Reject => "rejecting",
+        };
+        Some(format!("{view} request for {}", method.spelling))
+    };
+    if let (Some(left), Some(right)) = (request(expected), request(actual)) {
+        if left != right {
+            return (left, right);
+        }
     }
     let qualify = |ty: &Ty, label: &str| {
         let Ty::Named {

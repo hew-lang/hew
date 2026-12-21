@@ -1191,7 +1191,17 @@ impl Ty {
                         if i > 0 {
                             write!(f, ", ")?;
                         }
-                        arg.render(f, spelling)?;
+                        // A completion request names a private handler protocol.
+                        // Show the inference hole a caller can actually write.
+                        if spelling == Spelling::Source
+                            && *head == crate::KnownDecl::ActorError.head()
+                            && i == 1
+                            && crate::actor_delivery::is_completion_request(arg)
+                        {
+                            f.write_str("_")?;
+                        } else {
+                            arg.render(f, spelling)?;
+                        }
                     }
                     write!(f, ">")?;
                 }
@@ -1538,10 +1548,8 @@ impl Ty {
             .expect("generated builtin enum catalog must contain SendError")
     }
 
-    /// Construct `ActorError<E>` — the error of every completion call on an
-    /// actor handle. `error` is the handler's declared `fails` type and
-    /// `message` the call's sealed message type; both are `Never` when the
-    /// call cannot produce that variant.
+    /// Construct `ActorError<E>` without an addressed request. The handler
+    /// signature determines `E`, and a checked call adds the request type.
     #[must_use]
     pub fn actor_error(error: Ty) -> Ty {
         Self::actor_error_with_request(error, Self::never_type())

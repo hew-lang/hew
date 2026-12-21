@@ -1723,7 +1723,7 @@ pub(crate) fn census() -> Census {
         .filter_map(|live| {
             let pin = crate::lifetime::live_actors::pin_incarnation(live)?;
             let actor = pin.actor();
-            describe(actor, &running)
+            describe(actor, Some(&running))
         })
         .collect();
     actors.sort_by_key(|line| line.id);
@@ -1785,7 +1785,7 @@ fn foreground_work(exclude_periodic: bool) -> bool {
             .any(|live| {
                 crate::lifetime::live_actors::pin_incarnation(live).is_some_and(|pin| {
                     let actor = pin.actor();
-                    let Some(work) = describe(actor, &[]) else {
+                    let Some(work) = describe(actor, None) else {
                         return false;
                     };
                     if !exclude_periodic
@@ -1797,7 +1797,7 @@ fn foreground_work(exclude_periodic: bool) -> bool {
                     // A runnable actor may be resuming an ordinary handler
                     // even when its mailbox contains nothing but ticks.
                     match actor.turn().dispatch() {
-                        DispatchKind::Ordinary => return true,
+                        DispatchKind::Ordinary | DispatchKind::Replied => return true,
                         DispatchKind::Idle
                             if work.queued == 0
                                 || !matches!(work.activity, Some(Activity::Runnable)) =>
@@ -1821,10 +1821,18 @@ fn foreground_work(exclude_periodic: bool) -> bool {
 /// queued messages, or a pending one-shot timer. A suspended turn whose ask
 /// was cancelled no longer holds the program, as the scheduler's drain rule
 /// has it. Nothing a `#[background]` actor does holds it.
-fn describe(actor: &crate::actor::HewActor, running: &[RunningTurn]) -> Option<ActorWork> {
+fn describe(actor: &crate::actor::HewActor, running: Option<&[RunningTurn]>) -> Option<ActorWork> {
     if actor.is_background() {
         return None;
     }
+    // Reports describe handler work. The foreground drain (no worker
+    // snapshot) still accounts for the activation until its worker leaves.
+    // Read the dispatch first: its reset follows the exit from Running.
+    let replied = running.is_some()
+        && matches!(
+            actor.turn().dispatch(),
+            crate::actor_native::wait_graph::DispatchKind::Replied
+        );
     let state = actor.actor_state.load(Ordering::Acquire);
     // A turn parked at a poll has yielded and waits to run again; one that
     // waits in an ordinary function is suspended, as a coroutine would be.
@@ -1833,11 +1841,11 @@ fn describe(actor: &crate::actor::HewActor, running: &[RunningTurn]) -> Option<A
         .as_ref()
         .is_some_and(|native| native.turn.yielded());
     let waiting = crate::turn_wait::turn_waiting(actor);
+    let is_running = state == HewActorState::Running as i32 && !yielded && !waiting && !replied;
     let turn = running
+        .unwrap_or_default()
         .iter()
-        .find(|turn| turn.actor_id == actor.id)
-        .filter(|_| !yielded && !waiting);
-    let is_running = state == HewActorState::Running as i32 && !yielded && !waiting;
+        .find(|turn| is_running && turn.actor_id == actor.id);
     // A runtime-driven turn waits only inside a child's construction, which
     // the report names as its pending restart.
     let suspended = (state == HewActorState::Suspended as i32

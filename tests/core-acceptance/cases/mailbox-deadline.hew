@@ -1,0 +1,40 @@
+import std.stream;
+
+actor Queue {
+    mailbox 1 waiters 1;
+    receive fn hold(entered: Sink<i64>, gate: Stream<i64>) {
+        entered.send(1).expect("entered");
+        gate.recv();
+    }
+    receive fn record(value: i64) {
+        println(value);
+    }
+}
+
+fn main() {
+    let worker = spawn Queue;
+    let inbox = mailbox(worker);
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("started");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    inbox.hold(ready, gate).expect("hold");
+    started.recv();
+    inbox.record(1).expect("queued");
+    scope within 1ms {
+        worker.record(2).expect("must not refuse the first waiter");
+    } handle failure {
+        match failure {
+            .Deadline { message } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    select {
+        first from worker.record(3) => panic("deadline leaked the waiter credit"),
+        second from worker.record(4) => match second {
+            .Err(ActorError.Rejected(failure)) => assert(failure.reason == SendError.Full),
+            _ => panic("expected Full"),
+        }
+    };
+    release.send(1).expect("release");
+    stop(worker);
+    stopped(worker);
+}

@@ -1182,6 +1182,12 @@ pub enum TypeErrorKind {
     InvalidSend,
     /// Operation not supported for this type
     InvalidOperation,
+    /// A mailbox setter received a bound outside its allowed range.
+    MailboxBound,
+    /// An unbounded mailbox has no limits to change.
+    MailboxUnbounded,
+    /// Only the owning actor can change its mailbox limits.
+    MailboxOwner,
     /// A sender may tighten admission only with .Reject.
     SenderAdmission,
     /// A one-shot timer can target only the current actor.
@@ -1878,6 +1884,9 @@ impl TypeErrorKind {
             Self::InvalidSend => "E_NOT_SEND",
             Self::InvalidOperation => "InvalidOperation",
             Self::TimerTarget => "E_TIMER_TARGET",
+            Self::MailboxBound => "E_MAILBOX_BOUND",
+            Self::MailboxUnbounded => "E_MAILBOX_UNBOUNDED",
+            Self::MailboxOwner => "E_MAILBOX_OWNER",
             Self::SenderAdmission => "E_SENDER_ADMISSION",
             Self::TimerWait => "E_TIMER_WAIT",
             Self::StringIndexAssign => "E_STRING_INDEX_ASSIGN",
@@ -2091,6 +2100,9 @@ impl TypeErrorKind {
             }
             Self::InvalidOperation => "Operation or construct is not supported for this type.",
             Self::TimerTarget => "One-shot timer can target only the current actor.",
+            Self::MailboxBound => "A mailbox setter received a bound outside its allowed range.",
+            Self::MailboxUnbounded => "An unbounded mailbox has no limits to change.",
+            Self::MailboxOwner => "Only the owning actor can change its mailbox limits.",
             Self::SenderAdmission => "A sender may tighten admission only with .Reject.",
             Self::TimerWait => "A timer cannot request `.Wait`.",
             Self::StringIndexAssign => "`string` values do not support scalar or range index assignment.",
@@ -2402,6 +2414,9 @@ impl TypeErrorKind {
             Self::InvalidSend,
             Self::InvalidOperation,
             Self::TimerTarget,
+            Self::MailboxBound,
+            Self::MailboxUnbounded,
+            Self::MailboxOwner,
             Self::SenderAdmission,
             Self::TimerWait,
             Self::StringIndexAssign,

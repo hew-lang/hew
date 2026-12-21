@@ -7,5 +7,5 @@ timeout_seconds = 30
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "while the sibling winds down: nothing\nonce it stops: Stopped\nonce it stops: Stopped\nreplacement: Ok(1)\n"
+stdout = "while the sibling winds down: nothing\nonce it stops: Stopped\nonce it stops: Stopped\nreplacement: 1\n"
 exit = 0

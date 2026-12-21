@@ -54,6 +54,8 @@ pub(crate) enum DispatchKind {
     Idle = 0,
     Ordinary,
     Periodic,
+    /// The handler delivered its result. Only the worker's epilogue remains.
+    Replied,
 }
 
 /// One actor's turn, stored inside [`crate::actor::HewActor`].
@@ -207,6 +209,7 @@ impl ActorTurn {
             kind if kind == DispatchKind::Idle as u8 => DispatchKind::Idle,
             kind if kind == DispatchKind::Ordinary as u8 => DispatchKind::Ordinary,
             kind if kind == DispatchKind::Periodic as u8 => DispatchKind::Periodic,
+            kind if kind == DispatchKind::Replied as u8 => DispatchKind::Replied,
             _ => unreachable!("invalid actor dispatch kind"),
         }
     }

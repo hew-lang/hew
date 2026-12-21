@@ -7,5 +7,5 @@ timeout_seconds = 30
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "monitor: Ok(pong)\nmonitored role crashed\nlink: Ok(pong)\nlinked role exited\nreplacement: Ok(pong)\nvacant monitor: Ok(vacant monitor registered)\nvacant link: Ok(vacant role linked)\nafter a clean end: downs=Ok(2) exits=Ok(1)\npool monitor: Ok(pong)\nmonitored role crashed\n"
+stdout = "monitor: pong\nmonitored role crashed\nlink: pong\nlinked role exited\nreplacement: pong\nvacant monitor: vacant monitor registered\nvacant link: vacant role linked\nafter a clean end: downs=2 exits=1\npool monitor: pong\nmonitored role crashed\n"
 exit = 0

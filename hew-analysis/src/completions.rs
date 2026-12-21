@@ -2672,10 +2672,15 @@ fn main() {
         let tc = type_check(&source.replace(CURSOR, ""));
         assert!(tc.errors.is_empty(), "{:?}", tc.errors);
         let items = items_at_cursor(source, Some(&tc));
-        let to = detail_of(&items, "to");
-        assert!(to.starts_with("fn to(actor: _) -> Result<string, "), "{to}");
-        assert!(to.contains("Message<_, "), "{to}");
-        assert!(detail_of(&items, "retry").contains("Message<Worker, "));
+        // Both signatures show the source spelling for the sealed request.
+        assert_eq!(
+            detail_of(&items, "to"),
+            "fn to(actor: _) -> Result<string, ActorError<Never, _>>"
+        );
+        assert_eq!(
+            detail_of(&items, "retry"),
+            "fn retry() -> Result<string, ActorError<Never, _>>"
+        );
     }
 
     /// A written `.to(actor)` shows the checker's signature for that

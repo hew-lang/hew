@@ -134,6 +134,25 @@ unsafe impl Send for HewReplyChannel {}
 // SAFETY: Concurrent access is synchronized through atomics + condvar.
 unsafe impl Sync for HewReplyChannel {}
 
+impl HewReplyChannel {
+    pub(crate) fn park_ask(&self, registration: crate::mailbox::ParkedAsk) -> bool {
+        let mut owner = self.native.lock_or_recover();
+        if self.cancelled.load(Ordering::Acquire) {
+            return false;
+        }
+        owner.parked = Some(registration);
+        true
+    }
+
+    fn cancel_parked_ask(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        let registration = self.native.lock_or_recover().parked.take();
+        if let Some(registration) = registration {
+            registration.cancel();
+        }
+    }
+}
+
 impl std::fmt::Debug for HewReplyChannel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HewReplyChannel")
@@ -417,7 +436,7 @@ pub unsafe extern "C" fn hew_reply_channel_cancel_cleanup(source: *mut c_void, _
     }
     // SAFETY: await-cancel source contract supplies a live channel reference.
     unsafe {
-        (*ch).cancelled.store(true, Ordering::Release);
+        (*ch).cancel_parked_ask();
         let guard = (*ch).lock.lock_or_recover();
         (*ch).cond.notify_one();
         drop(guard);
@@ -1102,7 +1121,7 @@ pub unsafe extern "C" fn hew_reply_channel_cancel(ch: *mut HewReplyChannel) {
     }
     // SAFETY: Caller guarantees `ch` is valid while cancellation is recorded.
     unsafe {
-        (*ch).cancelled.store(true, Ordering::Release);
+        (*ch).cancel_parked_ask();
         let waker = (*ch).native.lock_or_recover().waker.take();
         drop(waker);
         native::wake_publishers(ch);
@@ -1126,7 +1145,7 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_publish_cancelled(ch: *mut Hew
     // SAFETY: caller guarantees the live sender reference and single writer.
     unsafe {
         crate::execution_context::mark_current_reply_channel_consumed(ch.cast());
-        (*ch).cancelled.store(true, Ordering::Release);
+        (*ch).cancel_parked_ask();
         publish_reply_from_sender_ref(ch, ptr::null_mut(), 0);
     }
 }

@@ -693,7 +693,6 @@ jobs:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
       XTASK_BIN: ${{ github.workspace }}/target/debug/xtask
       HEW_XTASK_BIN: ${{ github.workspace }}/target/debug/xtask
-      NEXTEST_PARTITION_MODE: count
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -734,6 +733,8 @@ jobs:
       - name: Install compiled Hew artefacts
         id: native_bundle
         run: bash scripts/ci-install-compiled-hew.sh "${{ runner.temp }}/compiled-hew-download/compiled-hew-linux.tar.gz"
+      # Use the Makefile's hash partitioning. Counting every fourth test
+      # puts all 64 Wasmtime O2 batches on the same runner.
       - name: Run workspace test partition with ratchet accounting
         run: make -o test-artifacts test NEXTEST_PARTITION="${{ matrix.shard }}/4"
       - name: Run C ABI crate tests

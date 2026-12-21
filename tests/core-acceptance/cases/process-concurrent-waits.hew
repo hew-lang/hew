@@ -37,7 +37,7 @@ fn main() {
     fs.write(flag, "go").expect("flag written");
     println("flag written");
     var exited = 0;
-    for result in await tasks {
+    for result in (await tasks).into_iter() {
         if result.expect("waiter answers") {
             exited = exited + 1;
         }

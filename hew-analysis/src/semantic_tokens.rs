@@ -823,6 +823,8 @@ fn take(consume owned: string, consume: i64) -> i64 {
     let consume = 1;
     let handle = 2;
     let err = 3;
+    let waiters = 4;
+    let unbounded = 5;
     let r = work() handle e { 0 };
     consume + handle + err
 }
@@ -846,13 +848,11 @@ fn work() -> i64 fails string { return error "no"; }
         assert!(!keyword("err", 1), "binding named err");
         assert!(!keyword("send", 1), "binding named send");
         assert!(!keyword("nowait", 0), "binding named nowait");
+        assert!(!keyword("waiters", 0), "binding named waiters");
+        assert!(!keyword("unbounded", 0), "binding named unbounded");
     }
 
-    /// Every word in the contextual table is promoted at a site the parser
-    /// reads, and nothing outside the lexer and contextual tables is.
-    #[test]
-    fn every_contextual_site_the_parser_reads_is_a_keyword() {
-        let source = r#"
+    const CONTEXTUAL_SITES: &str = r#"
 import std.restart;
 
 type Slot { private value: i64; }
@@ -867,7 +867,12 @@ actor Counter {
 }
 
 actor Bounded {
-    mailbox 4 overflow block;
+    mailbox 4 waiters 2 overflow block;
+    receive fn go() {}
+}
+
+actor Unbounded {
+    mailbox unbounded;
     receive fn go() {}
 }
 
@@ -943,6 +948,12 @@ fn pick(rx: Stream<i64>) -> i64 {
     r
 }
 "#;
+
+    /// Every word in the contextual table is promoted at a site the parser
+    /// reads, and nothing outside the lexer and contextual tables is.
+    #[test]
+    fn every_contextual_site_the_parser_reads_is_a_keyword() {
+        let source = CONTEXTUAL_SITES;
         let parsed = hew_parser::parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         let tokens = build_semantic_tokens_with_analysis(source, &parsed, None);

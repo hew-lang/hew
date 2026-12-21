@@ -592,7 +592,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   filter-event and cancellable lookup ABI replacing
   `hew_node_name_{register,unregister,whereis}`,
   `hew_node_api_lookup_location_string` and `hew_node_api_unregister`.
-  Upgrade distributed peers together on wire version 15.
+  Wire version 15 gains control kinds `CTRL_LOOKUP_REQUEST` (17),
+  `CTRL_LOOKUP_RESULT` (18) and `CTRL_LOOKUP_RELEASE` (19), gated by feature
+  flag `HEW_FEATURE_LOOKUP` (`1 << 9`); upgrade distributed peers together to
+  negotiate remote lookups.
 
 ## Hew 0.14.0
 

@@ -78,6 +78,14 @@
 
 ### Changed (breaking)
 
+- Reserve `with`, `MetaKey`, `TraceContext`, `TraceId` and `SpanId`.
+  Experimental `with (TENANT: id) { store.read() }` attaches metadata to
+  lexical actor calls. Forks, closures and inline generators capture the
+  bindings. Supervisor and actor interceptors read `call.meta(TENANT)`,
+  `deadline_remaining()` and `call.trace()`. Exceeding 256 keys or 1 MiB
+  of encoded values traps with `TrapKind.MetadataLimit`. Rebuild for the
+  changed native ABI and upgrade peers together for the extended wire
+  version 15 envelope (keys 9 and 10).
 - Interceptors may wait only through `call.proceed()`
   (`E_INTERCEPT_WAIT`). Inside an interceptor, a one-way `.Reject`
   submission reports acceptance or returns the unaccepted request at once.

@@ -295,6 +295,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   `Uncertain` after detachment, DNS and network operations report
   `NetError.TimedOut`, and TCP sends report `SendError.WriteTimedOut(n)`
   with the committed prefix.
+- `with` is now a keyword for experimental `with (k: v, ...) { ... }`
+  metadata scopes. Rename identifiers such as `fn with` and `let with`
+  (`E_RESERVED_NAME`). Rename declarations that collide with the protected
+  prelude types `MetaKey`, `TraceContext`, `TraceId` or `SpanId`
+  (`E_PRELUDE_DECL_COLLISION`).
+- `TrapKind` gains `MetadataLimit`. Handle it when matching trap kinds.
 
 ### Behaviour changes
 
@@ -432,6 +438,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   non-suspending `deadline_remaining()`. A claimed handler keeps running
   after the incoming deadline, but subsequent typed I/O fails. One-way
   handlers inherit no sender deadline after admission.
+- A `with` binding that leaves more than 256 distinct keys or more than
+  1 MiB of CBOR-encoded values in total traps with `TrapKind.MetadataLimit`
+  before the block runs. Reduce the bindings or pass larger data in the
+  request. The limits apply to local and remote calls alike.
+- With trace recording disabled, relays forward the incoming identifiers
+  unchanged. Use `call.trace()` for the sender's identifiers and
+  `@trace_span` for the receiving span.
 
 ### Native, ABI and wire changes
 
@@ -617,6 +630,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   `CTRL_LOOKUP_RESULT` (18) and `CTRL_LOOKUP_RELEASE` (19), gated by feature
   flag `HEW_FEATURE_LOOKUP` (`1 << 9`); upgrade distributed peers together to
   negotiate remote lookups.
+- Wire version 15 envelopes now also carry ordered metadata entries at key 9
+  and the sender's trace context at key 10. A receiver refuses a known key
+  with an incompatible schema or malformed value before delivery. Upgrade
+  peers together. Rebuild native and WASI callers for the changed sender,
+  message, invocation, stream and timer interfaces. Regenerate sandbox
+  packages to carry lexical snapshots.
 
 ## Hew 0.14.0
 

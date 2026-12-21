@@ -1068,9 +1068,8 @@ Two declarations with the same value type identify distinct keys. An imported
 key such as `auth.REGION` keeps its identity. Incompatible schemas for the
 same declaration are rejected.
 
-Both `with TENANT: t, auth.REGION: r { store.read() }` and
-`with (TENANT: t, auth.REGION: r) { store.read() }` evaluate the values
-once in written order and produce the block's result. Binding a key twice
+`with (TENANT: t, auth.REGION: r) { store.read() }` evaluates the values
+once in written order and produces the block's result. Binding a key twice
 in one list is an error. An inner `with` may override a key for its block.
 Leaving the block restores the enclosing bindings.
 
@@ -11206,16 +11205,14 @@ do not establish separate language variants when an implementation lags.
 ### Metadata scopes (experimental, §1.2 and §2.1.4)
 
 ```ebnf
-with_expression = "with", (bindings | "(", bindings, [","], ")"), block ;
+with_expression = "with", "(", bindings, [","], ")", block ;
 bindings        = meta_binding, { ",", meta_binding } ;
 meta_binding    = identifier, { ".", identifier }, ":", expression ;
 ```
 
 A `with` expression can stand alone as a statement ending at the closing
-brace. In a bare binding list the opening brace starts the body, as in
-an `if` condition. Enclose a record literal in parentheses there, or
-parenthesize the binding list. Both forms share one expression node.
-`hew fmt` preserves the choice of delimiters.
+brace. The parenthesized binding list admits any expression as a value,
+including record literals.
 
 ### Member terminators and list separators
 
@@ -12748,7 +12745,6 @@ A row is removed when the toolchain enforces its rule.
 | Rule | Section | Current behaviour |
 | --- | --- | --- |
 | Packages on different editions depend on each other | [Editions and release alignment](#editions-and-release-alignment) | Only edition 2026 exists, so no build mixes editions yet. |
-| An interceptor reads the incoming deadline, the trace context and caller-set metadata under typed `MetaKey<T>` keys | [§2.1.4](#214-actor-interceptors) | A call exposes only the request, the handler name and the caller; `MetaKey` does not exist and no metadata travels with a call. |
 | A borrowed-resource blocking call has its own attribute, exclusive borrow and thread pool | [§3.9.1](#391-extern-function-declaration) | No such form exists; `#[offload]` refuses `#[opaque]` handles. |
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"

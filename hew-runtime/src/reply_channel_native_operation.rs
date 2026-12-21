@@ -113,6 +113,14 @@ impl HewNativeReply {
                 (*channel).payload_owned.store(true, Ordering::Release);
             }
             (*channel).value_size = size;
+            // A caller can observe readiness without waiting for the wake.
+            // End the reported turn first, while retaining worker ownership
+            // until the adapter and its activation finish.
+            if let Some(actor) = crate::turn_wait::turn_actor() {
+                actor
+                    .turn()
+                    .set_dispatch(crate::actor_native::wait_graph::DispatchKind::Replied);
+            }
             (*channel).ready.store(true, Ordering::Release);
         }
         self.taken = true;
@@ -521,6 +529,73 @@ mod tests {
         managed: &raw const CHANNEL_MANAGED,
         ..PAYLOAD_LAYOUT
     };
+
+    /// Keep the activation on its worker across publication. The caller can
+    /// already have returned from main while the adapter still owns its frame.
+    #[test]
+    fn a_delivered_reply_ends_the_reported_handler_before_worker_release() {
+        use crate::actor_native::wait_graph::DispatchKind;
+        use crate::internal::types::HewActorState;
+        use crate::test_actor::{stub_actor, TrackedTestActor};
+
+        let _runtime = crate::runtime_test_guard();
+        let mut actor = stub_actor();
+        actor.native = Some(crate::actor_native::NativeActor::default());
+        let actor = TrackedTestActor::install(actor);
+        actor
+            .actor_state
+            .store(HewActorState::Running as i32, Ordering::Release);
+        actor.turn().set_dispatch(DispatchKind::Ordinary);
+        let (ready, wake) = Readiness::new();
+        // SAFETY: the fixture pins the actor, both channel references and
+        // the checked invocation until the adapter and receiver finish.
+        unsafe {
+            let channel = super::super::hew_reply_channel_new_native(
+                wake.descriptor(),
+                None,
+                None,
+                &raw const SCALAR,
+            );
+            super::super::super::hew_reply_channel_retain(channel);
+            let _context = TestExecutionContext::install(HewExecutionContext {
+                actor: actor.ptr(),
+                actor_id: actor.id,
+                reply_channel: channel.cast(),
+                ..HewExecutionContext::default()
+            });
+            let parent = crate::actor_native::hew_actor_coro_state_new();
+            let mut value = 42_u64;
+            let mut status = -1;
+            let reply = hew_actor_reply_start_native(
+                (&raw mut value).cast(),
+                &raw const SCALAR,
+                parent,
+                &raw mut status,
+            );
+            assert!(!reply.is_null());
+            assert!(crate::program_end::census()
+                .actors
+                .iter()
+                .any(|a| a.id == actor.id && a.running));
+            assert_eq!(
+                hew_actor_reply_poll_native(reply, parent),
+                CoroStatus::Complete as i32
+            );
+            assert!(ready.take_ready());
+            let mut output = 0_u64;
+            assert_eq!(
+                super::super::hew_reply_channel_poll_native(channel, 8, (&raw mut output).cast()),
+                0
+            );
+            assert_eq!(output, value);
+            let work = crate::program_end::census();
+            assert!(hew_actor_reply_take_cleanup_native(reply).is_null());
+            hew_actor_reply_free_native(reply);
+            super::super::super::hew_reply_channel_free(channel);
+            crate::actor_native::hew_actor_coro_finish(parent, ptr::null_mut());
+            assert!(!work.actors.iter().any(|a| a.id == actor.id), "{work:?}");
+        }
+    }
 
     #[test]
     fn publication_waits_for_receiver_transfer_and_uses_its_new_account() {

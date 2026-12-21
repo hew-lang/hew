@@ -598,10 +598,14 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
     #[cfg(test)]
     run_activate_post_cas_hook(actor);
 
+    // Keep the last dispatch kind until the actor leaves Running. In
+    // particular, a delivered reply must stay visible through bookkeeping
+    // between messages. A fresh dispatch replaces it before entering user code.
+    let _turn = DispatchTurn(a);
+
     // A live parked continuation means this activation is a resume rather
     // than a fresh dispatch.
     if crate::coro_exec::has_live_parked_cont(a) {
-        let _turn = DispatchTurn(a);
         // Out-of-band stop, checked before the resume so a stopping actor never
         // runs more user code. The loop-top check below is not reached here.
         // SAFETY: mailbox pointer is valid for the lifetime of the actor.
@@ -769,7 +773,6 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 // SAFETY: this worker owns the live envelope. Borrow only the
                 // timer, since the node itself is embedded in the envelope.
                 let timer = unsafe { (*msg_ref.envelope).timer.take() };
-                let _turn = DispatchTurn(a);
                 a.turn().set_dispatch(match timer.as_deref() {
                     Some(crate::timer_actor::TimerDelivery::Periodic(_)) => DispatchKind::Periodic,
                     _ => DispatchKind::Ordinary,

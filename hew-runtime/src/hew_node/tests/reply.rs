@@ -780,6 +780,22 @@ fn reply_table_fail_connection_only_wakes_matching_waiters() {
     );
 }
 
+/// Dispatch of the `tests.Backpressure` actor type. The codec registry binds
+/// one service contract to each dispatch for the life of the process, so this
+/// type cannot share `test_dispatch()`, which other tests bind to
+/// `tests.Counter`. No backpressure actor runs; the distinct body also keeps
+/// function merging from giving it another dispatch's address.
+unsafe extern "C-unwind" fn backpressure_dispatch(
+    _ctx: *mut crate::execution_context::HewExecutionContext,
+    _state: *mut c_void,
+    _msg_type: i32,
+    _data: *mut c_void,
+    _size: usize,
+    _borrow_mode: i32,
+) -> *mut c_void {
+    unreachable!("no tests.Backpressure actor receives messages")
+}
+
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -810,7 +826,8 @@ fn remote_call_setup_expiry_and_cancel_do_not_wait_for_a_blocked_sender() {
             connection::first_active_connection_for_test(manager, 741),
         )
     };
-    register_test_u32_codec(test_dispatch(), 7, c"tests.Backpressure.request");
+    let dispatch = dispatch_key(backpressure_dispatch) as usize;
+    register_test_u32_codec(dispatch as *const c_void, 7, c"tests.Backpressure.request");
     let mut completed = Vec::new();
     for action in ["setup", "expiry", "cancel"] {
         let (entered, held) = std::sync::mpsc::channel();
@@ -843,7 +860,7 @@ fn remote_call_setup_expiry_and_cancel_do_not_wait_for_a_blocked_sender() {
                     unsafe {
                         remote_call::start_granted_call(
                             Ok((target, 1)),
-                            test_dispatch(),
+                            dispatch as *const c_void,
                             7,
                             ptr::null_mut(),
                             0,
@@ -865,6 +882,7 @@ fn remote_call_setup_expiry_and_cancel_do_not_wait_for_a_blocked_sender() {
                             *route = remote_call::WireEscape::new(pending, target, publication);
                         }
                         (*call).deadline = crate::request_deadline::RequestDeadline::from_raw(0);
+                        (*call).dispatch = dispatch as *const c_void;
                     }
                     call
                 };

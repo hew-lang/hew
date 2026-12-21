@@ -1,5 +1,5 @@
 // A supervised role derives the same admission as a directly spawned handle:
-// `mailbox(rack.slow)` reads `Slow`'s own `overflow fail` declaration through
+// `mailbox(rack.slow)` reads `Slow`'s own `overflow: fail;` declaration through
 // the role. The sender is itself an actor handler: with one worker, that
 // handler occupies the only thread that could activate Slow, so the
 // capacity-one queue cannot drain between the two submissions.

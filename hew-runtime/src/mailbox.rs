@@ -1534,7 +1534,7 @@ fn next_blocked_sender_id() -> BlockedSenderId {
     NEXT_BLOCKED_SENDER_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-/// One producer continuation parked by a full `overflow block` mailbox. The
+/// One producer continuation parked by a full `overflow: block;` mailbox. The
 /// mailbox owns the copied node and one retained read-slot ref until admission,
 /// cancellation, or close wins the registration race.
 #[derive(Debug)]

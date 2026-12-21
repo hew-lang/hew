@@ -2261,7 +2261,7 @@ fn main() {
 "#;
     for (overflow, handled) in [
         ("fail", "full\n1\n"),
-        ("coalesce(value) fallback fail", "full\n1\n"),
+        ("coalesce(value); fallback: fail", "full\n1\n"),
         ("drop_old", "accepted\n2\n"),
         ("drop_new", "discarded\n1\n"),
     ] {

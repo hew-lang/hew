@@ -93,7 +93,7 @@ pub unsafe extern "C" fn hew_actor_send_by_id(
     HewError::ErrActorStopped as i32
 }
 
-/// Cooperatively send to a bounded `overflow block` mailbox.
+/// Cooperatively send to a bounded `overflow: block;` mailbox.
 ///
 /// Returns `0` after registering the copied message and parked producer, `1`
 /// when the message was admitted immediately, or a negative [`HewError`] when

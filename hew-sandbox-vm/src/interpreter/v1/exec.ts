@@ -7149,6 +7149,7 @@ class ExecutorV1 {
             const fault: Fault = {
               kind: "panic",
               message: "invalid mailbox limits",
+              actorSendFailed: true,
             };
             this.running = false;
             this.closeValueAsync(

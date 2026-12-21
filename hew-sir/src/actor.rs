@@ -135,7 +135,7 @@ pub enum SemActorOverflow {
 
 /// How a coalescing mailbox admits a message whose key is not already queued.
 /// `block` is refused at check time: cooperative backpressure is the top-level
-/// `overflow block` policy.
+/// `overflow: block;` policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SemCoalesceFallback {
     DropNew,

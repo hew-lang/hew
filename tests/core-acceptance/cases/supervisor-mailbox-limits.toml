@@ -1,0 +1,12 @@
+[[case]]
+id = "supervisor-mailbox-limits"
+intent = "Evaluate both children set bounds and each member’s own queue limits, including a later start."
+source = "cases/supervisor-mailbox-limits.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "2\n3\nfull\n"
+exit = 0

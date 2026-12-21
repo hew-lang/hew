@@ -318,7 +318,7 @@ impl Checker {
         }
     }
 
-    /// Validate `mailbox N overflow coalesce(key)`: the key must name a
+    /// Validate `overflow: coalesce(key);`: the key must name a
     /// receive parameter, and every handler declaring it must project to a
     /// mailbox key. A handler without the parameter never merges, so it needs
     /// no annotation.

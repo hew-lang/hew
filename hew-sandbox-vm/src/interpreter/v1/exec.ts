@@ -5198,7 +5198,10 @@ class ExecutorV1 {
                 term.detail.result_resource,
               ),
             () => {
-              act.context.fileError = { kind: 4, message: "I/O timed out" };
+              act.context.fileError = {
+                role: "IoErrorTimedOut",
+                message: "I/O timed out",
+              };
               return this.directories.failedIo(
                 operation,
                 term.detail.result_resource,
@@ -5246,7 +5249,10 @@ class ExecutorV1 {
           throw new Error(`unknown native I/O handler ${String(exhaustive)}`);
         }
         if (this.ioDeadline(act) <= this.trace.virtualTimeMs) {
-          act.context.fileError = { kind: 4, message: "I/O timed out" };
+          act.context.fileError = {
+            role: "IoErrorTimedOut",
+            message: "I/O timed out",
+          };
           this.park(act, term)(bytesValue([]));
           return;
         }

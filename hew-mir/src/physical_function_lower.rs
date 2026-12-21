@@ -663,6 +663,41 @@ impl FunctionLowerer<'_> {
         })
     }
 
+    pub(super) fn nonwaiting_application(
+        &self,
+        term: &SemTerminator,
+    ) -> Result<Option<super::NonwaitingApplication>, PhysicalError> {
+        use super::NonwaitingApplication;
+        Ok(match term {
+            SemTerminator::Call {
+                id, callee, args, ..
+            } if self.module.nonwaiting_applications.contains(&(
+                self.function.callable,
+                *id,
+                *callee,
+            )) =>
+            {
+                Some(NonwaitingApplication::Direct(
+                    *callee,
+                    self.argument_transfers(args)?,
+                ))
+            }
+            SemTerminator::DynCall {
+                effect: hew_types::check::SlotEffect::Plain,
+                signature,
+                method,
+                receiver,
+                args,
+                ..
+            } if signature.has_transparent_callback() => Some(NonwaitingApplication::Dynamic(
+                *method,
+                self.dyn_receiver(receiver)?.0,
+                self.argument_transfers(args)?,
+            )),
+            _ => None,
+        })
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "keep the exhaustive semantic-to-physical terminator mapping together"
@@ -670,6 +705,7 @@ impl FunctionLowerer<'_> {
     pub(crate) fn lower_terminator(
         &self,
         block: &hew_sir::SemBlock,
+        nonwaiting_application: bool,
     ) -> Result<PhysicalTerminator, PhysicalError> {
         match &block.terminator {
             SemTerminator::Materialize {
@@ -748,7 +784,6 @@ impl FunctionLowerer<'_> {
             } => self.lower_variant_switch(*shape, scrutinee, arms),
             checked @ SemTerminator::CheckedBinary { .. } => self.lower_checked_binary(checked),
             SemTerminator::Call {
-                id,
                 callee,
                 args,
                 result,
@@ -757,11 +792,7 @@ impl FunctionLowerer<'_> {
                 handback,
                 ..
             } => Ok(PhysicalTerminator::Call {
-                nonwaiting_application: self.module.nonwaiting_applications.contains(&(
-                    self.function.callable,
-                    *id,
-                    *callee,
-                )),
+                nonwaiting_application,
                 handback: handback
                     .as_ref()
                     .map(|handback| self.value(handback.id))
@@ -892,7 +923,9 @@ impl FunctionLowerer<'_> {
                 },
             }),
             call @ SemTerminator::IndirectCall { .. } => self.lower_indirect_call(call),
-            call @ SemTerminator::DynCall { .. } => self.lower_dyn_call(call),
+            call @ SemTerminator::DynCall { .. } => {
+                self.lower_dyn_call(call, nonwaiting_application)
+            }
             SemTerminator::ValueCall {
                 ty,
                 capability,

@@ -262,6 +262,7 @@ fn lower_physical_with_inventory(
     // table holds exactly the types this module renders.
     let structural = std::cell::RefCell::new(structural::StructuralGlue::default());
     let mut owner_sites = BTreeMap::new();
+    let mut nonwaiting = BTreeMap::new();
     let functions = module
         .functions
         .iter()
@@ -280,6 +281,7 @@ fn lower_physical_with_inventory(
                 &resumable_methods,
                 resumable.contains(&function.callable),
                 semantic.polled_entries.contains(&function.callable),
+                &mut nonwaiting,
             )?;
             if let Some(attribution) = attribution {
                 debug.functions.insert(function.callable, attribution);
@@ -394,6 +396,7 @@ fn lower_physical_with_inventory(
         .collect::<Result<Vec<_>, PhysicalError>>()?;
 
     let mut physical = PhysicalModule {
+        nonwaiting,
         c_abi: module.c_abi.clone(),
         coverage: module.coverage.clone(),
         releases: ReleaseEffects::default(),
@@ -1237,7 +1240,7 @@ pub(crate) struct FunctionLowerer<'a> {
     clippy::too_many_arguments,
     reason = "one lowering pass allocates every verified SIR value, place, and variant-arm payload before lowering CFG bodies"
 )]
-pub(crate) fn lower_function(
+fn lower_function(
     module: &SemModule,
     target: &PhysicalTarget,
     function: &SemFunction,
@@ -1248,6 +1251,7 @@ pub(crate) fn lower_function(
     resumable_methods: &BTreeSet<hew_types::DefId>,
     is_resumable: bool,
     polls_entry: bool,
+    nonwaiting: &mut super::NonwaitingApplications,
 ) -> Result<
     (
         PhysicalFunction,
@@ -1603,7 +1607,11 @@ pub(crate) fn lower_function(
                 // last op, the position codegen reaches it at.
                 sites.insert((block.id, index_key(ops.len())), offset);
             }
-            let terminator = lowerer.lower_terminator(block)?;
+            let proof = lowerer.nonwaiting_application(&block.terminator)?;
+            let terminator = lowerer.lower_terminator(block, proof.is_some())?;
+            if let Some(proof) = proof {
+                nonwaiting.insert((function.callable, block.id), proof);
+            }
             Ok(PhysicalBlock {
                 id: block.id,
                 arguments,

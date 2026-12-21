@@ -948,6 +948,45 @@ pub(crate) fn verify_terminator(
     block: &PhysicalBlock,
 ) -> Result<(), PhysicalError> {
     let terminator = &block.terminator;
+    let proof = module.nonwaiting.get(&(function.callable, block.id));
+    let valid = match (terminator, proof) {
+        (
+            PhysicalTerminator::Call {
+                nonwaiting_application: true,
+                callee,
+                args,
+                ..
+            },
+            Some(super::NonwaitingApplication::Direct(target, inputs)),
+        ) => callee == target && args == inputs,
+        (
+            PhysicalTerminator::DynCall {
+                nonwaiting_application: true,
+                method,
+                receiver,
+                args,
+                ..
+            },
+            Some(super::NonwaitingApplication::Dynamic(target, object, inputs)),
+        ) => method == target && receiver == object && args == inputs,
+        (
+            PhysicalTerminator::Call {
+                nonwaiting_application: true,
+                ..
+            }
+            | PhysicalTerminator::DynCall {
+                nonwaiting_application: true,
+                ..
+            },
+            _,
+        ) => false,
+        (_, evidence) => evidence.is_none(),
+    };
+    if !valid {
+        return Err(PhysicalError::new(
+            "physical nonwaiting application differs from its checked call",
+        ));
+    }
     let is_entry = block.id == function.entry;
     let slot = |id: StorageId| {
         function
@@ -2083,7 +2122,11 @@ pub(crate) fn verify_terminator(
                         | ResolvedTy::F64
                         | ResolvedTy::Pointer { .. } => true,
                         // An `#[opaque]` handle is one pointer.
-                        ResolvedTy::Named { .. } => module
+                        ResolvedTy::Named {
+                            head: hew_types::TypeHead::Nominal(_) | hew_types::TypeHead::Param(_),
+                            is_opaque: true,
+                            ..
+                        } => module
                             .target
                             .layout(ty)
                             .is_some_and(|layout| layout.repr == PhysicalRepr::Pointer),

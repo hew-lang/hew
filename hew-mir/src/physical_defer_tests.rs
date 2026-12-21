@@ -313,3 +313,111 @@ fn physical_defer_verifies_a_compiler_made_park_around_a_failing_body() {
     block(function, body.0).terminator = PhysicalTerminator::PropagateFault { handback: None };
     refuses(&escaping, "physical defer body escapes its matching finish");
 }
+
+#[test]
+fn physical_defer_rejects_an_unproved_nonwaiting_call() {
+    let mut physical = module(false);
+    let PhysicalTerminator::Call {
+        nonwaiting_application,
+        ..
+    } = &mut block(probe(&mut physical), 5).terminator
+    else {
+        unreachable!()
+    };
+    *nonwaiting_application = true;
+    refuses(&physical, "nonwaiting application differs");
+}
+
+#[test]
+fn physical_defer_refuses_waits_even_when_their_edges_stay_in_the_region() {
+    use hew_types::runtime_call::{AsyncIoOp, SemaphoreOp, ServiceOp};
+
+    let mut physical = module(false);
+    let function = probe(&mut physical);
+    let id = function.callable;
+    let PhysicalTerminator::Call {
+        unwind: Some(edge), ..
+    } = block(function, 5).terminator.clone()
+    else {
+        unreachable!()
+    };
+    let result = StorageId(0);
+    for wait in [
+        PhysicalTerminator::NativeIo {
+            operation: AsyncIoOp::StdinReadLine,
+            args: vec![],
+            result,
+            normal: edge.clone(),
+            cancel: edge.clone(),
+            unwind: edge.clone(),
+        },
+        PhysicalTerminator::Offload {
+            function: hew_sir::OffloadId(0),
+            args: vec![],
+            result: None,
+            normal: edge.clone(),
+            cancel: edge.clone(),
+            unwind: edge.clone(),
+        },
+        PhysicalTerminator::SemaphoreAcquire {
+            operation: SemaphoreOp::Acquire,
+            args: vec![],
+            result,
+            normal: edge.clone(),
+            cancel: edge.clone(),
+            unwind: edge.clone(),
+        },
+        PhysicalTerminator::ServiceAcquire {
+            actor: ActorId(0),
+            operation: ServiceOp::Lookup,
+            args: vec![],
+            result,
+            normal: edge.clone(),
+            cancel: edge.clone(),
+            unwind: edge.clone(),
+        },
+        PhysicalTerminator::ActorCall {
+            operation: ActorOperation::AwaitStopped(LifecycleTarget::Actor(ActorId(0)), false),
+            args: vec![],
+            result: None,
+            normal: edge.clone(),
+            unwind: Some(edge),
+        },
+    ] {
+        block(probe(&mut physical), 5).terminator = wait;
+        let function = physical
+            .functions
+            .iter()
+            .find(|f| f.callable == id)
+            .unwrap();
+        let plan = defer::verify_regions(&physical, function).unwrap();
+        let error = defer::verify_calls(&physical, function, &plan).unwrap_err();
+        assert!(error.message.starts_with("physical defer"), "{error}");
+    }
+}
+
+#[test]
+fn physical_defer_binds_the_nonwaiting_proof_to_the_callback_operand() {
+    let semantic = tests::lower_source(
+        "fn apply(consume f: fn[clone](i64) -> i64) -> i64 { f(2) }
+         fn main() { defer println(apply(|x| x + 1)); }",
+    );
+    let mut physical = lower_physical_module(&semantic, tests::target_for_inventory(&semantic))
+        .expect("the synchronous callback is legal in defer")
+        .into_unverified();
+    let args = physical
+        .functions
+        .iter_mut()
+        .flat_map(|f| &mut f.blocks)
+        .find_map(|b| match &mut b.terminator {
+            PhysicalTerminator::Call {
+                nonwaiting_application: true,
+                args,
+                ..
+            } => Some(args),
+            _ => None,
+        })
+        .expect("checked callback application");
+    args[0] = ArgumentTransfer::Borrow(StorageId(u32::MAX));
+    refuses(&physical, "nonwaiting application differs");
+}

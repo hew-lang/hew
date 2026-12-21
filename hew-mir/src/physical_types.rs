@@ -1687,8 +1687,19 @@ pub struct PhysicalFunction {
     pub blocks: Vec<PhysicalBlock>,
 }
 
+/// A checker proof belongs to one application, including its callback
+/// operands. A different call to the same body can wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum NonwaitingApplication {
+    Direct(CallableId, Vec<ArgumentTransfer>),
+    Dynamic(hew_types::DefId, ArgumentTransfer, Vec<ArgumentTransfer>),
+}
+
+pub(super) type NonwaitingApplications = BTreeMap<(CallableId, BlockId), NonwaitingApplication>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhysicalModule {
+    pub(super) nonwaiting: NonwaitingApplications,
     pub c_abi: hew_types::c_abi::SourceCAbi,
     pub coverage: hew_sir::CoveragePlan,
     pub actors: Vec<hew_sir::SemActor>,

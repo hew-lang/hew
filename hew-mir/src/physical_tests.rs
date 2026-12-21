@@ -2504,6 +2504,7 @@ fn verifier_rejects_overwriting_a_maybe_live_owner() {
         set_glue: vec![],
         structural_glue: vec![],
         type_facts: BTreeMap::new(),
+        nonwaiting: BTreeMap::new(),
         callables: vec![callable],
         functions: vec![function],
         entry_callable: None,
@@ -4330,4 +4331,65 @@ fn call_successors_with_handback_handles_normal_only_and_unwind_edges() {
     assert_eq!(both[1].1.slots[2], InitState::Initialized);
     assert_eq!(both[1].1.fault, FaultState::Active);
     assert_eq!(both[1].1.exit, defer::TRAP);
+}
+
+#[test]
+fn variadic_pointer_handles_require_an_opaque_declaration() {
+    let semantic = lower_source(
+        r#"
+        #[opaque]
+        type Handle {}
+        extern "C" {
+            fn acquire() -> Handle;
+            fn observe(tag: i64, ...);
+            fn release(consume handle: Handle);
+        }
+        fn main() {
+            let items = [1];
+            let handle = unsafe { acquire() };
+            unsafe { observe(items.len(), handle); }
+            unsafe { release(handle); }
+        }
+    "#,
+    );
+    let physical = lower_physical_module(&semantic, target_for_inventory(&semantic))
+        .expect("opaque variadic handle");
+    let module = physical.module();
+    let (body, mut call) = module
+        .functions
+        .iter()
+        .find_map(|body| {
+            body.blocks
+                .iter()
+                .find(|block| {
+                    matches!(
+                        block.terminator,
+                        PhysicalTerminator::ExternCall {
+                            c_variadic: Some(_),
+                            ..
+                        }
+                    )
+                })
+                .map(|block| (body, block.clone()))
+        })
+        .unwrap();
+    let vector = body
+        .storage
+        .iter()
+        .find(|s| s.ty.is_builtin(BuiltinType::Vec))
+        .unwrap();
+    assert_eq!(
+        module.target.layout(&vector.ty).unwrap().repr,
+        PhysicalRepr::Pointer
+    );
+    let PhysicalTerminator::ExternCall { args, .. } = &mut call.terminator else {
+        unreachable!()
+    };
+    args.transfers_mut()[1] = ArgumentTransfer::Borrow(vector.id);
+    let blocks = body.blocks.iter().map(|b| b.id).collect();
+    let error = verify_terminator(module, body, &blocks, &call).unwrap_err();
+    assert!(
+        error.message.contains("not a promoted C scalar or pointer"),
+        "{error}"
+    );
 }

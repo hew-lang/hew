@@ -458,7 +458,26 @@ fn deferred_callees(
             }
             dependencies.extend(cleanup);
         }
-        PhysicalTerminator::Sleep { .. }
+        PhysicalTerminator::ActorCall { operation, .. } if operation.may_suspend() => {
+            return Err(PhysicalError::new(
+                "physical defer actor operation may suspend",
+            ));
+        }
+        PhysicalTerminator::ActorCall {
+            operation: hew_sir::ActorOperation::Spawn(id),
+            ..
+        } => {
+            let actor = module
+                .actors
+                .get(id.0 as usize)
+                .ok_or_else(|| PhysicalError::new("physical defer spawn lacks its actor"))?;
+            dependencies.extend(actor.init.iter().chain(&actor.start).copied());
+        }
+        PhysicalTerminator::NativeIo { .. }
+        | PhysicalTerminator::Offload { .. }
+        | PhysicalTerminator::SemaphoreAcquire { .. }
+        | PhysicalTerminator::ServiceAcquire { .. }
+        | PhysicalTerminator::Sleep { .. }
         | PhysicalTerminator::SleepUntil { .. }
         | PhysicalTerminator::TaskSelect { .. }
         | PhysicalTerminator::GeneratorYield { .. }
@@ -990,6 +1009,7 @@ mod release_graph_tests {
             structural_glue: vec![],
             releases: crate::physical::ReleaseEffects::default(),
             type_facts: BTreeMap::new(),
+            nonwaiting: BTreeMap::new(),
             callables: vec![],
             functions: vec![],
             entry_callable: None,

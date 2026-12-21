@@ -199,6 +199,8 @@ pub struct SemActor {
     pub handlers: Vec<SemActorHandler>,
     /// Canonical graph shared by all acquisitions of this specialization.
     pub service_contract: Option<std::sync::Arc<[u8]>>,
+    /// A dynamic spawn supplies two trailing i64 operands instead of constants.
+    pub mailbox_dynamic: bool,
     pub mailbox_capacity: Option<u32>,
     pub mailbox_waiters: Option<u32>,
     pub overflow: SemActorOverflow,
@@ -509,9 +511,12 @@ impl SemActor {
 
     fn validate_mailbox(&self) -> Result<(), String> {
         match (self.mailbox_capacity, self.mailbox_waiters) {
-            (None, None) if self.overflow == SemActorOverflow::Block => Ok(()),
+            (None, None) if self.mailbox_dynamic || self.overflow == SemActorOverflow::Block => {
+                Ok(())
+            }
             (Some(capacity), Some(waiters))
-                if capacity != 0
+                if !self.mailbox_dynamic
+                    && capacity != 0
                     && i32::try_from(capacity).is_ok()
                     && i32::try_from(waiters).is_ok() =>
             {
@@ -907,11 +912,8 @@ pub enum ActorOperation {
     /// The running actor's own handle — bare `self` in an actor body. Takes no
     /// operands: the handle is the actor the boundary already runs inside.
     SelfHandle(ActorId),
-    /// Set one admission bound on the current actor's mailbox.
-    MailboxSetBound {
-        actor: ActorId,
-        waiters: bool,
-    },
+    /// Query or change the limits of the executing turn.
+    MailboxLimits,
     /// Start a stream producer turn: the request payload, whose last field is
     /// the consumer's sink, waits for mailbox capacity. A closed producer is a
     /// fault, so no consumer waits on a pipe nobody feeds.
@@ -1045,6 +1047,7 @@ impl ActorOperation {
                 for _ in supervisor.children.iter().filter(|child| child.is_set) {
                     arguments.extend([ResolvedTy::I64, ResolvedTy::I64]);
                 }
+                arguments.extend([ResolvedTy::I64, ResolvedTy::Duration]);
                 consume(arguments, supervisor.handle_ty.clone())
             }
             Self::SupervisorChild { child, .. }
@@ -1287,8 +1290,12 @@ impl ActorOperation {
                 .collect(),
             return_ty,
         };
+        if matches!(self, Self::MailboxLimits) {
+            return Ok(consume(vec![ResolvedTy::I64; 3], ResolvedTy::I64));
+        }
         let id = match self {
-            Self::SupervisorStart { .. }
+            Self::MailboxLimits
+            | Self::SupervisorStart { .. }
             | Self::SupervisorReplay { .. }
             | Self::RetryStart { .. }
             | Self::Identity { .. }
@@ -1303,7 +1310,6 @@ impl ActorOperation {
             }
             Self::Spawn(id)
             | Self::SelfHandle(id)
-            | Self::MailboxSetBound { actor: id, .. }
             | Self::StreamStart { actor: id, .. }
             | Self::Submit { actor: id, .. }
             | Self::TimerSchedule { actor: id, .. } => *id,
@@ -1318,7 +1324,8 @@ impl ActorOperation {
             .filter(|actor| actor.id == id)
             .ok_or("unknown actor identity")?;
         let (mut types, return_ty) = match self {
-            Self::SupervisorStart { .. }
+            Self::MailboxLimits
+            | Self::SupervisorStart { .. }
             | Self::SupervisorReplay { .. }
             | Self::RetryStart { .. }
             | Self::Identity { .. }
@@ -1351,12 +1358,6 @@ impl ActorOperation {
             | Self::SupervisorChild { .. }
             | Self::SupervisorChildren { .. } => unreachable!("supervisor boundaries return above"),
             Self::SelfHandle(_) => (Vec::new(), actor.handle_ty.clone()),
-            Self::MailboxSetBound { .. } => {
-                if actor.mailbox_capacity.is_none() {
-                    return Err("an unbounded mailbox cannot be resized".into());
-                }
-                (vec![ResolvedTy::I64], ResolvedTy::Unit)
-            }
             // Deferred fields (D447) receive their value inside init.
             Self::Spawn(_) => (
                 actor
@@ -1416,6 +1417,9 @@ impl ActorOperation {
             if let Some(init) = actor.init {
                 let (_, init) = callable(init).ok_or("actor init lacks its callable")?;
                 types.extend(init.params.iter().skip(1).map(|param| param.ty.clone()));
+            }
+            if actor.mailbox_dynamic {
+                types.extend([ResolvedTy::I64, ResolvedTy::I64]);
             }
         }
         let mut signature = consume(types, return_ty);

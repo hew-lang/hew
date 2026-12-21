@@ -251,6 +251,7 @@ impl InstanceService<'_> {
             method_fields: std::collections::BTreeMap::new(),
             handlers: Vec::new(),
             service_contract: None,
+            mailbox_dynamic: source.mailbox_bounds.is_some(),
             mailbox_capacity: protocol.mailbox.capacity(),
             mailbox_waiters: protocol.mailbox.waiters(),
             overflow,
@@ -1175,20 +1176,12 @@ impl Builder<'_, '_> {
             HirExprKind::ActorDelivery {
                 receiver,
                 args,
-                operation: hew_types::actor_delivery::ActorDeliveryCall::MailboxSetBound { waiters },
-            } if args.is_empty() => {
-                let SemCallableKind::HewActor(actor) = self.callable.kind else {
-                    return Err("mailbox setter outside its actor".into());
-                };
-                Ok((
-                    crate::ActorOperation::MailboxSetBound {
-                        actor,
-                        waiters: *waiters,
-                    },
-                    vec![(**receiver).clone()],
-                    vec![0],
-                ))
-            }
+                operation: hew_types::actor_delivery::ActorDeliveryCall::MailboxLimits,
+            } if args.len() == 2 => Ok((
+                crate::ActorOperation::MailboxLimits,
+                vec![(**receiver).clone(), args[0].clone(), args[1].clone()],
+                vec![0, 1, 2],
+            )),
             HirExprKind::ActorSelf => {
                 let actor = self.service.require_actor(&self.ty(&expression.ty))?;
                 Ok((
@@ -1451,7 +1444,27 @@ impl Builder<'_, '_> {
                 .collect(),
             _ => Vec::new(),
         };
-        if argument_order.len() + 2 * child_backoffs.len() + stop_bounds.len() + sizes.len()
+        let mailbox = match &operation {
+            crate::ActorOperation::Spawn(id)
+                if self.service.actors[id.0 as usize].mailbox_dynamic =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        };
+        let intensity = match &operation {
+            crate::ActorOperation::SupervisorSpawn(id) => {
+                let supervisor = &self.service.supervisors[id.0 as usize];
+                Some((supervisor.max_restarts, supervisor.window_ns))
+            }
+            _ => None,
+        };
+        if argument_order.len()
+            + 2 * usize::from(intensity.is_some())
+            + 2 * usize::from(mailbox.is_some())
+            + 2 * child_backoffs.len()
+            + stop_bounds.len()
+            + sizes.len()
             != signature.params.len()
         {
             return Err("actor argument count differs from its protocol".into());
@@ -1499,6 +1512,12 @@ impl Builder<'_, '_> {
                 Provenance::Site(expression.site),
             )?);
         }
+        if let Some(id) = mailbox {
+            let Some(bounds) = self.lower_mailbox_bounds(id, &args)? else {
+                return Ok(None);
+            };
+            args.extend(bounds);
+        }
         let config_count = args.len();
         let inherited = backoff
             .map(|policy| {
@@ -1537,7 +1556,7 @@ impl Builder<'_, '_> {
         }
         for (size, default) in sizes {
             args.push(if let Some(size) = size {
-                self.lower_supervisor_size(expression, size, &args[..config_count])?
+                self.lower_supervisor_configuration(expression, size, &args[..config_count])?
             } else {
                 self.emit_typed(
                     Provenance::Site(expression.site),
@@ -1546,10 +1565,69 @@ impl Builder<'_, '_> {
                 )?
             });
         }
+        if let Some((restarts, window)) = intensity {
+            use hew_hir::node::SupervisorBound;
+            for (bound, ty) in [(restarts, ResolvedTy::I64), (window, ResolvedTy::Duration)] {
+                args.push(match bound {
+                    SupervisorBound::Evaluated(id) => {
+                        self.lower_supervisor_configuration(expression, id, &args[..config_count])?
+                    }
+                    SupervisorBound::Fixed(value) => self.emit_typed(
+                        Provenance::Site(expression.site),
+                        &ty,
+                        if ty == ResolvedTy::Duration {
+                            SemOpKind::ConstDuration(value)
+                        } else {
+                            SemOpKind::ConstInteger(i128::from(value))
+                        },
+                    )?,
+                });
+            }
+        }
         self.current_site = Some(expression.site);
         let result = self.emit_actor_call(operation, signature, args)?;
         self.destroy_actor_temporaries(retained, result)?;
         Ok(result)
+    }
+
+    /// Bind the completed spawn values, including defaults. Re-evaluating
+    /// their source expressions here would repeat caller effects on restart.
+    fn lower_mailbox_bounds(
+        &mut self,
+        id: crate::ActorId,
+        args: &[ValueId],
+    ) -> Result<Option<[ValueId; 2]>, SirLoweringError> {
+        let actor = &self.service.actors[id.0 as usize];
+        let source = declaration(self.service.module, &actor.handle_ty)
+            .ok_or(SirLoweringError::from("missing mailbox declaration"))?;
+        let substitution = actor_substitution(&self.service.module.defs, source, &actor.handle_ty)?;
+        let bounds = source
+            .mailbox_bounds
+            .as_ref()
+            .filter(|b| b.inputs.len() == args.len())
+            .ok_or(SirLoweringError::from(
+                "mailbox bindings differ from spawn keys",
+            ))?;
+        let previous = std::mem::replace(&mut self.substitution, substitution);
+        for (binding, value) in bounds.inputs.iter().zip(args) {
+            if let Some(binding) = binding {
+                self.bindings.insert(*binding, BindingTarget::Value(*value));
+            }
+        }
+        let capacity = self.lower_expr(&bounds.capacity)?;
+        let waiters = if let Some(expr) = &bounds.waiters {
+            if !self.is_open() {
+                return Ok(None);
+            }
+            self.lower_expr(expr)?
+        } else {
+            capacity
+        };
+        for binding in bounds.inputs.iter().flatten() {
+            self.bindings.remove(binding);
+        }
+        self.substitution = previous;
+        Ok(self.is_open().then_some([capacity, waiters]))
     }
 
     /// Materialize defaults/init/start as one ordinary checked initializer.
@@ -2509,8 +2587,10 @@ impl Builder<'_, '_> {
                 Some(end) => Ok(end),
                 None => self.emit(expression, SemOpKind::ConstUnit),
             },
-            ActorDeliveryCall::MailboxSetBound { .. }
-            | ActorDeliveryCall::Stop
+            ActorDeliveryCall::MailboxLimits => self
+                .lower_actor_boundary(expression)?
+                .ok_or_else(|| SirLoweringError::from("mailbox operation has no result")),
+            ActorDeliveryCall::Stop
             | ActorDeliveryCall::Terminate
             | ActorDeliveryCall::AwaitRestarted => {
                 self.lower_actor_boundary(expression)?;

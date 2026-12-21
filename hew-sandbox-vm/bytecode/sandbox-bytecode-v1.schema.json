@@ -78,6 +78,9 @@
           "minimum": 1,
           "type": ["integer", "null"]
         },
+        "mailbox_dynamic": {
+          "type": "boolean"
+        },
         "mailbox_waiters": {
           "format": "uint32",
           "maximum": 2147483647,
@@ -260,21 +263,12 @@
         },
         {
           "properties": {
-            "actor": {
-              "format": "uint32",
-              "maximum": 4294967295,
-              "minimum": 0,
-              "type": "integer"
-            },
             "op": {
-              "const": "mailbox_set_bound",
+              "const": "mailbox_limits",
               "type": "string"
-            },
-            "waiters": {
-              "type": "boolean"
             }
           },
-          "required": ["op", "actor", "waiters"],
+          "required": ["op"],
           "type": "object"
         },
         {
@@ -6870,12 +6864,6 @@
           "minimum": 0,
           "type": "integer"
         },
-        "max_restarts": {
-          "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0,
-          "type": "integer"
-        },
         "name": {
           "type": ["string", "null"]
         },
@@ -6889,15 +6877,9 @@
         },
         "strategy": {
           "$ref": "#/$defs/RestartStrategy"
-        },
-        "window_secs": {
-          "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0,
-          "type": "integer"
         }
       },
-      "required": ["id", "strategy", "max_restarts", "window_secs", "children"],
+      "required": ["id", "strategy", "children"],
       "type": "object"
     },
     "SupervisorChild": {
@@ -8634,6 +8616,12 @@
               "type": "integer"
             },
             "ActorErrorFailed": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "ActorErrorFull": {
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,

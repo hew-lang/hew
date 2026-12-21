@@ -210,6 +210,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1370] = {
      "\"wasm32-wasip1\": \"fn hew_actor_link( *mut HewActor, *mut HewActor)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_actor_mailbox_limits",
+     "{\"native\": \"fn hew_actor_mailbox_limits( *const HewCoroState, i64, "
+     "i64, i64, ) -> i64\", \"wasm32-wasip1\": \"fn hew_actor_mailbox_limits( "
+     "*const HewCoroState, i64, i64, i64, ) -> i64\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_monitor",
      "{\"native\": \"fn hew_actor_monitor( *mut HewActor, *mut HewActor, *mut "
      "u64, ) -> i32\", \"wasm32-wasip1\": \"fn hew_actor_monitor( *mut "
@@ -342,12 +348,6 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1370] = {
      "{\"native\": \"fn hew_actor_send_wait_poll( *mut HewNativeSend) -> "
      "i32\", \"wasm32-wasip1\": \"fn hew_actor_send_wait_poll( *mut "
      "HewNativeSend) -> i32\"}",
-     "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
-    {"hew_actor_set_mailbox_bound",
-     "{\"native\": \"fn hew_actor_set_mailbox_bound( *const HewCoroState, i32, "
-     "i64, ) -> i32\", \"wasm32-wasip1\": \"fn hew_actor_set_mailbox_bound( "
-     "*const HewCoroState, i32, i64, ) -> i32\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_actor_spawn",
@@ -6807,12 +6807,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1370] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_supervisor_native_spawn_new",
-     "{\"native\": \"fn hew_supervisor_native_spawn_new( c_int, u32, u32, *mut "
+     "{\"native\": \"fn hew_supervisor_native_spawn_new( c_int, i64, i64, *mut "
      "c_void, Option<unsafe extern \\\"C\\\" fn(*mut c_void)>, *const "
      "HewNativeChildSpec, usize, *const HewWaker, *const "
      "hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut "
      "HewSupervisorConstruction\", \"wasm32-wasip1\": \"fn "
-     "hew_supervisor_native_spawn_new( c_int, u32, u32, *mut c_void, "
+     "hew_supervisor_native_spawn_new( c_int, i64, i64, *mut c_void, "
      "Option<unsafe extern \\\"C\\\" fn(*mut c_void)>, *const "
      "HewNativeChildSpec, usize, *const HewWaker, *const "
      "hew_cabi::code::HewCodeLeaseSlot, *const c_char, ) -> *mut "

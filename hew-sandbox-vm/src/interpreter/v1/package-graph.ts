@@ -307,10 +307,15 @@ export function validatePackageGraph(pkg: PackageV1): void {
     }
   }
   for (const actor of actors) {
-    require(actor.mailbox_capacity != null ||
-      (actor.mailbox_waiters == null &&
-        actor.overflow ===
-          "block"), "an unbounded mailbox cannot declare waiters or an overflow policy");
+    if (actor.mailbox_dynamic) {
+      require(actor.mailbox_capacity == null &&
+        actor.mailbox_waiters ==
+          null, "a dynamic mailbox cannot declare fixed limits");
+    } else
+      require(actor.mailbox_capacity != null ||
+        (actor.mailbox_waiters == null &&
+          actor.overflow ===
+            "block"), "an unbounded mailbox cannot declare waiters or an overflow policy");
     if (actor.max_heap_bytes != null) width(actor.max_heap_bytes);
     managedType(actor.state_type);
     for (const id of [

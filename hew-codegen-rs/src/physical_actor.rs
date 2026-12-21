@@ -2468,6 +2468,45 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         sender_stamp(self.ctx, self.llvm, &self.builder, Some((state, metadata)))
     }
 
+    /// Validate before narrowing. Only a statically unbounded mailbox may
+    /// pass capacity zero. The constructor releases refused state on -1.
+    fn mailbox_bound(&self, source: StorageId, minimum: u64) -> CodegenResult<IntValue<'ctx>> {
+        let n = self.load(source, "mailbox.bound")?.into_int_value();
+        let i64_ty = self.ctx.i64_type();
+        let i32_ty = self.ctx.i32_type();
+        let lower = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SGE,
+                n,
+                i64_ty.const_int(minimum, false),
+                "mailbox.lower",
+            )
+            .llvm_ctx("check minimum mailbox bound")?;
+        let upper = self
+            .builder
+            .build_int_compare(
+                IntPredicate::SLE,
+                n,
+                i64_ty.const_int(2_147_483_647, false),
+                "mailbox.upper",
+            )
+            .llvm_ctx("check maximum mailbox bound")?;
+        let valid = self
+            .builder
+            .build_and(lower, upper, "mailbox.valid")
+            .llvm_ctx("check mailbox range")?;
+        let narrowed = self
+            .builder
+            .build_int_truncate(n, i32_ty, "mailbox.limit")
+            .llvm_ctx("narrow mailbox bound")?;
+        Ok(self
+            .builder
+            .build_select(valid, narrowed, i32_ty.const_all_ones(), "mailbox.checked")
+            .llvm_ctx("reject invalid mailbox bound")?
+            .into_int_value())
+    }
+
     fn emit_actor_spawn(
         &self,
         actor: &SemActor,
@@ -2476,6 +2515,27 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     ) -> CodegenResult<IntValue<'ctx>> {
         let result = result
             .ok_or_else(|| CodegenError::FailClosed("spawn lacks stable handle output".into()))?;
+        let (sources, capacity, waiters) = if actor.mailbox_dynamic {
+            let [keys @ .., capacity, waiters] = sources else {
+                return Err(CodegenError::FailClosed("missing mailbox limits".into()));
+            };
+            (
+                keys,
+                self.mailbox_bound(*capacity, 1)?,
+                self.mailbox_bound(*waiters, 0)?,
+            )
+        } else {
+            let bound = |limit: Option<u32>| {
+                self.ctx
+                    .i32_type()
+                    .const_int(u64::from(limit.unwrap_or(0)), false)
+            };
+            (
+                sources,
+                bound(actor.mailbox_capacity),
+                bound(actor.mailbox_waiters),
+            )
+        };
         let layout = self
             .module
             .target
@@ -2645,14 +2705,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     callback("state_drop")?.into(),
                     callback("state_clone")?.into(),
                     stop_release.into(),
-                    self.ctx
-                        .i32_type()
-                        .const_int(u64::from(actor.mailbox_capacity.unwrap_or(0)), false)
-                        .into(),
-                    self.ctx
-                        .i32_type()
-                        .const_int(u64::from(actor.mailbox_waiters.unwrap_or(0)), false)
-                        .into(),
+                    capacity.into(),
+                    waiters.into(),
                     self.ctx.i32_type().const_int(overflow, false).into(),
                     self.ctx
                         .i64_type()

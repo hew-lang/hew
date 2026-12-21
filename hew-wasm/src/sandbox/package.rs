@@ -293,6 +293,8 @@ pub struct Actor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(max = i32::MAX))]
     pub mailbox_waiters: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mailbox_dynamic: bool,
     pub overflow: ActorOverflow,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coalesce: Option<Coalesce>,
@@ -401,8 +403,6 @@ pub struct Supervisor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub strategy: RestartStrategy,
-    pub max_restarts: u32,
-    pub window_secs: u32,
     pub children: Vec<SupervisorChild>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub startup_order: Vec<usize>,

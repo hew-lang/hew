@@ -1,0 +1,13 @@
+[[case]]
+id = "mailbox-invalid-capacity"
+intent = "Refuse invalid dynamic capacity before init and unwind the caller."
+source = "cases/mailbox-invalid-capacity.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "caller cleaned\n"
+exit = 1

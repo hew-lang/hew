@@ -477,8 +477,10 @@ interface SupervisorInstance {
   leftChild?: boolean;
   /// Its stop went past every child and left one behind.
   leftBehind?: boolean;
-  restartTimes: number[];
-  restartDelays: Map<number, { delay: bigint; publishedAt: number | null }>;
+  maxRestarts: bigint;
+  windowNs: bigint;
+  restartTimes: bigint[];
+  restartDelays: Map<number, { delay: bigint; publishedAt: bigint | null }>;
   /// The children whose restart waits on its backoff, with the faults it
   /// would recover.
   restartTimers: Map<number, { cancel: () => void; debts: number[] }>;
@@ -4496,6 +4498,9 @@ class ExecutorV1 {
         : { ...fault, primary: fault.primary ?? fault, stage },
       unwind,
     );
+    // With no unwind edge raiseFault has already ended the context.
+    // Replaying the spawn would read the transferred config a second time.
+    if (unwind) this.resumeContext(act.context, () => this.runFrame(act));
   }
 
   /// Raise a fault at a call site: enter the named unwind edge, or end the
@@ -7128,6 +7133,42 @@ class ExecutorV1 {
         );
         if (!layout)
           throw new Error(`actor layout ${operation.actor} is missing`);
+        let capacity = layout.mailbox_capacity ?? null;
+        let waiterLimit = layout.mailbox_waiters ?? capacity ?? 0;
+        if (layout.mailbox_dynamic) {
+          const waiting = args.pop();
+          const queued = args.pop();
+          if (queued?.kind !== "i64" || waiting?.kind !== "i64")
+            throw new Error("actor spawn lacks integer mailbox limits");
+          if (
+            queued.value < 1n ||
+            queued.value > 2147483647n ||
+            waiting.value < 0n ||
+            waiting.value > 2147483647n
+          ) {
+            const fault: Fault = {
+              kind: "panic",
+              message: "invalid mailbox limits",
+            };
+            this.running = false;
+            this.closeValueAsync(
+              { kind: "record", typeId: "", fields: args },
+              fault.message,
+              (closeFault) => {
+                this.raiseConstructionFault(
+                  act,
+                  combineFaults(fault, closeFault)!,
+                  term.unwind,
+                );
+              },
+              act.context.actor,
+              act.rcOwner,
+            );
+            return;
+          }
+          capacity = Number(queued.value);
+          waiterLimit = Number(waiting.value);
+        }
         let supplied = 0;
         const handle: ActorHandle = { kind: "actor", id: this.ids.actor() };
         const actor: ActorInstance = {
@@ -7151,8 +7192,8 @@ class ExecutorV1 {
           disposals: [],
           disposalLeases: [],
           admission: {
-            capacity: layout.mailbox_capacity ?? null,
-            waiterLimit: layout.mailbox_waiters ?? layout.mailbox_capacity ?? 0,
+            capacity,
+            waiterLimit,
             callers: new Map(),
             timers: new Set(),
           },
@@ -7228,7 +7269,6 @@ class ExecutorV1 {
                     combineFaults(retained, sweepFault)!,
                     term.unwind,
                   );
-                  this.resumeContext(act.context, () => this.runFrame(act));
                 });
               },
               actor,
@@ -7829,7 +7869,14 @@ class ExecutorV1 {
         const setCount = layout.children.filter(
           (child) => child.set_limit,
         ).length;
-        const configured = args.slice(0, args.length - 2 * setCount);
+        // The intensity operands follow all set sizes. Keep both in their
+        // original width, including windows below one scheduler tick.
+        const restarts = args.at(-2);
+        const window = args.at(-1);
+        if (restarts?.kind !== "i64" || window?.kind !== "i64")
+          throw new Error("supervisor requires a restart count and duration");
+        const validIntensity = restarts.value >= 0n && window.value > 0n;
+        const configured = args.slice(0, args.length - 2 * setCount - 2);
         // Config, then each backoff child's `(initial, maximum)` pair and each
         // evaluated stop bound, both in declaration order.
         const pairs = layout.children.filter((child) => child.backoff).length;
@@ -7884,10 +7931,10 @@ class ExecutorV1 {
               if (
                 (unbounded
                   ? max.value !== 0n
-                  : max.value <= 0n || max.value > 2147483647n) ||
+                  : max.value < 0n || max.value > 2147483647n) ||
                 (spec.spawn == null
                   ? count.value !== -1n
-                  : count.value <= 0n || count.value > countLimit)
+                  : count.value < 0n || count.value > countLimit)
               )
                 validSize = false;
               initial = spec.spawn == null ? 0 : Number(count.value);
@@ -7906,24 +7953,25 @@ class ExecutorV1 {
             };
           },
         );
-        if (!validBackoff || !validSize) {
+        if (!validIntensity || !validBackoff || !validSize) {
           const fault: Fault = {
             kind: "panic",
-            message: !validBackoff
-              ? "supervisor backoff requires positive initial and maximum >= initial, or both zero"
-              : "children count and max must be between 1 and 2147483647, with count <= max",
+            message: !validIntensity
+              ? "supervisor intensity requires a non-negative restart count and a window greater than 0ns"
+              : !validBackoff
+                ? "supervisor backoff requires positive initial and maximum >= initial, or both zero"
+                : "children count and max must be between 0 and 2147483647, with count <= max",
           };
           this.running = false;
           this.closeValueAsync(
             { kind: "record", typeId: "", fields: config },
             fault.message,
             (closeFault) => {
-              this.raiseFault(
+              this.raiseConstructionFault(
                 act,
                 combineFaults(fault, closeFault)!,
                 term.unwind,
               );
-              this.resumeContext(act.context, () => this.runFrame(act));
             },
             act.context.actor,
             act.rcOwner,
@@ -7952,6 +8000,8 @@ class ExecutorV1 {
           alive: true,
           terminating: false,
           teardownChild: null,
+          maxRestarts: restarts.value,
+          windowNs: window.value,
           restartTimes: [],
           restartDelays: new Map(),
           restartTimers: new Map(),
@@ -7970,7 +8020,6 @@ class ExecutorV1 {
           owner.closed.push(() => {
             act.context.cancel = undefined;
             this.raiseConstructionFault(act, fault!, term.unwind);
-            this.resumeContext(act.context, () => this.runFrame(act));
           });
           if (owner.constructor)
             owner.constructor.pendingCancellation ??= cause;
@@ -10051,7 +10100,7 @@ class ExecutorV1 {
   private budgetAllows(owner: SupervisorInstance, child: number): boolean {
     const backoff = owner.book[child]!.declaration.backoff;
     if ((!!backoff && backoff.initial > 0n) || owner.supervisor) return true;
-    return this.recentRestarts(owner).length < owner.layout.max_restarts;
+    return this.recentRestarts(owner).length < owner.maxRestarts;
   }
 
   /// The cause a request ends the occupant of `child` with: `stop: 0s` ends
@@ -10958,12 +11007,12 @@ class ExecutorV1 {
       });
       return;
     }
-    const now = this.trace.virtualTimeMs;
+    const now = this.host.monotonicTimeNanos();
     if (delayed) {
       const previous = owner.restartDelays.get(child);
       const healthy =
         previous?.publishedAt != null &&
-        now - previous.publishedAt >= owner.layout.window_secs * 1000;
+        now - previous.publishedAt >= owner.windowNs;
       const doubled = previous ? previous.delay * 2n : backoff.initial;
       const delay =
         !previous || healthy
@@ -11126,7 +11175,7 @@ class ExecutorV1 {
         () => {
           owner.endCut = false;
           const delay = owner.restartDelays.get(index);
-          if (delay) delay.publishedAt = this.trace.virtualTimeMs;
+          if (delay) delay.publishedAt = this.host.monotonicTimeNanos();
           start();
         },
         () => {
@@ -11167,24 +11216,27 @@ class ExecutorV1 {
   /// Charge one restart to the supervisor's budget, unless it is spent.
   private chargeRestart(owner: SupervisorInstance): boolean {
     owner.restartTimes = this.recentRestarts(owner);
-    if (owner.restartTimes.length >= owner.layout.max_restarts) return false;
-    owner.restartTimes.push(this.trace.virtualTimeMs);
+    if (owner.restartTimes.length >= owner.maxRestarts) return false;
+    owner.restartTimes.push(this.host.monotonicTimeNanos());
     return true;
   }
 
-  private recentRestarts(owner: SupervisorInstance): number[] {
-    const now = this.trace.virtualTimeMs;
-    const windowMs = Math.max(0, owner.layout.window_secs) * 1000;
+  private recentRestarts(owner: SupervisorInstance): bigint[] {
+    const now = this.host.monotonicTimeNanos();
     // Native retains a restart that occurred exactly one window ago.
-    return owner.restartTimes.filter((at) => now - at <= windowMs);
+    return owner.restartTimes.filter((at) => now - at <= owner.windowNs);
   }
 
   /// Report that `owner` exhausted its restart intensity on `child`, in the
   /// line native writes.
   private reportGiveup(owner: SupervisorInstance, child: number): void {
     const outcome = owner.supervisor ? "escalating" : "stopping";
+    const window =
+      owner.windowNs % 1_000_000_000n === 0n
+        ? `${owner.windowNs / 1_000_000_000n}s`
+        : `${owner.windowNs}ns`;
     this.trace.writeStderr(
-      `hew: supervisor ${this.supervisorLabel(owner)} [${owner.layout.strategy}] giving up on child ${this.roleName(owner, child)}: restart intensity ${owner.restartTimes.length} in ${owner.layout.window_secs}s exceeded; ${outcome}\n`,
+      `hew: supervisor ${this.supervisorLabel(owner)} [${owner.layout.strategy}] giving up on child ${this.roleName(owner, child)}: restart intensity ${owner.restartTimes.length} in ${window} exceeded; ${outcome}\n`,
       null,
     );
   }

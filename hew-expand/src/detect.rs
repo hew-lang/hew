@@ -491,6 +491,10 @@ mod tests {
             "const X: i64 = m!(1);",
             "fn f(x: i64 = m!(1)) -> i64 { x }",
             "actor A { let x: i64 = m!(1); }",
+            "actor A { mailbox { capacity: m!(1); } }",
+            "actor A { mailbox { capacity: 1; waiters: m!(2); } }",
+            "supervisor S { intensity: m!(1) within 1s; }",
+            "supervisor S { intensity: 1 within m!(1s); }",
         ] {
             let parsed = hew_parser::parse(macro_source);
             assert!(

@@ -115,7 +115,7 @@ pub struct HewReplyChannel {
     payload_owned: AtomicBool,
     /// Retained readiness target for a checked native invocation. Registration
     /// precedes admission; abandonment detaches it without touching the sender.
-    native: Mutex<native::NativeReplyOwner>,
+    native: crate::runtime_sync::InlineMutex<native::NativeReplyOwner>,
     /// Inline dispatch claim (1=withdrawable, 2=dispatched, 3=withdrawn) used
     /// on plain local asks without deadlines or remote admission to elide
     /// `Arc<RequestState>` allocation.
@@ -135,7 +135,7 @@ unsafe impl Sync for HewReplyChannel {}
 
 impl HewReplyChannel {
     pub(crate) fn park_ask(&self, registration: crate::mailbox::ParkedAsk) -> bool {
-        let mut owner = self.native.lock_or_recover();
+        let mut owner = self.native.lock();
         if self.cancelled.load(Ordering::Acquire) {
             return false;
         }
@@ -145,7 +145,7 @@ impl HewReplyChannel {
 
     fn cancel_parked_ask(&self) {
         self.cancelled.store(true, Ordering::Release);
-        let registration = self.native.lock_or_recover().parked.take();
+        let registration = self.native.lock().parked.take();
         if let Some(registration) = registration {
             registration.cancel();
         }
@@ -195,7 +195,7 @@ pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
             await_cancel: AtomicPtr::new(ptr::null_mut()),
             has_native_waker: AtomicBool::new(false),
             payload_owned: AtomicBool::new(false),
-            native: Mutex::new(native::NativeReplyOwner::default()),
+            native: crate::runtime_sync::InlineMutex::new(native::NativeReplyOwner::default()),
             inline_dispatch: std::sync::atomic::AtomicU8::new(1),
             native_request: None,
             native_layout: ptr::null(),
@@ -238,7 +238,7 @@ fn new_native_channel(
             await_cancel: AtomicPtr::new(ptr::null_mut()),
             has_native_waker: AtomicBool::new(true),
             payload_owned: AtomicBool::new(false),
-            native: Mutex::new(native_owner),
+            native: crate::runtime_sync::InlineMutex::new(native_owner),
             inline_dispatch: std::sync::atomic::AtomicU8::new(1),
             native_request: None,
             native_layout,
@@ -574,7 +574,7 @@ unsafe fn publish_reply_from_sender_ref(
             HewLocalPidId::from_usize((*ch).caller_token.load(Ordering::Relaxed)),
         );
         let native_waker = if (*ch).has_native_waker.load(Ordering::Acquire) {
-            (*ch).native.lock_or_recover().waker.take()
+            (*ch).native.lock().waker.take()
         } else {
             None
         };
@@ -1133,7 +1133,7 @@ pub unsafe extern "C" fn hew_reply_channel_cancel(ch: *mut HewReplyChannel) {
     // SAFETY: Caller guarantees `ch` is valid while cancellation is recorded.
     unsafe {
         (*ch).cancel_parked_ask();
-        let waker = (*ch).native.lock_or_recover().waker.take();
+        let waker = (*ch).native.lock().waker.take();
         drop(waker);
         native::wake_publishers(ch);
     }

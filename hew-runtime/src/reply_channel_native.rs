@@ -9,7 +9,6 @@ use super::{
 };
 use crate::internal::types::{AskError, HEW_REPLY_FAIL_HANDLER_TRAPPED, HEW_REPLY_FAIL_NONE};
 use crate::release_walker::HewReleaseCursor;
-use crate::util::MutexExt;
 use crate::wake::{HewWaker, OwnedWaker};
 use hew_cabi::value::HewValueReleaseStart;
 use std::{ffi::c_void, ptr, sync::atomic::Ordering};
@@ -74,7 +73,7 @@ thread_local! {
 unsafe fn release_gate(channel: *const HewReplyChannel, identity: usize) {
     // SAFETY: every gate owner retains its receiving or sending channel reference.
     let wakes = unsafe {
-        let mut owner = (*channel).native.lock_or_recover();
+        let mut owner = (*channel).native.lock();
         let Some(gate) = owner.gate.as_mut() else {
             return;
         };
@@ -96,7 +95,7 @@ pub(super) unsafe fn wake_publishers(channel: *const HewReplyChannel) {
     let wakes = unsafe {
         (*channel)
             .native
-            .lock_or_recover()
+            .lock()
             .gate
             .as_ref()
             .map(|gate| {
@@ -144,7 +143,7 @@ pub(crate) unsafe fn visit_managed_reply(
         } else {
             0
         };
-        let mut owner = channel.native.lock_or_recover();
+        let mut owner = channel.native.lock();
         if kind == HewManagedWalkKind::PrepareTransfer
             && !owner.claim(identity, transfer_waker(visitor))
         {
@@ -191,7 +190,7 @@ pub(super) unsafe fn drop_reply_value(channel: *mut HewReplyChannel, value: *mut
     // SAFETY: final channel destruction owns the published value exclusively.
     unsafe {
         let owner = {
-            let mut native = (*channel).native.lock_or_recover();
+            let mut native = (*channel).native.lock();
             std::mem::take(&mut native.payload_owned).then(|| native.value_owner.clone())
         };
         match owner {
@@ -293,7 +292,7 @@ pub unsafe extern "C" fn hew_reply_channel_poll_native(
         }
         if (*channel).payload_owned.swap(false, Ordering::AcqRel) {
             let owner = {
-                let mut native = (*channel).native.lock_or_recover();
+                let mut native = (*channel).native.lock();
                 std::mem::take(&mut native.payload_owned).then(|| native.value_owner.clone())
             };
             if let Some(Some(owner)) = owner.filter(|_| !value.is_null()) {
@@ -312,7 +311,7 @@ pub unsafe extern "C" fn hew_reply_channel_poll_native(
 /// The call retains this receiver for the borrow.
 pub(crate) unsafe fn call_waker(channel: *mut HewReplyChannel) -> Option<OwnedWaker> {
     // SAFETY: the caller holds the channel and the lock pins its registration.
-    unsafe { (*channel).native.lock_or_recover().waker.clone() }
+    unsafe { (*channel).native.lock().waker.clone() }
 }
 
 /// Observe completion without taking a reply or its embedded resources.
@@ -401,7 +400,7 @@ unsafe fn fail_native_request(channel: *mut HewReplyChannel, failure: i32) {
     let Some(channel_ref) = (unsafe { channel.as_ref() }) else {
         return;
     };
-    let mut guard = channel_ref.native.lock_or_recover();
+    let mut guard = channel_ref.native.lock();
     if channel_ref.ready.load(Ordering::Acquire)
         || channel_ref.fail_reason.load(Ordering::Acquire) != HEW_REPLY_FAIL_NONE
     {
@@ -510,7 +509,7 @@ pub(crate) unsafe fn cancel_take_release(channel: *mut HewReplyChannel) -> *mut 
     }
     // SAFETY: the operation retains the receiving reference through detachment.
     unsafe {
-        let mut guard = (*channel).native.lock_or_recover();
+        let mut guard = (*channel).native.lock();
         (*channel).cancelled.store(true, Ordering::Release);
         let waker = guard.waker.take();
         (*channel).value_is_inline = false;
@@ -570,7 +569,7 @@ mod tests {
         // SAFETY: this fixture retains the channel through every gate operation.
         unsafe {
             {
-                let mut owner = (*channel).native.lock_or_recover();
+                let mut owner = (*channel).native.lock();
                 assert!(owner.claim(1, Some(first.clone())));
                 assert!(owner.claim(1, Some(first.clone())));
                 let gate = owner.gate.as_ref().expect("claimed transfer gate");
@@ -587,7 +586,7 @@ mod tests {
             assert!(!first_ready.take_ready());
             assert!(second_ready.take_ready());
             {
-                let mut owner = (*channel).native.lock_or_recover();
+                let mut owner = (*channel).native.lock();
                 assert!(owner.gate.is_none());
                 assert!(owner.claim(2, Some(second.clone())));
                 assert!(!owner

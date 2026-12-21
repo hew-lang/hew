@@ -50,3 +50,20 @@ pub use std::hint::spin_loop;
 pub use crate::periodic::ScBool as SeqCstFlag;
 #[cfg(not(feature = "periodic_loom"))]
 pub use std::sync::atomic::AtomicBool as SeqCstFlag;
+
+/// The runtime's inline, non-poisoning record lock, built on the mutex this
+/// host instruments.
+#[derive(Debug)]
+pub struct InlineMutex<T>(Mutex<T>);
+
+impl<T> InlineMutex<T> {
+    pub fn new(value: T) -> Self {
+        Self(Mutex::new(value))
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, T> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}

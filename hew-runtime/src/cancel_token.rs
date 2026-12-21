@@ -6,10 +6,8 @@
 //! the same authority on every target.
 
 use crate::runtime_sync::AtomicI32;
-use crate::runtime_sync::Mutex;
+use crate::runtime_sync::InlineMutex;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
-
-use crate::util::MutexExt as _;
 
 #[path = "cancel_token_wake.rs"]
 mod wake;
@@ -35,7 +33,7 @@ pub struct HewCancellationToken {
     parent: *mut HewCancellationToken,
     pub(crate) deadline_ns: AtomicI64,
     /// Readiness subscribers; token state remains the cancellation authority.
-    observers: Mutex<smallvec::SmallVec<[wake::ObserverEntry; 1]>>,
+    observers: InlineMutex<smallvec::SmallVec<[wake::ObserverEntry; 1]>>,
     children_total: AtomicI32,
 }
 
@@ -135,7 +133,7 @@ pub unsafe extern "C" fn hew_cancel_token_new_child(
             reason: AtomicI32::new(0),
             parent,
             deadline_ns: AtomicI64::new(-1),
-            observers: Mutex::new(smallvec::SmallVec::new()),
+            observers: InlineMutex::new(smallvec::SmallVec::new()),
             children_total: AtomicI32::new(0),
         },
     )
@@ -184,7 +182,7 @@ pub unsafe extern "C" fn hew_cancel_token_cancel(token: *mut HewCancellationToke
             t.reason.load(Ordering::Acquire),
         );
         let observers = {
-            let mut registered = t.observers.lock_or_recover();
+            let mut registered = t.observers.lock();
             std::mem::take(&mut *registered)
                 .into_iter()
                 .filter_map(|entry| {

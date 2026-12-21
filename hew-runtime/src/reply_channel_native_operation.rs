@@ -4,7 +4,6 @@ use super::{release_gate, HewReplyChannel, NativeReplyOwner};
 use crate::coro_state::{CoroStatus, HewCoroState};
 use crate::owned_value_budget::{transfer::ValueTransfer, ValueOwner};
 use crate::release_walker::{HewReleaseCursor, ReleaseItem};
-use crate::util::MutexExt;
 use crate::wake::OwnedWaker;
 use hew_cabi::managed::{HewManagedStorageVisitor, HewManagedValueDescriptor};
 use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
@@ -306,7 +305,7 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
         // inert, publish directly in one lock acquisition without retaining a
         // publisher waker or entering/leaving the transfer gate.
         let (destination, binding) = {
-            let mut owner = (*channel).native.lock_or_recover();
+            let mut owner = (*channel).native.lock();
             if !owner.has_active_gate()
                 && operation.transfer.is_none()
                 && crate::owned_value_budget::transfer::is_inert(
@@ -344,7 +343,7 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
                 // The inline bytes own nothing, so the failure publishes no
                 // payload and leaves nothing for cleanup.
                 let wake = {
-                    let mut owner = (*channel).native.lock_or_recover();
+                    let mut owner = (*channel).native.lock();
                     if !(*channel).cancelled.load(Ordering::Acquire) {
                         super::super::hew_reply_channel_mark_allocation_failed(channel);
                         (*channel).ready.store(true, Ordering::Release);
@@ -392,7 +391,7 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
         }
         operation.owner = destination;
         let wake = {
-            let mut owner = (*channel).native.lock_or_recover();
+            let mut owner = (*channel).native.lock();
             if !(*channel).cancelled.load(Ordering::Acquire) {
                 operation.publish(channel, &mut owner);
             }

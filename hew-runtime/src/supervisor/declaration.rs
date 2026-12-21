@@ -31,7 +31,7 @@ pub struct HewNativeChildSpec {
     pub stop_ns: i64,
     /// Dependency-first rank among declarations; slots retain declaration order.
     pub startup_rank: u32,
-    /// One only for a set declared without `max:`. An explicit zero is invalid.
+    /// One only for a set declared without `max:`. An explicit zero permits no starts.
     pub unbounded: c_int,
     /// Declared actor interface and codec key, independent of its occupant.
     /// Nested supervisor declarations carry no actor dispatch.
@@ -41,9 +41,9 @@ pub struct HewNativeChildSpec {
     /// without delay.
     pub backoff_initial_ns: i64,
     pub backoff_maximum_ns: i64,
-    /// -1 for an empty set, positive for an initial template, zero for a singleton.
+    /// -1 without a template, non-negative with a template, zero for a singleton.
     pub initial_count: i64,
-    /// Positive for a bounded set, zero otherwise.
+    /// Non-negative for a bounded set, zero otherwise.
     pub member_max: i64,
 }
 
@@ -53,11 +53,11 @@ impl HewNativeChildSpec {
             ROLE_KIND_SET => {
                 let count_limit = match (self.unbounded, self.member_max) {
                     (1, 0) => i64::from(i32::MAX),
-                    (0, max) if (1..=i64::from(i32::MAX)).contains(&max) => max,
+                    (0, max) if (0..=i64::from(i32::MAX)).contains(&max) => max,
                     _ => return false,
                 };
                 if self.spawn.is_some() {
-                    (1..=count_limit).contains(&self.initial_count)
+                    (0..=count_limit).contains(&self.initial_count)
                 } else {
                     self.initial_count == -1
                 }
@@ -835,7 +835,7 @@ mod tests {
                 let token = native_spawn_for_test(
                     STRATEGY_ONE_FOR_ONE,
                     3,
-                    5,
+                    5_000_000_000,
                     config.cast(),
                     Some(drop_config),
                     children.as_ptr(),
@@ -917,7 +917,6 @@ mod tests {
         assert!(child.valid_size());
         for (index, (count, max, unbounded)) in [
             (-1, 4, 0),
-            (0, 4, 0),
             (5, 4, 0),
             (1, 0, 0),
             (1, -1, 0),
@@ -941,7 +940,7 @@ mod tests {
                 let token = native_spawn_for_test(
                     STRATEGY_ONE_FOR_ONE,
                     3,
-                    5,
+                    5_000_000_000,
                     config,
                     Some(drop_config),
                     &raw const child,

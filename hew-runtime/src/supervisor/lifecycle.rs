@@ -433,6 +433,18 @@ pub unsafe extern "C" fn hew_supervisor_new(
     max_restarts: u32,
     window_secs: u32,
 ) -> *mut HewSupervisor {
+    new_supervisor(
+        strategy,
+        u64::from(max_restarts),
+        u64::from(window_secs) * 1_000_000_000,
+    )
+}
+
+pub(super) fn new_supervisor(
+    strategy: c_int,
+    max_restarts: u64,
+    window_ns: u64,
+) -> *mut HewSupervisor {
     if !matches!(
         strategy,
         STRATEGY_ONE_FOR_ONE | STRATEGY_ONE_FOR_ALL | STRATEGY_REST_FOR_ONE
@@ -453,7 +465,7 @@ pub unsafe extern "C" fn hew_supervisor_new(
         type_name: None,
         strategy,
         max_restarts,
-        window_secs,
+        window_ns,
         parent: ptr::null_mut(),
         index_in_parent: 0,
         running: AtomicI32::new(0),
@@ -3639,7 +3651,7 @@ pub(crate) mod tests {
             assert!(
                 locked_roster!(root)
                     .restart_times
-                    .recent(crate::clock::runtime_now_ns(), (*root).window_secs)
+                    .recent(crate::clock::runtime_now_ns(), (*root).window_ns)
                     == 0
             );
             crate::exit_status::settle_supervised_fault(record, ruling);
@@ -5716,11 +5728,11 @@ pub(crate) fn role_path(sup: *mut HewSupervisor, child_index: i32) -> String {
 /// Report that `sup` exhausted its restart intensity on `child`: one line,
 /// the give-up counter, and the unrecovered crash when nothing above it can
 /// restart the subtree.
-pub(crate) fn report_giveup(sup: *mut HewSupervisor, child: GiveupChild, restarts: u32) {
+pub(crate) fn report_giveup(sup: *mut HewSupervisor, child: GiveupChild, restarts: u64) {
     // SAFETY: callers keep the supervisor live; these policy fields are
     // immutable after construction.
     let (strategy, window, root) =
-        unsafe { ((*sup).strategy, (*sup).window_secs, (*sup).parent.is_null()) };
+        unsafe { ((*sup).strategy, (*sup).window_ns, (*sup).parent.is_null()) };
     let child = {
         // SAFETY: as above; the roster serializes the spec read.
         let roster = unsafe { &(*sup).roster }.lock_or_recover();
@@ -5733,10 +5745,15 @@ pub(crate) fn report_giveup(sup: *mut HewSupervisor, child: GiveupChild, restart
         }
     };
     let outcome = if root { "stopping" } else { "escalating" };
+    let window = if window.is_multiple_of(1_000_000_000) {
+        format!("{}s", window / 1_000_000_000)
+    } else {
+        format!("{window}ns")
+    };
     crate::output::write(
         crate::output::Stream::Err,
         format!(
-            "hew: supervisor {} [{}] giving up on child {child}: restart intensity {restarts} in {window}s exceeded; {outcome}\n",
+            "hew: supervisor {} [{}] giving up on child {child}: restart intensity {restarts} in {window} exceeded; {outcome}\n",
             supervisor_label(sup),
             supervisor_strategy_name(strategy),
         )

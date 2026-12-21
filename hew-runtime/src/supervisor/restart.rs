@@ -473,7 +473,7 @@ unsafe fn answer_faulted_replacement(
     role: RestartChildRole,
 ) -> FaultedReplacement {
     // SAFETY: these policy scalars are immutable after construction.
-    let (max_restarts, window_secs) = unsafe { ((*sup).max_restarts, (*sup).window_secs) };
+    let (max_restarts, window_ns) = unsafe { ((*sup).max_restarts, (*sup).window_ns) };
     let sup_actor_id = supervisor_actor_id(sup);
     let (child, delay_ns) = {
         // SAFETY: the dispatch keeps `sup` live; the guard ends with this block.
@@ -506,8 +506,7 @@ unsafe fn answer_faulted_replacement(
                     return FaultedReplacement::GiveUp;
                 };
                 let delay = spec.backoff.selected().then(|| {
-                    let window = u64::from(window_secs) * 1_000_000_000;
-                    spec.backoff.advance(monotonic_time_ns(), window);
+                    spec.backoff.advance(monotonic_time_ns(), window_ns);
                     spec.backoff.delay_ns
                 });
                 (super::lifecycle::GiveupChild::Supervisor(index), delay)
@@ -534,7 +533,7 @@ unsafe fn answer_faulted_replacement(
     let recent = {
         // SAFETY: the dispatch keeps `sup` live; the guard ends with this block.
         let mut roster = unsafe { &(*sup).roster }.lock_or_recover();
-        let recent = restart_within_window(window_secs, &roster.restart_times);
+        let recent = restart_within_window(window_ns, &roster.restart_times);
         if recent < max_restarts {
             record_restart(&mut roster.restart_times, max_restarts);
         }
@@ -830,8 +829,8 @@ pub(crate) unsafe fn restart_with_budget_and_strategy(
 ) -> FaultRuling {
     // SAFETY: caller keeps the allocation live; these scalar policy fields are
     // immutable after construction.
-    let (strategy, max_restarts, window_secs) =
-        unsafe { ((*sup).strategy, (*sup).max_restarts, (*sup).window_secs) };
+    let (strategy, max_restarts, window_ns) =
+        unsafe { ((*sup).strategy, (*sup).max_restarts, (*sup).window_ns) };
     let sup_actor_id = supervisor_actor_id(sup);
     let (failed_index, recent) = {
         // SAFETY: caller keeps `sup` live; budget bookkeeping and roster
@@ -847,7 +846,7 @@ pub(crate) unsafe fn restart_with_budget_and_strategy(
             // Dynamic removal retired the spec: no entry left to restart.
             return FaultRuling::Unrecovered;
         };
-        let recent = restart_within_window(window_secs, &s.restart_times);
+        let recent = restart_within_window(window_ns, &s.restart_times);
         if recent < max_restarts {
             record_restart(&mut s.restart_times, max_restarts);
         }
@@ -929,7 +928,7 @@ pub(crate) unsafe fn restart_child_supervisor_after_failure(
             })
             .map(|spec| {
                 // SAFETY: restart window is immutable throughout the parent lifetime.
-                let window = u64::from(unsafe { (*sup).window_secs }) * 1_000_000_000;
+                let window = unsafe { (*sup).window_ns };
                 spec.backoff.advance(monotonic_time_ns(), window);
                 (spec.identity, spec.backoff.delay_ns)
             })
@@ -951,8 +950,8 @@ pub(crate) unsafe fn restart_child_supervisor_with_budget(
     record: FaultRecord,
 ) -> FaultRuling {
     // SAFETY: these policy scalars are immutable after construction.
-    let (max_restarts, window_secs, strategy) =
-        unsafe { ((*sup).max_restarts, (*sup).window_secs, (*sup).strategy) };
+    let (max_restarts, window_ns, strategy) =
+        unsafe { ((*sup).max_restarts, (*sup).window_ns, (*sup).strategy) };
     let sup_actor_id = supervisor_actor_id(sup);
     let (restartable, recent, max_restarts, sup_actor_id, strategy) = {
         // SAFETY: caller keeps `sup` live; nested-roster validation and budget
@@ -977,7 +976,7 @@ pub(crate) unsafe fn restart_child_supervisor_with_budget(
             .and_then(Option::as_ref)
             .is_some();
         let recent = if restartable {
-            restart_within_window(window_secs, &s.restart_times)
+            restart_within_window(window_ns, &s.restart_times)
         } else {
             0
         };
@@ -1227,7 +1226,7 @@ unsafe fn decide_child_failure(
 
         if crashed {
             // SAFETY: the restart window is immutable while this parent lives.
-            let window_ns = u64::from(unsafe { (*sup).window_secs }) * 1_000_000_000;
+            let window_ns = unsafe { (*sup).window_ns };
             spec.backoff.advance(monotonic_time_ns(), window_ns);
         }
         let declared = !gone && !restart_policy_restarts(spec.restart_policy, end_reason);

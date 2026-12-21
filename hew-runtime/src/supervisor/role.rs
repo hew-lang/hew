@@ -655,17 +655,17 @@ unsafe fn budget_allows(
     spec: &InternalChildSpec,
 ) -> bool {
     // SAFETY: `parent` and the budget are immutable while `sup` is live.
-    let (has_parent, max_restarts, window_secs) = unsafe {
+    let (has_parent, max_restarts, window_ns) = unsafe {
         (
             !(*sup).parent.is_null(),
             (*sup).max_restarts,
-            (*sup).window_secs,
+            (*sup).window_ns,
         )
     };
     spec.backoff.selected()
         || has_parent
         || (max_restarts > 0
-            && restart_within_window(window_secs, &roster.restart_times) < max_restarts)
+            && restart_within_window(window_ns, &roster.restart_times) < max_restarts)
 }
 
 /// Whether `caller` is inside the tree of the supervisor `owner`: the actor

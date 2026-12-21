@@ -311,8 +311,8 @@ pub(super) fn caller_token() -> *mut crate::cancel_token::HewCancellationToken {
 #[no_mangle]
 pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
     strategy: c_int,
-    max_restarts: u32,
-    window_secs: u32,
+    max_restarts: i64,
+    window_ns: i64,
     config: *mut c_void,
     config_drop: Option<unsafe extern "C" fn(*mut c_void)>,
     children: *const HewNativeChildSpec,
@@ -358,13 +358,16 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
                 STRATEGY_ONE_FOR_ONE | STRATEGY_ONE_FOR_ALL | STRATEGY_REST_FOR_ONE
             );
         let valid_backoff = op.children.iter().all(HewNativeChildSpec::valid_backoff);
-        if !valid_count || !valid_backoff {
+        let valid_intensity = max_restarts >= 0 && window_ns > 0;
+        if !valid_intensity || !valid_count || !valid_backoff {
             // SAFETY: the operation still owns the unadopted config.
             declaration::release_unadopted_config(config, config_drop);
             op.fault = Box::into_raw(Box::new(HewFault::with_message(
                 crate::internal::types::HEW_TRAP_USER_PANIC,
-                if valid_backoff {
-                    "children count and max must be between 1 and 2147483647, with count <= max"
+                if !valid_intensity {
+                    "supervisor intensity requires a non-negative restart count and a window greater than 0ns"
+                } else if valid_backoff {
+                    "children count and max must be between 0 and 2147483647, with count <= max"
                 } else {
                     "supervisor backoff requires positive initial and maximum >= initial, or both zero"
                 }
@@ -373,8 +376,12 @@ pub unsafe extern "C" fn hew_supervisor_native_spawn_new(
             op.final_state = true;
             return Box::into_raw(op);
         }
-        // SAFETY: supervisor allocation has no preconditions.
-        op.supervisor = hew_supervisor_new(strategy, max_restarts, window_secs);
+        // Both operands passed the signed checks above.
+        op.supervisor = super::lifecycle::new_supervisor(
+            strategy,
+            max_restarts.cast_unsigned(),
+            window_ns.cast_unsigned(),
+        );
         if op.supervisor.is_null() {
             declaration::release_unadopted_config(config, config_drop);
             op.fault = crate::fault::hew_fault_new(crate::internal::types::HewError::ErrOom as i32);
@@ -990,8 +997,8 @@ impl NativeReconstruction {
 )]
 pub(crate) unsafe fn native_spawn_for_test(
     strategy: c_int,
-    max_restarts: u32,
-    window_secs: u32,
+    max_restarts: i64,
+    window_ns: i64,
     config: *mut c_void,
     config_drop: Option<unsafe extern "C" fn(*mut c_void)>,
     children: *const HewNativeChildSpec,
@@ -1006,7 +1013,7 @@ pub(crate) unsafe fn native_spawn_for_test(
         let op = hew_supervisor_native_spawn_new(
             strategy,
             max_restarts,
-            window_secs,
+            window_ns,
             config,
             config_drop,
             children,
@@ -1039,7 +1046,7 @@ mod tests {
             native_spawn_for_test(
                 STRATEGY_ONE_FOR_ONE,
                 3,
-                5,
+                5_000_000_000,
                 ptr::null_mut(),
                 None,
                 ptr::null(),
@@ -1059,7 +1066,7 @@ mod tests {
     #[test]
     fn native_spawn_preserves_full_width_restart_budgets() {
         let _runtime = crate::runtime_test_guard();
-        for budget in [2_147_483_648, u32::MAX] {
+        for budget in [1_i64, 500_000_001, 5_000_000_000, i64::MAX] {
             let mut fault = ptr::null_mut();
             // SAFETY: the test passes an empty descriptor array and owns
             // the returned supervisor token and fault.
@@ -1080,17 +1087,15 @@ mod tests {
             let supervisor = pin.supervisor();
             // SAFETY: the pin keeps the supervisor and its roster live.
             let sup = unsafe { &*supervisor };
-            assert_eq!(sup.max_restarts, budget);
-            assert_eq!(sup.window_secs, budget);
+            assert_eq!(sup.max_restarts, budget.cast_unsigned());
+            assert_eq!(sup.window_ns, budget.cast_unsigned());
             {
                 let mut roster = sup.roster.lock_or_recover();
                 roster.restart_times.record(1, sup.max_restarts);
-                let at_boundary = 1 + u64::from(budget) * 1000;
-                assert_eq!(roster.restart_times.recent(at_boundary, sup.window_secs), 1);
+                let at_boundary = 1 + budget.cast_unsigned();
+                assert_eq!(roster.restart_times.recent(at_boundary, sup.window_ns), 1);
                 assert_eq!(
-                    roster
-                        .restart_times
-                        .recent(at_boundary + 1, sup.window_secs),
+                    roster.restart_times.recent(at_boundary + 1, sup.window_ns),
                     0
                 );
             }
@@ -1150,7 +1155,7 @@ mod tests {
                 native_spawn_for_test(
                     STRATEGY_ONE_FOR_ONE,
                     3,
-                    5,
+                    5_000_000_000,
                     ptr::null_mut(),
                     None,
                     &raw const child,
@@ -1197,7 +1202,7 @@ mod tests {
             native_spawn_for_test(
                 STRATEGY_ONE_FOR_ONE,
                 3,
-                5,
+                5_000_000_000,
                 ptr::null_mut(),
                 None,
                 ptr::null(),
@@ -1367,7 +1372,7 @@ mod tests {
             native_spawn_for_test(
                 STRATEGY_ONE_FOR_ALL,
                 3,
-                5,
+                5_000_000_000,
                 ptr::null_mut(),
                 None,
                 &raw const set,
@@ -1603,7 +1608,7 @@ mod tests {
                 let op = hew_supervisor_native_spawn_new(
                     STRATEGY_ONE_FOR_ONE,
                     3,
-                    5,
+                    5_000_000_000,
                     config.cast(),
                     Some(drop_config),
                     &raw const child,
@@ -1697,7 +1702,7 @@ mod tests {
                 let op = hew_supervisor_native_spawn_new(
                     STRATEGY_ONE_FOR_ONE,
                     3,
-                    5,
+                    5_000_000_000,
                     config.cast(),
                     Some(drop_config),
                     &raw const child,
@@ -1777,7 +1782,7 @@ mod tests {
             let op = hew_supervisor_native_spawn_new(
                 STRATEGY_ONE_FOR_ONE,
                 3,
-                5,
+                5_000_000_000,
                 config.cast(),
                 Some(drop_config),
                 &raw const child,
@@ -1856,7 +1861,7 @@ mod tests {
             assert!(hew_supervisor_native_spawn_new(
                 STRATEGY_ONE_FOR_ONE,
                 1,
-                1,
+                1_000_000_000,
                 cfg,
                 Some(drop_test_config),
                 ptr::null(),
@@ -1874,7 +1879,7 @@ mod tests {
             assert!(hew_supervisor_native_spawn_new(
                 STRATEGY_ONE_FOR_ONE,
                 1,
-                1,
+                1_000_000_000,
                 cfg2,
                 Some(drop_test_config),
                 ptr::null(),
@@ -1938,7 +1943,7 @@ mod tests {
             let op_fail = hew_supervisor_native_spawn_new(
                 STRATEGY_ONE_FOR_ONE,
                 3,
-                5,
+                5_000_000_000,
                 ptr::null_mut(),
                 None,
                 &raw const bad_child,
@@ -1959,7 +1964,7 @@ mod tests {
             let op_ok = hew_supervisor_native_spawn_new(
                 STRATEGY_ONE_FOR_ONE,
                 3,
-                5,
+                5_000_000_000,
                 ptr::null_mut(),
                 None,
                 ptr::null(),

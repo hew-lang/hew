@@ -47,7 +47,7 @@ fn main() {
     select {
         first from worker.record(3) => panic("cancellation leaked the waiter credit"),
         second from worker.record(4) => match second {
-            .Err(ActorError.Rejected(failure)) => assert(failure.reason == SendError.Full),
+            .Err(ActorError.Full) => {}
             _ => panic("expected Full"),
         }
     };

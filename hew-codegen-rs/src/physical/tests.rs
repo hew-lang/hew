@@ -3216,7 +3216,7 @@ actor Leaf {
 
 fn descend(leaf: Leaf, depth: i64) -> i64 {
     if depth == 0 {
-        let reply = leaf.add(41);
+        let reply = policy(leaf, on_full: .Reject).add(41);
         assert(reply.is_ok());
         return reply.expect("leaf answers");
     }

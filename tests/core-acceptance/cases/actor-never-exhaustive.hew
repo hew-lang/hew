@@ -1,4 +1,4 @@
-// An infallible handler's completion call is `Result<R, ActorError<Never, Req>>`.
+// An infallible handler's completion call is `Result<R, ActorError>`.
 // `Never` has no values, so `Failed(_)` can never arrive and the match needs no
 // arm for it. The `fails` handler below is the control: its envelope carries an
 // inhabited `E`, so its match still spells `Failed`.
@@ -23,7 +23,7 @@ fn main() {
     match counter.bump(4) {
         .Ok(v) => println(v),
         .Err(e) => match e {
-            ActorError.Rejected(_) => println("rejected"),
+            ActorError.Full => println("full"),
             ActorError.Trapped(_) => println("trapped"),
             ActorError.Dead => println("dead"),
             ActorError.Restarting => println("restarting"),
@@ -41,7 +41,7 @@ fn main() {
     match counter.divide(0) {
         .Ok(v) => println(v),
         .Err(e) => match e {
-            ActorError.Rejected(_) => println("rejected"),
+            ActorError.Full => println("full"),
             ActorError.Failed(reason) => println(reason),
             ActorError.Trapped(_) => println("trapped"),
             ActorError.Dead => println("dead"),

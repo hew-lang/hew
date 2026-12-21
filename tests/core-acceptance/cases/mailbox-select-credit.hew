@@ -33,10 +33,7 @@ fn main() {
         select {
             first from target.echo("first") => panic("first caller did not park"),
             second from target.echo(f"second {i}") => match second {
-                .Err(ActorError.Rejected(failure)) => {
-                    assert(failure.reason == SendError.Full);
-                    println(failure.message.to(spare).expect("redirect"));
-                }
+                .Err(ActorError.Full) => println(spare.echo(f"second {i}").expect("repeat")),
                 _ => panic("second caller did not exhaust the waiter bound"),
             }
         };

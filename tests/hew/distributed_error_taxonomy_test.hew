@@ -46,6 +46,7 @@ fn ask_error_id(err: ActorError) -> i64 {
         ActorError.Trapped(_) => 3,
         ActorError.Dead => 4,
         ActorError.Restarting => 13,
+        ActorError.Full => 14,
         ActorError.TimedOut => 5,
         ActorError.NodeNotRunning => 6,
         ActorError.RoutingFailed => 7,
@@ -104,6 +105,7 @@ fn test_ask_error_taxonomy_variants() {
     })) == 3);
     assert(ask_error_id(ActorError.Dead) == 4);
     assert(ask_error_id(ActorError.Restarting) == 13);
+    assert(ask_error_id(ActorError.Full) == 14);
     assert(ask_error_id(ActorError.TimedOut) == 5);
     assert(ask_error_id(ActorError.NodeNotRunning) == 6);
     assert(ask_error_id(ActorError.RoutingFailed) == 7);

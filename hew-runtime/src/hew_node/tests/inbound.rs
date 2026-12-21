@@ -1260,7 +1260,9 @@ fn inbound_call_uses_the_destination_waiter_bound() {
 
 #[test]
 fn full_queue_admission_distinguishes_refusal_from_waiting() {
-    use crate::actor_call_native::{actor_call_new, hew_actor_call_free, hew_actor_call_poll};
+    use crate::actor_call_native::{
+        actor_call_new, hew_actor_call_free, hew_actor_call_poll, hew_actor_call_take,
+    };
     use crate::internal::types::HewOverflowPolicy;
     use crate::request_state::RequestKind;
 
@@ -1321,6 +1323,25 @@ fn full_queue_admission_distinguishes_refusal_from_waiting() {
                 );
                 hew_actor_call_free(operation);
             }
+            // Exhaust the only waiter credit. Both completions receive the
+            // same status, but only the explicitly rejecting one owns a retry.
+            let parked = start(RequestKind::CallWait);
+            assert_eq!(hew_actor_call_poll(parked), -1);
+            for kind in [RequestKind::CallWait, RequestKind::CallReject] {
+                let call = start(kind);
+                assert_eq!(hew_actor_call_poll(call), full, "{policy:?} {kind:?}");
+                let mut request = ptr::null_mut();
+                assert_eq!(
+                    hew_actor_call_take(call, ptr::null_mut(), &raw mut request),
+                    full
+                );
+                assert_eq!(!request.is_null(), kind == RequestKind::CallReject);
+                hew_actor_call_free(call);
+                if !request.is_null() {
+                    crate::mailbox::hew_msg_envelope_release(request);
+                }
+            }
+            hew_actor_call_free(parked);
             let queued = crate::mailbox::hew_mailbox_try_recv((*actor).mailbox.cast());
             assert!(!queued.is_null());
             assert!(!(*queued).reply_channel.is_null());

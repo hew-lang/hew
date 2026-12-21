@@ -612,19 +612,17 @@ impl<A> Display for StartError<A> {
 
 impl<A> Error for StartError<A> {}
 
-/// Error of a completion call on an actor handle.
+/// Error of an actor completion call or a mailbox submission.
 ///
-/// `E` is the handler's declared `fails` type — `Never` when the handler
-/// cannot fail. Bare calls use `Req = Never`. A `policy(target, on_full: .Reject)`
-/// call or `mailbox(target)` submission infers a sealed `Req` so a refusal can
-/// return the request. Omitted type arguments default to `Never`.
+/// `E` is the handler's declared `fails` type on a completion call and
+/// `Never` for an infallible handler or a submission. Bare calls use
+/// `Req = Never`. At the waiter limit they release the arguments and
+/// report `Full`. Omitted type arguments default to `Never`.
 ///
-/// Only `Rejected` returns the sealed request for direct resubmission;
-/// `Restarting` also guarantees the handler did not run, so callers may await
-/// `restarted(role)` and repeat the call (or use `policy(role, on_full: .Reject)`
-/// to receive `Rejected` with `SendError.Restarting` and retry the sealed
-/// request). `outcome()` says, for every variant, whether delivery code ran:
-/// repeating a call whose outcome is `Ran` or `Unknown` may duplicate work.
+/// A `policy(target, on_full: .Reject)` call or `mailbox(target)` submission
+/// infers a sealed `Req`. Only `Rejected` returns it for direct resubmission.
+/// Check `outcome()` before repeating other calls. Repeating a call whose
+/// outcome is `Ran` or `Unknown` may duplicate work.
 #[open]
 pub enum ActorError<E, Req> {
     /// Nothing was accepted. `failure.reason` explains why;

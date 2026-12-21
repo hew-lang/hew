@@ -1,6 +1,6 @@
 [[case]]
 id = "mailbox-zero"
-intent = "A zero waiter limit refuses both submissions and completion calls immediately."
+intent = "With zero waiters, bare calls close refused payloads and report Full. Submissions and rejecting calls return their requests."
 source = "cases/mailbox-zero.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -9,5 +9,5 @@ workers = [1, 4]
 deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "1\n2\n"
+stdout = "closed 7\nfull\n1\n2\n"
 exit = 0

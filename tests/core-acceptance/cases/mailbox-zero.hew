@@ -1,5 +1,16 @@
 import std.stream;
 
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(f"closed {self.id}");
+    }
+}
+
 actor Queue {
     mailbox { capacity: 1; waiters: 0; }
     receive fn hold(entered: Sink<i64>, gate: Stream<i64>) {
@@ -13,6 +24,12 @@ actor Queue {
     receive fn record(value: i64) {
         println(value);
     }
+    receive fn redeem(ticket: Ticket) -> i64 fails string {
+        ticket.id
+    }
+    receive gen fn rows() -> i64 fails string {
+        yield 42;
+    }
 }
 
 fn main() {
@@ -25,7 +42,25 @@ fn main() {
     let (marker, drained): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("marker");
     inbox.marker(marker).expect("queued");
     assert(shed(inbox.record(9)).expect("shed") == Delivery.Discarded);
-    match worker.record(2) {
+    let call: Result<i64, ActorError<string>> = worker.redeem(Ticket { id: 7 });
+    match call {
+        .Err(error) => {
+            assert(error.outcome() == CallOutcome.NotRun);
+            match error.split() {
+                .Err(ActorError.Full) => println("full"),
+                _ => panic("bare call lost its refusal"),
+            }
+        }
+        _ => panic("bare call ran"),
+    }
+    let rows = worker.rows();
+    match rows.recv().expect("stream refusal") {
+        .Err(ActorError.Full) => {}
+        _ => panic("stream must respect the waiter limit"),
+    }
+    assert(rows.recv().is_none());
+    rows.close();
+    match policy(worker, on_full: .Reject).record(2) {
         .Err(ActorError.Rejected(failure)) => {
             assert(failure.reason == SendError.Full);
             release.send(1).expect("release");

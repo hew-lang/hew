@@ -1076,7 +1076,7 @@ fn check_single_waiter_credit(source: Source) {
     select {
         first from source.ping() => panic("first caller did not park"),
         second from source.ping() => match second {
-            .Err(ActorError.Rejected(failure)) => assert(failure.reason == SendError.Full),
+            .Err(ActorError.Full) => {}
             _ => panic("expected Full"),
         }
     };

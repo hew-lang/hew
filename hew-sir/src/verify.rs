@@ -6554,7 +6554,15 @@ fn verify_terminator_shape(
                             let metadata = matches!(inputs.as_slice(), [_, .., last]
                                 if last.decision == crate::BoundaryDecision::Borrow);
                             descriptor
-                                .ask_signature(defs, *message, target, value.ty.clone(), *policy, *sealed, metadata)
+                                .ask_signature(defs, &crate::ActorCallProtocol {
+                                    actor: *actor,
+                                    message: *message,
+                                    target: target.clone(),
+                                    result: value.ty.clone(),
+                                    policy: *policy,
+                                    sealed: *sealed,
+                                    metadata,
+                                })
                                 .ok()
                         })
                         .is_some_and(|signature| {

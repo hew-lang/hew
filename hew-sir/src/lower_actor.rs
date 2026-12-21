@@ -790,7 +790,6 @@ fn lifecycle_types_match(actual: &ResolvedTy, expected: &ResolvedTy) -> bool {
 enum ActorRequestPreparation {
     Ready {
         protocol: crate::ActorCallProtocol,
-        policy: hew_types::actor_delivery::SendPolicy,
         inputs: Vec<crate::BoundaryOperand>,
     },
     Diverged(ValueId),
@@ -910,20 +909,18 @@ impl Builder<'_, '_> {
                     "ask has no exact receive protocol member",
                 ))?
         };
-        let message = handler.message_id;
-
-        let output = self.ty(&expression.ty);
-        let signature = descriptor.ask_signature(
-            &self.service.module.defs,
-            message,
-            &target_ty,
-            output.clone(),
-            *policy,
-            false,
-            self.metadata.is_some(),
-        )?;
-        if signature.return_ty != output
-            || signature.params.len() != args.len() + 1 + usize::from(self.metadata.is_some())
+        let protocol = crate::ActorCallProtocol {
+            actor,
+            message: handler.message_id,
+            target: target_ty,
+            result: self.ty(&expression.ty),
+            policy: *policy,
+            sealed: false,
+            metadata: self.metadata.is_some(),
+        };
+        let signature = descriptor.ask_signature(&self.service.module.defs, &protocol)?;
+        if signature.return_ty != protocol.result
+            || signature.params.len() != args.len() + 1 + usize::from(protocol.metadata)
         {
             return Err("ask must return its complete checked Result".into());
         }
@@ -969,7 +966,7 @@ impl Builder<'_, '_> {
         }));
         // Materializing the snapshot can fail. Retain the payload's cleanup
         // roots until the whole request is ready to transfer.
-        if self.metadata.is_some() {
+        if protocol.metadata {
             inputs.push(crate::BoundaryOperand {
                 operand: Operand {
                     value: self.metadata_snapshot()?,
@@ -982,19 +979,7 @@ impl Builder<'_, '_> {
                 self.owned_live.remove(&input.operand.value);
             }
         }
-        Ok(ActorRequestPreparation::Ready {
-            protocol: crate::ActorCallProtocol {
-                actor,
-                message,
-                target: target_ty,
-                result: output,
-                policy: *policy,
-                sealed: false,
-                metadata: self.metadata.is_some(),
-            },
-            policy: *policy,
-            inputs,
-        })
+        Ok(ActorRequestPreparation::Ready { protocol, inputs })
     }
 
     pub(super) fn lower_actor_ask(
@@ -1002,23 +987,12 @@ impl Builder<'_, '_> {
         expression: &HirExpr,
     ) -> Result<ValueId, SirLoweringError> {
         let mut loans = Vec::new();
-        let value = match self.prepare_actor_request(expression, Some(&mut loans))? {
+        match self.prepare_actor_request(expression, Some(&mut loans))? {
             ActorRequestPreparation::Diverged(value) => Ok(value),
-            ActorRequestPreparation::Ready {
-                protocol,
-                policy,
-                inputs,
-            } => self.finish_actor_ask(
-                expression,
-                protocol.actor,
-                protocol.message,
-                policy,
-                false,
-                inputs,
-                &loans,
-            ),
-        }?;
-        Ok(value)
+            ActorRequestPreparation::Ready { protocol, inputs } => {
+                self.finish_actor_ask(expression, protocol, inputs, &loans)
+            }
+        }
     }
 
     fn destroy_actor_temporaries(
@@ -1044,9 +1018,8 @@ impl Builder<'_, '_> {
         if !matches!(expression.kind, HirExprKind::ActorAsk { .. }) {
             return Err("native selection requires a checked local actor completion".into());
         }
-        let ActorRequestPreparation::Ready {
-            protocol, inputs, ..
-        } = self.prepare_actor_request(expression, None)?
+        let ActorRequestPreparation::Ready { protocol, inputs } =
+            self.prepare_actor_request(expression, None)?
         else {
             return Ok(None);
         };
@@ -1071,21 +1044,14 @@ impl Builder<'_, '_> {
         }))
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one suspension carries its checked request and cleanup contract"
-    )]
     fn finish_actor_ask(
         &mut self,
         expression: &HirExpr,
-        actor: crate::ActorId,
-        message: u32,
-        policy: hew_types::actor_delivery::SendPolicy,
-        sealed: bool,
+        protocol: crate::ActorCallProtocol,
         inputs: Vec<crate::BoundaryOperand>,
         loans: &[ValueId],
     ) -> Result<ValueId, SirLoweringError> {
-        let output = self.ty(&expression.ty);
+        let output = protocol.result;
         self.service.require_type_facts(&output)?;
         let own = OwnKind::of_ty(&output, self.service.checked_facts.rows())?;
         let raw = self.fresh_value();
@@ -1104,10 +1070,10 @@ impl Builder<'_, '_> {
         self.set_terminator_with_provenance(
             SemTerminator::Suspend {
                 kind: crate::SuspendKind::Ask {
-                    actor,
-                    message,
-                    policy,
-                    sealed,
+                    actor: protocol.actor,
+                    message: protocol.message,
+                    policy: protocol.policy,
+                    sealed: protocol.sealed,
                 },
                 inputs,
                 result: CallResult::Value(ValueDef {
@@ -2420,16 +2386,17 @@ impl Builder<'_, '_> {
                 {
                     return Err("request recovery changes its checked protocol".into());
                 }
-                self.service.actors[actor.0 as usize].ask_signature(
-                    &self.service.module.defs,
-                    handler.message_id,
-                    &target_ty,
-                    self.ty(&expression.ty),
-                    *policy,
-                    true,
-                    false,
-                )?;
-                let message = handler.message_id;
+                let protocol = crate::ActorCallProtocol {
+                    actor,
+                    message: handler.message_id,
+                    target: target_ty,
+                    result: self.ty(&expression.ty),
+                    policy: *policy,
+                    sealed: true,
+                    metadata: false,
+                };
+                self.service.actors[actor.0 as usize]
+                    .ask_signature(&self.service.module.defs, &protocol)?;
                 let shape = self.service.require_aggregate_shape(&payload.ty)?;
                 let payload = self.emit_destructure_value(
                     payload.id,
@@ -2451,7 +2418,7 @@ impl Builder<'_, '_> {
                         decision: crate::BoundaryDecision::Move,
                     },
                 ];
-                self.finish_actor_ask(expression, actor, message, *policy, true, inputs, &[])
+                self.finish_actor_ask(expression, protocol, inputs, &[])
             }
             ActorDeliveryCall::TimerView { after, overdue, .. } => {
                 let (target, _) = self.delivery_target(receiver)?;

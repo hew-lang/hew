@@ -310,27 +310,25 @@ impl SemActor {
     pub fn ask_signature(
         &self,
         defs: &hew_types::DefTable,
-        message: u32,
-        target: &ResolvedTy,
-        result_ty: ResolvedTy,
-        admission: hew_types::actor_delivery::SendPolicy,
-        sealed: bool,
-        metadata: bool,
+        protocol: &ActorCallProtocol,
     ) -> Result<crate::SemSignature, String> {
+        if self.id != protocol.actor {
+            return Err("ask names a different actor protocol".into());
+        }
         let handler = self
             .handlers
             .iter()
-            .find(|handler| handler.message_id == message)
+            .find(|handler| handler.message_id == protocol.message)
             .ok_or("ask has no exact receive protocol member")?;
-        if !self.admits_target(target) {
+        if !self.admits_target(&protocol.target) {
             return Err("ask target is neither this actor's handle nor its role".into());
         }
         let mut params = vec![crate::SemAbiParam {
-            ty: target.clone(),
+            ty: protocol.target.clone(),
             passing: crate::SemParamPassing::Consume,
             caller_visible_projection: false,
         }];
-        let request_params = if sealed {
+        let request_params = if protocol.sealed {
             vec![hew_types::runtime_call::actor_request_owner_ty()]
         } else {
             handler.params.clone()
@@ -340,14 +338,14 @@ impl SemActor {
             passing: crate::SemParamPassing::Consume,
             caller_visible_projection: false,
         }));
-        if sealed && metadata {
+        if protocol.sealed && protocol.metadata {
             return Err("a sealed request already owns its metadata".into());
         }
-        if metadata {
+        if protocol.metadata {
             params.push(metadata_parameter());
         }
-        let [reply, error] =
-            result_parts(&result_ty).ok_or("a completion call must return its checked Result")?;
+        let [reply, error] = result_parts(&protocol.result)
+            .ok_or("a completion call must return its checked Result")?;
         // The handler declares either the reply itself, or `R fails E` — whose
         // `Err` becomes the envelope's `Failed(E)`, so the call's success arm is
         // `R` and its declared failure is the envelope's first argument.
@@ -376,8 +374,8 @@ impl SemActor {
         let (method, parameters, success, request_failure) =
             hew_types::actor_delivery::request_parts(payload)
                 .ok_or("ask rejection lacks its sealed handler protocol")?;
-        if *request_target != target.to_ty()
-            || policy != admission
+        if *request_target != protocol.target.to_ty()
+            || policy != protocol.policy
             || (method.id.declaration() != handler.declaration
                 && !(self.is_lambda()
                     && defs.kind(method.id.declaration())
@@ -392,7 +390,7 @@ impl SemActor {
         Ok(crate::SemSignature {
             failure_domain: hew_types::CallableFailureDomain::HewFault,
             params,
-            return_ty: result_ty,
+            return_ty: protocol.result.clone(),
         })
     }
 
@@ -773,7 +771,7 @@ pub(crate) fn verify_operation(
     })())
 }
 
-/// Exact actor, supervisor or stable role selected for a lifecycle operation.
+/// Checked request and reply contract for a completion call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActorCallProtocol {
     pub actor: ActorId,
@@ -1074,16 +1072,7 @@ impl ActorOperation {
             .get(protocol.actor.0 as usize)
             .filter(|actor| actor.id == protocol.actor)
             .ok_or("unknown completion actor identity")?;
-        let sealed = matches!(self, Self::CallStart(_)) && protocol.sealed;
-        let mut signature = actor.ask_signature(
-            defs,
-            protocol.message,
-            &protocol.target,
-            protocol.result.clone(),
-            protocol.policy,
-            sealed,
-            protocol.metadata,
-        )?;
+        let mut signature = actor.ask_signature(defs, protocol)?;
         match self {
             Self::CallStart(_) => {
                 signature.params[0].passing = crate::SemParamPassing::Borrow;

@@ -1044,12 +1044,15 @@ pub(crate) fn verify_terminator(
                 .ok_or_else(|| PhysicalError::new("ask requires its exact actor descriptor"))?
                 .ask_signature(
                     &module.defs,
-                    *message,
-                    &target,
-                    slot(*result)?.ty.clone(),
-                    *policy,
-                    *sealed,
-                    matches!(args.as_slice(), [_, .., ArgumentTransfer::Borrow(_)]),
+                    &hew_sir::ActorCallProtocol {
+                        actor: *actor,
+                        message: *message,
+                        target,
+                        result: slot(*result)?.ty.clone(),
+                        policy: *policy,
+                        sealed: *sealed,
+                        metadata: matches!(args.as_slice(), [_, .., ArgumentTransfer::Borrow(_)]),
+                    },
                 )
                 .map_err(PhysicalError::new)?;
             if args.len() != signature.params.len() || slot(*result)?.ty != signature.return_ty {

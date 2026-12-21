@@ -277,10 +277,15 @@ fn local_asks_stay_within_two_allocations() {
          {calibration}; the counter is not measuring this process"
     );
 
-    assert_eq!(
-        deltas.get("decorated"),
-        deltas.get("scalar"),
-        "carrying a metadata snapshot must not allocate per ask"
+    // The counter is process-wide, so the main thread waking at a window's
+    // edge can move one sample by a block. A metadata snapshot that allocated
+    // per ask would add at least DELTA_REQUESTS.
+    let decorated = deltas.get("decorated").copied().unwrap_or_default();
+    let scalar = deltas.get("scalar").copied().unwrap_or_default();
+    assert!(
+        (decorated - scalar).abs() < DELTA_REQUESTS,
+        "carrying a metadata snapshot must not allocate per ask: {decorated} decorated \
+         against {scalar} scalar allocations over {DELTA_REQUESTS} asks"
     );
     let budget = MAX_ALLOCATIONS_PER_REQUEST * DELTA_REQUESTS;
     for shape in ["scalar", "unit", "record", "text", "decorated"] {

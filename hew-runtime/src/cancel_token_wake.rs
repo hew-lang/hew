@@ -1,7 +1,6 @@
 //! Retained wake subscriptions to the existing cancellation-token tree.
 
 use super::{hew_cancel_token_release, hew_cancel_token_retain, token_state, HewCancellationToken};
-use crate::util::MutexExt;
 use crate::wake::{HewWaker, OwnedWaker};
 use smallvec::SmallVec;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -104,7 +103,7 @@ pub unsafe extern "C" fn hew_cancel_observe(
         // SAFETY: the retained leaf keeps its entire parent chain live.
         let ancestor = unsafe { &*current };
         {
-            let mut observers = ancestor.observers.lock_or_recover();
+            let mut observers = ancestor.observers.lock();
             // The same lock serializes insertion with the cancellation sweep.
             // Cancellation published before insertion is observed here; a
             // later publication must sweep the newly installed subscription.
@@ -151,7 +150,7 @@ pub unsafe extern "C" fn hew_cancel_unobserve(observer: *mut HewCancelObserver) 
     while !current.is_null() {
         // SAFETY: the observer's retained leaf keeps every ancestor live.
         let ancestor = unsafe { &*current };
-        let mut observers = ancestor.observers.lock_or_recover();
+        let mut observers = ancestor.observers.lock();
         let slot = observer.slots[depth].swap(UNLINKED_SLOT, Ordering::Relaxed);
         if slot != UNLINKED_SLOT {
             let index = slot as usize;
@@ -206,7 +205,7 @@ mod tests {
             hew_cancel_token_cancel(root, 1);
             assert!(ready.take_ready());
             hew_cancel_unobserve(observer);
-            assert!((*root).observers.lock_or_recover().is_empty());
+            assert!((*root).observers.lock().is_empty());
             hew_cancel_token_release(root);
         }
         assert_eq!(Arc::strong_count(&ready), 2);
@@ -241,7 +240,7 @@ mod tests {
                     drop(waker);
                     assert_eq!(Arc::strong_count(&ready), 1);
                 }
-                assert!((*token).observers.lock_or_recover().is_empty());
+                assert!((*token).observers.lock().is_empty());
                 hew_cancel_token_release(token);
             }
             drop(detached_waker);
@@ -294,8 +293,8 @@ mod tests {
                 let observer = hew_cancel_observe(leaf, waker.descriptor());
                 entries.push((leaf, ready, waker, observer));
             }
-            assert_eq!((*root).observers.lock_or_recover().len(), COUNT);
-            assert_eq!((*mid).observers.lock_or_recover().len(), COUNT);
+            assert_eq!((*root).observers.lock().len(), COUNT);
+            assert_eq!((*mid).observers.lock().len(), COUNT);
 
             // Detach even indices in reverse order (exercises head, middle, and tail swap_remove).
             let mut survivors = Vec::with_capacity(COUNT / 2);
@@ -310,11 +309,11 @@ mod tests {
                     survivors.push((leaf, ready, waker, observer));
                 }
             }
-            assert_eq!((*root).observers.lock_or_recover().len(), COUNT / 2);
-            assert_eq!((*mid).observers.lock_or_recover().len(), COUNT / 2);
+            assert_eq!((*root).observers.lock().len(), COUNT / 2);
+            assert_eq!((*mid).observers.lock().len(), COUNT / 2);
 
             hew_cancel_token_cancel(root, 1);
-            assert!((*root).observers.lock_or_recover().is_empty());
+            assert!((*root).observers.lock().is_empty());
 
             for (leaf, ready, waker, observer) in survivors {
                 assert!(ready.take_ready());
@@ -323,7 +322,7 @@ mod tests {
                 drop(waker);
                 assert_eq!(Arc::strong_count(&ready), 1);
             }
-            assert!((*mid).observers.lock_or_recover().is_empty());
+            assert!((*mid).observers.lock().is_empty());
             hew_cancel_token_release(mid);
             hew_cancel_token_release(root);
         }

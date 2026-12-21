@@ -1855,7 +1855,7 @@ fn transport_deadline_is_distinct_from_eof_and_managed_faults() {
 
 #[cfg(unix)]
 #[test]
-fn expired_watched_pipe_read_times_out_when_empty_and_delivers_when_ready() {
+fn expired_pipe_read_times_out_when_empty_and_delivers_when_ready() {
     use std::io::Write;
     use std::os::fd::FromRawFd;
 
@@ -1889,13 +1889,23 @@ fn expired_watched_pipe_read_times_out_when_empty_and_delivers_when_ready() {
         &raw mut exec_ctx,
     ));
 
-    // 1. Empty watched pipe with an expired deadline must time out immediately (no deadlock).
+    // A pipe is read through its reactor watch, except on Apple targets,
+    // where kqueue misses a FIFO's end and the read waits on the pool.
+    // SAFETY: `stream` and `signal` live through each operation.
+    let start_read = || unsafe {
+        match (*stream).native_read() {
+            Some(crate::stream::NativeRead::WatchedFile(handle)) => {
+                net::start_watched_stream_read(handle, stream, &descriptor(&signal), None)
+            }
+            None => start_stream_read(stream, &descriptor(&signal), None),
+            Some(other) => panic!("unexpected pipe read path {other:?}"),
+        }
+    };
+
+    // 1. Empty pipe with an expired deadline must time out immediately (no deadlock).
     // SAFETY: `stream` and `signal` live through drain and free.
     unsafe {
-        let Some(crate::stream::NativeRead::WatchedFile(handle)) = (*stream).native_read() else {
-            panic!("expected watched pipe descriptor");
-        };
-        let empty_op = net::start_watched_stream_read(handle, stream, &descriptor(&signal), None);
+        let empty_op = start_read();
         assert_eq!(hew_async_io_status(empty_op), AsyncIoStatus::Error as i32);
         assert_eq!(
             hew_async_io_error_kind(empty_op),
@@ -1904,9 +1914,9 @@ fn expired_watched_pipe_read_times_out_when_empty_and_delivers_when_ready() {
         drain(empty_op, &signal);
         hew_async_io_free(empty_op);
 
-        // 2. Ready watched pipe with queued bytes must deliver its bytes despite expiry.
+        // 2. Ready pipe with queued bytes must deliver its bytes despite expiry.
         write_end.write_all(b"fifo-ok").expect("write pipe");
-        let ready_op = net::start_watched_stream_read(handle, stream, &descriptor(&signal), None);
+        let ready_op = start_read();
         // Poll immediately via `take_managed_stream_item` while pool job may still be in flight.
         let mut delivered = None;
         let limit = Instant::now() + Duration::from_secs(5);

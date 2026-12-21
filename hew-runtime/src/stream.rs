@@ -194,6 +194,12 @@ trait StreamBacking: Send + std::fmt::Debug {
         true
     }
 
+    /// Whether a read would complete now without waiting. Only a backing
+    /// that can probe its source answers `true`; the rest might wait.
+    fn read_ready_now(&self) -> bool {
+        false
+    }
+
     /// Arm any reactor watch required to observe readiness of this backing.
     ///
     /// # Safety
@@ -345,6 +351,10 @@ impl HewStream {
 
     pub(crate) fn try_read_ready(&self) -> bool {
         self.exhausted() || self.inner.try_read_ready()
+    }
+
+    pub(crate) fn read_ready_now(&self) -> bool {
+        self.inner.read_ready_now()
     }
 
     /// Arm any reactor watch required to observe readiness of this content
@@ -652,31 +662,13 @@ impl StreamBacking for FileReadStream {
 
     #[cfg(unix)]
     fn try_read_ready(&self) -> bool {
-        use std::os::fd::AsRawFd;
-        if !self.reader.buffer().is_empty()
-            || self
-                .reader
-                .get_ref()
-                .metadata()
-                .is_ok_and(|metadata| file_read_is_immediate(metadata.file_type()))
-        {
-            return true;
-        }
-        let mut pfd = libc::pollfd {
-            fd: self.reader.get_ref().as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        loop {
-            // SAFETY: `pfd` points to one valid `pollfd` for this live descriptor.
-            let ready = unsafe { libc::poll(&raw mut pfd, 1, 0) };
-            if ready < 0
-                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-            {
-                continue;
-            }
-            return ready != 0;
-        }
+        self.read_ready_now()
+    }
+
+    /// Queued bytes, the end of a pipe or an error answer a read at once.
+    #[cfg(unix)]
+    fn read_ready_now(&self) -> bool {
+        !self.reader.buffer().is_empty() || crate::file_wait::read_ready_now(self.reader.get_ref())
     }
 
     fn next(&mut self) -> Option<Item> {

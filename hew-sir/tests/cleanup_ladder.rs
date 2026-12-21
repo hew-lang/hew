@@ -253,7 +253,7 @@ fn a_defer_reading_rewritten_places_keeps_one_shared_suffix() {
     // The deferred body reads `n` and `text` through their places, so every
     // ask borrows its target and runs the same deferred body whatever has
     // been stored there since.
-    let module = lower_source(
+    let mut module = lower_source(
         r#"fn track(store: Store, label: string) -> i64 fails ActorError {
     var n = 1;
     var text = label;
@@ -271,14 +271,21 @@ fn a_defer_reading_rewritten_places_keeps_one_shared_suffix() {
     let rungs = ask_suffixes(track);
     assert_eq!(rungs.len(), 3);
     assert!(rungs.iter().all(|&suffix| suffix == rungs[0]), "{rungs:?}");
+    assert_eq!(resume_unwinds(track), 1);
+
+    // A bare error has no affine request. Raw SIR can copy the error at
+    // each `?`, with a fault exit for each copy. Last-use transfer turns
+    // those reads into moves and retires the extra cleanup paths.
+    hew_sir::transfer_module_dead_local_reads(&mut module);
+    let errors = verify_module(&module);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let track = function(&module, "track");
     let defers = track
         .blocks
         .iter()
         .filter(|block| matches!(block.terminator, SemTerminator::EnterDefer { .. }))
         .count();
     // One shared fault rung, one error return per `?` and the final value.
-    // A rejected request is affine. Propagation moves the error into the
-    // result, so no fallible copy needs a second defer at the call site.
     assert_eq!(defers, 1 + rungs.len() + 1);
     assert_eq!(resume_unwinds(track), 1);
 }

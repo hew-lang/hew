@@ -531,9 +531,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   rejected at compile time and at runtime registration.
 - The C export `hew_checked_task_race` and the sandbox opcode `task.race`
   are removed. Rebuild callers and sandbox packages.
-- The envelope moves to wire version 15 and the failure payload to version
-  2 to carry the delivery stage. Upgrade communicating peers together,
-  rebuild native and WASI programs and regenerate sandbox bytecode.
+- The `failure-diagnostic` wire payload moves from version 1 to version 2
+  to carry the delivery stage (the outer envelope remains wire version 15).
+  Upgrade communicating peers together, rebuild native and WASI programs
+  and regenerate sandbox bytecode.
 
 ## Hew 0.14.0
 

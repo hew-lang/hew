@@ -7,7 +7,7 @@ actor Queue {
         let inbox = mailbox(self);
         inbox.record(1).expect("first");
         inbox.record(2).expect("second");
-        mailbox.set_capacity(1);
+        Mailbox.set_capacity(1).expect("resize");
         ready.send(1).expect("lowered");
         gate.recv().expect("release");
     }

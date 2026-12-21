@@ -224,6 +224,68 @@ impl NodeConfig {
     }
 }
 
+/// A refused change to the current actor's admission limits.
+#[open]
+pub enum MailboxError {
+    InvalidLimit(string);
+    Unbounded;
+    NoContext;
+}
+
+impl Display for MailboxError {
+    fn fmt(self) -> string {
+        match self {
+            MailboxError.InvalidLimit(detail) => detail,
+            MailboxError.Unbounded => "an unbounded mailbox has no limits",
+            MailboxError.NoContext => "no actor turn with open admission",
+        }
+    }
+}
+
+impl Error for MailboxError {}
+
+/// The current actor's admission limits. A restart restores the declared limits.
+pub type Mailbox {
+}
+
+impl Mailbox {
+    /// Change the queue limit without disturbing queued messages or the waiter limit.
+    pub fn set_capacity(capacity: i64) -> Result<(), MailboxError> {
+        Mailbox.change(1, capacity, 0)
+    }
+
+    /// Change how many senders may park. Already parked senders keep their places.
+    pub fn set_waiters(waiters: i64) -> Result<(), MailboxError> {
+        Mailbox.change(2, 0, waiters)
+    }
+
+    /// Validate and publish both limits together.
+    pub fn set_limits(capacity: i64, waiters: i64) -> Result<(), MailboxError> {
+        Mailbox.change(3, capacity, waiters)
+    }
+
+    fn change(operation: i64, capacity: i64, waiters: i64) -> Result<(), MailboxError> {
+        let status = __mailbox_limits(operation, capacity, waiters);
+        if status == -1 { return .Err(MailboxError.NoContext); }
+        if status == -2 { return .Err(MailboxError.Unbounded); }
+        if status == -3 { return .Err(MailboxError.InvalidLimit("capacity must be in 1..=2147483647")); }
+        if status == -4 { return .Err(MailboxError.InvalidLimit("waiters must be in 0..=2147483647")); }
+        .Ok(())
+    }
+
+    /// The queue limit, or None outside a bounded actor turn.
+    pub fn capacity() -> Option<i64> {
+        let value = __mailbox_limits(4, 0, 0);
+        if value < 0 { .None } else { .Some(value) }
+    }
+
+    /// The waiter limit, or None outside a bounded actor turn.
+    pub fn waiters() -> Option<i64> {
+        let value = __mailbox_limits(5, 0, 0);
+        if value < 0 { .None } else { .Some(value) }
+    }
+}
+
 /// An immutable one-way view. The destination decides admission.
 /// `mailbox(target, on_full: .Reject)` refuses when admission would wait.
 /// A wire submission can still wait for the peer's acknowledgement.
@@ -553,9 +615,9 @@ impl<A> Error for StartError<A> {}
 /// Error of a completion call on an actor handle.
 ///
 /// `E` is the handler's declared `fails` type — `Never` when the handler
-/// cannot fail. A call infers a sealed request type `Req` so a refusal can
-/// return the request, including when the waiters are full. Omitted type
-/// arguments in an annotation default to `Never`.
+/// cannot fail. Bare calls use `Req = Never`. A `policy(target, on_full: .Reject)`
+/// call or `mailbox(target)` submission infers a sealed `Req` so a refusal can
+/// return the request. Omitted type arguments default to `Never`.
 ///
 /// Only `Rejected` returns the sealed request for direct resubmission;
 /// `Restarting` also guarantees the handler did not run, so callers may await
@@ -604,6 +666,10 @@ pub enum ActorError<E, Req> {
     /// `Rejected` with `SendError.Restarting` instead and returns its sealed
     /// request.
     Restarting;
+    /// The mailbox could accept neither the call nor another waiting caller.
+    /// No interceptor or handler ran. A rejecting policy or mailbox submission
+    /// returns its request in `Rejected` with `SendError.Full` instead.
+    Full;
 }
 
 /// Release a request refused for lack of capacity. Other outcomes, including
@@ -629,6 +695,7 @@ impl<E: Display, Req> Display for ActorError<E, Req> {
             ActorError.Trapped(_) => "Trapped: the handler faulted before replying",
             ActorError.Dead => "Dead: the destination actor is gone and will not come back",
             ActorError.Restarting => "Restarting: the supervised destination role is restarting",
+            ActorError.Full => "Full: the mailbox has reached its waiter limit",
             ActorError.TimedOut => "TimedOut: the deadline elapsed before a reply arrived",
             ActorError.NodeNotRunning => "NodeNotRunning: the local node is not running or is shutting down",
             ActorError.RoutingFailed => "RoutingFailed: the destination node or actor could not be routed",
@@ -673,6 +740,7 @@ impl<E, Req> ActorError<E, Req> {
             .Partition => .Err(.Partition),
             .MessageTooLarge => .Err(.MessageTooLarge),
             .Restarting => .Err(.Restarting),
+            .Full => .Err(.Full),
         }
     }
 
@@ -681,6 +749,7 @@ impl<E, Req> ActorError<E, Req> {
         match self {
             ActorError.Rejected(_) => CallOutcome.NotRun,
             ActorError.Restarting => CallOutcome.NotRun,
+            ActorError.Full => CallOutcome.NotRun,
             ActorError.NodeNotRunning => CallOutcome.NotRun,
             ActorError.Refused => CallOutcome.Ran,
             ActorError.Failed(_) => CallOutcome.Ran,

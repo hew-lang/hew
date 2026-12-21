@@ -9,7 +9,6 @@
 //! - `E_INVALID_DURATION`: non-positive constant durations in
 //!   `scope within` and negative constant durations in `select { after }` and
 //!   `mailbox(self, after:, overdue:)`.
-//! - `E_MAILBOX_BOUND`: out-of-range constant queue and waiter limits.
 //! - `E_INDEX_OUT_OF_RANGE`: constant negative indices across
 //!   `Vec`, `string`, `bytes`, `Slice` and `Array`, plus `const`-resolved
 //!   bounds checking on fixed-size `Array`s.
@@ -104,41 +103,6 @@ impl NodeVisitor for CompileTimeVisitor<'_> {
                                 "timer `overdue` duration cannot be negative",
                             );
                         }
-                    }
-                }
-            }
-            Expr::MethodCall { args, .. } => {
-                let key = SpanKey::in_module(span, self.checker.current_module_idx);
-                if let Some(ActorDeliveryCall::MailboxSetBound { waiters }) =
-                    self.checker.actor_delivery_calls.get(&key)
-                {
-                    let minimum = i128::from(!*waiters);
-                    let bound = args[0].expr();
-                    if self
-                        .checker
-                        .eval_const_int(bound)
-                        .is_some_and(|value| !(minimum..=i128::from(i32::MAX)).contains(&value))
-                    {
-                        let (setter, help) = if *waiters {
-                            (
-                                "set_waiters",
-                                "use `mailbox.set_waiters(0)` to refuse calls that would wait",
-                            )
-                        } else {
-                            (
-                                "set_capacity",
-                                "use `mailbox.set_capacity(1)` for the smallest queue",
-                            )
-                        };
-                        self.checker.report_error_with_suggestions(
-                            TypeErrorKind::MailboxBound,
-                            &bound.1,
-                            format!(
-                                "`mailbox.{setter}` requires a bound in {minimum}..={}",
-                                i32::MAX
-                            ),
-                            vec![help.to_string()],
-                        );
                     }
                 }
             }

@@ -1035,6 +1035,7 @@ impl<'m> Walker<'m> {
                         .collect::<Result<Vec<_>, EmitError>>()?,
                     mailbox_capacity: actor.mailbox_capacity,
                     mailbox_waiters: actor.mailbox_waiters,
+                    mailbox_dynamic: actor.mailbox_dynamic,
                     overflow: actor_overflow(actor.overflow),
                     coalesce: actor.coalesce.as_ref().map(|coalesce| Coalesce {
                         fallback: coalesce_fallback(coalesce.fallback),
@@ -1067,8 +1068,8 @@ impl<'m> Walker<'m> {
                     interceptor_chain: _,
                     config: _,
                     strategy,
-                    max_restarts,
-                    window_secs,
+                    max_restarts: _,
+                    window_ns: _,
                     backoff: _,
                     children,
                     startup_order,
@@ -1083,8 +1084,6 @@ impl<'m> Walker<'m> {
                     id: id.0,
                     name: Some(head.registry_key().to_owned()),
                     strategy: restart_strategy(*strategy),
-                    max_restarts: *max_restarts,
-                    window_secs: *window_secs,
                     startup_order: startup_order.clone(),
                     children: children
                         .iter()
@@ -2583,10 +2582,7 @@ fn actor_operation(
         Op::AwaitRestarted(t) => Wire::AwaitRestarted { target: target(*t) },
         Op::Spawn(actor) => Wire::Spawn { actor: actor.0 },
         Op::SelfHandle(actor) => Wire::SelfHandle { actor: actor.0 },
-        Op::MailboxSetBound { actor, waiters } => Wire::MailboxSetBound {
-            actor: actor.0,
-            waiters: *waiters,
-        },
+        Op::MailboxLimits => Wire::MailboxLimits {},
         Op::CallStart(p) => Wire::CallStart {
             protocol: protocol(p),
         },

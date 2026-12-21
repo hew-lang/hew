@@ -235,13 +235,17 @@ fn used_delivery_outcomes_outside_statement_position_are_accepted() {
          receive fn process(n: i64) -> i64 { n * 2 } }";
 
     for signature_and_body in [
-        "fn inspect() -> Result<i64, ActorError<Never, _>> { let d = policy(spawn Doubler); d.process(5) }",
-        "fn inspect() fails ActorError<Never, _> { let d = policy(spawn Doubler); \
+        "fn inspect() -> Result<i64, ActorError> { let d = policy(spawn Doubler); d.process(5) }",
+        "fn inspect() fails ActorError { let d = policy(spawn Doubler); \
          let _ = d.process(5)?; }",
     ] {
         let source = format!("{ACTOR} {signature_and_body} fn main() {{ let _ = inspect(); }}");
         let output = check_source(&source);
-        assert!(output.errors.is_empty(), "{signature_and_body}: {:?}", output.errors);
+        assert!(
+            output.errors.is_empty(),
+            "{signature_and_body}: {:?}",
+            output.errors
+        );
     }
 }
 
@@ -1014,97 +1018,57 @@ fn declared_actor_outputs_require_send_at_the_call() {
 }
 
 #[test]
-fn mailbox_setters_require_the_owning_turn() {
-    for method in ["set_capacity", "set_waiters"] {
-        for source in [
-            format!("fn main() {{ mailbox.{method}(1); }}"),
-            format!("fn main() {{ select {{ _ from mailbox.{method}(1) => {{}} }} }}"),
-            format!("actor A {{ receive fn f() {{ let later = || {{ mailbox.{method}(1); }}; }} }}"),
-            format!("actor A {{ receive fn f() {{ scope {{ let work = fork mailbox.{method}(1); }} }} }}"),
-            format!("actor A {{ receive fn f() {{ select {{ _ from mailbox.{method}(1) => {{}} }} }} }}"),
-        ] {
-            let output = check_source(&source);
-            assert_eq!(output.errors.len(), 1, "{source}: {:?}", output.errors);
-            let error = &output.errors[0];
-            assert_eq!(error.kind.as_kind_str(), "E_MAILBOX_OWNER");
-            assert!(error.message.contains(method), "{error:?}");
-            assert!(error.suggestions.iter().any(|help| help.contains("receive")), "{error:?}");
-        }
-    }
-}
-
-#[test]
-fn mailbox_setters_require_a_bounded_mailbox() {
-    for method in ["set_capacity", "set_waiters"] {
-        let output = check_source(&format!(
-            "actor A {{ mailbox unbounded; receive fn f() {{ mailbox.{method}(1); }} }}"
-        ));
-        assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
-        let error = &output.errors[0];
-        assert_eq!(error.kind.as_kind_str(), "E_MAILBOX_UNBOUNDED");
-        assert!(error.message.contains(method), "{error:?}");
-        assert!(
-            error
-                .suggestions
-                .iter()
-                .any(|help| help.contains("mailbox unbounded")),
-            "{error:?}"
-        );
-    }
-}
-
-#[test]
-fn mailbox_setters_check_constant_bounds_and_accept_dynamic_bounds() {
-    for (call, minimum) in [
-        ("set_capacity(0)", 1),
-        ("set_capacity(2147483648)", 1),
-        ("set_waiters(-1)", 0),
-        ("set_waiters(2147483647 + 1)", 0),
+fn mailbox_controls_require_an_actor_context_in_main() {
+    for call in [
+        "set_capacity(1)",
+        "set_waiters(0)",
+        "set_limits(1, 0)",
+        "capacity()",
+        "waiters()",
     ] {
-        let output = check_source(&format!(
-            "actor A {{ receive fn f() {{ mailbox.{call}; }} }}"
-        ));
+        let output = check_source(&format!("fn main() {{ let _ = Mailbox.{call}; }}"));
         assert_eq!(output.errors.len(), 1, "{call}: {:?}", output.errors);
-        let error = &output.errors[0];
-        assert_eq!(error.kind.as_kind_str(), "E_MAILBOX_BOUND");
-        assert!(
-            error.message.contains(&format!("{minimum}..=2147483647")),
-            "{error:?}"
-        );
-        assert!(
-            error
-                .suggestions
-                .iter()
-                .any(|help| help.contains(&format!("({minimum})"))),
-            "{error:?}"
+        assert_eq!(
+            output.errors[0].kind.as_kind_str(),
+            "E_ACTOR_CONTEXT_REQUIRED"
         );
     }
+}
+
+#[test]
+fn mailbox_controls_have_typed_results_in_actors_and_helpers() {
     let output = check_source(
-        "actor A { receive fn f(n: i64) { mailbox.set_capacity(n); mailbox.set_waiters(0); } }
-         fn main() { let f = actor |n: i64| { mailbox.set_waiters(n); }; }",
+        "fn adjust() -> Result<(), MailboxError> { Mailbox.set_limits(waiters: 0, capacity: 1) }
+         actor A {
+             mailbox unbounded;
+             receive fn f(n: i64) {
+                 let a: Result<(), MailboxError> = Mailbox.set_capacity(n);
+                 let b: Result<(), MailboxError> = Mailbox.set_waiters(-1);
+                 let c: Option<i64> = Mailbox.capacity();
+                 let d: Option<i64> = Mailbox.waiters();
+             }
+         }
+         fn main() { let f = actor |n: i64| { let _ = Mailbox.set_limits(n, n); }; }",
     );
     assert!(output.errors.is_empty(), "{:?}", output.errors);
 }
 
 #[test]
-fn mailbox_setters_cannot_run_on_a_callback_snapshot() {
-    let output = check_source(
-        "fn apply(f: fn(i64) -> i64, n: i64) -> i64 { f(n) }
-         actor A {
-             fn resize(n: i64) -> i64 { mailbox.set_waiters(n); n }
-             receive fn work() { let _ = apply(|n| resize(n), 1); }
-         }",
-    );
-    assert!(
-        output.errors.iter().any(|error| matches!(
-            error.kind,
-            TypeErrorKind::ActorMethodOutsideActor {
-                reason: crate::error::ActorMethodRefusal::MethodWrites
-            }
-        )),
-        "{:?}",
-        output.errors
-    );
+fn mailbox_controls_reject_old_spellings_and_invalid_arguments() {
+    for call in [
+        "mailbox.set_capacity(1)",
+        "mailbox.set_waiters(1)",
+        "Mailbox.set_limits(1)",
+        "Mailbox.set_limits(waiters: 1, waiters: 2)",
+        "Mailbox.set_waiters(true)",
+        "Mailbox.capacity(1)",
+        "__mailbox_limits(3, 1, 1)",
+    ] {
+        let output = check_source(&format!(
+            "actor A {{ receive fn f() {{ let _ = {call}; }} }}"
+        ));
+        assert!(!output.errors.is_empty(), "{call}");
+    }
 }
 
 #[test]

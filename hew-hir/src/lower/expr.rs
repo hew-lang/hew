@@ -329,8 +329,14 @@ impl LowerCtx<'_> {
                             .collect()
                     },
                 ),
-                (ActorDeliveryCall::MailboxSetBound { .. }, Expr::MethodCall { args, .. })
-                | (
+                (ActorDeliveryCall::MailboxLimits, Expr::Call { args, .. }) if args.len() == 3 => (
+                    self.lower_expr(args[0].expr(), IntentKind::Read),
+                    args[1..]
+                        .iter()
+                        .map(|arg| self.lower_expr(arg.expr(), IntentKind::Read))
+                        .collect(),
+                ),
+                (
                     ActorDeliveryCall::Stop
                     | ActorDeliveryCall::Terminate
                     | ActorDeliveryCall::AwaitStopped

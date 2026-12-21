@@ -1919,6 +1919,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         normal: &PhysicalEdge,
         unwind: Option<&PhysicalEdge>,
     ) -> CodegenResult<()> {
+        if matches!(operation, ActorOperation::MailboxLimits) {
+            return self.emit_mailbox_limits(transfers, result, normal);
+        }
         if let ActorOperation::Identity { .. } = &operation {
             let [ArgumentTransfer::Borrow(left), ArgumentTransfer::Borrow(right)] = transfers
             else {
@@ -2060,7 +2063,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             return self.emit_call_outcome(status, result, Some(normal), unwind);
         }
         let id = match &operation {
-            ActorOperation::Identity { .. }
+            ActorOperation::MailboxLimits
+            | ActorOperation::Identity { .. }
             | ActorOperation::LocalObservation { .. }
             | ActorOperation::CallStart(_)
             | ActorOperation::CallTake(_)
@@ -2072,7 +2076,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             }
             ActorOperation::Spawn(id)
             | ActorOperation::SelfHandle(id)
-            | ActorOperation::MailboxSetBound { actor: id, .. }
             | ActorOperation::StreamStart { actor: id, .. }
             | ActorOperation::Submit { actor: id, .. }
             | ActorOperation::TimerSchedule { actor: id, .. } => *id,
@@ -2116,7 +2119,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             })?;
         let retains_cleanup_fault = operation.retains_cleanup_fault();
         let status = match operation {
-            ActorOperation::Identity { .. }
+            ActorOperation::MailboxLimits
+            | ActorOperation::Identity { .. }
             | ActorOperation::LocalObservation { .. }
             | ActorOperation::CallStart(_)
             | ActorOperation::CallTake(_)
@@ -2127,9 +2131,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 unreachable!("special boundary returned above")
             }
             ActorOperation::Spawn(_) => self.emit_actor_spawn(actor, &sources, result)?,
-            ActorOperation::MailboxSetBound { waiters, .. } => {
-                self.emit_mailbox_set_bound(&sources, waiters, unwind)?
-            }
             ActorOperation::SelfHandle(_) => {
                 let result = result.ok_or_else(|| {
                     CodegenError::FailClosed("`self` requires its actor handle result".into())
@@ -2213,59 +2214,35 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.emit_call_outcome(status, result, Some(normal), unwind)
     }
 
-    fn emit_mailbox_set_bound(
+    fn emit_mailbox_limits(
         &self,
-        sources: &[StorageId],
-        waiters: bool,
-        unwind: Option<&PhysicalEdge>,
-    ) -> CodegenResult<IntValue<'ctx>> {
-        let [source] = sources else {
+        transfers: &[ArgumentTransfer],
+        result: Option<StorageId>,
+        normal: &PhysicalEdge,
+    ) -> CodegenResult<()> {
+        let (
+            [ArgumentTransfer::Move(operation), ArgumentTransfer::Move(capacity), ArgumentTransfer::Move(waiters)],
+            Some(result),
+        ) = (transfers, result)
+        else {
             return Err(CodegenError::FailClosed(
-                "mailbox setter requires one bound".into(),
+                "mailbox limits require a selector, two bounds and a result".into(),
             ));
         };
-        let setter = runtime_abi::declare(self.ctx, self.llvm, "hew_actor_set_mailbox_bound")?;
-        let status = call_value(
+        let access = runtime_abi::declare(self.ctx, self.llvm, "hew_actor_mailbox_limits")?;
+        let value = call_value(
             &self.builder,
-            setter,
+            access,
             &[
                 self.waiting_state()?.into(),
-                self.ctx
-                    .i32_type()
-                    .const_int(u64::from(waiters), false)
-                    .into(),
-                self.load(*source, "mailbox.bound")?.into(),
+                self.load(*operation, "mailbox.operation")?.into(),
+                self.load(*capacity, "mailbox.capacity")?.into(),
+                self.load(*waiters, "mailbox.waiters")?.into(),
             ],
-            "mailbox.set.status",
-        )?
-        .into_int_value();
-        let ok = self.ctx.append_basic_block(self.value, "mailbox.resized");
-        let invalid = self.ctx.append_basic_block(self.value, "mailbox.invalid");
-        let zero = self.ctx.i32_type().const_zero();
-        let valid = self
-            .builder
-            .build_int_compare(IntPredicate::EQ, status, zero, "mailbox.valid")
-            .llvm_ctx("check dynamic mailbox bound")?;
-        self.builder
-            .build_conditional_branch(valid, ok, invalid)
-            .llvm_ctx("route invalid mailbox bound")?;
-        self.builder.position_at_end(invalid);
-        let message = self.borrowed_string_literal(if waiters {
-            "mailbox waiter bound must be in 0..=2147483647"
-        } else {
-            "mailbox capacity must be in 1..=2147483647"
-        });
-        let constructor = runtime_abi::declare(self.ctx, self.llvm, "hew_fault_new_panic")?;
-        let fault = self.runtime_call_value(constructor, &[message.into()], "mailbox.fault")?;
-        self.store_active_fault(fault, HEW_TRAP_USER_PANIC)?;
-        self.attach_active_fault_site(self.fault_site.get())?;
-        if let Some(edge) = unwind {
-            self.emit_edge(edge)?;
-        } else {
-            self.emit_propagate_fault()?;
-        }
-        self.builder.position_at_end(ok);
-        Ok(zero)
+            "mailbox.status",
+        )?;
+        self.store(result, value)?;
+        self.emit_result_edge(Some(result), normal)
     }
 
     #[allow(

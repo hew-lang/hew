@@ -670,6 +670,19 @@ impl Checker {
         expected: Option<&Ty>,
         span: &Span,
     ) -> Option<Ty> {
+        if head.canonical_type == "std.builtins.Mailbox"
+            && !self.in_lambda_actor_body
+            && self.checking_declaration.is_some()
+            && self.checking_declaration == self.entry_function()
+        {
+            self.report_error(
+                TypeErrorKind::ActorContextRequired,
+                span,
+                format!("`Mailbox.{method}` requires an actor context"),
+            );
+            self.synthesize_call_arguments(args);
+            return Some(Ty::Error);
+        }
         let internal_member = format!("{}::{method}", head.canonical_type);
         if let Some(result) =
             self.dispatch_checker_static_member(head, &internal_member, args, expected, span)

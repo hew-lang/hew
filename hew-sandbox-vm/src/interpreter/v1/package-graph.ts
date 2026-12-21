@@ -408,10 +408,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
     switch (operation.op) {
       case "identity":
       case "local_observation":
-        break;
-      case "mailbox_set_bound":
-        require(at(actors, operation.actor, "actor").mailbox_capacity !=
-          null, "mailbox setter requires a bounded actor");
+      case "mailbox_limits":
         break;
       case "spawn":
       case "self_handle":
@@ -874,10 +871,10 @@ export function validatePackageGraph(pkg: PackageV1): void {
           break;
         case "actor.call":
           actorOperation(term.operation);
-          if (term.operation.op === "mailbox_set_bound")
-            require(term.args.length === 1 &&
-              term.result ==
-                null, "mailbox setter requires one bound and no result");
+          if (term.operation.op === "mailbox_limits")
+            require(term.args.length === 3 &&
+              term.result !=
+                null, "mailbox access requires a selector, two bounds and a result");
           if (
             term.operation.op === "supervisor_start" ||
             term.operation.op === "retry_start"

@@ -852,6 +852,8 @@ impl Checker {
             "Publication",
             "ScopeFailure",
             "OffloadError",
+            "Mailbox",
+            "MailboxError",
         ]
         .into_iter()
         .chain(

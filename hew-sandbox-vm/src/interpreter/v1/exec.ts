@@ -7314,34 +7314,37 @@ class ExecutorV1 {
         else start();
         return;
       }
-      case "mailbox_set_bound": {
-        const actor = act.context.actor;
-        const value = args[0];
+      case "mailbox_limits": {
+        const [selector, capacity, waiters] = args;
         if (
-          !actor ||
-          actor.layout.id !== operation.actor ||
-          actor.admission.capacity === null ||
-          value?.kind !== "i64"
+          selector?.kind !== "i64" ||
+          capacity?.kind !== "i64" ||
+          waiters?.kind !== "i64"
         )
-          throw new Error("mailbox setter lost its checked owner or bound");
+          throw new Error("invalid mailbox limits operands");
+        const actor = act.context.actor;
+        const finish = (value: bigint) =>
+          this.completeShim(act, term, { kind: "i64", value });
+        if (!actor || actor.closing || !actor.alive) return finish(-1n);
+        const admission = actor.admission;
+        if (admission.capacity === null) return finish(-2n);
+        const mode = selector.value;
+        if (mode === 4n) return finish(BigInt(admission.capacity));
+        if (mode === 5n) return finish(BigInt(admission.waiterLimit));
+        if (mode < 1n || mode > 3n) return finish(-1n);
         if (
-          value.value < (operation.waiters ? 0n : 1n) ||
-          value.value > 2147483647n
-        ) {
-          const message = operation.waiters
-            ? "mailbox waiter bound must be in 0..=2147483647"
-            : "mailbox capacity must be in 1..=2147483647";
-          this.raiseFault(act, { kind: "panic", message }, term.unwind);
-          return;
-        }
-        if (operation.waiters)
-          actor.admission.waiterLimit = Number(value.value);
-        else {
-          actor.admission.capacity = Number(value.value);
-          this.wakeAdmission(actor);
-        }
-        this.completeShim(act, term, UNIT);
-        return;
+          mode !== 2n &&
+          (capacity.value < 1n || capacity.value > 2147483647n)
+        )
+          return finish(-3n);
+        if (mode !== 1n && (waiters.value < 0n || waiters.value > 2147483647n))
+          return finish(-4n);
+        // Install the pair before any promoted sender can call back.
+        const previous = admission.capacity;
+        if (mode !== 1n) admission.waiterLimit = Number(waiters.value);
+        if (mode !== 2n) admission.capacity = Number(capacity.value);
+        if (admission.capacity > previous) this.wakeAdmission(actor);
+        return finish(0n);
       }
       case "timer_schedule": {
         const [target, after, overdue, hasOverdue, payload] = args;

@@ -1020,8 +1020,8 @@ pub enum ActorOperation {
     Spawn { actor: u32 },
     #[serde(rename = "self_handle")]
     SelfHandle { actor: u32 },
-    #[serde(rename = "mailbox_set_bound")]
-    MailboxSetBound { actor: u32, waiters: bool },
+    #[serde(rename = "mailbox_limits")]
+    MailboxLimits {},
     #[serde(rename = "stop")]
     Stop {
         #[serde(flatten)]

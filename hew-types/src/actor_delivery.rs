@@ -84,10 +84,8 @@ impl Admission {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActorDeliveryCall {
     Intercept(InterceptorOperation),
-    /// Change one bound of the current actor's mailbox.
-    MailboxSetBound {
-        waiters: bool,
-    },
+    /// The private adapter in std.builtins accesses the active invocation.
+    MailboxLimits,
     /// Close admission and drain accepted turns without waiting.
     Stop,
     /// Close admission, discard queued turns and cancel at the next suspension.

@@ -24,7 +24,7 @@ fn main() {
     let t = sup.ticker;
     let s = t.stream();
     match s.recv() {
-        .Some(value) => assert(value == 0),
+        .Some(value) => assert(value.expect("item") == 0),
         .None => panic("producer did not start"),
     }
     println("started");
@@ -33,11 +33,15 @@ fn main() {
     var next: i64 = 1;
     loop {
         match s.recv() {
-            .Some(value) => {
+            .Some(.Ok(value)) => {
                 assert(value == next);
                 next = next + 1;
             }
-            .None => break,
+            .Some(.Err(.Dead)) => {
+                assert(s.recv().is_none());
+                break;
+            }
+            _ => panic("expected producer termination"),
         }
     }
     println("eof");

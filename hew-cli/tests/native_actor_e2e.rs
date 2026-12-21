@@ -1048,7 +1048,7 @@ actor Source {
         7
     }
 
-    receive gen fn rows() -> i64 fails string {
+    receive gen fn rows() -> i64 {
         yield 42;
     }
 }

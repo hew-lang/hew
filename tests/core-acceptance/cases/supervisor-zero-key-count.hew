@@ -1,0 +1,19 @@
+actor Worker {
+    #[nowait]
+    receive fn value() -> i64 {
+        7
+    }
+}
+
+supervisor Farm {
+    children workers: Worker count: 4;
+}
+
+fn main() {
+    let farm = spawn Farm;
+    println(farm.workers.len());
+    let worker = spawn farm.workers {}.expect("additional worker");
+    println(worker.value().expect("reply"));
+    stop(farm);
+    stopped(farm);
+}

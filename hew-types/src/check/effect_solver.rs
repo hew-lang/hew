@@ -179,6 +179,7 @@ fn effect_parameters(
             });
         }
     }
+    add_default_transfers(graph, &mut users);
     propagate_parameter_demands(checker, &mut parameters, &users);
     let mut pending: Vec<_> = values.iter().cloned().collect();
     while let Some(body) = pending.pop() {
@@ -189,6 +190,24 @@ fn effect_parameters(
         }
     }
     (parameters, values)
+}
+
+/// A default forwards the receiver and trait arguments to its source
+/// body. Method parameters retain their original identities.
+fn add_default_transfers(
+    graph: &EffectGraph,
+    users: &mut HashMap<EffectBody, Vec<ParameterTransfer>>,
+) {
+    for (owner, (body, actuals)) in &graph.defaults {
+        users
+            .entry(body.clone())
+            .or_default()
+            .push(ParameterTransfer {
+                owner: owner.clone(),
+                actuals: actuals.clone(),
+                inherited: true,
+            });
+    }
 }
 
 fn call_parameter_transfer(
@@ -1085,6 +1104,18 @@ impl<'a> EffectSolver<'a> {
                     sink.at(None),
                 );
             }
+            return;
+        }
+        if let Some((source, substitutions)) = self.graph.defaults.get(&instance.body) {
+            let mut applied = actuals.clone();
+            applied.extend(
+                substitutions.iter().map(|(parameter, ty)| {
+                    (*parameter, ty.substitute_type_params_parallel(&actuals))
+                }),
+            );
+            let mut body = Self::instance(source, &applied, instance.unknown, instance.scope);
+            body.values = instance.values;
+            sink.at(None).body(body, "the trait default");
             return;
         }
         if let Some(sites) = self.graph.bodies.get(&instance.body) {

@@ -325,7 +325,8 @@ fn main() {
     let e = spawn Emitter;
     var samples_recvgen = threads();
     var iters_recvgen = 0;
-    for v in e.ticks(200) {
+    for item in e.ticks(200) {
+        let v = item.expect("tick");
         samples_recvgen = samples_recvgen + "|" + threads();
         iters_recvgen = iters_recvgen + 1;
         if v < 0 { println("unreachable"); }

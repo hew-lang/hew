@@ -177,7 +177,7 @@ fn main() {}
     let dump = dump_hir(&output.module);
     assert!(
         dump.contains(
-            "receive stream params=1 -> i32 state_guard=Exclusive every_ns=None is_generator=true"
+            "receive stream params=1 -> Result<i32, ActorError> state_guard=Exclusive every_ns=None is_generator=true"
         ),
         "dump must surface generator receive body metadata:\n{dump}"
     );

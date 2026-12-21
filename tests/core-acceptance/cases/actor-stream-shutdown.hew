@@ -1,0 +1,16 @@
+actor Counter {
+    receive gen fn items() -> i64 {
+        yield 1;
+    }
+}
+
+fn main() {
+    let counter = spawn Counter;
+    shutdown();
+    let items = counter.items();
+    match items.recv() {
+        .Some(.Err(.NodeNotRunning)) => println("closed"),
+        _ => panic("expected closed admission"),
+    }
+    assert(items.recv().is_none());
+}

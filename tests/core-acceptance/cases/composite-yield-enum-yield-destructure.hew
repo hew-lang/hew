@@ -14,7 +14,8 @@ actor Maker {
 fn main() -> i64 {
     var total: i64 = 0;
     let m = spawn Maker;
-    for n in m.notes() {
+    for item_result in m.notes() {
+        let n = item_result.expect("actor stream item");
         match n {
             Note.Text(s) => {
                 total = total + s.len();

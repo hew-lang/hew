@@ -61,11 +61,10 @@ impl EffectMemo {
                 .any(|id| self.obligation_contexts.contains(id))
             && graph.calls.keys().all(|site| {
                 self.calls.contains_key(site)
-                    || !matches!(
-                        checker.effect_call_target(site),
-                        Some(CallTarget::User(id) | CallTarget::ImplMethod(id))
-                            if self.obligation_contexts.contains(id)
-                    )
+                    || !self
+                        .obligation_contexts
+                        .iter()
+                        .any(|id| checker.effect_target_candidate(site, *id))
             })
     }
 
@@ -312,6 +311,8 @@ enum ObligationSlot {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct EffectGraph {
+    /// The checked trait body and its substitutions for each materialized default.
+    pub(super) defaults: HashMap<EffectBody, (EffectBody, HashMap<crate::ParamHead, Ty>)>,
     /// Generic value construction is an instantiation, but does not
     /// execute the body or contribute its effect to the enclosing code.
     pub(super) value_uses: HashMap<SpanKey, crate::DefId>,
@@ -872,6 +873,34 @@ impl Checker {
                         && self.defs.lookup_path("std.stream.Codec") == Some(trait_id))
             }
         }
+    }
+
+    /// The trait owns the checked body. Link each selected implementation
+    /// to it with the receiver and trait arguments of that implementation.
+    pub(super) fn record_default_effect(
+        &mut self,
+        declaration: crate::DefId,
+        slot: crate::DefId,
+        receiver: &Ty,
+        trait_ref: &super::TraitRef,
+    ) {
+        let mut substitutions = HashMap::from([(
+            crate::ParamHead::receiver(trait_ref.trait_id),
+            receiver.clone(),
+        )]);
+        if let Some(info) = self.trait_info(trait_ref.trait_id) {
+            substitutions.extend(
+                info.type_params
+                    .iter()
+                    .copied()
+                    .zip(trait_ref.args.iter().cloned()),
+            );
+        }
+        let body = EffectBody::Declaration(declaration);
+        self.effect_graph.bodies.entry(body.clone()).or_default();
+        self.effect_graph
+            .defaults
+            .insert(body, (EffectBody::Declaration(slot), substitutions));
     }
 
     pub(super) fn require_function_contract(

@@ -8,7 +8,7 @@ actor Source {
 fn main() {
     let source = spawn Source;
     for row in source.rows() {
-        for n in row {
+        for n in row.expect("item") {
             println(n);
         }
     }

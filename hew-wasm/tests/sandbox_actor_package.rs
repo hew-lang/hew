@@ -1516,6 +1516,8 @@ fn actor_streams_hold_the_turn_and_report_one_terminal_outcome() {
 #[test]
 fn shared_native_manifests_execute_with_matching_results() {
     for name in [
+        "supervisor-zero-key-count",
+        "offload-function-value",
         "machine-deep-handshake",
         "actor_state_closure_field",
         "resource-close-actor-composition",
@@ -3857,27 +3859,7 @@ fn main_can_give_a_new_actor_its_first_turn_after_close() {
         "../../tests/core-acceptance/cases/program-end-main-first-turn.hew"
     ));
     ends(&trace, "served\n", "", 0);
-    // A stream call has no outcome to report the refusal through.
-    let refused = execute_expected(
-        r#"
-actor Counter {
-    receive gen fn items() -> i64 {
-        yield 1;
-    }
-}
-
-fn main() {
-    let c = spawn Counter;
-    shutdown();
-    for n in c.items() {
-        println(f"unreachable {n}");
-    }
-}
-"#,
-        "panic",
-    );
-    assert_eq!(stdout(&refused), "");
-    assert_eq!(stderr(&refused), "hew: failure: ActorSendFailed (206)\n");
+    assert_native_manifest("actor-stream-shutdown", hew_compile::SourceSet::in_memory());
 }
 
 #[test]

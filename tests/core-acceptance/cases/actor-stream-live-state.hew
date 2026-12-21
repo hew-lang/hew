@@ -43,7 +43,8 @@ fn main() {
     for turn in 0..2 {
         let (resume, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
         var seen = 0;
-        for value in producer.advance(gate) {
+        for item_result in producer.advance(gate) {
+            let value = item_result.expect("actor stream item");
             println(value);
             if seen == 0 {
                 resume.send(1).expect("resume");
@@ -58,7 +59,8 @@ fn main() {
     // turn while retaining the preceding write and releasing its local owners.
     let (keep, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
     let (ready, entered): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ready");
-    for value in producer.held(gate, ready) {
+    for item_result in producer.held(gate, ready) {
+        let value = item_result.expect("actor stream item");
         println(value);
         assert(entered.recv().expect("entered") == 1);
         break;
@@ -68,7 +70,8 @@ fn main() {
     entered.close();
 
     // A nested ordinary generator still owns a private snapshot.
-    for value in producer.nested() {
+    for item_result in producer.nested() {
+        let value = item_result.expect("actor stream item");
         println(f"nested {value}");
     }
     assert(producer.total().expect("after snapshot") == 123);

@@ -14,7 +14,8 @@ actor Maker {
 fn main() -> i64 {
     var total: i64 = 0;
     let m = spawn Maker;
-    for it in m.items() {
+    for item_result in m.items() {
+        let it = item_result.expect("actor stream item");
         if it.name.len() < 6 {
             return 93;
         }

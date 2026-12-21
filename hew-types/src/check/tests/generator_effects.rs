@@ -207,3 +207,58 @@ fn written_generator_send_errors_explain_the_local_boundary() {
         );
     }
 }
+
+#[test]
+fn generator_send_tracks_only_operands_still_waiting_at_yield() {
+    for (first, second, rejects) in [
+        ("Rc.new(7)", "{ yield 1; 2 }", true),
+        ("{ Rc.new(7) }", "{ yield 1; 2 }", true),
+        ("Rc.new(7)", "2", false),
+    ] {
+        let source = format!(
+            r"
+            fn require_send<T: Send>(consume x: T) {{}}
+            fn combine(x: Rc<i64>, n: i64) -> i64 {{ x.get() + n }}
+            fn main() {{
+                require_send(gen {{
+                    let n = combine({first}, {second});
+                    yield n;
+                }});
+            }}
+        "
+        );
+        let errors = check_source(&source).errors;
+        assert_eq!(errors.len(), usize::from(rejects), "{source} {errors:?}");
+        if rejects {
+            assert!(errors[0].message.contains("Rc<i64>"), "{errors:?}");
+        }
+    }
+}
+
+#[test]
+fn trait_dispatch_instantiates_generator_frame_obligations() {
+    let source = r"
+        trait Run { fn run(self); }
+        type Wrapper<T> { value: T; }
+        fn require_send<T: Send>(consume x: T) {}
+        impl<T> Run for Wrapper<T> {
+            fn run(self) {
+                let v = self.value;
+                require_send(gen { let _x = v; yield 1; });
+            }
+        }
+        fn invoke<R: Run>(r: R) { r.run(); }
+        fn main() { invoke(Wrapper { value: 1 }); invoke(Wrapper { value: Rc.new(7) }); }
+    ";
+    let errors = check_source(source).errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].message.contains("Rc<i64>"), "{errors:?}");
+    assert!(
+        errors[0]
+            .notes
+            .iter()
+            .any(|(span, _, _)| source[span.clone()]
+                .contains("invoke(Wrapper { value: Rc.new(7) })")),
+        "{errors:?}"
+    );
+}

@@ -1099,8 +1099,10 @@ implicitly carry it forward.
 `proceed()` invokes the next interceptor and then the handler. The returned
 outcome lends `response: Option<A.Response>`: `Some` contains the exact
 handler variant and its result; `None` means a layer refused the delivery.
-A unit or stream-start handler has a variant without a payload. A `fails E`
-handler carries its complete `Result<R, E>`. `failed()` reports that handler's
+A stream start has a variant without a payload, even with `fails E`.
+Its items and terminal error travel through the stream. An ordinary
+`fails E` handler carries its complete `Result<R, E>`. A unit handler
+without a failure edge has no payload. `failed()` reports that handler's
 declared failure, while `refused()` reports an interceptor refusal. An
 ordinary `Result`-valued handler does not count as a declared failure.
 
@@ -1117,8 +1119,8 @@ A refused completion call returns `Err(ActorError.Refused)` without crashing
 the actor. Its `outcome()` is `CallOutcome.Ran`: the refusing interceptor and
 any outer layers ran, so their effects may have happened (§2.1.1). Mailbox acceptance remains an admission result; a later refusal
 emits an `actor.delivery_refused` event and warning containing the reason.
-A refused stream start faults the reader when it reads instead of returning
-clean end-of-stream, and leaves the producer actor alive. A panic before or
+A refused stream start delivers one `Err(ActorError.Refused)` followed by
+end-of-stream and leaves the producer actor alive. A panic before or
 after `proceed()` follows ordinary actor fault and supervision rules.
 
 **Where a trap struck.** Once any interceptor has run, the call's `outcome()`
@@ -1833,8 +1835,9 @@ future ones. On the wire, an open `#[wire]` enum decodes a tag it does not know
 into a built-in unknown-variant value that a wildcard or binding matches
 (§7.3.1.3). A closed enum refuses an unknown tag.
 
-The standard library's open enums are `TrapKind`, `CrashKind`, `ActorError`,
-`SendError`, `LookupError`, `NodeError`, `IoError` and the transport error
+The standard library's open enums include `TrapKind`, `CrashKind`,
+`ActorError`, `SendError`, `OffloadError`, `StartError<A>`, `LookupError`,
+`RegisterError`, `LinkError`, `NodeError`, `IoError` and the transport error
 enums. Its closed enums include `DownReason`, `CrashAction`, `LinkPartition`
 and `CallOutcome`: they are the lifecycle model, and a new variant there is a
 change to the model that every match must see.
@@ -6750,8 +6753,9 @@ reverse is rejected.
 **Code that must not wait.** Two forms state that code never waits:
 
 - `#[nowait]` on a function declaration: the body and everything it calls,
-  callbacks included, never wait. A call to it never waits, and an argument
-  that waits is refused.
+  callbacks included, never wait. A waiting callback is refused. On a
+  `receive fn` or `receive gen fn` this constrains the handler body.
+  The caller can still wait for delivery, completion or a stream item.
 - `fn[nowait](...) -> T` on a parameter: that callback may not wait, even
   when the function that takes it waits elsewhere.
 
@@ -7706,7 +7710,8 @@ A `gen { ... }` block has no edge either: a `?` on a `Result` or a
 `return error` in it is `E_NO_FAILURE_EDGE`, and a failing sequence is written
 as a `gen fn ... fails E`. Across an actor boundary,
 `receive gen fn f() -> Y fails E` produces a
-`Stream<Result<Y, ActorError<E>>>`. Each yield produces `.Ok(y)`. A declared
+`Stream<Result<Y, ActorError<E>>>`. Omitting `fails E` sets `E` to `Never`.
+Each yield produces `.Ok(y)`. A declared
 failure produces `.Err(.Failed(e))` and a producer crash produces
 `.Err(.Trapped(info))`. Either ends the stream after that item (§6.4.4).
 The actor that crashed remains subject to supervision (§5.7).
@@ -7932,7 +7937,8 @@ fn main() {
 - `children <name>: <ActorType> { <key>: <expr>, ... } count: <N>;` — a
   children set that starts `N` members with the supervisor. The braces hold
   the key template each of those members is spawned with, exactly as for
-  `child`. This is how a fixed pool of identical workers is declared.
+  `child`. When no keys are needed, write
+  `children workers: Worker count: 4;`.
 - Per-child suffix clauses, accepted in any order:
   - `restart: permanent | transient | temporary` (optional, default
     `permanent` for a `child` and `temporary` for a `children` set). This is
@@ -7959,9 +7965,9 @@ fn main() {
     still sets no limit and the compiler warns; `stop: none()` calls it.
     The order in which children stop is given by §5.9.4.
   - `count: <N>` — the number of members a `children` set starts with its
-    supervisor. Accepted only on a `children` set with a key template, and
-    required there; it has no default, because a guessed size is a guess
-    about capacity. Rejected on a `child` declaration.
+    supervisor. A key template requires a count. Without a template, each
+    initial member must be constructible from defaults and wiring alone.
+    A `child` declaration cannot take a count.
   - `max: <N>` (optional, `children` sets only) — the most members the set
     holds at once. A start beyond it is refused with `StartError.Full`.
     Without the clause the set has no count limit; the supervisor's memory
@@ -8054,7 +8060,9 @@ Then:
 
 - `permanent`: always restart
 - `temporary`: never restart
-- `transient`: restart after `Terminated` or `Crashed`, but not `Stopped`
+- `transient`: restart after `Crashed`. A named child also restarts after
+  `Terminated`. Explicit `terminate(member)` retires a set member permanently
+  (§5.1). Neither restarts after `Stopped`.
 
 The restart kind reads the end that was requested, not the end that happened.
 A `transient` child asked to stop is not restarted when its hook finishes,
@@ -9971,7 +9979,7 @@ On these transports, `lines()` yields `Result<string, fs.IoError>` and
 `chunks(n)` yields `Result<bytes, fs.IoError>`. Only clean EOF flushes
 a partial line or chunk. Collecting the lines returns `string fails fs.IoError`.
 
-A stream from a failing actor handler reports errors in the same domain as
+Every actor stream reports errors in the same domain as
 a completion call. Its final `Err` carries `ActorError<E>`. The producer's
 declared error is `.Failed(e)` and its crash is `.Trapped(info)`. A crash
 leaves earlier items available and the reader continues through the error
@@ -10188,12 +10196,13 @@ running kills and reaps it.
 
 #### 6.4.8 Actor streams
 
-`receive gen fn f() -> Y` produces a `Stream<Y>`. Adding `fails E` makes
-each item a `Result<Y, ActorError<E>>` (§6.4.4). Writing `Result` as the
-yield type without `fails` sends ordinary data, so yielding an `Err` that
-way does not end the stream.
+`receive gen fn f() -> Y` produces a `Stream<Result<Y, ActorError<Never>>>`.
+Adding `fails E` changes the error type to `ActorError<E>` (§6.4.4).
+Each yield delivers `Ok(y)`. When `Y` is itself a `Result`, yielding
+`Err(e)` delivers `Ok(Err(e))` and the producer can continue.
+An outer `Err` ends the stream after that item.
 
-`ActorError<E, Req>.split(self) -> Result<E, ActorError<Never, Req>>`
+`ActorError<E, Req>.split(consume self) -> Result<E, ActorError<Never, Req>>`
 returns `.Ok(e)` for `.Failed(e)`. Every other variant and its payload,
 including a rejected request, pass through in `.Err`.
 
@@ -12305,7 +12314,7 @@ refuses the name it does not know rather than dropping it.
 | `#[on(abandon)]` | inherent `impl` method of a `#[linear]` type | The type's abandonment action, `fn name(consume self)`, run on implicit release (§3.7.8.2). |
 | `#[every(<duration>)]` | actor `receive fn` | Periodic receive handler (§2.1.2). |
 | `#[intercept]` | actor or supervisor method | Typed receive interceptor (§2.1.4). |
-| `#[nowait]` | `fn` or `gen fn` declaration | The function, and everything it calls including callbacks, never waits (§4.0, §4.12). Takes no arguments. |
+| `#[nowait]` | `fn` or `gen fn` declaration, including receive handlers | The function, and everything it calls including callbacks, never waits (§4.0, §4.12). Takes no arguments. |
 | `#[confined]` | actor declaration, free function | Rejects transitive ambient authority acquisition and opaque raw escapes; supplied-service operations remain permitted (§4.7.1). |
 | `#[max_heap(N)]` | actor declaration | Actor-owned managed-payload budget in bytes; excess faults with `HeapExceeded` (§2.2). |
 | `#[background]` | actor declaration | The actor's turns, waits and timers are not work; it is cancelled quietly when the program is done (§5.9.1). Takes no arguments. |

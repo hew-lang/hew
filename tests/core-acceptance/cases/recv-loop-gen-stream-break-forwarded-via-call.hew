@@ -13,7 +13,8 @@ fn main() {
     println("before");
     let m = spawn Maker;
     var carry = "init";
-    for v in m.items() {
+    for item_result in m.items() {
+        let v = item_result.expect("actor stream item");
         carry = wrap(v);
         break;
     }

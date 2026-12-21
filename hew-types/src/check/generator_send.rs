@@ -25,8 +25,8 @@ pub(super) struct GeneratorCaptureScope {
 pub(crate) struct GeneratorFrameScan {
     /// The scope depth of the body's own bindings.
     floor: usize,
-    /// Index of the first operand of each enclosing expression.
-    operands: Vec<usize>,
+    /// First operand index and whether siblings wait in this expression.
+    operands: Vec<(usize, bool)>,
     /// Evaluated operands still waiting on their siblings.
     seen: Vec<(Ty, super::SpanKey)>,
     /// The iterables of the `for` loops enclosing the current point.
@@ -38,7 +38,7 @@ impl Checker {
     /// Record a value type the generator body being checked evaluates.
     pub(super) fn note_generator_value(&mut self, ty: &Ty, site: &super::SpanKey) {
         if let Some(scan) = &mut self.generator_frame {
-            if !scan.operands.is_empty()
+            if matches!(scan.operands.last(), Some((_, true)))
                 && !ty.is_primitive()
                 && !matches!(ty, Ty::String | Ty::Error | Ty::Never)
             {
@@ -62,7 +62,7 @@ impl Checker {
         let Some(scan) = &mut self.generator_frame else {
             return false;
         };
-        if matches!(
+        let holds_operands = !matches!(
             expr,
             Expr::Block(_)
                 | Expr::UnsafeBlock(_)
@@ -73,16 +73,14 @@ impl Checker {
                 | Expr::With { .. }
                 | Expr::Scope { .. }
                 | Expr::ScopeDeadline { .. }
-        ) {
-            return false;
-        }
-        scan.operands.push(scan.seen.len());
+        );
+        scan.operands.push((scan.seen.len(), holds_operands));
         true
     }
 
     pub(super) fn exit_generator_operand(&mut self, entered: bool) {
         if let (true, Some(scan)) = (entered, &mut self.generator_frame) {
-            let start = scan.operands.pop().expect("entered generator operand");
+            let (start, _) = scan.operands.pop().expect("entered generator operand");
             scan.seen.truncate(start);
         }
     }

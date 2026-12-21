@@ -47,12 +47,14 @@ fn main() {
     while frame < 50 {
         let payload = Payload { label: "record-param".to_upper(), data: "bytes-param".to_bytes(), pair: ("tuple-param".to_upper(), frame) };
         let tree = Tree.Node(Tree.Leaf(frame), Tree.Leaf(frame + 1));
-        for value in streamer.emit(payload, tree, 3) {
+        for item_result in streamer.emit(payload, tree, 3) {
+            let value = item_result.expect("actor stream item");
             total = total + value;
         }
         let cancelled = Payload { label: "record-param".to_upper(), data: "bytes-param".to_bytes(), pair: ("tuple-param".to_upper(), frame) };
         let cancelled_tree = Tree.Node(Tree.Leaf(frame), Tree.Leaf(frame + 1));
-        for value in streamer.endless(cancelled, cancelled_tree) {
+        for item_result in streamer.endless(cancelled, cancelled_tree) {
+            let value = item_result.expect("actor stream item");
             total = total + value;
             break;
         }

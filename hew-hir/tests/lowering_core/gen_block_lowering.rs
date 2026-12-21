@@ -297,14 +297,17 @@ fn actor_receive_gen_fn_yield_keeps_its_element_type() {
         handler.is_generator,
         "receive gen fn must carry is_generator"
     );
-    assert_eq!(handler.return_ty, ResolvedTy::I64);
+    assert_eq!(
+        handler.return_ty.user_facing().to_string(),
+        "Result<i64, ActorError>"
+    );
     assert_eq!(handler.body.ty, ResolvedTy::Unit);
     let yields = yield_values(&handler.body);
     assert_eq!(yields.len(), 2, "expected two statement yields in gen body");
     for (value, yield_ty) in yields {
-        assert_eq!(yield_ty, &ResolvedTy::I64);
+        assert_eq!(yield_ty, &handler.return_ty);
         let value = value.as_ref().expect("yield must carry value");
-        assert_eq!(value.ty, ResolvedTy::I64);
+        assert_eq!(value.ty, handler.return_ty);
     }
 }
 
@@ -409,8 +412,15 @@ fn main() { let _ticker = spawn Ticker; }
     else {
         panic!("expected producer yield");
     };
+    let HirExprKind::MachineVariantCtor {
+        payload: Some(fields),
+        ..
+    } = &value.kind
+    else {
+        panic!("expected a successful stream item");
+    };
     assert!(
-        matches!(&value.kind, HirExprKind::BindingRef { resolved, .. }
+        matches!(&fields[0].1.kind, HirExprKind::BindingRef { resolved, .. }
         if *resolved == hew_hir::ResolvedRef::Binding(handler.state_bindings[0].id)),
         "yield must read the actor state binding: {value:?}"
     );

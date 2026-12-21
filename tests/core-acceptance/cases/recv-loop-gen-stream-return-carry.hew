@@ -6,7 +6,8 @@ actor Maker {
 }
 
 fn first(m: Maker) -> string {
-    for v in m.items() {
+    for item_result in m.items() {
+        let v = item_result.expect("actor stream item");
         return v;
     }
     "none"

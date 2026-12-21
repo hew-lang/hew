@@ -1,0 +1,13 @@
+extern "C" {
+    #[offload]
+    fn hew_float_to_fixed(value: f64, decimals: i64) -> string;
+}
+
+fn apply(render: fn[suspends](f64, i64) -> Result<string, OffloadError>) -> string {
+    render(42.0, 0).expect("offloaded result")
+}
+
+fn main() {
+    let render = unsafe { hew_float_to_fixed };
+    println(apply(render));
+}

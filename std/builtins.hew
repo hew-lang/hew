@@ -49,6 +49,7 @@ import std.failure.{CrashInfo};
 // `policy(target, on_full: ...)` to choose completion-call admission.
 /// Failure of a call submitted to the blocking pool. The extern's own
 /// return value, including any error it reports, is delivered inside Ok.
+#[open]
 pub enum OffloadError {
     TimedOut;
     Failed;
@@ -602,6 +603,7 @@ impl Error for Never {}
 
 /// A refusal returns sealed keys for one retry. Stopping during a temporary
 /// member's `init` cannot return keys already taken by that member.
+#[open]
 pub enum StartError<A> {
     Full(StartKeys<A>);
     Stopping(Option<StartKeys<A>>);

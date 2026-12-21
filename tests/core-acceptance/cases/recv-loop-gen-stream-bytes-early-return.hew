@@ -9,7 +9,8 @@ actor Maker {
 fn main() -> i64 {
     var seen: i64 = 0;
     let m = spawn Maker;
-    for b in m.frames() {
+    for item_result in m.frames() {
+        let b = item_result.expect("actor stream item");
         if b.len() != 10 {
             return 91;
         }

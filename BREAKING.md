@@ -185,7 +185,7 @@ Old spellings and layouts quoted below are history, not current guidance.
 - Supervisor `pool` members and the `simple_one_for_one` strategy are
   retired (`E_SUPERVISOR_POOL_RETIRED`). Declare a `children` set under any
   of the three strategies, for example
-  `children workers: Worker {} count: 4 restart: permanent;`. Sets default to
+  `children workers: Worker count: 4 restart: permanent;`. Sets default to
   `temporary`; omit `max:` for no count limit. Start a member with
   `spawn farm.workers { ... }` and keep the returned handle. Pool indexing
   and `.get()` are removed; a `Children<Worker>` reports live membership with
@@ -236,7 +236,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   parameter with a `Send` bound. A non-waiting generator can fill
   `dyn Iterator<Item = Y>`; adapt a waiting one with
   `stream.from_generator`, which takes a `Send` generator.
-- `receive gen fn rows() -> Y fails E` returns
+- `receive gen fn rows() -> Y` now returns
+  `Stream<Result<Y, ActorError<Never>>>`. With `fails E` it returns
   `Stream<Result<Y, ActorError<E>>>`. Match each item as `Ok(y)`. A declared
   failure gives one final `Err(.Failed(e))` and a producer crash one final
   `Err(.Trapped(info))`, then the end. `ActorError.split()` separates a

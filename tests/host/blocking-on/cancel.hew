@@ -52,6 +52,26 @@ fn win() -> i64 {
     7
 }
 
+actor Ticker {
+    var start: instant = instant.now();
+    var ticks: i64 = 0;
+    var worst: i64 = 0;
+
+    #[every(5ms)]
+    receive fn tick() {
+        ticks += 1;
+        let late = instant.now().duration_since(start).nanos() - ticks * 5000000;
+        if late > worst {
+            worst = late;
+        }
+    }
+
+    receive fn report() -> i64 {
+        assert(ticks > 0);
+        worst
+    }
+}
+
 actor Client {
     receive fn run() {
         let _value = slow();
@@ -59,6 +79,8 @@ actor Client {
 }
 
 fn main() {
+    let loser_ticks = spawn Ticker;
+    sleep(30ms);
     let value = select {
         v from slow() => v,
         v from win() => v,
@@ -67,7 +89,10 @@ fn main() {
     assert(unsafe {
         bo_closed()
     } == 1);
-    println("select");
+    sleep(30ms);
+    println(loser_ticks.report().expect("select ticker"));
+    stop(loser_ticks);
+    stopped(loser_ticks);
     let client = spawn Client;
     let _ = mailbox(client).run();
     let _token = win();
@@ -82,6 +107,7 @@ fn main() {
     } handle failure {
         println("deadline");
     };
+    let deadline_ticks = spawn Ticker;
     let first = unsafe {
         bo_new(1)
     };
@@ -91,6 +117,10 @@ fn main() {
         .Err(OffloadError.TimedOut) => first.close(),
         _ => panic("expected interrupt"),
     }
+    sleep(30ms);
+    println(deadline_ticks.report().expect("deadline ticker"));
+    stop(deadline_ticks);
+    stopped(deadline_ticks);
     let second = unsafe {
         bo_new(0)
     };

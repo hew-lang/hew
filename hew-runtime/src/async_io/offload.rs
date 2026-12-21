@@ -61,10 +61,50 @@ impl CarriedError {
 pub(crate) struct ResourceLoan {
     handle: *mut u8,
     interrupt: Option<OffloadRun>,
+    #[cfg(not(target_arch = "wasm32"))]
+    dispatch: Option<(crate::blocking_pool::InterruptPermit, Arc<HewAsyncIo>)>,
 }
 
 // SAFETY: only the checked interrupt may touch the handle concurrently.
 unsafe impl Send for ResourceLoan {}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ResourceLoan {
+    pub(crate) fn prepare_interrupt(
+        &mut self,
+        rt: &crate::runtime::RuntimeInner,
+        operation: &Arc<HewAsyncIo>,
+    ) -> bool {
+        if self.interrupt.is_some() {
+            let Some(permit) = crate::blocking_pool::InterruptPermit::reserve(rt) else {
+                return false;
+            };
+            self.dispatch = Some((permit, Arc::clone(operation)));
+        }
+        true
+    }
+
+    fn interrupt(mut self) {
+        if let Some((permit, operation)) = self.dispatch.take() {
+            // Acquire before the terminal lease is released. A racing C
+            // return cannot make cleanup ready during the hand-off.
+            let job = Box::new((self, super::IoProducer::new(operation)));
+            // SAFETY: run_interrupt takes ownership of the box once.
+            unsafe { permit.dispatch(run_interrupt, job) };
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+unsafe extern "C" fn run_interrupt(context: *mut std::ffi::c_void) {
+    // SAFETY: only ResourceLoan::interrupt submits this callback.
+    let (loan, _lease) =
+        *unsafe { Box::from_raw(context.cast::<(ResourceLoan, super::IoProducer)>()) };
+    if let Some(interrupt) = loan.interrupt {
+        // SAFETY: the producer keeps the owner parked until the hook returns.
+        unsafe { interrupt(loan.handle) };
+    }
+}
 
 /// One call's argument and result storage. Dropping it releases what it still
 /// owns and frees the allocation.
@@ -149,10 +189,11 @@ impl HewAsyncIo {
         use crate::util::MutexExt as _;
         let loan = self.cleanup.lock_or_recover().busy.take();
         if let Some(loan) = loan {
-            if let (true, Some(interrupt)) = (cancelled, loan.interrupt) {
-                // SAFETY: the parked owner outlives both producers. The C
-                // library permits this callback from the cancelling thread.
-                unsafe { interrupt(loan.handle) };
+            if cancelled {
+                #[cfg(not(target_arch = "wasm32"))]
+                loan.interrupt();
+                #[cfg(target_arch = "wasm32")]
+                let _ = (loan.handle, loan.interrupt);
             }
             self.release_producer();
         }
@@ -219,7 +260,12 @@ pub unsafe extern "C" fn hew_async_blocking_on(
     handle: *mut u8,
     interrupt: Option<OffloadRun>,
 ) -> *const HewAsyncIo {
-    let loan = ResourceLoan { handle, interrupt };
+    let loan = ResourceLoan {
+        handle,
+        interrupt,
+        #[cfg(not(target_arch = "wasm32"))]
+        dispatch: None,
+    };
     // SAFETY: the compiler retains the exclusive loan through cleanup.
     unsafe { submit(run, release, env, size, align, waker, true, Some(loan)) }
 }

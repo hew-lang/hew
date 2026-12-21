@@ -7453,8 +7453,10 @@ the SQL and runs on a separate pool so file and DNS work can continue.
 Set `HEW_BLOCKING_ON_THREADS` to bound concurrent calls from 1 to 64.
 
 If the budget expires during the query, the runtime calls `pg_cancel` once
-from another thread. Choose a thread-safe hook that returns promptly and
+on a separate interrupt pool. Even if all the connection workers are busy,
+the hook can run without blocking the I/O reactor or a scheduler worker.
+Choose a thread-safe hook that returns promptly and
 leaves the connection open. With no such hook, write `#[blocking_on(conn)]`.
-Either way the caller waits for the library to return before it can see
+The caller waits for both the query and any hook to return before it can see
 `OffloadError.TimedOut` or close the connection. The same wait protects
 cleanup when a select arm loses or an actor turn is cancelled.

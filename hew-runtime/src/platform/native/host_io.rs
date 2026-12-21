@@ -540,15 +540,24 @@ unsafe extern "C" fn run_offload_job(context: *mut std::ffi::c_void) {
 #[inline]
 pub(crate) fn try_submit_offload_job(
     operation: &Arc<crate::async_io::HewAsyncIo>,
-    env: crate::async_io::offload::OffloadEnv,
+    mut env: crate::async_io::offload::OffloadEnv,
 ) -> Option<crate::async_io::offload::OffloadEnv> {
     let borrowed = env.loan.is_some();
-    let pool = if borrowed {
-        crate::runtime::rt_current_opt().map(|rt| {
+    let pool = if let Some(loan) = env.loan.as_mut() {
+        let Some(rt) = crate::runtime::rt_current_opt() else {
+            return Some(env);
+        };
+        if !loan.prepare_interrupt(&rt, operation) {
+            operation.complete(Err(crate::async_io::IoFailure::invalid(
+                "could not reserve a resource interrupt worker",
+            )));
+            return None;
+        }
+        Some(
             rt.resource_pool
                 .get_or_init(crate::blocking_pool::OwnedBlockingPool::resource)
-                .as_ptr()
-        })
+                .as_ptr(),
+        )
     } else {
         crate::blocking_pool::shared_blocking_pool_opt()
     };

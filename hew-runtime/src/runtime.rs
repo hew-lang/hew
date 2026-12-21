@@ -90,6 +90,8 @@ pub(crate) struct RuntimeInner {
     pub(crate) blocking_pool: std::sync::OnceLock<crate::blocking_pool::OwnedBlockingPool>,
     /// Joined foreign calls cannot occupy file and DNS workers.
     pub(crate) resource_pool: std::sync::OnceLock<crate::blocking_pool::OwnedBlockingPool>,
+    /// Interrupts must make progress even when every resource worker is in C.
+    pub(crate) interrupt_pool: std::sync::OnceLock<crate::blocking_pool::OwnedBlockingPool>,
     /// Per-instance drop observer for the "exactly once" teardown oracles.
     ///
     /// Replaces the former process-global `RUNTIME_INNER_DROPS` counter, whose
@@ -122,6 +124,7 @@ impl RuntimeInner {
             monitors: crate::monitor::MonitorState::new(),
             blocking_pool: std::sync::OnceLock::new(),
             resource_pool: std::sync::OnceLock::new(),
+            interrupt_pool: std::sync::OnceLock::new(),
             #[cfg(test)]
             drop_probe: std::sync::Mutex::new(None),
         }

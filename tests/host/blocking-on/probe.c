@@ -60,7 +60,13 @@ void bo_interrupt(Conn *conn) {
     assert(!pthread_equal(conn->worker, pthread_self()));
     assert(!atomic_exchange(&conn->interrupted, 1));
     // The caller must also wait for a hook that outlasts the C call.
-    pause_ms(10);
+    const char *delay = getenv("BO_HOOK_MS");
+    assert(delay);
+    long ms = strtol(delay, NULL, 10);
+    assert(ms == 25 || ms == 300);
+    int64_t start = nanos();
+    pause_ms(ms);
+    assert(nanos() - start >= ms * 1000000);
     conn->hook_done = 1;
 }
 

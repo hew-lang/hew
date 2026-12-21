@@ -18,8 +18,10 @@ ENV = dict(
 )
 
 
-def run(*command, sanitize=False):
+def run(*command, sanitize=False, delay=None):
     env = ENV.copy()
+    if delay is not None:
+        env["BO_HOOK_MS"] = str(delay)
     if sanitize:
         env.update(HEW_SANITIZE_ADDRESS="1", LSAN_OPTIONS="")
     return subprocess.run(
@@ -42,8 +44,8 @@ def gate(work):
     )
     plain = plain.replace('.expect("C call")', "")
     (work / "plain.hew").write_text(plain)
-    for case in ("latency", "plain", "pool", "cancel"):
-        sanitize = ["-fsanitize=address"] if case == "cancel" else []
+    for case in ("latency", "plain", "pool", "cancel", "cancel-asan"):
+        sanitize = ["-fsanitize=address"] if case == "cancel-asan" else []
         obj = work / "probe.o"
         for opt in ("0", "2"):
             run(
@@ -57,7 +59,8 @@ def gate(work):
                 "-o",
                 obj,
             )
-            src = (work if case == "plain" else HERE) / f"{case}.hew"
+            source = case.removesuffix("-asan")
+            src = (work if case == "plain" else HERE) / f"{source}.hew"
             exe = work / case
             run(
                 SAFETY if sanitize else HEW,
@@ -76,7 +79,22 @@ def gate(work):
                 ir = exe.with_suffix(".ll").read_text()
                 if "sanitize_address" not in ir or "@__asan_init" not in ir:
                     raise AssertionError("missing ASan instrumentation in Hew")
-            result = run(exe, sanitize=bool(sanitize))
+            if source == "cancel":
+                for delay in (25, 300):
+                    result = run(exe, sanitize=bool(sanitize), delay=delay)
+                    loser, stop, scope, deadline, closed = result.splitlines()
+                    if (stop, scope, closed) != ("stop", "deadline", "closed"):
+                        raise AssertionError(result)
+                    timings = (("select", int(loser)), ("deadline", int(deadline)))
+                    for path, late in timings:
+                        print(
+                            f"{case} O{opt} {delay} ms hook, {path}: max lateness {late / 1e6:.3f} ms",
+                            flush=True,
+                        )
+                        if late >= 20_000_000:
+                            raise AssertionError("S14 interrupt isolation failed")
+                continue
+            result = run(exe)
             if case in ("latency", "plain"):
                 elapsed, late = map(int, result.split())
                 print(
@@ -86,12 +104,7 @@ def gate(work):
                 if elapsed < 500_000_000 or (late < 20_000_000) != (case == "latency"):
                     raise AssertionError("S14 latency or negative control failed")
             else:
-                if (
-                    result
-                    != {"pool": "isolated", "cancel": "select\nstop\ndeadline\nclosed"}[
-                        case
-                    ]
-                ):
+                if result != "isolated":
                     raise AssertionError(result)
                 print(f"{case} O{opt}: {result}", flush=True)
 

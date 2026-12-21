@@ -5109,7 +5109,10 @@ use, move or close the resource while the call is outstanding. The runtime
 marks the resource busy when the job claims the loan. No second job can
 obtain that loan. Native calls run on a separate bounded pool, independent
 of file and DNS work. `HEW_BLOCKING_ON_THREADS` sets its thread limit
-(1 to 64, default 64). Both pools use `HEW_POOL_IDLE_MS` for idle retirement.
+(1 to 64, default 64). Interrupts run on their own pool with the same
+limit, so a saturated call pool cannot delay them. All three pools use
+`HEW_POOL_IDLE_MS` for idle retirement. An interruptible call reserves
+an interrupt worker before entry, keeping at least one available.
 
 The call yields the same `Result<T, OffloadError>` and honours the same
 deadlines as `#[offload]`. Cancellation before admission prevents C entry.

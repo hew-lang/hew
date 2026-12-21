@@ -802,6 +802,7 @@ impl RuntimeSemanticContract {
             | RuntimeResultEffect::UpdatedReceiver(kind)
             | RuntimeResultEffect::UpdatedReceiverAndValue(kind) => {
                 let resolved = if matches!(kind, RuntimeValueKind::IoHandle(handle) if handle.matches(result_hint))
+                    || matches!(kind, RuntimeValueKind::FileReadHandle(handle) if handle.matches(result_hint))
                     || matches!(kind, RuntimeValueKind::ServiceResult(op) if op.matches_result(result_hint))
                     || (kind == RuntimeValueKind::WhereisResult
                         && whereis_result_matches(result_hint))

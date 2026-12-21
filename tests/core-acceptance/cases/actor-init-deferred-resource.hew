@@ -1,8 +1,10 @@
+import std.fs;
+
 import std.stream;
 
 actor Loader {
     var label: string;
-    var input: Stream<string>;
+    var input: Stream<Result<string, fs.IoError>>;
     init(path: string) {
         label = path.to_upper();
         input = match stream.open(path) {

@@ -84,7 +84,9 @@ impl LowerCtx<'_> {
         source_span: &std::ops::Range<usize>,
     ) -> Option<ResolvedTy> {
         match kind {
-            HirSelectArmKind::Call { call } => Some(call.ty.clone()),
+            HirSelectArmKind::ConnectionReceive { call } | HirSelectArmKind::Call { call } => {
+                Some(call.ty.clone())
+            }
             // A stream arm wins with the receive result: `None` is EOF.
             HirSelectArmKind::StreamNext { stream } => match &stream.ty {
                 ResolvedTy::Named {
@@ -347,6 +349,11 @@ impl LowerCtx<'_> {
                 if call == &key =>
             {
                 return HirSelectArmKind::Call {
+                    call: Box::new(self.lower_expr(operand, IntentKind::Read)),
+                };
+            }
+            Some(CheckedSelectSource::ConnectionReceive { call }) if call == &key => {
+                return HirSelectArmKind::ConnectionReceive {
                     call: Box::new(self.lower_expr(operand, IntentKind::Read)),
                 };
             }

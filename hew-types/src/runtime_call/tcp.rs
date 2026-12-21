@@ -20,6 +20,8 @@ pub enum TcpOp {
     ReadTimeout,
     WriteTimeout,
     BroadcastExcept,
+    // Borrow the connection for one typed read. The stream receive suspends.
+    ReadStream,
 }
 
 impl TcpOp {
@@ -34,6 +36,7 @@ impl TcpOp {
             | Self::ConnectionClose
             | Self::ReadTimeout
             | Self::WriteTimeout
+            | Self::ReadStream
             | Self::BroadcastExcept => crate::runtime_call::RuntimeAuthority::Service,
         }
     }
@@ -50,6 +53,7 @@ impl TcpOp {
             Self::ReadTimeout => "hew_tcp_set_read_timeout",
             Self::WriteTimeout => "hew_tcp_set_write_timeout",
             Self::BroadcastExcept => "hew_tcp_broadcast_except",
+            Self::ReadStream => "hew_tcp_read_stream",
         }
     }
 
@@ -104,6 +108,13 @@ impl TcpOp {
             ),
             Self::ListenerValid => runtime_semantic_contract(&[LISTENER], BitCopy(Bool), &[]),
             Self::ConnectionValid => runtime_semantic_contract(&[CONNECTION], BitCopy(Bool), &[]),
+            Self::ReadStream => runtime_semantic_contract(
+                &[CONNECTION],
+                FreshOwned(RuntimeValueKind::FileReadHandle(
+                    super::FileReadHandleKind::Stream,
+                )),
+                &[],
+            ),
             Self::ListenerPort => runtime_semantic_contract(&[LISTENER], BitCopy(I32), &[]),
             Self::ListenerClose => runtime_semantic_contract(&[CLOSE_LISTENER], BitCopy(I32), &[]),
             Self::ConnectionClose => {

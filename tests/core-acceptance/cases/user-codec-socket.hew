@@ -1,3 +1,5 @@
+import std.fs;
+
 import std.net;
 
 import std.stream;
@@ -50,9 +52,10 @@ fn framed_client(address: string, consume closed: Sink<i64>) {
     input.close();
 }
 
-fn drain(consume input: Stream<bytes>) -> bytes {
+fn drain(consume input: Stream<Result<bytes, fs.IoError>>) -> bytes {
     var data = bytes.new();
-    for chunk in input {
+    for item in input {
+        let chunk = item.expect("read peer");
         data.append(chunk);
     }
     data

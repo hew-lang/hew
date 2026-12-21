@@ -17,14 +17,18 @@ actor Reader {
             .Err(_) => panic(f"network setup failed"),
         };
         match conn.recv() {
-            .Some(data) => {
+            .Ok(.Some(data)) => {
                 let body = utf8.decode(data) handle error {
                     println(f"invalid UTF-8: {error}");
                     return;
                 };
                 println(f"reader-received: {body}");
             }
-            .None => println("reader-received: peer closed"),
+            .Err(error) => {
+                println(f"read failed: {error}");
+                return;
+            }
+            .Ok(.None) => println("reader-received: peer closed"),
         }
         let _ = conn.close();
     }

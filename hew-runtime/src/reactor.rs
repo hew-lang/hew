@@ -161,8 +161,7 @@ pub(crate) fn fd_ready(fd: std::os::fd::RawFd, direction: Direction) -> bool {
 
 /// Whether an accept on `listener` would not wait. Accepts nothing.
 #[cfg(unix)]
-fn listener_readable(listener: &TcpListener) -> bool {
-    use std::os::fd::AsRawFd;
+fn socket_readable(listener: &impl std::os::fd::AsRawFd) -> bool {
     fd_ready(listener.as_raw_fd(), Direction::Read)
 }
 
@@ -177,7 +176,7 @@ fn raw_socket(socket: &impl std::os::windows::io::AsRawSocket) -> usize {
 }
 
 #[cfg(windows)]
-fn listener_readable(listener: &TcpListener) -> bool {
+fn socket_readable(listener: &impl std::os::windows::io::AsRawSocket) -> bool {
     #[repr(C)]
     struct WsaPollFd {
         fd: usize,
@@ -270,6 +269,10 @@ pub(crate) struct Slot {
     object: IoObject,
     closed: AtomicBool,
     nonblocking: AtomicBool,
+    /// A winning selection readiness watch observed this socket's read timeout.
+    /// The immediately following receive consumes this flag instead of restarting
+    /// the socket timeout.
+    read_timed_out: AtomicBool,
     state: Mutex<SlotState>,
     /// The poll buffers the kernel writes while an AFD poll is in flight.
     /// Touched only under `state` while no poll is in flight, or by the
@@ -341,6 +344,14 @@ impl Slot {
         self.handle
     }
 
+    pub(crate) fn mark_read_timed_out(&self) {
+        self.read_timed_out.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn take_read_timed_out(&self) -> bool {
+        self.read_timed_out.swap(false, Ordering::SeqCst)
+    }
+
     pub(crate) fn stream(&self) -> Option<&TcpStream> {
         match &self.object {
             IoObject::TcpStream(stream) => Some(stream),
@@ -389,11 +400,10 @@ impl Slot {
     /// terminal conditions. Leaves the descriptor untouched.
     pub(crate) fn watch_ready(&self) -> bool {
         match &self.object {
-            IoObject::TcpStream(stream) => !matches!(
-                stream.peek(&mut [0; 1]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock
-            ),
-            IoObject::TcpListener(listener) => listener_readable(listener),
+            // Even MSG_PEEK can consume a pending reset. A losing select
+            // must leave both data and errors for the winning receive.
+            IoObject::TcpStream(stream) => socket_readable(stream),
+            IoObject::TcpListener(listener) => socket_readable(listener),
             #[cfg(unix)]
             IoObject::Pipe(pipe) => {
                 use std::os::fd::AsRawFd;
@@ -851,6 +861,7 @@ fn new_slot(handle: c_int, object: IoObject) -> Slot {
         object,
         closed: AtomicBool::new(false),
         nonblocking: AtomicBool::new(false),
+        read_timed_out: AtomicBool::new(false),
         state: Mutex::new(SlotState::default()),
         #[cfg(windows)]
         afd,

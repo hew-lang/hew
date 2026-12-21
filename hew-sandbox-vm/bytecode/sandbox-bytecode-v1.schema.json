@@ -7006,7 +7006,8 @@
         "ConnectionClose",
         "ReadTimeout",
         "WriteTimeout",
-        "BroadcastExcept"
+        "BroadcastExcept",
+        "ReadStream"
       ],
       "type": "string"
     },
@@ -8799,6 +8800,48 @@
               "type": "integer"
             },
             "DownTargetRole": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "IoErrorAlreadyExists": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "IoErrorCancelled": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "IoErrorMessage": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "IoErrorNotFound": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "IoErrorPermissionDenied": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "IoErrorTimedOut": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "IoErrorUnsupported": {
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,

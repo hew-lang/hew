@@ -75,7 +75,8 @@ output can refer to two different files. `fs.open_read_dir(".")` and
 `fs.open_write_dir(".")` acquire the supplied roots. Relative traversal stays
 beneath the current directory owner, including after narrowing with `subdir`.
 Children remain usable after closing a parent. `stream.open` reads up to
-4096 bytes at a time from the read root. A cancelled receive or losing
+4096 bytes at a time from the read root, yielding `Ok(bytes)` items. A failed
+read yields a final `Err(fs.IoError)` before EOF. A cancelled receive or losing
 selection leaves the next chunk available. `fs.mkdir_all` and `fs.delete`
 use the write root. File deletion requires a host with handle removal.
 Path metadata and `path.glob` use the read root. Supply the Wasm module's

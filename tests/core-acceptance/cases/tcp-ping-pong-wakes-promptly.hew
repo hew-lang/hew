@@ -11,11 +11,12 @@ fn echo(listener: net.Listener, probe: Probe) {
     let conn = listener.accept().expect("accept");
     loop {
         match conn.recv() {
-            .Some(data) => {
+            .Ok(.Some(data)) => {
                 assert(probe.ping().expect("peer progress"));
                 conn.send(data).expect("echo");
             }
-            .None => break,
+            .Ok(.None) => break,
+            .Err(error) => panic(f"socket read failed: {error}"),
         }
     }
     conn.close();
@@ -31,7 +32,7 @@ fn main() {
         for round in 0..100 {
             let payload = f"round {round}".to_bytes();
             client.send(payload).expect("send");
-            assert(client.recv().expect("echoed bytes") == payload);
+            assert(client.recv().expect("client read").expect("echoed bytes") == payload);
         }
         client.close();
         await server;

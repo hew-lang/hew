@@ -67,6 +67,9 @@ pub(crate) mod generator;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod library;
 pub(crate) mod native;
+mod transport_read;
+use transport_read::publish_read_error;
+pub use transport_read::TransportPayload;
 pub(crate) mod sender;
 pub use sender::hew_sink_clone;
 
@@ -129,6 +132,9 @@ pub(crate) enum NativeRead {
 }
 
 trait StreamBacking: Send + std::fmt::Debug {
+    fn transport(&self) -> bool {
+        false
+    }
     fn generator(&mut self) -> Option<&mut generator::GeneratorStream> {
         None
     }
@@ -172,6 +178,20 @@ trait StreamBacking: Send + std::fmt::Debug {
     /// How a selection observes this backing; see [`SelectReadiness`].
     fn select_readiness(&self) -> SelectReadiness {
         SelectReadiness::Unsupported("select cannot observe this stream yet")
+    }
+
+    /// Reactor handle watched by [`Self::arm_select_readiness`], so duplicate
+    /// arms in one selection share a single watch instead of failing with EBUSY.
+    fn select_watch_handle(&self) -> Option<i32> {
+        None
+    }
+
+    /// Whether a nonblocking read (`try_recv`) can execute without blocking.
+    /// Defaults to `true` for in-memory and reactor-backed streams; file
+    /// backings over pipes, FIFOs or devices probe their descriptor with
+    /// zero-timeout `poll`.
+    fn try_read_ready(&self) -> bool {
+        true
     }
 
     /// Arm any reactor watch required to observe readiness of this backing.
@@ -221,6 +241,9 @@ pub struct HewStream {
     closed: bool,
     // This counts future deliveries, not bytes addressable by the host.
     remaining: Option<u64>,
+    /// A synchronous host call returned bytes while its deadline passed.
+    /// Return those bytes first, then report the deadline on the next pull.
+    timeout_pending: bool,
     /// The suspending channel core when this stream is the read half of
     /// an in-memory pipe; `None` for every other backing. Shared by `Arc` with
     /// the paired sink so `await stream.recv()` can park + be woken by the
@@ -230,6 +253,10 @@ pub struct HewStream {
 }
 
 impl HewStream {
+    pub(crate) fn is_transport(&self) -> bool {
+        self.inner.transport()
+    }
+
     fn typed_core(&self) -> Option<Arc<crate::channel_core::ChannelCore>> {
         self.channel
             .as_ref()
@@ -306,6 +333,18 @@ impl HewStream {
         } else {
             self.inner.select_readiness()
         }
+    }
+
+    pub(crate) fn select_watch_handle(&self) -> Option<i32> {
+        if self.exhausted() {
+            None
+        } else {
+            self.inner.select_watch_handle()
+        }
+    }
+
+    pub(crate) fn try_read_ready(&self) -> bool {
+        self.exhausted() || self.inner.try_read_ready()
     }
 
     /// Arm any reactor watch required to observe readiness of this content
@@ -515,6 +554,12 @@ pub(crate) fn file_stream(file: fs::File, chunk_size: usize) -> *mut HewStream {
     into_stream_ptr(stream)
 }
 
+/// A regular file supplies data or EOF. A directory admitted by the host
+/// reports its read error immediately, even when observed through select.
+fn file_read_is_immediate(kind: fs::FileType) -> bool {
+    kind.is_file() || kind.is_dir()
+}
+
 /// A file stream's own duplicate of its descriptor, on the reactor. A receive
 /// waits here, where its caller may cancel it, and
 /// holds a pool thread only for a read that does not wait.
@@ -532,7 +577,7 @@ impl DescriptorWatch {
         let kind = file.metadata().ok().map(|metadata| metadata.file_type());
         // kqueue does not report the end of a FIFO there.
         let watched = |kind: fs::FileType| {
-            !(kind.is_file() || cfg!(target_vendor = "apple") && kind.is_fifo())
+            !(file_read_is_immediate(kind) || cfg!(target_vendor = "apple") && kind.is_fifo())
         };
         if !kind.is_none_or(watched) {
             return None;
@@ -555,6 +600,9 @@ impl Drop for DescriptorWatch {
 }
 
 impl StreamBacking for FileReadStream {
+    fn transport(&self) -> bool {
+        true
+    }
     /// Bytes already buffered are read without waiting.
     #[cfg(unix)]
     fn native_read(&self) -> Option<NativeRead> {
@@ -585,20 +633,49 @@ impl StreamBacking for FileReadStream {
         (unsafe { GetFileType(handle) } == FILE_TYPE_PIPE).then_some(handle as usize)
     }
 
-    /// Only a regular file answers its next read at once. A FIFO, a device or
-    /// a terminal opens like a file, but its next read can wait indefinitely.
+    /// A FIFO, device or terminal can wait indefinitely once its buffer drains.
     fn select_readiness(&self) -> SelectReadiness {
-        if self
-            .reader
-            .get_ref()
-            .metadata()
-            .is_ok_and(|metadata| metadata.is_file())
+        if !self.reader.buffer().is_empty()
+            || self
+                .reader
+                .get_ref()
+                .metadata()
+                .is_ok_and(|metadata| file_read_is_immediate(metadata.file_type()))
         {
             SelectReadiness::Ready
         } else {
             SelectReadiness::Unsupported(
                 "select cannot observe a file stream over a pipe, device or terminal",
             )
+        }
+    }
+
+    #[cfg(unix)]
+    fn try_read_ready(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        if !self.reader.buffer().is_empty()
+            || self
+                .reader
+                .get_ref()
+                .metadata()
+                .is_ok_and(|metadata| file_read_is_immediate(metadata.file_type()))
+        {
+            return true;
+        }
+        let mut pfd = libc::pollfd {
+            fd: self.reader.get_ref().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: `pfd` points to one valid `pollfd` for this live descriptor.
+            let ready = unsafe { libc::poll(&raw mut pfd, 1, 0) };
+            if ready < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            return ready != 0;
         }
     }
 
@@ -650,6 +727,7 @@ fn into_boxed_stream_ptr(backing: Box<dyn StreamBacking>) -> *mut HewStream {
         inner: backing,
         closed: false,
         remaining: None,
+        timeout_pending: false,
         channel: None,
     }))
 }
@@ -810,8 +888,8 @@ mod native_backings {
 
     // ── TCP read backing ──────────────────────────────────────────────────────
     //
-    // A `StreamBacking` that reads from a cloned `TcpStream` handle. Created
-    // exclusively by `hew_tcp_stream_from_conn` — never directly by user code.
+    // A split half owns its clone. A direct receive borrows the handle for
+    // one pull, so releasing that view must leave the connection usable.
     //
     // Thread-safety: the struct is `Send` (TcpStream is Send). It is NOT `Sync`;
     // at most one reader exists at any point.
@@ -824,19 +902,23 @@ mod native_backings {
     #[derive(Debug)]
     pub(super) struct TcpStreamBacking {
         pub(super) connection: i32,
+        pub(super) owned: bool,
     }
 
     impl TcpStreamBacking {
         pub(super) fn new(stream: TcpStream) -> Self {
             Self {
                 connection: crate::transport::tcp_register_owned_stream(stream),
+                owned: true,
             }
         }
     }
 
     impl Drop for TcpStreamBacking {
         fn drop(&mut self) {
-            crate::transport::tcp_release_conn(self.connection);
+            if self.owned {
+                crate::transport::tcp_release_conn(self.connection);
+            }
         }
     }
 
@@ -844,12 +926,19 @@ mod native_backings {
     const TCP_BACKING_BUF_SIZE: usize = 8192;
 
     impl StreamBacking for TcpStreamBacking {
+        fn transport(&self) -> bool {
+            true
+        }
         fn native_read(&self) -> Option<NativeRead> {
             Some(NativeRead::Content(self.connection))
         }
 
         fn select_readiness(&self) -> SelectReadiness {
             SelectReadiness::Ready
+        }
+
+        fn select_watch_handle(&self) -> Option<i32> {
+            Some(self.connection)
         }
 
         unsafe fn arm_select_readiness(
@@ -1001,12 +1090,19 @@ mod native_backings {
     }
 
     impl StreamBacking for ReactorPipe {
+        fn transport(&self) -> bool {
+            true
+        }
         fn native_read(&self) -> Option<NativeRead> {
             Some(NativeRead::Content(self.handle))
         }
 
         fn select_readiness(&self) -> SelectReadiness {
             SelectReadiness::Ready
+        }
+
+        fn select_watch_handle(&self) -> Option<i32> {
+            Some(self.handle)
         }
 
         unsafe fn arm_select_readiness(
@@ -1281,6 +1377,10 @@ mod native_backings {
             SelectReadiness::Ready
         }
 
+        fn select_watch_handle(&self) -> Option<i32> {
+            Some(self.listener)
+        }
+
         unsafe fn arm_select_readiness(
             &self,
             waker: *const crate::wake::HewWaker,
@@ -1347,6 +1447,10 @@ mod native_backings {
 
         fn select_readiness(&self) -> SelectReadiness {
             SelectReadiness::Ready
+        }
+
+        fn select_watch_handle(&self) -> Option<i32> {
+            Some(self.handle)
         }
 
         unsafe fn arm_select_readiness(
@@ -1602,7 +1706,19 @@ use native_backings::{
     tcp_sink_write_pending, TcpStreamBacking,
 };
 
-/// Bridge a live TCP connection into a `(Stream<bytes>, Sink<bytes>)` pair.
+/// Lend a connection to the ordinary typed stream read for one receive.
+/// The caller owns the fresh view and keeps the connection alive until the
+/// view is released. No descriptor is cloned or transferred.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub extern "C" fn hew_tcp_read_stream(connection: std::ffi::c_int) -> *mut HewStream {
+    into_stream_ptr(TcpStreamBacking {
+        connection,
+        owned: false,
+    })
+}
+
+/// Split a live connection into a typed read stream and a byte sink.
 ///
 /// Clones the underlying socket twice (once for the read backing, once for
 /// the write backing) via the existing `tcp_clone_stream` helper so the
@@ -2680,6 +2796,41 @@ pub unsafe extern "C" fn hew_stream_pop_layout(
     }
 }
 
+/// Poll a stream of `Result<bytes, IoError>`. A real transport writes only
+/// its payload. A pipe or generator writes the whole item as usual.
+///
+/// # Safety
+/// The stream is exclusively borrowed. The descriptors match the whole
+/// Result and its inner bytes. The item and fault slots are writable.
+#[no_mangle]
+pub unsafe extern "C" fn hew_stream_try_read_native(
+    stream: *mut HewStream,
+    out: *mut c_void,
+    layout: *const crate::vec::HewValueLayout,
+    fault_out: *mut *mut crate::fault::HewFault,
+    content: *const crate::vec::HewValueLayout,
+) -> i32 {
+    if !fault_out.is_null() {
+        // SAFETY: caller provides writable fault_out when non-null.
+        unsafe { *fault_out = ptr::null_mut() };
+    }
+    cabi_guard!(
+        stream.is_null() || out.is_null() || layout.is_null() || fault_out.is_null(),
+        0
+    );
+    // SAFETY: the caller lends disjoint live operands through this poll.
+    unsafe {
+        if !(*stream).is_transport() {
+            return hew_stream_try_next_layout(stream, out, layout, fault_out);
+        }
+        if (*stream).exhausted() {
+            return 0;
+        }
+        let inner = crate::channel_common::move_elem_layout_witness(content, "transport try read");
+        transport_read::try_read(&mut *stream, inner, out, &mut *fault_out)
+    }
+}
+
 /// Try to receive an element without blocking (channel-backed streams; other
 /// backings keep their documented blocking fallback, matching
 /// [`hew_stream_try_next`]).
@@ -3734,7 +3885,7 @@ mod tests {
     }
 
     /// Select treats a file stream as ready only when its next read cannot
-    /// wait: a regular file. A FIFO or a device opens the same way and refuses.
+    /// wait. A FIFO or a device opens the same way and refuses.
     #[cfg(unix)]
     #[test]
     fn file_stream_select_readiness_follows_the_file_type() {
@@ -3743,6 +3894,10 @@ mod tests {
         let readiness = |file: fs::File| FileReadStream::new(file).select_readiness();
         let dir = tempfile::tempdir().unwrap();
         let regular = dir.path().join("regular.bin");
+        assert_eq!(
+            readiness(fs::File::open(dir.path()).unwrap()),
+            SelectReadiness::Ready
+        );
         std::fs::write(&regular, b"data").unwrap();
         assert_eq!(
             readiness(fs::File::open(&regular).unwrap()),
@@ -4809,7 +4964,7 @@ mod tests {
                     ptr::null_mut(),
                     (&raw mut dummy_out).cast(),
                     ptr::null(),
-                    &raw mut fault
+                    &raw mut fault,
                 ),
                 0
             );
@@ -4819,7 +4974,7 @@ mod tests {
                     ptr::null_mut(),
                     (&raw mut dummy_out).cast(),
                     ptr::null(),
-                    ptr::null_mut()
+                    ptr::null_mut(),
                 ),
                 0
             );
@@ -4883,7 +5038,8 @@ mod tests {
                 ptr::null_mut(),
                 ptr::null(),
                 ptr::null(),
-                ptr::null_mut()
+                ptr::null_mut(),
+                std::ptr::null()
             )
             .is_null());
             let mut status = 0_i32;
@@ -4934,6 +5090,48 @@ mod tests {
                 crate::stream::native::hew_stream_operation_release_begin(ptr::null_mut())
                     .is_null()
             );
+            let mut fault: *mut crate::fault::HewFault = ptr::null_mut();
+            let mut slot = 0u64;
+            assert_eq!(
+                hew_stream_try_read_native(
+                    ptr::null_mut(),
+                    (&raw mut slot).cast(),
+                    ptr::null(),
+                    &raw mut fault,
+                    ptr::null(),
+                ),
+                0
+            );
+            assert!(fault.is_null());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_read_stream_try_read_ready_probes_pipe_without_descriptor_watch() {
+        use std::io::Write;
+        use std::os::fd::FromRawFd;
+
+        let mut fds: [libc::c_int; 2] = [0; 2];
+        // SAFETY: `fds` points to two writable file descriptor slots.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: both descriptors were freshly created by `pipe(2)`.
+        let (read_end, mut write_end) =
+            unsafe { (fs::File::from_raw_fd(fds[0]), fs::File::from_raw_fd(fds[1])) };
+        // Omit `DescriptorWatch` to simulate fd exhaustion (`EMFILE`) or Apple FIFOs.
+        let backing = FileReadStream {
+            reader: BufReader::new(read_end),
+            chunk_size: 4096,
+            watch: None,
+        };
+        assert!(
+            !backing.try_read_ready(),
+            "empty pipe with live writer must not report ready"
+        );
+        write_end.write_all(b"hi").expect("write pipe");
+        assert!(
+            backing.try_read_ready(),
+            "pipe with pending bytes must report ready"
+        );
     }
 }

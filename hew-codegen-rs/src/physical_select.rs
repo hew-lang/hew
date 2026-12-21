@@ -64,17 +64,20 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             };
             let symbol = match source {
                 PhysicalSelectSource::Task(_) => "hew_checked_task_select_add_task",
+                PhysicalSelectSource::ConnectionReceive(_) => {
+                    "hew_checked_task_select_add_connection"
+                }
                 PhysicalSelectSource::StreamNext(_) => "hew_checked_task_select_add_stream",
                 PhysicalSelectSource::ActorCall(_) => "hew_checked_task_select_add_actor",
             };
+            let handle = self.load(handle, "select.source")?;
             let add = get_or_declare_external(
                 self.llvm,
                 symbol,
                 self.ctx
                     .void_type()
-                    .fn_type(&[pointer.into(), pointer.into()], false),
+                    .fn_type(&[pointer.into(), handle.get_type().into()], false),
             )?;
-            let handle = self.load(handle, "select.source")?;
             self.builder
                 .build_call(add, &[operation.into(), handle.into()], "select.register")
                 .llvm_ctx("register a selection source")?;

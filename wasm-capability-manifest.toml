@@ -456,7 +456,7 @@ generate_functions = [
   "std.net.connect_timeout",
   "std.net.Listener.accept",
   "std.net.Listener.incoming",
-  "std.net.Connection.read",
+  "std.net.Connection.recv",
   "std.net.Connection.write",
   "std.net.broadcast_except",
 ]
@@ -467,6 +467,7 @@ generate_endpoints = [
   "hew_tcp_connect",
   "hew_tcp_connect_timeout",
   "hew_tcp_read",
+  "hew_tcp_read_stream",
   "hew_tcp_write",
   "hew_tcp_broadcast_except",
 ]
@@ -477,7 +478,7 @@ deterministic_functions = [
   "std.net.connect_timeout",
   "std.net.Listener.accept",
   "std.net.Listener.incoming",
-  "std.net.Connection.read",
+  "std.net.Connection.recv",
   "std.net.Connection.write",
   "std.net.broadcast_except",
 ]
@@ -488,6 +489,7 @@ deterministic_endpoints = [
   "hew_tcp_connect",
   "hew_tcp_connect_timeout",
   "hew_tcp_read",
+  "hew_tcp_read_stream",
   "hew_tcp_write",
   "hew_tcp_broadcast_except",
 ]

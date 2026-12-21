@@ -304,6 +304,13 @@ unsafe impl Sync for StreamAsyncIo {}
 
 impl StreamAsyncIo {
     /// # Safety
+    /// The operation is retained through this exclusive take.
+    pub(crate) unsafe fn take_read_failure(&self) -> Option<crate::async_io::IoFailure> {
+        // SAFETY: forwarded from caller.
+        crate::async_io::take_read_failure(unsafe { &*self.0 })
+    }
+
+    /// # Safety
     /// Operation retains a live creator-owned reference through this walk.
     #[inline]
     pub(crate) unsafe fn visit_stream_content(
@@ -356,6 +363,7 @@ impl StreamAsyncIo {
 }
 
 pub(crate) struct StreamIoFields {
+    pub(crate) transport: bool,
     pub(super) yields: ReadYield,
     pub(super) write_prefix: usize,
     pub(super) content: Option<crate::async_io::content::ContentView>,
@@ -363,7 +371,11 @@ pub(crate) struct StreamIoFields {
 }
 
 impl StreamIoFields {
+    pub(crate) fn set_content(&mut self, content: Arc<crate::async_io::content::Content>) {
+        self.read_content = Some(content);
+    }
     pub(crate) const EMPTY: Self = Self {
+        transport: false,
         yields: ReadYield::Content,
         write_prefix: 0,
         content: None,
@@ -420,7 +432,14 @@ impl StreamIoFields {
                 ReadYield::Content => {
                     let (status, content) = crate::async_io::take_managed_stream_item(io.0);
                     self.read_content = content;
-                    (status, None)
+                    (
+                        if status == 4 && !self.transport {
+                            3
+                        } else {
+                            status
+                        },
+                        None,
+                    )
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 ReadYield::Connection => crate::async_io::take_accepted_item(io.0, layout_size),
@@ -478,7 +497,11 @@ impl StreamIoFields {
             }
             self.read_content = None;
         }
-        Some(status)
+        Some(if self.transport && status == 1 {
+            crate::stream::TransportPayload::Bytes as i32
+        } else {
+            status
+        })
     }
 }
 

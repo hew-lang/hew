@@ -150,9 +150,13 @@ impl Builder<'_, '_> {
                     true,
                     &[(0, value)],
                 )?,
-                ReceiverCall::Direct => {
-                    self.lower_direct_call_in_scope(call, true, None, &mut Vec::new(), Some(value))?
-                }
+                ReceiverCall::Direct => self.lower_direct_call_in_scope(
+                    call,
+                    true,
+                    None,
+                    &mut Vec::new(),
+                    Some((value, &[])),
+                )?,
             }
             .ok_or_else(|| SirLoweringError::from("receiver call has no result"))?;
             value = self.finish_expression_value(call, result, loan_floor)?;
@@ -1209,13 +1213,13 @@ impl Builder<'_, '_> {
         clippy::too_many_lines,
         reason = "one user-call boundary owns evaluation order, receiver transfer and both continuations"
     )]
-    fn lower_direct_call_in_scope(
+    pub(super) fn lower_direct_call_in_scope(
         &mut self,
         expr: &HirExpr,
         value_required: bool,
         scope: Option<crate::TaskScopeId>,
         retained_loans: &mut Vec<ValueId>,
-        prelowered_receiver: Option<ValueId>,
+        prelowered_receiver: Option<(ValueId, &[ValueId])>,
     ) -> Result<Option<ValueId>, SirLoweringError> {
         let HirExprKind::Call {
             target,
@@ -1227,7 +1231,7 @@ impl Builder<'_, '_> {
             return Err("user-call lowering received a non-call".to_string().into());
         };
         let mut intermediates = Vec::new();
-        let mut loans = Vec::new();
+        let mut loans = prelowered_receiver.map_or_else(Vec::new, |(_, loans)| loans.to_vec());
         let (callee, signature, actor) = match target {
             CallTarget::User(declaration) | CallTarget::ImplMethod(declaration) => {
                 let target = self.resolve_direct_user_call(*declaration, expr.site)?;
@@ -1370,7 +1374,7 @@ impl Builder<'_, '_> {
             evaluation_order,
             &signature.params[seats..],
             &mut loans,
-            prelowered_receiver.map(|value| (0, value)),
+            prelowered_receiver.map(|(value, _)| (0, value)),
         )?;
         if let Some(actor) = actor {
             if self.callable.kind != SemCallableKind::HewActor(actor) {

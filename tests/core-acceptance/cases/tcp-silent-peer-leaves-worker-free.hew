@@ -6,7 +6,7 @@ import std.net;
 
 fn silent(listener: net.Listener) {
     let conn = listener.accept().expect("accept");
-    let _ = conn.recv();
+    assert(conn.recv().expect("read silent peer").is_none());
     conn.close();
 }
 

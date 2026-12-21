@@ -1828,3 +1828,104 @@ fn an_empty_fifo_writer_is_a_real_eof_for_a_reader_opened_first() {
         crate::file_resources::hew_file_read_close(reader);
     }
 }
+
+#[test]
+fn transport_deadline_is_distinct_from_eof_and_managed_faults() {
+    // SAFETY: each operation retains its creator through the take and has no waker.
+    unsafe {
+        for (result, expected) in [
+            (Ok(IoValue::ManagedStreamItem(None)), 2),
+            (Err(IoFailure::managed(hew_cabi::managed::HEAP_EXCEEDED)), 3),
+            (Err(deadline::timed_out("stream read")), 4),
+        ] {
+            let operation = HewAsyncIo::new(ptr::null());
+            operation.complete(result);
+            let request = Arc::as_ptr(&operation);
+            assert_eq!(take_managed_stream_item(request).0, expected);
+            if expected == 4 {
+                assert_eq!(
+                    hew_async_io_error_kind(request),
+                    crate::stream_error::IO_ERROR_KIND_TIMED_OUT
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn expired_watched_pipe_read_times_out_when_empty_and_delivers_when_ready() {
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+
+    struct ContextGuard(*mut crate::execution_context::HewExecutionContext);
+    impl Drop for ContextGuard {
+        fn drop(&mut self) {
+            let _ = crate::execution_context::set_current_context(self.0);
+        }
+    }
+
+    let _runtime = crate::runtime_test_guard();
+    let signal = Arc::new(ReadySignal::default());
+
+    let mut fds: [libc::c_int; 2] = [0; 2];
+    // SAFETY: `fds` points to two writable file descriptor slots.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    // SAFETY: both descriptors were freshly created by `pipe(2)`.
+    let (read_end, mut write_end) = unsafe {
+        (
+            std::fs::File::from_raw_fd(fds[0]),
+            std::fs::File::from_raw_fd(fds[1]),
+        )
+    };
+    let stream = crate::stream::file_stream(read_end, 4096);
+    // Install an already-expired request deadline on this thread.
+    let mut exec_ctx = crate::execution_context::HewExecutionContext {
+        request_deadline: crate::request_deadline::RequestDeadline::from_raw(0),
+        ..Default::default()
+    };
+    let _guard = ContextGuard(crate::execution_context::set_current_context(
+        &raw mut exec_ctx,
+    ));
+
+    // 1. Empty watched pipe with an expired deadline must time out immediately (no deadlock).
+    // SAFETY: `stream` and `signal` live through drain and free.
+    unsafe {
+        let Some(crate::stream::NativeRead::WatchedFile(handle)) = (*stream).native_read() else {
+            panic!("expected watched pipe descriptor");
+        };
+        let empty_op = net::start_watched_stream_read(handle, stream, &descriptor(&signal), None);
+        assert_eq!(hew_async_io_status(empty_op), AsyncIoStatus::Error as i32);
+        assert_eq!(
+            hew_async_io_error_kind(empty_op),
+            crate::stream_error::IO_ERROR_KIND_TIMED_OUT
+        );
+        drain(empty_op, &signal);
+        hew_async_io_free(empty_op);
+
+        // 2. Ready watched pipe with queued bytes must deliver its bytes despite expiry.
+        write_end.write_all(b"fifo-ok").expect("write pipe");
+        let ready_op = net::start_watched_stream_read(handle, stream, &descriptor(&signal), None);
+        // Poll immediately via `take_managed_stream_item` while pool job may still be in flight.
+        let mut delivered = None;
+        let limit = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < limit {
+            let (status, payload) = take_managed_stream_item(ready_op);
+            if status != 0 {
+                assert_eq!(
+                    status, 1,
+                    "ready pipe bytes must not be replaced by timeout"
+                );
+                delivered = payload;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        let bytes = delivered.expect("ready pipe bytes must arrive");
+        assert_eq!(&bytes[..], b"fifo-ok");
+        drain(ready_op, &signal);
+        hew_async_io_free(ready_op);
+        crate::stream::hew_stream_close(stream);
+    }
+    drop(write_end);
+}

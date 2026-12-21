@@ -213,13 +213,15 @@ pub unsafe extern "C" fn hew_stream_read_ready_native(
 
 /// # Safety
 /// The stream is exclusively borrowed until cleanup reports quiescence;
-/// layout is static and waker is live during this call.
+/// layout is static and waker is live during this call. A non-null content
+/// descriptor describes the bytes payload of `Result<bytes, IoError>`.
 #[no_mangle]
 pub unsafe extern "C" fn hew_stream_read_start_native(
     stream: *mut HewStream,
     waker: *const HewWaker,
     layout: *const HewValueLayout,
     parent: *mut crate::coro_state::HewCoroState,
+    content: *const crate::vec::HewValueLayout,
 ) -> *mut HewNativeStream {
     cabi_guard!(
         stream.is_null() || waker.is_null() || layout.is_null(),
@@ -229,7 +231,14 @@ pub unsafe extern "C" fn hew_stream_read_start_native(
     let layout = unsafe { *move_elem_layout_witness(layout, "native stream read") };
     // SAFETY: the caller lends the live stream exclusively through cleanup.
     let source = unsafe { &mut *stream };
-    let (backing, io) = if source.exhausted() {
+    let transport = !content.is_null() && source.inner.transport();
+    let layout = if transport {
+        // SAFETY: the compiler supplies the exact inner bytes descriptor.
+        unsafe { *move_elem_layout_witness(content, "transport bytes") }
+    } else {
+        layout
+    };
+    let (backing, mut io) = if source.exhausted() {
         (Backing::Finished, platform::host_io::StreamIoFields::EMPTY)
     } else if let Some(core) = source.inner.watch_state() {
         // SAFETY: submission borrows this live wake descriptor.
@@ -277,6 +286,7 @@ pub unsafe extern "C" fn hew_stream_read_start_native(
             }
         }
     };
+    io.transport = transport;
     {
         let state = StreamState {
             // SAFETY: the caller's descriptor owner remains live during construction.
@@ -502,7 +512,7 @@ pub(super) unsafe fn start_underlying(
     })
 }
 
-/// Poll a receive: 0 pending, 1 value, 2 EOF, 3 failure.
+/// Poll a receive: 0 pending, 1 value, 2 EOF, 3 fault, 4 transport error.
 ///
 /// # Safety
 /// Operation is a live exclusive read operation; out is one writable element.
@@ -546,6 +556,12 @@ pub unsafe extern "C" fn hew_stream_read_poll_native(operation: *mut HewNativeSt
         // A read never begins on a finished backing; report end of data.
         Backing::Finished => (2, None),
     };
+    if status == 2 && operation.io.transport {
+        if let Some(stream) = operation.read_stream.take() {
+            // SAFETY: this operation retains its exclusive source loan.
+            unsafe { (*stream).remaining = Some(0) };
+        }
+    }
     if status == 1 {
         if let Some(stream) = operation.read_stream.take() {
             // SAFETY: the operation holds its source loan through cleanup.
@@ -557,7 +573,7 @@ pub unsafe extern "C" fn hew_stream_read_poll_native(operation: *mut HewNativeSt
 }
 
 /// The fault a receive or send reports after its poll answered failure (3):
-/// the faulted pipe or the I/O error, never a bare code.
+/// the faulted pipe, a managed allocation refusal or a failed write.
 ///
 /// # Safety
 /// Operation is a live operation whose last poll reported failure.
@@ -657,6 +673,24 @@ pub unsafe extern "C" fn hew_stream_read_take_native(
             .take_read_content(&operation.layout, out, &mut operation.fault)
     } {
         return status;
+    }
+    if operation.io.transport {
+        let Backing::Io(io) = operation.backing else {
+            unreachable!()
+        };
+        // SAFETY: the request is retained until the take completes.
+        let Some(error) = (unsafe { io.take_read_failure() }) else {
+            return 0;
+        };
+        let stream = operation
+            .read_stream
+            .take()
+            .expect("exclusive transport loan");
+        // SAFETY: caller retains the exclusive loan and writable result slot.
+        unsafe {
+            (*stream).remaining = Some(0);
+            return super::publish_read_error(&error, out, &mut operation.fault);
+        }
     }
     let item = operation.envelope.take();
     // SAFETY: out receives the descriptor's sole owned value.
@@ -896,10 +930,21 @@ pub unsafe extern "C" fn hew_stream_operation_release_begin(
 
 /// # Safety
 /// The exclusive source loan survives this operation and its producer drain.
-pub(crate) unsafe fn read_content(stream: *mut HewStream) -> Result<Option<Vec<u8>>, IoFailure> {
-    let _ = crate::stream::take_last_error();
+pub(crate) unsafe fn read_content(
+    stream: *mut HewStream,
+    deadline: crate::request_deadline::RequestDeadline,
+) -> Result<Option<Vec<u8>>, IoFailure> {
     // SAFETY: the producer owns the exclusive heap-handle loan.
-    let item = unsafe { (*stream).inner.next() };
+    let stream = unsafe { &mut *stream };
+    if std::mem::take(&mut stream.timeout_pending) {
+        return Err(IoFailure::read_timeout());
+    }
+    let _ = crate::stream::take_last_error();
+    let started_in_time = !deadline.expired();
+    let item = stream.inner.next();
+    // A synchronous host read cannot be interrupted once it starts. A
+    // completed chunk has advanced the file cursor and must be delivered.
+    stream.timeout_pending = item.is_some() && started_in_time && deadline.expired();
     match IoFailure::take_recorded() {
         Some(failure) => Err(failure),
         None => Ok(item),
@@ -1162,6 +1207,7 @@ mod tests {
                 &raw const wake,
                 &raw const layout,
                 std::ptr::null_mut(),
+                std::ptr::null(),
             );
             assert_eq!(hew_stream_read_poll_native(read), 1);
             assert_eq!(
@@ -1606,6 +1652,57 @@ mod tests {
     }
 
     #[test]
+    fn wasi_read_crossing_the_deadline_preserves_the_chunk_then_times_out() {
+        use crate::async_io::{
+            file_wasi, hew_async_io_free, take_managed_stream_item, take_read_failure,
+        };
+        use crate::deterministic::{
+            hew_simtime_advance_ms, hew_simtime_disable, hew_simtime_enable,
+        };
+
+        #[derive(Debug)]
+        struct HostRead;
+        impl super::super::StreamBacking for HostRead {
+            fn next(&mut self) -> Option<Vec<u8>> {
+                hew_simtime_advance_ms(10);
+                Some(b"chunk".to_vec())
+            }
+            fn close(&mut self) {}
+            fn is_closed(&self) -> bool {
+                false
+            }
+        }
+
+        let _runtime = crate::runtime_test_guard();
+        let stream = super::super::into_stream_ptr(HostRead);
+        hew_simtime_enable(0);
+        let context = crate::execution_context::TestExecutionContext::install(
+            crate::execution_context::HewExecutionContext {
+                request_deadline: crate::request_deadline::RequestDeadline::from_raw(10_000_000),
+                ..Default::default()
+            },
+        );
+        // SAFETY: the synchronous host read is the sole borrower at each take.
+        unsafe {
+            let first = file_wasi::start_stream_read(stream, std::ptr::null(), None);
+            let (status, chunk) = take_managed_stream_item(first);
+            hew_async_io_free(first);
+            drop(context);
+            let next = file_wasi::start_stream_read(stream, std::ptr::null(), None);
+            let error = take_read_failure(&*next);
+            hew_async_io_free(next);
+            super::super::hew_stream_close(stream);
+            hew_simtime_disable();
+            assert_eq!(status, 1);
+            assert_eq!(&**chunk.unwrap(), b"chunk");
+            assert_eq!(
+                error.unwrap().kind,
+                crate::stream_error::IO_ERROR_KIND_TIMED_OUT
+            );
+        }
+    }
+
+    #[test]
     fn content_read_reserves_output_before_consuming_its_retained_bytes() {
         let _runtime = crate::runtime_test_guard();
         for limit in [6, 12] {
@@ -1622,8 +1719,13 @@ mod tests {
                     crate::coro_state::hew_coro_state_new(&raw const wake, std::ptr::null_mut());
                 let owner = crate::owned_value_budget::ValueOwner::new(Some(limit));
                 (*state).execution_mut().value_owner = Some(owner.clone());
-                let operation =
-                    hew_stream_read_start_native(stream, &raw const wake, layout, state);
+                let operation = hew_stream_read_start_native(
+                    stream,
+                    &raw const wake,
+                    layout,
+                    state,
+                    std::ptr::null(),
+                );
                 loop {
                     let status = hew_stream_read_poll_native(operation);
                     if status == 1 {
@@ -1699,6 +1801,7 @@ mod tests {
                 &raw const wake,
                 &raw const layout,
                 std::ptr::null_mut(),
+                std::ptr::null(),
             );
             started.recv_timeout(Duration::from_secs(5)).unwrap();
             assert_eq!(hew_stream_read_poll_native(operation), 0);
@@ -1759,6 +1862,7 @@ mod tests {
                 &raw const wake,
                 &raw const layout,
                 std::ptr::null_mut(),
+                std::ptr::null(),
             ));
             assert_eq!(hew_stream_read_poll_native(abandoned.0), 0);
             hew_stream_cancel_native(abandoned.0);
@@ -1772,6 +1876,7 @@ mod tests {
                 &raw const wake,
                 &raw const layout,
                 std::ptr::null_mut(),
+                std::ptr::null(),
             ));
             peer.write_all(&[0]).unwrap();
             loop {

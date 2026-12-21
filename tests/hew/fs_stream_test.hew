@@ -354,7 +354,7 @@ fn test_stream_open_reads_back_the_written_file() {
         .Ok(input) => input,
         .Err(detail) => panic(f"expected stream.open to succeed: {detail}"),
     };
-    assert(input.lines().collect() == "stream");
+    assert(input.lines().collect().expect("read lines") == "stream");
     cleanup_file(file_path);
 }
 

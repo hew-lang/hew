@@ -1,10 +1,13 @@
+import std.fs;
+
 import std.stream;
 
 #[max_heap(16)]
 actor Reader {
-    receive fn read(consume source: stream.Stream<bytes>) -> i64 {
+    receive fn read(consume source: stream.Stream<Result<bytes, fs.IoError>>) -> i64 {
         match source.recv() {
-            .Some(chunk) => chunk.len(),
+            .Some(.Err(error)) => panic(f"read failed: {error}"),
+            .Some(.Ok(chunk)) => chunk.len(),
             .None => 0,
         }
     }

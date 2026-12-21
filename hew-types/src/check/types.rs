@@ -416,6 +416,10 @@ pub enum CheckedSelectSource {
     Call {
         call: SpanKey,
     },
+    /// Observe the connection and invoke its checked method only on a win.
+    ConnectionReceive {
+        call: SpanKey,
+    },
     StreamReceive {
         call: SpanKey,
     },

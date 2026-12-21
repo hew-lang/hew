@@ -5,8 +5,8 @@ use hew_compile::{
 };
 use hew_sir::{SemTerminator, SuspendKind};
 use hew_types::check::effects::SuspensionEffect;
-use hew_types::runtime_call::{AsyncIoOp, SemaphoreOp};
-use hew_types::{CallTarget, RuntimeCallFamily};
+use hew_types::runtime_call::{AsyncIoOp, SemaphoreOp, TcpOp};
+use hew_types::{CallTarget, MethodCallRewrite, RuntimeCallFamily};
 
 const SOURCE: &str = r#"
 import std.fs;
@@ -43,15 +43,33 @@ fn canonical_io_wrappers_propagate_checked_native_operation_effects() {
     let state = run_file_frontend_to_typecheck(input.to_str().unwrap(), &options)
         .unwrap_or_else(|error| panic!("{error:#?}"));
     let output = state.typecheck_result.tco.expect("checked source output");
-    for op in [AsyncIoOp::TcpRead, AsyncIoOp::TcpAccept] {
-        assert!(
-            output
-                .direct_call_targets
-                .values()
-                .any(|target| *target == CallTarget::Runtime(RuntimeCallFamily::AsyncIo(op))),
-            "missing {op:?}"
-        );
-    }
+    // Connection.recv borrows a typed read stream and suspends on its receive.
+    // The raw TcpRead operation returns bytes and cannot carry an IoError.
+    let effects = &output.suspension_effects;
+    let read = output
+        .direct_call_targets
+        .iter()
+        .find_map(|(site, target)| {
+            (*target == CallTarget::Runtime(RuntimeCallFamily::Tcp(TcpOp::ReadStream)))
+                .then(|| &effects.call_owners[site])
+        })
+        .expect("missing typed TCP read");
+    assert!(
+        output.method_call_rewrites.iter().any(|(site, rewrite)| {
+            matches!(
+                rewrite,
+                MethodCallRewrite::RewriteToFunction {
+                    target: CallTarget::Runtime(RuntimeCallFamily::StreamNextLayout),
+                    ..
+                }
+            ) && effects.call_owners.get(site) == Some(read)
+                && effects.calls.get(site) == Some(&SuspensionEffect::MaySuspend)
+        }),
+        "missing suspending receive in the TCP read wrapper"
+    );
+    assert!(output.direct_call_targets.values().any(|target| {
+        *target == CallTarget::Runtime(RuntimeCallFamily::AsyncIo(AsyncIoOp::TcpAccept))
+    }));
     // File operations are `#[offload]` externs, not native I/O operations.
     assert!(output.direct_call_targets.values().any(|target| matches!(
         target,
@@ -96,6 +114,38 @@ fn canonical_io_wrappers_propagate_checked_native_operation_effects() {
         }),
         "missing redundant await refusal: {diagnostics:#?}"
     );
+}
+
+#[test]
+fn raw_tcp_read_still_records_the_native_read_and_suspends() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut documents = hew_compile::SourceSet::new();
+    // Exercise the raw ABI in its declaring module without making it part of
+    // the public typed wrapper.
+    let mut net = include_str!("../../std/net/net.hew").to_owned();
+    net.push_str(
+        r#"
+extern "C" { fn hew_tcp_read(conn: Connection) -> bytes; }
+pub fn raw_read(conn: Connection) -> bytes { unsafe { hew_tcp_read(conn) } }
+"#,
+    );
+    documents.insert(root.join("std/net/net.hew"), net);
+    let input = directory.path().join("main.hew");
+    std::fs::write(&input, "import std.net; fn main() {}").unwrap();
+    let options = FrontendOptions {
+        module_search_paths: Some(vec![root.to_path_buf()]),
+        documents,
+        project_dir: Some(directory.path().to_path_buf()),
+        ..FrontendOptions::default()
+    };
+    let state = run_file_frontend_to_typecheck(input.to_str().unwrap(), &options)
+        .unwrap_or_else(|error| panic!("{error:#?}"));
+    let output = state.typecheck_result.tco.expect("checked source output");
+    assert!(output.direct_call_targets.iter().any(|(site, target)| {
+        *target == CallTarget::Runtime(RuntimeCallFamily::AsyncIo(AsyncIoOp::TcpRead))
+            && output.suspension_effects.calls.get(site) == Some(&SuspensionEffect::MaySuspend)
+    }));
 }
 
 #[test]

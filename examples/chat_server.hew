@@ -14,12 +14,14 @@
 //   ClientReader  — owns the read half and forwards frames to its handler
 //
 // Every actor call is an ask: it waits for the handler's turn. A connection is
-// therefore consumed into independently owned Stream<bytes> and Sink<bytes>
+// therefore consumed into independently owned Stream<Result<bytes, fs.IoError>> and Sink<bytes>
 // halves, so an idle reader never occupies the handler that has to deliver a
 // broadcast to it. The room fans out through `mailbox(...)`
 // because the target handler may itself be inside `on_data`, waiting on the
 // broadcast it triggered.
 import std.encoding.utf8;
+
+import std.fs;
 
 import std.net;
 
@@ -109,21 +111,26 @@ actor ClientHandler {
 // ClientReader is the sole owner of the readable half. Dropping this actor
 // closes the stream half exactly once.
 actor ClientReader {
-    let input: Stream<bytes>;
+    let input: Stream<Result<bytes, fs.IoError>>;
     let client: ClientHandler;
     receive fn start() {
         var reading = true;
         while reading {
-            let next: Option<bytes> = select {
+            let next: Option<Result<bytes, fs.IoError>> = select {
                 _ from os.wait_for_shutdown() => .None,
                 chunk from input.recv() => chunk,
             };
             match next {
-                .Some(chunk) => {
+                .Some(.Ok(chunk)) => {
                     reading = match client.on_data(chunk) {
                         .Ok(keep_reading) => keep_reading,
                         .Err(_) => false,
                     };
+                }
+                .Some(.Err(error)) => {
+                    println(f"read failed: {error}");
+                    let _ = client.on_close();
+                    break;
                 }
                 .None => {
                     let _ = client.on_close();

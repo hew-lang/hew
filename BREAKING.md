@@ -253,6 +253,17 @@ Old spellings and layouts quoted below are history, not current guidance.
   `mailbox(target, on_full: .Reject).record(x)` and handle its result.
 - `CrashInfo` gains `stage: Option<DeliveryStage>`. Add `stage: .None` to a
   `CrashInfo` built by hand outside a delivery.
+- `net.Connection.recv() -> Option<bytes> fails fs.IoError` returns
+  `Result<Option<bytes>, fs.IoError>`; only `Ok(None)` is clean EOF. A file
+  opened with `stream.open`, the read half of `Connection.split()` and piped
+  child stdout and stderr yield `Result<bytes, fs.IoError>`. Handle each item
+  with `?` or a match. Lines yield `Result<string, fs.IoError>`, chunks yield
+  `Result<bytes, fs.IoError>` and frames yield
+  `Result<T, stream.CodecError>` with transport failures wrapped in
+  `CodecError.Io`. Line collection can fail. Use `stream.forward_io` to
+  forward successful items. Captured child output can report
+  `ProcessError.Io`. Update exhaustive matches on `CodecError` and
+  `ProcessError`.
 
 ### Behaviour changes
 
@@ -368,6 +379,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 - Crash hooks and trapped replies report where a delivery trapped:
   `BeforeHandler` (including refusal cleanup), `InHandler` or
   `AfterHandler`. Lifecycle and system faults have no stage.
+- Transport read failures report a typed `fs.IoError` instead of trapping the
+  reading actor, and taking that terminal error publishes clean end of data.
+  A losing `select` arm leaves socket bytes and pending errors in place. A
+  ready item or EOF wins over expiry, and a file read that crosses its
+  deadline delivers its chunk before the terminal `IoError.TimedOut`.
 
 ### Native, ABI and wire changes
 
@@ -535,6 +551,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   to carry the delivery stage (the outer envelope remains wire version 15).
   Upgrade communicating peers together, rebuild native and WASI programs
   and regenerate sandbox bytecode.
+- The fifth parameter of `hew_stream_read_start_native` is the inner bytes
+  layout witness (`*const HewValueLayout`, null for other item types).
+  Nonblocking reads use the new `hew_stream_try_read_native` export. Native
+  TCP uses `hew_tcp_read_stream` for a borrowed read view and
+  `hew_checked_task_select_add_connection` to watch a direct receive. Rebuild
+  native programs and embedders against the matching runtime.
 
 ## Hew 0.14.0
 

@@ -31,11 +31,15 @@ fn serve(consume listener: net.Listener, requests: i64) {
                 conn.recv()
             };
             let chunk = match incoming {
-                .Some(data) => utf8.decode(data) handle error {
+                .Ok(.Some(data)) => utf8.decode(data) handle error {
                     println(f"invalid UTF-8: {error}");
                     return;
                 },
-                .None => "",
+                .Err(error) => {
+                    println(f"read failed: {error}");
+                    return;
+                }
+                .Ok(.None) => "",
             };
             reads = reads + 1;
             if (chunk).is_empty() {
@@ -62,7 +66,7 @@ fn serve(consume listener: net.Listener, requests: i64) {
             .Err(error) => codec.response_text(error.status(), "rejected"),
         }.expect("valid response fields");
         let _ = conn.send(reply.to_bytes());
-        let _ = conn.close();
+        conn.close();
     }
     let _ = listener.close();
 }
@@ -79,11 +83,15 @@ fn fetch(addr: string, host: string, path: string) {
     while !done {
         // `None` is the peer's end of stream; an empty chunk ends the loop.
         let chunk = match conn.recv() {
-            .Some(data) => utf8.decode(data) handle error {
+            .Ok(.Some(data)) => utf8.decode(data) handle error {
                 println(f"invalid UTF-8: {error}");
                 return;
             },
-            .None => "",
+            .Err(error) => {
+                println(f"read failed: {error}");
+                return;
+            }
+            .Ok(.None) => "",
         };
         reads = reads + 1;
         if (chunk).is_empty() {

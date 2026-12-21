@@ -39,7 +39,7 @@ fn dependency(body: string) -> Result<string, string> {
     var raw = "";
     loop {
         match connection.recv() {
-            .Some(chunk) => {
+            .Ok(.Some(chunk)) => {
                 match utf8.decode(chunk) {
                     .Ok(text) => {
                         raw += text;
@@ -47,7 +47,8 @@ fn dependency(body: string) -> Result<string, string> {
                     .Err(_) => return .Err("dependency response is not valid UTF-8"),
                 }
             }
-            .None => break,
+            .Ok(.None) => break,
+            .Err(error) => return .Err(f"dependency read failed: {error}"),
         }
     }
     match codec.parse_response(raw) {
@@ -127,18 +128,17 @@ fn serve(consume connection: net.Connection) {
         return;
     }
     var raw = "";
-    // recv exposes orderly EOF as None; transport errors trap in the public API.
     while !codec.request_complete(raw) {
-        let next: Option<bytes> = if raw.is_empty() {
+        let next = if raw.is_empty() {
             select {
-                _ from os.wait_for_shutdown() => .None,
+                _ from os.wait_for_shutdown() => return,
                 chunk from connection.recv() => chunk,
             }
         } else {
             connection.recv()
         };
         match next {
-            .Some(chunk) => {
+            .Ok(.Some(chunk)) => {
                 match utf8.decode(chunk) {
                     .Ok(text) => {
                         raw += text;
@@ -153,7 +153,8 @@ fn serve(consume connection: net.Connection) {
                     return;
                 }
             }
-            .None => {
+            .Err(_) => return,
+            .Ok(.None) => {
                 if raw.is_empty() {
                     return;
                 }

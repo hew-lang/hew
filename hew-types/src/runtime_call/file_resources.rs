@@ -34,9 +34,27 @@ impl FileReadHandleKind {
                     is_opaque: false,
                     ..
                 },
-            ) => args.as_slice() == [ResolvedTy::Bytes],
+            ) => matches!(args.as_slice(), [item] if Self::is_transport_item(item)),
             _ => false,
         }
+    }
+
+    /// The file stream ABI admits only `Result<bytes, std.fs.IoError>`.
+    /// A memory pipe may have the same item type, so this is a layout
+    /// contract and does not identify the stream's producer.
+    #[must_use]
+    pub fn is_transport_item(ty: &ResolvedTy) -> bool {
+        let ResolvedTy::Named {
+            head: crate::TypeHead::Builtin(BuiltinType::Result),
+            args,
+            is_opaque: false,
+        } = ty
+        else {
+            return false;
+        };
+        matches!(args.as_slice(),
+            [ResolvedTy::Bytes, ResolvedTy::Named { head, args, is_opaque: false }]
+                if *head == crate::KnownDecl::IoError.head() && args.is_empty())
     }
 
     #[must_use]
@@ -151,6 +169,48 @@ impl FileReadOp {
 mod tests {
     use super::*;
     use crate::RuntimeCallFamily;
+
+    #[test]
+    fn file_open_and_validation_require_the_same_typed_transport_item() {
+        let defs = crate::DefTable::new();
+        let open = RuntimeCallFamily::AsyncIo(crate::runtime_call::AsyncIoOp::StreamOpenFile);
+        let valid = RuntimeCallFamily::FileRead(FileReadOp::StreamIsValid);
+        let check = |item, expected| {
+            let stream = ResolvedTy::named_builtin(BuiltinType::Stream, vec![item]);
+            assert_eq!(
+                open.matches_source_extern_signature(
+                    &defs,
+                    &[ResolvedTy::String],
+                    &stream,
+                    &[false]
+                ),
+                expected
+            );
+            assert_eq!(
+                valid.matches_source_extern_signature(
+                    &defs,
+                    &[stream],
+                    &ResolvedTy::Bool,
+                    &[false]
+                ),
+                expected
+            );
+        };
+        let result =
+            |error| ResolvedTy::named_builtin(BuiltinType::Result, vec![ResolvedTy::Bytes, error]);
+        check(
+            result(ResolvedTy::named_head(
+                crate::KnownDecl::IoError.head(),
+                vec![],
+            )),
+            true,
+        );
+        check(
+            result(ResolvedTy::user_for_test("user.IoError", vec![])),
+            false,
+        );
+        check(ResolvedTy::Bytes, false);
+    }
 
     #[test]
     fn a_file_read_close_requires_the_canonical_owner_and_consumes_it() {

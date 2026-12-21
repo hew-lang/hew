@@ -20,23 +20,25 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 
 /// The §5.9.7 server.
 const SERVER: &str = r#"
+import std.fs;
 import std.net;
 import std.os;
 import std.stream.{Sink, Stream};
 
 actor Session {
-    let input: Stream<bytes>;
+    let input: Stream<Result<bytes, fs.IoError>>;
     let output: Sink<bytes>;
 
     receive fn serve() {
         var open = true;
         while open {
-            let next: Option<bytes> = select {
+            let next: Option<Result<bytes, fs.IoError>> = select {
                 _ from os.wait_for_shutdown() => .None,
                 chunk from input.recv() => chunk,
             };
             match next {
-                .Some(request) => {
+                .Some(.Err(_)) => break,
+                .Some(.Ok(request)) => {
                     let _ = output.send(request);
                 }
                 .None => {
@@ -895,11 +897,11 @@ actor Reader {
         let conn = server.accept().expect("accept");
         let (input, output) = conn.split();
         let lines = input.lines();
-        assert(lines.recv().expect("first") == "first");
+        assert(lines.recv().expect("first").expect("read succeeded") == "first");
         println("reading");
-        assert(lines.recv().expect("split") == "before and after");
+        assert(lines.recv().expect("split").expect("read succeeded") == "before and after");
         os.wait_for_shutdown();
-        assert(lines.recv().expect("later") == "later");
+        assert(lines.recv().expect("later").expect("read succeeded") == "later");
         assert(lines.recv().is_none());
         output.send(b"complete").expect("write");
     }

@@ -34,9 +34,9 @@ impl stream.Codec<i64> for EmptyCodec {
     fn encode(self, item: i64) -> bytes { bytes.new() }
 }
 
-// FrameTooLarge carries two i64s. With the CodecError and Result tags,
-// the managed output slot needs 24 bytes even before the first decode. The Stream
-// capture, callable and adapter's Generator field add 8 bytes each.
+// CodecError.Io can hold IoError.InvalidUtf8 with an i64 and an Option<i64>.
+// Two i64s and the Option, IoError, CodecError and Result tags occupy 32
+// bytes. The Stream capture, callable and adapter's Generator add 8 each.
 fn wrap_empty() {
     let (output, input): (stream.Sink<bytes>, stream.Stream<bytes>) = stream.pipe(1).expect("empty pipe");
     let framed: stream.Stream<Result<i64, stream.CodecError>> = input.frames(EmptyCodec {});
@@ -44,12 +44,12 @@ fn wrap_empty() {
     output.close();
 }
 
-#[max_heap(48)]
+#[max_heap(56)]
 actor Exact {
     receive fn wrap() { wrap_empty(); }
 }
 
-#[max_heap(47)]
+#[max_heap(55)]
 actor Small {
     receive fn wrap() { wrap_empty(); }
 }

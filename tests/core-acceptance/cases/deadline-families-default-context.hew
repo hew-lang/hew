@@ -3,6 +3,8 @@
 // stream receive and a listener accept. Each completes inside a generous
 // deadline and reports its typed deadline when nothing can arrive; owned
 // values cross both edges.
+import std.fs;
+
 import std.net;
 
 import std.stream;
@@ -53,8 +55,9 @@ fn pipe_within(input: Stream<string>, limit: duration) -> string {
 fn socket_within(conn: net.Connection, limit: duration) -> string {
     scope within limit {
         match conn.recv() {
-            .Some(data) => f"{data.len()} bytes",
-            .None => "eof",
+            .Ok(.Some(data)) => f"{data.len()} bytes",
+            .Ok(.None) => "eof",
+            .Err(error) => panic(f"socket read failed: {error}"),
         }
     } handle failure {
         match failure {
@@ -64,10 +67,11 @@ fn socket_within(conn: net.Connection, limit: duration) -> string {
     }
 }
 
-fn socket_stream_within(input: Stream<bytes>, limit: duration) -> string {
+fn socket_stream_within(input: Stream<Result<bytes, fs.IoError>>, limit: duration) -> string {
     scope within limit {
         match input.recv() {
-            .Some(data) => f"{data.len()} bytes",
+            .Some(.Ok(data)) => f"{data.len()} bytes",
+            .Some(.Err(error)) => panic(f"stream read failed: {error}"),
             .None => "eof",
         }
     } handle failure {
@@ -174,8 +178,9 @@ fn main() {
     println(f"helper socket: {socket_within(server, 20ms)}");
     let idle_socket = scope within 20ms {
         match server.recv() {
-            .Some(data) => f"{data.len()} bytes",
-            .None => "eof",
+            .Ok(.Some(data)) => f"{data.len()} bytes",
+            .Ok(.None) => "eof",
+            .Err(error) => panic(f"socket read failed: {error}"),
         }
     } handle failure {
         match failure {
@@ -189,7 +194,8 @@ fn main() {
     println(f"helper socket stream: {socket_stream_within(reader, 10s)}");
     let idle_stream = scope within 20ms {
         match reader.recv() {
-            .Some(data) => f"{data.len()} bytes",
+            .Some(.Ok(data)) => f"{data.len()} bytes",
+            .Some(.Err(error)) => panic(f"stream read failed: {error}"),
             .None => "eof",
         }
     } handle failure {

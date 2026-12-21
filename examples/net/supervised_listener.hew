@@ -16,6 +16,8 @@
 //! the listener. The sessions here are not supervised children, so they keep
 //! serving until their peers finish.
 
+import std.fs;
+
 import std.net;
 
 import std.os;
@@ -31,21 +33,25 @@ actor Events {
 }
 
 actor Session {
-    let input: Stream<bytes>;
+    let input: Stream<Result<bytes, fs.IoError>>;
     let output: Sink<bytes>;
     let events: Events;
 
     receive fn run() {
         loop {
-            let next: Option<bytes> = select {
+            let next: Option<Result<bytes, fs.IoError>> = select {
                 _ from os.wait_for_shutdown() => .None,
                 data from input.recv() => data,
             };
             match next {
-                .Some(data) => {
+                .Some(.Ok(data)) => {
                     if let .Err(_) = output.send(data) {
                         break;
                     }
+                }
+                .Some(.Err(error)) => {
+                    println(f"read failed: {error}");
+                    break;
                 }
                 .None => {
                     break;
@@ -110,14 +116,14 @@ fn expect(events: stream.Stream<string>, expected: string) {
     assert(next(events) == expected);
 }
 
-fn expect_server_closed(consume conn: net.Connection) {
-    if let .Some(_) = conn.recv() {
+fn expect_server_closed(consume conn: net.Connection) fails fs.IoError {
+    if let .Some(_) = conn.recv()? {
         panic("server sent unexpected data");
     }
     conn.close();
 }
 
-fn main() {
+fn main() fails fs.IoError {
     let (event_output, event_input): (stream.Sink<string>, stream.Stream<string>) = stream.pipe(8).expect("event pipe");
     let events = spawn Events { output: event_output };
     let service = spawn Service { events: events };
@@ -132,9 +138,9 @@ fn main() {
     let third = net.connect(address).expect("third client");
     expect(event_input, "overload 3");
     expect(event_input, "accepting");
-    expect_server_closed(third);
+    expect_server_closed(third)?;
     first.send("hello".to_bytes()).expect("send to first session");
-    match first.recv() {
+    match first.recv()? {
         .Some(reply) => assert(reply == "hello".to_bytes()),
         .None => panic("first session closed early"),
     }
@@ -150,7 +156,7 @@ fn main() {
     // The sessions are not children of the service; they finish when their
     // peers do.
     second.send("still here".to_bytes()).expect("send to second session");
-    match second.recv() {
+    match second.recv()? {
         .Some(reply) => assert(reply == "still here".to_bytes()),
         .None => panic("second session closed with its acceptor"),
     }

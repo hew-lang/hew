@@ -18,17 +18,28 @@
 //!     let host: string;   // "127.0.0.1"
 //!     receive fn go(unused: i64) {
 //!         let conn = match net.connect(addr) { .Ok(value) => value, .Err(error) => panic("network operation failed"), };
-//!         conn.send(codec.build_get(host, path).expect("valid request fields").to_bytes()).expect("send succeeds");
+//!         let request = codec.build_get(host, path) handle error {
+//!             println(f"invalid request: {error}");
+//!             return;
+//!         };
+//!         conn.send(request.to_bytes()) handle error {
+//!             println(f"request send failed: {error}");
+//!             return;
+//!         };
 //!         var raw = "";
 //!         var reads = 0;
 //!         var done = false;
 //!         while !done {
 //!             let chunk = match conn.recv() {
-//!                 .Some(data) => utf8.decode(data) handle error {
+//!                 .Ok(.Some(data)) => utf8.decode(data) handle error {
 //!                     println(f"invalid UTF-8: {error}");
 //!                     return;
 //!                 },
-//!                 .None => "",
+//!                 .Err(error) => {
+//!                     println(f"read failed: {error}");
+//!                     return;
+//!                 }
+//!                 .Ok(.None) => "",
 //!             };   // suspends the worker
 //!             reads = reads + 1;
 //!             if (chunk).is_empty() {
@@ -44,8 +55,11 @@
 //!             }
 //!         }
 //!         let _ = conn.close();
-//!         let resp = codec.parse_response(raw).expect("valid response").expect("complete response");
-//!         println(resp.body());
+//!         match codec.parse_response(raw) {
+//!             .Ok(.Some(resp)) => println(resp.body()),
+//!             .Ok(.None) => println("incomplete response"),
+//!             .Err(error) => println(f"invalid response: {error}"),
+//!         }
 //!     }
 //! }
 //! ```

@@ -28,12 +28,13 @@ actor Pump {
     receive fn run() {
         loop {
             match conn.recv() {
-                .Some(data) => {
+                .Ok(.Some(data)) => {
                     sink.on_data(data).expect("deliver");
                 }
-                .None => {
+                .Ok(.None) => {
                     break;
                 }
+                .Err(error) => panic(f"socket read failed: {error}"),
             }
         }
         sink.on_close().expect("close");

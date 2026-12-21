@@ -139,7 +139,7 @@ fn test_net_error_windows_cancelled_variants() {
     }
 }
 
-// ── recv: an orderly EOF is `None`, a read failure traps ─────────────
+// ── recv: an orderly EOF is `Ok(None)`, a read failure is `Err` ─────────────
 extern "C" {
     fn hew_tcp_listener_local_port(listener: net.Listener) -> i32;
 }
@@ -167,8 +167,9 @@ fn test_recv_reports_an_orderly_eof_as_none() {
     }
     client.close();
     match server.recv() {
-        .Some(data) => panic(f"expected EOF, got {data.len()} bytes"),
-        .None => assert(true),
+        .Ok(.Some(data)) => panic(f"expected EOF, got {data.len()} bytes"),
+        .Ok(.None) => assert(true),
+        .Err(error) => panic(f"socket read failed: {error}"),
     }
     server.close();
     listener.close();
@@ -205,8 +206,9 @@ fn test_recv_delivers_payload_bytes_unchanged() {
     let server = listener.accept().expect("accept");
     client.send("ping".to_bytes()).expect("send");
     match server.recv() {
-        .Some(data) => assert(utf8.decode(data).expect("utf-8 payload") == "ping"),
-        .None => panic("expected a payload read to succeed"),
+        .Ok(.Some(data)) => assert(utf8.decode(data).expect("utf-8 payload") == "ping"),
+        .Ok(.None) => panic("expected a payload read to succeed"),
+        .Err(error) => panic(f"socket read failed: {error}"),
     }
     client.close();
     server.close();

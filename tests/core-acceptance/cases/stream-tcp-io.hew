@@ -1,8 +1,11 @@
+import std.fs;
+
 import std.net;
 
-fn drain(consume input: Stream<bytes>) -> bytes {
+fn drain(consume input: Stream<Result<bytes, fs.IoError>>) -> bytes {
     var result = "".to_bytes();
-    for chunk in input {
+    for item in input {
+        let chunk = item.expect("read peer");
         for byte in chunk {
             result.push(byte);
         }

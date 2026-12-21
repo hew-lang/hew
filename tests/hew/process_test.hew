@@ -169,7 +169,8 @@ fn test_start_passes_arguments_without_a_shell() {
     let child = process.start(command).expect("printf starts");
     let output = child.stdout().expect("stdout is piped");
     var text = bytes.new();
-    for chunk in output {
+    for item in output {
+        let chunk = item.expect("read stdout");
         text.append(chunk);
     }
     assert(text == "<>|<a b>|<$HOME;雪>".to_bytes());

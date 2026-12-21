@@ -2,8 +2,8 @@
 //!
 //! `run` and `run_argv` execute a command to completion and capture its
 //! output. `start` launches a `Command` (never through a shell) and returns a
-//! `Child` whose piped stdio are ordinary `Stream<bytes>` and `Sink<bytes>`
-//! values. `Command.output(CaptureLimits { timeout, max_output_bytes })`
+//! `Child` with `Stream<Result<bytes, fs.IoError>>` for piped stdout and stderr
+//! and `Sink<bytes>` for piped stdin. `Command.output(CaptureLimits { timeout, max_output_bytes })`
 //! captures both output streams with a runtime limit and a shared byte budget.
 //!
 //! `start` and `Command.output` inherit the parent's environment and working
@@ -32,20 +32,20 @@
 //! import std.encoding.utf8;
 //! import std.process;
 //!
-//! fn main() {
-//!     let output = process.run_argv("printf", ["<%s>", "hello world"]).expect("printf runs");
+//! fn main() fails dyn Error {
+//!     let output = process.run_argv("printf", ["<%s>", "hello world"])?;
 //!     println(output.stdout);
 //!
 //!     var command = process.command("cat", []);
 //!     command.stdin = process.Stdio.Piped;
 //!     command.stdout = process.Stdio.Piped;
-//!     let child = process.start(command).expect("cat starts");
-//!     let input = child.stdin().expect("stdin is piped");
-//!     let echoed = child.stdout().expect("stdout is piped");
-//!     input.send("ping".to_bytes()).expect("cat reads");
+//!     let child = process.start(command)?;
+//!     let input = child.stdin()?;
+//!     let echoed = child.stdout()?;
+//!     input.send("ping".to_bytes())?;
 //!     input.finish();
-//!     for chunk in echoed {
-//!         println(utf8.decode_lossy(chunk));
+//!     for item in echoed {
+//!         println(utf8.decode_lossy(item?));
 //!     }
 //!     println(f"{child.wait():?}");
 //! }
@@ -54,7 +54,7 @@
 //! ```hew,no_run
 //! import std.process;
 //!
-//! fn main() {
+//! fn main() fails process.ProcessError {
 //!     let options = process.SpawnOptions {
 //!         environment: .Clear([process.EnvVar { name: "LANG", value: "C" }]),
 //!         cwd: .None,
@@ -63,10 +63,12 @@
 //!     let output = command.output_with_options(
 //!         process.CaptureLimits { timeout: 5s, max_output_bytes: 4096 },
 //!         options,
-//!     ).expect("tool runs with only the approved binding");
+//!     )?;
 //!     println(output.stdout);
 //! }
 //! ```
+
+import std.fs;
 
 import std.stream;
 
@@ -211,6 +213,8 @@ pub enum ProcessError {
     TimedOut(duration);
     /// `Command.output` would retain more than this many raw output bytes.
     OutputLimitExceeded(i64);
+    /// Reading the child's stdout or stderr failed.
+    Io(fs.IoError);
 }
 
 /// A running or finished child process.
@@ -242,12 +246,12 @@ impl Child {
     }
 
     /// Take the read end of the child's stdout pipe.
-    pub fn stdout(self) -> Result<stream.Stream<bytes>, ProcessError> {
+    pub fn stdout(self) -> Result<stream.Stream<Result<bytes, fs.IoError>>, ProcessError> {
         take_output(self.handle, 1)
     }
 
     /// Take the read end of the child's stderr pipe.
-    pub fn stderr(self) -> Result<stream.Stream<bytes>, ProcessError> {
+    pub fn stderr(self) -> Result<stream.Stream<Result<bytes, fs.IoError>>, ProcessError> {
         take_output(self.handle, 2)
     }
 
@@ -355,6 +359,7 @@ impl Display for ProcessError {
             ProcessError.NotFound(message) => message,
             ProcessError.PermissionDenied(message) => message,
             ProcessError.LaunchFailed(message) => message,
+            ProcessError.Io(error) => f"process output: {error}",
             ProcessError.Fault(message) => f"process fault: {message}",
             ProcessError.NotPiped => "NotPiped: the stream was not piped or was already taken",
             ProcessError.System(code) => format_system_error(code),
@@ -366,13 +371,13 @@ impl Display for ProcessError {
 
 impl Error for ProcessError {}
 
-fn take_output(handle: ChildHandle, which: i32) -> Result<stream.Stream<bytes>, ProcessError> {
+fn take_output(handle: ChildHandle, which: i32) -> Result<stream.Stream<Result<bytes, fs.IoError>>, ProcessError> {
     unsafe {
         let pair = hew_process_take_pipe(handle, which);
         if !hew_stream_pair_is_valid(pair) {
             return .Err(ProcessError.NotPiped);
         }
-        let output: stream.Stream<bytes> = stream.pair_stream(pair);
+        let output: stream.Stream<Result<bytes, fs.IoError>> = stream.pair_stream(pair);
         pair.close();
         .Ok(output)
     }
@@ -444,7 +449,8 @@ fn drain_output(consume child: Child, max_output_bytes: Option<i64>) -> CommandO
         // Prefer the other pipe next when both remain continuously ready.
         prefer_stdout = !from_stdout;
         match next {
-            .Some(chunk) => {
+            .Some(.Err(error)) => return error ProcessError.Io(error),
+            .Some(.Ok(chunk)) => {
                 if let .Some(limit) = max_output_bytes {
                     if chunk.len() > limit - stdout.len() - stderr.len() {
                         return error ProcessError.OutputLimitExceeded(limit);

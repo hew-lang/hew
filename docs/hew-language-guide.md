@@ -6020,6 +6020,46 @@ drains one stream into a sink and finishes it. A `Stream<T>` is also a
 `select` source: `item from input.recv() => ...` binds `Option<T>`. Full
 example: [`examples/pipe/`](../examples/pipe).
 
+### Handling transport read errors
+
+For a direct socket read, `conn.recv()` returns `Ok(.Some(chunk))`,
+`Ok(.None)` at clean EOF or `Err(error)` on failure. Use `conn.recv()?` in
+a function that propagates `fs.IoError`.
+
+Files opened with `stream.open`, socket read halves from `conn.split()`
+and a child's piped stdout and stderr yield `Result<bytes, fs.IoError>`.
+A read failure produces one final `Err`. The next receive returns `None`
+immediately. A losing `select` arm leaves the bytes and any pending error
+for the next read, even on a direct `conn.recv()`.
+
+Ready data and EOF take precedence over an expired deadline. A read that
+would wait returns `fs.IoError.TimedOut`. If the deadline passes during a
+synchronous file read, you receive the completed chunk before the timeout.
+
+```hew
+import std.fs;
+import std.stream;
+
+fn print_lines(path: string) fails fs.IoError {
+    let file = stream.open(path)?;
+    for line in file.lines() {
+        println(line?);
+    }
+}
+
+fn main() {
+    if let .Err(error) = print_lines("notes.txt") {
+        println(error);
+    }
+}
+```
+
+Both `lines()` and `chunks(n)` propagate the read error. Only clean EOF
+flushes a partial line or chunk. Use `file.lines().collect()?` to join
+the lines, or `stream.forward_io(file, output)?` to copy the bytes.
+A framed stream reports a read failure as `stream.CodecError.Io(error)`
+so you can distinguish it from an incomplete frame at clean EOF.
+
 ### Reading from an actor
 
 Calling a `receive gen fn` creates a stream. Its first read starts one

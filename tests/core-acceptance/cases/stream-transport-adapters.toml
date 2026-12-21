@@ -1,0 +1,11 @@
+[[case]]
+id = "stream-transport-adapters"
+intent = "Adapters propagate one terminal read error, discard an incomplete frame and leave successful items intact."
+source = "cases/stream-transport-adapters.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "typed\n"
+exit = 0

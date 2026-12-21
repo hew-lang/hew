@@ -25,14 +25,14 @@ actor Driver {
             fork {
                 let conn = first_listener.accept().expect("accept");
                 let _ = conn.send("ready".to_bytes());
-                let _ = conn.recv();
+                assert(conn.recv().expect("read handshake").is_some());
                 println("first-end");
                 let _ = conn.send("done".to_bytes());
             };
             fork {
                 let conn = second_listener.accept().expect("accept");
                 let _ = conn.send("ready".to_bytes());
-                let _ = conn.recv();
+                assert(conn.recv().expect("read handshake").is_some());
                 println("second-end");
                 let _ = conn.send("done".to_bytes());
             };
@@ -44,13 +44,13 @@ actor Driver {
                 .Ok(conn) => conn,
                 .Err(_) => return 1,
             };
-            let _ = first_client.recv();
-            let _ = second_client.recv();
+            assert(first_client.recv().expect("read handshake").is_some());
+            assert(second_client.recv().expect("read handshake").is_some());
             println("both-started");
             let _ = first_client.send("finish".to_bytes());
-            let _ = first_client.recv();
+            assert(first_client.recv().expect("read handshake").is_some());
             let _ = second_client.send("finish".to_bytes());
-            let _ = second_client.recv();
+            assert(second_client.recv().expect("read handshake").is_some());
         };
         println("complete");
         0

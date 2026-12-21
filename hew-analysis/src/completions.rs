@@ -2624,7 +2624,7 @@ fn main() {
     #[test]
     fn rejected_tell_offers_recovery_with_the_checker_signatures() {
         let source = r#"actor Sink {
-    mailbox 1 overflow fail;
+    mailbox { capacity: 1; overflow: fail; }
     receive fn take(payload: string) {}
 }
 

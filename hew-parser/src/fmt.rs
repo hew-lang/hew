@@ -2383,12 +2383,16 @@ impl<'a> Formatter<'a> {
             self.write("mailbox unbounded;\n");
             return;
         };
-        self.write(&format!("mailbox {capacity}"));
+        if waiters.is_none() && overflow.is_none() {
+            self.write(&format!("mailbox {capacity};\n"));
+            return;
+        }
+        self.write(&format!("mailbox {{ capacity: {capacity};"));
         if let Some(waiters) = waiters {
-            self.write(&format!(" waiters {waiters}"));
+            self.write(&format!(" waiters: {waiters};"));
         }
         if let Some(policy) = overflow {
-            self.write(" overflow ");
+            self.write(" overflow: ");
             match policy {
                 OverflowPolicy::DropNew => self.write("drop_new"),
                 OverflowPolicy::DropOld => self.write("drop_old"),
@@ -2402,18 +2406,18 @@ impl<'a> Formatter<'a> {
                     self.write_ident(*key_field);
                     self.write(")");
                     if let Some(fb) = fallback {
-                        self.write(" fallback ");
+                        self.write("; fallback: ");
                         match fb {
                             crate::ast::OverflowFallback::DropNew => self.write("drop_new"),
                             crate::ast::OverflowFallback::DropOld => self.write("drop_old"),
-                            crate::ast::OverflowFallback::Block => self.write("block"),
                             crate::ast::OverflowFallback::Fail => self.write("fail"),
                         }
                     }
                 }
             }
+            self.write(";");
         }
-        self.write(";\n");
+        self.write(" }\n");
     }
 
     #[expect(clippy::too_many_lines, reason = "machine formatting has many clauses")]
@@ -3252,9 +3256,9 @@ impl<'a> Formatter<'a> {
                     if let Some(intensity) = &decl.intensity {
                         self.write_indent();
                         self.write("intensity: ");
-                        self.write(&intensity.restarts.to_string());
+                        self.format_expr(&intensity.restarts);
                         self.write(" within ");
-                        self.write(&intensity.window);
+                        self.format_expr(&intensity.window);
                     }
                 }
                 Member::Backoff => {
@@ -8067,7 +8071,7 @@ impl<T> Vec<T> {
 
     #[test]
     fn supervisor_backoff_expression_roundtrips_in_source_order() {
-        let source = "supervisor Team(config: Config) {\n    intensity: 5 within 60s;\n    backoff: restart.exponential(initial: config.initial, maximum: 5s);\n\n    child worker: Worker;\n}\n";
+        let source = "supervisor Team(config: Config) {\n    intensity: config.limit + 5 within 2 * config.initial;\n    backoff: restart.exponential(initial: config.initial, maximum: 5s);\n\n    child worker: Worker;\n}\n";
         assert_eq!(roundtrip(source), source);
     }
 

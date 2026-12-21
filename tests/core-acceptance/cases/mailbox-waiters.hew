@@ -1,7 +1,7 @@
 import std.stream;
 
 actor Queue {
-    mailbox 1 waiters 2;
+    mailbox { capacity: 1; waiters: 2; }
     receive fn hold(entered: Sink<i64>, gate: Stream<i64>) {
         entered.send(1).expect("entered");
         gate.recv().expect("lower");

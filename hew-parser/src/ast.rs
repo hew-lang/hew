@@ -2168,7 +2168,6 @@ pub enum OverflowPolicy {
 pub enum OverflowFallback {
     DropNew,
     DropOld,
-    Block,
     Fail,
 }
 
@@ -2247,11 +2246,9 @@ pub struct SupervisorDecl {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Intensity {
     /// Maximum number of restarts permitted inside the window.
-    pub restarts: i64,
-    /// Window duration, retained as the raw `Token::Duration` source string
-    /// (e.g. `"60s"`, `"5m"`).  Duration unit interpretation stays in codegen
-    /// so the lexer remains the single source of truth for duration units.
-    pub window: String,
+    pub restarts: Spanned<Expr>,
+    /// Duration evaluated once alongside the restart count.
+    pub window: Spanned<Expr>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

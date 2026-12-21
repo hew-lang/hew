@@ -2529,7 +2529,7 @@ fn only_waiting_submissions_register_a_parking_edge() {
             )
         };
         let semantic = lower_source(&format!(
-            "actor Audit {{ mailbox 1 overflow drop_new; #[wire] receive fn record(n: i64) {{}} }} {body}"
+            "actor Audit {{ mailbox {{ capacity: 1; overflow: drop_new; }} #[wire] receive fn record(n: i64) {{}} }} {body}"
         ));
         let inventory = hew_mir::physical::physical_type_inventory(&semantic);
         let target = physical_target_for_inventory(&triple, &inventory).unwrap();

@@ -1256,7 +1256,7 @@ test("a crash hook that gives up wakes a capacity-blocked caller with Dead", asy
 import std.stream;
 
 actor Worker {
-    mailbox 1 overflow fail;
+    mailbox { capacity: 1; overflow: fail; }
 
     receive fn fail(ready: Sink<i64>, gate: Stream<i64>) {
         mailbox(self).queued().expect("fill the mailbox");
@@ -2708,7 +2708,7 @@ test("deferred actor stream reads release mailbox waiter credits", async () => {
   const source = `import std.stream;
 
 actor Source {
-    mailbox 1 waiters 1;
+    mailbox { capacity: 1; waiters: 1; }
 
     receive fn hold(consume ready: Sink<i64>, consume gate: Stream<i64>) {
         ready.send(1).expect("ready");

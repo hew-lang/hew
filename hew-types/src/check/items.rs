@@ -6,7 +6,7 @@ use super::const_eval::ConstEvalError;
 use super::*;
 use crate::actor_protocol::{CoalesceEq, CoalesceKey};
 use crate::compile_time::ConstantValue;
-use hew_parser::ast::{MailboxDecl, OverflowFallback, OverflowPolicy};
+use hew_parser::ast::{MailboxDecl, OverflowPolicy};
 
 pub(super) struct ActorStateHole {
     pub(super) field: u32,
@@ -49,22 +49,6 @@ impl Checker {
             Item::Function(fd) => self.check_function(fd),
             Item::Actor(ad) => {
                 if !crate::ty::is_reserved_type_name(ad.name.name.as_str()) {
-                    if let Some(MailboxDecl::Bounded {
-                        overflow:
-                            Some(OverflowPolicy::Coalesce {
-                                fallback: Some(OverflowFallback::Block),
-                                ..
-                            }),
-                        ..
-                    }) = &ad.mailbox
-                    {
-                        self.report_error(
-                            TypeErrorKind::InvalidOperation,
-                            span,
-                            "coalesce fallback 'block' is unsupported: use top-level `overflow block` for cooperative backpressure"
-                                .to_string(),
-                        );
-                    }
                     self.check_coalesce_key(ad, span);
                     self.check_actor(ad);
                 }

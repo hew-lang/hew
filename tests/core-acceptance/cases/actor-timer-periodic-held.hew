@@ -3,7 +3,7 @@
 import std.testing;
 
 actor Clock {
-    mailbox 1 overflow block;
+    mailbox { capacity: 1; overflow: block; }
 
     receive fn run(until: instant) {
         mailbox(self, on_full: .Reject).filler().expect("fill queue");

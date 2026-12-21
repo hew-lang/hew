@@ -1,5 +1,5 @@
 actor Rejecting {
-    mailbox 1 overflow fail;
+    mailbox { capacity: 1; overflow: fail; }
     let use_default: bool;
 
     receive fn run() {
@@ -30,7 +30,7 @@ actor Rejecting {
 }
 
 actor Latest {
-    mailbox 1 overflow drop_old;
+    mailbox { capacity: 1; overflow: drop_old; }
     receive fn run() {
         let _ = mailbox(self, after: 0ms, overdue: 1h).tick();
         sleep(10ms);

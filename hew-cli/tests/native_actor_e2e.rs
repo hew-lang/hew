@@ -1033,7 +1033,7 @@ fn deferred_actor_stream_reads_release_mailbox_waiter_credit() {
         r#"import std.stream;
 
 actor Source {
-    mailbox 1 waiters 1;
+    mailbox { capacity: 1; waiters: 1; }
 
     receive fn hold(consume ready: Sink<i64>, consume gate: Stream<i64>) {
         ready.send(1).expect("ready");

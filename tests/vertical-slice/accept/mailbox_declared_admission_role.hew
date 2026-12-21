@@ -4,7 +4,7 @@
 // handler occupies the only thread that could activate Slow, so the
 // capacity-one queue cannot drain between the two submissions.
 actor Slow {
-    mailbox 1 overflow fail;
+    mailbox { capacity: 1; overflow: fail; }
     receive fn work(value: i64) {
         if value == 2 {
             println("REJECTED_WORK_DELIVERED");

@@ -19,7 +19,7 @@ fn barrier(bell: Bell) {
 }
 
 actor Blocking {
-    mailbox 1 overflow block;
+    mailbox { capacity: 1; overflow: block; }
     var total: i64 = 0;
     receive fn run(bell: Bell) {
         mailbox(self).add(1).expect("fill");
@@ -39,7 +39,7 @@ actor Blocking {
 }
 
 actor Refusing {
-    mailbox 1 overflow fail;
+    mailbox { capacity: 1; overflow: fail; }
     var total: i64 = 0;
     receive fn run(bell: Bell) {
         mailbox(self).add(1).expect("fill");
@@ -55,7 +55,7 @@ actor Refusing {
 }
 
 actor Earliest {
-    mailbox 1 overflow drop_new;
+    mailbox { capacity: 1; overflow: drop_new; }
     var total: i64 = 0;
     receive fn run(bell: Bell) {
         mailbox(self).add(1).expect("fill");
@@ -71,7 +71,7 @@ actor Earliest {
 }
 
 actor Latest {
-    mailbox 1 overflow drop_old;
+    mailbox { capacity: 1; overflow: drop_old; }
     var total: i64 = 0;
     receive fn run(bell: Bell) {
         mailbox(self).add(1).expect("fill");
@@ -87,7 +87,7 @@ actor Latest {
 }
 
 actor Cache {
-    mailbox 1 overflow coalesce(key) fallback drop_new;
+    mailbox { capacity: 1; overflow: coalesce(key); fallback: drop_new; }
     var total: i64 = 0;
     receive fn run(bell: Bell) {
         mailbox(self).add(1, 1).expect("fill");

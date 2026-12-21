@@ -687,7 +687,7 @@ fn main() {
 fn mailbox_submission_reports_acceptance_and_full_rejection() {
     let trace = execute(
         r#"actor Worker {
-    mailbox 1 overflow block;
+    mailbox { capacity: 1; overflow: block; }
     receive fn work(value: i64) {
         println(value);
     }
@@ -724,7 +724,7 @@ fn main() {
 fn waiting_submission_resumes_when_a_mailbox_slot_opens() {
     let trace = execute(
         r#"actor Worker {
-    mailbox 1 overflow block;
+    mailbox { capacity: 1; overflow: block; }
     receive fn work(value: i64) {
         println(value);
     }
@@ -911,7 +911,7 @@ fn actor_timer_eviction_before_sleep_preserves_the_pending_fault() {
     let trace = execute(
         r#"
         actor Latest {
-            mailbox 1 overflow drop_old;
+            mailbox { capacity: 1; overflow: drop_old; }
             receive fn run() {
                 let _ = mailbox(self, after: 0ms, overdue: 1h).tick();
                 sleep(10ms);
@@ -2237,7 +2237,7 @@ fn main() {
 fn sender_rejection_only_tightens_a_declared_wait() {
     let source = r#"
 actor Worker {
-    mailbox 1 overflow OVERFLOW;
+    mailbox { capacity: 1; overflow: OVERFLOW; }
     receive fn work(value: i64) { println(value); }
     receive fn run() {
         let inbox = VIEW;
@@ -2289,7 +2289,7 @@ impl Ticket {
 }
 
 actor Worker {
-    mailbox 1 overflow drop_new;
+    mailbox { capacity: 1; overflow: drop_new; }
     receive fn work(ticket: Ticket) {
         println(f"handled {ticket.id}");
     }

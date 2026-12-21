@@ -6,12 +6,12 @@
 import std.observe;
 
 actor Cache {
-    mailbox 1 overflow coalesce(channel) fallback drop_new;
+    mailbox { capacity: 1; overflow: coalesce(channel); fallback: drop_new; }
     receive fn update(channel: i64, reading: i64) {}
 }
 
 actor Latest {
-    mailbox 1 overflow drop_old;
+    mailbox { capacity: 1; overflow: drop_old; }
     receive fn update(value: i64) {}
 }
 

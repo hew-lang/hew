@@ -6,7 +6,7 @@
 // submissions. `main` runs on the process main thread, not on a scheduler
 // worker, so submitting from `main` would race the worker's wake.
 actor RejectingWorker {
-    mailbox 1 overflow fail;
+    mailbox { capacity: 1; overflow: fail; }
     receive fn work(value: i64) {
         if value == 2 {
             println("REJECTED_WORK_DELIVERED");

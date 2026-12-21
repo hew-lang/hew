@@ -5,7 +5,7 @@
 import std.observe;
 
 actor Pool {
-    mailbox 64 overflow drop_new;
+    mailbox { capacity: 64; overflow: drop_new; }
     receive fn serve(request: i64) {}
 }
 

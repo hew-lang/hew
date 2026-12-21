@@ -34,7 +34,7 @@ actor Bell {
 }
 
 actor Worker {
-    mailbox 1 overflow block;
+    mailbox { capacity: 1; overflow: block; }
     var delivered: i64 = 0;
     var fillers: i64 = 0;
 

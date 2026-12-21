@@ -9,7 +9,7 @@ actor Latest {
     var started: stream.Sink<i64>;
     var gate: stream.Stream<i64>;
 
-    mailbox 1 overflow coalesce(id) fallback drop_new;
+    mailbox { capacity: 1; overflow: coalesce(id); fallback: drop_new; }
 
     // A held update reports that it is running, then waits for the gate.
     receive fn update(id: i64, payload: string, hold: bool) {

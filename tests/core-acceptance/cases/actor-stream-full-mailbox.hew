@@ -1,7 +1,7 @@
 import std.stream;
 
 actor Source {
-    mailbox 1 overflow fail;
+    mailbox { capacity: 1; overflow: fail; }
     var count: i64 = 0;
     receive fn hold(ready: Sink<i64>, gate: Stream<i64>) {
         ready.send(1).expect("ready");

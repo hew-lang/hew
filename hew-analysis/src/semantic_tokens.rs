@@ -862,12 +862,12 @@ type Record { added: string @2 repeated since 3; }
 
 actor Counter {
     let n: i64;
-    mailbox 8 overflow coalesce(n) fallback drop_new;
+    mailbox { capacity: 8; overflow: coalesce(n); fallback: drop_new; }
     receive fn ping(consume msg: string) -> i64 { 1 }
 }
 
 actor Bounded {
-    mailbox 4 waiters 2 overflow block;
+    mailbox { capacity: 4; waiters: 2; overflow: block; }
     receive fn go() {}
 }
 
@@ -877,13 +877,13 @@ actor Unbounded {
 }
 
 actor Dropping {
-    mailbox 4 overflow drop_old;
+    mailbox { capacity: 4; overflow: drop_old; }
     receive fn go() {}
 }
 
 actor Failing {
     let key: i64;
-    mailbox 4 overflow coalesce(key) fallback fail;
+    mailbox { capacity: 4; overflow: coalesce(key); fallback: fail; }
     receive fn go() {}
 }
 

@@ -1,7 +1,7 @@
 import std.stream;
 
 actor Queue {
-    mailbox 3 waiters 2 overflow block;
+    mailbox { capacity: 3; waiters: 2; overflow: block; }
 
     receive fn hold(ready: Sink<i64>, gate: Stream<i64>) {
         let inbox = mailbox(self);

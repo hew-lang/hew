@@ -8,7 +8,7 @@ actor StringCoalescer {
     var latest_one: i64 = -1;
     var latest_two: i64 = -1;
 
-    mailbox 2 overflow coalesce(symbol) fallback drop_new;
+    mailbox { capacity: 2; overflow: coalesce(symbol); fallback: drop_new; }
 
     // Holds the actor: reports that it is running, then waits for its gate.
     receive fn hold(started: stream.Sink<i64>, gate: stream.Stream<i64>) {

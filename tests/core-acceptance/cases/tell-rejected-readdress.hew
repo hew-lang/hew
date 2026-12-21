@@ -11,7 +11,7 @@
 // handle, so it resumes only after `fill` has returned and its queued work is
 // ordered ahead of the counting calls.
 actor Sink {
-    mailbox 2 overflow fail;
+    mailbox { capacity: 2; overflow: fail; }
     var count: i64 = 0;
     var last: string = "";
 

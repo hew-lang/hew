@@ -1,7 +1,7 @@
 // Same-key replacement accepts the incoming submission; a fallback discard
 // reports Discarded. One worker keeps the destination queue full while Driver runs.
 actor Cache {
-    mailbox 1 overflow coalesce(channel) fallback drop_new;
+    mailbox { capacity: 1; overflow: coalesce(channel); fallback: drop_new; }
     receive fn update(channel: i64, reading: i64) {}
 }
 

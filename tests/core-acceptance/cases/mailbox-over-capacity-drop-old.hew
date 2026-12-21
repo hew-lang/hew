@@ -1,7 +1,7 @@
 import std.stream;
 
 actor Queue {
-    mailbox 3 waiters 0 overflow drop_old;
+    mailbox { capacity: 3; waiters: 0; overflow: drop_old; }
 
     receive fn hold(ready: Sink<i64>, gate: Stream<i64>) {
         ready.send(1).expect("entered");

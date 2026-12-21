@@ -13,7 +13,7 @@ actor OwnedCoalescer {
     var ready: stream.Sink<i64>;
     var gate: stream.Stream<i64>;
 
-    mailbox 1 overflow coalesce(id) fallback drop_new;
+    mailbox { capacity: 1; overflow: coalesce(id); fallback: drop_new; }
     receive fn update(id: i64, payload: string, hold: bool) {
         if hold {
             ready.send(1).expect("ready");

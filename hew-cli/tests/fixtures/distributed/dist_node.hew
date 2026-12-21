@@ -1294,7 +1294,7 @@ const DELIVERY_TENANT: MetaKey<i64> = MetaKey.new();
 const DELIVERY_REGION: MetaKey<string> = MetaKey.new();
 
 actor DeliveryProbe {
-    mailbox 8 overflow drop_new;
+    mailbox { capacity: 8; overflow: drop_new; }
     var log: string = "";
     var identifiers: string = "";
 

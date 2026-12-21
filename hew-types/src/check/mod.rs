@@ -5722,19 +5722,13 @@ fn build_actor_protocol_descriptors(
                     Some(OverflowPolicy::DropNew) => OverflowContract::DropNew,
                     Some(OverflowPolicy::DropOld) => OverflowContract::DropOld,
                     Some(OverflowPolicy::Fail) => OverflowContract::Fail,
-                    Some(OverflowPolicy::Coalesce { fallback, .. }) => {
-                        OverflowContract::Coalesce {
-                            fallback: match fallback {
-                                Some(OverflowFallback::DropOld) => CoalesceFallback::DropOld,
-                                Some(OverflowFallback::Fail) => CoalesceFallback::Fail,
-                                // The checker rejects a blocking fallback before publishing HIR.
-                                None
-                                | Some(OverflowFallback::DropNew | OverflowFallback::Block) => {
-                                    CoalesceFallback::DropNew
-                                }
-                            },
-                        }
-                    }
+                    Some(OverflowPolicy::Coalesce { fallback, .. }) => OverflowContract::Coalesce {
+                        fallback: match fallback {
+                            Some(OverflowFallback::DropOld) => CoalesceFallback::DropOld,
+                            Some(OverflowFallback::Fail) => CoalesceFallback::Fail,
+                            None | Some(OverflowFallback::DropNew) => CoalesceFallback::DropNew,
+                        },
+                    },
                 };
                 MailboxContract::Bounded {
                     capacity: *capacity,

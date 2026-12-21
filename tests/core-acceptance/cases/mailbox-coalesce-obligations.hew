@@ -29,7 +29,7 @@ impl Ticket {
 
 actor Latest {
     var total: i64 = 0;
-    mailbox 5 overflow coalesce(key) fallback drop_old;
+    mailbox { capacity: 5; overflow: coalesce(key); fallback: drop_old; }
     receive fn hold(ready: Sink<i64>, gate: Stream<i64>) {
         ready.send(1).expect("ready");
         gate.recv();

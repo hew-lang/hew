@@ -238,8 +238,8 @@ pub unsafe extern "C" fn hew_call_caller(out: *mut HewCallerStamp) {
     unsafe { out.write(caller) };
 }
 
-/// Record an accepted one-way delivery's refusal without exposing its reason
-/// to a remote caller.
+/// Trace each refusal. Only a one-way delivery needs a warning because
+/// completion calls and streams deliver the refusal to their caller.
 ///
 /// # Safety
 /// `handler` and `reason` are null or live managed strings borrowed by the call.
@@ -262,7 +262,19 @@ pub unsafe extern "C" fn hew_call_refusal_log(
         )
     };
     crate::tracing::record_delivery_refused(context, message.cast_signed(), reason);
-    if context.reply_channel.is_null() {
+    // SAFETY: the intercepting turn owns the activation. Its actor retains
+    // the checked invocation until the dispatcher finishes this turn.
+    let stream = unsafe {
+        context.actor.as_ref().is_some_and(|actor| {
+            actor
+                .checked_invocation
+                .load(Ordering::Acquire)
+                .cast::<crate::coro_state::HewCoroState>()
+                .as_ref()
+                .is_some_and(|state| state.execution().actor_stream().is_some())
+        })
+    };
+    if context.reply_channel.is_null() && !stream {
         crate::log_core::runtime_warning(&format!(
             "actor.delivery_refused actor={} handler={handler} reason={reason:?}",
             crate::pid::hew_pid_serial(context.actor_id)

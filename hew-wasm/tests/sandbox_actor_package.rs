@@ -1499,11 +1499,17 @@ fn generator_refusals_match_native_source_contracts() {
 
 #[test]
 fn actor_streams_hold_the_turn_and_report_one_terminal_outcome() {
+    let refused = assert_native_manifest("actor-stream-split", hew_compile::SourceSet::in_memory());
+    assert_eq!(stderr(&refused), "");
+    assert!(refused["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|event| event["message"] == "actor.delivery_refused"));
     for name in [
         "actor-stream-lazy",
         "actor-stream-failed",
         "actor-stream-trapped",
-        "actor-stream-split",
         "actor-stream-cleanup-failure",
         "actor-stream-cycle",
         "actor-stream-read-cycle",

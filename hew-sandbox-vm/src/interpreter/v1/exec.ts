@@ -3243,7 +3243,7 @@ class ExecutorV1 {
               message: toJsonValue(message!),
               reason: toJsonValue(reason!),
             });
-            if (!act.context.reply)
+            if (!act.context.reply && !act.context.actor?.stream)
               this.trace.writeStderr(
                 `WARN actor.delivery_refused actor=${act.context.actor?.identity ?? 0n} handler=${asString(handler!)} reason=${JSON.stringify(asString(reason!))}\n`,
                 null,

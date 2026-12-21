@@ -1,0 +1,54 @@
+actor Feed {
+    receive gen fn numbers() -> i64 {
+        yield 7;
+    }
+}
+
+fn create(feed: Feed) {
+    let stream = feed.numbers();
+    stream.close();
+}
+
+fn keep<T>(value: T) -> T {
+    var label = "hello";
+    let original = label;
+    label += "!";
+    println(label);
+    println(original);
+    let n: i64 = -2;
+    let u: u64 = 3;
+    let x: f64 = 1.5;
+    let b = true;
+    println(f"{label}!");
+    println(f"{label}{n}");
+    println(f"{label}{u}");
+    println(f"{label}{x}");
+    println(f"{label}{b}");
+    label.clear();
+    value
+}
+
+fn main() {
+    let words = ["one"];
+    let copied = words;
+    println(words.len() + copied.len());
+    let fixed: [string; 1] = ["old"];
+    var next = fixed;
+    next[0] = "new";
+    next[0] += "!";
+    println(fixed[0] + next[0]);
+    let numbers: [i64; 2] = [1, 2];
+    var newer = numbers;
+    newer[0] += 2;
+    println(numbers[0] + newer[0]);
+    var data: bytes = [1];
+    data.clear();
+    println(data.len());
+    let f = keep<string>;
+    println(f("hi"));
+    let feed = spawn Feed;
+    create(feed);
+    let reader = feed.numbers();
+    let _ = reader.recv();
+    reader.close();
+}

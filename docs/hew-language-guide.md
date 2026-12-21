@@ -5964,6 +5964,10 @@ in `events` carries:
   exceptional cleanups and possible CoW detaches) and `generated` (boolean —
   true for compiler-generated bodies omitted from text output).
 
+Starting an actor stream registers a request without waiting. The first read
+can wait for mailbox admission, so the report shows `stream_recv` there.
+The `actor_stream_start` identifier remains reserved for compatibility.
+
 Editors using `hew lsp` surface the same cost details on hover automatically
 and provide opt-in inline hints controlled by the canonical boolean setting
 `hew.inlayHints.costs` (default `false`, configured through

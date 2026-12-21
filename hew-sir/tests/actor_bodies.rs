@@ -795,3 +795,34 @@ fn completion_receivers_borrow_stable_places_and_snapshot_effectful_arguments() 
         assert_eq!(owner.1, expected, "argument: {argument}");
     }
 }
+
+#[test]
+fn defer_can_register_an_actor_stream_without_reading_it() {
+    let module = lower_source(
+        r"
+actor Feed {
+    receive gen fn numbers() -> i64 { yield 7; }
+}
+fn main() {
+    let feed = spawn Feed;
+    defer {
+        let reader = feed.numbers();
+        reader.close();
+    }
+}
+",
+    );
+    let start = module
+        .functions
+        .iter()
+        .flat_map(|function| &function.blocks)
+        .find_map(|block| match &block.terminator {
+            SemTerminator::ActorCall {
+                operation: operation @ hew_sir::ActorOperation::StreamStart { .. },
+                ..
+            } => Some(operation),
+            _ => None,
+        })
+        .expect("defer registers the actor request");
+    assert!(!start.may_suspend());
+}

@@ -911,9 +911,8 @@ pub enum ActorOperation {
     SelfHandle(ActorId),
     /// Query or change the limits of the executing turn.
     MailboxLimits,
-    /// Start a stream producer turn: the request payload, whose last field is
-    /// the consumer's sink, waits for mailbox capacity. A closed producer is a
-    /// fault, so no consumer waits on a pipe nobody feeds.
+    /// Register a producer request with the consumer's sink as its last
+    /// payload field. The first read submits the request to the mailbox.
     StreamStart {
         metadata: bool,
         actor: ActorId,
@@ -971,15 +970,15 @@ pub enum ActorOperation {
 }
 
 impl ActorOperation {
-    /// Whether the boundary can park its invocation. Linking or monitoring an
-    /// admitted remote actor waits for the peer's acknowledgement, and a value
-    /// of a local actor type can name one, so both observations may suspend.
+    /// Whether the boundary can park its invocation. Starting a stream only
+    /// registers the request. Its first read can wait for mailbox admission.
+    /// Linking or monitoring a remote actor waits for acknowledgement.
+    /// A local actor handle can name a remote peer.
     #[must_use]
     pub const fn may_suspend(&self) -> bool {
         match self {
             Self::AwaitStopped(..)
             | Self::AwaitRestarted(_)
-            | Self::StreamStart { .. }
             | Self::SupervisorSpawn(_)
             | Self::SupervisorStart { .. }
             | Self::RetryStart { .. }

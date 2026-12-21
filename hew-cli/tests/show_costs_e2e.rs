@@ -361,6 +361,28 @@ fn main() {
     assert!(diags2.iter().any(|d| d["code"] == "E_OWN_CONSUME_BORROWED"));
 }
 
+fn emit_debug_ir(path: &std::path::Path) -> String {
+    let obj_path = path.with_extension("o");
+    let ir_out = Command::new(hew_binary())
+        .args([
+            "build",
+            "-g",
+            "--emit-obj",
+            "--emit-llvm",
+            "-o",
+            obj_path.to_str().unwrap(),
+            path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("hew build -g --emit-obj --emit-llvm must run");
+    assert!(
+        ir_out.status.success(),
+        "hew build -g --emit-obj --emit-llvm failed:\n{}",
+        describe_output(&ir_out)
+    );
+    std::fs::read_to_string(path.with_extension("ll")).expect("emitted LLVM IR file must exist")
+}
+
 /// Parse `!N = !DILocation(line: L, ...)` metadata from LLVM IR and extract
 /// `(resolved_line, instruction)` pairs for every `call` / `invoke` inside a
 /// `define ... { ... }` body. Matching each check against the exact `DILocation`
@@ -554,7 +576,7 @@ fn main() {
     println(m2.len() + ks.len() + set2.len() + v2.len() + dst.len() + sl.len() + arr2.len() + nums[0] + nums2[0] + s1.len() + s0.len() + s2.len() + b2.len() + b0.len() + rl.id + q.x + r.x + p.x);
 }
 ";
-    let (dir, path) = write_fixture("cost_vs_ir.hew", source);
+    let (_dir, path) = write_fixture("cost_vs_ir.hew", source);
     let path_str = path.to_str().unwrap();
 
     // 1. Collect cost report JSON.
@@ -571,26 +593,7 @@ fn main() {
     let events = parsed["events"].as_array().expect("events array");
 
     // 2. Emit LLVM IR with debug locations (`-g --emit-obj --emit-llvm`).
-    let obj_path = dir.path().join("cost_vs_ir.o");
-    let ir_out = Command::new(hew_binary())
-        .args([
-            "build",
-            "-g",
-            "--emit-obj",
-            "--emit-llvm",
-            "-o",
-            obj_path.to_str().unwrap(),
-            path_str,
-        ])
-        .output()
-        .expect("hew build -g --emit-obj --emit-llvm must run");
-    assert!(
-        ir_out.status.success(),
-        "hew build -g --emit-obj --emit-llvm failed:\n{}",
-        describe_output(&ir_out)
-    );
-    let ir = std::fs::read_to_string(dir.path().join("cost_vs_ir.ll"))
-        .expect("emitted LLVM IR file must exist");
+    let ir = emit_debug_ir(&path);
     let ir_calls = llvm_defined_calls_with_lines(&ir);
 
     // 3. Cross-check each site-specific cost event directly against actual
@@ -921,7 +924,8 @@ fn main() {
     let _ = get(3);
     let a = spawn A;
     let label = \"abc\";
-    let r = a
+    let _ = a.f(0, label);
+    let r = policy(a, on_full: .Reject)
         .f(
             1,
             label,
@@ -931,22 +935,7 @@ fn main() {
 }
 ";
     let (_dir, path) = write_fixture("exceptional_provenance.hew", source);
-    let output = Command::new(hew_binary())
-        .args([
-            "check",
-            "--show-costs",
-            "--format",
-            "json",
-            path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("hew check --show-costs must run");
-    assert!(
-        output.status.success(),
-        "hew check --show-costs failed:\n{}",
-        describe_output(&output)
-    );
-    let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    let parsed = cost_json(&path);
     let events = parsed["events"].as_array().expect("events array");
 
     // No authored exceptional close in `main` may lose provenance and hide as `generated: true`.
@@ -972,7 +961,13 @@ fn main() {
         2,
         "expected authored exceptional closes for both get(1) and get(2) at line {use_it_line}:\n{events:#?}"
     );
-    let ask_line = line_of(source, "let r = a");
+    // Only rejection can return a sealed request. A waiting ask has
+    // no request owner to release on its exceptional edge.
+    let waiting = line_of(source, "let _ = a.f(");
+    assert!(!events
+        .iter()
+        .any(|e| e["type"] == "ActorRequestOwner" && e["span"]["start_line"] == waiting));
+    let ask_line = line_of(source, "let r = policy(");
     assert!(
         events.iter().any(|e| {
             e["callable"] == "main"
@@ -1341,4 +1336,118 @@ fn main() {
         stderr.contains(&format!("ask_quota_loc.hew:{call_line}:")),
         "runtime diagnostic must also point at the call expression line ({call_line}); got:\n{stderr}"
     );
+}
+
+fn cost_output(path: &std::path::Path, args: &[&str]) -> String {
+    let output = Command::new(hew_binary())
+        .args(["check", "--show-costs"])
+        .args(args)
+        .arg(path)
+        .output()
+        .expect("hew check --show-costs must run");
+    assert!(output.status.success(), "{}", describe_output(&output));
+    strip_ansi(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn cost_json(path: &std::path::Path) -> Value {
+    serde_json::from_str(&cost_output(path, &["--format", "json"])).unwrap()
+}
+
+#[test]
+fn show_costs_distinguishes_retains_detaches_adapters_and_stream_reads() {
+    let source = include_str!("fixtures/show_costs_collections.hew");
+    let (_dir, path) = write_fixture("collections.hew", source);
+    let text = cost_output(&path, &[]);
+    let json = cost_json(&path);
+    let events = json["events"].as_array().unwrap();
+    let line = |needle| line_of(source, needle);
+    let ir = emit_debug_ir(&path);
+    let calls = llvm_defined_calls_with_lines(&ir);
+    let check_call = |statement, symbol: &str| {
+        let number = line(statement);
+        assert!(
+            has_ir_call_at_line(&calls, number, symbol),
+            "missing {symbol} at line {number}"
+        );
+        number
+    };
+    for (statement, ty, symbol) in [
+        ("next[0] =", "[string; 1]", "@hew_vec_set_managed("),
+        ("next[0] +=", "[string; 1]", "@hew_vec_open_slot("),
+        ("next[0] +=", "string", "@hew_string_append_checked("),
+        ("newer[0] +=", "[i64; 2]", "@hew_vec_open_slot("),
+        ("label +=", "string", "@hew_string_append_checked("),
+        ("{label}!", "string", "@hew_string_append_literal_checked("),
+        ("{label}{n}", "string", "@hew_string_append_i64_checked("),
+        ("{label}{u}", "string", "@hew_string_append_u64_checked("),
+        ("{label}{x}", "string", "@hew_string_append_f64_checked("),
+        ("{label}{b}", "string", "@hew_string_append_bool_checked("),
+    ] {
+        let number = check_call(statement, symbol);
+        assert!(
+            text.lines().any(|s| s.contains(&format!(":{number}:"))
+                && s.contains(&format!("possible detach on shared {ty}"))),
+            "{text}"
+        );
+        // Refilling an open slot cannot detach the array a second time.
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["action"] == "conditional_detach"
+                    && e["span"]["start_line"] == number
+                    && e["type"] == ty
+                    && e["conditional"] == true
+                    && e["generated"] == false)
+                .count(),
+            1,
+            "{statement} ({ty}): {events:#?}"
+        );
+    }
+    for (statement, symbol) in [
+        ("data.clear", "@hew_bytes_clear_managed("),
+        ("label.clear", "@hew_string_clear_managed("),
+    ] {
+        let number = check_call(statement, symbol);
+        assert!(!text.contains(&format!(":{number}:")), "{text}");
+        assert!(!events
+            .iter()
+            .any(|e| e["span"]["start_line"] == number && e["action"] == "conditional_detach"));
+    }
+
+    check_call("let original", "@hew_string_clone(");
+    assert!(
+        text.contains("copy label — retain string [string]"),
+        "{text}"
+    );
+    assert!(!text.contains("copy value —"), "{text}");
+    assert!(events.iter().any(|e| e["callable"] == "keep<string>"
+        && e["generated"] == false
+        && e["generic_args"] == serde_json::json!(["string"])
+        && e["subject"] == "label"
+        && e["action"] == "retain"
+        && e["span"]["start_line"] == line("let original")));
+    assert!(events.iter().any(|e| e["callable"] == "keep<string>"
+        && e["generated"] == true
+        && e["subject"] == "value"
+        && e["action"] == "retain"));
+
+    let waits: Vec<_> = events
+        .iter()
+        .filter(|e| e["category"] == "wait")
+        .map(|e| {
+            (
+                e["action"].as_str().unwrap(),
+                e["span"]["start_line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        waits,
+        [
+            ("stream_send", line("yield") as u64),
+            ("stream_recv", line("reader.recv") as u64)
+        ]
+    );
+    assert_eq!(text.matches("wait —").count(), 2, "{text}");
+    assert!(text.contains("wait — stream recv"), "{text}");
 }

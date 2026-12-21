@@ -701,11 +701,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 + 2 * backoff_children.len()
                 + stop_children.len()
                 + sets.len() * 2
+                + 2
         {
             return Err(CodegenError::FailClosed(
                 "supervisor spawn does not transfer its exact config".into(),
             ));
         }
+        let (sources, intensity) = sources.split_at(sources.len() - 2);
+        let max_restarts = self.load(intensity[0], "supervisor.max_restarts")?;
+        let window_ns = self.load(intensity[1], "supervisor.window_ns")?;
         let sizes = &sources[sources.len() - sets.len() * 2..];
         let backoffs = &sources[supervisor.config.len()..][..2 * backoff_children.len()];
         let stop_bounds =
@@ -862,17 +866,14 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             head.registry_key(),
             &symbol(supervisor, "type_name"),
         );
-        // LLVM integers are signless. The two restart-budget words carry the
-        // native ABI's u32 count and whole seconds without sign extension.
-        let restart_budget_ty = self.ctx.i32_type();
         let spawn = get_or_declare_external(
             self.llvm,
             "hew_supervisor_native_spawn_new",
             ptr.fn_type(
                 &[
                     self.ctx.i32_type().into(),
-                    restart_budget_ty.into(),
-                    restart_budget_ty.into(),
+                    self.ctx.i64_type().into(),
+                    self.ctx.i64_type().into(),
                     ptr.into(),
                     ptr.into(),
                     ptr.into(),
@@ -907,12 +908,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                         .i32_type()
                         .const_int(strategy_code(supervisor.strategy), false)
                         .into(),
-                    restart_budget_ty
-                        .const_int(u64::from(supervisor.max_restarts), false)
-                        .into(),
-                    restart_budget_ty
-                        .const_int(u64::from(supervisor.window_secs), false)
-                        .into(),
+                    max_restarts.into(),
+                    window_ns.into(),
                     config.into(),
                     drop.into(),
                     children.into(),

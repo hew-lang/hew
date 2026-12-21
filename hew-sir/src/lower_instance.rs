@@ -1441,6 +1441,7 @@ impl<'a> InstanceService<'a> {
             | CallableInstance::Closure(_)
             | CallableInstance::EntryAdapter
             | CallableInstance::SupervisorChild { .. }
+            | CallableInstance::SupervisorIntensity { .. }
             | CallableInstance::SupervisorSize { .. }
             | CallableInstance::SupervisorMember { .. }
             | CallableInstance::SupervisorBackoff { .. }

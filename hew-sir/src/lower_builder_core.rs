@@ -378,6 +378,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             (
                 CallableInstance::Monomorphic
                 | CallableInstance::SupervisorChild { .. }
+                | CallableInstance::SupervisorIntensity { .. }
                 | CallableInstance::SupervisorSize { .. }
                 | CallableInstance::SupervisorMember { .. }
                 | CallableInstance::SupervisorBackoff { .. }

@@ -2126,6 +2126,7 @@ fn is_artificial_callable(module: &SemModule, id: CallableId) -> bool {
             | CallableInstance::ActorConstruction { .. }
             | CallableInstance::SupervisorChild { .. }
             | CallableInstance::SupervisorMember { .. }
+            | CallableInstance::SupervisorIntensity { .. }
             | CallableInstance::SupervisorSize { .. }
             | CallableInstance::SupervisorBackoff { .. }
             | CallableInstance::SupervisorStopBound { .. }

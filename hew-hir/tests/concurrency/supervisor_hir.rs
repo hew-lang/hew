@@ -221,14 +221,32 @@ supervisor WholeMillis {
 ",
     );
     let defaulted = find_supervisor(&output, "Defaulted");
-    assert_eq!(defaulted.max_restarts, 10);
-    assert_eq!(defaulted.window_secs, 5);
+    assert_eq!(
+        defaulted.max_restarts,
+        hew_hir::node::SupervisorBound::Fixed(10)
+    );
+    assert_eq!(
+        defaulted.window_ns,
+        hew_hir::node::SupervisorBound::Fixed(5_000_000_000)
+    );
 
     let explicit = find_supervisor(&output, "Explicit");
-    assert_eq!(explicit.max_restarts, 3);
-    assert_eq!(explicit.window_secs, 120);
+    assert_eq!(
+        explicit.max_restarts,
+        hew_hir::node::SupervisorBound::Fixed(3)
+    );
+    assert_eq!(
+        explicit.window_ns,
+        hew_hir::node::SupervisorBound::Fixed(120_000_000_000)
+    );
 
     let whole_millis = find_supervisor(&output, "WholeMillis");
-    assert_eq!(whole_millis.max_restarts, 4);
-    assert_eq!(whole_millis.window_secs, 1);
+    assert_eq!(
+        whole_millis.max_restarts,
+        hew_hir::node::SupervisorBound::Fixed(4)
+    );
+    assert_eq!(
+        whole_millis.window_ns,
+        hew_hir::node::SupervisorBound::Fixed(1_000_000_000)
+    );
 }

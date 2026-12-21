@@ -141,6 +141,11 @@ pub enum CallableInstance {
         enclosing: CallableId,
         site: hew_hir::HirNodeId,
     },
+    /// One dynamic restart budget operand over borrowed config.
+    SupervisorIntensity {
+        supervisor: crate::SupervisorId,
+        window: bool,
+    },
     /// Construction-time set size evaluated against borrowed config.
     SupervisorSize {
         maximum: bool,

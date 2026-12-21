@@ -4912,7 +4912,7 @@ class ExecutorV1 {
           } else if (value.kind === "stream") {
             const adapter = this.generatorStreams.get(value.channelId);
             if (adapter) {
-              this.pollGeneratorStream(adapter);
+              this.pollGeneratorStream(adapter, act.context);
               adapter.observers.add(choose);
               unwatch.push(() => adapter.observers.delete(choose));
               armReady =

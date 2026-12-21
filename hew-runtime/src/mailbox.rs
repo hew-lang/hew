@@ -661,9 +661,7 @@ unsafe fn msg_node_alloc(
     caller: crate::actor_caller::HewCallerStamp,
     drop_payload: Option<HewMessageDropFn>,
 ) -> *mut HewMsgNode {
-    // External / user-send seam: capture (and, when no execution context is
-    // installed, MINT) a sampled trace root via `tracing::current_context` so
-    // boundary-crossing sends carry a real causal context.
+    // Forward the producer's trace, or start a root for an external send.
     // SAFETY: forwards the caller's `data`/`data_size`/`reply_channel` contract.
     unsafe {
         let node = msg_node_alloc_with_trace(
@@ -671,7 +669,7 @@ unsafe fn msg_node_alloc(
             data,
             data_size,
             reply_channel,
-            crate::tracing::current_context(),
+            crate::tracing::for_send(),
             caller,
         );
         if !node.is_null() {
@@ -828,7 +826,12 @@ unsafe fn msg_node_init_owned(
         (*node).obligated = !reply_channel.is_null();
         (*node).envelope = envelope;
         crate::request_state::bind_reply(envelope, reply_channel.cast());
-        (*node).trace_context = crate::tracing::current_context();
+        let trace = (*envelope).delivery.trace;
+        (*node).trace_context = if trace.span_id == 0 {
+            crate::tracing::for_send()
+        } else {
+            trace
+        };
         // Explicit zero-init for the mailbox-envelope ABI fields.
         (*node).payload_class = 0;
         (*node).caller = crate::actor_caller::local_sender();
@@ -7843,11 +7846,17 @@ mod tests {
                 Some(first_u64_same_key),
                 HewOverflowPolicy::DropNew,
             );
+            let first = keyed_envelope(7);
+            let second = keyed_envelope(7);
+            (*first).delivery = crate::call_metadata::fixture(7);
+            (*second).delivery = crate::call_metadata::fixture(8);
+            let original = (*first).delivery.metadata.clone();
+            let replacement = (*second).delivery.metadata.clone();
             assert!(matches!(
                 try_admit_native_request(
                     &*mb,
                     3,
-                    keyed_envelope(7),
+                    first,
                     ptr::null_mut(),
                     false,
                     crate::actor_caller::local_sender(),
@@ -7858,7 +7867,7 @@ mod tests {
             let reservation = reserve_registered_request(
                 &*mb,
                 3,
-                keyed_envelope(7),
+                second,
                 ptr::null_mut(),
                 false,
                 false,
@@ -7880,6 +7889,8 @@ mod tests {
 
             assert!(matches!(reservation.publish(), SendOutcome::Coalesced));
 
+            assert_eq!(original.strong_count(), 1);
+            assert_eq!(replacement.strong_count(), 2);
             let node = hew_mailbox_try_recv(mb);
             assert!(!node.is_null());
             assert_eq!(
@@ -7899,6 +7910,7 @@ mod tests {
             assert_eq!((*node).payload_class, 2);
             assert_eq!((*node).cancel_token_handle, 0xDEAD_BEEF_CAFE_0001);
             hew_msg_node_free(node);
+            assert_eq!(replacement.strong_count(), 1);
             assert_eq!(COALESCE_TEST_DROPS.load(Ordering::SeqCst), 2);
             hew_mailbox_free(mb);
         }

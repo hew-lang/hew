@@ -933,7 +933,7 @@ impl Checker {
 
     pub(super) fn reject_sealed_delivery_access(&mut self, ty: &Ty, span: &Span) -> bool {
         match delivery::sealed_fields(ty) {
-            Some(delivery::SealedFields::ActorIdentity)
+            Some(delivery::SealedFields::ActorIdentity | delivery::SealedFields::TraceIdentity)
                 if self.current_module.as_deref() == Some("std.builtins") =>
             {
                 false
@@ -946,6 +946,20 @@ impl Checker {
                     span,
                     "interceptor token fields and actor identity construction are sealed"
                         .to_string(),
+                );
+                true
+            }
+            Some(delivery::SealedFields::TraceIdentity) => {
+                self.report_error(TypeErrorKind::TraceContext, span,
+                    "trace and span identifiers are opaque. Compare them directly or format them with Display".into());
+                true
+            }
+            Some(delivery::SealedFields::MetadataKey) => {
+                self.report_error(
+                    TypeErrorKind::MetaKey,
+                    span,
+                    "metadata key fields are sealed. Declare a constant with `MetaKey.new()`"
+                        .into(),
                 );
                 true
             }

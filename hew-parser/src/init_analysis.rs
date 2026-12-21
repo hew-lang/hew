@@ -133,6 +133,12 @@ fn expr_targets(expr: &Expr, names: &mut BTreeSet<Symbol>) {
         | Expr::ScopeDeadline { body: block, .. } => {
             block_targets(block, names);
         }
+        Expr::With { bindings, body, .. } => {
+            for binding in bindings {
+                expr_targets(&binding.value.0, names);
+            }
+            block_targets(body, names);
+        }
         Expr::UnsafeBlock(block) => block_targets(block, names),
         Expr::If {
             then_block,

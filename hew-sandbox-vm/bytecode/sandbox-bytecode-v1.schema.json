@@ -4072,6 +4072,16 @@
               "type": "null"
             },
             "family": {
+              "const": "ActorTrace"
+            }
+          }
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "null"
+            },
+            "family": {
               "const": "ActorRefusalLog"
             }
           }
@@ -7512,6 +7522,25 @@
               "minimum": 0,
               "type": "integer"
             },
+            "metadata": {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "format": "uint32",
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": ["integer", "null"]
+                }
+              ],
+              "type": ["array", "null"]
+            },
             "normal": {
               "anyOf": [
                 {
@@ -8409,6 +8438,11 @@
         {
           "const": "stack_overflow",
           "description": "Raised by a function's entry safepoint when its activation is deeper\nthan the VM's frame limit, never named by an emitted package.",
+          "type": "string"
+        },
+        {
+          "const": "metadata_limit",
+          "description": "Raised when a metadata binding would exceed the delivery limits.",
           "type": "string"
         }
       ]

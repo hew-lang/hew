@@ -595,6 +595,7 @@ impl RuntimeCallFamily {
             | F::ActorLink
             | F::ActorMonitor
             | F::ActorCaller
+            | F::ActorTrace
             | F::ActorRefusalLog
             | F::ActorSetStage
             | F::ActorUnlink

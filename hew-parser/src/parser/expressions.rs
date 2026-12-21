@@ -6,10 +6,57 @@
     reason = "grammar-area submodules share the parent parser namespace via the split"
 )]
 use super::*;
-use crate::ast::ParameterOwnership;
+use crate::ast::{MetaBinding, ParameterOwnership};
 use crate::chain::Chain;
 
 impl Parser<'_> {
+    /// A name or module path without call, index or type argument suffixes.
+    fn parse_dotted_name(&mut self) -> Option<Spanned<Expr>> {
+        let (name, span) = self.expect_ident_spanned()?;
+        let start = span.start;
+        let mut path = (Expr::Ident(name), span);
+        while self.eat(&Token::Dot) {
+            let field = self.expect_ident_spanned()?;
+            path = (
+                Expr::FieldAccess {
+                    object: Chain::new(path),
+                    field,
+                },
+                start..self.last_token_end,
+            );
+        }
+        Some(path)
+    }
+
+    fn parse_with_expression(&mut self) -> Option<Expr> {
+        let keyword = self.peek_span();
+        self.advance();
+        if !self.eat(&Token::LeftParen) {
+            self.error_at_with_kind_and_hint(
+                "`with` requires parentheses around the metadata bindings".into(),
+                keyword,
+                "write `with (KEY: value) { ... }` and put all bindings inside the parentheses",
+                ParseDiagnosticKind::MetadataParentheses,
+            );
+            return None;
+        }
+        let mut bindings = Vec::new();
+        loop {
+            let key = self.parse_dotted_name()?;
+            self.expect(&Token::Colon)?;
+            let value = self.with_struct_literals_allowed(Self::parse_expr)?;
+            bindings.push(MetaBinding { key, value });
+            if !self.eat(&Token::Comma) || self.peek() == Some(&Token::RightParen) {
+                break;
+            }
+        }
+        self.expect(&Token::RightParen)?;
+        Some(Expr::With {
+            bindings,
+            body: self.parse_block()?,
+        })
+    }
+
     // ── Expressions (Pratt Precedence) ──
     /// Decide whether the `<...>` at the cursor is a generic-application
     /// suffix.  The scan is linear and its interior language is deliberately
@@ -1436,21 +1483,7 @@ impl Parser<'_> {
 
                 // Regular spawn: `spawn Actor`, `spawn module.Actor { key: value }`
                 // or `spawn Actor<T> { .. }` with explicit type arguments.
-                let (name, name_span) = self.expect_ident_spanned()?;
-                let target_start = name_span.start;
-                let mut target = (Expr::Ident(name), name_span);
-                while self.eat(&Token::Dot) {
-                    let actor_name = self.expect_ident_spanned()?;
-                    let actor_end = self.last_token_end;
-                    target = (
-                        Expr::FieldAccess {
-                            object: Chain::new(target),
-                            field: actor_name,
-                        },
-                        target_start..actor_end,
-                    );
-                }
-                let target = Box::new(target);
+                let target = Box::new(self.parse_dotted_name()?);
 
                 // Optional type-argument list `<T, U>` before the keys.
                 // A bare `<` here is unambiguous: spawn does not admit
@@ -1608,6 +1641,7 @@ impl Parser<'_> {
                     trailing_expr: None,
                 })
             }
+            Token::With => self.parse_with_expression()?,
             Token::Scope => {
                 self.advance();
                 let duration = if matches!(self.peek(), Some(Token::Identifier(word)) if *word == "within")

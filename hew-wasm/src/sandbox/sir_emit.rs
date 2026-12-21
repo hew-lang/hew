@@ -2305,6 +2305,15 @@ impl<'m> Walker<'m> {
                     } else {
                         wire::CodecDirection::Decode
                     },
+                    metadata: match codec.direction {
+                        hew_types::CodecDirection::MetaSet(key)
+                        | hew_types::CodecDirection::MetaGet(key) => Some((
+                            key.identity.to_string(),
+                            key.schema.to_string(),
+                            self.result_shape(result),
+                        )),
+                        _ => None,
+                    },
                     decoded,
                     callbacks,
                 }
@@ -2591,6 +2600,7 @@ fn actor_operation(
             actor,
             message,
             policy,
+            ..
         } => Wire::TimerSchedule {
             actor: actor.0,
             message: *message,

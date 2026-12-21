@@ -65,6 +65,7 @@ def render_tables(data: dict) -> str:
             *kw_groups["wire_field"],
             *kw_groups["machine"],
             *kw_groups["other"],
+            *kw_groups["retired"],
         ]
     )
     keywords = [kw for kw in keywords if kw not in constant_set]

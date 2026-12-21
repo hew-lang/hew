@@ -87,6 +87,7 @@ impl Checker {
                         Expr::If { .. }
                         | Expr::IfLet { .. }
                         | Expr::Match { .. }
+                        | Expr::With { .. }
                         | Expr::Block(_) => Some("runtime control flow"),
                         Expr::Lambda { .. } | Expr::GenBlock { .. } => Some("a callable body"),
                         _ => Some("an expression requiring runtime evaluation"),
@@ -503,6 +504,9 @@ impl Checker {
         let err_before = self.errors.len();
         let expected =
             self.resolve_annotation_with_holes(&cd.ty, format!("constant `{}`", cd.name));
+        if self.check_metadata_constant(cd, def_id, &expected) {
+            return;
+        }
         self.check_against(&cd.value.0, &cd.value.1, &expected);
         self.check_constant_eligibility(&cd.value);
         self.settle_literal_constraints();

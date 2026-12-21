@@ -32,6 +32,7 @@ mod branch_join;
 mod callables;
 mod callback_lifetimes;
 mod calls;
+mod metadata;
 pub use self::calls::retired_builtin_call;
 pub mod cleanup_effects;
 mod closure_inference;
@@ -3391,6 +3392,8 @@ impl Checker {
             open_literals: self.open_literals.clone(),
             source_constants: self.source_constants.clone(),
             typed_constants: self.typed_constants.clone(),
+            in_metadata_scope: self.in_metadata_scope,
+            metadata_keys: self.metadata_keys.clone(),
             deferred_constants: self.deferred_constants.clone(),
             deferred_set_sizes: self.deferred_set_sizes.clone(),
             evaluating_constants: Vec::new(),
@@ -4303,6 +4306,7 @@ impl Checker {
                 .unwrap_or_default(),
             compile_time_values: std::mem::take(&mut self.compile_time_values),
             typed_constants: std::mem::take(&mut self.typed_constants),
+            metadata_keys: std::mem::take(&mut self.metadata_keys),
             declaration_type_parameters: self.scopes.declaration_parameter_facts(),
             associated_type_schemas: self.associated_schema_parameters.clone(),
             resolved_annotation_types,
@@ -5248,6 +5252,17 @@ impl Checker {
             }
             Expr::Scope { body } => {
                 self.classify_escapes_in_block(body, /* in_fork = */ false);
+            }
+            Expr::With { bindings, body, .. } => {
+                for binding in bindings {
+                    self.classify_escapes_in_expr(
+                        &binding.value.0,
+                        &binding.value.1,
+                        in_fork,
+                        AnonContext::Other,
+                    );
+                }
+                self.classify_escapes_in_block(body, in_fork);
             }
             Expr::ScopeDeadline { duration, body } => {
                 self.classify_escapes_in_expr(

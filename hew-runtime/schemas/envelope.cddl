@@ -165,7 +165,15 @@ envelope-frame = {
                                          ; by `wire-body.cddl` (`wire-body` rule).
     7 => uint .gt 0, ; request_id
     8 => (0..9223372036854775807) / nil, ; budget_ns: remaining ask budget
+    9 => [* metadata-entry], ; ordered by declaration fingerprint
+    10 => trace-context / nil,
 }
+
+; Only service requests carry metadata or trace identifiers. Entries have
+; strictly increasing keys, at most 256 entries and at most 1 MiB of CBOR
+; values in total. Each value is a single complete wire document.
+metadata-entry = [uint, uint, bstr] ; declaration, schema, value
+trace-context = [uint, uint, uint .gt 0, uint, 0..255] ; trace hi/lo, span, parent, flags
 
 ; ── Primitive aliases ────────────────────────────────────────────────────────
 

@@ -635,6 +635,8 @@ pub enum Token<'src> {
     RestForOne,
     #[token("simple_one_for_one")]
     SimpleOneForOne,
+    #[token("with")]
+    With,
     #[token("scope")]
     Scope,
     #[token("fork")]
@@ -1025,6 +1027,9 @@ pub enum KeywordCategory {
     Machine,
     Logical,
     Other,
+    /// Words still reserved after their syntax was retired; the parser answers
+    /// each with a migration diagnostic.
+    Retired,
 }
 
 impl KeywordCategory {
@@ -1044,6 +1049,7 @@ impl KeywordCategory {
             Self::Machine => "machine",
             Self::Logical => "logical",
             Self::Other => "other",
+            Self::Retired => "retired",
         }
     }
 }
@@ -1120,7 +1126,8 @@ define_keywords! {
     OneForOne  => "one_for_one" : SupervisorStrategy,
     OneForAll  => "one_for_all" : SupervisorStrategy,
     RestForOne => "rest_for_one" : SupervisorStrategy,
-    SimpleOneForOne => "simple_one_for_one" : SupervisorStrategy,
+    SimpleOneForOne => "simple_one_for_one" : Retired,
+    With       => "with" : ControlFlow,
     Scope      => "scope" : ControlFlow,
     Fork       => "fork" : Actors,
     Spawn      => "spawn" : Actors,
@@ -1139,7 +1146,7 @@ define_keywords! {
     Extern     => "extern" : Declarations,
     In         => "in" : ControlFlow,
     Select     => "select" : ControlFlow,
-    Race       => "race" : Other,
+    Race       => "race" : Retired,
     After      => "after" : ControlFlow,
     Gen        => "gen" : Declarations,
     Yield      => "yield" : ControlFlow,
@@ -1353,8 +1360,14 @@ mod tests {
     }
 
     #[test]
-    fn race_stays_reserved() {
-        assert_eq!(tokens("race"), vec![Token::Race]);
+    fn retired_keywords_stay_reserved_without_advertising_active_syntax() {
+        for (word, token) in [
+            ("race", Token::Race),
+            ("simple_one_for_one", Token::SimpleOneForOne),
+        ] {
+            assert_eq!(token.keyword_category(), Some(KeywordCategory::Retired));
+            assert_eq!(tokens(word), [token]);
+        }
     }
 
     #[test]

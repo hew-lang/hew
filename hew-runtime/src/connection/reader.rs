@@ -271,9 +271,8 @@ pub(super) fn reader_loop(
                         set_last_error("decoded wire identity contains interior NUL");
                         continue;
                     };
-                    // I/O recv span: bracket the router call so the
-                    // mailbox enqueue captures the io_recv span as the
-                    // parent of the actor-dispatch span.
+                    // Record the local transport event independently of the
+                    // sender trace retained in the authenticated request.
                     // Fast path: `io_recv_span_begin` returns None when
                     // tracing is disabled (a single atomic load).
                     let saved_ctx = crate::tracing::io_recv_span_begin(accept_span);
@@ -299,6 +298,7 @@ pub(super) fn reader_loop(
                             *grant,
                             deadline.raw(),
                             *kind as u8,
+                            &raw const envelope.delivery,
                         );
                     }
                     if let Some(saved) = saved_ctx {

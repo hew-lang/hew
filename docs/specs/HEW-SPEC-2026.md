@@ -1042,18 +1042,57 @@ actor Store {
 }
 ```
 
-**What an interceptor reads (normative).** Besides the request, the handler
-name and the caller, a call exposes the incoming deadline of the delivery
-(`deadline_remaining()`, §4.5.1) and its trace context, the trace and span
-identifiers the runtime carries with every message. An interceptor can
-therefore refuse a request whose caller's deadline has already passed instead
-of running the handler for a caller that has gone. A call also carries
-metadata its caller set. Metadata travels with that call, to another node as
-well, under typed keys: each key is declared once as a `MetaKey<T>` value that
-names its value type, such as a `MetaKey<TenantId>`, a caller sets a value of
-that type under the key when it makes the call, and an interceptor on the
-receiving side reads it back as an `Option<T>`. There are no free-form string
-keys. An interceptor attaches nothing to the call.
+**What an interceptor reads (normative).** Besides the request, handler
+name and caller, an interceptor can inspect the delivery's incoming
+deadline with `deadline_remaining()` (§4.5.1). It can refuse an expired
+request before running the handler. It can also read the incoming trace
+context. `call.trace()` returns a read-only `TraceContext` with opaque
+identifiers `trace_id: TraceId`, `span_id: SpanId` and `parent_span_id: SpanId`.
+
+```hew,ignore
+let span = call.trace().span_id;
+```
+
+Its trace and span identifiers remain those sent with the message,
+even when the receiving turn suspends and resumes or trace recording is
+disabled. With recording disabled, sends forward these identifiers
+unchanged. A send without an incoming context starts a fresh trace.
+
+**Caller metadata (experimental, §1.2).** Declare each key once as a
+constant, for example `const TENANT: MetaKey<i64> = MetaKey.new();`.
+The prelude reserves `MetaKey`, `TraceContext`, `TraceId` and `SpanId`.
+Only a constant declaration may construct a key, using `MetaKey.new()`.
+The value type must be `Send` and wire-encodable. A key's identity combines
+its package, module and declaration with its wire-schema fingerprint.
+Two declarations with the same value type identify distinct keys. An imported
+key such as `auth.REGION` keeps its identity. Incompatible schemas for the
+same declaration are rejected.
+
+A `with` expression requires a nonempty, parenthesized list of bindings.
+Omitting the parentheses is a parse error (`E_META_PARENS`).
+`with (TENANT: t, auth.REGION: r) { store.read() }` evaluates the values
+once in written order and produces the block's result. Binding a key twice
+in one list is an error. An inner `with` may override a key for its block.
+Leaving the block restores the enclosing bindings.
+
+Each binding, in written order, may leave at most 256 distinct keys and
+1 MiB (1,048,576 bytes) in total CBOR-encoded values after replacement.
+Exceeding either limit traps with `TrapKind.MetadataLimit` at the binding,
+before the block runs, for both local and remote calls. A receiving node
+rejects a frame before delivery if a known value fails to decode against
+its declared schema.
+
+Every actor call lexically inside the block carries the metadata, locally
+or across nodes. A task forked there inherits the bindings at the fork.
+A closure or inline `gen` block written there captures the bindings at
+creation and keeps them when invoked or resumed outside the block.
+Calling a separately declared function or advancing a separately declared
+generator inside the block does not extend the lexical scope into its body.
+Each supervisor and actor interceptor can read a value with
+`call.meta(TENANT)`, which returns `Option<i64>` in this example. It returns
+`.None` when the caller supplied no value for that key. Interceptors cannot
+change the incoming metadata. Calls made by the receiving handler do not
+implicitly carry it forward.
 
 `proceed()` invokes the next interceptor and then the handler. The returned
 outcome lends `response: Option<A.Response>`: `Some` contains the exact
@@ -11165,6 +11204,18 @@ Grammar fragments illustrate the source forms beside their semantic rules.
 The parser and downstream grammars must converge on that same surface. They
 do not establish separate language variants when an implementation lags.
 
+### Metadata scopes (experimental, §1.2 and §2.1.4)
+
+```ebnf
+with_expression = "with", "(", bindings, [","], ")", block ;
+bindings        = meta_binding, { ",", meta_binding } ;
+meta_binding    = identifier, { ".", identifier }, ":", expression ;
+```
+
+A `with` expression can stand alone as a statement ending at the closing
+brace. The parenthesized binding list admits any expression as a value,
+including record literals.
+
 ### Member terminators and list separators
 
 Inside a declaration body, a member with its own `{ }` body ends at `}`.
@@ -11379,7 +11430,7 @@ downstream highlighters generate from it, not from this section.
 | --- | --- |
 | Control flow | `if`, `else`, `match`, `loop`, `for`, `while`, `break`, `continue`, `return`, `in`, `yield`, `defer` |
 | Declarations | `let`, `var`, `const`, `fn`, `gen`, `pub`, `import`, `package`, `extern`, `where`, `type`, `indirect`, `enum`, `trait`, `impl`, `as`, `macro` |
-| Actors and concurrency | `actor`, `supervisor`, `spawn`, `receive`, `init`, `scope`, `fork`, `move`, `select`, `after`, `await` |
+| Actors and concurrency | `actor`, `supervisor`, `spawn`, `receive`, `init`, `scope`, `with`, `fork`, `move`, `select`, `after`, `await` |
 | Wire | `reserved`, `optional`, `deprecated` |
 | Supervision | `child`, `restart`, `strategy`, `permanent`, `transient`, `temporary`, `one_for_one`, `one_for_all`, `rest_for_one` |
 | Machines | `machine`, `state`, `event`, `on`, `when`, `entry`, `exit` |
@@ -12696,7 +12747,6 @@ A row is removed when the toolchain enforces its rule.
 | Rule | Section | Current behaviour |
 | --- | --- | --- |
 | Packages on different editions depend on each other | [Editions and release alignment](#editions-and-release-alignment) | Only edition 2026 exists, so no build mixes editions yet. |
-| An interceptor reads the incoming deadline, the trace context and caller-set metadata under typed `MetaKey<T>` keys | [§2.1.4](#214-actor-interceptors) | A call exposes only the request, the handler name and the caller; `MetaKey` does not exist and no metadata travels with a call. |
 | A borrowed-resource blocking call has its own attribute, exclusive borrow and thread pool | [§3.9.1](#391-extern-function-declaration) | No such form exists; `#[offload]` refuses `#[opaque]` handles. |
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"

@@ -22,6 +22,7 @@ export const HEW_TRAP_CODES = {
   StackOverflow: 215,
   Failed: 216,
   ActorWaitCycle: 217,
+  MetadataLimit: 218,
 } as const;
 
 export type HewTrapKindName = keyof typeof HEW_TRAP_CODES;
@@ -134,5 +135,10 @@ export const HEW_FAILURE_KIND_BY_CODE: Readonly<
     name: "ActorWaitCycle",
     crashKind: "CrashKindWaitCycle",
     trapTag: 17,
+  },
+  218: {
+    name: "MetadataLimit",
+    crashKind: "CrashKindFault",
+    trapTag: 18,
   },
 };

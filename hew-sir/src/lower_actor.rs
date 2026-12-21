@@ -790,7 +790,6 @@ fn lifecycle_types_match(actual: &ResolvedTy, expected: &ResolvedTy) -> bool {
 enum ActorRequestPreparation {
     Ready {
         protocol: crate::ActorCallProtocol,
-        policy: hew_types::actor_delivery::SendPolicy,
         inputs: Vec<crate::BoundaryOperand>,
     },
     Diverged(ValueId),
@@ -910,24 +909,23 @@ impl Builder<'_, '_> {
                     "ask has no exact receive protocol member",
                 ))?
         };
-        let message = handler.message_id;
-
-        let output = self.ty(&expression.ty);
-        let signature = descriptor.ask_signature(
-            &self.service.module.defs,
-            message,
-            &target_ty,
-            output.clone(),
-            *policy,
-            false,
-        )?;
-        if signature.return_ty != output || signature.params.len() != args.len() + 1 {
+        let protocol = crate::ActorCallProtocol {
+            actor,
+            message: handler.message_id,
+            target: target_ty,
+            result: self.ty(&expression.ty),
+            policy: *policy,
+            sealed: false,
+            metadata: self.metadata.is_some(),
+        };
+        let signature = descriptor.ask_signature(&self.service.module.defs, &protocol)?;
+        if signature.return_ty != protocol.result
+            || signature.params.len() != args.len() + 1 + usize::from(protocol.metadata)
+        {
             return Err("ask must return its complete checked Result".into());
         }
-        let parameters = signature
-            .params
+        let parameters = signature.params[1..=args.len()]
             .iter()
-            .skip(1)
             .map(|param| param.ty.clone())
             .collect::<Vec<_>>();
         let mut inputs = Vec::new();
@@ -966,22 +964,22 @@ impl Builder<'_, '_> {
             operand: Operand { value },
             decision: crate::BoundaryDecision::Move,
         }));
-        // The request arguments transfer; the borrowed target keeps its owner.
-        for input in inputs.iter().skip(1) {
-            self.owned_live.remove(&input.operand.value);
+        // Materializing the snapshot can fail. Retain the payload's cleanup
+        // roots until the whole request is ready to transfer.
+        if protocol.metadata {
+            inputs.push(crate::BoundaryOperand {
+                operand: Operand {
+                    value: self.metadata_snapshot()?,
+                },
+                decision: crate::BoundaryDecision::Borrow,
+            });
         }
-        Ok(ActorRequestPreparation::Ready {
-            protocol: crate::ActorCallProtocol {
-                actor,
-                message,
-                target: target_ty,
-                result: output,
-                policy: *policy,
-                sealed: false,
-            },
-            policy: *policy,
-            inputs,
-        })
+        for input in &inputs {
+            if input.decision == crate::BoundaryDecision::Move {
+                self.owned_live.remove(&input.operand.value);
+            }
+        }
+        Ok(ActorRequestPreparation::Ready { protocol, inputs })
     }
 
     pub(super) fn lower_actor_ask(
@@ -989,23 +987,12 @@ impl Builder<'_, '_> {
         expression: &HirExpr,
     ) -> Result<ValueId, SirLoweringError> {
         let mut loans = Vec::new();
-        let value = match self.prepare_actor_request(expression, Some(&mut loans))? {
+        match self.prepare_actor_request(expression, Some(&mut loans))? {
             ActorRequestPreparation::Diverged(value) => Ok(value),
-            ActorRequestPreparation::Ready {
-                protocol,
-                policy,
-                inputs,
-            } => self.finish_actor_ask(
-                expression,
-                protocol.actor,
-                protocol.message,
-                policy,
-                false,
-                inputs,
-                &loans,
-            ),
-        }?;
-        Ok(value)
+            ActorRequestPreparation::Ready { protocol, inputs } => {
+                self.finish_actor_ask(expression, protocol, inputs, &loans)
+            }
+        }
     }
 
     fn destroy_actor_temporaries(
@@ -1031,9 +1018,8 @@ impl Builder<'_, '_> {
         if !matches!(expression.kind, HirExprKind::ActorAsk { .. }) {
             return Err("native selection requires a checked local actor completion".into());
         }
-        let ActorRequestPreparation::Ready {
-            protocol, inputs, ..
-        } = self.prepare_actor_request(expression, None)?
+        let ActorRequestPreparation::Ready { protocol, inputs } =
+            self.prepare_actor_request(expression, None)?
         else {
             return Ok(None);
         };
@@ -1058,21 +1044,14 @@ impl Builder<'_, '_> {
         }))
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one suspension carries its checked request and cleanup contract"
-    )]
     fn finish_actor_ask(
         &mut self,
         expression: &HirExpr,
-        actor: crate::ActorId,
-        message: u32,
-        policy: hew_types::actor_delivery::SendPolicy,
-        sealed: bool,
+        protocol: crate::ActorCallProtocol,
         inputs: Vec<crate::BoundaryOperand>,
         loans: &[ValueId],
     ) -> Result<ValueId, SirLoweringError> {
-        let output = self.ty(&expression.ty);
+        let output = protocol.result;
         self.service.require_type_facts(&output)?;
         let own = OwnKind::of_ty(&output, self.service.checked_facts.rows())?;
         let raw = self.fresh_value();
@@ -1091,10 +1070,10 @@ impl Builder<'_, '_> {
         self.set_terminator_with_provenance(
             SemTerminator::Suspend {
                 kind: crate::SuspendKind::Ask {
-                    actor,
-                    message,
-                    policy,
-                    sealed,
+                    actor: protocol.actor,
+                    message: protocol.message,
+                    policy: protocol.policy,
+                    sealed: protocol.sealed,
                 },
                 inputs,
                 result: CallResult::Value(ValueDef {
@@ -2179,7 +2158,8 @@ impl Builder<'_, '_> {
             &ResolvedTy::U32,
             crate::SemOpKind::ConstInteger(i128::from(handler.message_id)),
         )?;
-        self.make_delivery_record(expression, vec![target, message, payload])
+        let metadata = self.metadata_snapshot()?;
+        self.make_delivery_record(expression, vec![target, message, payload, metadata])
     }
 
     fn lower_actor_timer(
@@ -2260,7 +2240,11 @@ impl Builder<'_, '_> {
             self.owned_live.remove(&value);
         }
         inputs.push(payload);
+        if self.metadata.is_some() {
+            inputs.push(self.metadata_snapshot()?);
+        }
         let operation = crate::ActorOperation::TimerSchedule {
+            metadata: self.metadata.is_some(),
             actor,
             message: handler.message_id,
             policy,
@@ -2363,9 +2347,11 @@ impl Builder<'_, '_> {
                     shape,
                     crate::Provenance::Site(expression.site),
                 )?;
-                let [original, _, payload] = fields.as_slice() else {
+                let [original, _, payload, metadata] = fields.as_slice() else {
                     return Err("sealed request lacks its address and payload owner".into());
                 };
+                // Completion requests keep the snapshot inside the envelope.
+                self.emit_destroy(metadata.id)?;
                 let (target, target_ty) = destination.unwrap_or((original.id, original.ty.clone()));
                 let actor = self.service.require_actor(&target_ty)?;
                 let handler = self.service.actors[actor.0 as usize]
@@ -2400,15 +2386,17 @@ impl Builder<'_, '_> {
                 {
                     return Err("request recovery changes its checked protocol".into());
                 }
-                self.service.actors[actor.0 as usize].ask_signature(
-                    &self.service.module.defs,
-                    handler.message_id,
-                    &target_ty,
-                    self.ty(&expression.ty),
-                    *policy,
-                    true,
-                )?;
-                let message = handler.message_id;
+                let protocol = crate::ActorCallProtocol {
+                    actor,
+                    message: handler.message_id,
+                    target: target_ty,
+                    result: self.ty(&expression.ty),
+                    policy: *policy,
+                    sealed: true,
+                    metadata: false,
+                };
+                self.service.actors[actor.0 as usize]
+                    .ask_signature(&self.service.module.defs, &protocol)?;
                 let shape = self.service.require_aggregate_shape(&payload.ty)?;
                 let payload = self.emit_destructure_value(
                     payload.id,
@@ -2430,7 +2418,7 @@ impl Builder<'_, '_> {
                         decision: crate::BoundaryDecision::Move,
                     },
                 ];
-                self.finish_actor_ask(expression, actor, message, *policy, true, inputs, &[])
+                self.finish_actor_ask(expression, protocol, inputs, &[])
             }
             ActorDeliveryCall::TimerView { after, overdue, .. } => {
                 let (target, _) = self.delivery_target(receiver)?;
@@ -2504,12 +2492,15 @@ impl Builder<'_, '_> {
                     shape,
                     crate::Provenance::Site(expression.site),
                 )?;
-                let [_, message, payload] = fields.as_slice() else {
+                let [_, message, payload, metadata] = fields.as_slice() else {
                     return Err(
                         "message description must contain its target, member and payload".into(),
                     );
                 };
-                self.make_delivery_record(expression, vec![target, message.id, payload.id])
+                self.make_delivery_record(
+                    expression,
+                    vec![target, message.id, payload.id, metadata.id],
+                )
             }
             ActorDeliveryCall::Submit { .. } => self
                 .lower_actor_boundary(expression)?
@@ -2593,14 +2584,19 @@ impl Builder<'_, '_> {
             self.owned_live.remove(&value);
         }
         let operation = crate::ActorOperation::StreamStart {
+            metadata: self.metadata.is_some(),
             actor,
             message: handler.message_id,
             target: target_ty,
         };
         let signature = self.actor_signature(&operation)?;
+        let mut inputs = vec![target, payload];
+        if self.metadata.is_some() {
+            inputs.push(self.metadata_snapshot()?);
+        }
         self.current_site = Some(expression.site);
         if self
-            .emit_actor_call(operation, signature, vec![target, payload])?
+            .emit_actor_call(operation, signature, inputs)?
             .is_some()
         {
             return Err("stream start has no result".into());

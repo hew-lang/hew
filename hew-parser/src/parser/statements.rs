@@ -321,6 +321,8 @@ impl Parser<'_> {
                     brace_depth -= 1;
                     self.advance();
                     if brace_depth == 0 {
+                        // A failed initializer may end in a block followed by `;`.
+                        self.eat(&Token::Semicolon);
                         break;
                     }
                 }
@@ -449,10 +451,18 @@ impl Parser<'_> {
     /// when it ends the enclosing block (its tail) and pushed onto `stmts`
     /// otherwise.
     fn parse_statement_block(&mut self, stmts: &mut Vec<Spanned<Stmt>>) -> Option<Spanned<Expr>> {
+        let start = self.pos;
         self.statement_block.set(true);
         let expr = self.parse_expr();
         self.statement_block.set(false);
-        let expr = expr?;
+        let Some(expr) = expr else {
+            // A refused header can leave its operands at statement start.
+            // Resume after the failed block, as for other statements.
+            if self.pos > start {
+                self.recover_failed_block_statement(start);
+            }
+            return None;
+        };
         if self.peek() == Some(&Token::RightBrace) {
             return Some(expr);
         }

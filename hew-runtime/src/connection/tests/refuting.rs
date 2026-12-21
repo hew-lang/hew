@@ -149,6 +149,7 @@ unsafe extern "C" fn count_routed(
     _: u64,
     _: i64,
     _: u8,
+    _: *const crate::call_metadata::DeliveryContext,
 ) {
     ROUTED.fetch_add(1, Ordering::SeqCst);
 }
@@ -332,6 +333,7 @@ impl BuriedPeer {
             payload: vec![1],
             request_id: 9,
             budget_ns: None,
+            delivery: crate::call_metadata::DeliveryContext::default(),
         })
         .expect("request");
         self.deliver(&request);
@@ -571,6 +573,7 @@ fn buried_peer_requests_are_refused_before_it_refutes() {
         payload: vec![1],
         request_id: 9,
         budget_ns: None,
+        delivery: crate::call_metadata::DeliveryContext::default(),
     })
     .expect("call");
     node.deliver(&call);

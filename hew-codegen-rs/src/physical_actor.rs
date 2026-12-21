@@ -40,7 +40,7 @@ fn sender_stamp<'ctx>(
     ctx: &'ctx Context,
     llvm: &Module<'ctx>,
     builder: &Builder<'ctx>,
-    invocation: Option<PointerValue<'ctx>>,
+    invocation: Option<(PointerValue<'ctx>, PointerValue<'ctx>)>,
 ) -> CodegenResult<PointerValue<'ctx>> {
     let ptr = ctx.ptr_type(AddressSpace::default());
     let entry = builder
@@ -51,14 +51,23 @@ fn sender_stamp<'ctx>(
     let stamp = coro::entry_storage(
         ctx,
         entry,
-        caller_stamp_type(ctx, &runtime_abi::module_target_data(llvm)).into(),
+        ctx.struct_type(
+            &[
+                caller_stamp_type(ctx, &runtime_abi::module_target_data(llvm)).into(),
+                ptr.into(),
+            ],
+            false,
+        )
+        .into(),
         "sender.stamp",
     )?;
     coro::emit_lifetime_start(ctx, llvm, builder, stamp)?;
     let mut arguments = CallArgs::new();
     let name = match invocation {
-        Some(state) => {
+        Some((state, metadata)) => {
             arguments.push(state);
+            // The stamp holds this pointer until admission copies the snapshot.
+            arguments.push(metadata);
             "hew_coro_state_sender"
         }
         None => "hew_local_sender",
@@ -2073,6 +2082,16 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             | ActorOperation::SupervisorChild { .. }
             | ActorOperation::SupervisorChildren { .. } => ActorId(u32::MAX),
         };
+        let (transfers, metadata) = match operation {
+            ActorOperation::StreamStart { metadata: true, .. }
+            | ActorOperation::TimerSchedule { metadata: true, .. } => {
+                self.split_actor_metadata(transfers)?
+            }
+            _ => (
+                transfers,
+                self.ctx.ptr_type(AddressSpace::default()).const_null(),
+            ),
+        };
         let mut sources = Vec::new();
         for transfer in transfers {
             let ArgumentTransfer::Move(source) = transfer else {
@@ -2149,11 +2168,11 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             | ActorOperation::SupervisorChild { .. }
             | ActorOperation::SupervisorChildren { .. } => unreachable!("emitted above"),
             ActorOperation::StreamStart { message, .. } => {
-                self.emit_actor_stream_start(actor, message, &sources)?
+                self.emit_actor_stream_start(actor, message, &sources, metadata)?
             }
             ActorOperation::TimerSchedule {
                 message, policy, ..
-            } => self.emit_actor_timer(actor, message, policy, &sources, result)?,
+            } => self.emit_actor_timer(actor, message, policy, &sources, metadata, result)?,
             ActorOperation::Submit {
                 policy,
                 admission,
@@ -2447,9 +2466,28 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.emit_result_edge(Some(result), normal)
     }
 
-    pub(super) fn sender_stamp(&self) -> CodegenResult<PointerValue<'ctx>> {
+    /// A fresh request borrows the lexical snapshot until admission starts.
+    /// Keep it separate from the payload fields transferred to the receiver.
+    fn split_actor_metadata<'a>(
+        &self,
+        transfers: &'a [ArgumentTransfer],
+    ) -> CodegenResult<(&'a [ArgumentTransfer], PointerValue<'ctx>)> {
+        let [payload @ .., ArgumentTransfer::Borrow(snapshot)] = transfers else {
+            return Err(CodegenError::FailClosed(
+                "actor request lacks its metadata borrow".into(),
+            ));
+        };
+        if self.storage(*snapshot)?.ty != ResolvedTy::Bytes {
+            return Err(CodegenError::FailClosed(
+                "actor metadata must be a Bytes snapshot".into(),
+            ));
+        }
+        Ok((payload, self.slots[snapshot.0 as usize]))
+    }
+
+    fn sender_stamp(&self, metadata: PointerValue<'ctx>) -> CodegenResult<PointerValue<'ctx>> {
         let state = self.waiting_state()?;
-        sender_stamp(self.ctx, self.llvm, &self.builder, Some(state))
+        sender_stamp(self.ctx, self.llvm, &self.builder, Some((state, metadata)))
     }
 
     fn emit_actor_spawn(
@@ -2903,6 +2941,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         actor: &SemActor,
         message: u32,
         sources: &[StorageId],
+        metadata: PointerValue<'ctx>,
     ) -> CodegenResult<IntValue<'ctx>> {
         let [target, payload] = sources else {
             return Err(CodegenError::FailClosed(
@@ -3032,7 +3071,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             self.ctx,
             self.llvm,
             &self.builder,
-            self.frame.as_ref().map(|frame| frame.state),
+            Some((self.invocation_state(), metadata)),
         )?;
         request.push(message_release(self.llvm, self.ctx, actor.id, message));
         request.lend(stamp);
@@ -3111,6 +3150,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         message: u32,
         policy: hew_types::actor_delivery::SendPolicy,
         sources: &[StorageId],
+        metadata: PointerValue<'ctx>,
         result: Option<StorageId>,
     ) -> CodegenResult<IntValue<'ctx>> {
         let [target, after, overdue, has_overdue, payload] = sources else {
@@ -3212,6 +3252,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     self.ctx.bool_type().into(),
                     ptr.into(),
                     ptr.into(),
+                    ptr.into(),
                 ],
                 false,
             ),
@@ -3239,6 +3280,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .state,
         );
         arguments.push(message_layout(self.llvm, actor.id, message)?);
+        arguments.lend(metadata);
         let timer = arguments
             .value(&self.builder, schedule, "timer.handle")?
             .into_pointer_value();
@@ -3274,6 +3316,29 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             (&self.ctx.i32_type().const_int(1, false), failed_end),
         ]);
         Ok(status.as_basic_value().into_int_value())
+    }
+
+    fn submission_snapshot(
+        &self,
+        message: inkwell::values::StructValue<'ctx>,
+    ) -> CodegenResult<inkwell::values::StructValue<'ctx>> {
+        Ok(self
+            .builder
+            .build_extract_value(message, 3, "submission.metadata")
+            .llvm_ctx("read sealed metadata")?
+            .into_struct_value())
+    }
+
+    fn drop_submission_snapshot(
+        &self,
+        snapshot: inkwell::values::StructValue<'ctx>,
+    ) -> CodegenResult<()> {
+        let data = self
+            .builder
+            .build_extract_value(snapshot, 0, "metadata.backing")
+            .llvm_ctx("take metadata byte owner")?;
+        let release = external_drop(self.ctx, self.llvm, "hew_bytes_drop_managed")?;
+        self.runtime_call_void(release, &[data.into()], "hew_bytes_drop_managed")
     }
 
     #[expect(
@@ -3420,6 +3485,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             message_release(self.llvm, self.ctx, actor.id, handler.message_id),
             message_layout(self.llvm, actor.id, handler.message_id)?,
             source,
+            self.submission_snapshot(object)?,
             unwind,
             policy,
             admission,
@@ -3574,6 +3640,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(accepted, success, failure_block)
             .llvm_ctx("route admission result")?;
         self.builder.position_at_end(success);
+        self.drop_submission_snapshot(self.submission_snapshot(message)?)?;
         let delivery_tag = self
             .builder
             .build_select(
@@ -3601,6 +3668,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(refused, rejected, uncertain)
             .llvm_ctx("return the message only on proven nonadmission")?;
         self.builder.position_at_end(uncertain);
+        self.drop_submission_snapshot(self.submission_snapshot(message)?)?;
         self.emit_ask_result(destination, status, None, delivery_ty, None)?;
         self.builder
             .build_unconditional_branch(done)

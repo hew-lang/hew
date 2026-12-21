@@ -53,6 +53,7 @@ fn setup_remote_ask(
     deadline: RequestDeadline,
     grant: u64,
     kind: crate::request_state::RequestKind,
+    delivery: crate::call_metadata::DeliveryContext,
 ) -> RemoteAskSetupResult {
     if deadline.expired() {
         return RemoteAskSetupResult::Error(AskError::Timeout);
@@ -195,6 +196,7 @@ fn setup_remote_ask(
                         request.len(),
                         request_id,
                         remaining.map(i64::cast_unsigned),
+                        delivery,
                     )
                 } {
                     Ok(bytes) => Some(bytes),
@@ -363,6 +365,7 @@ pub(super) unsafe fn start_granted_call(
     deadline_ns: i64,
     waker: *const crate::wake::HewWaker,
     kind: crate::request_state::RequestKind,
+    delivery: crate::call_metadata::DeliveryContext,
 ) -> *mut HewRemoteCall {
     let deadline = RequestDeadline::from_raw(deadline_ns);
     let setup = match target {
@@ -379,6 +382,7 @@ pub(super) unsafe fn start_granted_call(
                 deadline,
                 grant,
                 kind,
+                delivery,
             )
         }
         Err(error) => RemoteAskSetupResult::Error(error),
@@ -457,6 +461,7 @@ impl WireEscape {
                 0,
                 self.request_id,
                 None,
+                crate::call_metadata::DeliveryContext::default(),
             )
         }
         .ok()

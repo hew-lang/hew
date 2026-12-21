@@ -13,6 +13,7 @@ use super::{
 #[derive(Clone)]
 pub(super) struct PendingDefer {
     pub(super) id: crate::DeferId,
+    metadata: Option<super::BindingId>,
     scope: crate::DeferScopeId,
     pub(super) floor: usize,
     /// Shared: every fault exit's control snapshot holds the pending list.
@@ -473,6 +474,7 @@ impl Builder<'_, '_> {
         let mut visible = self.bindings.keys().copied().collect::<Vec<_>>();
         visible.sort_unstable();
         self.defers.push(PendingDefer {
+            metadata: self.metadata,
             id,
             scope,
             floor: self.scopes.len() - 1,
@@ -1188,7 +1190,9 @@ impl Builder<'_, '_> {
         }
         let previous_failure = self.failure_exit;
         self.failure_exit = false;
+        let enclosing = std::mem::replace(&mut self.metadata, action.metadata);
         let outcome = self.lower_discarded_expr(&action.body);
+        self.metadata = enclosing;
         self.failure_exit = previous_failure;
         outcome?;
         // A body that takes or restores actor state or receiver fields

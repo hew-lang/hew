@@ -438,7 +438,7 @@ pub use crate::failure_kinds::{
     HEW_TRAP_ACTOR_WAIT_CYCLE, HEW_TRAP_DIVIDE_BY_ZERO, HEW_TRAP_EXHAUSTIVENESS_FALLTHROUGH,
     HEW_TRAP_FAILED, HEW_TRAP_HEAP_EXCEEDED, HEW_TRAP_INDEX_OUT_OF_BOUNDS,
     HEW_TRAP_INTEGER_OVERFLOW, HEW_TRAP_JOIN_BRANCH_FAILED, HEW_TRAP_MACHINE_DISPATCH_UNREACHABLE,
-    HEW_TRAP_MODULE_INIT_REGEX_FAILED, HEW_TRAP_SHIFT_OUT_OF_RANGE,
+    HEW_TRAP_METADATA_LIMIT, HEW_TRAP_MODULE_INIT_REGEX_FAILED, HEW_TRAP_SHIFT_OUT_OF_RANGE,
     HEW_TRAP_SIGNED_MIN_DIV_NEG_ONE, HEW_TRAP_STACK_OVERFLOW, HEW_TRAP_USER_PANIC,
     HEW_TRAP_WIRE_DECODE_FAILED,
 };
@@ -541,6 +541,8 @@ pub enum ExitReason {
     Failed,
     /// A turn's wait closed a cycle of actor waits that can never finish. (error code 217).
     ActorWaitCycle,
+    /// A `with` binding exceeded the metadata entry or encoded value limit. (error code 218).
+    MetadataLimit,
     /// Actor crashed with a hardware signal or via `hew_panic`. The raw
     /// signal number is preserved.
     Signal(i32),
@@ -577,6 +579,7 @@ impl ExitReason {
             ExitReason::StackOverflow => "StackOverflow",
             ExitReason::Failed => "Failed",
             ExitReason::ActorWaitCycle => "ActorWaitCycle",
+            ExitReason::MetadataLimit => "MetadataLimit",
             ExitReason::Signal(_) => "Signal",
             ExitReason::Normal => "Normal",
         }
@@ -606,6 +609,7 @@ impl ExitReason {
             HEW_TRAP_STACK_OVERFLOW => ExitReason::StackOverflow,
             HEW_TRAP_FAILED => ExitReason::Failed,
             HEW_TRAP_ACTOR_WAIT_CYCLE => ExitReason::ActorWaitCycle,
+            HEW_TRAP_METADATA_LIMIT => ExitReason::MetadataLimit,
             sig => ExitReason::Signal(sig),
         }
     }
@@ -638,6 +642,7 @@ impl ExitReason {
             | ExitReason::JoinBranchFailed
             | ExitReason::UserPanic
             | ExitReason::Failed
+            | ExitReason::MetadataLimit
             | ExitReason::Signal(_)
             | ExitReason::Normal => CrashKind::Crashed,
         }
@@ -743,6 +748,7 @@ mod crash_kind_projection_tests {
             HEW_TRAP_JOIN_BRANCH_FAILED,
             HEW_TRAP_USER_PANIC,
             HEW_TRAP_FAILED,
+            HEW_TRAP_METADATA_LIMIT,
         ] {
             assert_eq!(
                 CrashKind::tag_from_error_code(code),
@@ -784,6 +790,7 @@ mod crash_kind_projection_tests {
             ExitReason::UserPanic,
             ExitReason::StackOverflow,
             ExitReason::ActorWaitCycle,
+            ExitReason::MetadataLimit,
             ExitReason::Signal(-1),
             ExitReason::Normal,
         ];

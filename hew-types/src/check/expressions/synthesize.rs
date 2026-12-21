@@ -360,6 +360,13 @@ impl Checker {
                 ty
             }
 
+            Expr::With { bindings, body, .. } => {
+                self.check_metadata_bindings(bindings);
+                let outer = std::mem::replace(&mut self.in_metadata_scope, true);
+                let result = self.check_block(body, None);
+                self.in_metadata_scope = outer;
+                result
+            }
             Expr::Block(block) => self.check_block(block, None),
 
             Expr::If {

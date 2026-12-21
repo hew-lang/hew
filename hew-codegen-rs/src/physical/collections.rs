@@ -14,7 +14,7 @@ pub(super) fn vector_header_type<'ctx>(
 impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// The invocation that owns managed storage charged by this body: its
     /// coroutine frame's, a loop chunk's caller's, or none in a plain body.
-    fn invocation_state(&self) -> PointerValue<'ctx> {
+    pub(super) fn invocation_state(&self) -> PointerValue<'ctx> {
         self.frame.as_ref().map_or_else(
             || {
                 self.chunk_invocation

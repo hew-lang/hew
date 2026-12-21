@@ -239,6 +239,11 @@
     "keywords": {
       "patterns": [
         {
+          "comment": "Retired keywords (generated): reserved, with a migration diagnostic",
+          "name": "invalid.removed.hew",
+          "match": "\\b(race|simple_one_for_one)\\b"
+        },
+        {
           "comment": "The contextual record field modifier before a field name and colon.",
           "name": "storage.modifier.private.hew",
           "match": "\\bprivate\\b(?=[ \\t]+[A-Za-z_][A-Za-z0-9_]*[ \\t]*:)"
@@ -278,7 +283,7 @@
         {
           "comment": "Control flow",
           "name": "keyword.control.hew",
-          "match": "\\b(after|await|break|continue|defer|else|for|if|in|loop|match|return|scope|select|while|yield)\\b"
+          "match": "\\b(after|await|break|continue|defer|else|for|if|in|loop|match|return|scope|select|while|with|yield)\\b"
         },
         {
           "comment": "Declarations",
@@ -298,7 +303,7 @@
         {
           "comment": "Supervisor strategy and overflow policy values",
           "name": "constant.language.strategy.hew",
-          "match": "\\b(one_for_all|one_for_one|permanent|rest_for_one|simple_one_for_one|temporary|transient)\\b"
+          "match": "\\b(one_for_all|one_for_one|permanent|rest_for_one|temporary|transient)\\b"
         },
         {
           "comment": "Wire protocol keywords",
@@ -313,7 +318,7 @@
         {
           "comment": "Other keywords",
           "name": "keyword.other.hew",
-          "match": "\\b(dyn|is|race|unsafe)\\b"
+          "match": "\\b(dyn|is|unsafe)\\b"
         },
         {
           "comment": "Boolean literals",

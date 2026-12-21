@@ -61,6 +61,7 @@ import {
   stringValue,
   toJsonValue,
   type VmValue,
+  type DeliveryContext,
   type RcOwner,
 } from "../values.js";
 import { DEFAULT_RELEASE_ORDER } from "./instructions.generated.js";
@@ -205,6 +206,8 @@ const MAX_FRAME_DEPTH = 20_000;
 type WaitOwner = ActorInstance | { readonly identity: 0n };
 
 interface FrameContext {
+  incoming?: DeliveryContext;
+  activeTrace?: DeliveryContext["trace"];
   stage?: number;
   periodic?: boolean;
   /** Set when the context's first frame is activated. */
@@ -297,6 +300,7 @@ interface DeliveryTimer extends ActorTimer {
 }
 
 interface ActorMessage {
+  delivery: DeliveryContext;
   managedLease?: ManagedLease;
   timer?: DeliveryTimer;
   requestDeadline?: number;
@@ -897,6 +901,7 @@ class ExecutorV1 {
   private readonly tasks = new Map<string, TaskEntry>();
   private completedTasks = 0;
   private actorIdentity = 0n;
+  private spanIdentity = 0n;
   private arenaIdentity = 0n;
   private nextObservationId = 0n;
   private readonly monitorByRef = new Map<bigint, string>();
@@ -2727,6 +2732,7 @@ class ExecutorV1 {
           id: task.id,
           actor: act.context.actor,
           task: true,
+          activeTrace: act.context.activeTrace,
           stage: act.context.stage,
           turn: task.turn,
           retainsTransferableFrame:
@@ -3114,10 +3120,20 @@ class ExecutorV1 {
             );
             return;
           }
-          case "context_trace_span":
-            // The sandbox installs no external tracing span in actor turns.
-            this.completeShim(act, term, { kind: "i64", value: 0n });
+          case "context_trace_span": {
+            // As on native targets, only the reader projects a receiving
+            // span. The non-zero identifier space wraps past zero.
+            const span = act.context.activeTrace?.spanId ?? 0n;
+            const actor = act.context.actor;
+            this.completeShim(act, term, {
+              kind: "i64",
+              value:
+                actor && span !== 0n
+                  ? ((span - 1n + actor.identity) % 0xffff_ffff_ffff_ffffn) + 1n
+                  : span,
+            });
             return;
+          }
           case "process_exit": {
             // `exit(code)` ends the run at once: no stop order, no hooks.
             const code = this.boundary(act, term.args[0]!);
@@ -3151,6 +3167,34 @@ class ExecutorV1 {
               code?.kind === "i64" ? code.value : 0n,
             );
             this.completeShim(act, term, UNIT);
+            return;
+          }
+          case "actor_trace": {
+            const trace = act.context.incoming?.trace;
+            const shape = term.aggregate_result_shape;
+            if (!trace || shape == null)
+              throw new Error("missing incoming trace or record shape");
+            const row = this.pkg.aggregates[shape]!;
+            const word = (value: bigint): VmValue => ({ kind: "i64", value });
+            const identifier = (index: number, value: VmValue): VmValue => ({
+              kind: "record",
+              typeId: row.fields[index]!,
+              fields: [value],
+            });
+            this.completeShim(act, term, {
+              kind: "record",
+              typeId: row.name,
+              shape,
+              fields: [
+                identifier(0, {
+                  kind: "record",
+                  typeId: "",
+                  fields: [word(trace.traceIdHi), word(trace.traceIdLo)],
+                }),
+                identifier(1, word(trace.spanId)),
+                identifier(2, word(trace.parentSpanId)),
+              ],
+            });
             return;
           }
           case "actor_caller": {
@@ -3387,6 +3431,8 @@ class ExecutorV1 {
             args[0]!,
             this.options[CODEC_REGISTRATION.bridge],
             this.options.propertyInput ?? [],
+            act.context.incoming,
+            args[1],
           ),
         );
         return;
@@ -3962,6 +4008,8 @@ class ExecutorV1 {
       if (step.done) {
         this.completeShim(act, term, step.value);
         resume();
+      } else if (step.value.kind === "trap") {
+        fail(step.value);
       } else if (step.value.kind === "fault") {
         fail({ kind: "panic", message: step.value.message });
       } else if (step.value.kind === "release") {
@@ -5081,6 +5129,7 @@ class ExecutorV1 {
         const cancelRequest = this.ask(
           protocol,
           inputs,
+          term.inputs,
           (value, error, closeFault, reply, actorFault) => {
             if (!closeFault && !this.replyFits(act.context.actor, reply)) {
               const fault: Fault = { kind: "trap", trap: "heap_exceeded" };
@@ -6688,6 +6737,8 @@ class ExecutorV1 {
       actor,
       task: invoker?.context.task,
       copySteps: invoker?.context.copySteps,
+      incoming: invoker?.context.incoming,
+      activeTrace: invoker?.context.activeTrace,
       stage: invoker?.context.stage,
       retainsTransferableFrame:
         !!retainedBy?.context.generator ||
@@ -7030,6 +7081,28 @@ class ExecutorV1 {
     return actor;
   }
 
+  // Replay allocates identifiers only for sends without a parent.
+  private nextRoot(): DeliveryContext["trace"] {
+    const spanId = ++this.spanIdentity;
+    return {
+      traceIdHi: BigInt(this.trace.replay.seed),
+      traceIdLo: spanId,
+      spanId,
+      parentSpanId: 0n,
+    };
+  }
+
+  private captureDelivery(
+    context: FrameContext,
+    snapshot?: VmValue,
+  ): DeliveryContext {
+    return {
+      trace: context.activeTrace ?? this.nextRoot(),
+      metadata:
+        snapshot?.kind === "vector" ? snapshot.storage?.metadata : undefined,
+    };
+  }
+
   private actorCall(
     act: Activation,
     term: Extract<TermV1, { op: "actor.call" }>,
@@ -7303,6 +7376,7 @@ class ExecutorV1 {
           );
           return;
         }
+        const delivery = this.captureDelivery(act.context, args[5]!);
         let phase: "scheduled" | "fired" | "started" | "cancelled" | "overdue" =
           "scheduled";
         let pending: VmValue | null = payload;
@@ -7379,6 +7453,7 @@ class ExecutorV1 {
             handler,
             payload.fields,
             operation.policy,
+            delivery,
           );
         });
         // A request cancels everything future-dated, including what an
@@ -7393,6 +7468,8 @@ class ExecutorV1 {
         return;
       }
       case "stream_start": {
+        // First pull can happen after the lexical scope and its frame have ended.
+        const delivery = this.captureDelivery(act.context, args[2]);
         const [target, payload] = args;
         const fields = fieldsOf(payload!);
         this.prepareStreamResult(
@@ -7490,6 +7567,7 @@ class ExecutorV1 {
             }
             this.pipes.submitted(sink);
             actor.mailbox.push({
+              delivery,
               managedLease,
               caller,
               handler,
@@ -7534,6 +7612,7 @@ class ExecutorV1 {
         const cancelRequest = this.ask(
           operation.protocol,
           args,
+          term.args,
           (value, error, closeFault, root, actorFault) => {
             task.actorFault = actorFault;
             const reply = this.managedCompletion(task, value, error, root);
@@ -7608,6 +7687,11 @@ class ExecutorV1 {
           throw new Error("invalid message description");
         const shapes = term.submission_shapes;
         if (!shapes) throw new Error("submission lacks its result shapes");
+        // A returned message carries the original context through readdressing.
+        const delivery = (payload.delivery ??= this.captureDelivery(
+          act.context,
+          request.fields[3],
+        ));
         const accepted = (discarded: boolean) =>
           this.variant(term.result_shape, "ResultOk", [
             this.variant(
@@ -7664,6 +7748,7 @@ class ExecutorV1 {
           );
           if (!handler) throw new Error("submission names no actor handler");
           const message: ActorMessage = {
+            delivery,
             caller,
             handler,
             payload: payload.fields,
@@ -8082,6 +8167,7 @@ class ExecutorV1 {
   private ask(
     protocol: ActorProtocol,
     inputs: VmValue[],
+    operands: readonly { decision: string }[],
     complete: (
       value: VmValue | null,
       error: string | null,
@@ -8147,7 +8233,22 @@ class ExecutorV1 {
       } else drained?.(null);
     };
     const target = inputs[0]!;
-    const payload = protocol.sealed ? fieldsOf(inputs[1]!) : inputs.slice(1);
+    // Earlier v1 packages borrow only the target. Every payload argument
+    // moves, so a trailing borrow unambiguously identifies the snapshot.
+    const hasSnapshot =
+      operands.length > 1 &&
+      operands[operands.length - 1]!.decision === "borrow";
+    const payload = protocol.sealed
+      ? fieldsOf(inputs[1]!)
+      : inputs.slice(1, hasSnapshot ? -1 : undefined);
+    const delivery =
+      protocol.sealed && inputs[1]?.kind === "record"
+        ? inputs[1].delivery
+        : this.captureDelivery(
+            sender.context,
+            hasSnapshot ? inputs[inputs.length - 1] : undefined,
+          );
+    if (!delivery) throw new Error("sealed request lost its delivery context");
     let closed = false;
     let closeFault: Fault | null = null;
     const closeWaiters: Array<(fault: Fault | null) => void> = [];
@@ -8197,6 +8298,7 @@ class ExecutorV1 {
       });
       const requestOwner: VmValue = {
         kind: "record",
+        delivery,
         typeId: "",
         fields: payload,
       };
@@ -8205,6 +8307,9 @@ class ExecutorV1 {
         target,
         { kind: "i64", value: BigInt(protocol.message) },
         request,
+        // The opaque owner retains the context. Only native submissions
+        // serialize the snapshot into the recovery record's fourth field.
+        bytesValue([]),
       ]);
       finish(
         record(shapes.failure, [this.variant(shapes.reason, reason), message]),
@@ -8264,6 +8369,7 @@ class ExecutorV1 {
       for (const lease of sender.managedInputs.splice(0)) lease.release();
       receiver = actor;
       message = {
+        delivery,
         managedLease,
         caller,
         handler,
@@ -8532,8 +8638,10 @@ class ExecutorV1 {
     handler: ActorMessage["handler"],
     payload: VmValue[],
     policy: SendPolicy,
+    delivery: DeliveryContext = { trace: this.nextRoot() },
   ): void {
     const message: ActorMessage = {
+      delivery,
       timer,
       caller: { kind: "Timer" },
       handler,
@@ -9099,6 +9207,8 @@ class ExecutorV1 {
           id: actor.id,
           actor,
           caller: message.caller,
+          incoming: message.delivery,
+          activeTrace: message.delivery.trace,
           stage: message.handler.stage ?? 1,
           periodic: message.timer?.periodic === true,
           requestDeadline: message.requestDeadline,
@@ -12180,6 +12290,7 @@ const TRAP_FAULT_CODES = {
   vector_bounds: HEW_TRAP_CODES.IndexOutOfBounds,
   heap_exceeded: HEW_TRAP_CODES.HeapExceeded,
   stack_overflow: HEW_TRAP_CODES.StackOverflow,
+  metadata_limit: HEW_TRAP_CODES.MetadataLimit,
 } satisfies Record<Exclude<TrapName, "actor_refused">, HewTrapCode>;
 
 function faultApplicationMessage(fault: Fault): string | undefined {
@@ -12536,6 +12647,8 @@ function trapMessage(trap: TrapName): string {
       return "actor heap limit exceeded";
     case "stack_overflow":
       return "stack overflow";
+    case "metadata_limit":
+      return "metadata limit exceeded";
   }
 }
 

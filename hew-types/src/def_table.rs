@@ -449,6 +449,10 @@ pub enum KnownDecl {
     SourceLocation,
     ActorId,
     Caller,
+    TraceId,
+    SpanId,
+    TraceContext,
+    MetaKey,
     Call,
     Outcome,
     PeerSession,
@@ -486,7 +490,7 @@ pub enum KnownDecl {
 }
 
 impl KnownDecl {
-    pub const ALL: [Self; 56] = [
+    pub const ALL: [Self; 60] = [
         Self::ActorError,
         Self::StartError,
         Self::OffloadError,
@@ -509,6 +513,10 @@ impl KnownDecl {
         Self::SourceLocation,
         Self::ActorId,
         Self::Caller,
+        Self::TraceId,
+        Self::SpanId,
+        Self::TraceContext,
+        Self::MetaKey,
         Self::Call,
         Self::Outcome,
         Self::PeerSession,
@@ -574,6 +582,10 @@ impl KnownDecl {
             Self::LinkPartition => "std.link_monitor.LinkPartition",
             Self::ActorId => "std.builtins.ActorId",
             Self::Caller => "std.builtins.Caller",
+            Self::TraceId => "std.builtins.TraceId",
+            Self::SpanId => "std.builtins.SpanId",
+            Self::TraceContext => "std.builtins.TraceContext",
+            Self::MetaKey => "std.builtins.MetaKey",
             Self::Call => "std.builtins.Call",
             Self::Outcome => "std.builtins.Outcome",
             Self::PeerSession => "std.net.PeerSession",

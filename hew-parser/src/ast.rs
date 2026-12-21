@@ -500,6 +500,13 @@ impl CallArg {
     }
 }
 
+/// A metadata constant path and the expression evaluated for it at scope entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MetaBinding {
+    pub key: Spanned<Expr>,
+    pub value: Spanned<Expr>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Expr {
     /// A left-associative run of binary operators at one precedence level:
@@ -606,6 +613,11 @@ pub enum Expr {
         params: Vec<LambdaParam>,
         return_type: Option<Spanned<TypeExpr>>,
         body: Box<Spanned<Expr>>,
+    },
+    /// `with (KEY: value, ...) { ... }`.
+    With {
+        bindings: Vec<MetaBinding>,
+        body: Block,
     },
     /// A smaller lexical lifetime boundary for child tasks: `scope { ... }`.
     Scope {

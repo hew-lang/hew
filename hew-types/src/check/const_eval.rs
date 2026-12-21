@@ -271,6 +271,7 @@ fn eval_inner_inner(
         | Expr::Lambda { .. }
         | Expr::Spawn { .. }
         | Expr::SpawnLambdaActor { .. }
+        | Expr::With { .. }
         | Expr::Scope { .. }
         | Expr::ForkChild { .. }
         | Expr::ForkBlock { .. }

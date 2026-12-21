@@ -182,6 +182,13 @@ fn expression_inner(
             facts.aliases.clear();
         }
         Expr::Literal(_) => {}
+        Expr::With { bindings, body, .. } => {
+            for binding in bindings {
+                expression(ctx, levels, &binding.value, facts, out);
+            }
+            block(ctx, levels, body, facts, out);
+            facts.aliases.clear();
+        }
         Expr::Block(body) | Expr::Scope { body } => {
             // Local shadowing and resource destruction change bindings/counts.
             // Check the nested block with current facts, then forget them.

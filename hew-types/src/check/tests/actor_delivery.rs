@@ -255,7 +255,8 @@ fn actor_delivery_sealing_does_not_capture_user_record_names() {
 fn actor_delivery_seals_message_destructuring_and_construction() {
     for body in [
         "let { payload, .. } = m;",
-        "let forged = Message { target: worker, message_id: 999, payload: 1 };",
+        "let leaked = m.metadata;",
+        "let forged = Message { target: worker, message_id: 999, payload: 1, metadata: bytes.new() };",
     ] {
         let source = format!(
             "actor Worker {{ receive fn process(value: i64) {{}} }} \
@@ -1493,4 +1494,143 @@ actor Worker {
 fn main() {}
 ";
     assert_interceptor_waits(source, &["pair()", "delayed()", "delayed().again()"]);
+}
+
+#[test]
+fn trace_identifiers_are_opaque_and_context_fields_are_read_only() {
+    for body in [
+        "let _ = t.trace_id.value;",
+        "let _ = t.span_id.value;",
+        "let _ = TraceId { value: (0, 0) };",
+        "let _ = SpanId { value: 0 };",
+        "let _ = TraceContext { trace_id: t.trace_id, span_id: t.span_id, parent_span_id: t.span_id };",
+        "t.span_id = t.parent_span_id;",
+        "t.trace_id = t.trace_id;",
+        "t.parent_span_id = t.span_id;",
+    ] {
+        let output = check_source(&format!("fn edit(var t: TraceContext) {{ {body} }} fn main() {{}}"));
+        assert!(output.errors.iter().any(|e| matches!(e.kind, TypeErrorKind::TraceContext)), "{body} {:#?}", output.errors);
+    }
+    for field in ["trace_id_hi", "trace_id_lo"] {
+        let output = check_source(&format!(
+            "fn read(t: TraceContext) {{ let _ = t.{field}; }} fn main() {{}}"
+        ));
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|e| e.kind.as_kind_str() == "E_UNDEFINED_FIELD"),
+            "{field} {:#?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn metadata_scope_resolves_same_typed_keys_and_infers_lookup() {
+    let output = check_source(
+        r#"
+        const TENANT: MetaKey<i64> = MetaKey.new();
+        const REGION: MetaKey<i64> = MetaKey.new();
+        actor Worker {
+            #[intercept]
+            fn guard(call: Call<Self>) -> Outcome<Self> {
+                let time_left: Option<duration> = deadline_remaining();
+                let tenant: Option<i64> = call.meta(TENANT);
+                let region: Option<i64> = call.meta(REGION);
+                call.proceed()
+            }
+            receive fn value() -> i64 { 1 }
+        }
+        fn main() {
+            let worker = spawn Worker;
+            let n: i64 = with (TENANT: 2, REGION: 3) {
+                with (TENANT: 4) { worker.value().expect("reply") }
+            };
+        }"#,
+    );
+    assert!(output.errors.is_empty(), "{:#?}", output.errors);
+}
+
+#[test]
+fn metadata_disallows_local_keys_duplicates_and_wrong_schemas() {
+    for (source, expected) in [
+        (
+            r#"fn main() { let k = "tenant"; with (k: 1) {} ; }"#,
+            "E_META_KEY",
+        ),
+        ("fn main() { let key = MetaKey.new(); }", "E_META_KEY"),
+        ("fn main() { let key = MetaKey<i64> {}; }", "E_META_KEY"),
+        (
+            "fn main() { let key: MetaKey<i64> = MetaKey {}; }",
+            "E_META_KEY",
+        ),
+        (
+            "fn key() -> MetaKey<i64> { MetaKey {} } fn main() {}",
+            "E_META_KEY",
+        ),
+        (
+            "fn take(k: MetaKey<i64>) {} fn main() { take(MetaKey<i64> {}); }",
+            "E_META_KEY",
+        ),
+        (
+            "const GROUP: (MetaKey<i64>, i64) = (MetaKey {}, 1); fn main() {}",
+            "E_META_KEY",
+        ),
+        (
+            "const KEY: MetaKey<i64> = MetaKey.new(0); fn main() {}",
+            "E_META_KEY",
+        ),
+        (
+            "const KEY: MetaKey<i64> = MetaKey.new(); fn main() { with (KEY: 1, KEY: 2) {}; }",
+            "E_META_DUPLICATE",
+        ),
+        (
+            r#"const KEY: MetaKey<i64> = MetaKey.new(); fn main() { with (KEY: "tenant") {}; }"#,
+            "E_TYPE_MISMATCH",
+        ),
+        (
+            "type Untagged { id: i64; } const KEY: MetaKey<Untagged> = MetaKey.new(); fn main() {}",
+            "E_META_SCHEMA",
+        ),
+    ] {
+        let output = check_source(source);
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|e| e.kind.as_kind_str() == expected),
+            "{source} {:#?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn metadata_identity_separates_declarations_from_wire_schemas() {
+    let key = |source: &str| {
+        let output = check_source(source);
+        assert!(output.errors.is_empty(), "{:#?}", output.errors);
+        *output.metadata_keys.values().next().unwrap()
+    };
+    let first = key("const ONE: MetaKey<i64> = MetaKey.new(); fn main() {}");
+    let second = key("const TWO: MetaKey<i64> = MetaKey.new(); fn main() {}");
+    let changed = key("const ONE: MetaKey<string> = MetaKey.new(); fn main() {}");
+    assert_eq!(first.identity, changed.identity);
+    assert_ne!(first.schema, changed.schema);
+    assert_ne!(first.identity, second.identity);
+    assert_eq!(first.schema, second.schema);
+}
+
+#[test]
+fn metadata_wire_schema_tracks_tags_and_payloads() {
+    let schema = |field: &str| {
+        let output = check_source(&format!("#[wire] type Region {{ {field}; }} const KEY: MetaKey<Region> = MetaKey.new(); fn main() {{}}"));
+        assert!(output.errors.is_empty(), "{:#?}", output.errors);
+        output.metadata_keys.values().next().unwrap().schema
+    };
+    let initial = schema("number: i64 @1");
+    assert_eq!(initial, schema("id: i64 @1"));
+    assert_ne!(initial, schema("number: i64 @2"));
+    assert_ne!(initial, schema("number: string @1"));
 }

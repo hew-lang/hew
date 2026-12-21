@@ -4139,6 +4139,7 @@ impl<'a> Formatter<'a> {
             | Expr::Lambda { .. }
             | Expr::Spawn { .. }
             | Expr::SpawnLambdaActor { .. }
+            | Expr::With { .. }
             | Expr::Scope { .. }
             | Expr::ForkChild { .. }
             | Expr::ForkBlock { .. }
@@ -4654,6 +4655,7 @@ impl<'a> Formatter<'a> {
                     | hew_lexer::Token::Match
                     | hew_lexer::Token::Unsafe
                     | hew_lexer::Token::Select
+                    | hew_lexer::Token::With
                     | hew_lexer::Token::Scope
                     | hew_lexer::Token::Fork
             )
@@ -5255,6 +5257,17 @@ impl<'a> Formatter<'a> {
                 }
                 self.write(" ");
                 self.format_expr(body);
+            }
+            Expr::With { bindings, body } => {
+                self.write("with ");
+                let bounds = self.params_list(expr.1.start);
+                self.delimited_list("(", ")", bindings, bounds, false, true, |f, binding| {
+                    f.format_expr(&binding.key);
+                    f.write_token(": ", |t| matches!(t, hew_lexer::Token::Colon));
+                    f.format_expr(&binding.value);
+                });
+                self.write(" ");
+                self.format_block(body, self.source.len());
             }
             Expr::Scope { body } => {
                 self.write("scope ");
@@ -6755,7 +6768,7 @@ fn drain(consume var c: Conn) -> i32 {
     fn preserves_trait_consuming_self_and_consume_param() {
         let src = "\
 trait Fluent {
-    fn with(consume self, consume child: Child) -> Self;
+    fn with_child(consume self, consume child: Child) -> Self;
 }
 ";
         let formatted = roundtrip(src);

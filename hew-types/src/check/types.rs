@@ -475,6 +475,7 @@ pub struct TypeCheckOutput {
     /// Evaluated module constants, keyed by declaration `DefId` and evaluated
     /// once by the checker in dependency order with sealed types.
     pub typed_constants: HashMap<crate::DefId, crate::compile_time::TypedConstant>,
+    pub metadata_keys: HashMap<crate::DefId, crate::actor_delivery::MetaKey>,
     /// Ordinary checked program produced by machine normalization, when present.
     pub normalized_program: Option<std::sync::Arc<super::machine_normalize::NormalizedProgram>>,
     pub select_sources: HashMap<SpanKey, Vec<CheckedSelectSource>>,
@@ -2489,6 +2490,10 @@ pub struct Codec {
 pub enum CodecDirection {
     Encode,
     Decode,
+    /// Encode into the outgoing lexical metadata scope.
+    MetaSet(crate::actor_delivery::MetaKey),
+    /// Decode a key from the sealed incoming delivery.
+    MetaGet(crate::actor_delivery::MetaKey),
     /// Read one runner-supplied property argument through the typed decode walk.
     TestInput,
 }
@@ -2496,7 +2501,40 @@ pub enum CodecDirection {
 impl Codec {
     #[must_use]
     pub fn is_serialize(self) -> bool {
-        self.direction == CodecDirection::Encode
+        matches!(
+            self.direction,
+            CodecDirection::Encode | CodecDirection::MetaSet(_)
+        )
+    }
+
+    /// The same boundary is verified before and after physical lowering.
+    #[must_use]
+    pub fn accepts_input(self, root: &crate::ResolvedTy, input: &crate::ResolvedTy) -> bool {
+        match self.direction {
+            CodecDirection::MetaGet(_) => {
+                self.format == CodecFormat::Cbor
+                    && matches!(input, ResolvedTy::Named { head, .. } if *head == crate::KnownDecl::Call.head())
+            }
+            CodecDirection::MetaSet(_) => self.format == CodecFormat::Cbor && root == input,
+            CodecDirection::Encode => root == input,
+            _ => self.document_ty() == *input,
+        }
+    }
+
+    #[must_use]
+    pub fn accepts_output(self, root: &crate::ResolvedTy, output: &crate::ResolvedTy) -> bool {
+        use crate::TypeHead;
+        match self.direction {
+            CodecDirection::MetaGet(_) => {
+                *output == ResolvedTy::named_builtin(BuiltinType::Option, vec![root.clone()])
+            }
+            CodecDirection::MetaSet(_) => *output == ResolvedTy::Bytes,
+            CodecDirection::Encode => self.document_ty() == *output,
+            CodecDirection::TestInput => root == output,
+            CodecDirection::Decode => {
+                matches!(output, ResolvedTy::Named { head: TypeHead::Builtin(BuiltinType::Result), args, .. } if args.first() == Some(root))
+            }
+        }
     }
 
     /// The document type: `string` for text formats, `bytes` otherwise.
@@ -4700,6 +4738,8 @@ pub struct Checker {
     pub(super) source_constants: HashMap<crate::DefId, Ty>,
     /// Evaluated module constants, keyed by declaration `DefId`.
     pub(super) typed_constants: HashMap<crate::DefId, crate::compile_time::TypedConstant>,
+    pub(super) in_metadata_scope: bool,
+    pub(super) metadata_keys: HashMap<crate::DefId, crate::actor_delivery::MetaKey>,
     /// Initializers awaiting type inference or a dependency's value.
     /// Insertion order preserves the dependency walk.
     pub(super) deferred_constants:
@@ -5186,6 +5226,8 @@ impl Checker {
             open_literals: Vec::new(),
             source_constants: HashMap::new(),
             typed_constants: HashMap::new(),
+            in_metadata_scope: false,
+            metadata_keys: HashMap::new(),
             deferred_constants: indexmap::IndexMap::new(),
             deferred_set_sizes: Vec::new(),
             evaluating_constants: Vec::new(),

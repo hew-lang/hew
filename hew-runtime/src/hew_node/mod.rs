@@ -2438,6 +2438,7 @@ pub unsafe extern "C" fn hew_node_lookup_location(
 /// A decoded inbound request wrapper this node owns until an actor accepts
 /// it. Every path that does not deliver it releases its fields.
 struct InboundRequest {
+    delivery: crate::call_metadata::DeliveryContext,
     wrapper: *mut c_void,
     size: usize,
     drop: crate::xnode_serial::DropThunk,
@@ -2447,13 +2448,21 @@ struct InboundRequest {
 impl InboundRequest {
     /// # Safety
     /// `codec` is a registered request codec for the frame's target member.
-    unsafe fn decode(codec: crate::xnode_serial::ThunkPair, payload: &[u8]) -> Option<Self> {
+    unsafe fn decode(
+        codec: crate::xnode_serial::ThunkPair,
+        payload: &[u8],
+        delivery: crate::call_metadata::DeliveryContext,
+    ) -> Option<Self> {
+        if !delivery.metadata.compatible() {
+            return None;
+        }
         let drop = codec.drop?;
         let mut size = 0;
         // SAFETY: the codec borrows the frame bytes for this synchronous decode.
         let wrapper =
             unsafe { (codec.deserialize)(payload.as_ptr(), payload.len(), &raw mut size) };
         (!wrapper.is_null()).then_some(Self {
+            delivery,
             wrapper,
             size,
             drop,
@@ -2499,6 +2508,7 @@ impl InboundRequest {
                 crate::platform::host_io::RemoteAdmissionSlot::from_native(Some(admission)),
                 self.codec.layout,
                 reply.map_or(ptr::null(), |reply| reply.layout),
+                std::mem::take(&mut self.delivery),
             )
         }
     }

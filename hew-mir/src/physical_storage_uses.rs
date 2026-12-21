@@ -180,6 +180,7 @@ pub(super) fn terminator_effects(
             defined.extend(committed);
         }
         PhysicalTerminator::ActorAsk { args, result, .. }
+        | PhysicalTerminator::WireCodec { args, result, .. }
         | PhysicalTerminator::NativeIo { args, result, .. }
         | PhysicalTerminator::SemaphoreAcquire { args, result, .. }
         | PhysicalTerminator::ServiceAcquire { args, result, .. }
@@ -257,10 +258,6 @@ pub(super) fn terminator_effects(
             defined.extend(result);
             used.extend(handback);
             defined.extend(handback);
-        }
-        PhysicalTerminator::WireCodec { input, result, .. } => {
-            used.extend([source(input), *result]);
-            defined.insert(*result);
         }
         PhysicalTerminator::IndirectCall {
             callee,

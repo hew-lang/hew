@@ -291,6 +291,9 @@ pub enum TrapName {
     /// than the VM's frame limit, never named by an emitted package.
     #[serde(rename = "stack_overflow")]
     StackOverflow,
+    /// Raised when a metadata binding would exceed the delivery limits.
+    #[serde(rename = "metadata_limit")]
+    MetadataLimit,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
@@ -850,6 +853,8 @@ pub enum TermKind {
         codec: u32,
         format: u32,
         direction: CodecDirection,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata: Option<(String, String, Option<u32>)>,
         decoded: Option<DecodedCodec>,
         callbacks: BTreeMap<String, Vec<u32>>,
     },

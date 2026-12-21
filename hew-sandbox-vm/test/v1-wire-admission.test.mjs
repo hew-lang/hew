@@ -222,6 +222,48 @@ test("missing codec bridge rejects before output; a supplied bridge executes the
   assert.equal(calls, 0);
 });
 
+test("one metadata declaration requires a consistent schema across codec sites", async () => {
+  const bytecode = bridgePackage(
+    {
+      op: "wire.codec",
+      codec: 0,
+      format: 0,
+      direction: "encode",
+      metadata: ["1234", "9876", null],
+      decoded: null,
+      callbacks: {},
+      args: [{ value: 1, decision: "borrow" }, { value: 4, decision: "borrow" }],
+    },
+    [{ op: "const.bytes", dst: 4, bytes: 0 }, { op: "const.unit", dst: 1 }],
+    {
+      bytes: [[]],
+      codecs: [
+        JSON.stringify({
+          root: 0,
+          nodes: ["Unit"],
+          names: [""],
+          aggregates: [null],
+          variants: [null],
+          grouped_payloads: [false],
+        }),
+      ],
+    },
+  );
+  const blocks = bytecode.functions[0].blocks;
+  const second = structuredClone(blocks[1].term);
+  second.result.value = 3;
+  second.normal.to = 3;
+  blocks[2].id = 3;
+  blocks.splice(2, 0, { id: 2, params: [], ops: [], term: second });
+  const options = {
+    codecBridge: () => JSON.stringify({ ok: true, value: [246] }),
+  };
+  const trace = await runBytecode(bytecode, options);
+  assert.equal(trace.result, "ok", JSON.stringify(trace.final_state));
+  second.metadata[1] = "9877";
+  await assertBeforeOutput(bytecode, "invalid_package", options);
+});
+
 test("missing calendar bridge rejects before output and the supplied bridge receives the call", async () => {
   const bytecode = bridgePackage(
     {

@@ -192,6 +192,26 @@ fn compiled_node_binary() -> &'static Path {
     NODE_BINARY.get_or_init(|| compile_node("dist_node"))
 }
 
+#[test]
+fn another_optimization_level_keeps_the_first_fixture_executable() {
+    require_codegen();
+    let compile = |level: &str| {
+        support::distributed::compiled_fixture(
+            &hew_binary(),
+            "service_client",
+            &["--opt-level", level],
+            DIST_NODE_COMPILE_TIMEOUT,
+            |_| {},
+        )
+    };
+    // A scenario can pause after resolving its path while a second
+    // process publishes another build. Reproduce that order directly.
+    let first = compile("0");
+    let second = compile("2");
+    assert_ne!(first, second);
+    assert!(first.is_file() && second.is_file());
+}
+
 fn compile_node(name: &str) -> PathBuf {
     // An explicit compiler carries its own staged runtime; leave
     // those products intact for the caller's qualification.
@@ -1560,7 +1580,30 @@ fn remote_deadlines_timeout_callers_and_preserve_claimed_handlers() {
 #[test]
 fn interceptor_delivery_preserves_remote_admission_and_trap_stages() {
     let stdout = run_two_process_scenario("interceptor_delivery");
+    let identifiers = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("TRACE "))
+        .expect("remote trace identifiers");
+    let parts: Vec<_> = identifiers.split_whitespace().collect();
+    let [trace, span, parent, receiving] = parts.as_slice() else {
+        panic!("missing trace, span, parent or receiving span in {identifiers}");
+    };
+    for (id, width) in [(trace, 32), (span, 16)] {
+        assert_eq!(id.len(), width, "{identifiers}");
+        assert!(
+            id.bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            "{identifiers}"
+        );
+        assert!(id.bytes().any(|c| c != b'0'), "{identifiers}");
+    }
+    assert_eq!(*parent, "0000000000000000");
+    let receiving = receiving.parse::<u64>().unwrap();
+    assert_ne!(receiving, 0);
+    assert_ne!(u64::from_str_radix(span, 16).unwrap(), receiving);
     for expected in [
+        "PASS interceptor_delivery binding limit",
+        "PASS interceptor_delivery typed metadata",
         "PASS interceptor_delivery acknowledged backpressure retry",
         "PASS interceptor_delivery before inside after",
     ] {

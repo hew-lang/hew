@@ -249,6 +249,15 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ok_or_else(|| {
                 CodegenError::FailClosed("completion lacks its receive member".into())
             })?;
+        // Retried requests already own a sealed envelope and its metadata.
+        let (args, metadata) = if sealed || !matches!(args, [_, .., ArgumentTransfer::Borrow(_)]) {
+            (
+                args,
+                self.ctx.ptr_type(AddressSpace::default()).const_null(),
+            )
+        } else {
+            self.split_actor_metadata(args)?
+        };
         let sources = args
             .iter()
             .enumerate()
@@ -440,7 +449,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &handler.return_ty,
         )?);
         types.push(ptr.into());
-        let stamp = self.sender_stamp()?;
+        let stamp = self.sender_stamp(metadata)?;
         arguments.lend(stamp);
         types.push(ptr.into());
         let dispatch = self
@@ -749,6 +758,18 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     .const_int(u64::from(message), false)
                     .into(),
                 payload,
+                llvm_type(
+                    self.ctx,
+                    &self
+                        .module
+                        .target
+                        .layout(&ResolvedTy::Bytes)
+                        .ok_or_else(|| {
+                            CodegenError::FailClosed("message metadata lacks bytes layout".into())
+                        })?
+                        .repr,
+                )?
+                .const_zero(),
             ],
         )?;
         let reason_ty = ResolvedTy::from_ty(&hew_types::Ty::send_error())

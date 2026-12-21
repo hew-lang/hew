@@ -116,6 +116,12 @@ fn members<T, U>(
     Ok(result)
 }
 
+fn clear_labels<T>(members: &mut [Member<T>]) {
+    for member in members {
+        member.label.clear();
+    }
+}
+
 fn portable(defs: &DefTable, payloads: &Payloads, ty: &crate::Ty) -> crate::Ty {
     let mut ty = ty.map_children_pub(&|child| portable(defs, payloads, child));
     if let crate::Ty::Named {
@@ -175,6 +181,56 @@ impl TypeFactService {
     pub fn service_operation(
         &self,
         handler: &crate::ActorHandlerDescriptor,
+        arguments: &[ResolvedTy],
+        request: &[ResolvedTy],
+        reply: &ResolvedTy,
+        width: PointerWidth,
+        payloads: &Payloads,
+    ) -> Result<Contract, String> {
+        self.wire_operation(
+            (&handler.wire_declaration, handler.declared_failure),
+            arguments,
+            request,
+            reply,
+            width,
+            payloads,
+        )
+    }
+
+    /// Metadata uses the same portable graph and reachability rules as a
+    /// service reply, with a fixed operation independent of the key name.
+    pub(crate) fn metadata_contract(
+        &self,
+        value: &ResolvedTy,
+        width: PointerWidth,
+    ) -> Result<Vec<u8>, String> {
+        let mut payloads = Payloads::default();
+        payloads.collect(value, self);
+        let mut contract =
+            self.wire_operation(("hew.meta.v1", false), &[], &[], value, width, &payloads)?;
+        // Service offers retain diagnostic labels. Metadata fingerprints
+        // follow Member equality: only the encoded key, flags and value
+        // identify a member, including fields inside enum variants.
+        for shape in contract.schemas.values_mut() {
+            match shape {
+                Shape::Record(table) => clear_labels(&mut table.members),
+                Shape::Enum(table) => {
+                    clear_labels(&mut table.members);
+                    for case in &mut table.members {
+                        if let Payload::Record(fields) = &mut case.value {
+                            clear_labels(fields);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        contract.encode()
+    }
+
+    fn wire_operation(
+        &self,
+        (declaration, fails): (&str, bool),
         arguments: &[ResolvedTy],
         request: &[ResolvedTy],
         reply: &ResolvedTy,
@@ -247,12 +303,12 @@ impl TypeFactService {
             }
         }
         let mut contract = Contract::single(
-            &handler.wire_declaration,
+            declaration,
             Signature {
                 arguments: names(arguments)?,
                 request: names(request)?,
                 reply: name(reply)?,
-                fails: handler.declared_failure,
+                fails,
             },
             schemas,
         )?;

@@ -1801,6 +1801,110 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
 impl<'ctx> FunctionEmitter<'_, 'ctx> {
     #[expect(
         clippy::too_many_arguments,
+        reason = "the checked codec supplies its storage and both outcome edges"
+    )]
+    fn emit_metadata_codec(
+        &self,
+        key: hew_types::actor_delivery::MetaKey,
+        parent: Option<StorageId>,
+        ty: &ResolvedTy,
+        callback: FunctionValue<'ctx>,
+        input: StorageId,
+        result: StorageId,
+        normal: &PhysicalEdge,
+        unwind: &PhysicalEdge,
+    ) -> CodegenResult<()> {
+        let values = self.value_emitter();
+        let layout = self
+            .module
+            .target
+            .layout(ty)
+            .ok_or_else(|| CodegenError::FailClosed("metadata value lacks layout".into()))?;
+        let repr = llvm_type(self.ctx, &layout.repr)?;
+        let slot = if parent.is_some() {
+            self.slots[input.0 as usize]
+        } else {
+            if callback.get_type().get_return_type() != Some(self.ctx.i32_type().into()) {
+                return Err(CodegenError::FailClosed(
+                    "metadata needs a synchronous wire decoder".into(),
+                ));
+            }
+            values.entry_scratch(repr, "metadata.decoded")?
+        };
+        let mut arguments = vec![
+            parent
+                .map_or_else(|| self.invocation_state(), |id| self.slots[id.0 as usize])
+                .into(),
+            self.ctx.i64_type().const_int(key.identity, false).into(),
+            self.ctx.i64_type().const_int(key.schema, false).into(),
+            slot.into(),
+            callback.as_global_value().as_pointer_value().into(),
+        ];
+        let symbol = if parent.is_some() {
+            arguments.push(self.slots[result.0 as usize].into());
+            "hew_meta_set"
+        } else {
+            "hew_meta_get"
+        };
+        let status = runtime_value(&values, symbol, self.ctx.i32_type().into(), &arguments)?
+            .into_int_value();
+        if parent.is_some() {
+            let ok = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::EQ,
+                    status,
+                    self.ctx.i32_type().const_zero(),
+                    "metadata.valid",
+                )
+                .llvm_ctx("validate metadata codec status")?;
+            let success = self.ctx.append_basic_block(self.value, "metadata.valid");
+            let failure = self.ctx.append_basic_block(self.value, "metadata.failure");
+            self.builder
+                .build_conditional_branch(ok, success, failure)
+                .llvm_ctx("check metadata encoding")?;
+            self.builder.position_at_end(failure);
+            self.initialize_active_fault_value(status)?;
+            self.emit_edge(unwind)?;
+            self.builder.position_at_end(success);
+        } else {
+            let (glue, some, none) = values.option_tags(&self.storage(result)?.ty)?;
+            let present = self
+                .builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    status,
+                    self.ctx.i32_type().const_zero(),
+                    "metadata.present",
+                )
+                .llvm_ctx("test incoming key")?;
+            let found = self.ctx.append_basic_block(self.value, "metadata.some");
+            let absent = self.ctx.append_basic_block(self.value, "metadata.none");
+            let done = self.ctx.append_basic_block(self.value, "metadata.done");
+            self.builder
+                .build_conditional_branch(present, found, absent)
+                .llvm_ctx("branch on incoming key")?;
+            self.builder.position_at_end(found);
+            let value = self
+                .builder
+                .build_load(repr, slot, "metadata.value")
+                .llvm_ctx("take decoded metadata")?;
+            values.write_variant_value(self.slots[result.0 as usize], some, &[value], glue.id)?;
+            self.builder
+                .build_unconditional_branch(done)
+                .llvm_ctx("publish metadata")?;
+            self.builder.position_at_end(absent);
+            values.write_variant_value(self.slots[result.0 as usize], none, &[], glue.id)?;
+            self.builder
+                .build_unconditional_branch(done)
+                .llvm_ctx("publish absent key")?;
+            self.builder.position_at_end(done);
+        }
+        self.emit_result_edge(Some(result), normal)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
         reason = "the codec terminator supplies its plans, ownership recipes and exact result/fault edges"
     )]
     #[expect(
@@ -1813,12 +1917,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         plans: &SemWirePlans,
         recipes: &BTreeMap<ResolvedTy, PhysicalValueRecipe>,
         decode_result: Option<&hew_mir::physical::PhysicalWireDecodeResult>,
-        input: ArgumentTransfer,
+        args: &[ArgumentTransfer],
         result: StorageId,
         normal: &PhysicalEdge,
         unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
-        let ArgumentTransfer::Borrow(input) = input else {
+        let Some(&ArgumentTransfer::Borrow(input)) = args.first() else {
             return Err(CodegenError::FailClosed(
                 "codec input must remain borrowed".into(),
             ));
@@ -1837,6 +1941,24 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             !codec.is_serialize(),
             codec.format,
         )?;
+        if let hew_types::CodecDirection::MetaSet(key) | hew_types::CodecDirection::MetaGet(key) =
+            codec.direction
+        {
+            return self.emit_metadata_codec(
+                key,
+                match args.get(1) {
+                    Some(ArgumentTransfer::Borrow(parent)) => Some(*parent),
+                    None if !codec.is_serialize() => None,
+                    _ => return Err(CodegenError::FailClosed("invalid metadata snapshot".into())),
+                },
+                &plans.root,
+                callback,
+                input,
+                result,
+                normal,
+                unwind,
+            );
+        }
         let format = self
             .ctx
             .i32_type()

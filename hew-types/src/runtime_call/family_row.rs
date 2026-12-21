@@ -151,6 +151,19 @@ impl RuntimeCallFamily {
                 physical: RuntimePhysicalForm::VariantResult,
                 c_return: RuntimeCReturn::Storage,
             },
+            Self::ActorTrace => RuntimeOpRow {
+                authority: RuntimeAuthority::Service,
+                symbol: "hew_call_trace",
+                contract: Some(RuntimeSemanticContract {
+                    arguments: &[],
+                    result: R::BitCopy(K::Named(crate::KnownDecl::TraceContext)),
+                    failures: &[],
+                }),
+                staging: RuntimeStaging::PreStaged,
+                abi_shape: RuntimeCallAbiShape::Other,
+                physical: RuntimePhysicalForm::Direct,
+                c_return: RuntimeCReturn::Storage,
+            },
             Self::ActorSetStage => RuntimeOpRow {
                 authority: RuntimeAuthority::Service,
                 symbol: "hew_call_set_stage",

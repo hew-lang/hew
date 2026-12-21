@@ -1,0 +1,75 @@
+const T: MetaKey<i64> = MetaKey.new();
+
+actor Store {
+    var seen: i64 = 0;
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        seen = match call.meta(T) {
+            .Some(value) => value,
+            .None => 0,
+        };
+        call.proceed()
+    }
+
+    receive fn read() -> i64 {
+        seen
+    }
+}
+
+actor Relay {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        with (T: 5) {
+            call.proceed()
+        }
+    }
+
+    receive fn relay(store: Store) -> i64 {
+        store.read().expect("handler")
+    }
+}
+
+fn helper(store: Store) -> i64 {
+    store.read().expect("helper")
+}
+
+gen fn outside(store: Store) -> i64 {
+    yield store.read().expect("outside");
+}
+
+fn main() {
+    let store = spawn Store;
+    let relay = spawn Relay;
+    let read = with (T: 1) {
+        assert(helper(store) == 0);
+        for value in outside(store) {
+            assert(value == 0);
+        }
+        assert(relay.relay(store).expect("relay") == 0);
+        with (T: 2) {
+            || store.read().expect("closure")
+        }
+    };
+    assert(read() == 2);
+    let inside = with (T: 3) {
+        gen { yield store.read().expect("first"); yield store.read().expect("resumed"); }
+    };
+    var total = 0;
+    with (T: 4) {
+        for value in inside {
+            total += value;
+        }
+        assert(read() == 2);
+        let task = fork store.read();
+        assert((await task).expect("fork") == 4);
+        assert(store.read().expect("direct") == 4);
+    };
+    assert(total == 6);
+    assert(helper(store) == 0);
+    stop(relay);
+    stopped(relay);
+    stop(store);
+    stopped(store);
+    println("lexical");
+}

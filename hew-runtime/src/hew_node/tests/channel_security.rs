@@ -187,6 +187,7 @@ fn tcp_tls_channel_never_carries_node_traffic_in_the_clear() {
             marker.len(),
             1,
             None,
+            crate::call_metadata::DeliveryContext::default(),
         )
     }
     .expect("encode envelope");

@@ -393,6 +393,7 @@ fn two_node_remote_call_wakes_on_wire_reply() {
             -1,
             waker.descriptor(),
             crate::request_state::RequestKind::CallWait,
+            crate::call_metadata::DeliveryContext::default(),
         )
     };
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -879,6 +880,7 @@ fn two_node_inbound_mailbox_full_reports_mailbox_full() {
                 -1,
                 waker.descriptor(),
                 kind,
+                crate::call_metadata::DeliveryContext::default(),
             );
             while hew_remote_call_poll(call) == -1 {
                 readiness.wait();
@@ -1101,6 +1103,7 @@ fn pending_remote_ask(
                 expiry.raw(),
                 waker.descriptor(),
                 crate::request_state::RequestKind::CallReject,
+                crate::call_metadata::DeliveryContext::default(),
             );
             assert_eq!(hew_remote_call_poll(call), -1, "ask must start pending");
             registered.send(()).expect("registration receiver");

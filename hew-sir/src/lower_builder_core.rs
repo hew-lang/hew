@@ -137,6 +137,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             borrow_parents: HashMap::new(),
             value_sites: HashMap::new(),
             scope_loans: Vec::new(),
+            metadata: None,
             scope_loan_floors: vec![0],
             binding_loans: Vec::new(),
             ended_loans: std::collections::HashSet::new(),
@@ -281,6 +282,9 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             self.owned_live.insert(ValueId(0), abi.ty.clone());
         }
         for (index, capture) in captures.iter().enumerate() {
+            if self.service.metadata_bindings.contains(&capture.binding) {
+                self.metadata = Some(capture.binding);
+            }
             let field = u32::try_from(index)
                 .map_err(|_| SirLoweringError::from("capture count exceeds u32".to_string()))?;
             let place = PlaceId(

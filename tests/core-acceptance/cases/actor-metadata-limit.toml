@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-metadata-limit"
+intent = "Metadata over the encoded budget traps observably at binding, even without a send."
+source = "cases/actor-metadata-limit.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "limit\n"
+exit = 0

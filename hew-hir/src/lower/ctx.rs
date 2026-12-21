@@ -110,6 +110,8 @@ impl<'checked> LowerCtx<'checked> {
             compile_time_values: &tc_output.compile_time_values,
             typed_constants: &tc_output.typed_constants,
             type_facts: &tc_output.type_facts,
+            metadata_snapshot: None,
+            metadata_keys: &tc_output.metadata_keys,
             type_declarations: tc_output.type_fact_context.declarations().clone(),
             display_facts: LazyDisplayFacts::new(&tc_output.type_fact_context),
             interpolation_display_types: &tc_output.interpolation_display_types,

@@ -390,6 +390,12 @@ fn scan_expr_for_call_shape_inner(
             scan_expr_for_call_shape(scope, callable, diagnostics);
             scan_expr_for_call_shape(handler, callable, diagnostics);
         }
+        HirExprKind::With { bindings, body, .. } => {
+            for (_, value) in bindings {
+                scan_expr_for_call_shape(value, callable, diagnostics);
+            }
+            scan_block_for_call_shape(body, callable, diagnostics);
+        }
         HirExprKind::ScopeDeadline { duration, body, .. } => {
             scan_expr_for_call_shape(duration, callable, diagnostics);
             scan_block_for_call_shape(body, callable, diagnostics);

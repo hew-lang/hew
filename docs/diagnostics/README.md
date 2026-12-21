@@ -170,6 +170,10 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_MALFORMED_STD_SOURCE`](E_MALFORMED_STD_SOURCE.md)                               | The standard library source is missing a declaration the language needs.                                                  |
 | [`E_MEMBER_TERMINATOR`](E_MEMBER_TERMINATOR.md)                                     | A field or member declaration is missing its closing `;`.                                                                 |
 | [`E_MESSAGE`](E_MESSAGE.md)                                                         | A diagnostic that has no more specific code.                                                                              |
+| [`E_META_DUPLICATE`](E_META_DUPLICATE.md)                                           | A metadata scope binds the same key twice.                                                                                |
+| [`E_META_KEY`](E_META_KEY.md)                                                       | Metadata requires a constant declared with `MetaKey.new()`.                                                               |
+| [`E_META_PARENS`](E_META_PARENS.md)                                                 | `with` requires parentheses around the metadata bindings.                                                                 |
+| [`E_META_SCHEMA`](E_META_SCHEMA.md)                                                 | A metadata key needs a value type that is `Send` and wire-encodable.                                                      |
 | [`E_MISSING_ASSOC_TYPE_BINDING`](E_MISSING_ASSOC_TYPE_BINDING.md)                   | A `dyn Trait` type leaves out an associated type the trait declares.                                                      |
 | [`E_MISSING_CODEGEN_TRIPLE`](E_MISSING_CODEGEN_TRIPLE.md)                           | The selected target has no code generator configuration.                                                                  |
 | [`E_MISSING_FIELD`](E_MISSING_FIELD.md)                                             | A record or struct-variant literal leaves out a field its type declares.                                                  |
@@ -303,6 +307,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_TEST_SIGNATURE`](E_TEST_SIGNATURE.md)                                           | A `#[test]` function has a shape the test runner cannot call.                                                             |
 | [`E_TIMER_TARGET`](E_TIMER_TARGET.md)                                               | A timer was set on another actor.                                                                                         |
 | [`E_TIMER_WAIT`](E_TIMER_WAIT.md)                                                   | A timer was told to wait when the mailbox is full.                                                                        |
+| [`E_TRACE_CONTEXT`](E_TRACE_CONTEXT.md)                                             | Trace contexts are read-only and their identifiers are opaque.                                                            |
 | [`E_TRAIT_BOUND`](E_TRAIT_BOUND.md)                                                 | A type was used where a trait it does not implement is required.                                                          |
 | [`E_TRAIT_IMPL_EXTRA_METHOD`](E_TRAIT_IMPL_EXTRA_METHOD.md)                         | An `impl Trait for Type` block defines a method the trait does not declare.                                               |
 | [`E_TRAIT_IMPL_MISSING_METHOD`](E_TRAIT_IMPL_MISSING_METHOD.md)                     | An `impl Trait for Type` block leaves out a method the trait requires.                                                    |

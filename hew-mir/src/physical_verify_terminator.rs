@@ -698,22 +698,13 @@ pub(crate) fn terminator_successors(
             Ok(successors)
         }
         PhysicalTerminator::WireCodec {
-            input,
+            args,
             result,
             normal,
             unwind,
             ..
-        } => call_successors(
-            function,
-            borrows,
-            std::slice::from_ref(input),
-            Some(*result),
-            Some(normal),
-            Some(unwind),
-            state,
-            block,
-        ),
-        PhysicalTerminator::ValueCall {
+        }
+        | PhysicalTerminator::ValueCall {
             args,
             result,
             normal,
@@ -1053,11 +1044,15 @@ pub(crate) fn verify_terminator(
                 .ok_or_else(|| PhysicalError::new("ask requires its exact actor descriptor"))?
                 .ask_signature(
                     &module.defs,
-                    *message,
-                    &target,
-                    slot(*result)?.ty.clone(),
-                    *policy,
-                    *sealed,
+                    &hew_sir::ActorCallProtocol {
+                        actor: *actor,
+                        message: *message,
+                        target,
+                        result: slot(*result)?.ty.clone(),
+                        policy: *policy,
+                        sealed: *sealed,
+                        metadata: matches!(args.as_slice(), [_, .., ArgumentTransfer::Borrow(_)]),
+                    },
                 )
                 .map_err(PhysicalError::new)?;
             if args.len() != signature.params.len() || slot(*result)?.ty != signature.return_ty {
@@ -1071,7 +1066,8 @@ pub(crate) fn verify_terminator(
                     return Err(PhysicalError::new("ask must transfer its complete request"));
                 };
                 let borrowed = matches!(argument, ArgumentTransfer::Borrow(_));
-                if borrowed != (index == 0) {
+                if borrowed != (index == 0 || parameter.passing == hew_sir::SemParamPassing::Borrow)
+                {
                     return Err(PhysicalError::new(
                         "ask borrows its target and transfers its complete request",
                     ));
@@ -1854,7 +1850,7 @@ pub(crate) fn verify_terminator(
             plan,
             recipes,
             decode_result,
-            input,
+            args,
             result,
             normal,
             unwind,
@@ -1865,27 +1861,21 @@ pub(crate) fn verify_terminator(
                     "codec input purpose differs from its typed plan",
                 ));
             }
-            let ArgumentTransfer::Borrow(source) = input else {
+            let [ArgumentTransfer::Borrow(source), rest @ ..] = args.as_slice() else {
                 return Err(PhysicalError::new("wire codec input must borrow its slot"));
             };
-            let input_ty = if codec.is_serialize() {
-                plan.root.clone()
+            let valid = if matches!(codec.direction, hew_types::CodecDirection::MetaSet(_)) {
+                matches!(rest, [ArgumentTransfer::Borrow(parent)] if slot(*parent)?.ty == hew_types::ResolvedTy::Bytes)
             } else {
-                codec.document_ty()
+                rest.is_empty()
             };
-            if slot(*source)?.ty != input_ty {
+            if !valid || !codec.accepts_input(&plan.root, &slot(*source)?.ty) {
                 return Err(PhysicalError::new(
                     "wire codec input type differs from its schema",
                 ));
             }
             let output = &slot(*result)?.ty;
-            let valid_result = if codec.is_serialize() {
-                *output == codec.document_ty()
-            } else if codec.direction == hew_types::CodecDirection::TestInput {
-                *output == plan.root
-            } else {
-                matches!(output, ResolvedTy::Named { head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Result), args, .. } if args.first() == Some(&plan.root))
-            };
+            let valid_result = codec.accepts_output(&plan.root, output);
             if !valid_result {
                 return Err(PhysicalError::new(
                     "wire codec result type differs from its direction",

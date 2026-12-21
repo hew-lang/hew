@@ -52,7 +52,7 @@ pub unsafe extern "C" fn hew_actor_stream_request(
     size: usize,
     drop_payload: mailbox::HewMsgEnvelopeDropFn,
     release: Option<hew_cabi::value::HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     layout: *const hew_cabi::value::HewValueLayout,
     sink: *mut crate::stream::HewSink,
 ) -> i32 {
@@ -77,13 +77,16 @@ pub unsafe extern "C" fn hew_actor_stream_request(
     };
     // SAFETY: the unpublished envelope retains the relay across reader changes.
     let admission = unsafe {
+        // First pull can outlive the lexical scope. Seal the borrowed
+        // sender snapshot now, while its owner still exists.
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture((*caller).metadata);
         native::request_wait_resume(
             token,
             message,
             envelope,
             ptr::null_mut(),
             &raw const wake,
-            *caller,
+            (*caller).stamp,
             None,
             crate::request_state::RequestAdmission::acknowledged(
                 crate::request_state::RequestKind::CallWait,

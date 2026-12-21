@@ -87,8 +87,8 @@ fn explain_cow_distinguishes_retained_transferred_and_bit_copy_arguments() {
     let send_lines: Vec<&str> = stdout.lines().filter(|l| l.contains("send -")).collect();
     assert_eq!(
         send_lines.len(),
-        3,
-        "expected exactly 3 send entries in --explain-cow output, got {}:\n{stdout}",
+        4,
+        "expected exactly 4 send entries in --explain-cow output, got {}:\n{stdout}",
         send_lines.len()
     );
 
@@ -115,6 +115,13 @@ fn explain_cow_distinguishes_retained_transferred_and_bit_copy_arguments() {
     assert!(
         copy_line.is_some(),
         "expected one bit-copy argument, got:\n{stdout}"
+    );
+
+    assert!(
+        send_lines
+            .iter()
+            .any(|line| line.contains("payload 1 bytes: move")),
+        "expected the source bytes argument without a metadata operand:\n{stdout}"
     );
 
     // Every entry must name the fixture file.

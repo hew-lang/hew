@@ -566,6 +566,13 @@ impl Checker {
         expected: &Ty,
     ) -> Ty {
         match expr {
+            Expr::With { bindings, body, .. } => {
+                self.check_metadata_bindings(bindings);
+                let outer = std::mem::replace(&mut self.in_metadata_scope, true);
+                let result = self.check_block_expr_with_expected(expr, body, span, expected);
+                self.in_metadata_scope = outer;
+                result
+            }
             Expr::Block(block) => self.check_block_expr_with_expected(expr, block, span, expected),
             // An `unsafe` block is a block: its tail flows to the surrounding
             // expectation, so `.Ok(x)` resolves inside one.
@@ -1126,7 +1133,7 @@ impl Checker {
                 expected.clone()
             }
 
-            (Expr::Block(_) | Expr::UnsafeBlock(_), _) => {
+            (Expr::Block(_) | Expr::UnsafeBlock(_) | Expr::With { .. }, _) => {
                 self.check_expr_with_expected(expr, span, expected)
             }
             // Array repeat coercion to Array<T, N> type. The declared length
@@ -1226,6 +1233,8 @@ impl Checker {
 
             // Struct init coercion: propagate expected type args into field checking.
             //
+            // Sealed delivery values must reach the same construction check
+            // as a literal with no expected type.
             // A pipe half is excluded by its builtin discriminator, not by its
             // spelling: the resolver renders `std.stream.Sink` under the
             // catalog's bare `Sink`, so a user `type Sink<T>` matches it by
@@ -1245,6 +1254,7 @@ impl Checker {
                     args: expected_args,
                 },
             ) if struct_init_head == Some(*expected_head)
+                && crate::actor_delivery::sealed_fields(expected).is_none()
                 && !expected_head
                     .builtin()
                     .is_some_and(crate::BuiltinType::is_substrate_handle) =>

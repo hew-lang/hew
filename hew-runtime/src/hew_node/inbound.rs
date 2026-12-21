@@ -154,6 +154,7 @@ pub(super) unsafe extern "C" fn node_inbound_router(
     grant: u64,
     deadline_ns: i64,
     kind: u8,
+    delivery: *const crate::call_metadata::DeliveryContext,
 ) {
     let Ok(destination) = crate::node_identity::Location::try_from(destination) else {
         return;
@@ -194,6 +195,8 @@ pub(super) unsafe extern "C" fn node_inbound_router(
             grant,
             crate::request_deadline::RequestDeadline::from_raw(deadline_ns),
             kind,
+            // SAFETY: the reader retains the decoded frame until this call returns.
+            unsafe { delivery.as_ref() }.cloned().unwrap_or_default(),
         );
     }
 }
@@ -220,6 +223,7 @@ pub(super) fn handle_inbound_ask(
     grant: u64,
     deadline: crate::request_deadline::RequestDeadline,
     kind: crate::request_state::RequestKind,
+    delivery: crate::call_metadata::DeliveryContext,
 ) {
     // Hold a router before it acquires the manager's publication barrier.
     #[cfg(test)]
@@ -305,7 +309,8 @@ pub(super) fn handle_inbound_ask(
         return;
     }
     // SAFETY: the registered codec decodes into a fresh owned wrapper.
-    let Some(request) = (unsafe { InboundRequest::decode(request_codec, payload) }) else {
+    let Some(request) = (unsafe { InboundRequest::decode(request_codec, payload, delivery) })
+    else {
         reject(AskError::DecodeFailure);
         return;
     };
@@ -454,6 +459,7 @@ fn send_failure_reply(
                 reason_payload.len(),
                 request_id,
                 None,
+                crate::call_metadata::DeliveryContext::default(),
             )
         } {
             Ok(bytes) => bytes,
@@ -520,6 +526,7 @@ pub(super) fn send_reply_envelope(
                 reply_data.len(),
                 request_id,
                 None,
+                crate::call_metadata::DeliveryContext::default(),
             )
         } {
             Ok(bytes) => bytes,

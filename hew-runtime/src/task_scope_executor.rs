@@ -51,6 +51,7 @@ struct Driver {
     rc_owner: Option<Arc<crate::rc::RcAllocations>>,
     value_owner: Option<crate::owned_value_budget::ValueOwner>,
     request_deadline: crate::request_deadline::RequestDeadline,
+    trace: crate::tracing::HewTraceContext,
 }
 
 // SAFETY: the phase transition grants exactly one worker access to the driver.
@@ -105,6 +106,7 @@ impl TaskExecution {
                 // SAFETY: the lexical drain retains the incarnation account.
                 value_owner: unsafe { (*(*task).scope).value_owner.clone() },
                 request_deadline: crate::request_deadline::RequestDeadline::current(),
+                trace: crate::tracing::current_context(),
             }),
         });
         execution
@@ -241,6 +243,7 @@ impl ReadyWork for TaskExecution {
             // SAFETY: structured drain keeps scope alive through completion.
             task_scope: unsafe { (*driver.task).scope },
             request_deadline: driver.request_deadline,
+            trace: driver.trace,
             prev_context: previous,
             task_wait: Arc::as_ptr(&self.wait),
             ..HewExecutionContext::default()
@@ -290,6 +293,7 @@ impl Driver {
             // `hew_task_scope_spawn`; share it instead of nesting another token.
             self.state = new_sharing_token(&raw const waker, (*self.task).cancel_token);
             (*self.state).execution_mut().actor_turn = self.actor_turn;
+            (*self.state).execution_mut().trace = self.trace;
             (*self.state)
                 .execution_mut()
                 .rc_owner

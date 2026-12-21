@@ -277,6 +277,7 @@ fn assert_within_budget(measurements: &Measurements, kind: &str, stdout: &str) {
         "{kind} high-scale live bytes ({high}) should exceed low-scale ({low})"
     );
     let delta = high - low;
+    eprintln!("{kind} live heap grew by {delta} bytes over {DELTA_TURNS} parked turns");
     assert!(
         delta <= budget,
         "{kind} parked turns grew live heap by {delta} bytes over {DELTA_TURNS} turns ({low} -> {high}, {} B/turn); HEW-SPEC-2026 §1.3 budget is {MAX_BYTES_PER_PARKED_TURN} bytes/turn ({budget} bytes total)",
@@ -309,6 +310,9 @@ fn assert_within_budget(measurements: &Measurements, kind: &str, stdout: &str) {
             "{kind} high-scale anonymous RSS ({anon_high}) should exceed low-scale ({anon_low})"
         );
         let anon_delta = anon_high - anon_low;
+        eprintln!(
+            "{kind} anonymous RSS grew by {anon_delta} bytes over {DELTA_TURNS} parked turns"
+        );
         // On 4 KiB pages, both stackless and stackful parked turns must fit
         // strictly within HEW-SPEC-2026 §1.3's 8 KiB physical memory budget.
         // On larger-page kernels (e.g. 16 KiB / 64 KiB AArch64), each

@@ -2231,6 +2231,91 @@ has the same restriction. A receive handler can retry the returned message
 and wait for acknowledgement. A completion call through
 `policy(audit, on_full: .Reject)` still waits for a reply.
 
+#### Sending metadata to interceptors
+
+Use an experimental `with` expression (§1.2 of the specification) to give
+interceptors information without adding a parameter to every handler.
+Declare each key as a constant using `MetaKey.new()`. Its value type must
+be `Send` and wire-encodable. The prelude reserves `MetaKey`, `TraceContext`,
+`TraceId` and `SpanId`. Rename any declarations using those names or the
+keyword `with`.
+
+Put the whole list in parentheses, even for a single binding. If you see
+[`E_META_PARENS`](diagnostics/E_META_PARENS.md), write
+`with (TENANT: 7) { store.read() }`.
+
+```hew
+const TENANT: MetaKey<i64> = MetaKey.new();
+const REGION: MetaKey<i64> = MetaKey.new();
+
+actor Store {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let span = call.trace().span_id;
+        assert(to_string(span).len() == 16);
+        match call.meta(TENANT) {
+            .Some(id) => println(id),
+            .None => println("anonymous"),
+        }
+        call.proceed()
+    }
+
+    receive fn read() -> i64 {
+        42
+    }
+}
+
+fn main() {
+    let store = spawn Store;
+    let reply = with (TENANT: 7, REGION: 2) {
+        with (TENANT: 9) {
+            assert(store.read().expect("inner") == 42);
+        };
+        store.read()
+    };
+    assert(reply.expect("outer") == 42);
+    assert(store.read().expect("plain") == 42);
+    stop(store);
+    stopped(store);
+}
+```
+
+The guard prints `9`, `7` and `anonymous`. The inner block overrides only
+`TENANT`. The two keys stay distinct even though both hold integers.
+You can import a key and write `auth.REGION` in either position. Bind a
+key at most once per list. Record values work directly inside the
+parentheses, such as `with (REGION: Region { id: 2 }) { ... }`.
+
+Only actor calls written in the block carry the bindings, including calls
+to remote actors. A helper function called from the block starts without
+them. A closure or inline `gen` block written inside captures the values
+at creation, even if you call it or advance it later. A fork takes its
+snapshot at the fork site. Wrapping `call.proceed()` in a `with` block does
+not change the handler's outgoing calls.
+
+Each binding may leave up to 256 distinct keys and 1 MiB of CBOR-encoded
+values in total. An override replaces the old value before counting.
+Exceeding either limit traps with `TrapKind.MetadataLimit` before the
+block runs, even for a local call. If an actor exceeds the limit, its
+caller can match `.Err(.Trapped(info))` and inspect `info.trap`.
+A node rejects an incoming frame if a known key's value cannot be decoded.
+
+Supervisor and actor interceptors read the same incoming values.
+A handler must set any metadata it wants to send. The incoming deadline is available through
+`deadline_remaining()`. Use `let span = call.trace().span_id;` before
+`call.proceed()` to keep the sender's span across that wait. The handler's
+`@trace_span` identifies the receiving span.
+
+Both kinds of interceptor can read `call.trace()` even when trace recording
+is disabled. In that case an outgoing call forwards the incoming identifiers
+unchanged or starts a new trace if none arrived.
+The read-only `TraceContext` contains a 128-bit `trace_id` of
+type `TraceId` and two 64-bit identifiers, `span_id` and `parent_span_id`,
+of type `SpanId`. Both ID types are opaque. They implement `Copy`, `Send`,
+`Eq` and `Hash`, so you can compare them and use them as map keys.
+`Display` prints lowercase hexadecimal with leading zeroes, 32 digits for
+a trace and 16 for a span.
+
 ### Ask / request-reply
 
 ```hew

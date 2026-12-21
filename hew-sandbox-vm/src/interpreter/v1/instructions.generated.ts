@@ -793,6 +793,7 @@ export type RuntimeCallFamily =
   | "ActorLink"
   | "ActorMonitor"
   | "ActorCaller"
+  | "ActorTrace"
   | "ActorRefusalLog"
   | "ActorSetStage"
   | "ActorUnlink"
@@ -1285,6 +1286,7 @@ export type TermV1 = { span?: SpanV1 | null | null; source_site?: number } & (
       codec: number;
       format: number;
       direction: CodecDirection;
+      metadata?: [string, string, number | null] | null;
       decoded: DecodedCodec | null;
       callbacks: { [key in string]: Array<number> };
     }
@@ -1407,7 +1409,8 @@ export type TrapName =
   | "shift_out_of_range"
   | "vector_bounds"
   | "actor_refused"
-  | "stack_overflow";
+  | "stack_overflow"
+  | "metadata_limit";
 export type ValueCapability = {
   id: number;
   capability: Capability;

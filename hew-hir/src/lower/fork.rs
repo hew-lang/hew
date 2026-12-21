@@ -206,11 +206,12 @@ impl LowerCtx<'_> {
     pub(super) fn fork_body(
         &mut self,
         body: HirBlock,
-        captures: Vec<HirClosureCapture>,
+        mut captures: Vec<HirClosureCapture>,
         result_lifetime: crate::HirTaskScopeResult,
     ) -> HirExpr {
         let task_ty = ResolvedTy::Task(Box::new(body.ty.clone()));
         let span = body.span.clone();
+        self.capture_metadata(&mut captures, &span);
         self.make_expr(
             HirExprKind::ForkBlock {
                 body,

@@ -13,7 +13,7 @@ import type {
 } from "./package.js";
 import type { CodecShape, CodecNode } from "./instructions.generated.js";
 import { validCodecShape } from "./package-validator.generated.js";
-import { staticOperations } from "./package.js";
+import { runtimeTag, staticOperations } from "./package.js";
 
 function require(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -49,6 +49,7 @@ function releaseFields(fields: readonly number[], count: number): void {
 }
 
 export function validatePackageGraph(pkg: PackageV1): void {
+  let metadataSchemas: Map<string, string> | undefined;
   const actors = pkg.actors ?? [];
   const supervisors = pkg.supervisors ?? [];
   const resources = pkg.resources ?? [];
@@ -820,6 +821,30 @@ export function validatePackageGraph(pkg: PackageV1): void {
           break;
         case "wire.codec": {
           const codec = at(codecs, term.codec, "codec");
+          if (term.metadata) {
+            const [key, schema, option] = term.metadata;
+            width(key);
+            width(schema);
+            metadataSchemas ??= new Map();
+            const previous = metadataSchemas.get(key);
+            require(previous === undefined ||
+              previous === schema, "incompatible metadata schema");
+            metadataSchemas.set(key, schema);
+            require(term.format === 0 &&
+              !term.decoded &&
+              term.args.length === (term.direction === "encode" ? 2 : 1) &&
+              term.args.every(
+                (arg) => arg.decision === "borrow",
+              ), "invalid metadata codec operands");
+            if (term.direction === "decode") {
+              const shape = variant(option);
+              require(shape, "metadata lookup lacks its option shape");
+              runtimeTag(shape, "OptionSome");
+              runtimeTag(shape, "OptionNone");
+            } else
+              require(term.direction === "encode" &&
+                option == null, "metadata binding has an invalid result");
+          }
           for (const [node, callbacks] of Object.entries(term.callbacks)) {
             require(/^(0|[1-9][0-9]*)$/.test(
               node,

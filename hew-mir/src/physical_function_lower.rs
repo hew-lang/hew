@@ -837,9 +837,6 @@ impl FunctionLowerer<'_> {
                     ));
                 };
                 let transfers = self.argument_transfers(args)?;
-                let [input] = transfers.as_slice() else {
-                    return Err(PhysicalError::new("wire codec requires one borrowed input"));
-                };
                 let mut types = BTreeSet::new();
                 plan.visit_types(&mut |ty| {
                     types.insert(ty.clone());
@@ -868,7 +865,7 @@ impl FunctionLowerer<'_> {
                     codec: *codec,
                     plan: std::sync::Arc::clone(plan),
                     recipes,
-                    input: *input,
+                    args: transfers,
                     result: self.value(result.id)?,
                     normal: self.lower_edge(normal)?,
                     unwind: self.lower_edge(unwind)?,

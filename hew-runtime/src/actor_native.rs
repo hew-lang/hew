@@ -62,7 +62,16 @@ pub unsafe extern "C" fn hew_actor_coro_state_new() -> *mut crate::coro_state::H
     // SAFETY: the generated dispatch adapter runs under its live context.
     let context = unsafe { &*context };
     // SAFETY: the current dispatch pins both actor and cancellation ancestry.
-    unsafe { new_actor_state(context.actor, context.cancel_token) }
+    unsafe {
+        let state = new_actor_state(context.actor, context.cancel_token);
+        let execution = (*state).execution_mut();
+        execution.actor_message_type = context.actor_message_type;
+        execution.set_actor_link_target(context.actor_link_target);
+        execution.actor_caller = context.caller;
+        execution.incoming.clone_from(&context.incoming);
+        execution.trace = context.trace;
+        state
+    }
 }
 
 /// Associate one generated actor stream handler with its exact output sink.
@@ -451,7 +460,7 @@ pub(crate) fn submission_status(outcome: crate::mailbox::SendOutcome) -> HewSubm
 /// answering a [`HewSubmitStatus`] without waiting for capacity.
 ///
 /// # Safety
-/// `caller` points to a live stamp copied before this function returns.
+/// `caller` points to a live sender with its snapshot borrowed through this call.
 /// `payload` is an unpublished malloc wrapper containing shallowly transferred
 /// typed fields. Acceptance or discard consumes those fields; rejection frees
 /// only the wrapper bytes, leaving the original typed message with the caller.
@@ -463,7 +472,7 @@ pub unsafe extern "C" fn hew_actor_submit_native(
     size: usize,
     drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
     // SAFETY: forwards the unpublished wrapper and typed ownership contract.
@@ -485,7 +494,7 @@ pub unsafe extern "C" fn hew_actor_submit_native(
 /// Submit an attachment close event after queued data without capacity refusal.
 ///
 /// # Safety
-/// `caller` points to a live stamp copied before this function returns.
+/// `caller` points to a live sender with its snapshot borrowed through this call.
 /// The wrapper is uniquely owned, with the same contract as native submission.
 #[no_mangle]
 pub unsafe extern "C" fn hew_actor_submit_native_terminal(
@@ -495,7 +504,7 @@ pub unsafe extern "C" fn hew_actor_submit_native_terminal(
     size: usize,
     drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
     // SAFETY: forwards the unpublished wrapper and typed ownership contract.
@@ -526,7 +535,7 @@ pub(crate) unsafe fn submit_native(
     drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
     terminal: bool,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    caller: crate::actor_caller::HewCallerStamp,
+    caller: crate::actor_caller::HewSender,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
     if payload.is_null() {
@@ -569,7 +578,7 @@ pub unsafe extern "C" fn hew_actor_submit_native_inline(
     size: usize,
     drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
     // SAFETY: forwards the stack-wrapper borrow and typed ownership contract.
@@ -600,7 +609,7 @@ pub unsafe extern "C" fn hew_actor_submit_native_terminal_inline(
     size: usize,
     drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    caller: *const crate::actor_caller::HewCallerStamp,
+    caller: *const crate::actor_caller::HewSender,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
     // SAFETY: forwards the stack-wrapper borrow and typed ownership contract.
@@ -631,7 +640,7 @@ unsafe fn submit_native_inline(
     drop_payload: crate::mailbox::HewMsgEnvelopeDropFn,
     terminal: bool,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    caller: crate::actor_caller::HewCallerStamp,
+    caller: crate::actor_caller::HewSender,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
     if src.is_null() {
@@ -663,11 +672,12 @@ unsafe fn submit_native_envelope(
     envelope: *mut crate::mailbox::HewMsgEnvelope,
     terminal: bool,
     payload_release: Option<hew_cabi::value::HewValueReleaseStart>,
-    caller: crate::actor_caller::HewCallerStamp,
+    caller: crate::actor_caller::HewSender,
     payload_layout: *const hew_cabi::value::HewValueLayout,
 ) -> i32 {
     // SAFETY: attach the selected consuming callback before publication.
     unsafe {
+        (*envelope).delivery = crate::call_metadata::DeliveryContext::capture(caller.metadata);
         (*envelope).release_start = payload_release;
         crate::cow_envelope::set_layout(envelope, payload_layout);
     };
@@ -676,7 +686,7 @@ unsafe fn submit_native_envelope(
         if terminal {
             crate::actor::submit_native_terminal(token, message, envelope)
         } else {
-            crate::actor::try_submit_native_envelope(token, message, envelope, caller)
+            crate::actor::try_submit_native_envelope(token, message, envelope, caller.stamp)
         }
     };
     let status = match submission_status(outcome) {

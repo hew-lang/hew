@@ -339,15 +339,8 @@ impl Checker {
         field_span: Option<&Span>,
         span: &Span,
     ) -> Ty {
-        if matches!(resolved, Ty::Named { head, .. }
-            if (field == "request" && *head == crate::KnownDecl::Call.head())
-                || (field == "response" && *head == crate::KnownDecl::Outcome.head()))
-        {
-            if let Ok(ty) = crate::ResolvedTy::from_ty(resolved) {
-                if let Some(fields) = crate::actor_protocol::interceptor_fields(&self.defs, &ty) {
-                    return fields[0].1.to_ty();
-                }
-            }
+        if let Some((_, member)) = self.interceptor_view_field(resolved, field) {
+            return member.to_ty();
         }
 
         if self.reject_sealed_delivery_access(resolved, span) {
@@ -1217,7 +1210,11 @@ impl Checker {
         );
 
         // The callable payload and its guarantees come from the same resolved captures.
-        let captures: Vec<Ty> = capture_facts.iter().map(|fact| fact.ty.clone()).collect();
+        let mut captures: Vec<Ty> = capture_facts.iter().map(|fact| fact.ty.clone()).collect();
+        // The private lexical snapshot is immutable, cloneable and Send.
+        if self.in_metadata_scope {
+            captures.push(Ty::Bytes);
+        }
 
         self.lambda_captures = prev_captures;
         self.lambda_capture_facts = prev_capture_facts;
@@ -1625,6 +1622,14 @@ impl Checker {
             .unwrap_or_else(|| qualified_owned.clone().unwrap_or_else(|| name.to_string()));
         if let Some(declaration) = self.lookup_declaration(&delivery_owner) {
             let head = self.head_of_declaration(crate::NominalId::of_declaration(declaration));
+            if head == crate::KnownDecl::TraceContext.head() {
+                self.report_error(
+                    TypeErrorKind::TraceContext,
+                    span,
+                    "TraceContext is a read-only snapshot supplied by an interceptor call".into(),
+                );
+                return Ty::Error;
+            }
             if self.reject_sealed_delivery_access(&Ty::named_head(head, Vec::new()), span) {
                 return Ty::Error;
             }

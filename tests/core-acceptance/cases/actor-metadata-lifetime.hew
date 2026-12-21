@@ -1,0 +1,94 @@
+import std.stream;
+
+#[wire]
+type Label {
+    text: string @1;
+}
+
+const LABEL: MetaKey<Label> = MetaKey.new();
+
+actor Reader {
+    var label: string = "";
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        label = match call.meta(LABEL) {
+            .Some(value) => value.text,
+            .None => "absent",
+        };
+        if call.handler_name() == "timed" {
+            assert(deadline_remaining() != .None);
+        } else {
+            assert(deadline_remaining() == .None);
+        }
+        call.proceed()
+    }
+
+    receive fn schedule(done: Sink<string>) {
+        with (LABEL: Label { text: "timer" }) {
+            let _ = mailbox(self, after: 0ns).report(done);
+        }
+    }
+    receive fn report(done: Sink<string>) {
+        done.send(label).expect("report timer metadata");
+    }
+    receive fn timed() -> string {
+        label
+    }
+    receive fn read() -> string {
+        label
+    }
+
+    receive gen fn labels() -> string {
+        yield label;
+    }
+}
+
+fn early(reader: Reader) -> string {
+    with (LABEL: Label { text: "IN" + "NER" }) {
+        return reader.read().expect("inner reply");
+    }
+}
+
+fn main() {
+    let reader = spawn Reader;
+    with (LABEL: Label { text: "OUT" + "ER" }) {
+        assert(early(reader) == "INNER");
+        for label in reader.labels() {
+            assert(label == "OUTER");
+        }
+        let recovered = scope {
+            with (LABEL: Label { text: "fault" }) {
+                panic("unwind");
+            }
+        } handle failure {
+            reader.read().expect("restored after fault")
+        };
+        assert(recovered == "OUTER");
+    };
+    // Starting a stream seals the delivery even if first pull is later.
+    let pending = with (LABEL: Label { text: "created" }) {
+        reader.labels()
+    };
+    var count = 0;
+    with (LABEL: Label { text: "pulled" }) {
+        for label in pending {
+            assert(label == "created");
+            count += 1;
+        }
+    };
+    assert(count == 1);
+    let (done, reports): (Sink<string>, Stream<string>) = stream.pipe(1).expect("reports");
+    reader.schedule(done).expect("schedule");
+    assert(reports.recv().expect("timer") == "timer");
+    let answer = scope within 1h {
+        reader.timed().expect("incoming deadline")
+    } handle failure {
+        panic("timed call failed");
+    };
+    assert(answer == "absent");
+    assert(reader.read().expect("plain") == "absent");
+    stop(reader);
+    stopped(reader);
+    println("metadata restored");
+}

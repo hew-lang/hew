@@ -147,6 +147,10 @@ const EXPR_VARIANT_CASES: &[(&str, &str)] = &[
         "fn f() {\n    let a = actor |x: i64| -> i64 { x };\n}\n",
     ),
     (
+        "Expr::With",
+        "fn f() -> i64 { with (auth.KEY: 1) { with (KEY: 2) { 3 } } }",
+    ),
+    (
         "Expr::Scope",
         "fn f() {\n    scope {\n        do_work();\n    }\n}\n",
     ),

@@ -3,6 +3,22 @@
 use super::*;
 
 impl LowerCtx<'_> {
+    pub(super) fn capture_metadata(&self, captures: &mut Vec<HirClosureCapture>, span: &Span) {
+        if let Some(binding) = self.metadata_snapshot {
+            captures.push(HirClosureCapture {
+                binding,
+                name: "$metadata".into(),
+                use_span: span.clone(),
+                ty: ResolvedTy::Bytes,
+                acquisition: hew_types::ClosureCaptureAcquisition::Snapshot,
+                access: hew_types::ClosureCaptureAccess::Read,
+                consumption: hew_types::ClosureCaptureConsumption::Retained,
+                is_send: true,
+                is_sync: true,
+            });
+        }
+    }
+
     pub(super) fn checked_actor_lambda_handle_ty(&mut self, span: &Span) -> ResolvedTy {
         if let Some(ty) = self.checker_expr_ty_if_present(span) {
             if ty.is_builtin(hew_types::BuiltinType::ActorFn)
@@ -88,6 +104,7 @@ impl LowerCtx<'_> {
                 ));
             }
         }
+        self.capture_metadata(&mut captures, span);
         captures
     }
 
@@ -340,6 +357,7 @@ impl LowerCtx<'_> {
             });
         }
 
+        self.capture_metadata(&mut captures, span);
         captures
     }
 }

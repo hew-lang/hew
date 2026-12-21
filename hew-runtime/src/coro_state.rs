@@ -70,6 +70,8 @@ pub(crate) struct InvocationContext {
     pub(crate) rc_owner: Option<std::sync::Arc<crate::rc::RcAllocations>>,
     pub(crate) value_owner: Option<crate::owned_value_budget::ValueOwner>,
     pub(crate) actor_message_type: i32,
+    pub(crate) incoming: crate::call_metadata::DeliveryContext,
+    pub(crate) trace: crate::tracing::HewTraceContext,
     pub(crate) actor_caller: crate::actor_caller::HewCallerStamp,
     pub(crate) request_deadline: crate::request_deadline::RequestDeadline,
     /// A wrapper's per-operation cap travels with the invocation across suspension.
@@ -433,6 +435,8 @@ unsafe fn context_with_token(
         rc_owner: crate::rc::current_allocations(),
         value_owner: crate::owned_value_budget::current_owner(),
         actor_message_type: crate::execution_context::NO_MESSAGE,
+        incoming: crate::call_metadata::DeliveryContext::default(),
+        trace: crate::tracing::HewTraceContext::default(),
         actor_caller: crate::actor_caller::HewCallerStamp::default(),
         request_deadline: crate::request_deadline::RequestDeadline::current(),
         io_deadline: std::cell::Cell::default(),
@@ -600,6 +604,8 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
     context.actor_message_type = execution.actor_message_type;
     context.set_actor_link_target(execution.actor_link_target());
     context.actor_caller = execution.actor_caller;
+    context.incoming.clone_from(&execution.incoming);
+    context.trace = execution.trace;
     // Spawning a new actor never lends it the handler's incoming expiry.
     context.request_deadline = crate::request_deadline::RequestDeadline::default();
     context.rc_owner = Some(std::sync::Arc::default());
@@ -720,6 +726,8 @@ unsafe fn owned_child_context(
     context.value_owner.clone_from(&execution.value_owner);
     context.actor_message_type = execution.actor_message_type;
     context.actor_caller = execution.actor_caller;
+    context.incoming.clone_from(&execution.incoming);
+    context.trace = execution.trace;
     context.request_deadline = deadline;
     context
 }
@@ -763,6 +771,8 @@ pub(crate) unsafe fn wait_child(
         context.value_owner.clone_from(&execution.value_owner);
         context.actor_message_type = execution.actor_message_type;
         context.actor_caller = execution.actor_caller;
+        context.incoming.clone_from(&execution.incoming);
+        context.trace = execution.trace;
         context.request_deadline = execution.request_deadline;
         context.io_deadline.set(execution.io_deadline.get());
     }
@@ -933,6 +943,8 @@ pub unsafe extern "C" fn hew_coro_state_enter_token(
     context.value_owner.clone_from(&execution.value_owner);
     context.actor_message_type = execution.actor_message_type;
     context.actor_caller = execution.actor_caller;
+    context.incoming.clone_from(&execution.incoming);
+    context.trace = execution.trace;
     context.request_deadline = execution.request_deadline;
     context.io_deadline.set(execution.io_deadline.get());
     state.invocation.context = Box::into_raw(Box::new(context)).cast();

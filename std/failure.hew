@@ -87,6 +87,8 @@ pub enum TrapKind {
     Failed;
     /// A turn's wait closed a cycle of actor waits that can never finish.
     ActorWaitCycle;
+    /// A `with` binding exceeded the metadata entry or encoded value limit.
+    MetadataLimit;
 }
 // END GENERATED TRAP KINDS
 

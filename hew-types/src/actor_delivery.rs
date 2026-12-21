@@ -22,6 +22,10 @@ pub const DECLARATIONS: &[KnownDecl] = &[
     KnownDecl::ActorRequestAdmission,
     KnownDecl::ActorId,
     KnownDecl::Caller,
+    KnownDecl::TraceId,
+    KnownDecl::SpanId,
+    KnownDecl::TraceContext,
+    KnownDecl::MetaKey,
     KnownDecl::Call,
     KnownDecl::Outcome,
 ];
@@ -143,11 +147,21 @@ impl ActorDeliveryCall {
     }
 }
 
+/// Wire identity of a metadata constant. The declaration and schema are
+/// separate so peers can detect conflicting declarations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MetaKey {
+    pub identity: u64,
+    pub schema: u64,
+}
+
 /// Operations on the compiler-owned, linear interceptor protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InterceptorOperation {
     Caller,
     HandlerName,
+    Trace,
+    Meta(MetaKey),
     Proceed,
     Refuse,
     Failed,
@@ -379,6 +393,10 @@ pub enum SealedFields {
     InterceptorToken,
     /// An actor identity, constructed only by the builtins module.
     ActorIdentity,
+    /// A trace or span identifier with no source-visible representation.
+    TraceIdentity,
+    /// A key whose constant declaration determines its identity.
+    MetadataKey,
     /// A message, request or actor view.
     Delivery,
 }
@@ -393,6 +411,10 @@ pub fn sealed_fields(ty: &Ty) -> Option<SealedFields> {
         Some(SealedFields::InterceptorToken)
     } else if is(KnownDecl::ActorId) {
         Some(SealedFields::ActorIdentity)
+    } else if is(KnownDecl::TraceId) || is(KnownDecl::SpanId) {
+        Some(SealedFields::TraceIdentity)
+    } else if is(KnownDecl::MetaKey) {
+        Some(SealedFields::MetadataKey)
     } else if [
         KnownDecl::Message,
         KnownDecl::ActorMailbox,

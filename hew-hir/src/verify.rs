@@ -895,6 +895,17 @@ impl Verifier {
                 self.binding(error.id, error.span.clone());
                 self.expr(handler);
             }
+            HirExprKind::With {
+                snapshot,
+                bindings,
+                body,
+            } => {
+                self.binding(snapshot.id, snapshot.span.clone());
+                for (_, value) in bindings {
+                    self.expr(value);
+                }
+                self.block(body);
+            }
             HirExprKind::ScopeDeadline { duration, body, .. } => {
                 self.expr(duration);
                 self.block(body);

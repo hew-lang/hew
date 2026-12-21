@@ -175,6 +175,8 @@ pub struct HewExecutionContext {
     pub task_wait: *const crate::actor_native::wait_graph::TaskWait,
     /// Bound actor stream awaiting terminal fault publication after crash ruling.
     pub deferred_actor_stream: DeferredActorStream,
+    /// Immutable incoming delivery, independent of this dispatch span.
+    pub incoming: crate::call_metadata::DeliveryContext,
 }
 
 /// The message type of an execution that handles no message. Declared handlers
@@ -203,6 +205,7 @@ impl Default for HewExecutionContext {
             actor_link_target: None,
             task_wait: std::ptr::null(),
             deferred_actor_stream: DeferredActorStream::default(),
+            incoming: crate::call_metadata::DeliveryContext::default(),
         }
     }
 }
@@ -563,7 +566,17 @@ pub extern "C" fn hew_context_trace_span() -> u64 {
         return 0;
     }
     // SAFETY: the scheduler-installed context is live during this handler.
-    unsafe { (*ctx).trace.span_id }
+    let context = unsafe { &*ctx };
+    let span = context.trace.span_id;
+    if span == 0 || span != context.incoming.trace.span_id {
+        return span;
+    }
+    // Unrecorded dispatch forwards the original span. Project the receiver's
+    // identity only if the handler reads @trace_span. Adding the actor's
+    // non-zero 48-bit serial modulo 2^64 - 1 skips zero and stays stable on
+    // resume, even when a different worker picks up the continuation.
+    let (local, carry) = span.overflowing_add(crate::pid::hew_pid_serial(context.actor_id));
+    local + u64::from(carry)
 }
 
 #[cfg(test)]

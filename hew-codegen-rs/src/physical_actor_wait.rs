@@ -690,6 +690,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         payload_release: PointerValue<'ctx>,
         payload_layout: PointerValue<'ctx>,
         source: StorageId,
+        snapshot: inkwell::values::StructValue<'ctx>,
         unwind: Option<&PhysicalEdge>,
         policy: hew_types::actor_delivery::SendPolicy,
         admission: hew_types::actor_delivery::Admission,
@@ -758,7 +759,18 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             SendPolicy::Declared => RequestKind::SendDeclared,
             SendPolicy::Reject => RequestKind::SendReject,
         };
-        let stamp = self.sender_stamp()?;
+        // The original Message owns its snapshot across refusals and retries.
+        let message_ty = llvm_type(self.ctx, &self.slot_layout(source)?.repr)?.into_struct_type();
+        let metadata = self
+            .builder
+            .build_struct_gep(
+                message_ty,
+                self.slots[source.0 as usize],
+                3,
+                "submission.metadata.slot",
+            )
+            .llvm_ctx("borrow message metadata for admission")?;
+        let stamp = self.sender_stamp(metadata)?;
         let mut args = CallArgs::new();
         args.push(call_slot);
         args.append(request);
@@ -847,7 +859,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         // Immediate admission has already transferred the message or retained
         // an unpublished request. No wait edge or parking continuation exists.
         if !immediate {
-            self.wait_for_submission(frame, operation, unwind)?;
+            self.wait_for_submission(frame, operation, snapshot, unwind)?;
         }
         let refused = self
             .value_emitter()
@@ -930,6 +942,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         &self,
         frame: &coro::Frame<'ctx>,
         operation: PointerValue<'ctx>,
+        snapshot: inkwell::values::StructValue<'ctx>,
         unwind: Option<&PhysicalEdge>,
     ) -> CodegenResult<()> {
         let edge = self.new_actor_wait_edge_for_call(operation, 1)?;
@@ -1010,6 +1023,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.leave(&mut join, suspend::EXIT_UNWIND)?;
         self.enter_join(&join)?;
         self.free_handle("hew_actor_wait_edge_free", edge)?;
+        self.drop_submission_snapshot(snapshot)?;
         self.release_handle(release::Handle::ActorCall, operation)?;
         if let Some(unwind) = unwind {
             self.emit_edge(unwind)?;

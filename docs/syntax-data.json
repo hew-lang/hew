@@ -34,6 +34,7 @@
     "one_for_all",
     "rest_for_one",
     "simple_one_for_one",
+    "with",
     "scope",
     "fork",
     "spawn",
@@ -211,6 +212,7 @@
       "break",
       "continue",
       "return",
+      "with",
       "scope",
       "await",
       "in",
@@ -254,7 +256,6 @@
     "other": [
       "dyn",
       "unsafe",
-      "race",
       "is"
     ],
     "pointer_mutability": [
@@ -265,6 +266,10 @@
       "transient",
       "temporary"
     ],
+    "retired": [
+      "simple_one_for_one",
+      "race"
+    ],
     "supervisor": [
       "supervisor",
       "child",
@@ -274,8 +279,7 @@
     "supervisor_strategy": [
       "one_for_one",
       "one_for_all",
-      "rest_for_one",
-      "simple_one_for_one"
+      "rest_for_one"
     ],
     "wire": [
       "reserved"

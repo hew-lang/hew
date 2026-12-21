@@ -235,6 +235,13 @@ KINDS = [
         "WaitCycle",
         "A turn's wait closed a cycle of actor waits that can never finish.",
     ),
+    (
+        218,
+        "METADATA_LIMIT",
+        "MetadataLimit",
+        "Fault",
+        "A `with` binding exceeded the metadata entry or encoded value limit.",
+    ),
 ]
 
 # Kinds a crash can carry that have no trap code of their own.

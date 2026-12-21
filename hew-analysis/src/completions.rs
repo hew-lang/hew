@@ -1184,6 +1184,15 @@ fn collect_locals_from_expr(expr: &Expr, offset: usize, locals: &mut Vec<Complet
 )]
 fn collect_locals_from_expr_inner(expr: &Expr, offset: usize, locals: &mut Vec<CompletionItem>) {
     match expr {
+        Expr::With { bindings, body, .. } => {
+            for binding in bindings {
+                if span_contains_offset(&binding.value.1, offset) {
+                    collect_locals_from_expr(&binding.value.0, offset, locals);
+                    return;
+                }
+            }
+            collect_locals_from_block(body, offset, locals);
+        }
         Expr::Block(block) | Expr::Scope { body: block } => {
             collect_locals_from_block(block, offset, locals);
         }

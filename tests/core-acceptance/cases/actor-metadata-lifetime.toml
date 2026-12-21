@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-metadata-lifetime"
+intent = "A tagged record survives stream dispatch. Return and fault restore the enclosing metadata, and only a timed request has a deadline."
+source = "cases/actor-metadata-lifetime.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "metadata restored\n"
+exit = 0

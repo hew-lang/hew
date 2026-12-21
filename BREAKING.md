@@ -437,7 +437,6 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 - The native `hew_http_set_timeout` export is removed. Rebuild callers of
   `#[offload]` externs against the updated private ABI.
-
 - Compiled callers of `hew_actor_timer_new` and
   `hew_actor_timer_new_inline` pass the added rejection flag; rebuild them.
 - Rust code matching `MapValueOp` or `PhysicalMapOp` exhaustively must

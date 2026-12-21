@@ -128,6 +128,7 @@ def sanitized_failure_symbols(args, root, output, env):
     resolved = run(
         [
             args.hew_bin,
+            "debug",
             "symbolize",
             executable,
             frame["pc"],

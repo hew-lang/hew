@@ -179,14 +179,17 @@ def check_windows_debug_sdk(sdk, debug_archive, output, source, run):
     adjacent_pdb = sdk / "bin/hew.pdb"
     shutil.copyfile(generated_pdb, adjacent_pdb)
     code, _, stderr = run(
-        "debug-wrong-pdb", [hew, "symbolize", hew, "0"], seconds=300, expected=None
+        "debug-wrong-pdb",
+        [hew, "debug", "symbolize", hew, "0"],
+        seconds=300,
+        expected=None,
     )
     require(
         code != 0 and b"different build" in stderr,
         "mismatched compiler PDB was not rejected",
     )
     shutil.copyfile(packaged_pdb, adjacent_pdb)
-    run("debug-compiler-pdb", [hew, "symbolize", hew, "0"], seconds=300)
+    run("debug-compiler-pdb", [hew, "debug", "symbolize", hew, "0"], seconds=300)
 
     failure_log = output / "failure.ndjson"
     code, _, _ = run(
@@ -209,6 +212,7 @@ def check_windows_debug_sdk(sdk, debug_archive, output, source, run):
             f"debug-symbolize-{label}",
             [
                 hew,
+                "debug",
                 "symbolize",
                 symbol_file,
                 frame["pc"],

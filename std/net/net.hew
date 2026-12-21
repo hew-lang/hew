@@ -570,6 +570,7 @@ trait ConnectionMethods {
 
 impl ConnectionMethods for Connection {
     /// Receive the next chunk, an orderly EOF or a transport error.
+    #[io_timeout]
     fn recv(self) -> Option<bytes> fails fs.IoError {
         // Borrow one read without splitting or closing the connection. Both
         // forms use the same transport result and managed error payload.

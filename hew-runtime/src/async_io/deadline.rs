@@ -90,12 +90,14 @@ impl HewAsyncIo {
         self.complete_with_guard(Err(failure()), Some((action_guard, deadline)));
     }
 
-    /// Incoming request expiry is a read error. The cancellation token
-    /// independently owns lexical scope cancellation.
+    /// A blocked read observes the earlier of its captured cap and the
+    /// socket timeout. A socket timeout still applies without a reader cap.
     pub(super) fn arm_reader_deadline(self: &Arc<Self>, socket_timeout: Option<Duration>) -> bool {
-        let deadline = crate::request_deadline::RequestDeadline::current().raw();
-        let Ok(expiry) = u64::try_from(deadline) else {
-            return true;
+        let Ok(expiry) = u64::try_from(self.cap.raw()) else {
+            if let Some(timeout) = socket_timeout {
+                self.set_deadline(timeout, || timed_out("TCP read"));
+            }
+            return self.is_pending();
         };
         let now = crate::clock::runtime_now_ns();
         let duration = Duration::from_nanos(expiry.saturating_sub(now));
@@ -132,7 +134,7 @@ impl HewAsyncIo {
         {
             return;
         }
-        let req_raw = crate::request_deadline::RequestDeadline::current().raw();
+        let req_raw = crate::request_deadline::RequestDeadline::io_cap().raw();
         let now = crate::clock::runtime_now_ns();
         let wheel = crate::timer_periodic::global_wheel();
         let socket_abs = *self.native.socket_deadline_ns.lock_or_recover();

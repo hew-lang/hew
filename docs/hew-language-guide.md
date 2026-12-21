@@ -6394,12 +6394,17 @@ This call never suspends, so you can use it inside an interceptor or in
 | --- | --- |
 | Incoming request | A later I/O operation reports its typed timeout, such as `HttpError.TimedOut` or `NetError.TimedOut`. The handler can finish its turn. |
 | `scope within d { .. } handle failure { .. }` | Cancels the scope and waits for child and resource cleanup. |
-| `timeout: d` on an operation | Shortens this wait only. A zero budget expires before work begins. |
+| `timeout: d` on an operation | Shortens this wait only. A zero budget allows no waiting. |
 | `after d => ..` inside `select { }` | Ends the wait for the first of several sources. |
 | `conn.set_read_timeout(d)` or `conn.set_write_timeout(d)` | Limits operations on that socket. Progress can restart an inactivity timer only within the original deadline. |
 
 An incoming deadline leaves `sleep` and `sleep_until` alone. It stays with
 the request, so a spawned actor, one-way message or timer does not inherit it.
+
+For a transport read, ready bytes or clean EOF win over expiry. When a read
+would wait, `conn.recv(timeout: 2s)` returns `Err(fs.IoError.TimedOut(_))` at
+the earliest deadline. A split read half delivers the error as its final
+item and returns `None` on the next read.
 
 Use `net.connect_timeout(address, 2s)` for connection establishment and
 `server.set_request_timeout(2s)` for incoming HTTP request bodies. TCP timeout

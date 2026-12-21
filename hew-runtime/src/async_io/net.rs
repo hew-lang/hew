@@ -55,6 +55,20 @@ enum Action {
     },
 }
 
+impl Action {
+    /// A transport read probes for ready bytes, EOF or an error before
+    /// consulting the deadline. Only a read that would wait can time out.
+    fn probes_readiness(&self, direction: Direction) -> bool {
+        match self {
+            Self::Read => true,
+            Self::Readiness => direction == Direction::Read,
+            #[cfg(unix)]
+            Self::StreamRead(..) => true,
+            _ => false,
+        }
+    }
+}
+
 enum WriteData {
     Owned(Arc<super::content::Content>),
     Pending(hew_cabi::sink::PendingBytes),
@@ -311,7 +325,7 @@ fn io_timed_out() -> IoFailure {
 /// Try the operation's syscall on this worker; on `WouldBlock`, register it
 /// as the slot's waiter and arm readiness.
 pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
-    if !operation.can_start() {
+    if !operation.is_pending() {
         return;
     }
     let net = operation
@@ -319,15 +333,19 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
         .net
         .as_ref()
         .expect("advance runs only on readiness operations");
-    let kind = {
+    let (reading, kind) = {
         let action = net.action.lock_or_recover();
-        match *action {
+        let kind = match *action {
             Action::StdinLine => Some(None),
             #[cfg(unix)]
             Action::StreamRead(stream, deadline) => Some(Some((stream, deadline))),
             _ => None,
-        }
+        };
+        (action.probes_readiness(net.direction), kind)
     };
+    if !reading && !operation.can_start() {
+        return;
+    }
     if let Some(kind) = kind {
         match kind {
             None => super::stdin::advance(operation, &net.slot),
@@ -342,7 +360,6 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
         if !operation.is_pending() {
             return;
         }
-        let reading = matches!(*action, Action::Read);
         match attempt(operation, &net.slot, &mut action, timeout.is_some()) {
             Attempt::Done(result) => {
                 operation.complete_with_guard(result, Some(action));
@@ -506,6 +523,7 @@ unsafe fn start_on(
     waker: *const HewWaker,
     stream_owner: Option<Option<crate::owned_value_budget::ValueOwner>>,
 ) -> *const HewAsyncIo {
+    let reading = action.probes_readiness(direction);
     let net = NetOp {
         slot,
         direction,
@@ -520,13 +538,15 @@ unsafe fn start_on(
         .net
         .as_ref()
         .expect("installed readiness operation");
-    if let Some(timeout) = net.slot.timeout(direction) {
-        operation.set_deadline(timeout, io_timed_out);
-    } else if !operation.admit() {
-        return Arc::into_raw(operation);
-    }
-    if !operation.can_start() {
-        return Arc::into_raw(operation);
+    if !reading {
+        if let Some(timeout) = net.slot.timeout(direction) {
+            operation.set_deadline(timeout, io_timed_out);
+        } else if !operation.admit() {
+            return Arc::into_raw(operation);
+        }
+        if !operation.can_start() {
+            return Arc::into_raw(operation);
+        }
     }
     let admitted = admit(&net.slot, &net.action.lock_or_recover(), direction);
     match admitted {
@@ -579,7 +599,7 @@ pub(crate) unsafe fn start_watched_stream_read(
             handle,
             Action::StreamRead(
                 super::file::StreamLoan::new(stream),
-                crate::request_deadline::RequestDeadline::current(),
+                crate::request_deadline::RequestDeadline::io_cap(),
             ),
             waker,
             Some(owner),

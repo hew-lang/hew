@@ -2,12 +2,19 @@ import std.fs;
 import std.stream;
 
 actor Reader {
-    receive fn read(consume input: Stream<Result<bytes, fs.IoError>>, gate: Stream<i64>) {
+    receive fn read(
+        consume input: Stream<Result<bytes, fs.IoError>>,
+        consume probe: Stream<Result<bytes, fs.IoError>>,
+        gate: Stream<i64>,
+    ) {
         gate.recv().expect("release");
         assert(input.recv().expect("first").expect("data") == b"o");
         assert(input.recv().expect("second").expect("data") == b"k");
         assert(input.recv().is_none());
-        let probe = stream.open("data").expect("open");
+        match stream.open("data") {
+            .Err(fs.IoError.TimedOut(_)) => {}
+            _ => panic("an expired turn cannot start another open"),
+        }
         assert(probe.try_recv().expect("item").expect("bytes") == b"ok");
         assert(probe.try_recv().is_none());
         assert(probe.recv().is_none());
@@ -21,10 +28,11 @@ actor Reader {
 
 fn main() {
     let reader = spawn Reader;
+    let probe = stream.open("data").expect("open");
     let source = stream.open("data").expect("open").chunks(1);
     let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
     scope within 10ms {
-        let _ = reader.read(source, gate);
+        let _ = reader.read(source, probe, gate);
     } handle failure {
         match failure {
             .Deadline { message } => {}

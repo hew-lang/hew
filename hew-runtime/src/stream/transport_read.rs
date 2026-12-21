@@ -80,7 +80,7 @@ pub(super) unsafe fn try_read(
 ) -> i32 {
     // SAFETY: the stream is exclusively borrowed through this poll.
     let mut result = unsafe { read_now(stream) };
-    if result.is_pending() && crate::request_deadline::RequestDeadline::current().expired() {
+    if result.is_pending() && crate::request_deadline::RequestDeadline::io_cap().expired() {
         result = Poll::Ready(Err(IoFailure::read_timeout()));
     }
     match result {
@@ -125,7 +125,7 @@ unsafe fn read_now(stream: &mut HewStream) -> Poll<Result<Option<Vec<u8>>, IoFai
     if !stream.try_read_ready() {
         return Poll::Pending;
     }
-    let deadline = crate::request_deadline::RequestDeadline::current();
+    let deadline = crate::request_deadline::RequestDeadline::io_cap();
     // SAFETY: the caller lends this file stream exclusively.
     Poll::Ready(unsafe { super::native::read_content(stream, deadline) })
 }

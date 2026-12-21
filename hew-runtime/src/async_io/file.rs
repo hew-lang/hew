@@ -197,7 +197,14 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
             return;
         }
     };
-    if !operation.can_start() {
+    // Stream readiness was decided before dispatch. Deliver a ready chunk
+    // or EOF even when the worker starts after expiry.
+    let admitted = if matches!(request, FileRequest::StreamRead(..)) {
+        operation.is_pending()
+    } else {
+        operation.can_start()
+    };
+    if !admitted {
         request.discard();
         return;
     }
@@ -249,7 +256,7 @@ unsafe fn submit(
     if let Ok(FileRequest::StreamRead(stream, _, _)) = &request {
         // A regular file is ready at once. Only a backing that can wait
         // needs a timer while its worker is blocked.
-        if crate::request_deadline::RequestDeadline::current().raw() >= 0
+        if operation.cap.raw() >= 0
             // SAFETY: the job still holds the exclusive stream loan here.
             && unsafe { (**stream).select_readiness() } != crate::stream::SelectReadiness::Ready
             && !operation.arm_reader_deadline(None)
@@ -364,7 +371,7 @@ pub(crate) unsafe fn start_stream_read(
     waker: *const HewWaker,
     owner: Option<crate::owned_value_budget::ValueOwner>,
 ) -> *const HewAsyncIo {
-    let deadline = crate::request_deadline::RequestDeadline::current();
+    let deadline = crate::request_deadline::RequestDeadline::io_cap();
     // SAFETY: the caller keeps the borrowed heap handle live through quiescence.
     unsafe {
         submit(

@@ -3,19 +3,14 @@ import std.net;
 import std.stream;
 
 actor Reader {
-    receive fn read(gate: Stream<i64>) {
-        let listener = net.listen("127.0.0.1:0").expect("listen");
-        let address = f"127.0.0.1:{listener.local_port()}";
-        let direct = net.connect(address).expect("direct");
-        let peer = listener.accept().expect("accept");
-        peer.send(b"d").expect("send");
-        peer.finish();
-        let (input, output) = net.connect(address).expect("split").split();
-        let other = listener.accept().expect("accept");
-        other.send(b"s").expect("send");
-        other.finish();
-        let (pending, sink) = net.connect(address).expect("pending").split();
-        let idle = listener.accept().expect("accept");
+    let direct: net.Connection;
+    let idle: net.Connection;
+
+    receive fn read(
+        consume input: Stream<Result<bytes, fs.IoError>>,
+        consume pending: Stream<Result<bytes, fs.IoError>>,
+        gate: Stream<i64>,
+    ) {
         gate.recv().expect("release");
         select {
             item from direct.recv() => assert(item.expect("read").expect("data") == b"d"),
@@ -36,9 +31,6 @@ actor Reader {
             _ => panic("pending read must time out"),
         }
         assert(pending.recv().is_none());
-        idle.close();
-        output.close();
-        sink.close();
     }
 
     receive fn ping() {
@@ -47,10 +39,22 @@ actor Reader {
 }
 
 fn main() {
-    let reader = spawn Reader;
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let address = f"127.0.0.1:{listener.local_port()}";
+    let direct = net.connect(address).expect("direct");
+    let peer = listener.accept().expect("accept");
+    peer.send(b"d").expect("send");
+    peer.finish();
+    let (input, output) = net.connect(address).expect("split").split();
+    let other = listener.accept().expect("accept");
+    other.send(b"s").expect("send");
+    other.finish();
+    let (pending, sink) = net.connect(address).expect("pending").split();
+    let idle = listener.accept().expect("accept");
+    let reader = spawn Reader { direct: direct, idle: idle };
     let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
     scope within 10ms {
-        let _ = reader.read(gate);
+        let _ = reader.read(input, pending, gate);
     } handle failure {
         match failure {
             .Deadline { message } => {}
@@ -62,4 +66,6 @@ fn main() {
     release.close();
     stop(reader);
     stopped(reader);
+    output.close();
+    sink.close();
 }

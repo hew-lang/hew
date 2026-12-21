@@ -1,0 +1,54 @@
+import std.fs;
+import std.net;
+import std.stream;
+
+actor Reader {
+    let connection: net.Connection;
+
+    receive fn read(consume source: Stream<Result<bytes, fs.IoError>>, gate: Stream<i64>) {
+        // The driver releases the gate after the caller's deadline.
+        gate.recv().expect("release");
+        assert(deadline_remaining() == .Some(0ns));
+        match connection.recv(timeout: 1s) {
+            .Err(fs.IoError.TimedOut(0)) => println("receive timed out"),
+            _ => panic("a longer per-call timeout extended the incoming deadline"),
+        }
+        var input = source;
+        match input.next() {
+            .Some(.Err(fs.IoError.TimedOut(0))) => println("stream timed out"),
+            _ => panic("the read half must return a typed deadline error"),
+        }
+        assert(input.recv().is_none());
+    }
+
+    receive fn ping() {
+        println("reader alive");
+    }
+}
+
+fn main() {
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let connection = net.connect(f"127.0.0.1:{listener.local_port()}").expect("connect");
+    let peer = listener.accept().expect("accept");
+    match connection.recv(timeout: 0ns) {
+        .Err(fs.IoError.TimedOut(_)) => {}
+        _ => panic("a zero budget must not wait for the peer"),
+    }
+    let (source, output) = peer.split();
+    let reader = spawn Reader { connection: connection };
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("pipe");
+    scope within 20ms {
+        let _ = reader.read(source, gate);
+    } handle failure {
+        match failure {
+            .Deadline { .. } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    release.send(1).expect("release");
+    reader.ping().expect("reader survived");
+    stop(reader);
+    stopped(reader);
+    output.close();
+    listener.close();
+}

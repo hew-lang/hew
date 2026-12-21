@@ -155,7 +155,7 @@ fn main() {
             }
             connection.send(b"y").expect("send after timeout");
             connection.close();
-            assert(peer.recv().expect("read one byte") == b"y");
+            assert(peer.recv().expect("read").expect("one byte") == b"y");
             println("timed connect");
         }
         .Err(_) => panic("listen failed"),

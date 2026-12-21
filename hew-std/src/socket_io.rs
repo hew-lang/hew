@@ -178,9 +178,16 @@ impl CancellableTcp {
             // records. Interrupted would be retried by complete_io itself.
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        let remaining = deadline.map_or(CANCEL_INTERVAL, |deadline| {
-            deadline.saturating_duration_since(Instant::now())
-        });
+        let remaining = deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+            .into_iter()
+            .chain(
+                self.cancellation
+                    .as_ref()
+                    .and_then(|cancel| cancel.remaining()),
+            )
+            .min()
+            .unwrap_or(CANCEL_INTERVAL);
         if remaining.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }

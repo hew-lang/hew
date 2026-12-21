@@ -1681,8 +1681,8 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_async_offload( OffloadRun, OffloadRelease, *mut u8, usize, usize, *const HewWaker, ) -> *const HewAsyncIo",
-        "wasm32-wasip1": "fn hew_async_offload( OffloadRun, OffloadRelease, *mut u8, usize, usize, *const HewWaker, ) -> *const HewAsyncIo"
+        "native": "fn hew_async_offload( OffloadRun, OffloadRelease, *mut u8, usize, usize, *const HewWaker, i32, ) -> *const HewAsyncIo",
+        "wasm32-wasip1": "fn hew_async_offload( OffloadRun, OffloadRelease, *mut u8, usize, usize, *const HewWaker, i32, ) -> *const HewAsyncIo"
       },
       "symbol": "hew_async_offload"
     },
@@ -5351,6 +5351,21 @@
         "wasm32-wasip1": "fn hew_de_variant_end( *mut c_void)"
       },
       "symbol": "hew_de_variant_end"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_deadline_remaining() -> i64",
+        "wasm32-wasip1": "fn hew_deadline_remaining() -> i64"
+      },
+      "symbol": "hew_deadline_remaining"
     },
     {
       "availability": [
@@ -11042,26 +11057,6 @@
     },
     {
       "availability": [
-        "native"
-      ],
-      "classification": "stable-stdlib",
-      "extent": "not-applicable",
-      "nul": "not-applicable",
-      "ownership": {
-        "discharge_depth": "none",
-        "params": [
-          "borrow"
-        ],
-        "release_symbol": "",
-        "result": "none"
-      },
-      "signature": {
-        "native": "fn hew_http_set_timeout( i32)"
-      },
-      "symbol": "hew_http_set_timeout"
-    },
-    {
-      "availability": [
         "native",
         "wasm32-wasip1"
       ],
@@ -11149,6 +11144,36 @@
         "wasm32-wasip1": "fn hew_int_to_string( i32) -> *mut HewString"
       },
       "symbol": "hew_int_to_string"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_io_deadline_enter( i64) -> i64",
+        "wasm32-wasip1": "fn hew_io_deadline_enter( i64) -> i64"
+      },
+      "symbol": "hew_io_deadline_enter"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_io_deadline_leave( i64)",
+        "wasm32-wasip1": "fn hew_io_deadline_leave( i64)"
+      },
+      "symbol": "hew_io_deadline_leave"
     },
     {
       "availability": [
@@ -18823,6 +18848,26 @@
         "wasm32-wasip1": "fn hew_stream_last_error_kind() -> i32"
       },
       "symbol": "hew_stream_last_error_kind"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "stable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": {
+        "discharge_depth": "none",
+        "params": [],
+        "release_symbol": "",
+        "result": "none"
+      },
+      "signature": {
+        "native": "fn hew_stream_last_offload_started() -> bool",
+        "wasm32-wasip1": "fn hew_stream_last_offload_started() -> bool"
+      },
+      "symbol": "hew_stream_last_offload_started"
     },
     {
       "availability": [

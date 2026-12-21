@@ -47,6 +47,24 @@ import std.failure.{CrashInfo};
 // Calls to receive handlers wait for completion, including void handlers.
 // Use `mailbox(target, on_full: ...)` for submission and
 // `policy(target, on_full: ...)` to choose completion-call admission.
+/// Failure of a call submitted to the blocking pool. The extern's own
+/// return value, including any error it reports, is delivered inside Ok.
+pub enum OffloadError {
+    TimedOut;
+    Failed;
+}
+
+impl Display for OffloadError {
+    fn fmt(self) -> string {
+        match self {
+            OffloadError.TimedOut => "the operation timed out",
+            OffloadError.Failed => "the blocking pool could not complete the operation",
+        }
+    }
+}
+
+impl Error for OffloadError {}
+
 /// Stable key-derived node identity.
 pub type NodeId {
 }
@@ -1716,6 +1734,13 @@ pub fn sleep(d: duration) {}
 /// }
 /// ```
 pub fn sleep_until(target: instant) {}
+
+/// Read the earlier of the incoming request deadline and the enclosing
+/// scope deadlines without waiting. Returns `None` when there is no deadline
+/// and `Some(0ns)` after expiry. A call's `timeout:` only limits that operation.
+pub fn deadline_remaining() -> Option<duration> {
+    .None
+}
 
 /// Terminate the program immediately with the given exit code.
 ///

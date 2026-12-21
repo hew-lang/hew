@@ -116,6 +116,7 @@ fn pipe_halves<T>(capacity: i64) -> (Sink<T>, Stream<T>, bool) {}
 ///
 /// Each successful read yields `Ok(chunk)`. After a failure the stream
 /// yields `Err(error)` once, then ends. Use `.lines()` to read text lines.
+#[io_timeout]
 pub fn open(path: string) -> Result<Stream<Result<bytes, fs.IoError>>, fs.IoError> {
     unsafe {
         let input = hew_stream_from_file_read(path);

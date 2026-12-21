@@ -21,6 +21,7 @@ import {
   CODEC_REGISTRATION,
   registrationRefusal,
   resolveExtern,
+  resolveOffload,
   resolveRuntime,
   resolveSuspension,
   suspensionRefusal,
@@ -432,6 +433,10 @@ function checkAdmission(
         if (refusal) return rejectRegistration(refusal);
       }
       if (term.op === "suspend") {
+        if (term.kind === "Offload") {
+          const endpoint = resolveOffload(pkg.externs[term.detail.endpoint]!);
+          if (endpoint.kind === "refused") return rejectRegistration(endpoint);
+        }
         const registration = resolveSuspension(term);
         if (registration.kind === "refused")
           return rejectRegistration(registration);

@@ -248,9 +248,34 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         result: Option<StorageId>,
         normal: &PhysicalEdge,
         cancel: &PhysicalEdge,
-        unwind: &PhysicalEdge,
+        _unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
+        use hew_mir::RuntimeVariantRole as Role;
         let thunks = self.offload_thunks(id)?;
+        let offload = &self.module.offloads[id.0 as usize];
+        let out = result
+            .ok_or_else(|| CodegenError::FailClosed("offload lacks its outer result".into()))?;
+        let out_ty = &self.storage(out)?.ty;
+        let glue = self
+            .module
+            .variant_glue
+            .iter()
+            .find(|g| &g.ty == out_ty)
+            .ok_or_else(|| CodegenError::FailClosed("missing offload outcome recipe".into()))?;
+        let tag = |g: &PhysicalVariantGlue, role| {
+            g.runtime_tag(role)
+                .ok_or_else(|| CodegenError::FailClosed(format!("missing offload role {role:?}")))
+        };
+        let ok_tag = tag(glue, Role::ResultOk)?;
+        let err_tag = tag(glue, Role::ResultErr)?;
+        let error_ty = &glue.variants[err_tag as usize].fields[0].ty;
+        let error = self
+            .module
+            .variant_glue
+            .iter()
+            .find(|g| &g.ty == error_ty)
+            .ok_or_else(|| CodegenError::FailClosed("missing offload error recipe".into()))?;
+        let dest = self.slots[out.0 as usize];
         let data = self.target_data;
         let size = data.get_abi_size(&thunks.env);
         let align = u64::from(data.get_abi_alignment(&thunks.env));
@@ -309,6 +334,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     usize_ty.into(),
                     usize_ty.into(),
                     pointer.into(),
+                    self.ctx.i32_type().into(),
                 ],
                 false,
             ),
@@ -323,6 +349,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 usize_ty.const_int(size.max(1), false).into(),
                 usize_ty.const_int(align, false).into(),
                 waker.into(),
+                self.ctx
+                    .i32_type()
+                    .const_int(u64::from(offload.observes_deadline), false)
+                    .into(),
             ],
             "offload.request",
         )?
@@ -353,27 +383,57 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("select offload result")?;
         self.builder.position_at_end(failed);
-        let fault = get_or_declare_external(
+        let i32_ty = self.ctx.i32_type();
+        let getter = get_or_declare_external(
             self.llvm,
-            "hew_stream_take_error_fault",
-            pointer.fn_type(&[], false),
+            "hew_stream_last_error_kind",
+            i32_ty.fn_type(&[], false),
         )?;
-        let fault = suspend::call_value(&self.builder, fault, &[], "offload.fault")?;
-        self.store_active_fault(fault, HEW_TRAP_USER_PANIC)?;
-        self.free_handle("hew_async_io_free", request)?;
-        wait.end(self)?;
-        self.emit_edge(unwind)?;
+        let kind =
+            suspend::call_value(&self.builder, getter, &[], "offload.error.kind")?.into_int_value();
+        let expired = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                kind,
+                i32_ty.const_int(
+                    hew_runtime::stream_error::IO_ERROR_KIND_TIMED_OUT as u64,
+                    false,
+                ),
+                "offload.expired",
+            )
+            .llvm_ctx("classify offload failure")?;
+        let error_tag = self
+            .builder
+            .build_select(
+                expired,
+                i32_ty.const_int(u64::from(tag(error, Role::OffloadTimedOut)?), false),
+                i32_ty.const_int(u64::from(tag(error, Role::OffloadFailed)?), false),
+                "offload.error.tag",
+            )
+            .llvm_ctx("select offload failure")?
+            .into_int_value();
+        let failure = self.actor_unit_variant(error_ty, error_tag)?;
+        self.write_variant_value(dest, err_tag, &[failure], glue.id)?;
+        let done = self.ctx.append_basic_block(self.value, "offload.done");
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("return offload error")?;
         self.builder.position_at_end(success);
-        let (output, offset, length) = match result {
-            Some(result) => {
+        let (output, offset, length) = match &offload.result {
+            Some(slot) => {
                 let index = u32::try_from(args.len())
                     .map_err(|_| CodegenError::FailClosed("offload arity exceeds u32".into()))?;
                 let offset = data.offset_of_element(&thunks.env, index).ok_or_else(|| {
                     CodegenError::FailClosed("offload result has no offset".into())
                 })?;
-                let length =
-                    data.get_abi_size(&llvm_type(self.ctx, &self.slot_layout(result)?.repr)?);
-                (self.slots[result.0 as usize], offset, length)
+                let layout = self.layout(&slot.recipe.ty)?;
+                let raw = llvm_type(self.ctx, &layout.repr)?;
+                (
+                    self.body_storage_aligned(raw, layout.align, "offload.raw")?,
+                    offset,
+                    data.get_abi_size(&raw),
+                )
             }
             None => (pointer.const_null(), 0, 0),
         };
@@ -417,6 +477,23 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder.position_at_end(invalid);
         self.reject_invalid_task_state()?;
         self.builder.position_at_end(taken);
+        let payload = if let Some(slot) = &offload.result {
+            let raw = llvm_type(self.ctx, &self.layout(&slot.recipe.ty)?.repr)?;
+            Some(
+                self.builder
+                    .build_load(raw, output, "offload.value")
+                    .llvm_ctx("load completed offload")?,
+            )
+        } else if glue.variants[ok_tag as usize].fields.is_empty() {
+            None
+        } else {
+            Some(llvm_type(self.ctx, &self.layout(&ResolvedTy::Unit)?.repr)?.const_zero())
+        };
+        self.write_variant_value(dest, ok_tag, payload.as_slice(), glue.id)?;
+        self.builder
+            .build_unconditional_branch(done)
+            .llvm_ctx("return offload value")?;
+        self.builder.position_at_end(done);
         self.free_handle("hew_async_io_free", request)?;
         wait.end(self)?;
         self.emit_result_edge(result, normal)?;

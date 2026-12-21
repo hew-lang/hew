@@ -81,8 +81,11 @@ impl FileRequest {
                     use std::io::Read as _;
                     let _guard = cancellation.register_file(&file, &caller)?;
                     let mut content = Vec::new();
-                    if cancellation.is_cancelled() || caller.is_cancelled() {
+                    if cancellation.is_cancelled() || caller.is_explicitly_cancelled() {
                         return Err(std::io::ErrorKind::Interrupted.into());
+                    }
+                    if caller.is_timed_out() {
+                        return Err(std::io::ErrorKind::TimedOut.into());
                     }
                     file.read_to_end(&mut content)?;
                     Ok(content)
@@ -106,8 +109,11 @@ impl FileRequest {
                 let written = file.lock().and_then(|mut file| {
                     use std::io::Write as _;
                     let _guard = cancellation.register_file(&file, &caller)?;
-                    if cancellation.is_cancelled() || caller.is_cancelled() {
+                    if cancellation.is_cancelled() || caller.is_explicitly_cancelled() {
                         return Err(std::io::ErrorKind::Interrupted.into());
+                    }
+                    if caller.is_timed_out() {
+                        return Err(std::io::ErrorKind::TimedOut.into());
                     }
                     file.write_all(&bytes)
                 });
@@ -191,7 +197,14 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
             return;
         }
     };
-    if !operation.is_pending() {
+    // Stream readiness was decided before dispatch. Deliver a ready chunk
+    // or EOF even when the worker starts after expiry.
+    let admitted = if matches!(request, FileRequest::StreamRead(..)) {
+        operation.is_pending()
+    } else {
+        operation.can_start()
+    };
+    if !admitted {
         request.discard();
         return;
     }
@@ -221,7 +234,7 @@ unsafe extern "C" fn run_file_job(context: *mut c_void) {
 unsafe fn submit(
     pool: Option<*mut HewBlockingPool>,
     waker: *const HewWaker,
-    request: Result<FileRequest, IoFailure>,
+    mut request: Result<FileRequest, IoFailure>,
     stream_owner: Option<Option<crate::owned_value_budget::ValueOwner>>,
 ) -> *const HewAsyncIo {
     // SAFETY: the start entrypoint lends the waker for this call.
@@ -231,8 +244,9 @@ unsafe fn submit(
         | FileRequest::StreamRead(_, caller, _)
         | FileRequest::ReadFile(_, caller)
         | FileRequest::WriteFile(_, _, caller),
-    ) = &request
+    ) = &mut request
     {
+        *caller = Arc::new(super::library::SocketCancellation::with_cap(operation.cap));
         // The operation has not been published or cloned yet.
         Arc::get_mut(&mut operation)
             .expect("unpublished file operation")
@@ -242,13 +256,18 @@ unsafe fn submit(
     if let Ok(FileRequest::StreamRead(stream, _, _)) = &request {
         // A regular file is ready at once. Only a backing that can wait
         // needs a timer while its worker is blocked.
-        if crate::request_deadline::RequestDeadline::current().raw() >= 0
+        if operation.cap.raw() >= 0
             // SAFETY: the job still holds the exclusive stream loan here.
             && unsafe { (**stream).select_readiness() } != crate::stream::SelectReadiness::Ready
             && !operation.arm_reader_deadline(None)
         {
             return Arc::into_raw(operation);
         }
+    } else if !operation.admit() {
+        if let Ok(request) = request {
+            request.discard();
+        }
+        return Arc::into_raw(operation);
     }
     match (pool, request) {
         (_, Err(error)) => operation.complete(Err(error)),
@@ -333,7 +352,11 @@ pub(super) fn read_stream(
     submit_to(
         pool,
         operation,
-        FileRequest::StreamRead(stream.0, Arc::default(), deadline),
+        FileRequest::StreamRead(
+            stream.0,
+            Arc::new(super::library::SocketCancellation::with_cap(operation.cap)),
+            deadline,
+        ),
     );
 }
 
@@ -348,7 +371,7 @@ pub(crate) unsafe fn start_stream_read(
     waker: *const HewWaker,
     owner: Option<crate::owned_value_budget::ValueOwner>,
 ) -> *const HewAsyncIo {
-    let deadline = crate::request_deadline::RequestDeadline::current();
+    let deadline = crate::request_deadline::RequestDeadline::io_cap();
     // SAFETY: the caller keeps the borrowed heap handle live through quiescence.
     unsafe {
         submit(
@@ -460,8 +483,11 @@ impl FileCancellation {
     ) -> std::io::Result<FileCancellationGuard<'_>> {
         use std::os::windows::io::AsRawHandle as _;
         let guard = self.register(Some(file.as_raw_handle() as usize))?;
-        if self.is_cancelled() || caller.is_cancelled() {
+        if self.is_cancelled() || caller.is_explicitly_cancelled() {
             return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        if caller.is_timed_out() {
+            return Err(std::io::ErrorKind::TimedOut.into());
         }
         Ok(guard)
     }

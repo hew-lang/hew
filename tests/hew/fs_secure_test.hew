@@ -24,6 +24,34 @@ fn is_unsupported<T>(result: Result<T, fs.IoError>) -> bool {
 }
 
 #[test]
+fn expired_file_operations_leave_the_target_untouched() {
+    let root = scratch("deadline");
+    let file = f"{root}/data";
+    fs.write(file, "original").expect("seed the target");
+    match fs.write(file, "replacement", timeout: 0ns) {
+        .Err(fs.IoError.TimedOut(_)) => {}
+        _ => panic("a write without a budget must time out"),
+    }
+    match fs.write_atomic(file, b"staged", timeout: 0ns) {
+        .Err(fs.CommitError.NotCommitted(fs.IoError.TimedOut(_))) => {}
+        _ => panic("an atomic write must disclose the timeout"),
+    }
+    match fs.metadata(file, timeout: 0ns) {
+        .Err(fs.IoError.TimedOut(_)) => {}
+        _ => panic("expired metadata returned a value"),
+    }
+    match fs.delete(file, timeout: 0ns) {
+        .Err(fs.IoError.TimedOut(_)) => {}
+        _ => panic("an expired delete must time out"),
+    }
+    assert(fs.is_dir(root));
+    assert(fs.exists(file));
+    assert(fs.read(file).expect("read after expiry") == "original");
+    fs.delete(file).expect("remove the target");
+    assert(!fs.exists(file));
+}
+
+#[test]
 fn create_private_is_exclusive_and_private() {
     let key = f"{scratch("create")}/key";
     let _ = fs.delete(key);

@@ -24,7 +24,10 @@ export class FrameScheduler {
   private replayIndex = 0;
   /// A frame has run since the clock last moved.
   private ranSinceClock = false;
-  private readonly pendingHostOperations = new Set<Promise<void>>();
+  private readonly pendingHostOperations = new Map<
+    Promise<void>,
+    number | undefined
+  >();
   private hostReady: (() => void) | undefined;
 
   /// A host operation retains its borrowed inputs until its completion is queued.
@@ -34,6 +37,7 @@ export class FrameScheduler {
     operation: Promise<T>,
     completed: (result: T) => void,
     failed: (error: unknown) => void,
+    readerDeadline?: number,
   ): void {
     let completion: Promise<void>;
     const deliver = (resume: () => void): void => {
@@ -46,13 +50,13 @@ export class FrameScheduler {
       (result) => deliver(() => completed(result)),
       (error: unknown) => deliver(() => failed(error)),
     );
-    this.pendingHostOperations.add(completion);
+    this.pendingHostOperations.set(completion, readerDeadline);
   }
 
   /// A terminal VM failure cannot execute more source instructions. Producers
   /// still drain before their continuations and borrowed frame references retire.
   async retireHost(): Promise<void> {
-    await Promise.all(this.pendingHostOperations);
+    await Promise.all(this.pendingHostOperations.keys());
     this.ready.length = 0;
     this.settling.length = 0;
     this.timers.clear();
@@ -237,20 +241,37 @@ export class FrameScheduler {
         let next = this.deadline?.at ?? Infinity;
         for (const timer of this.timers) next = Math.min(next, timer.at);
         const now = this.trace.virtualTimeMs;
-        if (next < Infinity && (!this.frozenClock || next <= now)) {
-          if (!this.frozenClock)
-            this.trace.advanceVirtualClock(Math.max(0, next - now), null);
+        if (next <= now) {
+          this.ranSinceClock = false;
+          this.fireTimers();
+          continue;
+        }
+        // Ordinary file calls can settle without moving virtual time. A
+        // transport pull, however, can be waiting for its own timer. Drive
+        // the clock through that deadline, then let the host publish a ready
+        // chunk or the timeout before advancing to any later timer.
+        let firstReader = Infinity;
+        for (const deadline of this.pendingHostOperations.values()) {
+          if (deadline !== undefined)
+            firstReader = Math.min(firstReader, deadline);
+        }
+        const driveReader =
+          !this.frozenClock && firstReader < Infinity && next <= firstReader;
+        if (this.pendingHostOperations.size > 0 && !driveReader) {
+          await new Promise<void>((resolve) => {
+            this.hostReady = resolve;
+          });
+          continue;
+        }
+        if (next < Infinity && !this.frozenClock) {
+          this.trace.advanceVirtualClock(Math.max(0, next - now), null);
           this.ranSinceClock = false;
           this.fireTimers();
           continue;
         }
         // Background turns alone may still answer what `pending` waits for.
         if (this.ready.length === 0) {
-          if (this.pendingHostOperations.size === 0) return "stalled";
-          await new Promise<void>((resolve) => {
-            this.hostReady = resolve;
-          });
-          continue;
+          return "stalled";
         }
       }
       // Native driver budgets count picks. Leave the next frame queued so

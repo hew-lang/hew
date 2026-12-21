@@ -22,13 +22,9 @@ use hew_runtime::wake::HewWaker;
 use reqwest::Client;
 use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::Notify;
-
-/// Global timeout for all HTTP requests, in milliseconds. Default: 30 000 ms.
-static HTTP_TIMEOUT_MS: AtomicI32 = AtomicI32::new(30_000);
 
 /// Structured error-kind tags for [`hew_http_last_error_kind`].
 ///
@@ -386,18 +382,6 @@ unsafe fn parse_headers_from_hew_tuple_vec(
     Ok(parsed_headers)
 }
 
-/// Set the global timeout applied to all subsequent HTTP requests.
-///
-/// Pass `timeout_ms = 0` to disable the timeout. The default is 30 000 ms.
-///
-/// # Safety
-///
-/// This function is safe to call from any thread.
-#[no_mangle]
-pub unsafe extern "C" fn hew_http_set_timeout(timeout_ms: i32) {
-    HTTP_TIMEOUT_MS.store(timeout_ms, Ordering::Relaxed);
-}
-
 /// The process's client, which keeps its connections between requests.
 fn http_client() -> Result<Client, String> {
     static HTTP_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
@@ -421,19 +405,10 @@ struct Reply {
     body: String,
 }
 
-async fn execute_request(outbound: Outbound) -> Result<Reply, HttpFailure> {
-    execute_request_with_options(
-        outbound,
-        MAX_BODY_BYTES,
-        HTTP_TIMEOUT_MS.load(Ordering::Relaxed),
-    )
-    .await
-}
-
-async fn execute_request_with_options(
+async fn execute_request(
     outbound: Outbound,
     max_body_bytes: usize,
-    timeout_ms: i32,
+    timeout: Option<Duration>,
 ) -> Result<Reply, HttpFailure> {
     use reqwest::Method;
 
@@ -459,8 +434,8 @@ async fn execute_request_with_options(
     if matches!(method, Method::POST | Method::PUT | Method::PATCH) {
         request = request.body(outbound.body.unwrap_or_default());
     }
-    if timeout_ms > 0 {
-        request = request.timeout(Duration::from_millis(u64::from(timeout_ms.cast_unsigned())));
+    if let Some(timeout) = timeout {
+        request = request.timeout(timeout);
     }
     let mut response = request
         .send()
@@ -526,7 +501,9 @@ fn send_request(
     };
     let (answer, answered) = mpsc::channel();
     runtime.spawn(async move {
-        let _ = answer.send(execute_request(outbound).await);
+        // The synchronous C entry point has no runtime operation to time it.
+        let _ = answer
+            .send(execute_request(outbound, MAX_BODY_BYTES, Some(Duration::from_secs(30))).await);
     });
     response_of(
         answered
@@ -727,28 +704,30 @@ pub unsafe extern "C" fn hew_async_http_send(
     headers: *mut HewVec,
     waker: *const HewWaker,
 ) -> *const HewAsyncIo {
-    // SAFETY: the caller lends its values until this copies them.
-    let outbound = unsafe { outbound_from_hew(method, url, body, headers) }.and_then(|outbound| {
-        Ok((
-            outbound,
-            runtime().map_err(|error| HttpFailure::protocol(error.to_string()))?,
-        ))
-    });
-    // SAFETY: the caller lends the descriptor; the operation owns the request.
+    // SAFETY: the descriptor and inputs are live through synchronous admission.
     unsafe {
         start_operation(waker, OperationKind::Connect, |operation| {
-            let (outbound, runtime) = match outbound {
+            let outbound = match outbound_from_hew(method, url, body, headers) {
                 Ok(outbound) => outbound,
                 Err(error) => return operation.complete(Err::<Reply, _>(error)),
+            };
+            let runtime = match runtime() {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    return operation.complete(Err(HttpFailure::connect(error.to_string())))
+                }
             };
             let interrupted = Arc::new(Notify::new());
             let notify = Arc::clone(&interrupted);
             operation.on_interrupt(move |_| notify.notify_one());
             runtime.spawn(async move {
+                if !operation.can_start() {
+                    return;
+                }
                 tokio::select! {
                     biased;
-                    answer = execute_request(outbound) => operation.complete(answer),
                     () = interrupted.notified() => {}
+                    answer = execute_request(outbound, MAX_BODY_BYTES, None) => operation.complete(answer),
                 }
             });
         })
@@ -1180,31 +1159,6 @@ mod tests {
         let (status, body) = unsafe { take_response(resp) };
         assert_eq!(status, -1);
         assert!(body.contains("unsupported"));
-    }
-
-    #[test]
-    fn set_timeout_stores_value() {
-        // Test several timeout scenarios in one test to avoid racing with
-        // parallel tests that also mutate the global HTTP_TIMEOUT_MS.
-        let original = HTTP_TIMEOUT_MS.load(Ordering::Relaxed);
-
-        // SAFETY: no pointer arguments; just writes to an atomic.
-        unsafe { hew_http_set_timeout(5_000) };
-        assert_eq!(HTTP_TIMEOUT_MS.load(Ordering::Relaxed), 5_000);
-
-        // Zero disables timeout.
-        // SAFETY: no pointer arguments.
-        unsafe { hew_http_set_timeout(0) };
-        assert_eq!(HTTP_TIMEOUT_MS.load(Ordering::Relaxed), 0);
-
-        // Negative values are stored; make_agent clamps via .max(0).
-        // SAFETY: no pointer arguments.
-        unsafe { hew_http_set_timeout(-1) };
-        assert_eq!(HTTP_TIMEOUT_MS.load(Ordering::Relaxed), -1);
-
-        // Restore original so other tests are unaffected.
-        // SAFETY: no pointer arguments; just writes to an atomic.
-        unsafe { hew_http_set_timeout(original) };
     }
 
     #[test]
@@ -2227,35 +2181,25 @@ mod tests {
     }
 
     #[test]
-    fn classify_timeout_error_without_mutating_global_timeout() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (done_tx, done_rx) = mpsc::channel();
-        let server = thread::spawn(move || {
-            let (_stream, _) = listener.accept().unwrap();
-            let _ = done_rx.recv();
-        });
-
-        let rt = runtime().unwrap();
-        let result = rt.block_on(execute_request_with_options(
-            Outbound {
-                method: "GET".to_owned(),
-                url: format!("http://{addr}/slow"),
-                body: None,
-                headers: Vec::new(),
-            },
-            MAX_BODY_BYTES,
-            50,
-        ));
-        let _ = done_tx.send(());
-        server.join().unwrap();
-
-        let err = result.err().expect("stalled peer must time out");
-        assert_eq!(err.kind, HTTP_ERR_TIMED_OUT);
-        let resp = response_of(Err(err));
-        assert_eq!(hew_http_last_error_kind(), HTTP_ERR_TIMED_OUT);
-        // SAFETY: resp is owned here.
-        unsafe { hew_http_response_free(resp) };
+    fn expired_http_request_reports_timeout_before_setup() {
+        // SAFETY: the borrowed inputs are empty. The caller owns the
+        // operation and its returned response through the matching adapter.
+        unsafe {
+            let operation = Pending::expired(|waker| {
+                hew_async_http_send(
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null_mut(),
+                    waker,
+                )
+            });
+            let response = operation.take(ptr::null_mut(), hew_async_http_take_response);
+            assert_eq!(hew_http_last_error_kind(), HTTP_ERR_TIMED_OUT);
+            let (status, detail) = take_response(response);
+            assert_eq!(status, -1);
+            assert!(!detail.is_empty());
+        }
     }
 
     #[test]
@@ -2289,7 +2233,7 @@ mod tests {
     fn classify_body_too_large_preserves_limit() {
         let (addr, server) = start_echo_server(200, "0123456789abcdef0123456789abcdef");
         let rt = runtime().unwrap();
-        let result = rt.block_on(execute_request_with_options(
+        let result = rt.block_on(execute_request(
             Outbound {
                 method: "GET".to_owned(),
                 url: format!("{addr}/big"),
@@ -2297,7 +2241,7 @@ mod tests {
                 headers: Vec::new(),
             },
             16,
-            5_000,
+            None,
         ));
         server.join().unwrap();
 

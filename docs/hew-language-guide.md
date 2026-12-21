@@ -6362,31 +6362,65 @@ waits for their cleanup before returning. If every call fails, `Err`
 contains every error in failure order. Empty input returns `Err([])`.
 A producer fault propagates through the enclosing scope.
 
-### Deadline forms — `scope within d`, a `select` timer arm, and socket timeouts
+### Deadlines for calls and I/O
 
-There is no timeout combinator. A read or an accept is a plain suspending
-call, and a deadline over it comes from one of three places:
+A receive handler inherits the deadline of the request it is handling.
+Whenever it waits on a call, send, stream read or standard-library I/O, the
+earliest deadline wins. That includes every enclosing `scope within` and
+the operation's own timeout. For example, `client.get(url, timeout: 2s)`
+has only 500 ms to finish if the caller has 500 ms left. A second HTTP
+request can use whatever remains of the inherited budget. There is no
+process-wide timeout setter.
 
-| Deadline                             | Bounds                                    |
-| ------------------------------------ | ----------------------------------------- |
-| `scope within d { .. } handle failure { .. }` | every child started in the block   |
-| `after d => ..` inside `select { }`  | the wait for the first of several sources |
-| `conn.set_read_timeout(timeout)` / `set_write_timeout(timeout)` | that socket's own operations |
+```hew,no_run
+import std.net.http.client;
 
-Socket and network timeouts take `duration` values such as `250ms` or `2s`.
-Use `net.connect_timeout(address, 2s)` for connection establishment,
-`client.set_timeout(2s)` for outbound HTTP, and
+actor Gateway {
+    receive fn fetch(url: string) -> string fails client.HttpError {
+        let response = client.get(url, timeout: 2s)?;
+        response.body()?
+    }
+}
+
+fn main() {}
+```
+
+Use `deadline_remaining()` to pass the current budget to a blocking library.
+This call never suspends, so you can use it inside an interceptor or in
+`fn[nowait]` code. It returns `None` without an ambient deadline and
+`Some(0ns)` once the deadline has passed.
+
+| Deadline | Effect |
+| --- | --- |
+| Incoming request | A later I/O operation reports its typed timeout, such as `HttpError.TimedOut` or `NetError.TimedOut`. The handler can finish its turn. |
+| `scope within d { .. } handle failure { .. }` | Cancels the scope and waits for child and resource cleanup. |
+| `timeout: d` on an operation | Shortens this wait only. A zero budget allows no waiting. |
+| `after d => ..` inside `select { }` | Ends the wait for the first of several sources. |
+| `conn.set_read_timeout(d)` or `conn.set_write_timeout(d)` | Limits operations on that socket. Progress can restart an inactivity timer only within the original deadline. |
+
+An incoming deadline leaves `sleep` and `sleep_until` alone. It stays with
+the request, so a spawned actor, one-way message or timer does not inherit it.
+
+For a transport read, ready bytes or clean EOF win over expiry. When a read
+would wait, `conn.recv(timeout: 2s)` returns `Err(fs.IoError.TimedOut(_))` at
+the earliest deadline. A split read half delivers the error as its final
+item and returns `None` on the next read.
+
+Use `net.connect_timeout(address, 2s)` for connection establishment and
 `server.set_request_timeout(2s)` for incoming HTTP request bodies. TCP timeout
-setters accept a negative duration to clear the timeout. DNS and QUIC per-call
-timeouts disable their deadline for non-positive durations. Positive fractional
-milliseconds round upward at native APIs that use millisecond deadlines.
+setters accept a negative duration to clear the socket's limit. DNS calls such as
+`dns.resolve(host, timeout: 500ms)` and `dns.lookup_host(host, timeout: 1s)`
+return `NetError.TimedOut` before resolution if the budget is zero or negative.
+The QUIC stream timeout methods disable their local limit for non-positive durations. Positive
+fractional milliseconds round upward at native APIs that use milliseconds.
 
-Close ends listener admission. A socket read still waits for data, EOF or its
-own timeout, which reports `Err(NetError.TimedOut(_))` for operations that
-return a network error.
+An operation that finishes before the timer wins keeps its result. If the
+deadline interrupts `conn.send(data)`, `SendError.WriteTimedOut(n)` reports
+how many bytes reached the OS. For `fs.write_atomic`, a timeout before the
+worker starts is `CommitError.NotCommitted`. Once the worker has started,
+a timeout is `CommitError.Uncertain` because the replacement may still happen.
 
-A deadline starts cancellation; it does not skip child or resource cleanup.
-Use a value-producing scope and recover its structured failure after cleanup:
+Use a value-producing scope to recover its structured failure after cleanup.
 
 ```hew
 fn work() -> i64 { sleep(10ms); 42 }
@@ -6948,6 +6982,12 @@ through literally with no injection surface. Prefer `process.run_argv`
 whenever any part of the command line comes from outside your source code;
 reach for `process.run` only when you deliberately want shell semantics.
 
+When an incoming request expires during `child.wait()`, the wait returns
+`ProcessError.TimedOut(d)`. The duration is the budget available when the
+wait began, including `0ns` if it had already expired. The wait releases its
+exit watch. The child remains running and unreaped under its owner's control.
+A later turn can poll it with `try_wait()` or wait again.
+
 ## Testing — `hew test`
 
 ### Discovering tests: `#[test]` functions and file layout
@@ -7266,9 +7306,11 @@ so match it with `%lld` or write `5 as i32` for `%d`.
 
 ### Blocking foreign calls — `#[offload]`
 
-A C function that blocks in the operating system takes `#[offload]`. The call
-reads like any other, but it parks only the calling task while the function
-runs on the runtime's blocking pool:
+A C function that blocks in the operating system takes `#[offload]`. Only
+the calling task parks while the function runs on the runtime's blocking
+pool. If the C function returns `T`, the Hew call returns
+`Result<T, OffloadError>`. Use `?` to propagate `OffloadError.TimedOut` if
+the budget expires or `OffloadError.Failed` if the job fails.
 
 ```hew,ignore
 extern "C" {
@@ -7276,18 +7318,17 @@ extern "C" {
     fn render_report(template: string, rows: Vec<string>) -> string;
 }
 
-fn report(rows: Vec<string>) -> string {
-    scope within 5s {
-        unsafe { render_report("monthly", rows) }
-    } handle failure {
-        "report timed out"
-    }
+fn report(rows: Vec<string>) -> string fails OffloadError {
+    (unsafe {
+        render_report("monthly", rows, timeout: 5s)
+    })?
 }
 ```
 
 The job gets its own copy of each argument, so a deadline or cancellation
 resumes the caller immediately while the C call finishes on the pool and its
-result is discarded there. Parameters and the result must be copyable values
+result is discarded there. The call can still have side effects. Parameters
+and the result must be copyable values
 (scalars, `string`, `bytes`, collections and records of them); a `consume`
 parameter, a variadic function, or an `#[opaque]` handle or raw pointer,
 even one held inside a record or collection, is `E_OFFLOAD_SIGNATURE`. The standard library's file system and DNS calls are

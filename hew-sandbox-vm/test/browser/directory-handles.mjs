@@ -62,9 +62,22 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
     await put(root, "item", "original");
     await put(output, "item", "replace a longer value");
     await put(output, "binary", "must be truncated");
+    await put(output, "preserved", "untouched");
     const direct = compile(`import std.fs;
       fn main() {
+        match fs.write("untouched", "forbidden", timeout: 0ns) {
+            .Err(fs.IoError.TimedOut(_)) => {}
+            _ => panic("expired write did not time out"),
+        }
+        match fs.open_write("preserved", timeout: 0ns) {
+            .Err(fs.IoError.TimedOut(_)) => {}
+            _ => panic("expired open did not time out"),
+        }
         let handle = fs.open_read("item").expect("open item");
+        match handle.read(timeout: 0ns) {
+            .Err(fs.IoError.TimedOut(_)) => {}
+            _ => panic("expired read did not time out"),
+        }
         assert(handle.read().expect("first") == "original".to_bytes());
         assert(handle.read().expect("EOF").is_empty());
         handle.close();
@@ -103,8 +116,22 @@ export async function runDirectoryHandleCases(compiler, vm, source) {
       opened.result === "ok" && opened.final_state.exit_code === 0,
       JSON.stringify(opened.final_state),
     );
+    assert(
+      !(await output.getFileHandle("untouched").then(
+        () => true,
+        (error) => {
+          if (error.name !== "NotFoundError") throw error;
+          return false;
+        },
+      )),
+      "expired write created a file",
+    );
     const read = async (directory, path) =>
       (await directory.getFileHandle(path)).getFile();
+    assert(
+      (await (await read(output, "preserved")).text()) === "untouched",
+      "expired open truncated a file",
+    );
     assert(
       (await (await read(root, "item")).text()) === "original",
       "input changed",

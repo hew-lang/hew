@@ -4,6 +4,7 @@ intent = "`exit(code)` after repeated `scope within` expressions in a loop stops
 source = "cases/exit-scope-within-loop.hew"
 suites = ["acceptance"]
 timeout_seconds = 20
+engines = ["threads", "driver"]
 
 [case.expected]
 stdout = "0\n1\n"

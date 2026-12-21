@@ -53,6 +53,22 @@ impl Pending {
         }
     }
 
+    /// Submit with no budget left. The operation must refuse admission
+    /// synchronously, before a library validates inputs or contacts a peer.
+    pub(crate) fn expired(submit: impl FnOnce(*const HewWaker) -> *const HewAsyncIo) -> Self {
+        use hew_runtime::execution_context::{set_current_context, HewExecutionContext};
+        use hew_runtime::io_deadline::{hew_io_deadline_enter, hew_io_deadline_leave};
+
+        let mut context = HewExecutionContext::default();
+        let previous = set_current_context(&raw mut context);
+        let deadline = hew_io_deadline_enter(0);
+        let operation = Self::start(submit);
+        hew_io_deadline_leave(deadline);
+        let _ = set_current_context(previous);
+        assert!(!operation.is_pending());
+        operation
+    }
+
     pub(crate) fn is_pending(&self) -> bool {
         // SAFETY: this owner keeps the operation live.
         unsafe { hew_async_io_status(self.operation) == 0 }

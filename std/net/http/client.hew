@@ -29,8 +29,6 @@
 //! }
 //! ```
 
-import std.net;
-
 /// An opaque HTTP response handle.
 ///
 /// Obtained from `client.request(...)`, `client.get(...)`, or
@@ -266,6 +264,7 @@ fn content_type_headers(content_type: string) -> Vec<(string, string)> {
 ///     resp.close();
 /// }
 /// ```
+#[io_timeout]
 pub fn request(method: string, url: string, body: string, headers: Vec<(string, string)>) -> Response fails HttpError {
     let response = unsafe {
         hew_http_request_hew(method, url, body, headers)
@@ -315,18 +314,10 @@ pub fn request(method: string, url: string, body: string, headers: Vec<(string, 
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn request_string(method: string, url: string, body: string, headers: Vec<(string, string)>) -> string fails HttpError {
     let response = request(method, url, body, headers)?;
     response.body()?
-}
-
-/// Set the global outbound-request timeout, rejecting a value the C ABI
-/// cannot represent rather than narrowing it into a different deadline.
-pub fn set_timeout(timeout: duration) fails net.NetError {
-    let checked = net.duration_ms("client.set_timeout", timeout)?;
-    unsafe {
-        hew_http_set_timeout(checked as i32) // INTERNAL-ABI: range-checked above
-    };
 }
 
 /// Perform an HTTP GET request and return a `Response` handle.
@@ -337,11 +328,12 @@ pub fn set_timeout(timeout: duration) fails net.NetError {
 /// import std.net.http.client;
 ///
 /// fn main() {
-///     let resp = client.get("https://example.com").expect("request succeeds");
+///     let resp = client.get("https://example.com", timeout: 2s).expect("request succeeds");
 ///     println(resp.status());
 ///     resp.close();
 /// }
 /// ```
+#[io_timeout]
 pub fn get(url: string) -> Response fails HttpError {
     request("GET", url, "", empty_headers())?
 }
@@ -358,6 +350,7 @@ pub fn get(url: string) -> Response fails HttpError {
 ///     resp.close();
 /// }
 /// ```
+#[io_timeout]
 pub fn post(url: string, content_type: string, body: string) -> Response fails HttpError {
     request("POST", url, body, content_type_headers(content_type))?
 }
@@ -383,6 +376,7 @@ pub fn post(url: string, content_type: string, body: string) -> Response fails H
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn get_string(url: string) -> string fails HttpError {
     request_string("GET", url, "", empty_headers())?
 }
@@ -409,6 +403,7 @@ pub fn get_string(url: string) -> string fails HttpError {
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn post_string(url: string, content_type: string, body: string) -> string fails HttpError {
     request_string("POST", url, body, content_type_headers(content_type))?
 }
@@ -416,7 +411,6 @@ pub fn post_string(url: string, content_type: string, body: string) -> string fa
 // ── FFI bindings (implementation detail) ──────────────────────────────
 extern "C" {
     fn hew_http_request_hew(method: string, url: string, body: string, headers: Vec<(string, string)>) -> Response;
-    fn hew_http_set_timeout(timeout_ms: i32);
     fn hew_http_last_error() -> string;
     fn hew_http_last_error_kind() -> i32;
     fn hew_http_last_error_limit() -> i64;

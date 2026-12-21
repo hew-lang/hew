@@ -502,7 +502,13 @@ export type NativeIoDetail = {
   operation: AsyncIoOp;
 };
 export type Nonfinite = "nan" | "inf" | "-inf";
-export type OffloadDetail = { function: number };
+export type OffloadDetail = {
+  /**
+   * The checked external operation, indexed in the package's extern table.
+   */
+  endpoint: number;
+  observes_deadline: boolean;
+};
 export type OpV1 = {
   definitions?: Array<ValueDef>;
   own?: Own | null;
@@ -1026,6 +1032,8 @@ export type RuntimeVariantRole =
   | "OptionNone"
   | "ResultOk"
   | "ResultErr"
+  | "OffloadTimedOut"
+  | "OffloadFailed"
   | "StartErrorFull"
   | "StartErrorStopping"
   | "StartErrorFaulted"

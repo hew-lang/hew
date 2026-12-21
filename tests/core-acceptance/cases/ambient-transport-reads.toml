@@ -1,0 +1,11 @@
+[[case]]
+id = "ambient-transport-reads"
+intent = "An idle connection and its split stream surface the incoming expiry as typed read errors and the actor accepts another call."
+source = "cases/ambient-transport-reads.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["driver"]
+
+[case.expected]
+stdout = "receive timed out\nstream timed out\nreader alive\n"
+exit = 0

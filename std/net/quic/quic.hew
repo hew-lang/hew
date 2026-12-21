@@ -202,6 +202,7 @@ trait QUICEndpointMethods {
 }
 
 impl QUICEndpointMethods for QUICEndpoint {
+    #[io_timeout]
     fn connect(self, addr: string, server_name: string) -> QUICConnection fails net.NetError {
         let value = unsafe {
             hew_quic_endpoint_connect(self, addr, server_name)
@@ -218,6 +219,7 @@ impl QUICEndpointMethods for QUICEndpoint {
             });
         }
     }
+    #[io_timeout]
     fn accept(self) -> QUICConnection fails net.NetError {
         let value = unsafe {
             hew_quic_endpoint_accept(self)
@@ -283,6 +285,7 @@ trait QUICConnectionMethods {
 }
 
 impl QUICConnectionMethods for QUICConnection {
+    #[io_timeout]
     fn open_stream(self) -> QUICStream fails net.NetError {
         let value = unsafe {
             hew_quic_conn_open_stream(self)
@@ -299,6 +302,7 @@ impl QUICConnectionMethods for QUICConnection {
             });
         }
     }
+    #[io_timeout]
     fn accept_stream(self) -> QUICStream fails net.NetError {
         let value = unsafe {
             hew_quic_conn_accept_stream(self)
@@ -410,6 +414,7 @@ trait QUICStreamMethods {
 }
 
 impl QUICStreamMethods for QUICStream {
+    #[io_timeout]
     fn send(self, data: bytes) -> Result<(), net.NetError> {
         // Capture the stream failure before another operation changes its observation.
         unsafe {
@@ -425,6 +430,7 @@ impl QUICStreamMethods for QUICStream {
             }
         }
     }
+    #[io_timeout]
     fn recv(self) -> bytes fails net.NetError {
         self.recv_timeout(0ms)?
     }
@@ -493,12 +499,14 @@ impl QUICStreamMethods for QUICStream {
             }
         }
     }
+    #[io_timeout]
     fn send_string(self, msg: string) -> Result<(), net.NetError> {
         unsafe {
             let payload = hew_string_to_bytes(msg);
             self.send(payload)
         }
     }
+    #[io_timeout]
     fn recv_string(self) -> string fails ReadError {
         let payload = match self.recv() {
             .Ok(payload) => payload,

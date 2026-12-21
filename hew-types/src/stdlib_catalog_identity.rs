@@ -32,7 +32,9 @@ pub fn builtin_authority(endpoint: &str) -> Option<crate::runtime_call::RuntimeA
         });
     }
     match endpoint {
-        ASSERT | PANIC => Some(Value),
+        // A deadline is data supplied with the invocation. Reading the
+        // remaining budget grants no authority to acquire a resource.
+        ASSERT | PANIC | "deadline_remaining" => Some(Value),
         _ => None,
     }
 }
@@ -47,6 +49,7 @@ pub const MONOMORPHIC_CALLABLE_IDENTITIES: &[&str] = &[
     "Node::start",
     ASSERT,
     "bytes::new",
+    "deadline_remaining",
     "exit",
     PANIC,
     "print_bool",

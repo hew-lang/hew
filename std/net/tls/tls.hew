@@ -180,11 +180,13 @@ trait TlsStreamMethods {
 }
 
 impl TlsStreamMethods for TlsStream {
+    #[io_timeout]
     fn write(self, data: bytes) -> Result<i64, net.NetError> {
         tls_write_result(unsafe {
             hew_tls_write_result(self, data)
         })
     }
+    #[io_timeout]
     fn read(self, size: i64) -> bytes fails net.NetError {
         let checked = net.size_arg("tls.TlsStream.read", size)?;
         tls_read_result(unsafe {
@@ -220,6 +222,7 @@ const TLS_CONNECT_OS: i32 = 3;
 /// precedes them and is not bounded by the deadline. A bad trust PEM,
 /// host or port is `InvalidArgument`; a certificate the trust does not
 /// accept, or a hostname mismatch, is `Protocol` with the alert detail. Waiting suspends the caller so unrelated actors can run.
+#[io_timeout]
 pub fn connect(host: string, port: i64, options: TlsOptions) -> TlsStream fails net.NetError {
     let checked = net.port_arg("tls.connect", port)?;
     let handshake_ms = net.duration_ms("tls.connect handshake_timeout", options.handshake_timeout)?;

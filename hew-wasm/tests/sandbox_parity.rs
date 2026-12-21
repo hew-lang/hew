@@ -609,7 +609,17 @@ struct ParityCase {
 
 #[cfg(unix)]
 #[derive(serde::Deserialize)]
+enum BrowserCapability {
+    #[serde(rename = "directoryRoots.read")]
+    ReadDirectory,
+    #[serde(rename = "directoryRoots.write")]
+    WriteDirectory,
+}
+
+#[cfg(unix)]
+#[derive(serde::Deserialize)]
 struct CaseEnvironment {
+    capability: Option<BrowserCapability>,
     id: String,
     source: PathBuf,
     vm_step_budget: Option<std::num::NonZeroU32>,
@@ -730,6 +740,19 @@ fn wasi_cases_have_a_browser_execution_path() {
             .expect("browser directory cases"),
     )
     .expect("browser directory manifest");
+    let cases = load_case_environments(&root.join("tests/core-acceptance"));
+    for case in &cases {
+        let suite = match case.capability {
+            Some(BrowserCapability::ReadDirectory) => &dirs.read,
+            Some(BrowserCapability::WriteDirectory) => &dirs.write,
+            None => continue,
+        };
+        assert!(
+            suite.contains(&case.id),
+            "{} requires its declared browser directory grant",
+            case.id
+        );
+    }
     let mut browser = BTreeSet::new();
     for name in dirs
         .read
@@ -746,7 +769,7 @@ fn wasi_cases_have_a_browser_execution_path() {
         .into_iter()
         .map(|case| case.parity.test_name)
         .collect();
-    let requires_handles: BTreeSet<_> = load_case_environments(&root.join("tests/core-acceptance"))
+    let requires_handles: BTreeSet<_> = cases
         .into_iter()
         .filter(|case| case.engines.iter().any(|engine| engine == "wasi"))
         .map(|case| case.id)

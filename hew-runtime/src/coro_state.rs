@@ -72,6 +72,8 @@ pub(crate) struct InvocationContext {
     pub(crate) actor_message_type: i32,
     pub(crate) actor_caller: crate::actor_caller::HewCallerStamp,
     pub(crate) request_deadline: crate::request_deadline::RequestDeadline,
+    /// A wrapper's per-operation cap travels with the invocation across suspension.
+    pub(crate) io_deadline: std::cell::Cell<crate::request_deadline::RequestDeadline>,
     budget: OnceLock<Arc<AtomicU32>>,
     waker: OwnedWaker,
     token: *mut HewCancellationToken,
@@ -433,6 +435,7 @@ unsafe fn context_with_token(
         actor_message_type: crate::execution_context::NO_MESSAGE,
         actor_caller: crate::actor_caller::HewCallerStamp::default(),
         request_deadline: crate::request_deadline::RequestDeadline::current(),
+        io_deadline: std::cell::Cell::default(),
         budget,
         waker,
         token,
@@ -597,7 +600,8 @@ pub unsafe extern "C" fn hew_coro_state_init_construction(
     context.actor_message_type = execution.actor_message_type;
     context.set_actor_link_target(execution.actor_link_target());
     context.actor_caller = execution.actor_caller;
-    context.request_deadline = execution.request_deadline;
+    // Spawning a new actor never lends it the handler's incoming expiry.
+    context.request_deadline = crate::request_deadline::RequestDeadline::default();
     context.rc_owner = Some(std::sync::Arc::default());
     context.value_owner.clone_from(&execution.value_owner);
     let child = HewCoroState::with_context(
@@ -760,6 +764,7 @@ pub(crate) unsafe fn wait_child(
         context.actor_message_type = execution.actor_message_type;
         context.actor_caller = execution.actor_caller;
         context.request_deadline = execution.request_deadline;
+        context.io_deadline.set(execution.io_deadline.get());
     }
     // A report that faults this wait, such as a closed wait cycle, must wake
     // it through `waker`: resuming its actor's turn does not reach the stack.
@@ -929,6 +934,7 @@ pub unsafe extern "C" fn hew_coro_state_enter_token(
     context.actor_message_type = execution.actor_message_type;
     context.actor_caller = execution.actor_caller;
     context.request_deadline = execution.request_deadline;
+    context.io_deadline.set(execution.io_deadline.get());
     state.invocation.context = Box::into_raw(Box::new(context)).cast();
     state.invocation.lexical_depth += 1;
 }

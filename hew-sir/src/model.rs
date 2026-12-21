@@ -857,6 +857,8 @@ pub enum RuntimeVariantRole {
     OptionNone,
     ResultOk,
     ResultErr,
+    OffloadTimedOut,
+    OffloadFailed,
     StartErrorFull,
     StartErrorStopping,
     StartErrorFaulted,

@@ -1037,6 +1037,7 @@ impl Checker {
                 .collect(),
             return_type,
             doc_comment: fd.doc_comment.clone(),
+            io_timeout: self.declares_io_timeout(declaration, fd),
             extern_symbol: self.ingest_extern_symbol_attrs(&fd.attributes),
             // Receiver mutability flag — see `FnSig::requires_mutable_receiver`.
             requires_mutable_receiver: fd
@@ -1539,6 +1540,7 @@ impl Checker {
                         )
                     }),
             }),
+            io_timeout: registered.io_timeout,
             inferred_return: registered.inferred_return,
             param_defaults: registered.param_defaults.clone(),
             bounds: registered.bounds.clone(),
@@ -2099,8 +2101,20 @@ impl Checker {
         self.insert_fn_sig(handler, sig);
     }
 
+    fn declares_io_timeout(&self, declaration: crate::DefId, fd: &FnDecl) -> bool {
+        fd.attributes.iter().any(|attr| attr.name == "io_timeout")
+            && self
+                .defs
+                .module(declaration)
+                .is_some_and(|module| self.defs.is_standard_library(module))
+    }
+
     /// Build a `FnSig` from a function declaration (used for user module registration).
-    pub(in crate::check) fn build_fn_sig_from_decl(&mut self, fd: &FnDecl) -> FnSig {
+    pub(in crate::check) fn build_fn_sig_from_decl(
+        &mut self,
+        declaration: crate::DefId,
+        fd: &FnDecl,
+    ) -> FnSig {
         let mut hole_vars = Vec::new();
         let bounds = self.collect_type_param_bounds(
             fd.type_params.as_ref(),
@@ -2137,6 +2151,7 @@ impl Checker {
         );
         let param_defaults = self.register_default_parameters(fd.name.name.as_str(), &fd.params, 0);
         FnSig {
+            io_timeout: self.declares_io_timeout(declaration, fd),
             param_defaults,
             type_params,
             bounds,

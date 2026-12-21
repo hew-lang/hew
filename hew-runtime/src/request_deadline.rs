@@ -37,7 +37,7 @@ impl RequestDeadline {
         (self.0 >= 0).then(|| {
             // SAFETY: the monotonic clock has no preconditions.
             let now = unsafe { crate::clock::hew_instant_now() };
-            self.0.saturating_sub(now)
+            self.0.saturating_sub(now).max(0)
         })
     }
 

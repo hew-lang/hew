@@ -429,6 +429,7 @@ impl Predicate {
 pub enum KnownDecl {
     ActorError,
     StartError,
+    OffloadError,
     Never,
     ActorMailbox,
     ActorPolicy,
@@ -485,9 +486,10 @@ pub enum KnownDecl {
 }
 
 impl KnownDecl {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 56] = [
         Self::ActorError,
         Self::StartError,
+        Self::OffloadError,
         Self::Never,
         Self::ActorMailbox,
         Self::ActorPolicy,
@@ -549,6 +551,7 @@ impl KnownDecl {
         match self {
             Self::SourceLocation => "std.builtins.SourceLocation",
             Self::ActorError => "std.builtins.ActorError",
+            Self::OffloadError => "std.builtins.OffloadError",
             Self::StartError => "std.builtins.StartError",
             Self::Never => "std.builtins.Never",
             Self::ActorMailbox => "std.builtins.ActorMailbox",

@@ -209,6 +209,15 @@ impl Display for NetError {
 
 impl Error for NetError {}
 
+impl From<OffloadError> for NetError {
+    fn from(value: OffloadError) -> NetError {
+        match value {
+            .TimedOut => NetError.TimedOut(0),
+            .Failed => NetError.Message("the blocking operation failed"),
+        }
+    }
+}
+
 // Canonical error-kind tags mirrored from `hew-runtime/src/stream_error.rs`.
 const IO_ERROR_KIND_TIMED_OUT: i32 = 4;
 
@@ -224,8 +233,8 @@ const IO_ERROR_KIND_ADDRESS_NOT_AVAILABLE: i32 = 10;
 
 // ── Scalar and endpoint validation ────────────────────────────────────
 //
-// Every native networking entry point below narrows an `i64` to the `i32`
-// its C ABI declares. Narrowing first and validating afterwards is not
+// Networking entry points with a 32-bit ABI narrow an `i64` to the `i32`
+// their C ABI declares. Narrowing first and validating afterwards is not
 // validation: `2^32 + 500` narrows to `500`, so an unrepresentable timeout
 // silently becomes a plausible one, and a port of `2^32 + 80` becomes `80`.
 // These helpers are the single authority every such call site runs first,
@@ -452,6 +461,7 @@ trait ListenerMethods {
 
 impl ListenerMethods for Listener {
     /// Wait until a client connects and return the new `Connection`.
+    #[io_timeout]
     fn accept(self) -> Result<Connection, NetError> {
         unsafe {
             let connection = hew_tcp_accept(self);
@@ -560,6 +570,7 @@ trait ConnectionMethods {
 
 impl ConnectionMethods for Connection {
     /// Receive the next chunk, an orderly EOF or a transport error.
+    #[io_timeout]
     fn recv(self) -> Option<bytes> fails fs.IoError {
         // Borrow one read without splitting or closing the connection. Both
         // forms use the same transport result and managed error payload.
@@ -575,6 +586,7 @@ impl ConnectionMethods for Connection {
     /// the write timeout passed after `n` bytes of `data` reached the OS, so
     /// the stream position is unknown and the connection should be retired.
     /// Any other failure traps.
+    #[io_timeout]
     fn send(self, data: bytes) -> Result<(), SendError> {
         let status = unsafe {
             hew_tcp_write(self, data)
@@ -717,6 +729,7 @@ pub fn listen(addr: string) -> Result<Listener, NetError> {
 ///     }
 /// }
 /// ```
+#[io_timeout]
 pub fn connect(addr: string) -> Result<Connection, NetError> {
     unsafe {
         let conn = hew_tcp_connect(addr);

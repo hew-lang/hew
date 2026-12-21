@@ -457,26 +457,31 @@ impl HewActorCall {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl HewActorCall {
-    /// Move the queued request's timer to its inbound publication owner.
-    pub(crate) fn take_queued(&mut self) -> (Arc<RequestState>, *mut HewCoroSleep) {
+    /// Keep the dispatch observer. Dropping this call retires the admission
+    /// timer, which no longer applies once a one-way submission is accepted.
+    pub(crate) fn queued_request(&mut self) -> Arc<RequestState> {
         assert!(matches!(
             self.state,
             CallState::Taken | CallState::TakenClean
         ));
-        let local = self.local();
-        (
-            Arc::clone(
-                local
-                    .request
-                    .as_ref()
-                    .expect("queued inbound request carries RequestState"),
-            ),
-            std::mem::replace(&mut local.timer, ptr::null_mut()),
-        )
+        self.local()
+            .request
+            .clone()
+            .expect("queued inbound request carries RequestState")
     }
 
     pub(crate) fn unaccepted(&self) -> bool {
         matches!(self.state, CallState::Ready(RequestOutcome::Refused(_)))
+    }
+
+    pub(crate) fn is_admitted_one_way(&self) -> bool {
+        !self.kind.is_completion()
+            && matches!(
+                self.state,
+                CallState::Ready(RequestOutcome::Submitted { discarded: false })
+                    | CallState::Taken
+                    | CallState::TakenClean
+            )
     }
 }
 

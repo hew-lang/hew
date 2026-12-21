@@ -325,6 +325,15 @@ fn io_timed_out() -> IoFailure {
 /// Try the operation's syscall on this worker; on `WouldBlock`, register it
 /// as the slot's waiter and arm readiness.
 pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
+    /// A read that its own reader runs instead of the socket loop.
+    enum Delegated {
+        Stdin,
+        #[cfg(unix)]
+        Stream(
+            super::file::StreamLoan,
+            crate::request_deadline::RequestDeadline,
+        ),
+    }
     if !operation.is_pending() {
         return;
     }
@@ -333,24 +342,26 @@ pub(super) fn advance(operation: &Arc<HewAsyncIo>) {
         .net
         .as_ref()
         .expect("advance runs only on readiness operations");
-    let (reading, kind) = {
+    let (reading, delegated) = {
         let action = net.action.lock_or_recover();
-        let kind = match *action {
-            Action::StdinLine => Some(None),
+        let delegated = match *action {
+            Action::StdinLine => Some(Delegated::Stdin),
             #[cfg(unix)]
-            Action::StreamRead(stream, deadline) => Some(Some((stream, deadline))),
+            Action::StreamRead(stream, deadline) => Some(Delegated::Stream(stream, deadline)),
             _ => None,
         };
-        (action.probes_readiness(net.direction), kind)
+        (action.probes_readiness(net.direction), delegated)
     };
     if !reading && !operation.can_start() {
         return;
     }
-    if let Some(kind) = kind {
-        match kind {
-            None => super::stdin::advance(operation, &net.slot),
+    if let Some(delegated) = delegated {
+        match delegated {
+            Delegated::Stdin => super::stdin::advance(operation, &net.slot),
             #[cfg(unix)]
-            Some((stream, deadline)) => advance_stream_read(operation, &net.slot, stream, deadline),
+            Delegated::Stream(stream, deadline) => {
+                advance_stream_read(operation, &net.slot, stream, deadline);
+            }
         }
         return;
     }

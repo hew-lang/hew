@@ -204,12 +204,12 @@ pub(crate) fn take_wait_park() -> Option<Arc<WaitSignal>> {
     PARKED_FOR.with(RefCell::take)
 }
 
-#[cfg(test)]
+#[cfg(all(test, hew_stack_switch))]
 pub(crate) fn test_wait_signal() -> Arc<WaitSignal> {
     Arc::new(WaitSignal::new())
 }
 
-#[cfg(test)]
+#[cfg(all(test, hew_stack_switch))]
 pub(crate) fn test_park_on_wait(signal: &Arc<WaitSignal>) -> bool {
     if !signal.begin_park() {
         return false;

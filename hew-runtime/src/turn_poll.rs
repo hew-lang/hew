@@ -31,7 +31,7 @@ pub use wait::{
     hew_stackful_wait_begin, hew_stackful_wait_end,
 };
 pub(crate) use wait::{next_ticket, take_wait_park, wake_waiting_turn, Deliver, WaitSignal};
-#[cfg(test)]
+#[cfg(all(test, hew_stack_switch))]
 pub(crate) use wait::{test_park_on_wait, test_wait_signal};
 
 #[cfg(not(any(target_arch = "wasm32", miri)))]

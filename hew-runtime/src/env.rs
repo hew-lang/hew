@@ -528,19 +528,17 @@ pub unsafe extern "C" fn hew_hostname() -> *mut HewString {
     {
         // Use COMPUTERNAME environment variable (always set on Windows).
         // SAFETY: ENV_LOCK synchronizes access to the process-global environ array.
-        ENV_LOCK.read_access(|()| match std::env::var("COMPUTERNAME") {
-            Ok(name) => {
-                crate::file_io::clear_file_io_error();
-                string_from_str(&name)
-            }
-            Err(_) => {
+        ENV_LOCK.read_access(|()| {
+            let Ok(name) = std::env::var("COMPUTERNAME") else {
                 crate::stream_error::set_last_error_with_errno_and_kind(
                     "hew_hostname: COMPUTERNAME environment variable is not set".to_owned(),
                     0,
                     crate::stream_error::IO_ERROR_KIND_NOT_FOUND,
                 );
-                std::ptr::null_mut()
-            }
+                return std::ptr::null_mut();
+            };
+            crate::file_io::clear_file_io_error();
+            string_from_str(&name)
         })
     }
     #[cfg(not(any(unix, windows)))]

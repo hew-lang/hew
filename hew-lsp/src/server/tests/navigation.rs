@@ -811,7 +811,10 @@ fn cross_file_navigation_and_document_links_propagate_extra_pkg_path() {
         .as_str()
         .parse::<Url>()
         .expect("lsp url");
-    let expected_uri = url::Url::from_file_path(pkg_path.canonicalize().expect("canon pkg"))
+    // A closed package source keeps the importer's spelling of their shared
+    // ancestors, so a symlinked temporary directory (macOS `/var`) stays as
+    // the editor wrote it.
+    let expected_uri = url::Url::from_file_path(&pkg_path)
         .expect("pkg file url")
         .as_str()
         .parse::<Url>()

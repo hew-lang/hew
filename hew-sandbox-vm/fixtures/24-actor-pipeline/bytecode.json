@@ -2163,6 +2163,7 @@
         [],
         [],
         [],
+        [],
         []
       ],
       "id": 10,
@@ -2170,6 +2171,7 @@
       "kind": "variant",
       "payload_bytes": "4",
       "release": [
+        [],
         [],
         [],
         [],
@@ -2786,6 +2788,10 @@
         {
           "fields": [],
           "name": "ActorWaitCycle"
+        },
+        {
+          "fields": [],
+          "name": "MetadataLimit"
         }
       ],
       "id": 7,

@@ -239,7 +239,7 @@ label = "Blocking calls on borrowed resources"
 prose_label = "`#[blocking_on]`"
 checker = "pass"
 runtime = "implemented"
-runtime_status = "WASI executes linked C functions synchronously after checking the deadline. The browser VM refuses the blocking-on capability before execution."
+runtime_status = "WASI executes linked C functions synchronously after checking the deadline. The browser VM runs registered synchronous operations and refuses the blocking-on capability for other endpoints before execution."
 categories = ["runtime", "io"]
 
 [[feature]]

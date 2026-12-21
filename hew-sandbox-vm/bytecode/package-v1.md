@@ -152,8 +152,9 @@ The VM checks this list and each required host registration at load time.
 
 `Offload` retains the suspension's cancellation and unwind edges. Its
 `detail.endpoint` indexes `externs`. An input with decision `borrow_mut`
-identifies a `#[blocking_on]` call. The browser VM refuses the `blocking-on`
-capability at admission, before running any code. For copied inputs the VM uses the checked `result_shape`
+identifies a `#[blocking_on]` call. The browser VM accepts a registered
+synchronous shim and refuses the `blocking-on` capability before execution
+for other endpoints. The VM uses the checked `result_shape`
 and `error_shape` tags to return `Ok(value)` or `Err(OffloadError.TimedOut)`.
 `detail.observes_deadline` excludes infallible file predicates. Standard I/O
 and file operations start with the earliest request, scope or per-call expiry

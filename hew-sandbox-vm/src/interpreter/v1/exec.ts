@@ -5188,6 +5188,7 @@ class ExecutorV1 {
         const args = term.inputs.map((operand) => this.boundary(act, operand));
         const endpoint = resolveOffload(
           this.pkg.externs[term.detail.endpoint]!,
+          term,
         );
         const success = (value: VmValue) =>
           this.variant(term.result_shape, "ResultOk", [value]);

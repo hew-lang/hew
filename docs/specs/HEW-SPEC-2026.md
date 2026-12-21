@@ -5125,7 +5125,8 @@ resource. A deadline cannot force a foreign function to return.
 
 WASI preview1 uses the synchronous `#[offload]` path for linked functions.
 It checks expiry before entry and cannot interrupt a running call. The
-browser VM refuses the `blocking-on` capability before execution.
+browser VM runs registered synchronous operations under the same rules
+and refuses the `blocking-on` capability for other endpoints before execution.
 
 #### 3.9.2 C-Compatible Struct Layout
 

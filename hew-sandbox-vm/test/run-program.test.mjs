@@ -2617,11 +2617,11 @@ test("live mode still names the native service before output or cleanup", async 
   }
 });
 
-test("blocking_on refuses an exclusive loan before executing the program", async () => {
+test("blocking_on refuses a native-only loan before executing the program", async () => {
   const source = fs.readFileSync(
     path.join(repoRoot, "tests/core-acceptance/cases/blocking-on.hew"),
     "utf8",
-  );
+  ).replaceAll("hew_deque_len", "native_size");
   const { bytecode, diagnostics } = JSON.parse(
     globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
   );

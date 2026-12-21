@@ -7333,6 +7333,7 @@ fn queued_lookup_call_loses_its_inherited_authority_before_dispatch() {
             crate::platform::host_io::RemoteAdmissionSlot::NONE,
             ptr::null(),
             ptr::null(),
+            crate::call_metadata::DeliveryContext::default(),
         )
     };
     // SAFETY: the test owns this pending operation exclusively.
@@ -7801,7 +7802,7 @@ fn native_send_wait_retry_preserves_translated_interface_slot() {
             waker1.descriptor(),
             None,
             0,
-            &crate::actor_caller::local_sender(),
+            &crate::actor_caller::HewSender::local(),
             ptr::null(),
         )
     };
@@ -7827,7 +7828,7 @@ fn native_send_wait_retry_preserves_translated_interface_slot() {
             waker2.descriptor(),
             None,
             0,
-            &crate::actor_caller::local_sender(),
+            &crate::actor_caller::HewSender::local(),
             ptr::null(),
         )
     };

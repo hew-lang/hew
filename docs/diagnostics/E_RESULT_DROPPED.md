@@ -3,9 +3,10 @@
 A `Result` was ignored, so its error would be lost.
 
 A call that returns `Result` can fail. Using it as a statement and ignoring the
-value would hide the failure, so every `Result` must be handled. Actor calls
-return `Result<T, ActorError<E, Req>>` because the actor can stop or refuse
-a request. A refusal returns the request for retry.
+value would hide the failure, so every `Result` must be handled. Bare actor calls
+return `Result<T, ActorError<E>>` because the actor can stop or refuse
+a request. Only rejected policy calls and mailbox submissions return
+a sealed request for retry.
 
 ## Example
 

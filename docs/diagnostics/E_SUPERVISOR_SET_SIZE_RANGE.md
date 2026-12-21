@@ -2,7 +2,7 @@
 
 A children set size is out of range or the initial count exceeds the maximum.
 
-Both `count:` and `max:` take values from 1 through 2147483647. Without
+Both `count:` and `max:` take values from 0 through 2,147,483,647. Without
 `max:`, the set has no count limit. The supervisor checks dynamic sizes
 during construction.
 
@@ -23,8 +23,8 @@ fn main() {}
 
 ## How to fix
 
-Choose a maximum at least as large as the count. Omit the key template
-and the count to start with zero members.
+Choose a maximum at least as large as the count. Use `count: 0`
+to start with zero members.
 
 ```hew
 actor Worker {

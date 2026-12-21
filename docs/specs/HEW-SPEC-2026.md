@@ -301,11 +301,11 @@ for the handler to finish, exactly as a call on a function does.
 the handler's return type and `()` when it declares none, and `E` is its
 declared `fails` type and `Never` when it declares none. Written bare,
 `ActorError` means `ActorError<Never, Never>`. `ActorError<E>` defaults only
-`Req` to `Never`. A completion call infers the concrete sealed request type
-for `Req`, including on a bare handle. Even a caller willing to wait can be
-refused when the mailbox has no waiter places left (§6.1).
+`Req` to `Never`. On a bare handle, `Req` is always `Never`. If there
+is no place to wait, the caller receives `ActorError.Full` with outcome
+`CallOutcome.NotRun`. Normal cleanup releases the payload (§6.1).
 `fork <pid>.<method>(<args>)` starts the same call concurrently
-as a `Task<Result<R, ActorError<E, Req>>>` that `await` then joins. The call carries no
+as a `Task<Result<R, ActorError<E>>>` that `await` then joins. The call carries no
 operator: an ordinary call waits, `fork` starts concurrent work, and `await`
 joins a task. The handler does not run locally; the call returns when the
 handler's turn has finished, which means processed, not durable.
@@ -326,9 +326,9 @@ A completion call that must not wait for room uses the other view:
 `policy(target, on_full: .Reject)` yields a view whose calls complete exactly
 as a call on the handle does, with `Result<R, ActorError<E, Req>>`. A call on
 the bare handle waits for room in a full mailbox if a waiter place is
-available. The view refuses immediately. Both a full waiter list on the bare
-handle and a full queue through the view give `ActorError.Rejected(failure)`
-with `failure.reason == SendError.Full`. The view also returns
+available. The view refuses immediately and infers a concrete sealed
+request type for `Req`. It returns `ActorError.Rejected(failure)` with
+`failure.reason == SendError.Full`. The view also returns
 `SendError.Restarting` while a supervised role is restarting (§5.6) or
 `SendError.LocalShutdown` once a shutdown request refuses root calls (§5.9.3).
 The owned request remains in `failure.message`; `.retry()` consumes it and
@@ -344,7 +344,7 @@ and repeat the call. Other variants do not return the request.
 the interceptors it passes through (§2.1.4) and the handler.
 `error.outcome()` names it for every variant, as a `CallOutcome`. `NotRun`
 means the call was refused before any interceptor or handler code ran:
-`Rejected`, `Restarting` and `NodeNotRunning`. Repeating such a call cannot
+`Full`, `Rejected`, `Restarting` and `NodeNotRunning`. Repeating such a call cannot
 duplicate its effect. `Ran` is `Refused`, `Failed` and `Trapped`: delivery
 code ran, so an interceptor's effects, and the handler's up to its error or
 fault, may have happened. An interceptor refusal never ran the handler, and
@@ -366,7 +366,7 @@ fn may_retry<E, Req>(error: ActorError<E, Req>) -> bool {
 One view type per kind — `policy` completes, `mailbox` submits — and both are
 immutable.
 
-**Rejected requests.** A rejected completion or
+**Rejected requests.** A rejected completion through a policy view or
 submission returns `ActorError.Rejected(SendFailure<Req>)`, which retains the unaccepted request
 and exposes its `reason`. The payload stays sealed. Consuming retry resubmits
 to the original target; consuming redirection checks the new target against
@@ -445,7 +445,7 @@ fn main() {
 one-way view of the same actor and mailbox; a receive call through that view
 submits under the destination's declared admission. It mutates nothing and
 grants no authority over other senders' work. Without `on_full`, the
-submission follows the declaration. `overflow fail` refuses, `block` parks
+submission follows the declaration. `overflow: fail;` refuses, `block` parks
 the sender subject to the waiter bound (§6.1), and a discarding policy
 discards. `on_full: .Reject` tightens that for this
 sender: where the declaration would park it, the submission fails at once
@@ -541,8 +541,8 @@ actor Counter {
 
 - `receive fn` declares a message handler (entry point for actor messages)
 - `fn` declares a private internal method
-- **`receive fn` without return type** → completion. The call waits for the handler to finish and produces `Result<(), ActorError<E, Req>>`. Through a `mailbox(..)` view the same call submits instead, with the value `Result<Delivery, ActorError<Never, Req>>`.
-- **`receive fn` with return type** → request-response. The call waits for the reply and produces `Result<R, ActorError<E, Req>>`. Inside a `select` arm the call is the arm's source, so the arm's `from` clause is what waits.
+- **`receive fn` without return type** → completion. The call waits for the handler to finish and produces `Result<(), ActorError<E>>`. Through a `mailbox(..)` view the same call submits instead, with the value `Result<Delivery, ActorError<Never, Req>>`.
+- **`receive fn` with return type** → request-response. The call waits for the reply and produces `Result<R, ActorError<E>>`. Inside a `select` arm the call is the arm's source, so the arm's `from` clause is what waits.
 
 **Calling named actors:**
 
@@ -851,7 +851,7 @@ Both unit-returning and value-returning lambda actors use completion calls.
 from §2.1.1. A unit-returning lambda can also receive one-way submissions via
 `mailbox(handle, on_full: .Reject)(msg)`. `policy(handle, on_full: .Reject)(msg)`
 selects completion admission. A lambda handle call such as `worker(msg)` waits
-for completion and returns `Result<R, ActorError<Never, Req>>`. A lambda
+for completion and returns `Result<R, ActorError>`. A lambda
 handle has no methods. Use `worker(msg)` for a completion call and
 `mailbox(worker)(msg)` for a one-way submission to a lambda that does not
 return a reply.
@@ -5987,7 +5987,7 @@ Option, Result, Never
 string, bytes, Vec, HashMap, HashSet, Rc, Weak, Range
 Task, Generator, Stream, Sink
 NodeId, ActorId, Location, NodeConfig, SourceLocation
-ActorError, SendFailure, SendError, Delivery, OnFull
+ActorError, SendFailure, SendError, Delivery, OnFull, Mailbox, MailboxError
 LinkError, NodeError, LookupError, RegisterError, ScopeFailure
 MachineStepError, MachineStepInfo
 CrashInfo, CrashAction, CrashNotification, CrashKind, DeliveryStage, DownTarget
@@ -7906,9 +7906,11 @@ fn main() {
 - `strategy`: Restart strategy (`one_for_one`, `one_for_all`, `rest_for_one`).
   Default `one_for_one`; the formatter always writes it
   explicitly so the restart contract is never silently defaulted.
-- `intensity: N within <duration>`: the restart budget — at most `N` restarts
-  within the rolling `<duration>` window. The window is a duration literal
-  (`60s`, `5m`, `1h`), not a bare integer. Default `10 within 5s`.
+- `intensity: N within D` permits at most `N` restarts in the rolling
+  window `D`. The default is `10 within 5s`. The count is a non-negative
+  `i64` expression and the window a positive `duration` expression, measured
+  in nanoseconds. For example, `intensity: attempts + 1 within 250ms;`
+  uses a supervisor parameter and a sub-second window.
 - `backoff: <expression>`: an optional `std.restart.Backoff`, usually
   `restart.exponential(initial: 100ms, maximum: 5s)`; `maximum` defaults to
   `30s`. The expression runs once during supervisor construction and can use
@@ -7945,7 +7947,7 @@ fn main() {
     terminates immediately and `stop: 10s` allows ten seconds. A child still
     running when its bound passes is terminated and its hook does not finish.
     The bound is any `duration` expression over the supervisor's parameters:
-    a literal, a constant, a call or arithmetic such as `stop: grace + 1s`.
+    a literal, a constant, a call or arithmetic such as `stop: 2 * grace`.
     It is evaluated once, in declaration order, when the supervisor is
     constructed; a fault while evaluating it fails the construction, and a
     negative bound has already passed and acts as `0s`.
@@ -7965,6 +7967,15 @@ fn main() {
   - `wired_to: { <param>: <sibling>, ... }` (optional) — passes a sibling
     child's handle to this child's init param.
 - Child actor types must be declared before the supervisor.
+
+Each supervisor field and each child clause may appear only once.
+The supervisor evaluates its numeric and duration expressions once during
+construction, using its configuration parameters. Explicit `count:` and
+`max:` values are `i64` expressions from 0 through 2,147,483,647. The
+initial count must fit the maximum. A zero count starts no members and
+a zero maximum refuses all starts. The compiler checks constant bounds.
+An invalid computed restart budget, window or set size fails construction
+before any child starts.
 
 **Sibling wiring (normative).** A `wired_to` key names an actor init
 parameter; its value names a sibling declared in the same supervisor.
@@ -9667,12 +9678,12 @@ stops. The program's end then cancels `Cache` quietly, stops `loose`, and then
 
 Every mailbox is bounded unless its actor says otherwise. An actor with no
 `mailbox` declaration has a bounded mailbox of the default capacity with
-`overflow block`. `mailbox N` sets the queued capacity, and
+`overflow: block;`. `mailbox N` sets the queued capacity, and
 `mailbox unbounded` removes the bound; an unbounded mailbox is never implied.
 Both queued messages and callers parked waiting for admission are bounded so
-backpressure under `overflow block` cannot accumulate unbounded waiters — a
+backpressure under `overflow: block;` cannot accumulate unbounded waiters — a
 full queue parks callers up to the waiter bound rather than collapsing into
-`overflow fail`, and callers beyond that waiter bound are rejected. Queued
+`overflow: fail;`, and callers beyond that waiter bound are rejected. Queued
 and waiter bounds may be set explicitly by the actor (or configured at run
 time) while remaining bounded unless `mailbox unbounded` is declared.
 
@@ -9686,7 +9697,7 @@ result unit.
 
 ```hew
 actor Worker {
-    mailbox 256 waiters 32 overflow block;
+    mailbox { capacity: 256; waiters: 32; overflow: block; }
     receive fn record(value: i64) {
         println(value);
     }
@@ -9702,31 +9713,61 @@ actor Firehose {
 }
 ```
 
-An actor declares at most one mailbox configuration. Without one, it has
-`mailbox 1024 waiters 1024 overflow block;`. This includes lambda actors.
-In `mailbox N waiters M overflow block;`, the queue holds up to `N` messages
-and up to `M` more callers can wait for admission. The queue capacity must
-be from 1 to 2,147,483,647 and the waiter bound from 0 to 2,147,483,647.
-Omitting `waiters M` sets the initial waiter bound to `N`. Omitting the
-overflow policy selects `block`. Other policies are `drop_new`, `drop_old`,
-`fail` and `coalesce(key)` with its supported fallback. An explicit
-`mailbox unbounded;` takes neither `waiters` nor an overflow policy.
+An actor may declare one mailbox. The default, including for lambda actors,
+is `mailbox { capacity: 1024; waiters: 1024; overflow: block; }`.
+A block requires `capacity`. The optional fields are `waiters`, `overflow`
+and, only with `coalesce(key)`, `fallback`. Fields may appear once in any
+order. Each ends with `;` and the closing brace ends the declaration.
+The overflow policy defaults to `block`. The other choices are `fail`,
+`drop_new`, `drop_old` and `coalesce(key)` (§6.3).
 
-A caller that would wait when all waiter places are taken receives
-`ActorError.Rejected` with reason `SendError.Full` and keeps its sealed
-request (§2.1.1). With `waiters 0` no caller parks. A parked caller leaves
-the waiter count when it gains admission or stops waiting.
+`mailbox N;` abbreviates `mailbox { capacity: N; }`. Capacity and waiters
+are `i64` expressions. They can read constants, spawn-supplied `let` fields
+and `init` parameters. Construction evaluates them once before creating
+the mailbox and entering `init`. Capacity must be from 1 to 2,147,483,647
+and waiters from 0 to 2,147,483,647. Invalid constants are compile-time
+errors. Invalid computed bounds fail construction. Only the standalone
+declaration `mailbox unbounded;` removes both limits.
 
-Only the actor itself can change its bounds, using `mailbox.set_capacity(n)`
-and `mailbox.set_waiters(n)`. Each changes just its own bound, with the
-same range as the declaration. Lowering a bound preserves queued work and
-parked callers. A queue above its new capacity still counts as full, so
-`block` can park callers up to the separate waiter bound,
-`drop_new` discards the incoming submission and `drop_old` replaces the oldest
-evictable one-way message or refuses with `SendError.Full` if none exists.
-Parked callers gain admission in order as occupancy falls below capacity.
-A lower waiter bound admits no new waiters until the count falls below it.
-Neither operation applies to an unbounded mailbox.
+Omitting `waiters` copies the initial capacity. With `waiters: 0;` no
+caller parks. A caller leaves the waiter count when admitted or when it
+stops waiting. With no waiter place left, a bare completion returns
+`ActorError.Full`. A refused submission through `mailbox(target)` or
+completion through `policy(target, on_full: .Reject)` keeps its sealed
+request in `ActorError.Rejected` with reason `SendError.Full` (§2.1.1).
+
+The prelude namespace `Mailbox` controls the current actor's mailbox.
+All five operations are non-suspending.
+
+| Operation | Result |
+| --- | --- |
+| `Mailbox.capacity()` | `Option<i64>` |
+| `Mailbox.waiters()` | `Option<i64>` |
+| `Mailbox.set_capacity(capacity: i64)` | `Result<(), MailboxError>` |
+| `Mailbox.set_waiters(waiters: i64)` | `Result<(), MailboxError>` |
+| `Mailbox.set_limits(capacity: i64, waiters: i64)` | `Result<(), MailboxError>` |
+
+The single setters leave the other limit unchanged. Both
+`Mailbox.set_limits(256, 32)` and `Mailbox.set_limits(capacity: 256, waiters: 32)`
+publish the pair atomically. The open enum `MailboxError` has three cases.
+`InvalidLimit(string)` reports a value outside the declaration ranges.
+`Unbounded` reports an unbounded mailbox. `NoContext` reports that there
+is no current turn with open admission. All errors leave both limits
+unchanged. The getters return `None` for an unbounded mailbox or missing
+context.
+
+The context includes `init`, start hooks, handlers, interceptors, lambda
+actors and helpers running on that turn. A direct call in `main` is
+`E_ACTOR_CONTEXT_REQUIRED`. A helper reached outside an actor turn and
+terminal stop or crash hooks after admission closes have no context.
+
+Shrinking a limit preserves queued messages and parked callers. While
+occupancy meets or exceeds capacity the queue follows its full policy.
+A dequeue promotes a waiter only if the new occupancy is below the
+current capacity. Growth wakes waiting senders immediately in order,
+up to the new room available. A smaller waiter limit admits no new
+waiters until their count falls below it. Restart creates fresh limits
+from the declaration.
 
 ### 6.2 Admission and Overflow Policies
 
@@ -9734,7 +9775,7 @@ Neither operation applies to an unbounded mailbox.
 | --- | --- | --- |
 | actor handle | wait for admission, then handler completion | completion envelope |
 | `policy(actor, on_full: .Reject)` | refuse without accepting the request | completion envelope with rejection |
-| `mailbox(actor)` | the destination's declared admission: `overflow fail` refuses, `block` waits, a discarding policy discards | submission envelope |
+| `mailbox(actor)` | the destination's declared admission: `overflow: fail;` refuses, `block` waits, a discarding policy discards | submission envelope |
 | `mailbox(actor, on_full: .Reject)` | follow the declaration, refusing where it would wait | submission envelope |
 
 `.Reject` is the one sender policy. It tightens: a sender that may not wait
@@ -9772,7 +9813,7 @@ and exactly equal key. The actor declares the policy:
 
 ```hew
 actor LatestReading {
-    mailbox 100 overflow coalesce(sensor) fallback drop_new;
+    mailbox { capacity: 100; overflow: coalesce(sensor); fallback: drop_new; }
     receive fn update(sensor: string, reading: i64) {
         println(reading);
     }
@@ -11261,7 +11302,7 @@ enum Reply { Ready; Value { label: string; count: i64; } Failed(string); }
 
 actor Counter {
     var count: i64 = 0;
-    mailbox 64 overflow drop_new;
+    mailbox { capacity: 64; overflow: drop_new; }
     receive fn bump() { count += 1; }
 }
 
@@ -11472,7 +11513,7 @@ an ordinary name is legal everywhere else:
 | `pool` | none: the retired supervisor pool clause, replaced by `children` sets (§5.1) |
 | `events`, `emits`, `reenter`, `initial`, `always`, `completion`, `final`, `parallel`, `region`, `history` | machine declaration headers, state modifiers, and transition triggers and modifiers (§3.11) |
 | `interface` | a service interface declaration (§2.1.1) |
-| `mailbox`, `unbounded`, `waiters`, `overflow` | actor mailbox configuration (§6.1) |
+| `mailbox`, `unbounded`, `capacity`, `waiters`, `overflow` | actor mailbox configuration (§6.1) |
 | `intensity`, `within` | supervisor configuration clauses, and `within` a scope deadline (§4.11.3) |
 | `handle` | the error-recovery and scope-failure clause (§2.2.1, §4.11.3) |
 | `fails`, `error`, `err` | a function's failure clause, `return error`, and `defer err` (§2.2.1) |

@@ -1,8 +1,8 @@
 # E_SUPERVISOR_SET_SIZE_TYPE
 
-A children set size needs an integer.
+A children set size needs an `i64` expression.
 
-The `count:` and `max:` clauses accept integer expressions, including
+The `count:` and `max:` clauses accept `i64` expressions, including
 expressions over the supervisor’s parameters.
 
 ## Example
@@ -22,7 +22,7 @@ fn main() {}
 
 ## How to fix
 
-Write an integer expression.
+Write an `i64` expression.
 
 ```hew
 actor Worker {

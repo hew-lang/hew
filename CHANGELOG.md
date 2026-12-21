@@ -137,12 +137,16 @@
   returns every error in failure order, and empty input gives `Err([])`.
 - Removed the unused `hew_runtime::pool` module (`HewActorPool`, `PoolStrategy`
   and `hew_pool_*`). Use a supervisor or track worker actors in Hew instead.
-- Actor mailboxes are bounded by default: 1,024 queued messages and 1,024
-  parked callers, under blocking overflow. `mailbox N waiters M;` sets both,
-  `waiters 0` refuses calls that would park, and `mailbox unbounded;`
-  removes the limits. The owning actor can change them with
-  `mailbox.set_capacity(n)` and `mailbox.set_waiters(n)`. A full waiter
-  list returns the sealed request for retry or redirection.
+- Actor mailboxes default to 1,024 queued messages and 1,024 waiters.
+  Write `mailbox { capacity: n; waiters: m; }` for separate bounds.
+  `Mailbox.set_capacity`, `Mailbox.set_waiters` and atomic `Mailbox.set_limits`
+  return `Result<(), MailboxError>`. Read limits with `Mailbox.capacity()`
+  and `Mailbox.waiters()`. A bare call at the waiter limit now returns
+  `ActorError.Full`. Rejected policy calls and submissions keep the request.
+- Mailbox and supervisor bounds accept construction expressions. Supervisor
+  restart windows support sub-second durations and children sets accept
+  zero counts and maxima. Duplicate configuration clauses are errors.
+  Rebuild native clients and sandbox packages for the new construction ABI.
 - HTTP request and response header lookups reject empty or malformed names.
   `msgpack.to_json` rejects non-finite floats with `MsgpackError.UnsupportedValue`.
 - The Rust runtime adds `Dns`, `TlsConnect`, `QuicWait`, `Url`, `Password`,

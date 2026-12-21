@@ -84,7 +84,7 @@ for the documented resolver precedence.
 - Declare records with `type Name { field: T; }` and enums with `enum Choice { First; Second; }`. Actor fields start with `let` or `var`.
 - Inside an actor body, `self` as a value is its handle, of type `Self`, which is the actor itself; `self.field` accesses state, and bare field names also work. `this` is not a keyword.
 - Every actor call waits for completion, including a void handler. Use `mailbox(target)` for submission-only delivery; handle its outcome.
-- Ask (request-reply) is `ref.method(arg)` and returns `Result<R, ActorError<E, Req>>` — match `Ok`/`Err`. The call waits; `fork` runs it concurrently.
+- Ask (request-reply) is `ref.method(arg)` and returns `Result<R, ActorError<E>>` — match `Ok`/`Err`. The call waits; `fork` runs it concurrently.
 - Sending a value into an actor delivers a logical snapshot; the sender's binding stays valid afterward — no `clone` needed to keep using it. Types that cannot be sent are rejected at compile time.
 - Ordinary data has value semantics. Mutating one value does not silently mutate another; borrowing and consuming uses are checked, including collection-element loans.
 - Last expression of a block (no trailing semicolon) is its value; a trailing `;` makes it unit.
@@ -1581,7 +1581,7 @@ fn main() {
 }
 ```
 
-Passing a value into an actor's `receive fn` sends the receiver a logical snapshot: the receiver observes an independent value, and the sender's binding stays valid. Reuse after send — including sending the same value to many actors in a loop — is ordinary code with no `clone` ceremony. Types that cannot cross an actor boundary (such as `Rc<T>` and `Weak<T>`) are still rejected with a compile-time diagnostic. `actor.method(...)` on a request-reply fn returns `Result<R, ActorError<E, Req>>` — match it.
+Passing a value into an actor's `receive fn` sends the receiver a logical snapshot: the receiver observes an independent value, and the sender's binding stays valid. Reuse after send — including sending the same value to many actors in a loop — is ordinary code with no `clone` ceremony. Types that cannot cross an actor boundary (such as `Rc<T>` and `Weak<T>`) are still rejected with a compile-time diagnostic. `actor.method(...)` on a request-reply fn returns `Result<R, ActorError<E>>` — match it.
 
 ### Strings and scalars are freely reusable
 
@@ -2114,7 +2114,7 @@ fn main() {
 }
 ```
 
-A call on an actor handle waits, whether or not the handler returns a value: `lg.log(7)` has type `Result<(), ActorError<Never, Req>>` and comes back only once the handler's turn is over, so the log line is written before the next statement runs. `?` propagates a failure, `match` or `handle` inspects it, and `let _ =` discards it on purpose. Dropping it as a bare statement is `E_RESULT_DROPPED`, because an ignored failure loses work silently.
+A call on an actor handle waits, whether or not the handler returns a value: `lg.log(7)` has type `Result<(), ActorError>` and comes back only once the handler's turn is over, so the log line is written before the next statement runs. `?` propagates a failure, `match` or `handle` inspects it, and `let _ =` discards it on purpose. Dropping it as a bare statement is `E_RESULT_DROPPED`, because an ignored failure loses work silently.
 
 ### Submitting without waiting
 
@@ -2147,7 +2147,7 @@ different bounds, put a single declaration inside the actor.
 
 ```hew
 actor Worker {
-    mailbox 256 waiters 32 overflow block;
+    mailbox { capacity: 256; waiters: 32; overflow: block; }
 
     receive fn record(value: i64) {
         println(value);
@@ -2155,18 +2155,44 @@ actor Worker {
 }
 ```
 
-When this queue fills, up to 32 callers can wait. A further caller receives
-`ActorError.Rejected` with reason `SendError.Full` and keeps the request.
-Use `waiters 0` to refuse immediately whenever a call would wait. Omit
-`waiters` to start with as many waiter places as queue slots. The default
-overflow policy is `block`, so `mailbox 256 waiters 32;` has the same effect
-as the example. With `mailbox 256 overflow fail;`, a full queue refuses
-submissions immediately.
+When this queue fills, up to 32 callers can wait. A further bare call
+returns `ActorError.Full` with outcome `CallOutcome.NotRun`. A refused
+mailbox submission or rejecting policy call keeps the request in
+`ActorError.Rejected` with reason `SendError.Full`.
 
-Inside the actor, use `mailbox.set_capacity(n)` to resize the queue or
-`mailbox.set_waiters(n)` to adjust the waiter bound independently. Both
-bounds accept values up to 2,147,483,647. Capacity must be positive and the
-waiter bound may be zero. Lowering a bound keeps queued messages and
+Use `waiters: 0;` to prevent parking. Omit `waiters` to start with as
+many waiter places as queue slots. Write `mailbox 256;` to use that
+default and blocking overflow. Each field in a block ends in a semicolon.
+The closing brace needs no punctuation. To refuse submissions when full,
+write `mailbox { capacity: 256; overflow: fail; }`.
+
+Use a constant, an immutable spawn field or an `init` parameter to set
+the limits at construction. A bad constant is a compile-time error.
+A bad computed limit fails the spawn before `init` runs.
+
+```hew
+actor Queue {
+    let burst: i64;
+    mailbox { capacity: burst * 2; waiters: burst; }
+
+    receive fn resize(n: i64) -> Result<(), MailboxError> {
+        Mailbox.set_limits(capacity: n, waiters: 0)
+    }
+}
+```
+
+On your actor's turn, `Mailbox.set_limits(n, 0)` changes both limits
+atomically. `Mailbox.set_capacity(n)` and `Mailbox.set_waiters(n)` change
+them independently. All three return a result. Handle `InvalidLimit(detail)`
+for bad bounds, `Unbounded` for an unbounded mailbox and `NoContext` for
+a helper running outside an actor turn or after admission closes.
+Calling a control directly in `main` gives `E_ACTOR_CONTEXT_REQUIRED`.
+`Mailbox.capacity()` and `Mailbox.waiters()` return `Some(n)` or `None`
+when there is no bounded mailbox in the current context.
+
+Capacity starts at one and the waiter limit can be zero. Both have a
+maximum of 2,147,483,647. Growing the queue wakes waiting senders.
+Lowering a bound keeps queued messages and
 parked callers. If you lower capacity to one with two messages queued,
 the queue still follows its full-mailbox policy. With `block`, callers can
 still park while waiter places remain. They enter the queue in order once
@@ -2197,7 +2223,7 @@ dropped; it carries no message back and is not retryable. Coalescing compares
 integer, boolean and string keys exactly within the same handler, only when
 the bounded queue is full. A miss applies the declared `drop_new` (default),
 `drop_old` or `fail` fallback. Completion calls and stream starts wait for a
-slot even under `overflow fail`, subject to the waiter bound. The receiver
+slot even under `overflow: fail;`, subject to the waiter bound. The receiver
 never evicts them. If they occupy every slot, `drop_old` refuses the
 incoming submission with
 `SendError.Full`. The destination owns cleanup of every payload its
@@ -2342,8 +2368,8 @@ fn main() {
 }
 ```
 
-Write request-reply as `ref.method(args)` and match `Ok`/`Err` — the call waits on its own, with no `await`. The reply value is the trailing expression of the `receive fn`. A call yields `Result<R, ActorError<E, Req>>`, where `E` is the declared handler error
-(or `Never`) and `Req` is the inferred sealed request type. To run an ask
+Write request-reply as `ref.method(args)` and match `Ok`/`Err` — the call waits on its own, with no `await`. The reply value is the trailing expression of the `receive fn`. A bare call yields `Result<R, ActorError<E>>`, where `E` is the declared handler error
+(or `Never`). To run an ask
 concurrently, `fork` it and `await` the task.
 
 ### What `await` waits for
@@ -2420,12 +2446,11 @@ fn main() {
 }
 ```
 
-A completion call returns `Result<R, ActorError<E, Req>>`, where `E` is the
-handler's declared error and `Req` is the sealed request type. A full waiter
-list can reject even an ordinary call. Let the compiler infer the request
-type, as in `let result: Result<i64, ActorError<Never, _>> = c.bump();`.
-Writing just `ActorError` defaults both arguments to `Never`, which leaves
-no type for a returned request. Match or recover the envelope, or propagate it
+A bare completion call returns `Result<R, ActorError<E>>`, where `E` is
+the handler's declared error. For an infallible handler you can write
+`let result: Result<i64, ActorError> = c.bump();`. A rejecting policy
+view infers an additional request type for retry or redirection.
+Match or recover the envelope, or propagate it
 with `?`. There is one propagation spelling: `?` goes on the expression, so a forked
 call propagates as `(await task)?`.
 
@@ -2790,8 +2815,16 @@ Keep the actor handle returned by a successful start. The set is a local
 `Children<Job>` handle that can be wired to a sibling. It has no index or
 `get` operation. Its `len()` changes as members join and leave. Without
 `max:`, only the supervisor's available memory limits membership. Explicit
-sizes range from 1 to 2,147,483,647. If you specify both `count:` and
-`max:`, the initial count must fit the maximum.
+sizes range from 0 to 2,147,483,647. If you specify both `count:` and
+`max:`, the initial count must fit the maximum. Use `count: 0` for an empty set
+and `max: 0` to refuse all starts.
+
+Supervisor limits can depend on construction parameters. For example,
+`intensity: retries + 1 within 250ms;` sets a sub-second restart window.
+A child can use `stop: 2 * grace` and a set can use `count: n max: n * 2`.
+A restart count must be non-negative and a window must be positive. The
+compiler checks constant values. An invalid computed size or restart
+budget fails construction before any child starts.
 
 When there are no keys to supply, you can write `spawn farm.jobs {}`.
 For a direct actor spawn, omit empty braces and write `spawn Job`.
@@ -3071,7 +3104,7 @@ fn main() {
 ```
 
 Calling the handle is the completion call: it waits for the handler and yields
-`Result<R, ActorError<Never, Req>>`, as for an infallible named handler. A
+`Result<R, ActorError>`, as for an infallible named handler. A
 multi-parameter lambda is called with one argument per parameter.
 
 Captured ordinary values are independent snapshots, and affine resources
@@ -3287,7 +3320,7 @@ handle leaves the timer armed. Stopping the actor releases any held message.
 
 Use `mailbox(self, after: delay, on_full: .Reject).flush()` to skip a delivery
 that would wait for room. The runtime counts these skips separately from
-refusals by an `overflow fail` mailbox. With `HEW_OBSERVE=hot`, look for
+refusals by an `overflow: fail;` mailbox. With `HEW_OBSERVE=hot`, look for
 `timer_rejected_total` and `timer_refused_total` in `observe.scrape()`.
 The destination still applies `drop_new`, `drop_old` and `coalesce` as declared.
 

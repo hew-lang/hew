@@ -1,0 +1,7 @@
+fn main() {
+    let _ = Mailbox.capacity();
+    let _ = Mailbox.waiters();
+    let _ = Mailbox.set_capacity(1);
+    let _ = Mailbox.set_waiters(0);
+    let _ = Mailbox.set_limits(capacity: 2, waiters: 1);
+}

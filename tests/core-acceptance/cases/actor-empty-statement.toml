@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-empty-statement"
+intent = "A zero-argument actor expression can end a statement at its closing brace."
+source = "cases/actor-empty-statement.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "called\n"
+exit = 0

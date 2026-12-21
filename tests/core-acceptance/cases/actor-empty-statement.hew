@@ -1,0 +1,9 @@
+fn main() {
+    actor || {}
+    let worker = actor || {
+        println("called");
+    };
+    worker().expect("empty arguments");
+    stop(worker);
+    stopped(worker);
+}

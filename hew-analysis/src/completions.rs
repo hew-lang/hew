@@ -1499,6 +1499,11 @@ pub fn keyword_snippets() -> Vec<CompletionItem> {
             "match ${1:value} {\n\t${2:pattern} => ${0:expr},\n}",
             "match value { pattern => expr }",
         ),
+        (
+            "mailbox",
+            "mailbox { capacity: ${1:1024}; waiters: ${2:1024}; overflow: ${3:block}; }",
+            "mailbox { capacity: n; waiters: m; overflow: block; }",
+        ),
         ("actor", "actor ${1:Name} {\n\t$0\n}", "actor Name { ... }"),
         ("type", "type ${1:Name} {\n\t$0\n}", "type Name { ... }"),
         ("enum", "enum ${1:Name} {\n\t$0\n}", "enum Name { ... }"),
@@ -1683,6 +1688,28 @@ fn main() {
         let instance = complete(source, &parsed, Some(&tc), instance_offset);
         assert!(instance.iter().any(|item| item.label == "get"));
         assert!(!instance.iter().any(|item| item.label == "new"));
+    }
+
+    #[test]
+    fn mailbox_completion_offers_public_controls() {
+        let source = "actor A { receive fn run() { let _ = Mailbox.capacity(); } }";
+        let tc = type_check(source);
+        assert!(tc.errors.is_empty(), "{:?}", tc.errors);
+        let offset = source.find("Mailbox.").unwrap() + "Mailbox.".len();
+        let items = complete(source, &hew_parser::parse(source), Some(&tc), offset);
+        for label in [
+            "capacity",
+            "waiters",
+            "set_capacity",
+            "set_waiters",
+            "set_limits",
+        ] {
+            assert!(
+                items.iter().any(|item| item.label == label),
+                "{label}: {items:?}"
+            );
+        }
+        assert!(!items.iter().any(|item| item.label == "change"));
     }
 
     #[test]

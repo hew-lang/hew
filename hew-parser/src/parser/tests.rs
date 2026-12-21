@@ -118,6 +118,56 @@ fn parse_children_count_clause_lands_beside_the_init_args() {
 }
 
 #[test]
+fn supervisor_duration_expressions_may_start_with_an_integer() {
+    let source = "supervisor Team(n: i64, grace: duration) {
+        intensity: n + 1 within 2 * grace;
+        child worker: Worker stop: 2 * grace restart: permanent;
+    }";
+    let result = parse(source);
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    for bad in ["stop: 2", "stop: 2 restart: permanent"] {
+        let result = parse(&format!("supervisor Team {{ child w: Worker {bad}; }}"));
+        assert!(result
+            .errors
+            .iter()
+            .any(|e| e.message.contains("bare integer")));
+    }
+}
+
+#[test]
+fn supervisor_duplicate_fields_and_clauses_are_diagnosed() {
+    for (word, declaration) in [
+        ("strategy", "strategy: one_for_one; strategy: one_for_all;"),
+        (
+            "intensity",
+            "intensity: 1 within 2s; intensity: 2 within 5s;",
+        ),
+        (
+            "restart",
+            "child w: Worker restart: permanent restart: temporary;",
+        ),
+        ("count", "children w: Worker {} count: 2 count: 3;"),
+        ("max", "children w: Worker max: 1 max: 3;"),
+    ] {
+        let result = parse(&format!("supervisor Team {{ {declaration} }}"));
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|e| e.message.contains("duplicate supervisor") && e.message.contains(word)),
+            "{:?}",
+            result.errors
+        );
+    }
+}
+
+#[test]
+fn empty_parameter_actor_opens_a_statement_block() {
+    let result = parse("fn main() { actor || {} let x = 1; }");
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+}
+
+#[test]
 fn supervisor_stop_clause_carries_a_duration_expression() {
     let result = parse(
         "actor Worker { receive fn work() {} }\n\

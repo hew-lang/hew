@@ -614,11 +614,10 @@ pub enum Expr {
         return_type: Option<Spanned<TypeExpr>>,
         body: Box<Spanned<Expr>>,
     },
-    /// `with KEY: value { ... }` or `with (KEY: value) { ... }`.
+    /// `with (KEY: value, ...) { ... }`.
     With {
         bindings: Vec<MetaBinding>,
         body: Block,
-        parenthesized: bool,
     },
     /// A smaller lexical lifetime boundary for child tasks: `scope { ... }`.
     Scope {

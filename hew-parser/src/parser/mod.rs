@@ -1094,8 +1094,8 @@ pub enum ParseDiagnosticKind {
     WildcardValue,
     /// A record literal named more than one `..base`.
     DuplicateRecordBase,
-    /// A bare metadata binding uses record braces without parentheses.
-    MetadataRecord,
+    /// A metadata scope omitted the opening parenthesis.
+    MetadataParentheses,
     /// A testing attribute has an invalid literal, arity or named argument.
     AttributeArgument,
     /// `&T` was written outside an `extern` function signature.
@@ -1150,7 +1150,7 @@ impl ParseDiagnosticKind {
             Self::DuplicateParameter => "E_DUPLICATE_PARAMETER",
             Self::WildcardValue => "E_WILDCARD_VALUE",
             Self::DuplicateRecordBase => "E_RECORD_ONE_BASE",
-            Self::MetadataRecord => "E_META_RECORD",
+            Self::MetadataParentheses => "E_META_PARENS",
             Self::ReservedName => "E_RESERVED_NAME",
             Self::AttributeArgument => "E_ATTRIBUTE_ARGUMENT",
             Self::BorrowOutsideExtern => "E_BORROW_OUTSIDE_EXTERN",
@@ -1218,7 +1218,7 @@ impl ParseDiagnosticKind {
             Self::DuplicateParameter => "Declaration defines two parameters with the same name.",
             Self::WildcardValue => "`_` was read as a value; `_` may only discard a binding.",
             Self::DuplicateRecordBase => "Record literal specifies more than one `..base` spread.",
-            Self::MetadataRecord => "A record literal in a bare `with` binding needs parentheses.",
+            Self::MetadataParentheses => "`with` requires parentheses around the metadata bindings.",
             Self::ReservedName => "Reserved keyword was used as a declaration identifier.",
             Self::BorrowOutsideExtern => {
                 "`&T` was written outside an `extern` function signature."
@@ -1273,7 +1273,7 @@ impl ParseDiagnosticKind {
             Self::DuplicateParameter,
             Self::WildcardValue,
             Self::DuplicateRecordBase,
-            Self::MetadataRecord,
+            Self::MetadataParentheses,
             Self::BorrowOutsideExtern,
             Self::AttributeArgument,
             Self::DeferredDeclType,

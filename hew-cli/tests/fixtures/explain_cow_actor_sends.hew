@@ -19,7 +19,7 @@ fn main() {
     println(greeting);
     let _ = printer.print_message("fresh");
     let _ = counter.increment(42);
-    with REGION: 3 {
+    with (REGION: 3) {
         let _ = printer.write("payload".to_bytes());
     }
 }

@@ -1544,7 +1544,7 @@ fn metadata_scope_resolves_same_typed_keys_and_infers_lookup() {
         }
         fn main() {
             let worker = spawn Worker;
-            let n: i64 = with TENANT: 2, REGION: 3 {
+            let n: i64 = with (TENANT: 2, REGION: 3) {
                 with (TENANT: 4) { worker.value().expect("reply") }
             };
         }"#,
@@ -1556,7 +1556,7 @@ fn metadata_scope_resolves_same_typed_keys_and_infers_lookup() {
 fn metadata_disallows_local_keys_duplicates_and_wrong_schemas() {
     for (source, expected) in [
         (
-            r#"fn main() { let k = "tenant"; with k: 1 {} ; }"#,
+            r#"fn main() { let k = "tenant"; with (k: 1) {} ; }"#,
             "E_META_KEY",
         ),
         ("fn main() { let key = MetaKey.new(); }", "E_META_KEY"),
@@ -1582,11 +1582,11 @@ fn metadata_disallows_local_keys_duplicates_and_wrong_schemas() {
             "E_META_KEY",
         ),
         (
-            "const KEY: MetaKey<i64> = MetaKey.new(); fn main() { with KEY: 1, KEY: 2 {}; }",
+            "const KEY: MetaKey<i64> = MetaKey.new(); fn main() { with (KEY: 1, KEY: 2) {}; }",
             "E_META_DUPLICATE",
         ),
         (
-            r#"const KEY: MetaKey<i64> = MetaKey.new(); fn main() { with KEY: "tenant" {}; }"#,
+            r#"const KEY: MetaKey<i64> = MetaKey.new(); fn main() { with (KEY: "tenant") {}; }"#,
             "E_TYPE_MISMATCH",
         ),
         (

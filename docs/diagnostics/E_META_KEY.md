@@ -11,7 +11,7 @@ literal such as `MetaKey {}` cannot create a key, even with a type annotation.
 ```hew,compile_fail
 fn main() {
     let tenant = "tenant";
-    with tenant: 7 { println("request"); };
+    with (tenant: 7) { println("request"); };
 }
 ```
 
@@ -24,6 +24,6 @@ module that sets or reads it.
 const TENANT: MetaKey<i64> = MetaKey.new();
 
 fn main() {
-    with TENANT: 7 { println("request"); };
+    with (TENANT: 7) { println("request"); };
 }
 ```

@@ -148,7 +148,7 @@ const EXPR_VARIANT_CASES: &[(&str, &str)] = &[
     ),
     (
         "Expr::With",
-        "fn f() -> i64 { with (auth.KEY: 1) { with KEY: 2 { 3 } } }",
+        "fn f() -> i64 { with (auth.KEY: 1) { with (KEY: 2) { 3 } } }",
     ),
     (
         "Expr::Scope",

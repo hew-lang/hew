@@ -47,14 +47,14 @@ fn main() {
     let root = spawn Root;
     let store = root.store;
     let relay = spawn Relay;
-    let result = with TENANT: 17, REGION: 23 {
+    let result = with (TENANT: 17, REGION: 23) {
         assert(store.read().expect("outer") == 42);
         with (TENANT: 31) {
             assert(store.read().expect("inner") == 42);
         };
         let (start, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
         scope {
-            with TENANT: 47 {
+            with (TENANT: 47) {
                 fork {
                     gate.recv().expect("parent left the override");
                     assert(store.read().expect("fork") == 42);

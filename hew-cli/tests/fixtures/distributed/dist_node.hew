@@ -1361,7 +1361,7 @@ actor GuardedClient {
     fn guard(call: Call<Self>) -> Outcome<Self> {
         let incoming = call.trace();
         expected_trace = f"{incoming.trace_id} {incoming.span_id} {incoming.parent_span_id}";
-        let submission = with DELIVERY_TENANT: 17 {
+        let submission = with (DELIVERY_TENANT: 17) {
             mailbox(service, on_full: .Reject).record(3, "retry".to_upper())
         };
         match submission {
@@ -1406,7 +1406,7 @@ fn scenario_interceptor_delivery(kx: string) -> i64 {
     // An oversized binding faults before entering the block. A transport
     // refusal would instead return an ordinary Err and reach false.
     let rejected = scope {
-        with DELIVERY_REGION: "x".repeat(1024 * 1024) {
+        with (DELIVERY_REGION: "x".repeat(1024 * 1024)) {
             let _ = service.records();
             false
         }
@@ -1415,7 +1415,7 @@ fn scenario_interceptor_delivery(kx: string) -> i64 {
     };
     assert(rejected);
     println("PASS interceptor_delivery binding limit");
-    with DELIVERY_TENANT: 17 {
+    with (DELIVERY_TENANT: 17) {
         match mailbox(service, on_full: .Reject).record(1, "reject") {
             .Ok(.Accepted) => {}
             _ => panic("remote Reject admission"),

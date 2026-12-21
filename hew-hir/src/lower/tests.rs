@@ -3431,7 +3431,7 @@ fn metadata_program(source: &str) -> Program {
 fn metadata_alias_and_qualified_constant_use_one_identity() {
     let program = metadata_program(
         "import auth.{self, REGION as HERE};
-         fn main() { with HERE: 4, auth.REGION: 5 {}; }",
+         fn main() { with (HERE: 4, auth.REGION: 5) {}; }",
     );
     let checked = Checker::new(ModuleRegistry::new(vec![])).check_program(&program);
     assert_eq!(checked.errors.len(), 1, "{:#?}", checked.errors);
@@ -3443,7 +3443,7 @@ fn metadata_qualified_keys_preserve_module_identity_and_binding_order() {
     let program = metadata_program(
         "import auth;
          import server;
-         fn main() { let value = with server.REGION: 4, auth.REGION: 5 { 6 }; }",
+         fn main() { let value = with (server.REGION: 4, auth.REGION: 5) { 6 }; }",
     );
     let checked = Checker::new(ModuleRegistry::new(vec![])).check_program(&program);
     assert!(checked.errors.is_empty(), "{:#?}", checked.errors);

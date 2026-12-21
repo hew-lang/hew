@@ -20,7 +20,7 @@ actor Store {
 actor Relay {
     #[intercept]
     fn guard(call: Call<Self>) -> Outcome<Self> {
-        with T: 5 {
+        with (T: 5) {
             call.proceed()
         }
     }
@@ -41,22 +41,22 @@ gen fn outside(store: Store) -> i64 {
 fn main() {
     let store = spawn Store;
     let relay = spawn Relay;
-    let read = with T: 1 {
+    let read = with (T: 1) {
         assert(helper(store) == 0);
         for value in outside(store) {
             assert(value == 0);
         }
         assert(relay.relay(store).expect("relay") == 0);
-        with T: 2 {
+        with (T: 2) {
             || store.read().expect("closure")
         }
     };
     assert(read() == 2);
-    let inside = with T: 3 {
+    let inside = with (T: 3) {
         gen { yield store.read().expect("first"); yield store.read().expect("resumed"); }
     };
     var total = 0;
-    with T: 4 {
+    with (T: 4) {
         for value in inside {
             total += value;
         }

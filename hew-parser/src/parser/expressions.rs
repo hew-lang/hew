@@ -29,81 +29,32 @@ impl Parser<'_> {
     }
 
     fn parse_with_expression(&mut self) -> Option<Expr> {
+        let keyword = self.peek_span();
         self.advance();
-        let parenthesized = self.eat(&Token::LeftParen);
+        if !self.eat(&Token::LeftParen) {
+            self.error_at_with_kind_and_hint(
+                "`with` requires parentheses around the metadata bindings".into(),
+                keyword,
+                "write `with (KEY: value) { ... }` and put all bindings inside the parentheses",
+                ParseDiagnosticKind::MetadataParentheses,
+            );
+            return None;
+        }
         let mut bindings = Vec::new();
         loop {
             let key = self.parse_dotted_name()?;
             self.expect(&Token::Colon)?;
-            let value = if parenthesized {
-                self.with_struct_literals_allowed(Self::parse_expr)?
-            } else {
-                self.parse_bare_metadata_value()?
-            };
+            let value = self.with_struct_literals_allowed(Self::parse_expr)?;
             bindings.push(MetaBinding { key, value });
-            if !self.eat(&Token::Comma)
-                || (parenthesized && self.peek() == Some(&Token::RightParen))
-            {
+            if !self.eat(&Token::Comma) || self.peek() == Some(&Token::RightParen) {
                 break;
             }
         }
-        if parenthesized {
-            self.expect(&Token::RightParen)?;
-        }
+        self.expect(&Token::RightParen)?;
         Some(Expr::With {
             bindings,
             body: self.parse_block()?,
-            parenthesized,
         })
-    }
-
-    /// A bare list reserves the next brace for the body. A named field or
-    /// comma after the first name cannot start a block, so recover the
-    /// record there and leave the real body for the enclosing expression.
-    fn parse_bare_metadata_value(&mut self) -> Option<Spanned<Expr>> {
-        use crate::diagnostic::{Applicability, DiagnosticFix};
-
-        let _guard = self.set_no_struct_literal(true);
-        let value = self.parse_expr()?;
-        if self.peek() != Some(&Token::LeftBrace)
-            || !self.peek_at(self.pos + 1).is_some_and(Self::is_ident_token)
-            || !self.probe_struct_init_brace()
-        {
-            return Some(value);
-        }
-        let Some(path) = Path::from_chain(&value) else {
-            return Some(value);
-        };
-        self.advance();
-        let (fields, field_labels, base) =
-            self.with_struct_literals_allowed(Self::parse_struct_init_fields)?;
-        let span = value.1.start..self.last_token_end;
-        let literal = self.source_text(span.clone());
-        self.push_error(ParseError {
-            kind: ParseDiagnosticKind::MetadataRecord,
-            severity: Severity::Error,
-            message: "a record literal in a bare `with` binding needs parentheses".into(),
-            hint: Some(format!(
-                "write `({literal})` or parenthesize the entire binding list"
-            )),
-            span: span.clone(),
-            fixes: vec![DiagnosticFix::replace(
-                "Parenthesize the record literal",
-                span.clone(),
-                format!("({literal})"),
-                Applicability::MachineApplicable,
-            )],
-        });
-        Some((
-            Expr::StructInit {
-                path,
-                fields,
-                field_labels,
-                type_args: None,
-                base,
-            },
-            span,
-        ))
     }
 
     // ── Expressions (Pratt Precedence) ──

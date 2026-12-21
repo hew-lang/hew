@@ -11,7 +11,7 @@ constant count as the same key, even when one uses an import alias.
 const TENANT: MetaKey<i64> = MetaKey.new();
 
 fn main() {
-    with TENANT: 7, TENANT: 9 { println("request"); };
+    with (TENANT: 7, TENANT: 9) { println("request"); };
 }
 ```
 
@@ -24,8 +24,8 @@ the first. Calls after the inner block then use the outer value again.
 const TENANT: MetaKey<i64> = MetaKey.new();
 
 fn main() {
-    with TENANT: 7 {
-        with TENANT: 9 { println("inner request"); };
+    with (TENANT: 7) {
+        with (TENANT: 9) { println("inner request"); };
         println("outer request");
     };
 }

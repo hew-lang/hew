@@ -296,10 +296,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   `NetError.TimedOut`, and TCP sends report `SendError.WriteTimedOut(n)`
   with the committed prefix.
 - `with` is now a keyword for experimental `with (k: v, ...) { ... }`
-  metadata scopes. Rename identifiers such as `fn with` and `let with`
-  (`E_RESERVED_NAME`). Rename declarations that collide with the protected
-  prelude types `MetaKey`, `TraceContext`, `TraceId` or `SpanId`
-  (`E_PRELUDE_DECL_COLLISION`).
+  metadata scopes. Enclose the entire binding list in parentheses, even
+  for one key (`E_META_PARENS`). Rename identifiers such as `fn with` and
+  `let with` (`E_RESERVED_NAME`). Rename declarations that collide with
+  the protected prelude types `MetaKey`, `TraceContext`, `TraceId` or
+  `SpanId` (`E_PRELUDE_DECL_COLLISION`).
 - `TrapKind` gains `MetadataLimit`. Handle it when matching trap kinds.
 
 ### Behaviour changes

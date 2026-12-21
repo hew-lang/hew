@@ -480,7 +480,7 @@ mod tests {
             "macro m { () => expr { 1 } }",
             "emit_items!()",
             "fn f() -> i64 { m!(1) }",
-            "fn f() -> i64 { with KEY: m!(1) { 2 } }",
+            "fn f() -> i64 { with (KEY: m!(1)) { 2 } }",
             "fn f() -> i64 { with (KEY: 1) { m!(2) } }",
             "fn f() -> i64 { pkg.m!(1) }",
             "fn f() -> string { f\"val={m!(1)}\" }",

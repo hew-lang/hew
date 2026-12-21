@@ -2240,6 +2240,10 @@ be `Send` and wire-encodable. The prelude reserves `MetaKey`, `TraceContext`,
 `TraceId` and `SpanId`. Rename any declarations using those names or the
 keyword `with`.
 
+Put the whole list in parentheses, even for a single binding. If you see
+[`E_META_PARENS`](diagnostics/E_META_PARENS.md), write
+`with (TENANT: 7) { store.read() }`.
+
 ```hew
 const TENANT: MetaKey<i64> = MetaKey.new();
 const REGION: MetaKey<i64> = MetaKey.new();
@@ -2263,7 +2267,7 @@ actor Store {
 
 fn main() {
     let store = spawn Store;
-    let reply = with TENANT: 7, REGION: 2 {
+    let reply = with (TENANT: 7, REGION: 2) {
         with (TENANT: 9) {
             assert(store.read().expect("inner") == 42);
         };
@@ -2279,10 +2283,8 @@ fn main() {
 The guard prints `9`, `7` and `anonymous`. The inner block overrides only
 `TENANT`. The two keys stay distinct even though both hold integers.
 You can import a key and write `auth.REGION` in either position. Bind a
-key at most once per list. For a record value, write
-`with (REGION: Region { id: 2 }) { ... }` if the key holds a `Region`.
-Both spellings are experimental and `hew fmt` keeps the parentheses when
-you write them.
+key at most once per list. Record values work directly inside the
+parentheses, such as `with (REGION: Region { id: 2 }) { ... }`.
 
 Only actor calls written in the block carry the bindings, including calls
 to remote actors. A helper function called from the block starts without

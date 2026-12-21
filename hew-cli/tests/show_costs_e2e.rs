@@ -104,18 +104,22 @@ fn main() {
     });
     let events = parsed["events"].as_array().expect("events array");
     assert!(parsed["diagnostics"].is_array(), "diagnostics array");
+    let ask_line = source
+        .lines()
+        .position(|l| l.contains("let _ = printer"))
+        .unwrap()
+        + 1;
+    let arg_line = source.lines().position(|l| l.trim() == "greeting").unwrap() + 1;
     assert!(
         events.iter().any(|e| {
             e["category"] == "wait"
                 && e["action"] == "actor_ask"
                 && e["generated"] == false
-                && e["span"]["start_line"].as_u64()
-                    != source
-                        .lines()
-                        .position(|l| l.trim() == "greeting")
-                        .map(|i| (i + 1) as u64)
+                && e["span"]["start_line"]
+                    .as_u64()
+                    .is_some_and(|line| line >= ask_line as u64 && line < arg_line as u64)
         }),
-        "expected multiline ask wait attributed away from last argument line: {events:#?}"
+        "expected multiline ask wait attributed to invocation lines {ask_line}..{arg_line}: {events:#?}"
     );
     assert!(
         events.iter().any(|e| {

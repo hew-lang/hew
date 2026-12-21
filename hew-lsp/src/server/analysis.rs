@@ -798,10 +798,13 @@ fn build_semantic_lsp_diagnostics(
         .and_then(|roots| session.lower_analyzed_hir(analysis, tco, &roots));
     match result {
         Ok(output) => {
-            let report = output
-                .cost_report_with_sources(admitted_sources)
-                .ok()
-                .map(|report| report.compact_for_file(document_file.unwrap_or(0)));
+            let report = match output.cost_report_with_sources(admitted_sources) {
+                Ok(report) => Some(report.compact_for_file(document_file.unwrap_or(0))),
+                Err(error) => {
+                    tracing::warn!(error = %error, "failed to project LSP cost report");
+                    None
+                }
+            };
             (DiagnosticMap::new(), report)
         }
         Err(error) => {

@@ -39,22 +39,33 @@ fn bare_call_signature_keeps_the_handler_failure_separate_from_its_reply() {
     )
     .module;
     let actor = &module.actors[0];
-    let signature = |reply, error, request| {
+    let signature = |reply, error, request, metadata| {
         let result = Ty::result(reply, Ty::actor_error_with_request(error, request));
         actor.ask_signature(
             &module.defs,
-            actor.handlers[0].message_id,
-            &actor.handle_ty,
-            ResolvedTy::from_ty(&result).unwrap(),
-            SendPolicy::Declared,
-            false,
+            &hew_sir::ActorCallProtocol {
+                actor: actor.id,
+                message: actor.handlers[0].message_id,
+                target: actor.handle_ty.clone(),
+                result: ResolvedTy::from_ty(&result).unwrap(),
+                policy: SendPolicy::Declared,
+                sealed: false,
+                metadata,
+            },
         )
     };
     let reply = Ty::result(Ty::I64, Ty::String);
-    assert!(signature(reply.clone(), Ty::never_type(), Ty::never_type()).is_ok());
-    assert!(signature(Ty::I64, Ty::String, Ty::never_type()).is_err());
-    assert!(signature(reply.clone(), Ty::String, Ty::never_type()).is_err());
-    assert!(signature(reply, Ty::never_type(), Ty::String).is_err());
+    for metadata in [false, true] {
+        let valid = signature(reply.clone(), Ty::never_type(), Ty::never_type(), metadata).unwrap();
+        assert_eq!(valid.params.len(), 1 + usize::from(metadata));
+        if metadata {
+            assert_eq!(valid.params[1].ty, ResolvedTy::Bytes);
+            assert_eq!(valid.params[1].passing, hew_sir::SemParamPassing::Borrow);
+        }
+        assert!(signature(Ty::I64, Ty::String, Ty::never_type(), metadata).is_err());
+        assert!(signature(reply.clone(), Ty::String, Ty::never_type(), metadata).is_err());
+        assert!(signature(reply.clone(), Ty::never_type(), Ty::String, metadata).is_err());
+    }
 }
 
 #[test]

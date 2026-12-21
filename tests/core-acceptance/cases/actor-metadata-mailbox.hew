@@ -3,7 +3,7 @@ import std.stream;
 const SEQUENCE: MetaKey<i64> = MetaKey.new();
 
 actor Queue {
-    mailbox 1 waiters 1;
+    mailbox { capacity: 1; waiters: 1; }
 
     #[intercept]
     fn guard(call: Call<Self>) -> Outcome<Self> {
@@ -42,6 +42,12 @@ actor Queue {
 
 fn release_after_registration(worker: Queue, source: TraceContext, release: Sink<i64>) {
     // Registration of the first select arm must have taken the sole waiter slot.
+    with (SEQUENCE: 3) {
+        match worker.record(3, source) {
+            .Err(ActorError.Full) => {}
+            _ => panic("bare call did not exhaust the waiter limit"),
+        }
+    };
     match mailbox(worker).record(3, source) {
         .Err(.Rejected(failure)) => assert(failure.reason == SendError.Full),
         _ => panic("waiter slot was free"),

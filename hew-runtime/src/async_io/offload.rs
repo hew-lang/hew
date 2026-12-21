@@ -262,8 +262,9 @@ unsafe fn submit(
         unsafe { HewAsyncIo::unbounded(waker) }
     };
     if let Some(mut env) = crate::platform::host_io::try_submit_offload_job(&operation, env) {
-        // No other thread can interrupt a synchronous WASI call.
-        if operation.begin_offload(None) {
+        // Inline calls hold the same loan through completion. On WASI no
+        // other thread can interrupt the synchronous call.
+        if operation.begin_offload(env.loan.take()) {
             env.run();
             operation.complete(Ok(IoValue::Offload(env)));
         }

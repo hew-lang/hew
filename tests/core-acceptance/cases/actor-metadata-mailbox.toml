@@ -1,0 +1,16 @@
+[[case]]
+id = "actor-metadata-mailbox"
+intent = "An immediate interceptor submission and a parked completion carry their own metadata and sender trace through bounded admission."
+source = "cases/actor-metadata-mailbox.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 4]
+deterministic = "schedule=fifo"
+
+[case.env]
+HEW_ACTOR_LEAK_CHECK = "1"
+
+[case.expected]
+stdout = "1\n2\n"
+exit = 0

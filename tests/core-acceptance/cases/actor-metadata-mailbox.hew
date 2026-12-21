@@ -1,0 +1,85 @@
+import std.stream;
+
+const SEQUENCE: MetaKey<i64> = MetaKey.new();
+
+actor Queue {
+    mailbox 1 waiters 1;
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let incoming = call.trace();
+        match call.request {
+            .hold { .. } => {
+                // Occupy the sole queue slot before the handler opens its gate.
+                let inbox = mailbox(self, on_full: .Reject);
+                with (SEQUENCE: 1) {
+                    match inbox.record(1, incoming) {
+                        .Ok(.Accepted) => {}
+                        _ => panic("immediate submission refused"),
+                    }
+                }
+            }
+            .record { value, source } => {
+                assert(call.meta(SEQUENCE) == .Some(value));
+                assert(to_string(incoming.span_id) != "0000000000000000");
+                assert(incoming.trace_id == source.trace_id);
+                assert(incoming.span_id == source.span_id);
+                assert(incoming.parent_span_id == source.parent_span_id);
+            }
+        }
+        call.proceed()
+    }
+
+    receive fn hold(ready: Sink<i64>, gate: Stream<i64>) {
+        ready.send(1).expect("queued");
+        gate.recv().expect("release");
+    }
+
+    receive fn record(value: i64, source: TraceContext) {
+        println(value);
+    }
+}
+
+fn release_after_registration(worker: Queue, source: TraceContext, release: Sink<i64>) {
+    // Registration of the first select arm must have taken the sole waiter slot.
+    match mailbox(worker).record(3, source) {
+        .Err(.Rejected(failure)) => assert(failure.reason == SendError.Full),
+        _ => panic("waiter slot was free"),
+    }
+    release.send(1).expect("release");
+    stopped(worker);
+}
+
+actor Caller {
+    var context: Option<TraceContext> = .None;
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        context = .Some(call.trace());
+        call.proceed()
+    }
+
+    receive fn run(worker: Queue, release: Sink<i64>) {
+        let source = context.expect("incoming trace");
+        with (SEQUENCE: 2) {
+            select {
+                result from worker.record(2, source) => result.expect("parked call"),
+                _ from release_after_registration(worker, source, release) => panic("unexpected stop"),
+            };
+        }
+    }
+}
+
+fn main() {
+    let worker = spawn Queue;
+    let caller = spawn Caller;
+    let (ready, started): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("started");
+    let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
+    mailbox(worker).hold(ready, gate).expect("hold");
+    started.recv().expect("queued");
+    caller.run(worker, release).expect("done");
+    stop(caller);
+    stopped(caller);
+    stop(worker);
+    stopped(worker);
+}

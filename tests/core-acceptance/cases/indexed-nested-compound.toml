@@ -4,7 +4,7 @@ intent = "An indexed pop inside compound addition restores both collections on b
 source = "cases/indexed-nested-compound.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi"]
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "nested updates verified\n"

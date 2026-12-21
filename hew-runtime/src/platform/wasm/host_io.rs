@@ -254,8 +254,8 @@ impl ImportedActorRegistry {
 pub(crate) fn try_submit_offload_job(
     _operation: &Arc<crate::async_io::HewAsyncIo>,
     env: crate::async_io::offload::OffloadEnv,
-) -> Result<(), Option<crate::async_io::offload::OffloadEnv>> {
-    Err(Some(env))
+) -> Option<crate::async_io::offload::OffloadEnv> {
+    Some(env)
 }
 
 #[inline]

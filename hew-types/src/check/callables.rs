@@ -244,7 +244,8 @@ impl Checker {
             target => Ty::Function {
                 capabilities: CallableCapabilities {
                     wait: crate::CallableWait::inferred(
-                        self.effect_graph.builtin_suspensions.contains(&target)
+                        self.extern_table.is_offload(declaration)
+                            || self.effect_graph.builtin_suspensions.contains(&target)
                             || lifecycle.is_some_and(|operation| operation.lifecycle_suspends())
                             || matches!(
                                 target,
@@ -259,7 +260,7 @@ impl Checker {
                     ..CallableCapabilities::FUNCTION_ITEM
                 },
                 params,
-                ret: Box::new(ret),
+                ret: Box::new(self.extern_table.call_result(declaration, ret)),
             },
         }
     }

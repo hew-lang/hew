@@ -435,6 +435,15 @@ function checkAdmission(
       }
       if (term.op === "suspend") {
         if (term.kind === "Offload") {
+          // An exclusive resource loan cannot enter a copy-and-abandon
+          // host shim, even if the endpoint also has an ordinary shim.
+          if (term.inputs.some((input) => input.decision === "borrow_mut"))
+            return rejectRegistration({
+              kind: "refused",
+              category: "native_only",
+              capability: "blocking-on",
+              description: "Blocking calls on borrowed resources",
+            });
           const endpoint = resolveOffload(pkg.externs[term.detail.endpoint]!);
           if (endpoint.kind === "refused") return rejectRegistration(endpoint);
         }

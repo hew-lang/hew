@@ -975,14 +975,8 @@ impl Checker {
             None => None,
         };
         let offload = declaration.is_some_and(|id| self.extern_table.is_offload(id));
-        if offload {
-            freshened_ret = Ty::result(
-                freshened_ret,
-                Ty::Named {
-                    head: crate::KnownDecl::OffloadError.head(),
-                    args: vec![],
-                },
-            );
+        if let Some(id) = declaration {
+            freshened_ret = self.extern_table.call_result(id, freshened_ret);
         }
         // Bind an operation option in a separate final slot. It is never a
         // parameter of the source callable or part of the foreign ABI.

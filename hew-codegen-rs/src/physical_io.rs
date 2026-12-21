@@ -50,12 +50,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     /// producer has detached. The cleanup wake has its own atomic registration.
     fn drain_native_io(
         &self,
-        operation: AsyncIoOp,
+        loan: AsyncIoLoan,
         request: PointerValue<'ctx>,
         waker: PointerValue<'ctx>,
         wait: suspend::Wait<'_, 'ctx>,
     ) -> CodegenResult<()> {
-        if operation.argument_loan() == AsyncIoLoan::UntilSubmitReturns {
+        if loan == AsyncIoLoan::UntilSubmitReturns {
             return Ok(());
         }
         let pointer = self.ctx.ptr_type(AddressSpace::default());
@@ -230,6 +230,46 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok((completed, cancelled))
     }
 
+    /// Drain both the cancellation and completion paths before allowing
+    /// source cleanup or reuse of any borrowed input.
+    pub(super) fn await_request(
+        &self,
+        loan: AsyncIoLoan,
+        request: PointerValue<'ctx>,
+        waker: PointerValue<'ctx>,
+        wait: suspend::Wait<'_, 'ctx>,
+        cancel: &PhysicalEdge,
+    ) -> CodegenResult<()> {
+        let (completed, cancelled) = self.wait_for_request(request, wait)?;
+        self.builder.position_at_end(cancelled);
+        self.state_value("hew_async_io_cancel", request)?;
+        self.drain_native_io(loan, request, waker, wait)?;
+        self.free_handle("hew_async_io_free", request)?;
+        self.initialize_cancellation_fault()?;
+        wait.end(self)?;
+        self.emit_edge(cancel)?;
+        self.builder.position_at_end(completed);
+        self.drain_native_io(loan, request, waker, wait)?;
+        // Quiescence can itself suspend after readiness. Cancellation during
+        // that wait abandons the untaken value before ordinary source resumes.
+        let ready = self.ctx.append_basic_block(self.value, "io.result.ready");
+        let cancellation = self.state_value("hew_coro_state_is_cancelled", wait.state())?;
+        let cancellation = self
+            .builder
+            .build_int_compare(
+                IntPredicate::NE,
+                cancellation,
+                self.ctx.i32_type().const_zero(),
+                "io.cancel.after.drain",
+            )
+            .llvm_ctx("check cancellation after I/O drain")?;
+        self.builder
+            .build_conditional_branch(cancellation, cancelled, ready)
+            .llvm_ctx("choose I/O result admission")?;
+        self.builder.position_at_end(ready);
+        Ok(())
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "one request owns readiness, cancellation, quiescence and result transfer"
@@ -249,36 +289,10 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let wait = self.begin_wait()?;
         let waker = self.task_pointer_call("hew_coro_state_waker", &[wait.state().into()])?;
         let request = self.submit_native_io(operation, args, waker)?;
-        let (completed, cancelled) = self.wait_for_request(request, wait)?;
+        self.await_request(operation.argument_loan(), request, waker, wait, cancel)?;
         let success = self.ctx.append_basic_block(self.value, "io.success");
         let error = self.ctx.append_basic_block(self.value, "io.error");
         let resume = self.ctx.append_basic_block(self.value, "io.resume");
-        self.builder.position_at_end(cancelled);
-        self.state_value("hew_async_io_cancel", request)?;
-        self.drain_native_io(operation, request, waker, wait)?;
-        self.free_handle("hew_async_io_free", request)?;
-        self.initialize_cancellation_fault()?;
-        wait.end(self)?;
-        self.emit_edge(cancel)?;
-        self.builder.position_at_end(completed);
-        self.drain_native_io(operation, request, waker, wait)?;
-        // Quiescence can itself suspend after readiness. Cancellation during
-        // that wait abandons the untaken value before ordinary source resumes.
-        let ready = self.ctx.append_basic_block(self.value, "io.result.ready");
-        let cancellation = self.state_value("hew_coro_state_is_cancelled", wait.state())?;
-        let cancellation = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                cancellation,
-                self.ctx.i32_type().const_zero(),
-                "io.cancel.after.drain",
-            )
-            .llvm_ctx("check cancellation after I/O drain")?;
-        self.builder
-            .build_conditional_branch(cancellation, cancelled, ready)
-            .llvm_ctx("choose I/O result admission")?;
-        self.builder.position_at_end(ready);
         // Error metadata must be restored on the resume thread after all waits.
         // A take changes the request state, so restore before consuming its value.
         let status = self.state_value("hew_async_io_restore_error", request)?;

@@ -40,7 +40,7 @@
 //! not a linkable symbol, so call-target resolution reads endpoint-owning
 //! rows only and leaves the witness calls to their runtime families.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use hew_parser::ast::Span;
 
@@ -105,6 +105,23 @@ pub struct ExternDeclaration {
     pub owns_endpoint: bool,
 }
 
+/// The checked job contract. Only a resource job can carry an interrupt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OffloadKind {
+    Shared,
+    BlockingOn {
+        parameter: usize,
+        interrupt: Option<(DefId, String)>,
+    },
+}
+
+impl OffloadKind {
+    #[must_use]
+    pub fn borrows(&self, index: usize) -> bool {
+        matches!(self, Self::BlockingOn { parameter, .. } if *parameter == index)
+    }
+}
+
 /// Per-compile single-owner extern authority. One instance per
 /// `check_program` run; published in `TypeCheckOutput`.
 #[derive(Debug, Clone, Default)]
@@ -120,7 +137,7 @@ pub struct ExternTable {
     by_symbol_and_module: HashMap<(String, Option<String>), DefId>,
     /// Declarations marked `#[offload]`: a call parks its task and runs the
     /// C function on the blocking pool. Per declaration, like provenance.
-    offloaded: HashSet<DefId>,
+    offloaded: HashMap<DefId, OffloadKind>,
     /// Runtime families selected and validated at their canonical source
     /// declarations. An invalid declaration stays in the index so normal
     /// call resolution cannot turn it into a blocking FFI call.
@@ -297,15 +314,44 @@ impl ExternTable {
     }
 
     /// Mark a validated `#[offload]` declaration.
-    pub(crate) fn mark_offload(&mut self, declaration: DefId) {
-        self.offloaded.insert(declaration);
+    pub(crate) fn mark_offload(&mut self, declaration: DefId, kind: OffloadKind) {
+        self.offloaded.insert(declaration, kind);
+    }
+
+    #[must_use]
+    pub fn offload(&self, declaration: DefId) -> Option<&OffloadKind> {
+        self.offloaded.get(&declaration)
+    }
+
+    /// Only a checked hook may borrow its job's opaque resource directly.
+    pub(crate) fn is_interrupt(&self, declaration: DefId) -> bool {
+        self.offloaded.values().any(|kind| {
+            matches!(kind,
+                OffloadKind::BlockingOn { interrupt: Some((id, _)), .. } if *id == declaration)
+        })
+    }
+
+    /// The Hew call outcome, shared by a direct call and its function value.
+    #[must_use]
+    pub fn call_result(&self, declaration: DefId, result: Ty) -> Ty {
+        if self.is_offload(declaration) {
+            Ty::result(
+                result,
+                Ty::Named {
+                    head: crate::KnownDecl::OffloadError.head(),
+                    args: vec![],
+                },
+            )
+        } else {
+            result
+        }
     }
 
     /// Whether a call through `declaration` parks its task while the C
     /// function runs on the blocking pool.
     #[must_use]
     pub fn is_offload(&self, declaration: DefId) -> bool {
-        self.offloaded.contains(&declaration)
+        self.offloaded.contains_key(&declaration)
     }
 
     /// Whether `declaration` names a registered extern declaration — the

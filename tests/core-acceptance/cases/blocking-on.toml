@@ -1,0 +1,11 @@
+[[case]]
+id = "blocking-on"
+intent = "A borrowed resource survives pre-entry expiry and a successful call through a forwarding parameter."
+source = "cases/blocking-on.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "start\nexpired\n0\nclosed\n"
+exit = 0

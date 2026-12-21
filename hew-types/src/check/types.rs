@@ -143,6 +143,7 @@ pub struct OpaqueResourceCandidateGraph {
 
 #[derive(Debug, Clone)]
 pub(super) struct SourceExternDeclaration {
+    pub(super) plain_c: bool,
     pub(super) declaration: crate::DefId,
     pub(super) symbol: String,
     /// Declarative endpoint template, when `symbol` has no call-independent
@@ -161,10 +162,14 @@ pub(super) struct SourceExternDeclaration {
     pub(super) direct_import_modules: BTreeSet<String>,
 }
 
-/// An `#[offload]` extern declaration awaiting signature validation, which
+/// Resource parameter and optional hook, before signature resolution.
+pub(super) type BlockingOnArgs = Result<(String, Option<String>), &'static str>;
+
+/// A pool function awaiting signature validation, which
 /// runs once every declared type has its class facts.
 #[derive(Debug, Clone)]
 pub(super) struct PendingOffload {
+    pub(super) blocking_on: Option<BlockingOnArgs>,
     pub(super) declaration: crate::DefId,
     pub(super) span: Span,
     pub(super) source_module: Option<String>,

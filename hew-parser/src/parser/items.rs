@@ -147,11 +147,36 @@ impl Parser<'_> {
                     argument_count += 1;
                     quoted_arguments &=
                         matches!(self.peek(), Some(Token::StringLit(_) | Token::RawString(_)));
+                    if name == "blocking_on" && !self.peek().is_some_and(Self::is_ident_token) {
+                        self.error("expected a parameter name in `#[blocking_on]` [E_BLOCKING_ON_SIGNATURE]".into());
+                    }
                     if self.peek().is_some_and(|tok| Self::is_ident_token(tok)) {
                         // Safe to call: we know the token is identifier-like
                         let key = self.expect_word();
-                        // Check for key = value syntax
-                        if self.eat(&Token::Equal) {
+                        if name == "blocking_on" && self.eat(&Token::Colon) {
+                            if self.peek().is_some_and(Self::is_ident_token) {
+                                args.push(AttributeArg::KeyValue {
+                                    key,
+                                    value: self.expect_word(),
+                                });
+                            } else {
+                                self.error(
+                                    "expected an interrupt function name [E_BLOCKING_ON_SIGNATURE]"
+                                        .into(),
+                                );
+                                if !matches!(
+                                    self.peek(),
+                                    None | Some(Token::RightParen | Token::Comma)
+                                ) {
+                                    self.advance();
+                                }
+                            }
+                        } else if self.eat(&Token::Equal) {
+                            if name == "blocking_on" {
+                                self.error(
+                                    "write `interrupt: hook` [E_BLOCKING_ON_SIGNATURE]".into(),
+                                );
+                            }
                             if name == "wire"
                                 && key == "owner"
                                 && !matches!(

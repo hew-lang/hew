@@ -54,7 +54,7 @@ pub(crate) use net::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use net::{hew_async_tcp_accept, hew_async_tcp_read, hew_async_tcp_write};
-pub use offload::hew_async_offload;
+pub use offload::{hew_async_blocking_on, hew_async_offload};
 pub use stdin::hew_async_stdin_read_line;
 
 #[cfg(test)]
@@ -230,6 +230,7 @@ pub struct HewAsyncIo {
 struct Cleanup {
     /// Set under the state lock when an offload claims its arguments.
     offload_started: bool,
+    busy: Option<offload::ResourceLoan>,
     close_observer: Option<crate::program_end::CloseObserver>,
     producers: usize,
     waker: Option<OwnedWaker>,
@@ -524,6 +525,21 @@ impl HewAsyncIo {
 }
 
 impl HewAsyncIo {
+    fn release_producer(&self) {
+        let waker = {
+            let mut cleanup = self.cleanup.lock_or_recover();
+            cleanup.producers -= 1;
+            if cleanup.producers == 0 {
+                cleanup.waker.take()
+            } else {
+                None
+            }
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
     /// Publish the operation's result; one that already ended discards it.
     pub(crate) fn complete(&self, result: Result<IoValue, IoFailure>) {
         self.complete_with_guard::<()>(result, None);
@@ -546,11 +562,12 @@ impl HewAsyncIo {
             other => other,
         };
         let (result, managed_publication) = self.prepare_content_publication(result);
-        let (waker, discarded, interrupt) = {
+        let (waker, discarded, interrupt, returned) = {
             let mut state = self.state.lock_or_recover();
             match (matches!(*state, State::Pending(_)), result) {
                 (true, Some(result)) => {
                     let interrupt = matches!(&result, Err(error) if error.kind == crate::stream_error::IO_ERROR_KIND_TIMED_OUT);
+                    let returned = matches!(result, Ok(IoValue::Offload(_)));
                     let State::Pending(waker) =
                         std::mem::replace(&mut *state, State::Ready(result))
                     else {
@@ -558,17 +575,20 @@ impl HewAsyncIo {
                     };
                     self.settled
                         .store(true, std::sync::atomic::Ordering::Release);
-                    (waker, None, interrupt)
+                    (waker, None, interrupt, returned)
                 }
                 (_, result) => {
                     // A late accept closes its connection instead of stranding a table entry.
-                    (None, result, false)
+                    (None, result, false, false)
                 }
             }
         };
         drop(guard);
         drop(discarded);
         self.finish_content_publication(managed_publication);
+        if interrupt || returned {
+            self.finish_loan(interrupt);
+        }
         if interrupt {
             self.cancel_native_hooks(true);
             #[cfg(windows)]
@@ -610,6 +630,7 @@ impl HewAsyncIo {
         };
         drop(discarded);
         if won {
+            self.finish_loan(true);
             self.cleanup.lock_or_recover().close_observer.take();
         }
         self.cancel_native_hooks(won);
@@ -963,18 +984,7 @@ mod native {
 
     impl Drop for IoProducer {
         fn drop(&mut self) {
-            let waker = {
-                let mut cleanup = self.cleanup.lock_or_recover();
-                cleanup.producers -= 1;
-                if cleanup.producers == 0 {
-                    cleanup.waker.take()
-                } else {
-                    None
-                }
-            };
-            if let Some(waker) = waker {
-                waker.wake();
-            }
+            self.release_producer();
         }
     }
 

@@ -197,12 +197,13 @@ pub(crate) unsafe fn unregister_actor_names(actor_id: u64) {
     unsafe { imp::host_io::unregister_actor_names(actor_id) };
 }
 
-/// Submit an `#[offload]` closure onto the native blocking pool if available.
+/// Return the environment only when the caller must run the job inline.
+/// Otherwise the pool owns it or the request already reports rejection.
 #[inline]
 pub(crate) fn try_submit_offload_job(
     operation: &Arc<crate::async_io::HewAsyncIo>,
     env: crate::async_io::offload::OffloadEnv,
-) -> Result<(), Option<crate::async_io::offload::OffloadEnv>> {
+) -> Option<crate::async_io::offload::OffloadEnv> {
     imp::host_io::try_submit_offload_job(operation, env)
 }
 

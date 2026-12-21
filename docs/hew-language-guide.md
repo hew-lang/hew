@@ -7418,3 +7418,43 @@ and the result must be copyable values
 parameter, a variadic function, or an `#[opaque]` handle or raw pointer,
 even one held inside a record or collection, is `E_OFFLOAD_SIGNATURE`. The standard library's file system and DNS calls are
 declared this way.
+
+### Blocking on a connection — `#[blocking_on]`
+
+When a library needs an open connection, name the parameter it borrows.
+The connection stays yours and you can use it again after the call, even
+when the result is a timeout.
+
+```hew,ignore
+#[opaque]
+#[resource]
+type PgConnection {}
+
+extern "C" {
+    #[blocking_on(conn, interrupt: pg_cancel)]
+    fn pg_query(conn: PgConnection, sql: string) -> i64;
+    fn pg_cancel(conn: PgConnection);
+    fn pg_close(consume conn: PgConnection);
+}
+
+impl PgConnection {
+    fn close(consume self) {
+        unsafe { pg_close(self); }
+    }
+}
+
+fn count(conn: PgConnection) -> i64 fails OffloadError {
+    (unsafe { pg_query(conn, "select count(*) from orders", timeout: 2s) })?
+}
+```
+
+Only the connection crosses the call as an exclusive borrow. The job copies
+the SQL and runs on a separate pool so file and DNS work can continue.
+Set `HEW_BLOCKING_ON_THREADS` to bound concurrent calls from 1 to 64.
+
+If the budget expires during the query, the runtime calls `pg_cancel` once
+from another thread. Choose a thread-safe hook that returns promptly and
+leaves the connection open. With no such hook, write `#[blocking_on(conn)]`.
+Either way the caller waits for the library to return before it can see
+`OffloadError.TimedOut` or close the connection. The same wait protects
+cleanup when a select arm loses or an actor turn is cancelled.

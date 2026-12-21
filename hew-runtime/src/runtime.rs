@@ -88,6 +88,8 @@ pub(crate) struct RuntimeInner {
     /// before `scheduler` or `live_actors` drop. Two runtimes no longer share
     /// (or leak) one process-lifetime pool.
     pub(crate) blocking_pool: std::sync::OnceLock<crate::blocking_pool::OwnedBlockingPool>,
+    /// Joined foreign calls cannot occupy file and DNS workers.
+    pub(crate) resource_pool: std::sync::OnceLock<crate::blocking_pool::OwnedBlockingPool>,
     /// Per-instance drop observer for the "exactly once" teardown oracles.
     ///
     /// Replaces the former process-global `RUNTIME_INNER_DROPS` counter, whose
@@ -119,6 +121,7 @@ impl RuntimeInner {
             metrics: crate::metrics::MetricsState::new(),
             monitors: crate::monitor::MonitorState::new(),
             blocking_pool: std::sync::OnceLock::new(),
+            resource_pool: std::sync::OnceLock::new(),
             #[cfg(test)]
             drop_probe: std::sync::Mutex::new(None),
         }

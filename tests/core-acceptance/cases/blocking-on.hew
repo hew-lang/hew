@@ -1,0 +1,45 @@
+#[opaque]
+#[resource]
+type Queue {
+}
+
+impl Queue {
+    fn close(consume self) {
+        unsafe {
+            hew_deque_free(self);
+        };
+        println("closed");
+    }
+}
+
+extern "C" {
+    fn hew_deque_new() -> Queue;
+    fn hew_deque_free(consume q: Queue);
+    #[blocking_on(q)]
+    fn hew_deque_len(q: Queue) -> i64;
+}
+
+fn size(q: Queue) -> i64 fails OffloadError {
+    (unsafe {
+        hew_deque_len(q)
+    })?
+}
+
+fn main() {
+    println("start");
+    let q = unsafe {
+        hew_deque_new()
+    };
+    match unsafe {
+        hew_deque_len(q, timeout: 0ns)
+    } {
+        .Err(OffloadError.TimedOut) => println("expired"),
+        _ => panic("expected expiry before entry"),
+    }
+    println(size(q).expect("borrow again"));
+    let measure = unsafe {
+        hew_deque_len
+    };
+    assert(measure(q).expect("indirect borrow") == 0);
+    q.close();
+}

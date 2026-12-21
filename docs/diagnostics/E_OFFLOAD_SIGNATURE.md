@@ -29,4 +29,5 @@ fn main() {}
 ## How to fix
 
 Pass plain values, such as strings, numbers and bytes, and keep handles on the
-calling side.
+calling side. For a call that needs one opaque resource, use
+[`#[blocking_on(conn)]`](E_BLOCKING_ON_SIGNATURE.md).

@@ -5067,7 +5067,10 @@ fixed by declaring the forwarding parameter `consume`.
 operating system, with no readiness to wait on, is declared `#[offload]`. A
 call still reads as an ordinary call; it parks the calling task while the
 function runs on the runtime's blocking pool, so the worker keeps running other
-tasks and actors (§4.7).
+tasks and actors (§4.7). A declaration returning `T` gives the caller
+`Result<T, OffloadError>`. The earlier of the ambient deadline and the
+optional `timeout:` applies. Expiry gives `OffloadError.TimedOut` and a
+submission failure gives `OffloadError.Failed`.
 
 ```hew,ignore
 extern "C" {
@@ -5075,12 +5078,8 @@ extern "C" {
     fn sqlite_exec_text(path: string, sql: string) -> string;
 }
 
-fn report(path: string) -> string {
-    scope within 2s {
-        unsafe { sqlite_exec_text(path, "select count(*) from orders") }
-    } handle failure {
-        "timed out"
-    }
+fn report(path: string) -> string fails OffloadError {
+    (unsafe { sqlite_exec_text(path, "select count(*) from orders", timeout: 2s) })?
 }
 ```
 
@@ -5096,21 +5095,37 @@ record, enum, tuple or collection, are refused with `E_OFFLOAD_SIGNATURE`. The r
 I/O error slot set by the function travels back to the caller with the result;
 other thread-local state of the C library does not.
 
-**Blocking calls on a borrowed resource (experimental).** `#[offload]` stays
-copy-and-abandon. A C call that must operate on a resource the caller holds,
-such as a database connection, uses a separate, visibly different extern
-attribute rather than `#[offload]`. That form is experimental (§1.2): its
-spelling is fixed only once a database driver depends on it. Its rules are:
+**Blocking calls on a borrowed resource (`#[blocking_on]`).** An
+`extern "C"` function marked `#[blocking_on(conn)]` or
+`#[blocking_on(conn, interrupt: hook)]` borrows exactly one parameter by
+name. Its type must be a single-owner `#[opaque] #[resource]` handle. All
+other parameters and the result follow the copy rules of `#[offload]`.
+No parameter may be `consume`. Variadics, a second blocking attribute and
+any other handle, including a nested one, are errors
+(`E_BLOCKING_ON_SIGNATURE`).
 
-- The call borrows the resource exclusively for its duration; no other task
-  can use the resource until the call returns.
-- It runs on its own thread pool, apart from the blocking pool that file
-  system calls and name resolution share, so a slow foreign library cannot
-  starve them.
-- A cancelled caller stays parked until the C call returns, because the
-  resource cannot be released or reused while C still holds it. The
-  declaration may name an interrupt hook that the runtime calls on
-  cancellation to ask the library to return early.
+The loan is exclusive. The owner stays in the parked caller, which cannot
+use, move or close the resource while the call is outstanding. The runtime
+marks the resource busy when the job claims the loan. No second job can
+obtain that loan. Native calls run on a separate bounded pool, independent
+of file and DNS work. `HEW_BLOCKING_ON_THREADS` sets its thread limit
+(1 to 64, default 64). Both pools use `HEW_POOL_IDLE_MS` for idle retirement.
+
+The call yields the same `Result<T, OffloadError>` and honours the same
+deadlines as `#[offload]`. Cancellation before admission prevents C entry.
+After admission, expiry, a losing select invocation or cancellation of an
+actor turn leaves the caller parked until C returns. If an interrupt is
+declared, the runtime invokes `hook(conn)` once on another thread as soon
+as it observes cancellation. The hook must be a plain `extern "C"` function
+taking exactly one borrowed parameter of the same type and returning unit.
+It must be safe to race the call, return promptly and neither retain nor
+release the handle. Only after both have returned may the caller observe
+`OffloadError.TimedOut` or run cancellation cleanup and reuse or close the
+resource. A deadline cannot force a foreign function to return.
+
+WASI preview1 uses the synchronous `#[offload]` path for linked functions.
+It checks expiry before entry and cannot interrupt a running call. The
+browser VM refuses the `blocking-on` capability before execution.
 
 #### 3.9.2 C-Compatible Struct Layout
 
@@ -6960,7 +6975,8 @@ the enclosing `scope within` expiries and, inside a receive handler, the
 incoming expiry of the request being handled. The waiting operations whose
 result is already a typed outcome draw on it: actor calls, one-way sends, stream
 reads and the standard library's I/O — HTTP, TCP and TLS connect, read and
-write, DNS, WebSocket and `#[offload]` calls. A function does not take a
+write, DNS, WebSocket and calls marked `#[offload]` or `#[blocking_on]`.
+A function does not take a
 deadline or cancellation parameter, and the standard library has no
 process-wide timeout setter.
 
@@ -7077,8 +7093,9 @@ actors meanwhile. Cancelling the waiting task abandons the result, not an
 effect the operating system has already begun.
 
 Operations with no portable readiness, such as file system calls, name
-resolution and blocking C libraries, are `#[offload]` extern functions
-(§3.9.1). Standard input, sockets and timers wait on readiness instead.
+resolution and blocking C libraries, use `#[offload]` for copied inputs or
+`#[blocking_on]` for an exclusive resource loan (§3.9.1). Standard input,
+sockets and timers wait on readiness instead.
 
 Writes to standard output and standard error (`print`, `println`, `io.write`,
 `io.write_err`) never wait for the terminal or pipe. Each copies its bytes into
@@ -9022,7 +9039,7 @@ something says what it waits on:
 | `sleeping, wakes in 58m` | a `sleep`, with the time it has left |
 | `waiting for a reply` | the reply to a call |
 | `waiting on a stream` | a stream read or write |
-| `waiting on I/O` | a file, network or other I/O operation, or an `#[offload]` call |
+| `waiting on I/O` | a file, network or other I/O operation, or an `#[offload]` or `#[blocking_on]` call |
 | `waiting for a task` | an `await` or a scope's join |
 | `suspended` | anything else: a `select`, a permit, a generator, a full mailbox, another actor's start or stop |
 
@@ -12231,6 +12248,7 @@ refuses the name it does not know rather than dropping it.
 | `#[background]` | actor declaration | The actor's turns, waits and timers are not work; it is cancelled quietly when the program is done (§5.9.1). Takes no arguments. |
 | `#[extern_symbol(name)]` | `fn` inside an `extern "C"` block or an `impl` block | Binds the declaration to a named C-ABI symbol (§3.9.1). Not legal on an actor member. |
 | `#[offload]` | `fn` inside an `extern "C"` block | A call parks its task while the function runs on the blocking pool (§3.9.1, §4.7). Takes no arguments. |
+| `#[blocking_on(param, interrupt: hook)]` | `fn` inside an `extern "C"` block | Borrows one resource on a separate pool (§3.9.1). The interrupt is optional. |
 | `#[export]`, `#[export("name")]` | free `fn` | Exposes the function with its C signature (§3.9.4). |
 | `#[repr(C)]` | named record | Uses C field order, alignment and padding (§3.9.2). |
 
@@ -12747,7 +12765,6 @@ A row is removed when the toolchain enforces its rule.
 | Rule | Section | Current behaviour |
 | --- | --- | --- |
 | Packages on different editions depend on each other | [Editions and release alignment](#editions-and-release-alignment) | Only edition 2026 exists, so no build mixes editions yet. |
-| A borrowed-resource blocking call has its own attribute, exclusive borrow and thread pool | [§3.9.1](#391-extern-function-declaration) | No such form exists; `#[offload]` refuses `#[opaque]` handles. |
 
 [1]: https://tutorial.ponylang.io/index.html "Pony Tutorial"
 [2]: https://www.erlang.org/docs/17/design_principles/sup_princ "Supervisor Behaviour - Restart Strategy"

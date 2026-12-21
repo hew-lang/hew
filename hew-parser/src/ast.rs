@@ -2081,10 +2081,12 @@ pub struct ExternFnDecl {
 }
 
 impl ExternFnDecl {
-    /// `#[offload]`: a call parks its task and runs on the blocking pool.
+    /// Both pool attributes park the caller while a worker runs C.
     #[must_use]
     pub fn is_offload(&self) -> bool {
-        self.attributes.iter().any(|attr| attr.name == "offload")
+        self.attributes
+            .iter()
+            .any(|attr| matches!(attr.name.as_str(), "offload" | "blocking_on"))
     }
 }
 

@@ -1,0 +1,64 @@
+import std.fs;
+import std.net.dns;
+
+#[opaque]
+#[resource]
+type Conn {
+}
+
+extern "C" {
+    fn bo_new(hooks: i64) -> Conn;
+    fn bo_free(consume conn: Conn);
+    fn bo_running() -> i64;
+    #[blocking_on(conn)]
+    fn bo_call(ms: i64, conn: Conn) -> i64;
+}
+
+impl Conn {
+    fn close(consume self) {
+        unsafe {
+            bo_free(self);
+        }
+    }
+}
+
+fn occupy() {
+    let c = unsafe {
+        bo_new(0)
+    };
+    unsafe {
+        bo_call(700, c).expect("occupy");
+    }
+}
+
+fn main() {
+    scope {
+        let busy = fork occupy();
+        while unsafe {
+            bo_running()
+        } == 0 {
+            sleep(1ms);
+        }
+        // A second job must expire in the queue without entering C.
+        let c = unsafe {
+            bo_new(0)
+        };
+        match unsafe {
+            bo_call(1, c, timeout: 40ms)
+        } {
+            .Err(OffloadError.TimedOut) => (),
+            _ => panic("expected a full pool"),
+        }
+        let _file = fs.read("Cargo.toml", timeout: 250ms).expect("read");
+        let _host = dns.lookup_host("localhost", timeout: 250ms).expect("DNS");
+        assert(unsafe {
+            bo_running()
+        } == 1);
+        // Reuse the queued handle. The C fixture rejects a second entry.
+        unsafe {
+            bo_call(1, c).expect("reuse");
+        };
+        await busy;
+    };
+    println("isolated");
+}

@@ -574,6 +574,7 @@ impl Checker {
             if f.is_offload() {
                 self.pending_offloads
                     .push(crate::check::types::PendingOffload {
+                        blocking_on: blocking_on_arguments(eb, f),
                         declaration,
                         span: f.span.clone(),
                         source_module: self.current_module.clone(),
@@ -588,6 +589,7 @@ impl Checker {
             {
                 self.source_extern_declarations
                     .push(SourceExternDeclaration {
+                        plain_c: eb.abi == "C" && !f.is_offload(),
                         declaration,
                         symbol: source_symbol,
                         symbol_template: source_symbol_template,
@@ -740,12 +742,8 @@ impl Checker {
         family.matches_source_extern_signature(&self.defs, &params, &result, &consuming)
     }
 
-    /// Validate every `#[offload]` declaration and publish the valid ones.
-    ///
-    /// The pool job owns a copy of each argument and the result until it
-    /// finishes, because a cancelled caller resumes at once and releases its
-    /// own values. A value with a single owner, or an `#[opaque]` handle whose
-    /// lifetime a caller-side owner ends, cannot be copied into the job.
+    /// Both pools require independent copies except for the resource loan,
+    /// which pins its single owner through cancellation and completion.
     pub(in crate::check) fn validate_offload_declarations(&mut self) {
         for pending in std::mem::take(&mut self.pending_offloads) {
             let name = self.defs.path(pending.declaration).to_string();
@@ -756,8 +754,24 @@ impl Checker {
             if pending.consumes {
                 refusals.push("has a `consume` parameter".to_string());
             }
+            let mut kind = crate::extern_table::OffloadKind::Shared;
             if let Some(signature) = self.fn_sigs.get(&pending.declaration) {
+                if let Some(arguments) = &pending.blocking_on {
+                    match self.blocking_on_contract(&pending, signature, arguments) {
+                        Ok(contract) => kind = contract,
+                        Err(reason) => refusals.push(reason),
+                    }
+                }
                 for (index, ty) in signature.params.iter().enumerate() {
+                    if pending.blocking_on.is_some()
+                        && matches!(kind, crate::extern_table::OffloadKind::Shared)
+                    {
+                        // A malformed loan already has a precise diagnostic.
+                        break;
+                    }
+                    if kind.borrows(index) {
+                        continue;
+                    }
                     if let Some(reason) = self.offload_refusal(&ty.ty) {
                         refusals.push(format!(
                             "parameter {index} is `{}`, which {reason}",
@@ -776,26 +790,86 @@ impl Checker {
                 }
             }
             if refusals.is_empty() {
-                self.extern_table.mark_offload(pending.declaration);
+                self.extern_table.mark_offload(pending.declaration, kind);
                 continue;
             }
+            let (attr, code, note) = if pending.blocking_on.is_some() {
+                ("blocking_on", "E_BLOCKING_ON_SIGNATURE", "name one borrowed `#[opaque] #[resource]` parameter and pass only copyable values elsewhere")
+            } else {
+                ("offload", "E_OFFLOAD_SIGNATURE", "an offloaded call runs on the blocking pool with its own copy of every argument; a cancelled caller resumes at once")
+            };
             for refusal in refusals {
                 let mut error = TypeError::new(
                     TypeErrorKind::InvalidOperation,
                     pending.span.clone(),
-                    format!("`#[offload]` extern fn `{name}` {refusal} [E_OFFLOAD_SIGNATURE]"),
+                    format!("`#[{attr}]` extern fn `{name}` {refusal} [{code}]"),
                 );
                 error.notes.push((
                     pending.span.clone(),
-                    "an offloaded call runs on the blocking pool with its own copy of every \
-                     argument; a cancelled caller resumes at once"
-                        .to_string(),
+                    note.to_string(),
                     pending.source_module.clone(),
                 ));
                 error.source_module.clone_from(&pending.source_module);
                 self.errors.push(error);
             }
         }
+    }
+
+    fn blocking_on_contract(
+        &self,
+        pending: &crate::check::types::PendingOffload,
+        signature: &FnSig,
+        arguments: &crate::check::types::BlockingOnArgs,
+    ) -> Result<crate::extern_table::OffloadKind, String> {
+        let (name, hook) = arguments.as_ref().map_err(|reason| (*reason).to_string())?;
+        let mut matches = signature
+            .param_names
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| *n == name);
+        let parameter = matches
+            .next()
+            .filter(|_| matches.next().is_none())
+            .ok_or_else(|| format!("must name exactly one parameter called `{name}`"))?
+            .0;
+        let handle = &signature.params[parameter];
+        if !matches!(&handle.ty, Ty::Named { head: crate::TypeHead::Nominal(n), args }
+            if args.is_empty() && self.opaque_type_ids.contains(&n.id) && self.registry.is_resource(n.id))
+        {
+            return Err(format!(
+                "parameter `{name}` must be an `#[opaque] #[resource]` handle"
+            ));
+        }
+        let interrupt = if let Some(hook) = hook {
+            let mut candidates = self.source_extern_declarations.iter().filter(|entry| {
+                entry.declaring_module == pending.source_module
+                    && self.defs.name(entry.declaration).as_str() == hook
+            });
+            let invalid = || {
+                format!(
+                "requires a plain `extern \"C\"` interrupt `fn {hook}({name}: {})` returning unit",
+                handle.ty.user_facing()
+            )
+            };
+            let entry = candidates.next().ok_or_else(invalid)?;
+            if !entry.plain_c || entry.symbol.is_empty() || candidates.next().is_some() {
+                return Err(invalid());
+            }
+            let sig = self.fn_sigs.get(&entry.declaration).ok_or_else(invalid)?;
+            if sig.variadic
+                || sig.params.as_slice() != std::slice::from_ref(handle)
+                || sig.return_type != Ty::Unit
+            {
+                return Err(invalid());
+            }
+            Some((entry.declaration, entry.symbol.clone()))
+        } else {
+            None
+        };
+        Ok(crate::extern_table::OffloadKind::BlockingOn {
+            parameter,
+            interrupt,
+        })
     }
 
     /// Why the pool job cannot own a value of `ty`, if it cannot.
@@ -915,6 +989,32 @@ impl Checker {
             &self.defs,
         )
     }
+}
+
+fn blocking_on_arguments(
+    block: &ExternBlock,
+    function: &hew_parser::ast::ExternFnDecl,
+) -> Option<crate::check::types::BlockingOnArgs> {
+    let mut attrs = function
+        .attributes
+        .iter()
+        .filter(|attr| attr.name == "blocking_on");
+    let attr = attrs.next()?;
+    Some(if block.abi != "C" {
+        Err("requires the C ABI")
+    } else if attrs.next().is_some() || function.attributes.iter().any(|a| a.name == "offload") {
+        Err("must have only one blocking attribute")
+    } else {
+        match attr.args.as_slice() {
+            [AttributeArg::Positional(name)] => Ok((name.clone(), None)),
+            [AttributeArg::Positional(name), AttributeArg::KeyValue { key, value }]
+                if key == "interrupt" =>
+            {
+                Ok((name.clone(), Some(value.clone())))
+            }
+            _ => Err("expects `#[blocking_on(param)]` or `#[blocking_on(param, interrupt: hook)]`"),
+        }
+    })
 }
 
 /// Memory inside an offload argument or result that its caller-side owner

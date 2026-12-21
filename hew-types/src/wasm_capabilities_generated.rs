@@ -125,6 +125,7 @@ pub mod wasm_capability_ids {
     pub const ACTOR_DRAIN: WasmCapabilityId = WasmCapabilityId("actor-drain");
     pub const ACTOR_HEAP_LIMITS: WasmCapabilityId = WasmCapabilityId("actor-heap-limits");
     pub const BASIC_ACTORS: WasmCapabilityId = WasmCapabilityId("basic-actors");
+    pub const BLOCKING_ON: WasmCapabilityId = WasmCapabilityId("blocking-on");
     pub const COLLECTIONS_ARITHMETIC: WasmCapabilityId = WasmCapabilityId("collections-arithmetic");
     pub const CRYPTO_ENCRYPT: WasmCapabilityId = WasmCapabilityId("crypto-encrypt");
     pub const CRYPTO_RANDOM: WasmCapabilityId = WasmCapabilityId("crypto-random");

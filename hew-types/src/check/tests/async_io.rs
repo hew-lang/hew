@@ -598,3 +598,145 @@ fn operation_timeout_marker_is_reserved_for_standard_library_declarations() {
         &error.kind, crate::error::TypeErrorKind::UnknownAttribute { name } if name == "io_timeout"
     )), "{:?}", output.errors);
 }
+
+#[test]
+fn blocking_on_checks_the_entire_foreign_signature() {
+    let source = r#"
+        #[resource] #[opaque] type Conn {}
+        impl Conn { fn close(consume self) {} }
+        #[opaque] type Bare {}
+        #[resource] type Record { id: i64; }
+        impl Record { fn close(consume self) {} }
+        type Nested { item: Bare; }
+        fn local(c: Conn) {}
+        extern "C" {
+            fn wrong(c: Bare);
+            fn nonunit(c: Conn) -> i64;
+            fn takes(consume c: Conn);
+            fn extra(c: Conn, n: i64);
+            fn rest(c: Conn, ...);
+            #[blocking_on(c)] fn other(c: Conn);
+            #[blocking_on] fn missing(c: Conn);
+            #[blocking_on(d)] fn absent(c: Conn);
+            #[blocking_on(c, n)] fn two(c: Conn, n: i64);
+            #[blocking_on(c, typo: hook)] fn label(c: Conn);
+            #[blocking_on(c)] #[blocking_on(c)] fn repeated(c: Conn);
+            #[blocking_on(c)] #[offload] fn both(c: Conn);
+            #[blocking_on(c)] fn scalar(c: i64);
+            #[blocking_on(c)] fn bare(c: Bare);
+            #[blocking_on(c)] fn record(c: Record);
+            #[blocking_on(c)] fn wrapped(c: Nested);
+            #[blocking_on(c)] fn consumed(consume c: Conn);
+            #[blocking_on(c)] fn second(c: Conn, another: Conn);
+            #[blocking_on(c)] fn nested(c: Conn, another: Vec<Nested>);
+            #[blocking_on(c)] fn result(c: Conn) -> Nested;
+            #[blocking_on(c)] fn pointer(c: Conn, addr: *const u8);
+            #[blocking_on(c)] fn consume_arg(c: Conn, consume text: string);
+            #[blocking_on(c)] fn variadic(c: Conn, ...);
+            #[blocking_on(c, interrupt: absent_hook)] fn unknown_hook(c: Conn);
+            #[blocking_on(c, interrupt: wrong)] fn wrong_type(c: Conn);
+            #[blocking_on(c, interrupt: local)] fn hew_hook(c: Conn);
+            #[blocking_on(c, interrupt: nonunit)] fn wrong_return(c: Conn);
+            #[blocking_on(c, interrupt: takes)] fn consuming_hook(c: Conn);
+            #[blocking_on(c, interrupt: extra)] fn wrong_arity(c: Conn);
+            #[blocking_on(c, interrupt: rest)] fn variadic_hook(c: Conn);
+            #[blocking_on(c, interrupt: other)] fn suspending_hook(c: Conn);
+        }
+        extern "rt" { #[blocking_on(c)] fn wrong_abi(c: Conn); }
+        fn main() {}
+    "#;
+    let output = check_source(source);
+    for (name, reason) in [
+        ("missing", "expects"),
+        ("absent", "must name"),
+        ("two", "expects"),
+        ("label", "expects"),
+        ("repeated", "only one"),
+        ("both", "only one"),
+        ("scalar", "must be"),
+        ("bare", "must be"),
+        ("record", "must be"),
+        ("wrapped", "must be"),
+        ("consumed", "consume"),
+        ("second", "parameter 1"),
+        ("nested", "parameter 1"),
+        ("result", "returns"),
+        ("pointer", "pointer"),
+        ("consume_arg", "consume"),
+        ("variadic", "variadic"),
+        ("wrong_abi", "C ABI"),
+        ("unknown_hook", "absent_hook"),
+        ("wrong_type", "interrupt"),
+        ("hew_hook", "interrupt"),
+        ("wrong_return", "interrupt"),
+        ("consuming_hook", "interrupt"),
+        ("wrong_arity", "interrupt"),
+        ("variadic_hook", "interrupt"),
+        ("suspending_hook", "interrupt"),
+    ] {
+        assert!(
+            output
+                .errors
+                .iter()
+                .any(|e| e.message.contains("[E_BLOCKING_ON_SIGNATURE]")
+                    && e.message.contains(&format!("{name}` "))
+                    && e.message.contains(reason)),
+            "missing {name} / {reason}: {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
+fn blocking_on_rejects_non_identifier_arguments_and_misplacement() {
+    for source in [
+        r#"extern "C" { #[blocking_on("c")] fn query(c: Conn); }"#,
+        r#"extern "C" { #[blocking_on(c, interrupt: "wake")] fn query(c: Conn); }"#,
+        r#"extern "C" { #[blocking_on(c, interrupt = wake)] fn query(c: Conn); }"#,
+        "#[blocking_on(c)] fn ordinary(c: Conn) {}",
+    ] {
+        let parsed = hew_parser::parse(source);
+        assert!(
+            parsed
+                .errors
+                .iter()
+                .any(|e| e.message.contains("E_BLOCKING_ON_SIGNATURE")),
+            "{source}: {:?}",
+            parsed.errors
+        );
+    }
+}
+
+#[test]
+fn blocking_on_cannot_share_a_live_owner_with_another_task() {
+    let output = check_source(
+        r#"
+        #[opaque] #[resource] type Conn {}
+        impl Conn { fn close(consume self) {} }
+        extern "C" {
+            fn open() -> Conn;
+            #[blocking_on(c)] fn query(c: Conn) -> i64;
+        }
+        fn use_conn(c: Conn) -> i64 {
+            unsafe { query(c).expect("query") }
+        }
+        fn main() {
+            let c = unsafe { open() };
+            scope {
+                let first = fork use_conn(c);
+                let _second = use_conn(c);
+                c.close();
+                let _result = await first;
+            };
+        }
+        "#,
+    );
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|e| e.message.contains("use of moved value `c`")),
+        "{:?}",
+        output.errors
+    );
+}

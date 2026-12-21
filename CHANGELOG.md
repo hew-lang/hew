@@ -4,6 +4,10 @@
 
 ### Added
 
+- `#[blocking_on(conn, interrupt: hook)]` lets a blocking C call borrow
+  one opaque resource on a dedicated thread pool. Cancellation waits for
+  the call and optional interrupt hook to return before cleanup.
+
 - `hew build --target wasm32-wasi --link=dynamic` builds a side module of a
   few kilobytes that imports its runtime from the release's shared
   `hew_runtime.wasm` (the runtime and standard library as one module, now in

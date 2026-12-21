@@ -516,8 +516,8 @@ pub enum SuspendKind {
     NativeIo {
         operation: hew_types::runtime_call::AsyncIoOp,
     },
-    /// An `#[offload]` extern call: the job owns copies of its inputs and its
-    /// result, and cancellation resumes the caller without waiting for it.
+    /// A pool call. The checked job contract identifies any exclusive loan
+    /// that must drain before cancellation can resume the caller.
     Offload {
         function: crate::OffloadId,
     },
@@ -608,7 +608,7 @@ pub enum SnapshotDecision {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BoundaryDecision {
     Borrow,
-    /// Exclusive access to caller-owned storage for a synchronous call.
+    /// Exclusive access to caller-owned storage until the call has drained.
     BorrowMut,
     Copy,
     Move,

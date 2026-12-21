@@ -1489,13 +1489,22 @@ pub fn lower_program(
                         id: ctx.ids.item(),
                         node: ctx.ids.node(),
                         declaration,
-                        name: func.name.to_string(),
+                        name: type_check_output
+                            .extern_contracts
+                            .contract_for_declaration(declaration)
+                            .map_or_else(
+                                || func.name.to_string(),
+                                |contract| contract.symbol.clone(),
+                            ),
                         abi: block.abi.clone(),
                         params,
                         return_ty,
                         provenance,
                         runtime_capability,
-                        offload: type_check_output.extern_contracts.is_offload(declaration),
+                        offload: type_check_output
+                            .extern_contracts
+                            .offload(declaration)
+                            .cloned(),
                         is_variadic: func.is_variadic,
                         span: func.span.clone(),
                     }));
@@ -1674,7 +1683,13 @@ pub fn lower_program(
                                     id: ctx.ids.item(),
                                     node: ctx.ids.node(),
                                     declaration,
-                                    name: func.name.to_string(),
+                                    name: type_check_output
+                                        .extern_contracts
+                                        .contract_for_declaration(declaration)
+                                        .map_or_else(
+                                            || func.name.to_string(),
+                                            |contract| contract.symbol.clone(),
+                                        ),
                                     abi: block.abi.clone(),
                                     params,
                                     return_ty,
@@ -1682,7 +1697,8 @@ pub fn lower_program(
                                     runtime_capability,
                                     offload: type_check_output
                                         .extern_contracts
-                                        .is_offload(declaration),
+                                        .offload(declaration)
+                                        .cloned(),
                                     is_variadic: func.is_variadic,
                                     span: func.span.clone(),
                                 }));
@@ -1885,7 +1901,7 @@ pub fn lower_program(
                             function.name.name.as_str(),
                         ),
                         provenance,
-                        offload: false,
+                        offload: None,
                         is_variadic: function.is_variadic,
                         span: function.span.clone(),
                     }));
@@ -1993,7 +2009,7 @@ pub fn lower_program(
             return_ty,
             provenance,
             runtime_capability,
-            offload: false,
+            offload: None,
             is_variadic: false,
             span: hew_parser::ast::Span::default(),
         }));

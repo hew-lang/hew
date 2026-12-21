@@ -478,6 +478,9 @@ pub fn declaration_name_span(
     }
     let range = match (kind, item) {
         (DeclarationKind::Function, Item::Function(decl)) => decl.decl_span.clone(),
+        (DeclarationKind::ExternFunction, Item::ExternBlock(block)) => {
+            block.functions.get(ordinal)?.span.clone()
+        }
         (DeclarationKind::ImplMethod, Item::Impl(decl)) => decl
             .methods
             .iter()

@@ -535,6 +535,18 @@ impl OwnedBlockingPool {
         }))
     }
 
+    pub(crate) fn resource() -> Self {
+        let limit = std::env::var("HEW_BLOCKING_ON_THREADS")
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(HEW_BLOCKING_POOL_MAX)
+            .clamp(1, HEW_BLOCKING_POOL_MAX);
+        Self(std::sync::atomic::AtomicPtr::new(new_pool(
+            limit,
+            idle_timeout_from_env(),
+        )))
+    }
+
     /// The raw pool pointer, valid until [`Self::stop`] runs.
     pub(crate) fn as_ptr(&self) -> *mut HewBlockingPool {
         self.0.load(Ordering::Acquire)
@@ -563,6 +575,9 @@ impl Drop for OwnedBlockingPool {
 /// `RuntimeInner` drops `scheduler` / `live_actors`, and at the head of
 /// `RuntimeInner::drop` as a belt-and-suspenders guard.
 pub(crate) fn stop_for_runtime(rt: &crate::runtime::RuntimeInner) {
+    if let Some(pool) = rt.resource_pool.get() {
+        pool.stop();
+    }
     if let Some(pool) = rt.blocking_pool.get() {
         pool.stop();
     }
@@ -597,17 +612,20 @@ pub fn shared_blocking_pool_opt() -> Option<*mut HewBlockingPool> {
 /// caller that still waits on it. Such a job can still wake its caller.
 pub(crate) fn runtime_has_jobs() -> bool {
     crate::runtime::rt_default().is_some_and(|runtime| {
-        runtime.blocking_pool.get().is_some_and(|pool| {
-            let ptr = pool.as_ptr();
-            if ptr.is_null() {
-                return false;
-            }
-            // SAFETY: the runtime borrow prevents `RuntimeInner` drop while we
-            // inspect the pool; `stop()` swaps the pointer to null only after
-            // cleanup joins workers/reactor.
-            let queue = unsafe { &*ptr }.inner.queue.lock_or_recover();
-            !queue.tasks.is_empty() || queue.threads - queue.detached > queue.idle
-        })
+        [&runtime.blocking_pool, &runtime.resource_pool]
+            .into_iter()
+            .filter_map(std::sync::OnceLock::get)
+            .any(|pool| {
+                let ptr = pool.as_ptr();
+                if ptr.is_null() {
+                    return false;
+                }
+                // SAFETY: the runtime borrow prevents `RuntimeInner` drop while we
+                // inspect the pool; `stop()` swaps the pointer to null only after
+                // cleanup joins workers/reactor.
+                let queue = unsafe { &*ptr }.inner.queue.lock_or_recover();
+                !queue.tasks.is_empty() || queue.threads - queue.detached > queue.idle
+            })
     })
 }
 

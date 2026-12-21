@@ -56,10 +56,26 @@ pub(crate) fn write_all_for(
 /// Wait until a read of `file` would not, or its caller gives up.
 #[cfg(target_vendor = "apple")]
 pub(crate) fn wait_to_read(file: &File, caller: &SocketCancellation) -> io::Result<()> {
-    if may_wait(file)? {
+    // A read that would not wait proceeds even past the caller's deadline.
+    if may_wait(file)? && !read_ready_now(file) {
         return Wait::begin(caller)?.ready(file, Direction::Read);
     }
     Ok(())
+}
+
+/// Whether a read of `file` would return now: queued bytes, the end of a
+/// pipe or an error. A probe that fails leaves the answer to the read.
+#[cfg(unix)]
+pub(crate) fn read_ready_now(file: &File) -> bool {
+    if !may_wait(file).unwrap_or(true) {
+        return true;
+    }
+    loop {
+        match poll(file, Direction::Read, None) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            ready => return ready.unwrap_or(true),
+        }
+    }
 }
 
 fn may_wait(file: &File) -> io::Result<bool> {
@@ -96,7 +112,7 @@ impl<'a> Wait<'a> {
     /// Wait until `file` is ready.
     fn ready(&self, file: &File, direction: Direction) -> io::Result<()> {
         loop {
-            match poll(file, direction, &self.woken) {
+            match poll(file, direction, Some(&self.woken)) {
                 Ok(_) if self.caller.is_explicitly_cancelled() => return Err(cancelled()),
                 Ok(_) if self.caller.is_timed_out() => {
                     return Err(io::Error::from_raw_os_error(
@@ -141,9 +157,13 @@ impl<'a> Wait<'a> {
 }
 
 /// Wait until `file` is ready or `woken` has something to read, and answer
-/// whether `file` is.
+/// whether `file` is. Without `woken`, answer at once.
 #[cfg(all(unix, not(target_vendor = "apple")))]
-fn poll(file: &File, direction: Direction, woken: &std::io::PipeReader) -> io::Result<bool> {
+fn poll(
+    file: &File,
+    direction: Direction,
+    woken: Option<&std::io::PipeReader>,
+) -> io::Result<bool> {
     use std::os::fd::AsRawFd;
 
     let events = match direction {
@@ -157,20 +177,26 @@ fn poll(file: &File, direction: Direction, woken: &std::io::PipeReader) -> io::R
     };
     let mut watched = [
         watch(file.as_raw_fd(), events),
-        watch(woken.as_raw_fd(), libc::POLLIN),
+        watch(woken.map_or(-1, AsRawFd::as_raw_fd), libc::POLLIN),
     ];
-    // SAFETY: both descriptors are open, and `watched` is writable for both.
-    if unsafe { libc::poll(watched.as_mut_ptr(), 2, -1) } == -1 {
+    let timeout = if woken.is_some() { -1 } else { 0 };
+    // SAFETY: both entries are open descriptors or ignored (-1), and
+    // `watched` is writable for both.
+    if unsafe { libc::poll(watched.as_mut_ptr(), 2, timeout) } == -1 {
         return Err(io::Error::last_os_error());
     }
     Ok(watched[0].revents != 0)
 }
 
 /// Wait until `file` is ready or `woken` has something to read, and answer
-/// whether `file` is. Of the calls that wait here, only this one reports the
-/// end of a FIFO.
+/// whether `file` is. Without `woken`, answer at once. Of the calls that
+/// wait here, only this one reports the end of a FIFO.
 #[cfg(target_vendor = "apple")]
-fn poll(file: &File, direction: Direction, woken: &std::io::PipeReader) -> io::Result<bool> {
+fn poll(
+    file: &File,
+    direction: Direction,
+    woken: Option<&std::io::PipeReader>,
+) -> io::Result<bool> {
     use std::os::fd::AsRawFd;
 
     unsafe extern "C" {
@@ -184,32 +210,42 @@ fn poll(file: &File, direction: Direction, woken: &std::io::PipeReader) -> io::R
             timeout: *mut libc::timeval,
         ) -> libc::c_int;
     }
-    let (file, woken) = (file.as_raw_fd(), woken.as_raw_fd());
+    let (file, woken) = (file.as_raw_fd(), woken.map(AsRawFd::as_raw_fd));
     let place = |fd: i32| {
         (
             fd.unsigned_abs() as usize / 32,
             1 << (fd.unsigned_abs() % 32),
         )
     };
-    let last = file.max(woken);
+    let last = woken.map_or(file, |woken| file.max(woken));
     let mut sets = [(); 2].map(|()| vec![0_u32; place(last).0 + 1]);
     let waits = match direction {
         Direction::Read => 0,
         Direction::Write => 1,
     };
-    for (set, fd) in [(waits, file), (0, woken)] {
+    for (set, fd) in std::iter::once((waits, file)).chain(woken.map(|woken| (0, woken))) {
         let (word, bit) = place(fd);
         sets[set][word] |= bit;
     }
     let [read, write] = &mut sets;
-    // SAFETY: both descriptors are open, and both sets hold `last + 1` bits.
+    let mut now = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let timeout = if woken.is_some() {
+        std::ptr::null_mut()
+    } else {
+        &raw mut now
+    };
+    // SAFETY: the descriptors are open, both sets hold `last + 1` bits, and
+    // `timeout` is null or points to `now`.
     let ready = unsafe {
         select(
             last + 1,
             read.as_mut_ptr(),
             write.as_mut_ptr(),
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            timeout,
         )
     };
     if ready == -1 {

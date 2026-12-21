@@ -187,7 +187,7 @@ impl Metadata {
 
     /// # Safety
     /// A non-null pointer lends an empty slot or a snapshot sealed by
-    /// hew_meta_set. No user-provided bytes enter this path.
+    /// `hew_meta_set`. No user-provided bytes enter this path.
     unsafe fn from_snapshot(snapshot: *const BytesTriple) -> Self {
         // SAFETY: the caller retains the slot through capture.
         let Some(value) = (unsafe { snapshot.as_ref() }) else {

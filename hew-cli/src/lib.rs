@@ -2185,7 +2185,18 @@ fn cmd_check(a: &args::CheckArgs) {
     if let Some(input) = a.input.as_deref() {
         diagnostic::set_root_input(input);
     }
-    run_with_json_diagnostic_flush(|| cmd_check_run(a));
+    run_with_json_diagnostic_flush(|| {
+        let code = cmd_check_run(a);
+        if a.show_costs && diagnostic_json::json_output_active() {
+            let diagnostics = diagnostic_json::take_json_diagnostics_vec();
+            diagnostic_json::set_output_format(args::OutputFormat::Text);
+            if let Err(error) = cost::print_json(&hew_compile::CostReport::default(), diagnostics) {
+                eprintln!("Error: failed to serialize cost report: {error}");
+                return 1;
+            }
+        }
+        code
+    });
 }
 
 /// Inspect macro expansions for a source file or position.

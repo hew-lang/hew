@@ -63,9 +63,17 @@ absolute path of `hew` when selecting an installation:
 ```jsonc
 {
   "hew.lsp.serverPath": "/absolute/path/to/hew/bin/hew",
-  "hew.formatterPath": "/absolute/path/to/hew/bin/hew"
+  "hew.formatterPath": "/absolute/path/to/hew/bin/hew",
+  "hew.inlayHints.costs": true
 }
 ```
+
+Hover always shows verified per-line compiler waits, copies and resource closes
+when a document checks cleanly. Opt-in inline cost hints are controlled by the
+canonical boolean setting `hew.inlayHints.costs` (default `false`), which `hew
+lsp` reads from `initializationOptions` and `workspace/didChangeConfiguration`
+as `{ "hew": { "inlayHints": { "costs": true } } }` (or section-scoped
+`{ "inlayHints": { "costs": true } }`).
 
 On Windows, use `hew.exe` and escape backslashes in JSON. Settings do not expand
 `~` or `${workspaceFolder}`. Restricted Mode ignores workspace executable paths.

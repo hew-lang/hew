@@ -98,7 +98,9 @@ of them, and a proposed rule that breaks one is a defect in the proposal.
    task suspends, when a value moves or is copied, when a resource closes,
    how a coroutine is laid out and how far code is optimized. Each of those
    choices may change what a program costs; none may change what it means.
-   The toolchain shows the waits, copies and closes it chose for each line.
+   The toolchain shows the waits, copies and closes it chose for each line
+   through `hew check --show-costs` (text or `--format json`) and `hew lsp`
+   (hover details and opt-in `hew.inlayHints.costs` inlay hints; §10).
    Implicit cleanup never waits: neither a resource's `close` nor a
    `#[linear]` type's `#[on(abandon)]` action may suspend, and a type that
    must flush or wait to clean up is `#[linear]` and finishes through an
@@ -11070,8 +11072,21 @@ this state machine.
 
 ## 10. Debugging, profiling, and observability
 
+Per-line compiler cost inspection (§1.1 Tenet 7) is exposed by
+`hew check --show-costs` (native and WASI targets), reporting every verified
+wait, copy (`bit_copy`, `retain`, `structural_copy`, `element_copy`,
+`deep_copy`, `user_clone`, `conditional_detach`) and resource close
+(`scope_exit_close`, `early_return_close`, `replacement_close`,
+`temporary_close`, `explicit_close`, `abandon_close`, `exceptional_close`)
+projected from verified SIR without invoking LLVM. Adding `--format json`
+emits the `{ "events": [...], "diagnostics": [...] }` JSON envelope on both
+success and failure. `hew lsp` caches the same report to display cost details
+on hover and opt-in inline hints controlled by the boolean setting
+`hew.inlayHints.costs` (default `false`).
+
 > Tooling contracts are described in [observability](../observe.md),
-> [troubleshooting](../troubleshooting.md) and the
+> [troubleshooting](../troubleshooting.md), the
+> [language guide](../hew-language-guide.md) and the
 > [LSP editor setup guide](../dev/lsp-editor-setup.md).
 
 ---

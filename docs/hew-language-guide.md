@@ -5880,11 +5880,58 @@ checked member types and effective encoded keys, including `#[serial(key =
 while preserving its explicit encoded key and numeric tag; changing that key
 changes the text schema.
 
-Use `hew check --show-costs program.hew` to inspect every wait, copy (bit copy,
-retain, structural copy, element copy or conditional detach) and resource close
-chosen by the compiler for each source line, or add `--format json` for
-machine-readable cost events. Editors using `hew lsp` also surface cost details
-on hover and opt-in cost inlay hints (`inlayHints.costs`).
+Use `hew check --show-costs program.hew` to inspect every verified wait, copy
+and resource close chosen by the compiler for each source line:
+
+- **Copy kinds:** bit copy (`bit_copy`), atomic reference-count retain
+  (`retain` — strings, `bytes`, actor handles, `Rc`/`Weak`, shared trait
+  objects, and descriptor-backed `Vec`/`HashMap`/`HashSet`/`[T; N]` values),
+  field-by-field structural copy (`structural_copy`), element copy
+  (`element_copy` — collection slices, vector appends, map/set projections and
+  owned-element cursors), deep copy (`deep_copy` — `bytes` or `string`
+  concatenation and encoding clones), authored `impl Clone` (`user_clone`) and
+  conditional CoW detach on write (`conditional_detach`).
+- **Close kinds:** lexical scope exit (`scope_exit_close`), early return or
+  `?` propagation (`early_return_close`), overwriting an occupied binding
+  (`replacement_close`), temporary or losing `select` arm close
+  (`temporary_close`), direct `.close()` call (`explicit_close`), abandoned
+  generator or linear close (`abandon_close`) and exceptional unwind cleanup
+  (`exceptional_close`).
+
+Add `--format json` (`hew check --show-costs --format json program.hew`) for
+machine-readable output. Unlike plain `hew check --format json` (which prints
+a bare diagnostic array), `--show-costs --format json` always prints an object
+envelope `{ "events": [...], "diagnostics": [...] }` on both success and error
+(with `"events": []` and a non-zero exit code when checking fails). Each entry
+in `events` carries:
+
+- `file` (optional string) and `span` (optional object with 1-based
+  `start_line`, `start_col`, `end_line`, `end_col` and 0-based byte offsets
+  `start_byte`, `end_byte`),
+- `category`: `"wait"`, `"copy"` or `"close"`,
+- `action`: one of the 36 stable action identifiers —
+  - waits: `actor_ask`, `actor_submit_wait`, `actor_stream_start`,
+    `actor_lifecycle_wait`, `actor_observation_wait`, `supervisor_wait`,
+    `sleep`, `sleep_until`, `task_await`, `scope_join`, `select`,
+    `stream_recv`, `stream_send`, `generator_next`, `generator_yield`,
+    `native_io`, `offload` (including `#[blocking_on]` calls),
+    `semaphore_acquire`, `service_call`,
+    `suspending_call`, `suspending_indirect_call`, `suspending_dyn_call`;
+  - copies: `bit_copy`, `retain`, `structural_copy`, `element_copy`,
+    `deep_copy`, `user_clone`, `conditional_detach`;
+  - closes: `scope_exit_close`, `early_return_close`, `replacement_close`,
+    `temporary_close`, `explicit_close`, `abandon_close`, `exceptional_close`,
+- `subject` (optional binding or call target), `type` (optional public type
+  name), `detail` (human-readable description), `callable` (enclosing callable
+  name), `generic_args` (array of concrete type arguments, omitted when empty),
+- `conditional` (boolean — true for conditional leaves, losing `select` arms,
+  exceptional cleanups and possible CoW detaches) and `generated` (boolean —
+  true for compiler-generated bodies omitted from text output).
+
+Editors using `hew lsp` surface the same cost details on hover automatically
+and provide opt-in inline hints controlled by the canonical boolean setting
+`hew.inlayHints.costs` (default `false`, configured through
+`initializationOptions` or `workspace/didChangeConfiguration`).
 
 Use `hew check --explain-cow program.hew` to inspect ownership at actor sends
 and typed codec calls. Codec entries show the demanded format and direction,

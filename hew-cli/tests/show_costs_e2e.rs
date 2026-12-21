@@ -160,15 +160,50 @@ fn main() {
 }
 
 #[test]
-fn show_costs_supports_wasi_target_and_composes_with_explain_cow() {
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies native-vs-WASI parity and --explain-cow composition on one fixture"
+)]
+fn show_costs_supports_wasi_target_with_native_parity_and_composes_with_explain_cow() {
     let source = "\
+#[resource]
+type Lease {
+    id: i64;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println(self.id);
+    }
+}
+
 fn main() {
+    let lease = Lease { id: 1 };
     let greeting = \"hello\";
     let moved = greeting;
+    let live = \"world\";
+    let alias = live;
+    var items: Vec<string> = [\"a\"];
+    let items2 = items.clone();
+    items.push(\"b\");
     println(moved);
+    println(live);
+    println(alias);
+    println(items.len() + items2.len() + lease.id);
 }
 ";
     let (_dir, path) = write_fixture("wasi_cost.hew", source);
+    let path_str = path.to_str().unwrap();
+
+    let native_out = Command::new(hew_binary())
+        .args(["check", "--show-costs", "--format", "json", path_str])
+        .output()
+        .expect("hew binary must run");
+    assert!(
+        native_out.status.success(),
+        "native --show-costs failed:\n{}",
+        describe_output(&native_out)
+    );
     let wasi_out = Command::new(hew_binary())
         .args([
             "check",
@@ -177,7 +212,7 @@ fn main() {
             "json",
             "--target",
             "wasm32-wasip1",
-            path.to_str().unwrap(),
+            path_str,
         ])
         .output()
         .expect("hew binary must run");
@@ -186,16 +221,61 @@ fn main() {
         "hew check --show-costs --target wasm32-wasip1 failed:\n{}",
         describe_output(&wasi_out)
     );
-    let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&wasi_out.stdout)).unwrap();
-    let events = parsed["events"].as_array().unwrap();
+    let native_json: Value =
+        serde_json::from_str(&String::from_utf8_lossy(&native_out.stdout)).unwrap();
+    let wasi_json: Value =
+        serde_json::from_str(&String::from_utf8_lossy(&wasi_out.stdout)).unwrap();
+    let native_events = native_json["events"].as_array().unwrap();
+    let wasi_events = wasi_json["events"].as_array().unwrap();
+
     assert!(
-        !events.iter().any(|e| {
-            !e["generated"].as_bool().unwrap_or(true)
+        !wasi_events.is_empty(),
+        "WASI cost report must not be empty"
+    );
+    assert!(
+        wasi_events.iter().any(|e| {
+            e["generated"] == false
+                && e["action"] == "retain"
+                && e["subject"] == "live"
+                && e["type"] == "string"
+        }),
+        "expected retain on live string under WASI: {wasi_events:#?}"
+    );
+    assert!(
+        wasi_events.iter().any(|e| {
+            e["generated"] == false
+                && e["action"] == "retain"
+                && e["subject"] == "items"
+                && e["type"] == "Vec<string>"
+        }),
+        "expected retain on Vec<string>.clone() under WASI: {wasi_events:#?}"
+    );
+    assert!(
+        wasi_events.iter().any(|e| {
+            e["generated"] == false
+                && e["action"] == "conditional_detach"
+                && e["subject"] == "items"
+        }),
+        "expected conditional_detach on items.push under WASI: {wasi_events:#?}"
+    );
+    assert!(
+        wasi_events.iter().any(|e| {
+            e["generated"] == false && e["action"] == "scope_exit_close" && e["subject"] == "lease"
+        }),
+        "expected scope_exit_close on lease under WASI: {wasi_events:#?}"
+    );
+    assert!(
+        !wasi_events.iter().any(|e| {
+            e["generated"] == false
                 && e["category"] == "copy"
                 && e["action"] == "retain"
                 && e["subject"] == "greeting"
         }),
-        "moved dead string must not report retain under WASI either: {events:#?}"
+        "moved dead string must not report retain under WASI either: {wasi_events:#?}"
+    );
+    assert_eq!(
+        native_events, wasi_events,
+        "native and WASI cost reports must match identically"
     );
 
     // Combine `--show-costs` and `--explain-cow` on the shared actor fixture.
@@ -223,8 +303,9 @@ fn main() {
 }
 
 #[test]
-fn show_costs_json_on_error_still_emits_diagnostic_array_and_exits_nonzero() {
-    let (_dir, path) = write_fixture("bad.hew", "fn main() { let x: i64 = \"oops\"; }\n");
+fn show_costs_json_on_error_emits_consistent_envelope_and_exits_nonzero() {
+    // 1. Type error
+    let (_dir, path) = write_fixture("bad_type.hew", "fn main() { let x: i64 = \"oops\"; }\n");
     let out = Command::new(hew_binary())
         .args([
             "check",
@@ -237,8 +318,779 @@ fn show_costs_json_on_error_still_emits_diagnostic_array_and_exits_nonzero() {
         .expect("hew binary must run");
     assert_eq!(out.status.code(), Some(1));
     let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap();
-    let arr = parsed
+    assert_eq!(parsed["events"].as_array().map(Vec::len), Some(0));
+    let diags = parsed["diagnostics"]
         .as_array()
-        .expect("error path emits diagnostic array");
-    assert!(arr.iter().any(|d| d["code"] == "E_TYPE_MISMATCH"));
+        .expect("error envelope has diagnostics array");
+    assert!(diags.iter().any(|d| d["code"] == "E_TYPE_MISMATCH"));
+
+    // 2. SIR ownership error
+    let own_err = "\
+#[resource]
+type Tok { id: i64; }
+impl Tok { fn close(consume self) { println(self.id); } }
+fn main() {
+    var m: HashMap<string, Tok> = HashMap.new();
+    m.insert(\"a\", Tok { id: 1 });
+    match m.get(\"a\") {
+        Option.Some(t) => {
+            m.insert(\"b\", Tok { id: 2 });
+            println(t.id);
+        }
+        Option.None => println(\"none\"),
+    }
+}
+";
+    let (_dir2, path2) = write_fixture("bad_own.hew", own_err);
+    let out2 = Command::new(hew_binary())
+        .args([
+            "check",
+            "--show-costs",
+            "--format",
+            "json",
+            path2.to_str().unwrap(),
+        ])
+        .output()
+        .expect("hew binary must run");
+    assert_eq!(out2.status.code(), Some(1));
+    let parsed2: Value = serde_json::from_str(&String::from_utf8_lossy(&out2.stdout)).unwrap();
+    assert_eq!(parsed2["events"].as_array().map(Vec::len), Some(0));
+    let diags2 = parsed2["diagnostics"]
+        .as_array()
+        .expect("SIR error envelope has diagnostics array");
+    assert!(diags2.iter().any(|d| d["code"] == "E_OWN_CONSUME_BORROWED"));
+}
+
+/// Extract `call` / `invoke` instructions inside `define ... { ... }` bodies
+/// of emitted LLVM IR so `declare` prototypes cannot satisfy call checks.
+fn llvm_defined_call_instructions(ir: &str) -> Vec<&str> {
+    let mut calls = Vec::new();
+    let mut in_define = false;
+    for line in ir.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("define ") {
+            in_define = true;
+            continue;
+        }
+        if in_define {
+            if trimmed == "}" {
+                in_define = false;
+                continue;
+            }
+            if trimmed.contains("call ") || trimmed.contains("invoke ") {
+                calls.push(trimmed);
+            }
+        }
+    }
+    calls
+}
+
+fn line_of(source: &str, needle: &str) -> usize {
+    source
+        .lines()
+        .position(|line| line.contains(needle))
+        .unwrap_or_else(|| panic!("source missing line containing `{needle}`"))
+        + 1
+}
+
+struct IrCostCheck {
+    snippet: &'static str,
+    action: &'static str,
+    subject: Option<&'static str>,
+    ty: &'static str,
+    conditional: bool,
+    ir_needle: &'static str,
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies site-specific cost classifications against defined LLVM IR calls"
+)]
+fn show_costs_classifications_match_emitted_llvm_ir() {
+    assert!(
+        llvm_defined_call_instructions("declare ptr @hew_vec_clone_owned(ptr)\n").is_empty(),
+        "declare lines must never satisfy defined call checks"
+    );
+
+    let source = "\
+#[resource]
+type Lease {
+    id: i64;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println(self.id);
+    }
+}
+
+type Pt {
+    x: i64;
+    tag: string;
+}
+
+impl Clone for Pt {
+    fn clone(self) -> Pt {
+        Pt { x: self.x + 1, tag: self.tag }
+    }
+}
+
+gen fn count(n: i64) -> i64 {
+    var i = 0;
+    while i < n {
+        yield i;
+        i = i + 1;
+    }
+}
+
+actor A {
+    receive fn f(n: i64) -> i64 { n }
+}
+
+actor C {
+    let a: A;
+    let b: A;
+    receive fn pick(n: i64) -> i64 {
+        let w = select {
+            r from a.f(1) => match r { .Ok(v) => v, .Err(_) => -1, }
+            r from b.f(2) => match r { .Ok(v) => v, .Err(_) => -2, }
+        };
+        w + n
+    }
+}
+
+fn main() {
+    var m: HashMap<string, string> = HashMap.new();
+    m.insert(\"a\", \"b\");
+    let m2 = m.clone();
+    let ks = m.keys();
+    var set: HashSet<string> = HashSet.new();
+    set.insert(\"k\");
+    let set2 = set.clone();
+    let v: Vec<string> = [\"x\", \"y\"];
+    let v2 = v.clone();
+    var dst: Vec<string> = [\"first\"];
+    dst.append(v);
+    let sl = v[0..1];
+    let arr: [string; 2] = [\"p\", \"q\"];
+    let arr2 = arr;
+    let nums: [i64; 3] = [1, 2, 3];
+    let nums2 = nums;
+    println(v[0]);
+    println(arr[0]);
+    println(m[\"a\"]);
+    let _ = m.get(\"a\");
+    let s1 = \"hello\";
+    let s2 = s1 + \"!\";
+    let b1: bytes = b\"ab\";
+    let b2 = b1 + b\"cd\";
+    let b0 = b1[0..0];
+    let l = Lease { id: 3 };
+    l.close();
+    var rl = Lease { id: 4 };
+    rl = Lease { id: 5 };
+    let p = Pt { x: 1, tag: \"t\" };
+    let q = p.clone();
+    let r = p;
+    for x in count(2) {
+        println(x);
+    }
+    let c = spawn C { a: spawn A, b: spawn A };
+    let _ = c.pick(1);
+    println(m2.len() + ks.len() + set2.len() + v2.len() + dst.len() + sl.len() + arr2.len() + nums[0] + nums2[0] + s2.len() + b2.len() + b0.len() + rl.id + q.x + r.x + p.x);
+}
+";
+    let (dir, path) = write_fixture("cost_vs_ir.hew", source);
+    let path_str = path.to_str().unwrap();
+
+    // 1. Collect cost report JSON.
+    let cost_out = Command::new(hew_binary())
+        .args(["check", "--show-costs", "--format", "json", path_str])
+        .output()
+        .expect("hew check --show-costs must run");
+    assert!(
+        cost_out.status.success(),
+        "hew check --show-costs failed:\n{}",
+        describe_output(&cost_out)
+    );
+    let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&cost_out.stdout)).unwrap();
+    let events = parsed["events"].as_array().expect("events array");
+
+    // 2. Emit LLVM IR without linking (`--emit-obj --emit-llvm`).
+    let obj_path = dir.path().join("cost_vs_ir.o");
+    let ir_out = Command::new(hew_binary())
+        .args([
+            "build",
+            "--emit-obj",
+            "--emit-llvm",
+            "-o",
+            obj_path.to_str().unwrap(),
+            path_str,
+        ])
+        .output()
+        .expect("hew build --emit-obj --emit-llvm must run");
+    assert!(
+        ir_out.status.success(),
+        "hew build --emit-obj --emit-llvm failed:\n{}",
+        describe_output(&ir_out)
+    );
+    let ir = std::fs::read_to_string(dir.path().join("cost_vs_ir.ll"))
+        .expect("emitted LLVM IR file must exist");
+    let ir_calls = llvm_defined_call_instructions(&ir);
+
+    // 3. Cross-check each site-specific cost event directly against actual
+    //    `call` / `invoke` instructions inside defined LLVM IR bodies.
+    let checks = [
+        // Collection & array retains -> refcount retain calls in defined IR
+        IrCostCheck {
+            snippet: "let v2 = v.clone();",
+            action: "retain",
+            subject: Some("v"),
+            ty: "Vec<string>",
+            conditional: false,
+            ir_needle: "@hew_vec_clone_owned(",
+        },
+        IrCostCheck {
+            snippet: "let m2 = m.clone();",
+            action: "retain",
+            subject: Some("m"),
+            ty: "HashMap<string, string>",
+            conditional: false,
+            ir_needle: "@hew_hashmap_clone_layout(",
+        },
+        IrCostCheck {
+            snippet: "let set2 = set.clone();",
+            action: "retain",
+            subject: Some("set"),
+            ty: "HashSet<string>",
+            conditional: false,
+            ir_needle: "@hew_hashset_clone_layout(",
+        },
+        IrCostCheck {
+            snippet: "let arr2 = arr;",
+            action: "retain",
+            subject: Some("arr"),
+            ty: "[string; 2]",
+            conditional: false,
+            ir_needle: "@hew_array_clone(",
+        },
+        IrCostCheck {
+            snippet: "let nums2 = nums;",
+            action: "retain",
+            subject: Some("nums"),
+            ty: "[i64; 3]",
+            conditional: false,
+            ir_needle: "@hew_array_clone(",
+        },
+        // Managed-read lines -> managed get-clone calls in defined IR
+        IrCostCheck {
+            snippet: "println(v[0]);",
+            action: "retain",
+            subject: Some("v"),
+            ty: "string",
+            conditional: false,
+            ir_needle: "@hew_vec_get_clone_managed(",
+        },
+        IrCostCheck {
+            snippet: "println(arr[0]);",
+            action: "retain",
+            subject: Some("arr"),
+            ty: "string",
+            conditional: false,
+            ir_needle: "@hew_vec_get_clone_managed(",
+        },
+        IrCostCheck {
+            snippet: "println(m[\"a\"]);",
+            action: "retain",
+            subject: Some("m"),
+            ty: "string",
+            conditional: false,
+            ir_needle: "@hew_hashmap_probe_get_clone_checked(",
+        },
+        IrCostCheck {
+            snippet: "let _ = m.get(\"a\");",
+            action: "retain",
+            subject: Some("m"),
+            ty: "string",
+            conditional: true,
+            ir_needle: "@hew_hashmap_probe_get_clone_checked(",
+        },
+        // Vec.append emits both destination conditional detach and element copy
+        IrCostCheck {
+            snippet: "dst.append(v);",
+            action: "conditional_detach",
+            subject: Some("dst"),
+            ty: "Vec<string>",
+            conditional: true,
+            ir_needle: "@hew_vec_append_managed(",
+        },
+        IrCostCheck {
+            snippet: "dst.append(v);",
+            action: "element_copy",
+            subject: Some("dst"),
+            ty: "Vec<string>",
+            conditional: false,
+            ir_needle: "@hew_vec_append_managed(",
+        },
+        // Real O(n) element copies -> slice/keys allocating calls in defined IR
+        IrCostCheck {
+            snippet: "let sl = v[0..1];",
+            action: "element_copy",
+            subject: Some("v"),
+            ty: "Vec<string>",
+            conditional: false,
+            ir_needle: "@hew_vec_slice_range_owned(",
+        },
+        IrCostCheck {
+            snippet: "let ks = m.keys();",
+            action: "element_copy",
+            subject: Some("m"),
+            ty: "HashMap<string, string>",
+            conditional: false,
+            ir_needle: "@hew_hashmap_keys_layout_checked(",
+        },
+        // String append detach, bytes concat deep copy, and conditional bytes slice retain
+        IrCostCheck {
+            snippet: "let s2 = s1 + \"!\";",
+            action: "conditional_detach",
+            subject: Some("s1"),
+            ty: "string",
+            conditional: true,
+            ir_needle: "@hew_string_append_checked(",
+        },
+        IrCostCheck {
+            snippet: "let b2 = b1 + b\"cd\";",
+            action: "deep_copy",
+            subject: Some("b1"),
+            ty: "bytes",
+            conditional: false,
+            ir_needle: "@hew_bytes_concat_owned(",
+        },
+        IrCostCheck {
+            snippet: "let b0 = b1[0..0];",
+            action: "retain",
+            subject: Some("b1"),
+            ty: "bytes",
+            conditional: true,
+            ir_needle: "@hew_bytes_slice_owned(",
+        },
+        // User impl Clone: BOTH explicit .clone() AND implicit copy
+        IrCostCheck {
+            snippet: "let q = p.clone();",
+            action: "user_clone",
+            subject: Some("p"),
+            ty: "Pt",
+            conditional: false,
+            ir_needle: "@\"__hew_fn_Pt::clone\"(",
+        },
+        IrCostCheck {
+            snippet: "let r = p;",
+            action: "user_clone",
+            subject: Some("p"),
+            ty: "Pt",
+            conditional: false,
+            ir_needle: "@\"__hew_fn_Pt::clone\"(",
+        },
+        // Resource closes: explicit, replacement, abandon, select temporary
+        IrCostCheck {
+            snippet: "l.close();",
+            action: "explicit_close",
+            subject: Some("l"),
+            ty: "Lease",
+            conditional: false,
+            ir_needle: "@\"__hew_fn_Lease::close\"(",
+        },
+        IrCostCheck {
+            snippet: "rl = Lease { id: 5 };",
+            action: "replacement_close",
+            subject: Some("rl"),
+            ty: "Lease",
+            conditional: false,
+            ir_needle: "@\"__hew_fn_Lease::close\"(",
+        },
+        IrCostCheck {
+            snippet: "for x in count(2)",
+            action: "abandon_close",
+            subject: None,
+            ty: "Generator<i64, ()>",
+            conditional: false,
+            ir_needle: "@hew_checked_generator_free(",
+        },
+        IrCostCheck {
+            snippet: "r from a.f(1)",
+            action: "temporary_close",
+            subject: Some("a.f"),
+            ty: "ActorCall",
+            conditional: true,
+            ir_needle: "@hew_actor_call_free(",
+        },
+    ];
+
+    for check in &checks {
+        let expected_line = line_of(source, check.snippet);
+        assert!(
+            ir_calls.iter().any(|call| call.contains(check.ir_needle)),
+            "expected a `call`/`invoke` inside an LLVM `define` body containing `{}` for `{}`",
+            check.ir_needle,
+            check.snippet
+        );
+        assert!(
+            events.iter().any(|e| {
+                e["generated"] == false
+                    && e["action"] == check.action
+                    && e["type"] == check.ty
+                    && e["conditional"] == check.conditional
+                    && e["span"]["start_line"] == expected_line
+                    && e.get("subject").and_then(Value::as_str) == check.subject
+            }),
+            "missing site-specific event at line {expected_line} (`{}`): action={}, subject={:?}, type={}, conditional={}\nevents:\n{events:#?}",
+            check.snippet,
+            check.action,
+            check.subject,
+            check.ty,
+            check.conditional
+        );
+    }
+
+    // Verify no collection clone is falsely reported as element_copy when
+    // codegen only emits retain calls.
+    for (subject, ty) in [
+        ("m", "HashMap<string, string>"),
+        ("set", "HashSet<string>"),
+        ("v", "Vec<string>"),
+        ("arr", "[string; 2]"),
+    ] {
+        let clone_line = source
+            .lines()
+            .position(|l| {
+                l.contains(&format!("{subject}.clone()")) || l.contains(&format!("= {subject};"))
+            })
+            .unwrap()
+            + 1;
+        assert!(
+            !events.iter().any(|e| {
+                e["generated"] == false
+                    && e["action"] == "element_copy"
+                    && e["subject"] == subject
+                    && e["type"] == ty
+                    && e["span"]["start_line"] == clone_line
+            }),
+            "{subject} ({ty}) clone at line {clone_line} must not be classified as element_copy"
+        );
+    }
+}
+
+#[test]
+fn show_costs_authored_exceptional_closes_preserve_provenance() {
+    let source = "\
+#[resource]
+type Lease {
+    id: i64;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println(self.id);
+    }
+}
+
+fn get(n: i64) -> Lease { Lease { id: n } }
+fn use_it(consume a: Lease, b: i64) {
+    println(a.id + b);
+}
+
+actor A {
+    receive fn f(x: i64, y: string) -> i64 { x + y.len() }
+}
+
+fn main() {
+    use_it(get(1), get(2).id);
+    let _ = get(3);
+    let a = spawn A;
+    let label = \"abc\";
+    let r = a
+        .f(
+            1,
+            label,
+        );
+    println(label);
+    let _ = r;
+}
+";
+    let (_dir, path) = write_fixture("exceptional_provenance.hew", source);
+    let output = Command::new(hew_binary())
+        .args([
+            "check",
+            "--show-costs",
+            "--format",
+            "json",
+            path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("hew check --show-costs must run");
+    assert!(
+        output.status.success(),
+        "hew check --show-costs failed:\n{}",
+        describe_output(&output)
+    );
+    let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    let events = parsed["events"].as_array().expect("events array");
+
+    // No authored exceptional close in `main` may lose provenance and hide as `generated: true`.
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["callable"] == "main" && e["generated"] == true),
+        "main must not emit generated: true events:\n{events:#?}"
+    );
+    let use_it_line = line_of(source, "use_it(get(1), get(2).id);");
+    let lease_exceptional: Vec<&Value> = events
+        .iter()
+        .filter(|e| {
+            e["callable"] == "main"
+                && e["action"] == "exceptional_close"
+                && e["type"] == "Lease"
+                && e["generated"] == false
+                && e["span"]["start_line"] == use_it_line
+        })
+        .collect();
+    assert_eq!(
+        lease_exceptional.len(),
+        2,
+        "expected authored exceptional closes for both get(1) and get(2) at line {use_it_line}:\n{events:#?}"
+    );
+    let ask_line = line_of(source, "let r = a");
+    assert!(
+        events.iter().any(|e| {
+            e["callable"] == "main"
+                && e["action"] == "exceptional_close"
+                && e["type"] == "ActorRequestOwner"
+                && e["generated"] == false
+                && e["span"]["start_line"] == ask_line
+        }),
+        "expected authored ActorRequestOwner exceptional close at line {ask_line}:\n{events:#?}"
+    );
+}
+
+#[test]
+fn show_costs_tail_if_else_and_match_closing_braces() {
+    let source = "\
+#[resource]
+type Lease {
+    id: i64;
+}
+
+impl Lease {
+    fn close(consume self) {
+        println(self.id);
+    }
+}
+
+fn pick(flag: bool) -> i64 {
+    if flag {
+        let first = Lease { id: 1 };
+        first.id
+    } else {
+        let second = Lease { id: 2 };
+        second.id
+    }
+}
+
+fn nested_comment(n: i64) {
+    if n > 0 {
+        let x = Lease { id: n };
+        println(x.id);
+        /* outer /* } */ } */
+    } else {
+        println(0);
+    }
+}
+
+fn match_arm(consume opt: Option<Lease>) -> i64 {
+    match opt {
+        .Some(bound) => {
+            bound.id
+        }
+        .None => {
+            let fallback = Lease { id: 9 };
+            fallback.id
+        }
+    }
+}
+
+fn main() {
+    println(pick(true));
+    nested_comment(2);
+    println(match_arm(.Some(Lease { id: 7 })));
+}
+";
+    let (_dir, path) = write_fixture("tail_if_else_braces.hew", source);
+    let output = Command::new(hew_binary())
+        .args([
+            "check",
+            "--show-costs",
+            "--format",
+            "json",
+            path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("hew check --show-costs must run");
+    assert!(
+        output.status.success(),
+        "hew check --show-costs failed:\n{}",
+        describe_output(&output)
+    );
+    let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    let events = parsed["events"].as_array().expect("events array");
+
+    let expected_closes = [
+        ("pick", "first", line_of(source, "first.id") + 1),
+        ("pick", "second", line_of(source, "second.id") + 1),
+        ("nested_comment", "x", line_of(source, "/* outer") + 1),
+        ("match_arm", "bound", line_of(source, "bound.id") + 1),
+        ("match_arm", "fallback", line_of(source, "fallback.id") + 1),
+    ];
+    for (callable, subject, expected_line) in expected_closes {
+        let matches: Vec<&Value> = events
+            .iter()
+            .filter(|e| {
+                e["generated"] == false
+                    && e["callable"] == callable
+                    && e["action"] == "scope_exit_close"
+                    && e["subject"] == subject
+            })
+            .collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "expected one scope_exit_close for {callable}::{subject}, got:\n{matches:#?}"
+        );
+        assert_eq!(
+            matches[0]["span"]["start_line"].as_u64(),
+            Some(expected_line as u64),
+            "{callable}::{subject} scope_exit_close must land on closing brace line {expected_line}, got:\n{:#?}",
+            matches[0]
+        );
+    }
+}
+
+#[test]
+fn show_costs_range_preserves_authored_field_copy_and_hides_loop_scaffolding() {
+    let source = "\
+fn main() {
+    let start = 1;
+    let end = 4;
+    let r = start..end;
+    println(r.start);
+    for k in r {
+        println(k);
+    }
+    for j in 0..3 {
+        println(j);
+    }
+}
+";
+    let (_dir, path) = write_fixture("range_copies.hew", source);
+    let output = Command::new(hew_binary())
+        .args([
+            "check",
+            "--show-costs",
+            "--format",
+            "json",
+            path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("hew check --show-costs must run");
+    assert!(
+        output.status.success(),
+        "hew check --show-costs failed:\n{}",
+        describe_output(&output)
+    );
+    let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&output.stdout)).unwrap();
+    let events = parsed["events"].as_array().expect("events array");
+
+    let field_line = line_of(source, "println(r.start);");
+    assert!(
+        events.iter().any(|e| {
+            e["generated"] == false
+                && e["action"] == "bit_copy"
+                && e["subject"] == "r.start"
+                && e["type"] == "i64"
+                && e["span"]["start_line"] == field_line
+        }),
+        "expected authored r.start bit_copy at line {field_line}:\n{events:#?}"
+    );
+    let for_r_line = line_of(source, "for k in r");
+    let for_lit_line = line_of(source, "for j in 0..3");
+    assert!(
+        !events.iter().any(|e| {
+            e["action"] == "bit_copy"
+                && (e["span"]["start_line"] == for_r_line
+                    || e["span"]["start_line"] == for_lit_line)
+        }),
+        "for-range loop scaffolding must not emit synthetic bit_copy events:\n{events:#?}"
+    );
+}
+
+#[test]
+fn show_costs_hides_compiler_internal_subjects() {
+    let source = "\
+fn main() {
+    var m: HashMap<string, string> = HashMap.new();
+    m.insert(\"a\", \"b\");
+    for (k, v) in m {
+        println(k + v);
+    }
+}
+";
+    let (_dir, path) = write_fixture("no_internal_subjects.hew", source);
+    let path_str = path.to_str().unwrap();
+
+    let text_out = Command::new(hew_binary())
+        .args(["check", "--show-costs", path_str])
+        .output()
+        .expect("hew check --show-costs must run");
+    assert!(
+        text_out.status.success(),
+        "hew check --show-costs failed:\n{}",
+        describe_output(&text_out)
+    );
+    let text = String::from_utf8_lossy(&text_out.stdout);
+
+    let json_out = Command::new(hew_binary())
+        .args(["check", "--show-costs", "--format", "json", path_str])
+        .output()
+        .expect("hew check --show-costs --format json must run");
+    assert!(
+        json_out.status.success(),
+        "hew check --show-costs --format json failed:\n{}",
+        describe_output(&json_out)
+    );
+    let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&json_out.stdout)).unwrap();
+    let events = parsed["events"].as_array().expect("events array");
+
+    let forbidden = [
+        "__forelem_",
+        "__payload_",
+        "__hew_",
+        "__destructure_",
+        "__try_",
+        "$fork_",
+        "$metadata",
+    ];
+    for needle in forbidden {
+        assert!(
+            !text.contains(needle),
+            "public text output leaked internal subject `{needle}`:\n{text}"
+        );
+        assert!(
+            !events.iter().any(|e| {
+                e.get("subject")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.contains(needle))
+            }),
+            "JSON events leaked internal subject `{needle}`:\n{events:#?}"
+        );
+    }
 }

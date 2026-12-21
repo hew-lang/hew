@@ -1485,12 +1485,13 @@ impl Builder<'_, '_> {
         self.restore_control_state(&caught);
         self.current = normal;
         self.owned_live.insert(failure, failure_ty);
-        let floor = self.scopes.len();
-        self.open_scope();
-        self.bind_source_value(error, failure)?;
         let hew_hir::HirExprKind::Block(body) = &handler.kind else {
             return Err("scope recovery handler must be a lexical block".into());
         };
+        let floor = self.scopes.len();
+        let exit_site = body.exit.as_ref().map(|(site, _)| *site);
+        self.open_scope_at(exit_site);
+        self.bind_source_value(error, failure)?;
         let result = self.lower_block(body, super::OwnedBindingUse::Return)?;
         if self.is_open() {
             self.end_scopes(floor)?;

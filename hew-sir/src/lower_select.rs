@@ -343,7 +343,7 @@ impl Builder<'_, '_> {
             for (other_index, other) in &sources {
                 if *other_index != arm_index {
                     if let SelectSource::ActorCall(started) = other {
-                        self.emit_destroy(started.operation)?;
+                        self.emit_destroy_at(started.operation, Some(started.site))?;
                     }
                 }
             }
@@ -354,11 +354,14 @@ impl Builder<'_, '_> {
                     SelectSource::ActorCall(started) => {
                         let operation = crate::ActorOperation::CallTake(started.protocol.clone());
                         let signature = self.actor_signature(&operation)?;
-                        let value = self.emit_actor_call(
+                        let prev_site = self.current_site.replace(started.site);
+                        let emitted = self.emit_actor_call(
                             operation,
                             signature,
                             vec![started.operation, started.target],
-                        )?;
+                        );
+                        self.current_site = prev_site;
+                        let value = emitted?;
                         (value, started.protocol.result.clone())
                     }
                     SelectSource::Task { target, ty, output } => {
@@ -427,6 +430,17 @@ impl Builder<'_, '_> {
                         },
                         value,
                     )?;
+                    if let Some(BindingTarget::Place(place)) = self.bindings.get(&binding).copied()
+                    {
+                        let arm_exit_site = match &arm.body.kind {
+                            hew_hir::HirExprKind::Block(block) => {
+                                block.exit.as_ref().map(|(site, _)| *site)
+                            }
+                            _ => None,
+                        }
+                        .unwrap_or(arm.body.site);
+                        self.place_scope_sites.insert(place, Some(arm_exit_site));
+                    }
                 }
             }
             let result = self.lower_selected_body(&arm.body, &result_ty)?;

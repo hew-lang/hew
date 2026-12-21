@@ -799,6 +799,7 @@ pub(super) struct StartedActorCall {
     pub protocol: crate::ActorCallProtocol,
     pub target: ValueId,
     pub operation: ValueId,
+    pub site: hew_hir::SiteId,
 }
 
 impl Builder<'_, '_> {
@@ -1028,19 +1029,22 @@ impl Builder<'_, '_> {
         let target = inputs[0].operand.value;
         let operation = crate::ActorOperation::CallStart(protocol.clone());
         let signature = self.actor_signature(&operation)?;
-        let operation = self
-            .emit_actor_call(
-                operation,
-                signature,
-                inputs.iter().map(|input| input.operand.value).collect(),
-            )?
-            .ok_or(SirLoweringError::from(
-                "completion start must return its operation owner",
-            ))?;
+        let prev_site = self.current_site.replace(expression.site);
+        let emitted = self.emit_actor_call(
+            operation,
+            signature,
+            inputs.iter().map(|input| input.operand.value).collect(),
+        );
+        self.current_site = prev_site;
+        let operation = emitted?.ok_or(SirLoweringError::from(
+            "completion start must return its operation owner",
+        ))?;
+        self.value_authored_sites.insert(operation, expression.site);
         Ok(Some(StartedActorCall {
             protocol,
             target,
             operation,
+            site: expression.site,
         }))
     }
 
@@ -1906,6 +1910,9 @@ impl Builder<'_, '_> {
         let normal_target = normal.target;
         let id = OpId(self.ops);
         self.ops += 1;
+        if let (Some(value), Some(site)) = (continuation, self.current_site) {
+            self.value_authored_sites.insert(value, site);
+        }
         self.set_terminator(SemTerminator::ActorCall {
             id,
             operation,

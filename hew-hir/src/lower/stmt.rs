@@ -16,6 +16,35 @@ impl LowerCtx<'_> {
         (span.end > span.start).then(|| span.end.saturating_sub(1)..span.end)
     }
 
+    /// Zero-width anchor at the end of `block`'s last item, used when the
+    /// enclosing AST node does not carry the block's own closing-brace span
+    /// (for example `Stmt::If` with an `else` branch or a tail-position `if`
+    /// promoted into `Expr::If`). Cost projection snaps this anchor forward
+    /// across whitespace and comments to the block's closing `}`.
+    pub(super) fn block_exit_anchor_span(&self, block: &Block) -> Option<Span> {
+        let extent = block_extent(block);
+        if self
+            .source_origins
+            .is_some_and(|origins| origins.source_span(&extent).is_some())
+        {
+            return None;
+        }
+        (extent.end > extent.start).then_some(extent.end..extent.end)
+    }
+
+    /// Closing-brace span for an authored block expression, falling back to a
+    /// zero-width anchor when the wrapper span is empty (for example a
+    /// tail-position `Stmt::If` promoted to `Expr::If`).
+    pub(super) fn block_close_span(&self, span: &Span, block: &Block) -> Option<Span> {
+        if let Some(close) = self.closing_brace_span(span) {
+            return Some(close);
+        }
+        if span.end > span.start {
+            return None;
+        }
+        self.block_exit_anchor_span(block)
+    }
+
     pub(super) fn lower_block(&mut self, block: &Block, expected_ty: &ResolvedTy) -> HirBlock {
         self.lower_block_with_close(block, expected_ty, None)
     }
@@ -486,8 +515,7 @@ impl LowerCtx<'_> {
                 let then_close = if else_block.is_none() {
                     self.closing_brace_span(&span)
                 } else {
-                    let extent = block_extent(then_block);
-                    (extent.end > extent.start).then_some(extent.end..extent.end)
+                    self.block_exit_anchor_span(then_block)
                 };
                 let then_hir_block =
                     self.lower_block_with_close(then_block, &ResolvedTy::Unit, then_close);

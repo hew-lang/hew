@@ -8,22 +8,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use hew_sir::{
-    ActorOperation, BlockId, BoundaryDecision, CallableId, CallableInstance, CleanupMode,
-    LeafContents, OpId, PlaceBase, PlaceId, PlaceLifetimes, Provenance, ReleaseDisposition,
-    ResourceRelease, SemBlock, SemFunction, SemModule, SemOp, SemOpKind, SemTerminator,
-    SnapshotDecision, SuspendKind, TaskScopeJoinMode, ValueId,
+    ActorCallProtocol, ActorOperation, BlockId, BoundaryDecision, CallableId, CallableInstance,
+    CleanupMode, LeafContents, OpId, PlaceBase, PlaceId, PlaceLifetimes, Provenance,
+    ReleaseDisposition, ResourceRelease, SemBlock, SemFunction, SemModule, SemOp, SemOpKind,
+    SemTerminator, SnapshotDecision, SuspendKind, TaskScopeJoinMode, ValueId,
 };
 use hew_types::actor_delivery::SendPolicy;
 use hew_types::check::effects::SuspensionEffect;
 use hew_types::check::SlotEffect;
-use hew_types::runtime_call::{MapValueOp, SetValueOp, VecValueOp};
-use hew_types::{CloneKind, ResolvedTy, RuntimeCallFamily, TypeInstanceKey};
+use hew_types::runtime_call::{
+    sequence_element_type, ArrayValueOp, EncodingOp, MapValueOp, SetValueOp, VecValueOp,
+};
+use hew_types::{BuiltinType, CloneKind, ResolvedTy, RuntimeCallFamily, TypeInstanceKey};
 
 use super::debug_names::{display_names, DisplayName};
 use super::module_lower::{
     build_glue, clone_action_for_type, destroy_action_for_type, PhysicalGlue,
 };
-use super::{CloneAction, DestroyAction, OwnKind, PhysicalError, PhysicalTypeInventory};
+use super::{CloneAction, DestroyAction, PhysicalError, PhysicalTypeInventory};
 
 /// Top-level category of a verified compiler cost decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -214,7 +216,7 @@ pub(crate) fn project_cost_report(
         let generic_args = callable_generic_args(module, function.callable);
 
         let types = function.value_types();
-        let (producers, copy_sources, forwarded) = index_function_producers(function);
+        let indexed = index_function_producers(function);
 
         // Track places that already have a normal lexical scope-exit close so
         // their mirrored fault-ladder unwind cleanup does not duplicate the
@@ -238,6 +240,8 @@ pub(crate) fn project_cost_report(
             }
         }
 
+        let mut seen_value_closes: BTreeSet<(ValueId, CostAction)> = BTreeSet::new();
+        let mut seen_exceptional_place_closes: BTreeSet<PlaceId> = BTreeSet::new();
         let ctx = FunctionCostCtx {
             module,
             glue: &glue,
@@ -247,9 +251,12 @@ pub(crate) fn project_cost_report(
             lifetimes,
             place_plan,
             types: &types,
-            producers: &producers,
-            copy_sources: &copy_sources,
-            forwarded: &forwarded,
+            producers: &indexed.producers,
+            copy_sources: &indexed.copy_sources,
+            forwarded: &indexed.forwarded,
+            call_starts: &indexed.call_starts,
+            copied_places: &indexed.copied_places,
+            copied_values: &indexed.copied_values,
             normal_scope_closed_places: &normal_scope_closed_places,
             callable_name: &callable_name,
             generic_args: &generic_args,
@@ -261,7 +268,12 @@ pub(crate) fn project_cost_report(
             .iter()
             .filter(|block| lifetimes.is_reachable(block.id))
         {
-            ctx.collect_block_events(block, &mut report)?;
+            ctx.collect_block_events(
+                block,
+                &mut seen_value_closes,
+                &mut seen_exceptional_place_closes,
+                &mut report,
+            )?;
         }
     }
 
@@ -298,6 +310,9 @@ struct FunctionCostCtx<'a> {
     producers: &'a BTreeMap<ValueId, &'a SemOpKind>,
     copy_sources: &'a BTreeMap<ValueId, (Provenance, Option<OpId>)>,
     forwarded: &'a BTreeMap<ValueId, Option<ValueId>>,
+    call_starts: &'a BTreeMap<ValueId, (Option<ValueId>, ActorCallProtocol)>,
+    copied_places: &'a BTreeSet<PlaceId>,
+    copied_values: &'a BTreeSet<ValueId>,
     normal_scope_closed_places: &'a BTreeSet<PlaceId>,
     callable_name: &'a str,
     generic_args: &'a [String],
@@ -349,13 +364,21 @@ impl FunctionCostCtx<'_> {
     fn collect_block_events(
         &self,
         block: &SemBlock,
+        seen_value_closes: &mut BTreeSet<(ValueId, CostAction)>,
+        seen_exceptional_place_closes: &mut BTreeSet<PlaceId>,
         report: &mut PhysicalCostReport,
     ) -> Result<(), PhysicalError> {
         // 1. Inspect every operation in `block.operations()` so checked
         //    `Materialize` operations participate identically to ordinary ops.
         for op in block.operations() {
             self.collect_op_copies(block.id, op, &mut report.events)?;
-            self.collect_op_closes(block.id, op, &mut report.events);
+            self.collect_op_closes(
+                block.id,
+                op,
+                seen_value_closes,
+                seen_exceptional_place_closes,
+                &mut report.events,
+            );
         }
 
         // 2. Inspect the block's terminator for waits, boundary copies,
@@ -421,6 +444,18 @@ impl FunctionCostCtx<'_> {
                 shape,
                 field,
             } => {
+                // Skip compiler-synthesized field unpacking of `Range<T>`
+                // iterator scaffolding (e.g. `for k in 0..3`, `.rev()`,
+                // `.step_by(...)`), while preserving authored field accesses
+                // such as `r.start` and `r.end`.
+                if matches!(op.provenance, Provenance::Synthesized)
+                    && self
+                        .types
+                        .get(&aggregate.value)
+                        .is_some_and(|ty| ty.is_builtin(BuiltinType::Range))
+                {
+                    return Ok(());
+                }
                 let Some(result) = op.results.first() else {
                     return Ok(());
                 };
@@ -516,24 +551,72 @@ impl FunctionCostCtx<'_> {
         block: &SemBlock,
         events: &mut Vec<PhysicalCostEvent>,
     ) -> Result<(), PhysicalError> {
-        // 1. Runtime collection operations that may detach shared buffers on write.
+        // 0. Explicit calls to user `impl Clone` methods (e.g. `p.clone()`),
+        //    matching implicit copies and structural `.clone()` reporting.
+        if let SemTerminator::Call {
+            id, callee, args, ..
+        } = &block.terminator
+        {
+            for (ty, &clone_callee) in &self.module.clone_impls {
+                if clone_callee == *callee {
+                    let subject = args
+                        .first()
+                        .and_then(|arg| self.value_binding_name(arg.operand.value));
+                    events.push(self.make_event(
+                        &block.terminator_provenance,
+                        CostCategory::Copy,
+                        CostAction::UserClone,
+                        subject,
+                        Some(ty.user_facing().to_string()),
+                        format!("clone {}", ty.user_facing()),
+                        false,
+                        block.id,
+                        Some(*id),
+                    ));
+                    break;
+                }
+            }
+        }
+
+        // 1. Runtime operations that copy, retain, clone elements, or may
+        //    detach shared buffers on write.
         if let SemTerminator::RtCall {
             id, family, args, ..
         } = &block.terminator
         {
             if let Some(receiver) = args.first() {
                 if let Some(ty) = self.types.get(&receiver.operand.value).copied() {
-                    if let Some((action, detail, conditional)) = runtime_copy_or_detach(*family, ty)
+                    if let Some((action, report_ty, detail, conditional)) =
+                        self.runtime_copy_or_detach(*family, ty)?
                     {
+                        if !(action == CostAction::ConditionalDetach
+                            && self.is_unshared_literal_builder(receiver.operand.value))
+                        {
+                            let subject = self.value_binding_name(receiver.operand.value);
+                            events.push(self.make_event(
+                                &block.terminator_provenance,
+                                CostCategory::Copy,
+                                action,
+                                subject,
+                                Some(report_ty),
+                                detail,
+                                conditional,
+                                block.id,
+                                Some(*id),
+                            ));
+                        }
+                    }
+                    if matches!(family, RuntimeCallFamily::Vector(VecValueOp::Append)) {
+                        let ty_name = ty.user_facing().to_string();
                         let subject = self.value_binding_name(receiver.operand.value);
                         events.push(self.make_event(
                             &block.terminator_provenance,
                             CostCategory::Copy,
-                            action,
+                            CostAction::ElementCopy,
                             subject,
-                            Some(ty.user_facing().to_string()),
-                            detail,
-                            conditional,
+                            Some(ty_name.clone()),
+                            format!("element copy into {ty_name}"),
+                            false,
                             block.id,
                             Some(*id),
                         ));
@@ -636,13 +719,23 @@ impl FunctionCostCtx<'_> {
         Ok(())
     }
 
-    fn collect_op_closes(&self, block: BlockId, op: &SemOp, events: &mut Vec<PhysicalCostEvent>) {
+    fn collect_op_closes(
+        &self,
+        block: BlockId,
+        op: &SemOp,
+        seen_value_closes: &mut BTreeSet<(ValueId, CostAction)>,
+        seen_exceptional_place_closes: &mut BTreeSet<PlaceId>,
+        events: &mut Vec<PhysicalCostEvent>,
+    ) {
         match &op.kind {
             SemOpKind::EndLifetime { place } => {
                 let Some(mode) = self.lifetimes.cleanup(op.id) else {
                     return;
                 };
-                if mode == CleanupMode::Trap && self.normal_scope_closed_places.contains(place) {
+                if mode == CleanupMode::Trap
+                    && (self.normal_scope_closed_places.contains(place)
+                        || !seen_exceptional_place_closes.insert(*place))
+                {
                     return;
                 }
                 let subject = self.place_binding_name(*place);
@@ -704,14 +797,22 @@ impl FunctionCostCtx<'_> {
                         CloseReason::Temporary
                     }
                 };
-                let subject = self.value_binding_name(value.value);
+                let is_call_start = self.is_call_start(value.value);
+                if (is_call_start || reason == CloseReason::Exceptional)
+                    && !seen_value_closes.insert((value.value, reason.action()))
+                {
+                    return;
+                }
+                let subject = self
+                    .call_start_subject(value.value)
+                    .or_else(|| self.value_binding_name(value.value));
                 self.emit_type_resource_closes(
                     block,
                     &op.provenance,
                     Some(op.id),
                     ty,
                     disposition,
-                    false,
+                    is_call_start,
                     subject.as_deref(),
                     reason,
                     events,
@@ -844,7 +945,8 @@ impl FunctionCostCtx<'_> {
         }
 
         for close in closes {
-            let conditional = leaf_conditional || close.conditional;
+            let conditional =
+                leaf_conditional || close.conditional || reason == CloseReason::Exceptional;
             let detail = if conditional {
                 format!("{}, {} (conditional)", close.close_name, reason.label())
             } else {
@@ -1507,12 +1609,21 @@ impl FunctionCostCtx<'_> {
 
     fn place_binding_name(&self, place: PlaceId) -> Option<String> {
         if let Some(binding) = self.function.binding_rooting(place) {
-            return Some(binding.name.clone());
+            return clean_subject_name(&binding.name);
+        }
+        let decl = self.function.places.get(place.0 as usize)?;
+        if let hew_sir::PlaceOrigin::Aggregate { base, shape, field } = &decl.origin {
+            let parent = match *base {
+                PlaceBase::Place(parent_place) => self.place_binding_name(parent_place)?,
+                PlaceBase::Value(parent_value) => self.value_binding_name(parent_value)?,
+            };
+            let field_name = self.aggregate_field_name(*shape, *field);
+            return Some(format!("{parent}.{field_name}"));
         }
         if let Some(projection) = self.place_plan.projection(place) {
             if let hew_sir::OwnerRoot::Local(root) = projection.root {
                 if let Some(binding) = self.function.binding_rooting(root) {
-                    return Some(binding.name.clone());
+                    return clean_subject_name(&binding.name);
                 }
             }
         }
@@ -1523,7 +1634,7 @@ impl FunctionCostCtx<'_> {
         let mut visited = BTreeSet::new();
         while visited.insert(value) {
             if let Some(binding) = self.function.binding_naming(value) {
-                return Some(binding.name.clone());
+                return clean_subject_name(&binding.name);
             }
             if let Some(Some(incoming)) = self.forwarded.get(&value) {
                 value = *incoming;
@@ -1544,14 +1655,84 @@ impl FunctionCostCtx<'_> {
         None
     }
 
-    fn aggregate_field_subject(
+    fn is_unshared_literal_builder(&self, mut value: ValueId) -> bool {
+        let mut visited = BTreeSet::new();
+        while visited.insert(value) {
+            if self.copied_values.contains(&value) {
+                return false;
+            }
+            if let Some(binding) = self.function.binding_naming(value) {
+                return binding.name.starts_with("__hew_literal_");
+            }
+            if let Some(Some(incoming)) = self.forwarded.get(&value) {
+                value = *incoming;
+                continue;
+            }
+            match self.producers.get(&value) {
+                Some(SemOpKind::Move { source }) => {
+                    value = source.value;
+                }
+                Some(SemOpKind::LoadTake { place } | SemOpKind::LoadBorrow { place }) => {
+                    if self.copied_places.contains(place) {
+                        return false;
+                    }
+                    return self
+                        .function
+                        .binding_rooting(*place)
+                        .is_some_and(|binding| binding.name.starts_with("__hew_literal_"));
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    fn is_call_start(&self, value: ValueId) -> bool {
+        self.resolve_call_start(value).is_some()
+    }
+
+    fn call_start_subject(&self, value: ValueId) -> Option<String> {
+        let (receiver, protocol) = self.resolve_call_start(value)?;
+        let handler = self
+            .module
+            .actors
+            .get(protocol.actor.0 as usize)
+            .and_then(|a| a.handlers.iter().find(|h| h.message_id == protocol.message))
+            .map_or("message", |h| h.name.as_str());
+        if let Some(recv_name) = receiver.and_then(|r| self.value_binding_name(r)) {
+            return Some(format!("{recv_name}.{handler}"));
+        }
+        Some(actor_handler_display(
+            self.module,
+            protocol.actor,
+            protocol.message,
+        ))
+    }
+
+    fn resolve_call_start(
         &self,
-        aggregate: ValueId,
-        shape: hew_sir::AggregateShapeRef,
-        field: u32,
-    ) -> Option<String> {
-        let base = self.value_binding_name(aggregate)?;
-        let field_name = match shape {
+        mut value: ValueId,
+    ) -> Option<(Option<ValueId>, &ActorCallProtocol)> {
+        let mut visited = BTreeSet::new();
+        while visited.insert(value) {
+            if let Some((receiver, protocol)) = self.call_starts.get(&value) {
+                return Some((*receiver, protocol));
+            }
+            if let Some(Some(incoming)) = self.forwarded.get(&value) {
+                value = *incoming;
+                continue;
+            }
+            if let Some(SemOpKind::Move { source }) = self.producers.get(&value) {
+                value = source.value;
+                continue;
+            }
+            break;
+        }
+        None
+    }
+
+    fn aggregate_field_name(&self, shape: hew_sir::AggregateShapeRef, field: u32) -> String {
+        match shape {
             hew_sir::AggregateShapeRef::Tuple => field.to_string(),
             hew_sir::AggregateShapeRef::Record(id) => self
                 .module
@@ -1559,8 +1740,201 @@ impl FunctionCostCtx<'_> {
                 .get(id.0 as usize)
                 .and_then(|s| s.fields.get(field as usize))
                 .map_or_else(|| field.to_string(), |f| f.name.clone()),
-        };
+        }
+    }
+
+    fn aggregate_field_subject(
+        &self,
+        aggregate: ValueId,
+        shape: hew_sir::AggregateShapeRef,
+        field: u32,
+    ) -> Option<String> {
+        let base = self.value_binding_name(aggregate)?;
+        let field_name = self.aggregate_field_name(shape, field);
         Some(format!("{base}.{field_name}"))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive runtime copy, retain, element-read and detach classification"
+    )]
+    fn runtime_copy_or_detach(
+        &self,
+        family: RuntimeCallFamily,
+        receiver_ty: &ResolvedTy,
+    ) -> Result<Option<(CostAction, String, String, bool)>, PhysicalError> {
+        let ty_name = receiver_ty.user_facing().to_string();
+        match family {
+            RuntimeCallFamily::Vector(
+                VecValueOp::Push
+                | VecValueOp::Set
+                | VecValueOp::Pop
+                | VecValueOp::Remove
+                | VecValueOp::Clear
+                | VecValueOp::Swap
+                | VecValueOp::Append
+                | VecValueOp::OpenSlot,
+            )
+            | RuntimeCallFamily::Array(ArrayValueOp::Set | ArrayValueOp::OpenSlot)
+            | RuntimeCallFamily::Map(
+                MapValueOp::Insert
+                | MapValueOp::InsertVacant
+                | MapValueOp::Remove
+                | MapValueOp::Clear
+                | MapValueOp::OpenSlot
+                | MapValueOp::TryOpenSlot,
+            )
+            | RuntimeCallFamily::Set(SetValueOp::Insert | SetValueOp::Remove | SetValueOp::Clear)
+            | RuntimeCallFamily::BytesPush
+            | RuntimeCallFamily::BytesSet
+            | RuntimeCallFamily::BytesPop
+            | RuntimeCallFamily::BytesClear
+            | RuntimeCallFamily::BytesAppend
+            | RuntimeCallFamily::StringAppend
+            | RuntimeCallFamily::StringPush
+            | RuntimeCallFamily::StringClear
+            | RuntimeCallFamily::HashMapInsertLayout
+            | RuntimeCallFamily::HashMapRemoveLayout
+            | RuntimeCallFamily::HashMapClearLayout
+            | RuntimeCallFamily::HashSetInsertLayout
+            | RuntimeCallFamily::HashSetRemoveLayout
+            | RuntimeCallFamily::HashSetClearLayout => Ok(Some((
+                CostAction::ConditionalDetach,
+                ty_name.clone(),
+                format!("possible detach on shared {ty_name}"),
+                true,
+            ))),
+            RuntimeCallFamily::HashMapCloneLayout
+            | RuntimeCallFamily::HashSetCloneLayout
+            | RuntimeCallFamily::StringClone
+            | RuntimeCallFamily::RcClone
+            | RuntimeCallFamily::WeakCloneRc
+            | RuntimeCallFamily::SinkClone
+            | RuntimeCallFamily::CancelTokenRetain => Ok(Some((
+                CostAction::Retain,
+                ty_name.clone(),
+                format!("retain {ty_name}"),
+                false,
+            ))),
+            RuntimeCallFamily::BytesSlice | RuntimeCallFamily::BytesSliceFrom => Ok(Some((
+                CostAction::Retain,
+                ty_name.clone(),
+                format!("retain {ty_name} slice (conditional)"),
+                true,
+            ))),
+            RuntimeCallFamily::BytesConcat | RuntimeCallFamily::StringConcat => Ok(Some((
+                CostAction::DeepCopy,
+                ty_name.clone(),
+                format!("copy {ty_name} concatenation"),
+                false,
+            ))),
+            RuntimeCallFamily::Encoding {
+                op: EncodingOp::Clone,
+                ..
+            } => Ok(Some((
+                CostAction::DeepCopy,
+                ty_name.clone(),
+                format!("deep copy {ty_name}"),
+                false,
+            ))),
+            RuntimeCallFamily::Vector(VecValueOp::Slice | VecValueOp::SliceFrom) => Ok(Some((
+                CostAction::ElementCopy,
+                ty_name.clone(),
+                format!("element copy slice of {ty_name}"),
+                false,
+            ))),
+            RuntimeCallFamily::Map(MapValueOp::Keys | MapValueOp::Values | MapValueOp::Entries)
+            | RuntimeCallFamily::HashMapKeysLayout
+            | RuntimeCallFamily::HashMapValuesLayout
+            | RuntimeCallFamily::HashMapEntriesLayout
+            | RuntimeCallFamily::Set(SetValueOp::Elements)
+            | RuntimeCallFamily::HashSetToVecLayout => Ok(Some((
+                CostAction::ElementCopy,
+                ty_name.clone(),
+                format!("element copy {ty_name}"),
+                false,
+            ))),
+            RuntimeCallFamily::Vector(VecValueOp::Index | VecValueOp::Get)
+            | RuntimeCallFamily::Array(ArrayValueOp::Index) => {
+                let Some(elem_ty) = sequence_element_type(receiver_ty) else {
+                    return Ok(None);
+                };
+                if is_inline_scalar_ty(elem_ty) {
+                    return Ok(None);
+                }
+                let Some((action, detail)) = describe_clone(self.module, self.glue, elem_ty)?
+                else {
+                    return Ok(None);
+                };
+                let conditional = matches!(family, RuntimeCallFamily::Vector(VecValueOp::Get));
+                let full_detail = if conditional {
+                    format!("{detail} (element read, conditional)")
+                } else {
+                    format!("{detail} (element read)")
+                };
+                Ok(Some((
+                    action,
+                    elem_ty.user_facing().to_string(),
+                    full_detail,
+                    conditional,
+                )))
+            }
+            RuntimeCallFamily::Map(MapValueOp::Index | MapValueOp::Get)
+            | RuntimeCallFamily::HashMapGetLayout => {
+                let ResolvedTy::Named { args, .. } = receiver_ty else {
+                    return Ok(None);
+                };
+                let Some(val_ty) = args.get(1) else {
+                    return Ok(None);
+                };
+                if is_inline_scalar_ty(val_ty) {
+                    return Ok(None);
+                }
+                let Some((action, detail)) = describe_clone(self.module, self.glue, val_ty)? else {
+                    return Ok(None);
+                };
+                let conditional = matches!(
+                    family,
+                    RuntimeCallFamily::Map(MapValueOp::Get) | RuntimeCallFamily::HashMapGetLayout
+                );
+                let full_detail = if conditional {
+                    format!("{detail} (map read, conditional)")
+                } else {
+                    format!("{detail} (map read)")
+                };
+                Ok(Some((
+                    action,
+                    val_ty.user_facing().to_string(),
+                    full_detail,
+                    conditional,
+                )))
+            }
+            RuntimeCallFamily::Map(MapValueOp::CursorNext)
+            | RuntimeCallFamily::Set(SetValueOp::CursorNext) => {
+                let has_owned = match receiver_ty {
+                    ResolvedTy::Named { args, .. } => args.iter().any(|arg| {
+                        self.module
+                            .type_facts
+                            .get(&TypeInstanceKey(arg.clone()))
+                            .is_some_and(|f| {
+                                !is_inline_scalar_ty(arg) && f.clone != CloneKind::None
+                            })
+                    }),
+                    _ => false,
+                };
+                if has_owned {
+                    Ok(Some((
+                        CostAction::ElementCopy,
+                        ty_name.clone(),
+                        format!("element copy {ty_name} cursor (conditional)"),
+                        true,
+                    )))
+                } else {
+                    Ok(None)
+                }
+            }
+            _ => Ok(None),
+        }
     }
 
     fn already_copied_at_site(&self, mut value: ValueId, site: Option<hew_sir::SiteId>) -> bool {
@@ -1673,8 +2047,13 @@ fn collect_resource_closes(
                 } else {
                     close_name
                 };
+                let resource_ty = if matches!(descriptor.release, ResourceRelease::ActorCall) {
+                    "ActorCall".to_string()
+                } else {
+                    descriptor.ty.user_facing().to_string()
+                };
                 out.push(ResourceCloseInfo {
-                    resource_ty: descriptor.ty.user_facing().to_string(),
+                    resource_ty,
                     close_name,
                     conditional,
                 });
@@ -1869,36 +2248,19 @@ fn describe_clone(
         CloneAction::Bitwise => (CostAction::BitCopy, format!("bit copy {name}")),
         CloneAction::StringRetain => (CostAction::Retain, "retain string".into()),
         CloneAction::BytesRetain => (CostAction::Retain, "retain bytes".into()),
+        // Descriptor-backed collections (`Vec`, `HashMap`, `HashSet`, `[T; N]`)
+        // all share storage via an atomic refcount retain (`hew_vec_clone_owned`,
+        // `hew_hashmap_clone_layout`, `hew_hashset_clone_layout`, `hew_array_clone`);
+        // any O(n) element copy happens only on a later mutating detach.
         CloneAction::ActorRetain
         | CloneAction::ChildrenRetain
         | CloneAction::TraitObjectRetain
         | CloneAction::RcRetain
-        | CloneAction::WeakRetain => (CostAction::Retain, format!("retain {name}")),
-        CloneAction::Vector(id) => {
-            let elem_owned = glue
-                .vector_glue
-                .get(id.0 as usize)
-                .is_some_and(|v| v.element.own == OwnKind::Owned);
-            if elem_owned {
-                (CostAction::ElementCopy, format!("element copy {name}"))
-            } else {
-                (CostAction::Retain, format!("retain {name}"))
-            }
-        }
-        CloneAction::Map(_) | CloneAction::Set(_) => {
-            (CostAction::ElementCopy, format!("element copy {name}"))
-        }
-        CloneAction::Array(id) => {
-            let elem_owned = glue
-                .vector_glue
-                .get(id.0 as usize)
-                .is_some_and(|v| v.element.own == OwnKind::Owned);
-            if elem_owned {
-                (CostAction::ElementCopy, format!("element copy {name}"))
-            } else {
-                (CostAction::BitCopy, format!("bit copy {name}"))
-            }
-        }
+        | CloneAction::WeakRetain
+        | CloneAction::Vector(_)
+        | CloneAction::Map(_)
+        | CloneAction::Set(_)
+        | CloneAction::Array(_) => (CostAction::Retain, format!("retain {name}")),
         CloneAction::Aggregate(_) | CloneAction::Variant(_) | CloneAction::Callable => (
             CostAction::StructuralCopy,
             format!("structural copy {name}"),
@@ -1909,58 +2271,49 @@ fn describe_clone(
     Ok(Some(result))
 }
 
-fn runtime_copy_or_detach(
-    family: RuntimeCallFamily,
-    receiver_ty: &ResolvedTy,
-) -> Option<(CostAction, String, bool)> {
-    let ty_name = receiver_ty.user_facing();
-    match family {
-        RuntimeCallFamily::Vector(
-            VecValueOp::Push
-            | VecValueOp::Set
-            | VecValueOp::Pop
-            | VecValueOp::Remove
-            | VecValueOp::Clear
-            | VecValueOp::Swap
-            | VecValueOp::Append
-            | VecValueOp::OpenSlot,
-        )
-        | RuntimeCallFamily::Map(
-            MapValueOp::Insert
-            | MapValueOp::InsertVacant
-            | MapValueOp::Remove
-            | MapValueOp::Clear
-            | MapValueOp::OpenSlot
-            | MapValueOp::TryOpenSlot,
-        )
-        | RuntimeCallFamily::Set(SetValueOp::Insert | SetValueOp::Remove | SetValueOp::Clear)
-        | RuntimeCallFamily::BytesPush
-        | RuntimeCallFamily::BytesSet
-        | RuntimeCallFamily::BytesPop
-        | RuntimeCallFamily::BytesClear
-        | RuntimeCallFamily::BytesAppend
-        | RuntimeCallFamily::HashMapInsertLayout
-        | RuntimeCallFamily::HashMapRemoveLayout
-        | RuntimeCallFamily::HashMapClearLayout
-        | RuntimeCallFamily::HashSetInsertLayout
-        | RuntimeCallFamily::HashSetRemoveLayout
-        | RuntimeCallFamily::HashSetClearLayout => Some((
-            CostAction::ConditionalDetach,
-            format!("possible detach on shared {ty_name}"),
-            true,
-        )),
-        RuntimeCallFamily::HashMapCloneLayout | RuntimeCallFamily::HashSetCloneLayout => Some((
-            CostAction::ElementCopy,
-            format!("element copy {ty_name}"),
-            false,
-        )),
-        RuntimeCallFamily::BytesConcat => Some((
-            CostAction::DeepCopy,
-            format!("copy {ty_name} concatenation"),
-            false,
-        )),
-        _ => None,
+fn clean_subject_name(name: &str) -> Option<String> {
+    const SYNTHETIC_PREFIXES: &[&str] = &[
+        "__hew_",
+        "__forelem_",
+        "__payload_",
+        "__destructure_",
+        "__unsupported_",
+        "__chain_value",
+        "__recovery_value",
+        "__try_",
+        "$",
+    ];
+    if name.is_empty()
+        || SYNTHETIC_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+    {
+        None
+    } else {
+        Some(name.to_string())
     }
+}
+
+fn is_inline_scalar_ty(ty: &ResolvedTy) -> bool {
+    matches!(
+        ty,
+        ResolvedTy::Unit
+            | ResolvedTy::Bool
+            | ResolvedTy::I8
+            | ResolvedTy::I16
+            | ResolvedTy::I32
+            | ResolvedTy::I64
+            | ResolvedTy::Isize
+            | ResolvedTy::U8
+            | ResolvedTy::U16
+            | ResolvedTy::U32
+            | ResolvedTy::U64
+            | ResolvedTy::Usize
+            | ResolvedTy::F32
+            | ResolvedTy::F64
+            | ResolvedTy::Char
+            | ResolvedTy::Duration
+    )
 }
 
 /// Compute the set of callables that can perform a language-visible wait,
@@ -2041,16 +2394,22 @@ fn waiting_callables(checked: &hew_sir::CheckedModule<'_>) -> BTreeSet<CallableI
     }
 }
 
-type ProducerIndex<'a> = (
-    BTreeMap<ValueId, &'a SemOpKind>,
-    BTreeMap<ValueId, (Provenance, Option<OpId>)>,
-    BTreeMap<ValueId, Option<ValueId>>,
-);
+struct ProducerIndex<'a> {
+    producers: BTreeMap<ValueId, &'a SemOpKind>,
+    copy_sources: BTreeMap<ValueId, (Provenance, Option<OpId>)>,
+    forwarded: BTreeMap<ValueId, Option<ValueId>>,
+    call_starts: BTreeMap<ValueId, (Option<ValueId>, ActorCallProtocol)>,
+    copied_places: BTreeSet<PlaceId>,
+    copied_values: BTreeSet<ValueId>,
+}
 
 fn index_function_producers(function: &SemFunction) -> ProducerIndex<'_> {
     let mut producers = BTreeMap::new();
     let mut copy_sources = BTreeMap::new();
     let mut forwarded = BTreeMap::new();
+    let mut call_starts = BTreeMap::new();
+    let mut copied_places = BTreeSet::new();
+    let mut copied_values = BTreeSet::new();
     let block_args: BTreeMap<_, _> = function
         .blocks
         .iter()
@@ -2058,6 +2417,15 @@ fn index_function_producers(function: &SemFunction) -> ProducerIndex<'_> {
         .collect();
     for block in &function.blocks {
         for op in block.operations() {
+            match &op.kind {
+                SemOpKind::LoadCopy { place } => {
+                    copied_places.insert(*place);
+                }
+                SemOpKind::CopyValue { source } => {
+                    copied_values.insert(source.value);
+                }
+                _ => {}
+            }
             let is_copy = matches!(
                 op.kind,
                 SemOpKind::LoadCopy { .. }
@@ -2069,6 +2437,24 @@ fn index_function_producers(function: &SemFunction) -> ProducerIndex<'_> {
                 producers.insert(result.id, &op.kind);
                 if is_copy {
                     copy_sources.insert(result.id, (op.provenance.clone(), Some(op.id)));
+                }
+            }
+        }
+        if let SemTerminator::ActorCall {
+            operation: ActorOperation::CallStart(protocol),
+            args,
+            result,
+            normal,
+            ..
+        } = &block.terminator
+        {
+            let receiver = args.first().map(|arg| arg.operand.value);
+            if let hew_sir::CallResult::Value(def) = result {
+                call_starts.insert(def.id, (receiver, protocol.clone()));
+            }
+            if let Some(target_args) = block_args.get(&normal.target) {
+                if let Some(first_arg) = target_args.first() {
+                    call_starts.insert(first_arg.value, (receiver, protocol.clone()));
                 }
             }
         }
@@ -2087,7 +2473,14 @@ fn index_function_producers(function: &SemFunction) -> ProducerIndex<'_> {
             }
         });
     }
-    (producers, copy_sources, forwarded)
+    ProducerIndex {
+        producers,
+        copy_sources,
+        forwarded,
+        call_starts,
+        copied_places,
+        copied_values,
+    }
 }
 
 fn is_all_leaves_absent(

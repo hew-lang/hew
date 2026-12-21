@@ -532,10 +532,17 @@ impl Builder<'_, '_> {
                             protected_live.insert(result.value, ty.clone());
                         }
                     }
-                    self.cleanup_match_candidate(
+                    let arm_exit_site = match &arm.body.kind {
+                        hew_hir::HirExprKind::Block(block) => {
+                            block.exit.as_ref().map(|(site, _)| *site)
+                        }
+                        _ => Some(arm.body.site),
+                    };
+                    self.cleanup_match_candidate_at(
                         &protected_live,
                         plan.outer_loans,
                         &plan.outer_bindings,
+                        arm_exit_site,
                     )?;
                     if let Some(result) = &result {
                         self.owned_live.remove(&result.value);

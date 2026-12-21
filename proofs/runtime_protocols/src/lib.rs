@@ -80,6 +80,13 @@ mod pin_state;
 #[cfg(feature = "read_slot")]
 #[path = "../../../hew-runtime/src/read_slot.rs"]
 mod read_slot;
+#[cfg(any(
+    feature = "cancellation_delivery",
+    feature = "await_race",
+    feature = "read_slot"
+))]
+#[path = "../../../hew-runtime/src/recycle.rs"]
+mod recycle;
 #[cfg(feature = "semaphore")]
 #[path = "../../../hew-runtime/src/semaphore.rs"]
 mod semaphore;

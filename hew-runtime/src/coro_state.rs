@@ -136,7 +136,8 @@ impl InvocationContext {
     }
 
     fn shared_budget(&self) -> &Arc<AtomicU32> {
-        self.budget.get_or_init(|| Arc::new(AtomicU32::new(0)))
+        self.budget
+            .get_or_init(|| crate::recycle::arc(&BUDGETS, AtomicU32::new(0)))
     }
 }
 
@@ -291,6 +292,9 @@ impl Drop for InvocationContext {
             hew_cancel_unobserve(self.observer);
             hew_cancel_token_release(self.token);
         }
+        if let Some(budget) = self.budget.take() {
+            crate::recycle::release_arc(&BUDGETS, budget);
+        }
     }
 }
 
@@ -374,16 +378,29 @@ impl Drop for HewCoroState {
     }
 }
 
+thread_local! {
+    /// Retired invocation-state blocks: every heap state of a warmed ask
+    /// reuses one instead of allocating.
+    static OWNED_STATES: crate::recycle::BoxCache<OwnedCoroState> =
+        const { crate::recycle::BoxCache::new() };
+    /// Retired shared safepoint countdowns.
+    static BUDGETS: crate::recycle::ArcCache<AtomicU32> =
+        const { crate::recycle::ArcCache::new() };
+}
+
 /// Allocate a fused `HewCoroState` + base `InvocationContext` in one heap block.
 fn allocate_owned(context: InvocationContext, poll_suppression: u32) -> *mut HewCoroState {
-    let owned = Box::into_raw(Box::new(OwnedCoroState {
-        state: HewCoroState::with_context(
-            std::ptr::null_mut(),
-            hew_cabi::coro::OWNS_CONTEXT | hew_cabi::coro::HEAP_ALLOCATED,
-            poll_suppression,
-        ),
-        context,
-    }));
+    let owned = crate::recycle::boxed(
+        &OWNED_STATES,
+        OwnedCoroState {
+            state: HewCoroState::with_context(
+                std::ptr::null_mut(),
+                hew_cabi::coro::OWNS_CONTEXT | hew_cabi::coro::HEAP_ALLOCATED,
+                poll_suppression,
+            ),
+            context,
+        },
+    );
     // SAFETY: `owned` is uniquely owned and `state` sits at offset 0. Derive
     // `context` directly from `owned` and return `owned.cast()` (not
     // `&raw mut (*owned).state`) so the returned pointer keeps provenance over
@@ -501,18 +518,18 @@ pub unsafe extern "C" fn hew_coro_state_free(state: *mut HewCoroState) {
             // `HewCoroState::drop` never passes the inline `context` to
             // `Box::from_raw`.
             unsafe {
-                let mut owned = Box::from_raw(state.cast::<OwnedCoroState>());
-                owned.state.invocation.flags &=
+                let owned = state.cast::<OwnedCoroState>();
+                (*owned).state.invocation.flags &=
                     !(hew_cabi::coro::OWNS_CONTEXT | hew_cabi::coro::HEAP_ALLOCATED);
-                while owned.state.invocation.lexical_depth != 0 {
-                    owned.state.leave_context();
+                while (*owned).state.invocation.lexical_depth != 0 {
+                    (*owned).state.leave_context();
                 }
                 debug_assert_eq!(
-                    owned.state.invocation.context,
-                    (&raw mut owned.context).cast()
+                    (*owned).state.invocation.context,
+                    (&raw mut (*owned).context).cast()
                 );
-                owned.state.invocation.context = std::ptr::null_mut();
-                drop(owned);
+                (*owned).state.invocation.context = std::ptr::null_mut();
+                crate::recycle::free_boxed(&OWNED_STATES, owned);
             }
         } else {
             // SAFETY: this is initialized caller storage, retained past drop.

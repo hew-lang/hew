@@ -183,9 +183,6 @@ struct CrashCleanupRegistry {
     /// intentional traps, and unwind attempts in this interval are all
     /// process-fatal; no actor recovery may abandon indeterminate authority.
     state_finalizer_critical: bool,
-    /// An escrow buffer from an earlier normal dispatch on this thread, free
-    /// for reuse when the next state has the same size and alignment.
-    spare_snapshot: EscrowBuf,
 }
 
 /// Process-wide non-reusing crash-cleanup identity source.
@@ -207,6 +204,46 @@ fn next_crash_cleanup_token() -> Option<u64> {
 /// avoids a fresh heap allocation when another turn runs on the same worker.
 type DispatchCrashCleanupScopes = smallvec::SmallVec<[*mut CrashCleanupRegistry; 2]>;
 
+/// Most distinct-layout state escrow buffers kept per worker thread so
+/// alternating between actors of different state sizes avoids reallocating.
+const ESCROW_POOL_DEPTH: usize = 8;
+
+/// Take a cached escrow buffer matching `(size, align)` from this thread's
+/// pool, or null when none is cached.
+fn take_escrow_buf(size: u64, align: u64) -> *mut u8 {
+    SPARE_ESCROW_BUFS
+        .try_with(|pool| {
+            let Ok(mut pool) = pool.try_borrow_mut() else {
+                return ptr::null_mut();
+            };
+            let Some(idx) = pool
+                .iter()
+                .rposition(|buf| buf.size == size && buf.align == align)
+            else {
+                return ptr::null_mut();
+            };
+            let mut buf = pool.swap_remove(idx);
+            std::mem::replace(&mut buf.ptr, ptr::null_mut())
+        })
+        .unwrap_or(ptr::null_mut())
+}
+
+/// Return a discarded normal-dispatch escrow buffer to this thread's pool,
+/// evicting the oldest entry if the pool is full.
+fn recycle_escrow_buf(buf: EscrowBuf) {
+    if buf.ptr.is_null() {
+        return;
+    }
+    let _ = SPARE_ESCROW_BUFS.try_with(|pool| {
+        if let Ok(mut pool) = pool.try_borrow_mut() {
+            if pool.len() >= ESCROW_POOL_DEPTH {
+                drop(pool.remove(0));
+            }
+            pool.push(buf);
+        }
+    });
+}
+
 thread_local! {
     /// Scheduler-bracketed cooperative crash domains. Ordinary handler and
     /// free-function stack owners attach here. Native and unwind-capable host
@@ -221,10 +258,16 @@ thread_local! {
     /// cannot attach to, or accidentally pop, an older dispatch scope.
     static CRASH_CLEANUP_DRAIN_DEPTH: Cell<u32> = const { Cell::new(0) };
 
-    /// One normally completed dispatch registry, with its escrow buffer, kept
-    /// for this thread's next dispatch so a turn does not allocate either.
+    /// One normally completed dispatch registry kept for this thread's next
+    /// dispatch so a turn does not allocate it.
     static SPARE_DISPATCH_REGISTRY: SpareDispatchRegistry =
         const { SpareDispatchRegistry(Cell::new(ptr::null_mut())) };
+
+    /// Inline-8 pool of normally discarded escrow buffers kept on this thread
+    /// so switching between actors with different state sizes reuses each
+    /// actor's buffer without reallocating.
+    static SPARE_ESCROW_BUFS: RefCell<smallvec::SmallVec<[EscrowBuf; ESCROW_POOL_DEPTH]>> =
+        RefCell::new(smallvec::SmallVec::new());
 }
 
 /// Owner of the thread's spare registry; frees it at thread exit.
@@ -234,8 +277,7 @@ impl Drop for SpareDispatchRegistry {
     fn drop(&mut self) {
         let spare = self.0.replace(ptr::null_mut());
         if !spare.is_null() {
-            // SAFETY: the slot exclusively owns a reset registry box whose
-            // `EscrowBuf` drop releases any cached spare buffer.
+            // SAFETY: the slot exclusively owns a reset registry box.
             drop(unsafe { Box::from_raw(spare) });
         }
     }
@@ -258,15 +300,13 @@ fn take_dispatch_registry() -> Box<CrashCleanupRegistry> {
     }
 }
 
-/// Keep a normally discarded registry and its escrow buffer for reuse, or
-/// free them when this thread already holds a spare.
+/// Keep a normally discarded registry for reuse, or free it when this thread
+/// already holds a spare.
 fn recycle_dispatch_registry(mut registry: Box<CrashCleanupRegistry>) {
-    let spare_snapshot = std::mem::take(&mut registry.spare_snapshot);
     let entries = std::mem::take(&mut registry.entries);
     debug_assert!(entries.is_empty());
     *registry = CrashCleanupRegistry {
         entries,
-        spare_snapshot,
         ..CrashCleanupRegistry::default()
     };
     let raw = Box::into_raw(registry);
@@ -569,11 +609,11 @@ unsafe fn free_crash_cleanup_registry(
         // registry for this thread's next dispatch.
         let snapshot = std::mem::replace(&mut registry.state_snapshot, ptr::null_mut());
         if !snapshot.is_null() {
-            registry.spare_snapshot = EscrowBuf {
+            recycle_escrow_buf(EscrowBuf {
                 ptr: snapshot,
                 size: registry.state_size,
                 align: registry.state_align,
-            };
+            });
         }
         recycle_dispatch_registry(registry);
         return faulted;
@@ -582,7 +622,6 @@ unsafe fn free_crash_cleanup_registry(
     // SAFETY: detachment transferred sole ownership of the escrow allocation
     // and generated typed drop metadata to this drain.
     faulted |= unsafe { free_dispatch_state_snapshot(&mut registry, run_state) };
-    // Dropping `registry` releases any unowned `spare_snapshot` via `EscrowBuf::drop`.
     faulted
 }
 
@@ -921,13 +960,7 @@ pub(crate) unsafe fn begin_dispatch_crash_cleanup(
                 recycle_dispatch_registry(registry);
                 return false;
             };
-            let snapshot = if registry.spare_snapshot.size == state_size_u64
-                && registry.spare_snapshot.align == state_align_u64
-            {
-                std::mem::replace(&mut registry.spare_snapshot.ptr, ptr::null_mut())
-            } else {
-                ptr::null_mut()
-            };
+            let snapshot = take_escrow_buf(state_size_u64, state_align_u64);
             let snapshot = if snapshot.is_null() {
                 // SAFETY: hew_alloc validates this non-zero, power-of-two layout.
                 unsafe { hew_alloc(state_size_u64, state_align_u64) }
@@ -3068,34 +3101,49 @@ mod tests {
     }
 
     #[test]
-    fn crash_cleanup_registry_drop_releases_spare_snapshot() {
+    fn escrow_pool_caches_multiple_layouts_and_releases_on_drop() {
         // SAFETY: allocates a distinct escrow buffer paired with matching
         // size/alignment inside `EscrowBuf`, whose `Drop` calls `hew_dealloc`.
         let escrow_ptr = unsafe { hew_alloc(64, 16) };
         assert!(!escrow_ptr.is_null());
-        let registry = CrashCleanupRegistry {
-            spare_snapshot: EscrowBuf {
-                ptr: escrow_ptr,
-                size: 64,
-                align: 16,
-            },
-            ..CrashCleanupRegistry::default()
-        };
-        drop(registry);
+        drop(EscrowBuf {
+            ptr: escrow_ptr,
+            size: 64,
+            align: 16,
+        });
 
-        // Exercise thread-local spare caching and thread-exit cleanup after a
-        // normal dispatch scope, proving cached `spare_snapshot` neither leaks
-        // nor double-frees.
+        // Exercise thread-local multi-layout escrow caching and thread-exit
+        // cleanup after normal dispatch scopes, proving distinct actor state
+        // sizes reuse their buffers without leaking or double-freeing.
         let handle = std::thread::spawn(|| {
-            let mut state: u64 = 0xCAFE_BABE;
-            // SAFETY: `state` stays live and aligned until `finish_dispatch_crash_cleanup`.
+            let mut small: u64 = 0xCAFE_BABE;
+            let mut large: [u64; 4] = [1, 2, 3, 4];
+            // SAFETY: states stay live and aligned until `finish_dispatch_crash_cleanup`.
             unsafe {
                 assert!(begin_dispatch_crash_cleanup(
-                    (&raw mut state).cast(),
+                    (&raw mut small).cast(),
                     core::mem::size_of::<u64>(),
                     Some(record_u64_state_cleanup),
                 ));
                 assert!(finish_dispatch_crash_cleanup());
+                assert!(begin_dispatch_crash_cleanup(
+                    (&raw mut large).cast(),
+                    core::mem::size_of::<[u64; 4]>(),
+                    Some(record_u64_state_cleanup),
+                ));
+                assert!(finish_dispatch_crash_cleanup());
+                let cached_small = take_escrow_buf(
+                    core::mem::size_of::<u64>() as u64,
+                    (1usize << ((&raw mut small) as usize).trailing_zeros())
+                        .min(MAX_STATE_ESCROW_ALIGN) as u64,
+                );
+                assert!(!cached_small.is_null());
+                recycle_escrow_buf(EscrowBuf {
+                    ptr: cached_small,
+                    size: core::mem::size_of::<u64>() as u64,
+                    align: (1usize << ((&raw mut small) as usize).trailing_zeros())
+                        .min(MAX_STATE_ESCROW_ALIGN) as u64,
+                });
                 assert!(begin_dispatch_crash_cleanup(ptr::null_mut(), 0, None));
                 assert!(finish_dispatch_crash_cleanup());
             }

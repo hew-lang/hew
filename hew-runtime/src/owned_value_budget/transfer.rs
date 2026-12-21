@@ -10,6 +10,12 @@ use hew_cabi::managed::{
 use hew_cabi::value::HewValueLayout;
 use std::collections::HashSet;
 
+thread_local! {
+    /// Retired transfer-walk blocks, reused by the next walk on this thread.
+    static WALKS: crate::recycle::BoxCache<TransferWalk> =
+        const { crate::recycle::BoxCache::new() };
+}
+
 #[derive(Debug)]
 struct TransferWalk {
     destination: Option<ValueOwner>,
@@ -176,8 +182,9 @@ pub unsafe fn transfer_waker(
 }
 
 /// Whether moving a value of `layout` from `source` to `destination` has
-/// nothing to freeze, account or rebind: neither side keeps a value account
-/// and the value's descriptor has no managed parts to visit.
+/// nothing to freeze, account or rebind: neither side keeps a value account,
+/// and the value either owns nothing (plain bytes without a destructor) or its
+/// descriptor has no managed parts to visit.
 ///
 /// # Safety
 /// `layout` is null or a live value layout.
@@ -189,10 +196,14 @@ pub(crate) unsafe fn is_inert(
     source.is_none()
         && destination.is_none()
         // SAFETY: the caller retains the layout.
-        && unsafe { layout.as_ref() }
-            // SAFETY: a live layout retains its managed descriptor.
-            .and_then(|layout| unsafe { layout.managed.as_ref() })
-            .is_some_and(|managed| managed.visit.is_none())
+        && unsafe { layout.as_ref() }.is_some_and(|layout| {
+            (layout.ownership_kind == hew_cabi::value::HewTypeOwnershipKind::Plain
+                && layout.drop_fn.is_none()
+                && layout.release_start.is_none())
+                // SAFETY: a live layout retains its managed descriptor.
+                || unsafe { layout.managed.as_ref() }
+                    .is_some_and(|managed| managed.visit.is_none())
+        })
 }
 
 /// Frozen typed graph with destination acquisition held until actual admission.
@@ -201,7 +212,7 @@ pub(crate) unsafe fn is_inert(
 pub struct ValueTransfer {
     source: Option<ValueOwner>,
     destination: Option<Acquisition>,
-    walk: Option<Box<TransferWalk>>,
+    walk: Option<crate::recycle::Recycled<TransferWalk>>,
     /// Same-account recipient held until a later destination bind re-arms the
     /// transfer and the walk must acquire it.
     deferred_destination: Option<ValueOwner>,
@@ -218,14 +229,17 @@ impl ValueTransfer {
     fn walk_mut(&mut self) -> &mut TransferWalk {
         let deferred = &mut self.deferred_destination;
         self.walk.get_or_insert_with(|| {
-            Box::new(TransferWalk {
-                destination: deferred.take(),
-                // The bind that makes this walk run supplies its identity.
-                binding: None,
-                waker: None,
-                seen: SeenStorage::default(),
-                leaves: LeafEdges::default(),
-            })
+            crate::recycle::Recycled::new(
+                &WALKS,
+                TransferWalk {
+                    destination: deferred.take(),
+                    // The bind that makes this walk run supplies its identity.
+                    binding: None,
+                    waker: None,
+                    seen: SeenStorage::default(),
+                    leaves: LeafEdges::default(),
+                },
+            )
         })
     }
 
@@ -281,13 +295,16 @@ impl ValueTransfer {
         Self {
             source,
             destination: None,
-            walk: Some(Box::new(TransferWalk {
-                binding: destination.as_ref().and_then(ValueOwner::execution_binding),
-                destination,
-                waker: None,
-                seen: SeenStorage::default(),
-                leaves: LeafEdges::default(),
-            })),
+            walk: Some(crate::recycle::Recycled::new(
+                &WALKS,
+                TransferWalk {
+                    binding: destination.as_ref().and_then(ValueOwner::execution_binding),
+                    destination,
+                    waker: None,
+                    seen: SeenStorage::default(),
+                    leaves: LeafEdges::default(),
+                },
+            )),
             deferred_destination: None,
             layout,
             slot,
@@ -367,7 +384,7 @@ impl ValueTransfer {
         if self.ready {
             return Ok(());
         }
-        if let Some(walk) = self.walk.as_mut() {
+        if let Some(walk) = self.walk.as_deref_mut() {
             let Some(owner) = &walk.destination else {
                 self.ready = true;
                 return Ok(());
@@ -477,6 +494,55 @@ impl Drop for ValueTransfer {
             // Abort follows the same prefix and releases every gate prepared
             // before it; that unavailable suffix never acquired ownership.
             let _ = unsafe { self.phase(HewManagedWalkKind::AbortTransfer) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod inert_tests {
+    use super::is_inert;
+    use hew_cabi::managed::{HewManagedStorageVisitor, HewManagedValueDescriptor};
+    use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
+    use std::ffi::c_void;
+
+    unsafe extern "C" fn visit(_: *const c_void, _: *const HewManagedStorageVisitor) -> i32 {
+        0
+    }
+
+    unsafe extern "C-unwind" fn drop_value(_: *mut c_void) {}
+
+    static VISITED: HewManagedValueDescriptor = HewManagedValueDescriptor {
+        slot_bytes: 0,
+        visit: Some(visit),
+    };
+
+    fn layout(
+        ownership_kind: HewTypeOwnershipKind,
+        drop_fn: Option<hew_cabi::value::HewValueDropThunk>,
+    ) -> HewValueLayout {
+        HewValueLayout {
+            size: 32,
+            align: 8,
+            ownership_kind,
+            clone_fn: None,
+            drop_fn,
+            release_start: None,
+            managed: &raw const VISITED,
+            code_owner: std::ptr::null(),
+        }
+    }
+
+    #[test]
+    fn only_plain_values_without_a_destructor_skip_a_visited_walk() {
+        let plain = layout(HewTypeOwnershipKind::Plain, None);
+        let plain_with_drop = layout(HewTypeOwnershipKind::Plain, Some(drop_value));
+        let managed = layout(HewTypeOwnershipKind::LayoutManaged, None);
+        // SAFETY: each layout is live for its check.
+        unsafe {
+            assert!(is_inert(None, None, &raw const plain));
+            assert!(!is_inert(None, None, &raw const plain_with_drop));
+            assert!(!is_inert(None, None, &raw const managed));
+            assert!(!is_inert(None, None, std::ptr::null()));
         }
     }
 }

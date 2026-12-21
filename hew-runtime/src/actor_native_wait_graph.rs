@@ -479,17 +479,20 @@ impl HewActorWaitEdge {
         extra_targets: Box<[ActorIncarnation]>,
         operation: i32,
     ) -> *mut Self {
-        Box::into_raw(Box::new(Self {
-            primary_target,
-            extra_targets,
-            operation,
-            handler: ActorIncarnation::NONE,
-            task: None,
-            seq: 0,
-            binding: None,
-            diagnostic: None,
-            owns_remote: false,
-        }))
+        crate::recycle::boxed(
+            &EDGES,
+            Self {
+                primary_target,
+                extra_targets,
+                operation,
+                handler: ActorIncarnation::NONE,
+                task: None,
+                seq: 0,
+                binding: None,
+                diagnostic: None,
+                owns_remote: false,
+            },
+        )
     }
 
     fn targets(&self) -> impl Iterator<Item = ActorIncarnation> + '_ {
@@ -1007,8 +1010,14 @@ pub unsafe extern "C" fn hew_actor_wait_edge_free(edge: *mut HewActorWaitEdge) {
         } else {
             let _ = with_turn(handler, |turn| turn.handler.retire((*edge).seq));
         }
-        drop(Box::from_raw(edge));
+        crate::recycle::free_boxed(&EDGES, edge);
     }
+}
+
+thread_local! {
+    /// Retired wait-edge blocks, reused by the next edge made on this thread.
+    static EDGES: crate::recycle::BoxCache<HewActorWaitEdge> =
+        const { crate::recycle::BoxCache::new() };
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

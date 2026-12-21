@@ -36,6 +36,12 @@
 
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
+- A completion call to a local actor makes at most 2 heap allocations end
+  to end, as §1.3 of the specification requires: none for a scalar or unit
+  reply, and one for a reply wider than 16 bytes or one that owns heap
+  storage. It previously made 9 for scalar or unit replies and 12 for wider
+  records or strings. CI checks this budget, the 8 KB parked-turn budget and
+  the cost model on every change.
 
 - A stackful actor checks for cancellation as soon as it resumes at a
   safepoint, before running another loop iteration.

@@ -480,6 +480,7 @@ pub mod owned_value_budget;
 pub mod print;
 pub mod random;
 pub mod rc;
+pub(crate) mod recycle;
 pub mod release_walker;
 pub mod string;
 pub mod trait_object;

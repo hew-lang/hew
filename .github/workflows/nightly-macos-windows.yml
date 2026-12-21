@@ -85,7 +85,7 @@ jobs:
     name: Tests (Windows)
     runs-on: windows-2022
     # The full native inventory takes longer than two hours on a cold MSVC runner.
-    timeout-minutes: 180
+    timeout-minutes: 300
     env:
       # aws-lc-sys needs NASM for its Windows MSVC bootstrap. The prebuilt
       # assembly path matches release-gate.yml's Windows gate.

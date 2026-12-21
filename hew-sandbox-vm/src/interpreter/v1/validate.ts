@@ -374,6 +374,7 @@ function checkAdmission(
         const supervisor = pkg.supervisors?.find((layout) => layout.id === id);
         const config =
           term.args.length -
+          2 - // restart count and window
           2 *
             (supervisor?.children.filter((child) => child.set_limit).length ??
               0) -

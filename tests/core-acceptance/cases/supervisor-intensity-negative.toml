@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-intensity-negative"
+intent = "An invalid dynamic restart budget fails before child bootstrap and unwinds the caller."
+source = "cases/supervisor-intensity-negative.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "caller cleaned\n"
+exit = 1

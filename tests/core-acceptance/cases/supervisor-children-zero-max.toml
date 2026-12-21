@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-children-zero-max"
-intent = "An explicit dynamic maximum of zero fails construction even though omission allows unbounded starts."
+intent = "An explicit dynamic maximum of zero constructs an empty set that refuses new members."
 source = "cases/supervisor-children-zero-max.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -8,5 +8,5 @@ engines = ["threads", "driver", "wasi", "vm"]
 deterministic = "schedule=fifo"
 
 [case.expected]
-stdout = "caller cleaned\n"
-exit = 1
+stdout = "full\ncaller cleaned\n"
+exit = 0

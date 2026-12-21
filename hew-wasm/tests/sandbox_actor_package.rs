@@ -1132,7 +1132,6 @@ fn children_replace_both_retired_pool_spellings() {
 #[test]
 fn children_count_refusal_precedes_child_bootstrap_and_cleans_the_caller() {
     for source in [
-        include_str!("../../tests/core-acceptance/cases/supervisor-pool-count-zero.hew"),
         include_str!("../../tests/core-acceptance/cases/supervisor-pool-count-negative.hew"),
         include_str!("../../tests/core-acceptance/cases/supervisor-pool-count-overflow.hew"),
     ] {
@@ -1140,7 +1139,7 @@ fn children_count_refusal_precedes_child_bootstrap_and_cleans_the_caller() {
         assert_eq!(stdout(&trace), "count evaluated\ncaller cleaned\n");
         assert_eq!(
             trace["final_state"]["runtime_failures"][0]["message"],
-            "children count and max must be between 1 and 2147483647, with count <= max",
+            "children count and max must be between 0 and 2147483647, with count <= max",
         );
     }
 }

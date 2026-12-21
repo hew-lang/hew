@@ -266,10 +266,18 @@ impl Mailbox {
 
     fn change(operation: i64, capacity: i64, waiters: i64) -> Result<(), MailboxError> {
         let status = __mailbox_limits(operation, capacity, waiters);
-        if status == -1 { return .Err(MailboxError.NoContext); }
-        if status == -2 { return .Err(MailboxError.Unbounded); }
-        if status == -3 { return .Err(MailboxError.InvalidLimit("capacity must be in 1..=2147483647")); }
-        if status == -4 { return .Err(MailboxError.InvalidLimit("waiters must be in 0..=2147483647")); }
+        if status == -1 {
+            return .Err(MailboxError.NoContext);
+        }
+        if status == -2 {
+            return .Err(MailboxError.Unbounded);
+        }
+        if status == -3 {
+            return .Err(MailboxError.InvalidLimit("capacity must be in 1..=2147483647"));
+        }
+        if status == -4 {
+            return .Err(MailboxError.InvalidLimit("waiters must be in 0..=2147483647"));
+        }
         .Ok(())
     }
 

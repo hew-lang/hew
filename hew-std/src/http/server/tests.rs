@@ -480,6 +480,27 @@ fn a_closed_server_gives_its_address_back_while_a_child_holds_it() {
     unsafe { hew_http_server_close(again) };
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn dropping_an_unpolled_listener_releases_the_inherited_socket() {
+    // This runtime never enters block_on, so shutdown drops the task before
+    // it can run its first accept or reach the end of its async body.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let inherited = listener.try_clone().unwrap();
+    let server = serve(listener, &runtime, None).unwrap();
+    drop(runtime);
+    drop(server);
+    assert_eq!(
+        inherited.accept().unwrap_err().kind(),
+        io::ErrorKind::InvalidInput,
+        "the inherited descriptor must no longer be a listener"
+    );
+}
+
 #[test]
 fn limits_must_be_positive() {
     let server = Server::new();

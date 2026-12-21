@@ -367,19 +367,19 @@ impl Drop for Accepted {
     }
 }
 
-/// Admit clients until the server closes, then give the address back and
-/// tell the server's close.
-async fn listen(
-    closed: mpsc::Sender<()>,
-    listener: tokio::net::TcpListener,
-    queue: Arc<Queue>,
-    open: watch::Receiver<()>,
-    limits: Option<Limits>,
-) {
-    admit(&listener, &queue, open, limits).await;
-    library::stop_listening(&listener);
-    drop(listener);
-    drop(closed);
+/// Keep the close acknowledgement with the socket from before the first poll.
+/// Fields drop in declaration order, so the receiver observes disconnection
+/// only after shutdown and release of the listener's own descriptor.
+struct Listener {
+    socket: tokio::net::TcpListener,
+    _closed: mpsc::Sender<()>,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // A forked child may still hold a descriptor for this socket.
+        library::stop_listening(&self.socket);
+    }
 }
 
 async fn admit(
@@ -751,10 +751,16 @@ unsafe fn new_server(addr: *const HewString, limits: Option<Limits>) -> *mut Hew
 }
 
 fn bind(addr: &str, limits: Option<Limits>) -> io::Result<HewHttpServer> {
-    let listener = std::net::TcpListener::bind(addr)?;
+    serve(std::net::TcpListener::bind(addr)?, runtime()?, limits)
+}
+
+fn serve(
+    listener: std::net::TcpListener,
+    runtime: &tokio::runtime::Runtime,
+    limits: Option<Limits>,
+) -> io::Result<HewHttpServer> {
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
-    let runtime = runtime()?;
     let listener = {
         let _entered = runtime.enter();
         tokio::net::TcpListener::from_std(listener)?
@@ -772,7 +778,14 @@ fn bind(addr: &str, limits: Option<Limits>) -> io::Result<HewHttpServer> {
         cancelled: watch::channel(()).0,
     });
     let (closing, closed) = mpsc::channel();
-    runtime.spawn(listen(closing, listener, Arc::clone(&queue), open, limits));
+    let listener = Listener {
+        socket: listener,
+        _closed: closing,
+    };
+    let incoming = Arc::clone(&queue);
+    runtime.spawn(async move {
+        admit(&listener.socket, &incoming, open, limits).await;
+    });
     let accepting = Arc::clone(&queue);
     Ok(HewHttpServer {
         queue,

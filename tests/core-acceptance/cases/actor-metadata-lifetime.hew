@@ -66,6 +66,18 @@ fn main() {
         };
         assert(recovered == "OUTER");
     };
+    // Starting a stream seals the delivery even if first pull is later.
+    let pending = with (LABEL: Label { text: "created" }) {
+        reader.labels()
+    };
+    var count = 0;
+    with (LABEL: Label { text: "pulled" }) {
+        for label in pending {
+            assert(label == "created");
+            count += 1;
+        }
+    };
+    assert(count == 1);
     let (done, reports): (Sink<string>, Stream<string>) = stream.pipe(1).expect("reports");
     reader.schedule(done).expect("schedule");
     assert(reports.recv().expect("timer") == "timer");

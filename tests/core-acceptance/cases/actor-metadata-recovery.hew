@@ -42,18 +42,18 @@ fn main() {
     let inbox = mailbox(gate, on_full: .Reject);
     let (wait1, hold): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
     let (wait2, queued): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
-    let fill = mailbox(gate, on_full: .Wait);
+    let fill = mailbox(gate);
     assert(fill.occupy(hold).expect("first") == Delivery.Accepted);
     assert(fill.occupy(queued).expect("second") == Delivery.Accepted);
     // Both submissions have been accepted. The gate holds the first and
     // the second occupies its only remaining seat until we release them.
-    let pending = with TENANT: "orange" {
+    let pending = with (TENANT: "orange") {
         calls.value()
     };
-    let submitted = with TENANT: "orange" {
+    let submitted = with (TENANT: "orange") {
         inbox.take()
     };
-    with TENANT: "blue" {
+    with (TENANT: "blue") {
         match pending {
             .Err(ActorError.Rejected(f)) => assert(f.message.to(backup).expect("redirect call") == 99),
             _ => panic("no rejection"),

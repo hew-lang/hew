@@ -2049,7 +2049,7 @@ impl Checker {
                 };
                 if let Some((root, path)) = self.expr_place(&target.0) {
                     if path.is_empty() {
-                        self.reject_prepared_task_access(
+                        self.reject_prepared_input_change(
                             root,
                             &path,
                             span,

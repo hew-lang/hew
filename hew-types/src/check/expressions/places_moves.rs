@@ -203,7 +203,7 @@ impl Checker {
         let Some((root, path)) = self.expr_place(expr) else {
             return;
         };
-        if self.reject_prepared_task_access(root, &path, span, TypeErrorKind::OwnMutateBorrowed)
+        if self.reject_prepared_input_change(root, &path, span, TypeErrorKind::OwnMutateBorrowed)
             || !self.tracks_place_transfer(root, &path)
             || !self.tracks_partial_transfer(root, &path)
         {

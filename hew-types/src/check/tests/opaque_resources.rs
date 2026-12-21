@@ -1225,3 +1225,53 @@ fn opaque_handles_do_not_satisfy_copy_or_clone_bounds() {
         }
     }
 }
+
+#[test]
+fn earlier_resource_arguments_keep_their_owner_until_invocation() {
+    let source = |call: &str| {
+        format!(
+            r#"
+        #[opaque] #[resource] type Conn {{}}
+        extern "C" {{
+            fn open() -> Conn;
+            fn release(consume c: Conn);
+            #[blocking_on(c)]
+            fn slow(c: Conn, n: i64) -> i64;
+        }}
+        impl Conn {{
+            fn read(self, n: i64) -> i64 {{ n }}
+            fn close(consume self) {{ unsafe {{ release(self); }} }}
+        }}
+        fn kill(consume c: Conn) -> i64 {{ c.close(); 5 }}
+        fn use_it(c: Conn, n: i64) -> i64 {{ n }}
+        fn main() {{
+            var c = unsafe {{ open() }};
+            let f = use_it;
+            {call}
+        }}
+    "#
+        )
+    };
+    for call in [
+        "let _ = unsafe { slow(c, kill(c)) };",
+        "let _ = unsafe { slow(c, { c = unsafe { open() }; 5 }) }; c.close();",
+        "println(use_it(c, kill(c)));",
+        "println(use_it(c: c, n: { c.close(); 5 }));",
+        "println(f(c, kill(c)));",
+        "println(c.read(kill(c)));",
+    ] {
+        let result = check_source(&source(call));
+        assert_eq!(result.errors.len(), 1, "{call}: {:?}", result.errors);
+        let error = &result.errors[0];
+        assert_eq!(error.kind, TypeErrorKind::OwnMutateBorrowed, "{error:?}");
+        assert!(error.message.contains("earlier argument"), "{error:?}");
+    }
+    for call in [
+        "println(use_it(c, use_it(c, 5))); c.close();",
+        "println(use_it(c, { let c = unsafe { open() }; kill(c) })); c.close();",
+        "println(use_it(n: { c = unsafe { open() }; 5 }, c: c)); c.close();",
+    ] {
+        let result = check_source(&source(call));
+        assert!(result.errors.is_empty(), "{call}: {:?}", result.errors);
+    }
+}

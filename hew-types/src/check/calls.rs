@@ -630,6 +630,7 @@ impl Checker {
             .zip(&sig.params)
             .map(|(name, param)| format!("`{name}: {}`", param.ty.user_facing()))
             .collect();
+        let prepared_depth = self.prepared_inputs.len();
         let mut written = vec![false; sig.params.len()];
         let mut slots = Vec::with_capacity(args.len());
         for arg in args {
@@ -674,6 +675,7 @@ impl Checker {
             }
             slots.push(slot);
         }
+        self.prepared_inputs.truncate(prepared_depth);
         if refused {
             return Ty::Error;
         }
@@ -1024,6 +1026,7 @@ impl Checker {
             }
         }
 
+        let prepared_depth = self.prepared_inputs.len();
         let enclosing_projections = self.deferred_argument_projections.replace(Vec::new());
         match arg_application {
             SignatureArgApplication::PositionalOnly { arity_context }
@@ -1093,6 +1096,7 @@ impl Checker {
             }
         }
 
+        self.prepared_inputs.truncate(prepared_depth);
         self.finish_argument_projection_checks();
         self.deferred_argument_projections = enclosing_projections;
 
@@ -3687,6 +3691,7 @@ impl Checker {
                     self.synthesize_call_arguments(args);
                     return *ret;
                 }
+                let prepared_depth = self.prepared_inputs.len();
                 self.check_arity(args, params.len(), "this function", span);
                 for (i, arg) in args.iter().enumerate() {
                     if let Some(param) = params.get(i) {
@@ -3695,6 +3700,7 @@ impl Checker {
                         self.record_argument_consumption(param.ownership, expr, sp);
                     }
                 }
+                self.prepared_inputs.truncate(prepared_depth);
                 self.reject_interceptor_return(&ret, span);
                 self.check_callable_receiver(func_ty, func);
                 *ret

@@ -968,7 +968,7 @@ impl Checker {
         path: &[String],
         span: &Span,
     ) {
-        if self.reject_prepared_task_access(root, path, span, TypeErrorKind::OwnMutateBorrowed) {
+        if self.reject_prepared_input_change(root, path, span, TypeErrorKind::OwnMutateBorrowed) {
             return;
         }
         if self.is_current_closure_capture(root) {
@@ -1120,6 +1120,30 @@ impl Checker {
         }
     }
 
+    /// Lowering can snapshot a cloneable argument before evaluating the next
+    /// one. An affine place, including a receiver, must stay live until invocation.
+    pub(super) fn prepare_argument_loan(&mut self, expr: &Expr, span: &Span) -> bool {
+        let Some((root, path)) = self.expr_place(expr) else {
+            return false;
+        };
+        let key = super::SpanKey::in_module(span, self.current_module_idx);
+        if let Some(binding) = self.env.lookup_ref(root) {
+            if self
+                .expr_types
+                .get(&key)
+                .is_some_and(|ty| self.place_read_transfers_ownership(&self.subst.resolve(ty)))
+            {
+                self.prepared_inputs.push(super::types::PreparedInput {
+                    binding: binding.id,
+                    path,
+                    span: span.clone(),
+                    access: super::types::PreparedAccess::Argument,
+                });
+            }
+        }
+        true
+    }
+
     pub(super) fn record_argument_consumption(
         &mut self,
         ownership: crate::ParameterOwnership,
@@ -1127,7 +1151,7 @@ impl Checker {
         span: &Span,
     ) {
         if ownership != crate::ParameterOwnership::Consume {
-            if self.expr_place(expr).is_none() && !self.reads_affine_loan(expr, span) {
+            if !self.prepare_argument_loan(expr, span) && !self.reads_affine_loan(expr, span) {
                 let key = super::SpanKey::in_module(span, self.current_module_idx);
                 if let Some(ty) = self.expr_types.get(&key).cloned() {
                     self.record_expression_cleanup_effect(expr, span, &ty);
@@ -1175,7 +1199,7 @@ impl Checker {
                 }))
     }
 
-    pub(super) fn reject_prepared_task_access(
+    pub(super) fn reject_prepared_input_change(
         &mut self,
         root: hew_parser::ast::Ident,
         path: &[String],
@@ -1197,12 +1221,12 @@ impl Checker {
             return false;
         };
         let origin = self
-            .prepared_select_inputs
+            .prepared_inputs
             .iter()
             .find(|loan| {
                 loan.binding == binding.id
                     && (path.starts_with(&loan.path) || loan.path.starts_with(path))
-                    && (!read || loan.access == super::types::PreparedSelectAccess::Exclusive)
+                    && (!read || loan.access == super::types::PreparedAccess::Exclusive)
             })
             .map(|loan| (loan.span.clone(), loan.access));
         let Some((origin, access)) = origin else {
@@ -1211,7 +1235,12 @@ impl Checker {
         self.report_error_with_note(
             kind,
             span,
-            if access == super::types::PreparedSelectAccess::Task {
+            if access == super::types::PreparedAccess::Argument {
+                format!(
+                    "cannot move or change `{}` while an earlier argument borrows it",
+                    Self::render_place(root, path)
+                )
+            } else if access == super::types::PreparedAccess::Task {
                 format!(
                     "cannot change prepared task `{}` while other selection sources are evaluated",
                     Self::render_place(root, path)
@@ -1220,7 +1249,7 @@ impl Checker {
                 format!(
                     "cannot access `{}` while a prepared call holds an {} loan",
                     Self::render_place(root, path),
-                    if access == super::types::PreparedSelectAccess::Exclusive {
+                    if access == super::types::PreparedAccess::Exclusive {
                         "exclusive"
                     } else {
                         "input"
@@ -1228,7 +1257,9 @@ impl Checker {
                 )
             },
             &origin,
-            if access == super::types::PreparedSelectAccess::Task {
+            if access == super::types::PreparedAccess::Argument {
+                "this borrow must remain valid until the call returns".into()
+            } else if access == super::types::PreparedAccess::Task {
                 "selection borrows this task until its winning branch is chosen".into()
             } else {
                 "the prepared call retains this loan until cancellation and cleanup finish".into()

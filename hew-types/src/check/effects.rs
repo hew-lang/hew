@@ -659,17 +659,16 @@ impl Checker {
         let Some(binding) = self.env.lookup_ref(root) else {
             return;
         };
-        self.prepared_select_inputs
-            .push(super::types::PreparedSelectInput {
-                binding: binding.id,
-                path,
-                span: span.clone(),
-                access: if exclusive {
-                    super::types::PreparedSelectAccess::Exclusive
-                } else {
-                    super::types::PreparedSelectAccess::Shared
-                },
-            });
+        self.prepared_inputs.push(super::types::PreparedInput {
+            binding: binding.id,
+            path,
+            span: span.clone(),
+            access: if exclusive {
+                super::types::PreparedAccess::Exclusive
+            } else {
+                super::types::PreparedAccess::Shared
+            },
+        });
     }
 
     pub(super) fn check_select_call_transfer_typed(

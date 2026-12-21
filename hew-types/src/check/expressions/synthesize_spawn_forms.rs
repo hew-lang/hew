@@ -750,7 +750,7 @@ impl Checker {
             );
             return Ty::Error;
         }
-        let prepared_depth = self.prepared_select_inputs.len();
+        let prepared_depth = self.prepared_inputs.len();
         // Only the BODIES of a select are alternatives. Every arm's source is
         // prepared before dispatch chooses a winner — all the asks are issued,
         // all the receivers polled — so the sources run on one execution, in
@@ -765,13 +765,12 @@ impl Checker {
             if matches!(source, Some(super::CheckedSelectSource::TaskAwait { .. })) {
                 if let Some((root, path)) = self.expr_place(&arm.source.0) {
                     if let Some(binding) = self.env.lookup_ref(root) {
-                        self.prepared_select_inputs
-                            .push(super::types::PreparedSelectInput {
-                                binding: binding.id,
-                                path: path.clone(),
-                                span: arm.source.1.clone(),
-                                access: super::types::PreparedSelectAccess::Task,
-                            });
+                        self.prepared_inputs.push(super::types::PreparedInput {
+                            binding: binding.id,
+                            path: path.clone(),
+                            span: arm.source.1.clone(),
+                            access: super::types::PreparedAccess::Task,
+                        });
                     }
                     // A timer win leaves a whole-task arm's task running; the
                     // scope-exit lint reports it if nothing else joins it.
@@ -791,7 +790,7 @@ impl Checker {
         if let Some(tc) = timeout {
             self.check_against(&tc.duration.0, &tc.duration.1, &Ty::Duration);
         }
-        self.prepared_select_inputs.truncate(prepared_depth);
+        self.prepared_inputs.truncate(prepared_depth);
 
         let resolved_expected = expected.map(|ty| self.subst.resolve(ty));
         let mut result_ty: Option<Ty> = match &resolved_expected {

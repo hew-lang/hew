@@ -2029,6 +2029,10 @@ impl Checker {
                             self.actor_member(*head, method, crate::DeclarationKind::ActorReceive)
                         })
                         .flatten();
+                    let prepared_depth = self.prepared_inputs.len();
+                    if !sig.consumes_receiver && !args.is_empty() {
+                        self.prepare_argument_loan(&receiver.0, &receiver.1);
+                    }
                     let applied_sig = self.apply_instantiated_call_signature_with_assoc(
                         &sig,
                         explicit_type_args,
@@ -2049,6 +2053,7 @@ impl Checker {
                             ),
                         }),
                     );
+                    self.prepared_inputs.truncate(prepared_depth);
                     // Actor receive-method dispatch on a bare actor-typed
                     // receiver — e.g. an actor field holding a reference
                     // (`let out: W; out.put(arg)`) or a `let target: Printer`
@@ -2207,7 +2212,13 @@ impl Checker {
                             self.method_call_discharges_receiver
                                 .insert(SpanKey::in_module(span, self.current_module_idx));
                             if let Expr::Ident(receiver_name) = &receiver.0 {
-                                if self.tracks_place_transfer(*receiver_name, &[]) {
+                                if !self.reject_prepared_input_change(
+                                    *receiver_name,
+                                    &[],
+                                    &receiver.1,
+                                    TypeErrorKind::OwnMutateBorrowed,
+                                ) && self.tracks_place_transfer(*receiver_name, &[])
+                                {
                                     self.env.note_use(
                                         *receiver_name,
                                         &[],
@@ -2674,9 +2685,12 @@ impl Checker {
                             effect: layout_slot.effect,
                         },
                     );
+                    let prepared_depth = self.prepared_inputs.len();
                     if application.consumes_receiver {
                         *receiver_transfer_recorded = true;
                         self.record_value_transfer(&receiver.0, &receiver.1);
+                    } else if !args.is_empty() {
+                        self.prepare_argument_loan(&receiver.0, &receiver.1);
                     }
                     let applied_sig = self.apply_instantiated_call_signature_with_assoc(
                         &application,
@@ -2692,6 +2706,7 @@ impl Checker {
                         // impl is selected at run time, so there is nothing to discharge here.
                         None,
                     );
+                    self.prepared_inputs.truncate(prepared_depth);
                     applied_sig.return_type
                 } else {
                     for arg in args {

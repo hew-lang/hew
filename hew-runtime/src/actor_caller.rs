@@ -239,6 +239,49 @@ mod tests {
     use super::*;
     use crate::execution_context::{HewExecutionContext, TestExecutionContext};
 
+    /// A worker may drain several deliveries in a single activation. The
+    /// second dispatch must not inherit the first handler's stage.
+    #[test]
+    fn delivery_stage_ends_between_messages_in_one_activation() {
+        unsafe extern "C-unwind" fn dispatch(
+            _context: *mut HewExecutionContext,
+            state: *mut std::ffi::c_void,
+            _message: i32,
+            _data: *mut std::ffi::c_void,
+            _size: usize,
+            _borrow_mode: i32,
+        ) -> *mut std::ffi::c_void {
+            // SAFETY: the fixture owns the vector for both dispatches.
+            let seen = unsafe { &mut *state.cast::<Vec<Option<DeliveryStage>>>() };
+            seen.push(current_stage());
+            hew_call_set_stage(2);
+            std::ptr::null_mut()
+        }
+
+        let _guard = crate::runtime_test_guard();
+        let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let mut seen = Vec::<Option<DeliveryStage>>::new();
+        let mut actor = crate::test_actor::stub_actor();
+        actor.native = Some(crate::actor_native::NativeActor::default());
+        actor.dispatch = Some(dispatch);
+        actor.state = (&raw mut seen).cast();
+        actor.state_size = size_of_val(&seen);
+        // SAFETY: one synchronous activation owns both messages and the state.
+        unsafe {
+            let mailbox = crate::mailbox::hew_mailbox_new();
+            actor.mailbox = mailbox.cast();
+            for id in [1, 2] {
+                assert_eq!(
+                    crate::mailbox::hew_mailbox_send(mailbox, id, std::ptr::null_mut(), 0),
+                    0
+                );
+            }
+            crate::scheduler::activate_actor_for_test(&raw mut actor);
+            crate::mailbox::hew_mailbox_free(mailbox);
+        }
+        assert_eq!(seen, [None, None]);
+    }
+
     #[test]
     fn primary_fault_retains_stage_before_cleanup_and_construction() {
         let _guard = crate::runtime_test_guard();

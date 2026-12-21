@@ -512,10 +512,21 @@ struct DispatchTurn<'a>(&'a HewActor);
 impl Drop for DispatchTurn<'_> {
     fn drop(&mut self) {
         if !crate::coro_exec::has_live_parked_cont(self.0) {
-            if let Some(native) = &self.0.native {
+            self.0.turn().set_dispatch(DispatchKind::Idle);
+        }
+    }
+}
+
+/// One activation can drain several messages. Only a parked delivery
+/// carries its stage into the next activation.
+struct DeliveryGuard<'a>(&'a HewActor);
+
+impl Drop for DeliveryGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(native) = &self.0.native {
+            if !crate::coro_exec::has_live_parked_cont(self.0) {
                 native.turn.delivery.set(None);
             }
-            self.0.turn().set_dispatch(DispatchKind::Idle);
         }
     }
 }
@@ -606,6 +617,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
     // A live parked continuation means this activation is a resume rather
     // than a fresh dispatch.
     if crate::coro_exec::has_live_parked_cont(a) {
+        let _delivery = DeliveryGuard(a);
         // Out-of-band stop, checked before the resume so a stopping actor never
         // runs more user code. The loop-top check below is not reached here.
         // SAFETY: mailbox pointer is valid for the lifetime of the actor.
@@ -773,6 +785,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 // SAFETY: this worker owns the live envelope. Borrow only the
                 // timer, since the node itself is embedded in the envelope.
                 let timer = unsafe { (*msg_ref.envelope).timer.take() };
+                let _delivery = DeliveryGuard(a);
                 a.turn().set_dispatch(match timer.as_deref() {
                     Some(crate::timer_actor::TimerDelivery::Periodic(_)) => DispatchKind::Periodic,
                     _ => DispatchKind::Ordinary,

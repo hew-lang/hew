@@ -7860,6 +7860,9 @@ fn native_send_wait_retry_preserves_translated_interface_slot() {
     );
 
     hew_actor_handle_release(iface);
+    crate::actor_native::hew_actor_stop_native(actor);
+    run_queued(&sched);
     hew_actor_handle_release(actor);
+    assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
     drop(sched);
 }

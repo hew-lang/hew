@@ -1,0 +1,28 @@
+type Label {
+    text: string;
+}
+
+impl Add for Label {
+    fn add(self, other: Label) -> Label {
+        if other.text == "" {
+            panic("empty");
+        }
+        self
+    }
+}
+
+fn main() {
+    var xs = [Label { text: "first".to_upper() }];
+    let alias = xs;
+    let delta = Label { text: "second" };
+    xs[0] += delta;
+    assert(xs[0].text == "FIRST");
+    let failed = scope {
+        xs[0] += Label { text: "" };
+        false
+    } handle _ { true };
+    assert(failed);
+    assert(xs[0].text == "FIRST");
+    assert(alias[0].text == "FIRST");
+    println("owning add verified");
+}

@@ -104,8 +104,8 @@ impl Builder<'_, '_> {
         } else {
             (left, right, [0, 1])
         };
-        // A prefix is already evaluated. Start its call loan only after
-        // the right operand succeeds, so a fault there can restore the slot.
+        // A prefix is already evaluated. Prepare its loan or owning copy
+        // after the right operand succeeds, keeping the slot recoverable.
         if prefix.is_some() {
             order.reverse();
         }

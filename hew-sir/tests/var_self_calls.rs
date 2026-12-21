@@ -1278,3 +1278,92 @@ fn a_receiver_field_a_recovered_scope_leaves_unsettled_notes_the_handle_block() 
     assert_eq!(refused, "consume_conn(self.conn)");
     assert_eq!(labelled.as_deref(), Some("{ -1 }"));
 }
+
+#[test]
+fn nested_indexed_pop_refills_both_slots_before_fault_cleanup() {
+    use hew_types::{runtime_call::VecValueOp, RuntimeCallFamily};
+
+    let module = lower(include_str!(
+        "../../tests/core-acceptance/cases/indexed-nested-compound.hew"
+    ));
+    let (function, unwind) = module
+        .functions
+        .iter()
+        .find_map(|function| {
+            function
+                .blocks
+                .iter()
+                .find_map(|block| match &block.terminator {
+                    SemTerminator::RtCall {
+                        family: RuntimeCallFamily::Vector(VecValueOp::Pop),
+                        unwind: CallUnwind::Cleanup(edge),
+                        ..
+                    } => Some((function, edge.target)),
+                    _ => None,
+                })
+        })
+        .expect("pop must have a failure edge");
+    let refills = cleanup_region(function, unwind)
+        .into_iter()
+        .filter(|block| {
+            matches!(
+                block.terminator,
+                SemTerminator::RtCall {
+                    family: RuntimeCallFamily::Vector(VecValueOp::RefillSlot),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(refills, 2, "{}", hew_sir::dump_sir(&module));
+}
+
+#[test]
+fn indexed_add_keeps_the_original_live_across_an_inferred_consuming_call() {
+    let mut module = lower(include_str!(
+        "../../tests/core-acceptance/cases/indexed-consuming-add.hew"
+    ));
+    let add = module
+        .callables
+        .iter()
+        .find(|c| module.defs.name(c.declaration).to_string() == "add")
+        .expect("Add implementation");
+    assert_eq!(
+        add.signature.params[0].passing,
+        hew_sir::SemParamPassing::Consume
+    );
+    let main = module
+        .functions
+        .iter_mut()
+        .find(|f| module.defs.path(f.declaration) == "main")
+        .unwrap();
+    assert_eq!(
+        main.blocks
+            .iter()
+            .filter(
+                |b| matches!(b.terminator, SemTerminator::Call { callee, .. } if callee == add.id)
+            )
+            .count(),
+        2
+    );
+
+    // Recreate the bad transfer. Recovery must never refill from a moved owner.
+    let copy = main
+        .blocks
+        .iter_mut()
+        .flat_map(hew_sir::SemBlock::operations_mut)
+        .find(|op| {
+            matches!(op.kind, SemOpKind::CopyValue { .. })
+                && op.results[0].ty == add.signature.params[0].ty
+        })
+        .expect("the consuming call needs an independent Label");
+    let SemOpKind::CopyValue { source } = &copy.kind else {
+        unreachable!()
+    };
+    let original = source.value;
+    copy.kind = SemOpKind::Move {
+        source: source.clone(),
+    };
+    let errors = verify_module(&module);
+    assert!(errors.iter().any(|error| matches!(error.kind, hew_sir::SirDiagnosticKind::OwnershipLifetime { value, .. } if value == original)), "{errors:?}");
+}

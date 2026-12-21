@@ -164,7 +164,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             failure_exit: false,
             deferred_initialized: BTreeSet::new(),
             seats: super::deferred::SeatState::default(),
-            slot_recovery: None,
+            slot_recovery: Vec::new(),
             indexed_receiver_loans: HashMap::new(),
             scope_parks: BTreeMap::new(),
             stream_sink,

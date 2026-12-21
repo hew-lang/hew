@@ -2207,7 +2207,7 @@ struct ControlState {
     drain: Drain,
     deferred_initialized: BTreeSet<PlaceId>,
     seats: deferred::SeatState,
-    slot_recovery: Option<(ValueId, writable::Writeback)>,
+    slot_recovery: Vec<(ValueId, writable::Writeback)>,
 }
 
 /// Whether a scope drain is being emitted, and whether a fault may already be
@@ -2465,9 +2465,9 @@ struct Builder<'hir, 'service> {
     /// The actor-state fields, receiver fields and locals this path may
     /// have emptied or a fault path left unsettled.
     seats: deferred::SeatState,
-    /// Current value and open ancestors while checking a deeper projection
-    /// or computing a compound replacement. The root is unavailable until refill.
-    slot_recovery: Option<(ValueId, writable::Writeback)>,
+    /// Each active indexed update holds its leaf and open ancestors until
+    /// refill. A fault restores nested updates from the innermost out.
+    slot_recovery: Vec<(ValueId, writable::Writeback)>,
     /// Ending the exclusive receiver loan, after the invocation has drained,
     /// returns its owner through these indexed slots on every outgoing path.
     indexed_receiver_loans: HashMap<ValueId, (ValueId, writable::Writeback)>,

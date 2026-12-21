@@ -1,0 +1,11 @@
+[[case]]
+id = "indexed-consuming-add"
+intent = "An inferred owning Add receiver returns itself on success and preserves the original indexed record on fault."
+source = "cases/indexed-consuming-add.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi"]
+
+[case.expected]
+stdout = "owning add verified\n"
+exit = 0

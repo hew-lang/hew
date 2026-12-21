@@ -195,7 +195,6 @@ fn mailbox_fields_are_keyed_and_order_independent() {
         "{ capacity: 1; waiters: -1; }",
         "{ capacity: 1; waiters: 2147483648; }",
         "{ capacity: 1; limit: 3; }",
-        "{ capacity: 1; overflow: coalesce(id); fallback: block; }",
         "{ capacity: 1; overflow: block; fallback: drop_new; }",
     ] {
         let parsed = parse(&format!("actor A {{ mailbox {clause} }}"));
@@ -206,6 +205,22 @@ fn mailbox_fields_are_keyed_and_order_independent() {
                 .any(|err| err.severity == Severity::Error),
             "{clause}"
         );
+    }
+}
+
+#[test]
+fn unknown_mailbox_policies_point_to_the_name() {
+    for (clause, name) in [
+        ("overflow: discard;", "discard"),
+        ("overflow: coalesce(id); fallback: block;", "block"),
+    ] {
+        let source = format!("actor A {{ mailbox {{ capacity: 1; {clause} }} }}");
+        let parsed = parse(&source);
+        let [error] = parsed.errors.as_slice() else {
+            panic!("{clause}: {:?}", parsed.errors);
+        };
+        assert_eq!(error.severity, Severity::Error);
+        assert_eq!(&source[error.span.clone()], name);
     }
 }
 

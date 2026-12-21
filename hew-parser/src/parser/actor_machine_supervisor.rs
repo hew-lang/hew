@@ -475,6 +475,7 @@ impl Parser<'_> {
             return None;
         };
         let name = *name;
+        let span = self.peek_span();
         self.advance_contextual_keyword();
         Some(match name {
             "drop_new" => OverflowPolicy::DropNew,
@@ -491,8 +492,9 @@ impl Parser<'_> {
                 }
             }
             _ => {
-                self.error_with_hint(
+                self.error_at_with_hint(
                     format!("unknown overflow policy '{name}'"),
+                    span,
                     "valid policies: drop_new, drop_old, block, fail, coalesce(key)",
                 );
                 return None;
@@ -506,14 +508,16 @@ impl Parser<'_> {
             return None;
         };
         let name = *name;
+        let span = self.peek_span();
         self.advance_contextual_keyword();
         match name {
             "drop_new" => Some(OverflowFallback::DropNew),
             "drop_old" => Some(OverflowFallback::DropOld),
             "fail" => Some(OverflowFallback::Fail),
             _ => {
-                self.error_with_hint(
+                self.error_at_with_hint(
                     format!("unknown fallback policy '{name}'"),
+                    span,
                     "valid fallbacks: drop_new, drop_old, fail",
                 );
                 None

@@ -662,6 +662,27 @@ impl Checker {
         Ty::Error
     }
 
+    fn reject_main_mailbox_call(
+        &mut self,
+        head: &ResolvedDottedTypeHead,
+        method: &str,
+        span: &Span,
+    ) -> bool {
+        if head.canonical_type != "std.builtins.Mailbox"
+            || self.in_lambda_actor_body
+            || self.checking_declaration.is_none()
+            || self.checking_declaration != self.entry_function()
+        {
+            return false;
+        }
+        self.report_error(
+            TypeErrorKind::ActorContextRequired,
+            span,
+            format!("`Mailbox.{method}` requires an actor context"),
+        );
+        true
+    }
+
     fn dispatch_static_type_member(
         &mut self,
         head: &ResolvedDottedTypeHead,
@@ -670,16 +691,7 @@ impl Checker {
         expected: Option<&Ty>,
         span: &Span,
     ) -> Option<Ty> {
-        if head.canonical_type == "std.builtins.Mailbox"
-            && !self.in_lambda_actor_body
-            && self.checking_declaration.is_some()
-            && self.checking_declaration == self.entry_function()
-        {
-            self.report_error(
-                TypeErrorKind::ActorContextRequired,
-                span,
-                format!("`Mailbox.{method}` requires an actor context"),
-            );
+        if self.reject_main_mailbox_call(head, method, span) {
             self.synthesize_call_arguments(args);
             return Some(Ty::Error);
         }
@@ -703,10 +715,7 @@ impl Checker {
                 {
                     return Some(result);
                 }
-                for arg in args {
-                    let (expr, arg_span) = arg.expr();
-                    self.synthesize(expr, arg_span);
-                }
+                self.synthesize_call_arguments(args);
                 self.report_ambiguous_method(&receiver, method, &traits, span);
                 return Some(Ty::Error);
             }

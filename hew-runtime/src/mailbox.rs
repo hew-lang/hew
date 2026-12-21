@@ -1782,8 +1782,10 @@ impl HewMailbox {
 
     fn limits(&self) -> (u32, u32) {
         let word = self.limits.load(Ordering::Acquire);
-        // The low word is a separate field.
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the low word is the independent waiter limit"
+        )]
         ((word >> 32) as u32, word as u32)
     }
 

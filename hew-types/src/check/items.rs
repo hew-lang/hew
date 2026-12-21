@@ -46,18 +46,29 @@ enum SupervisorBounds {
 }
 
 impl Checker {
-    fn check_mailbox_bounds(&mut self, ad: &ActorDecl, identity: &str) {
+    fn construction_fields(&mut self, ad: &ActorDecl, identity: &str) -> Vec<String> {
+        let deferred = self
+            .actor_deferred_fields
+            .get(identity)
+            .cloned()
+            .unwrap_or_default();
+        for field in &ad.fields {
+            if deferred.iter().any(|key| key == field.name.name.as_str()) {
+                self.actor_deferred_field_decls
+                    .insert(SpanKey::in_module(&field.ty.1, self.current_module_idx));
+            }
+        }
+        self.check_mailbox_bounds(ad, identity, &deferred);
+        deferred
+    }
+
+    fn check_mailbox_bounds(&mut self, ad: &ActorDecl, identity: &str, deferred: &[String]) {
         let Some(MailboxDecl::Bounded {
             capacity, waiters, ..
         }) = &ad.mailbox
         else {
             return;
         };
-        let deferred = self
-            .actor_deferred_fields
-            .get(identity)
-            .cloned()
-            .unwrap_or_default();
         self.env.push_scope();
         for (name, annotation, span, visible) in
             ad.mailbox_inputs(|f| deferred.iter().any(|key| key == f.name.name.as_str()))
@@ -1716,25 +1727,11 @@ impl Checker {
                 .unwrap_or_default();
             self.current_type_param_bounds.push(bounds);
         }
-        self.check_mailbox_bounds(ad, &identity);
+        let deferred_fields = self.construction_fields(ad, &identity);
         let previous_self = self
             .current_self_type
             .replace((identity.clone(), actor_ty.clone()));
         let prev_actor_type = self.current_actor_type.replace(actor_ty);
-        let deferred_fields = self
-            .actor_deferred_fields
-            .get(&identity)
-            .cloned()
-            .unwrap_or_default();
-        for field in &ad.fields {
-            if deferred_fields
-                .iter()
-                .any(|deferred| deferred == field.name.name.as_str())
-            {
-                self.actor_deferred_field_decls
-                    .insert(SpanKey::in_module(&field.ty.1, self.current_module_idx));
-            }
-        }
         let prev_consumed_state = std::mem::take(&mut self.actor_consumed_state);
         let prev_actor_fields = std::mem::replace(
             &mut self.current_actor_fields,

@@ -2370,11 +2370,11 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_actor_mailbox(&mut self, decl: &ActorDecl) {
+        use crate::ast::{MailboxField, OverflowFallback};
         let Some(mailbox) = &decl.mailbox else {
             return;
         };
         self.write_indent();
-        use crate::ast::{MailboxField, OverflowFallback};
         let MailboxDecl::Bounded {
             capacity,
             waiters,
@@ -2416,11 +2416,14 @@ impl<'a> Formatter<'a> {
                 }
                 MailboxField::Waiters => {
                     self.write("waiters: ");
-                    self.format_expr(waiters.as_ref().expect("written waiters"));
+                    if let Some(expr) = waiters {
+                        self.format_expr(expr);
+                    }
                 }
                 MailboxField::Overflow => {
                     self.write("overflow: ");
-                    match overflow.as_ref().expect("written overflow") {
+                    let Some(policy) = overflow else { return };
+                    match policy {
                         OverflowPolicy::DropNew => self.write("drop_new"),
                         OverflowPolicy::DropOld => self.write("drop_old"),
                         OverflowPolicy::Block => self.write("block"),
@@ -4593,6 +4596,15 @@ impl<'a> Formatter<'a> {
             Stmt::Expression(expr) => {
                 self.write_indent();
                 self.format_expr(expr);
+                if matches!(expr.0, Expr::SpawnLambdaActor { .. })
+                    && !matches!(
+                        self.tokens.get(self.token_at_or_after(expr.1.end)),
+                        Some((hew_lexer::Token::Semicolon, _))
+                    )
+                {
+                    self.write("\n");
+                    return;
+                }
                 self.write_token(";\n", |t| matches!(t, hew_lexer::Token::Semicolon));
             }
             Stmt::Defer {

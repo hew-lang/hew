@@ -459,7 +459,7 @@ fn node_lifecycle_start_stop() {
 }
 
 #[test]
-fn local_registry_register_and_lookup() {
+fn local_registry_publish_and_lookup() {
     let _guard = crate::runtime_test_guard();
 
     crate::registry::hew_registry_clear();
@@ -477,16 +477,13 @@ fn local_registry_register_and_lookup() {
         assert_eq!(hew_node_start(node.as_ptr()), 0);
         let actor = spawn_remote_test_actor(noop_dispatch);
         let actor_id = (*actor).id;
-        assert_eq!(
-            hew_node_register(node.as_ptr(), actor_name.as_ptr(), actor_id),
-            0
-        );
+        let publication = publish_actor(&actor_name, actor);
         assert_eq!(
             lookup_exact(node.as_ptr(), actor_name.as_ptr()),
             local_actor_location(&*node.as_ptr(), actor_id)
         );
         assert_eq!(lookup_exact(node.as_ptr(), missing_name.as_ptr()), None);
-        assert_eq!(hew_node_unregister(node.as_ptr(), actor_name.as_ptr()), 0);
+        drop(publication);
         assert_eq!(crate::actor::hew_actor_free(actor), 0);
         assert_eq!(hew_node_stop(node.as_ptr()), 0);
     }
@@ -516,10 +513,7 @@ fn actor_free_unregisters_named_actor_and_emits_gossip_remove() {
         let actor_id = (*actor).id;
         assert_eq!(crate::pid::hew_pid_node(actor_id), 103);
 
-        assert_eq!(
-            hew_node_register(node.as_ptr(), actor_name.as_ptr(), actor_id),
-            0
-        );
+        let _publication = publish_actor(&actor_name, actor);
         assert_eq!(
             lookup_exact(node.as_ptr(), actor_name.as_ptr()),
             local_actor_location(&*node.as_ptr(), actor_id)
@@ -566,10 +560,7 @@ fn node_stop_unregisters_local_names() {
         let actor_id = (*actor).id;
         assert_eq!(crate::pid::hew_pid_node(actor_id), 104);
 
-        assert_eq!(
-            hew_node_register(node.as_ptr(), actor_name.as_ptr(), actor_id),
-            0
-        );
+        let _publication = publish_actor(&actor_name, actor);
         assert_eq!(
             lookup_exact(node.as_ptr(), actor_name.as_ptr()),
             local_actor_location(&*node.as_ptr(), actor_id)
@@ -590,7 +581,8 @@ fn two_node_connect_and_handshake() {
 
     crate::registry::hew_registry_clear();
 
-    let (node1, _node1_port, node2, node2_port) = start_authorized_tcp_pair(201, 202);
+    // The first node started owns the process publication index.
+    let (node2, node2_port, node1, _node1_port) = start_authorized_tcp_pair(202, 201);
 
     let connect_addr = CString::new(format!("127.0.0.1:{node2_port}")).expect("valid connect addr");
     // SAFETY: node pointer and connect_addr are valid for this call.
@@ -601,12 +593,10 @@ fn two_node_connect_and_handshake() {
     let actor = spawn_remote_test_actor(noop_dispatch);
     // SAFETY: the allocation remains live until cleanup below.
     let actor_id = unsafe { (*actor).id };
+    // SAFETY: the actor stays live through publication.
+    let _publication = unsafe { publish_actor(&actor_name, actor) };
     // SAFETY: pointers are valid in this scope.
     unsafe {
-        assert_eq!(
-            hew_node_register(node2.as_ptr(), actor_name.as_ptr(), actor_id),
-            0
-        );
         assert_eq!(
             lookup_exact(node2.as_ptr(), actor_name.as_ptr()),
             local_actor_location(&*node2.as_ptr(), actor_id)
@@ -672,7 +662,7 @@ fn departure_prunes_exact_session_and_preserves_rejoined_names() {
 }
 
 #[test]
-fn test_node_unregister() {
+fn publication_close_withdraws_location() {
     // `hew_node_new` records the node in the runtime-owned node slot, which
     // resolves through `rt_current()` and fails closed when no runtime is
     // installed; the guard installs the worker-less default runtime.
@@ -682,16 +672,20 @@ fn test_node_unregister() {
     let node = unsafe { hew_node_new(50, c"127.0.0.1:0".as_ptr()) };
     assert!(!node.is_null());
     // SAFETY: test owns this stopped node.
-    unsafe { install_test_auth(node, 50) };
+    unsafe {
+        install_test_auth(node, 50);
+        assert_eq!(hew_node_start(node), 0);
+    }
     let name = c"test_unreg_actor";
     crate::pid::hew_pid_set_local_node(50);
     let actor = spawn_remote_test_actor(noop_dispatch);
     // SAFETY: the allocation remains live through every registration.
     let actor_id = unsafe { (*actor).id };
 
-    // SAFETY: node is a valid pointer; name is a valid C string literal.
+    // SAFETY: the actor stays live through publication.
+    let publication = unsafe { publish_actor(name, actor) };
+    // SAFETY: node and name are live.
     unsafe {
-        assert_eq!(hew_node_register(node, name.as_ptr(), actor_id), 0);
         let mut found = HewLocation::default();
         assert_eq!(
             hew_node_lookup_location(node, name.as_ptr(), &raw mut found),
@@ -705,21 +699,8 @@ fn test_node_unregister() {
 
     // SAFETY: node is a valid pointer; name is a valid C string literal.
     unsafe {
-        assert_eq!(hew_node_unregister(node, name.as_ptr()), 0);
+        drop(publication);
         assert_eq!(lookup_exact(node, name.as_ptr()), None);
-    }
-
-    // Idempotent
-    // SAFETY: node is a valid pointer; name is a valid C string literal.
-    unsafe {
-        assert_eq!(hew_node_unregister(node, name.as_ptr()), 0);
-    }
-
-    // Null safety
-    // SAFETY: Testing null pointer handling; function returns -1.
-    unsafe {
-        assert_eq!(hew_node_unregister(std::ptr::null_mut(), name.as_ptr()), -1);
-        assert_eq!(hew_node_unregister(node, std::ptr::null()), -1);
     }
 
     // SAFETY: node was allocated by hew_node_new above.
@@ -730,7 +711,7 @@ fn test_node_unregister() {
 }
 
 #[test]
-fn register_same_name_repoints_future_lookup() {
+fn publishing_same_name_repoints_future_lookup() {
     // `hew_node_new` records the node in the runtime-owned node slot, which
     // resolves through `rt_current()` and fails closed when no runtime is
     // installed; the guard installs the worker-less default runtime.
@@ -740,7 +721,10 @@ fn register_same_name_repoints_future_lookup() {
     let node = unsafe { hew_node_new(51, c"127.0.0.1:0".as_ptr()) };
     assert!(!node.is_null());
     // SAFETY: test owns this stopped node.
-    unsafe { install_test_auth(node, 51) };
+    unsafe {
+        install_test_auth(node, 51);
+        assert_eq!(hew_node_start(node), 0);
+    }
     let name = c"l18_primary";
     crate::pid::hew_pid_set_local_node(51);
     let (first, second) = (
@@ -748,17 +732,16 @@ fn register_same_name_repoints_future_lookup() {
         spawn_remote_test_actor(noop_dispatch),
     );
     // SAFETY: both allocations remain live through all name changes.
-    let (first_id, second_id) = unsafe { ((*first).id, (*second).id) };
+    let second_id = unsafe { (*second).id };
 
     // SAFETY: node is a valid pointer; name is a valid C string literal.
     unsafe {
-        assert_eq!(hew_node_register(node, name.as_ptr(), first_id), 0);
-        assert_eq!(
-            hew_node_register(node, name.as_ptr(), first_id),
-            0,
-            "registering the same location is idempotent"
-        );
-        assert_eq!(hew_node_register(node, name.as_ptr(), second_id), 0);
+        let old = publish_actor(name, first);
+        let duplicate = publish_actor(name, first);
+        drop(old);
+        assert!(lookup_exact(node, name.as_ptr()).is_some());
+        let publication = publish_actor(name, second);
+        drop(duplicate);
         let mut found = HewLocation::default();
         assert_eq!(
             hew_node_lookup_location(node, name.as_ptr(), &raw mut found),
@@ -768,15 +751,9 @@ fn register_same_name_repoints_future_lookup() {
             Location::try_from(found).unwrap(),
             local_actor_location(&*node, second_id).unwrap()
         );
-    }
-
-    // Distinct string still registers fine.
-    let other = c"l18_secondary";
-    // SAFETY: node is a valid pointer; name is a valid C string literal.
-    unsafe {
-        assert_eq!(hew_node_register(node, other.as_ptr(), second_id), 0);
-        assert_eq!(hew_node_unregister(node, name.as_ptr()), 0);
-        assert_eq!(hew_node_unregister(node, other.as_ptr()), 0);
+        let other = publish_actor(c"l18_secondary", second);
+        drop(publication);
+        drop(other);
         assert_eq!(crate::actor::hew_actor_free(first), 0);
         assert_eq!(crate::actor::hew_actor_free(second), 0);
         hew_node_free(node);
@@ -808,7 +785,7 @@ fn lookup_location_writes_output_only_on_success() {
 }
 
 #[test]
-fn unregister_keeps_issued_location_live_until_actor_death() {
+fn close_keeps_issued_location_live_until_actor_death() {
     let _guard = crate::runtime_test_guard();
 
     // SAFETY: bind address is a valid C string for the duration of the test.
@@ -821,13 +798,13 @@ fn unregister_keeps_issued_location_live_until_actor_death() {
         let actor = spawn_remote_test_actor(noop_dispatch);
         assert!(!actor.is_null());
         let name = c"issued_location_lifetime";
-        assert_eq!(hew_node_register(node, name.as_ptr(), (*actor).id), 0);
+        let publication = publish_actor(name, actor);
         let mut target = HewLocation::default();
         assert_eq!(
             hew_node_lookup_location(node, name.as_ptr(), &raw mut target),
             0
         );
-        assert_eq!(hew_node_unregister(node, name.as_ptr()), 0);
+        drop(publication);
         let exact = Location::try_from(target).unwrap();
         assert_eq!(
             routing::hew_routing_lookup_location((*node).routing_table, exact),
@@ -942,8 +919,8 @@ fn remote_lookup_via_registry_gossip() {
 }
 
 #[test]
-fn register_emits_gossip_event() {
-    // Verify that hew_node_register queues a gossip event in the cluster.
+fn publish_emits_gossip_event() {
+    // Verify that hew_node_publish queues a gossip event in the cluster.
     let _guard = crate::runtime_test_guard();
     crate::registry::hew_registry_clear();
 
@@ -958,8 +935,7 @@ fn register_emits_gossip_event() {
 
         let name = c"gossip_actor";
         let actor = spawn_remote_test_actor(noop_dispatch);
-        let pid = (*actor).id;
-        assert_eq!(hew_node_register(node.as_ptr(), name.as_ptr(), pid), 0);
+        let _publication = publish_actor(name, actor);
 
         // The cluster should have a pending registry gossip event.
         let n = &*node.as_ptr();

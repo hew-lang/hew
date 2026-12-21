@@ -276,7 +276,8 @@ pub(crate) fn actor_role_refusal_restarts(
     token: crate::lifetime::local_handles::HewLocalPidId,
     refused: Option<ActorIncarnation>,
 ) -> bool {
-    refusal_restarts(actor_role_ruling(token), refused)
+    crate::lifetime::local_handles::admitted_actor(token)
+        .is_some_and(|target| refusal_restarts(actor_role_ruling(target), refused))
 }
 
 fn refusal_restarts(
@@ -1203,9 +1204,12 @@ pub unsafe extern "C" fn hew_actor_restart_wait_new(
     token: crate::lifetime::local_handles::HewLocalPidId,
     waker: *const crate::wake::HewWaker,
 ) -> *mut HewNativeRestartWait {
-    use crate::lifetime::local_handles::{current_actor_role_owner_slot, HewLocalPidId};
-    let (owner, slot) =
-        current_actor_role_owner_slot(token).unwrap_or((HewLocalPidId::INVALID, Slot::actor(0)));
+    use crate::lifetime::local_handles::{
+        admitted_actor, current_actor_role_owner_slot, HewLocalPidId,
+    };
+    let (owner, slot) = admitted_actor(token)
+        .and_then(current_actor_role_owner_slot)
+        .unwrap_or((HewLocalPidId::INVALID, Slot::actor(0)));
     // SAFETY: the caller retains the forwarded descriptor through registration.
     unsafe { restart_wait(owner, slot, waker) }
 }

@@ -129,11 +129,12 @@ fn main() {
 }
 
 #[test]
-fn node_lookup_lowers_as_discovery_metadata() {
-    let source = r#"fn discover() {
-        let found: Result<Location, LookupError> = Node.lookup("echo");
+fn node_lookup_lowers_as_typed_actor_handle() {
+    let source = r#"actor Echo { receive fn hi() {} }
+    fn discover() {
+        let found: Result<Echo, LookupError> = Node.lookup<Echo>("echo");
         match found {
-            .Ok(_location) => {}
+            .Ok(_echo) => {}
             .Err(_) => {}
         }
     }"#;

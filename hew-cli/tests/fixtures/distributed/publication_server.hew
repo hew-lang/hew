@@ -1,0 +1,54 @@
+import std.os;
+import std.fs;
+import std.net.cluster;
+
+extern "C" {
+    fn hew_dist_bound_port() -> i64;
+}
+
+actor Ledger {
+    #[wire]
+    receive fn read() -> i64 {
+        42
+    }
+}
+
+fn never_returns() -> bool {
+    loop {}
+}
+
+fn main() {
+    let kx = os.env("HEW_DIST_KX_DIR").expect("credentials");
+    let ledger = spawn Ledger;
+    let active = Node.publish("ledger", ledger, visibility: .Cluster).expect("ledger");
+    let region = "eu";
+    let policy: fn[nowait, send](PeerInfo) -> bool = move |peer| peer.region == region;
+    let allowed = Node.publish("allowed", ledger, visibility: .Filter(policy)).expect("allowed");
+    let denied = Node.publish("denied", ledger, visibility: .Filter(|peer| peer.region == "nowhere")).expect("denied");
+    let hidden = Node.publish("hidden", ledger, visibility: .Local).expect("hidden");
+    let trap = Node.publish("trap", ledger, visibility: .Filter(|peer| panic("filter failure"))).expect("trap");
+    let overrun = Node.publish("overrun", ledger, visibility: .Filter(|peer| never_returns())).expect("overrun");
+    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [] }).expect("server start");
+    fs.write(f"{kx}/server.ready", f"{unsafe { hew_dist_bound_port() }}").expect("publish port");
+    println("READY server");
+    let requester = cluster.wait_registered("acquired").expect("client has both handles");
+    let events = cluster.snapshot().expect("filter events").filter_events;
+    assert(events.len() == 2);
+    assert(events[0].name == "trap" && events[0].reason == "trap");
+    assert(events[1].name == "overrun" && events[1].reason == "budget");
+    for event in events {
+        assert(event.peer == requester.node_id().display());
+    }
+    active.close();
+    let closed = Node.publish("closed", ledger, visibility: .Cluster).expect("acknowledge close");
+    let client = cluster.wait_registered("verified").expect("client verified revocation");
+    assert(ledger.read().expect("original") == 42);
+    let finished = Node.publish("finished", ledger, visibility: .Cluster).expect("finish");
+    for member in cluster.snapshot().expect("members").members {
+        if member.id == client.node_id() {
+            cluster.wait_departed(member).expect("client finished");
+        }
+    }
+    println("PASS publisher");
+    Node.shutdown();
+}

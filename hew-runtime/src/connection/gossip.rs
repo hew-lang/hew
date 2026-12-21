@@ -19,12 +19,31 @@ use super::{
     MAX_REGISTRY_GOSSIP_FLUSH_EVENTS,
 };
 
-fn registry_gossip_intent(
+#[derive(Clone, Debug)]
+pub(super) struct RegistryGossipIntent {
+    payload: RegistryGossipPayload,
+    /// When a delayed add finds the name no longer published, remove the
+    /// displaced location (if any) that peers could still hold.
+    fallback_remove: Location,
+}
+
+impl From<RegistryGossipPayload> for RegistryGossipIntent {
+    fn from(payload: RegistryGossipPayload) -> Self {
+        let fallback_remove = payload.location;
+        Self {
+            payload,
+            fallback_remove,
+        }
+    }
+}
+
+pub(super) fn registry_gossip_intent(
     name: String,
     location: Location,
+    displaced: Option<Location>,
     is_add: bool,
-) -> Option<RegistryGossipPayload> {
-    let intent = RegistryGossipPayload {
+) -> Option<RegistryGossipIntent> {
+    let payload = RegistryGossipPayload {
         op: if is_add {
             REGISTRY_GOSSIP_OP_ADD
         } else {
@@ -33,13 +52,16 @@ fn registry_gossip_intent(
         name,
         location,
     };
-    if let Err(err) = validate_registry_gossip_payload(&intent) {
+    if let Err(err) = validate_registry_gossip_payload(&payload) {
         set_last_error(format!(
             "registry gossip control payload encode failure: {err}"
         ));
         return None;
     }
-    Some(intent)
+    Some(RegistryGossipIntent {
+        payload,
+        fallback_remove: displaced.unwrap_or(location),
+    })
 }
 
 pub(super) fn flush_registry_gossip_to_connection(
@@ -74,14 +96,16 @@ pub(super) fn flush_registry_gossip_to_connection(
                 session_incarnation: session,
             })
             .into_iter()
-            .filter_map(|(name, location)| registry_gossip_intent(name, location, true))
+            .filter_map(|(name, location)| registry_gossip_intent(name, location, None, true))
             .collect()
     } else {
         // Standalone native managers have only their explicit cluster event queue.
         // SAFETY: the manager pins its cluster.
         unsafe { (&*mgr.cluster).take_registry_gossip(MAX_REGISTRY_GOSSIP_FLUSH_EVENTS) }
             .into_iter()
-            .filter_map(|event| registry_gossip_intent(event.name, event.location, event.is_add))
+            .filter_map(|event| {
+                registry_gossip_intent(event.name, event.location, None, event.is_add)
+            })
             .collect()
     };
     send_registry_flush(mgr, conn_id, publication_token, intents, 0);
@@ -94,12 +118,12 @@ fn send_registry_flush(
     mgr: &HewConnMgr,
     conn_id: c_int,
     publication_token: u64,
-    mut intents: Vec<RegistryGossipPayload>,
+    mut intents: Vec<RegistryGossipIntent>,
     attempts: u32,
 ) {
     let mut sent = 0;
     while let Some(intent) = intents.get(sent) {
-        if send_registry_intent(mgr, conn_id, publication_token, intent) != 0 {
+        if send_registry_intent(mgr, conn_id, publication_token, intent, false) != 0 {
             // Re-park AT FRONT: a concurrent broadcast may have appended newer
             // frames to the entry while this drain ran; the unsent remainder
             // predates them, so it must go back ahead of them (FIFO).
@@ -124,7 +148,7 @@ fn park_pending_registry_flush(
     mgr: &HewConnMgr,
     conn_id: c_int,
     publication_token: u64,
-    intents: Vec<RegistryGossipPayload>,
+    intents: Vec<RegistryGossipIntent>,
     attempts: u32,
     at_front: bool,
 ) {
@@ -186,40 +210,57 @@ fn park_pending_registry_flush(
     });
 }
 
-fn send_registry_intent(
+pub(super) fn send_registry_intent(
     manager: &HewConnMgr,
     conn_id: c_int,
     publication: u64,
-    intent: &RegistryGossipPayload,
+    intent: &RegistryGossipIntent,
+    defer: bool,
 ) -> c_int {
     let Some(claim) = claim_send(manager, conn_id, Some(publication)) else {
         return -1;
     };
-    claim.send_gossip(|| {
-        // SAFETY: the claimed connection pins the manager and its borrowed node map.
-        let Some(registry) = (unsafe { manager.registry.as_ref() }) else {
-            return encode_registry_gossip_control(
-                &intent.name,
-                intent.location,
-                intent.op == REGISTRY_GOSSIP_OP_ADD,
-            );
+    // SAFETY: the caller pins this manager and its borrowed registry.
+    let Some(registry) = (unsafe { manager.registry.as_ref() }) else {
+        return claim.send_gossip(|| {
+            encode_registry_gossip_control(
+                &intent.payload.name,
+                intent.payload.location,
+                intent.payload.op == REGISTRY_GOSSIP_OP_ADD,
+            )
+        });
+    };
+    let session = NodeSessionIdentity {
+        node_id: intent.payload.location.node(),
+        session_incarnation: intent.payload.location.incarnation(),
+    };
+    if manager.local_identity != Some(session.node_id)
+        || manager.local_session_incarnation != Some(session.session_incarnation)
+    {
+        return -1;
+    }
+    let current = registry.local_name_reader(session);
+    let name = intent.payload.name.clone();
+    let fallback_remove = intent.fallback_remove;
+    // Recheck visibility under the channel's send lock. Only cluster
+    // publications enter the registry, so repointing to local or filtered
+    // visibility or closing a replacement turns a delayed add into an exact
+    // removal of the last location the peer could still hold.
+    let prepare = move || {
+        let latest = current(&name);
+        encode_registry_gossip_control(&name, latest.unwrap_or(fallback_remove), latest.is_some())
+    };
+    if defer {
+        // A synchronous publish/close cannot wait on a peer while pinning
+        // the node. A failed write retires the channel, and the successor
+        // takes a fresh snapshot. Failure to schedule is parked for retry.
+        return if claim.submit(prepare, |_| {}).is_ok() {
+            0
+        } else {
+            -1
         };
-        let session = NodeSessionIdentity {
-            node_id: manager.local_identity?,
-            session_incarnation: manager.local_session_incarnation?,
-        };
-        if intent.location.node() != session.node_id
-            || intent.location.incarnation() != session.session_incarnation
-        {
-            return None;
-        }
-        let latest = registry.current_local_name(session, &intent.name);
-        encode_registry_gossip_control(
-            &intent.name,
-            latest.unwrap_or(intent.location),
-            latest.is_some(),
-        )
-    })
+    }
+    claim.send_gossip(prepare)
 }
 
 /// Retry a parked registry-gossip flush on inbound traffic from `conn_id`.
@@ -269,7 +310,7 @@ pub(super) fn retry_pending_registry_flush(mgr: &HewConnMgr, conn_id: c_int, cla
 
 /// Broadcast a registry-gossip control frame to active gossip-capable peers.
 ///
-/// Returns the number of successful sends.
+/// Returns the number of sends started or queued.
 ///
 /// # Safety
 ///
@@ -281,12 +322,31 @@ pub(crate) unsafe fn hew_connmgr_broadcast_registry_gossip(
     location: Location,
     is_add: bool,
 ) -> c_int {
+    // SAFETY: caller upholds `mgr` validity.
+    unsafe { hew_connmgr_broadcast_registry_gossip_displaced(mgr, name, location, None, is_add) }
+}
+
+/// Broadcast a registry-gossip control frame, remembering any displaced local
+/// location so a repoint followed immediately by close still removes the
+/// previous location on peers that have not yet seen the replacement.
+///
+/// # Safety
+///
+/// `mgr` must be a valid connection manager pointer for the duration of the
+/// call when non-null.
+pub(crate) unsafe fn hew_connmgr_broadcast_registry_gossip_displaced(
+    mgr: *mut HewConnMgr,
+    name: &str,
+    location: Location,
+    displaced: Option<Location>,
+    is_add: bool,
+) -> c_int {
     if mgr.is_null() {
         return 0;
     }
     // SAFETY: caller guarantees manager pointer validity.
     let mgr_ref = unsafe { &*mgr };
-    let Some(intent) = registry_gossip_intent(name.to_owned(), location, is_add) else {
+    let Some(intent) = registry_gossip_intent(name.to_owned(), location, displaced, is_add) else {
         return 0;
     };
 
@@ -305,7 +365,7 @@ pub(crate) unsafe fn hew_connmgr_broadcast_registry_gossip(
             park_pending_registry_flush(mgr_ref, conn_id, token, vec![intent.clone()], 0, false);
             continue;
         }
-        if send_registry_intent(mgr_ref, conn_id, token, &intent) == 0 {
+        if send_registry_intent(mgr_ref, conn_id, token, &intent, true) == 0 {
             success_count += 1;
         } else {
             park_pending_registry_flush(mgr_ref, conn_id, token, vec![intent.clone()], 0, false);
@@ -332,7 +392,7 @@ pub(super) fn reannounce_local_names(mgr: &HewConnMgr, conn_id: c_int, publicati
             session_incarnation,
         })
         .into_iter()
-        .filter_map(|(name, location)| registry_gossip_intent(name, location, true))
+        .filter_map(|(name, location)| registry_gossip_intent(name, location, None, true))
         .collect();
     let parked = mgr.pending_registry_flush_count.load(Ordering::Acquire) != 0
         && mgr.pending_registry_flush.access(|map| {

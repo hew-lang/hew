@@ -1,0 +1,10 @@
+[[case]]
+id = "publication-queued"
+intent = "Closing a publication lets the claimed handler finish and prevents a queued submission from entering its handler."
+source = "cases/publication-queued.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "one entry\n"
+exit = 0

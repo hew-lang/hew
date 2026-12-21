@@ -13,6 +13,7 @@ use strum::EnumIter;
 pub enum ServiceHandleKind {
     Peer,
     Export,
+    Publication,
 }
 
 impl ServiceHandleKind {
@@ -21,6 +22,7 @@ impl ServiceHandleKind {
         match self {
             Self::Peer => KnownDecl::PeerSession,
             Self::Export => KnownDecl::ServiceExport,
+            Self::Publication => KnownDecl::Publication,
         }
     }
 
@@ -33,13 +35,26 @@ impl ServiceHandleKind {
 
     #[must_use]
     pub fn of_ty(ty: &ResolvedTy) -> Option<Self> {
-        [Self::Peer, Self::Export]
+        [Self::Peer, Self::Export, Self::Publication]
             .into_iter()
             .find(|kind| kind.matches(ty))
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, EnumIter, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    EnumIter,
+    Default,
+)]
 #[cfg_attr(feature = "sandbox-schema", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum ServiceOp {
     #[default]
@@ -48,6 +63,9 @@ pub enum ServiceOp {
     Receive,
     ClosePeer,
     CloseExport,
+    Publish,
+    Lookup,
+    ClosePublication,
 }
 
 impl ServiceOp {
@@ -59,11 +77,14 @@ impl ServiceOp {
         };
         RuntimeOpRow {
             authority: match self {
-                Self::Peer => RuntimeAuthority::Ambient,
+                Self::Peer | Self::Lookup | Self::Publish => RuntimeAuthority::Ambient,
                 _ => RuntimeAuthority::Service,
             },
             symbol: match self {
                 Self::Peer => "hew_node_peer_new",
+                Self::Publish => "hew_node_publish",
+                Self::Lookup => "hew_node_lookup_new",
+                Self::ClosePublication => "hew_publication_close",
                 Self::Export => "hew_service_export",
                 Self::Receive => "hew_service_receive",
                 Self::ClosePeer => "hew_peer_session_close",
@@ -83,6 +104,28 @@ impl ServiceOp {
                         },
                     ],
                     Self::Receive => &[PEER],
+                    Self::Lookup => &[RuntimeArgumentContract {
+                        ty: RuntimeValueKind::String,
+                        effect: RuntimeArgumentEffect::Borrow,
+                    }],
+                    Self::Publish => &[
+                        RuntimeArgumentContract {
+                            ty: RuntimeValueKind::String,
+                            effect: RuntimeArgumentEffect::Borrow,
+                        },
+                        RuntimeArgumentContract {
+                            ty: RuntimeValueKind::ActorHandle,
+                            effect: RuntimeArgumentEffect::Borrow,
+                        },
+                        RuntimeArgumentContract {
+                            ty: RuntimeValueKind::Named(KnownDecl::Visibility),
+                            effect: RuntimeArgumentEffect::Move,
+                        },
+                    ],
+                    Self::ClosePublication => &[RuntimeArgumentContract {
+                        ty: RuntimeValueKind::ServiceHandle(ServiceHandleKind::Publication),
+                        effect: RuntimeArgumentEffect::Move,
+                    }],
                     Self::ClosePeer => &[RuntimeArgumentContract {
                         ty: RuntimeValueKind::ServiceHandle(ServiceHandleKind::Peer),
                         effect: RuntimeArgumentEffect::Move,
@@ -92,22 +135,30 @@ impl ServiceOp {
                         effect: RuntimeArgumentEffect::Move,
                     }],
                 },
-                result: if matches!(self, Self::ClosePeer | Self::CloseExport) {
+                result: if matches!(
+                    self,
+                    Self::ClosePeer | Self::CloseExport | Self::ClosePublication
+                ) {
                     RuntimeResultEffect::Unit
                 } else {
                     RuntimeResultEffect::FreshOwned(RuntimeValueKind::ServiceResult(self))
                 },
                 failures: &[],
             }),
-            staging: if matches!(self, Self::ClosePeer | Self::CloseExport) {
+            staging: if matches!(
+                self,
+                Self::ClosePeer | Self::CloseExport | Self::ClosePublication
+            ) {
                 RuntimeStaging::Declared
             } else {
                 RuntimeStaging::PreStaged
             },
             abi_shape: RuntimeCallAbiShape::Other,
             physical: match self {
-                Self::Peer => RuntimePhysicalForm::NodeResult,
-                Self::ClosePeer | Self::CloseExport => RuntimePhysicalForm::Direct,
+                Self::Peer | Self::Publish => RuntimePhysicalForm::NodeResult,
+                Self::ClosePeer | Self::CloseExport | Self::ClosePublication => {
+                    RuntimePhysicalForm::Direct
+                }
                 _ => RuntimePhysicalForm::NotAnAction,
             },
             c_return: RuntimeCReturn::Storage,
@@ -128,10 +179,17 @@ impl ServiceOp {
             return false;
         };
         match self {
-            Self::ClosePeer | Self::CloseExport => false,
+            Self::ClosePeer | Self::CloseExport | Self::ClosePublication => false,
             Self::Peer => {
                 ServiceHandleKind::Peer.matches(success)
                     && failure.is_builtin(crate::BuiltinType::NodeError)
+            }
+            Self::Lookup => {
+                success.is_actor() && failure.is_builtin(crate::BuiltinType::LookupError)
+            }
+            Self::Publish => {
+                ServiceHandleKind::Publication.matches(success)
+                    && failure.is_builtin(crate::BuiltinType::RegisterError)
             }
             Self::Export | Self::Receive => {
                 (if self == Self::Receive {
@@ -158,6 +216,7 @@ impl ServiceOp {
         let head = receiver.head()?;
         match (head.nominal().and_then(KnownDecl::of)?, name) {
             (KnownDecl::PeerSession, "release") => Some(Self::ClosePeer),
+            (KnownDecl::Publication, "release") => Some(Self::ClosePublication),
             (KnownDecl::ServiceExport, "release") => Some(Self::CloseExport),
             (KnownDecl::PeerSession, "export") => Some(Self::Export),
             (KnownDecl::PeerSession, "receive_service") => Some(Self::Receive),
@@ -177,7 +236,10 @@ impl ServiceOp {
         {
             return false;
         }
-        if matches!(self, Self::ClosePeer | Self::CloseExport) {
+        if matches!(
+            self,
+            Self::ClosePeer | Self::CloseExport | Self::ClosePublication
+        ) {
             return sig.consumes_receiver
                 && sig.params.is_empty()
                 && sig.return_type == crate::Ty::Unit;

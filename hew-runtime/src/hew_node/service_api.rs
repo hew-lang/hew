@@ -15,7 +15,7 @@ use hew_codec::contract::Contract;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 struct PeerSession {
     owner: Weak<ServiceExports>,
@@ -29,11 +29,22 @@ pub(crate) struct ImportedService {
     /// `stop` or `terminate` on the imported value: this node gave up the
     /// grant. The issuer still owns the actor's lifetime.
     released: AtomicBool,
+    /// Return the named grant at explicit release or the last handle drop.
+    lookup: Mutex<Option<super::lookup::LookupLease>>,
 }
 
 impl ImportedService {
     pub(super) fn from_offer(owner: Weak<ServiceExports>, offer: ServiceOfferPayload) -> Arc<Self> {
+        Self::import(owner, offer, None)
+    }
+
+    pub(super) fn import(
+        owner: Weak<ServiceExports>,
+        offer: ServiceOfferPayload,
+        lookup: Option<super::lookup::LookupLease>,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            lookup: Mutex::new(lookup),
             owner,
             offer,
             released: AtomicBool::new(false),
@@ -45,10 +56,17 @@ impl ImportedService {
     /// `stopped` returns at once; the remote actor keeps running.
     pub(crate) fn release(&self) {
         self.released.store(true, Ordering::Release);
+        let lease = self.lookup.lock_or_recover().take();
+        drop(lease);
     }
 
     pub(crate) fn is_released(&self) -> bool {
         self.released.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(super) fn grant_for_test(&self) -> u64 {
+        self.offer.grant_id
     }
 
     pub(crate) fn identity(&self) -> crate::node_identity::Location {
@@ -60,6 +78,7 @@ impl ImportedService {
 pub(crate) fn local_actor_identity(
     token: crate::lifetime::local_handles::HewLocalPidId,
 ) -> Option<crate::node_identity::Location> {
+    let token = crate::lifetime::local_handles::admitted_actor(token)?;
     with_manager(|manager| {
         if let Some(root) = crate::lifetime::local_handles::current_actor_role_root(token) {
             if !crate::supervisor::actor_role_authority_live(root) {
@@ -80,14 +99,16 @@ pub(crate) fn local_actor_identity(
     .ok()
 }
 
-fn local_session(manager: &HewConnMgr) -> Option<NodeSessionIdentity> {
+pub(super) fn local_session(manager: &HewConnMgr) -> Option<NodeSessionIdentity> {
     Some(NodeSessionIdentity {
         node_id: manager.auth.node_identity()?,
         session_incarnation: manager.auth.session_incarnation()?,
     })
 }
 
-fn with_manager<T>(run: impl FnOnce(&HewConnMgr) -> Result<T, AskError>) -> Result<T, AskError> {
+pub(super) fn with_manager<T>(
+    run: impl FnOnce(&HewConnMgr) -> Result<T, AskError>,
+) -> Result<T, AskError> {
     with_current_node_read(|guard| {
         // SAFETY: the current-node read guard pins the node and its manager.
         let node =
@@ -299,21 +320,21 @@ fn start_export(
     if crate::lifetime::local_handles::current_imported_actor(actor).is_some() {
         return Err(AskError::Unauthorized);
     }
-    let location = if crate::lifetime::local_handles::current_actor_role_root(actor).is_some() {
-        crate::node_identity::Location::role(
-            session.node_id,
-            actor.as_usize() as u64,
-            session.session_incarnation,
-        )
-        .map_err(|_| AskError::StaleRef)?
-    } else {
-        let actor = crate::lifetime::local_handles::resolve_current_actor(actor)
-            .ok_or(AskError::StaleRef)?;
-        connection::local_location_for_actor(manager, actor.actor_id()).ok_or(AskError::StaleRef)?
+    let publication = crate::lifetime::local_handles::lookup_authority(actor);
+    let actor = crate::lifetime::local_handles::admitted_actor(actor).ok_or(AskError::StaleRef)?;
+    let location = actor_location(manager, actor, session)?;
+    let offer = manager.service_exports.grant(
+        peer.peer,
+        request_id,
+        location,
+        contract,
+        publication,
+        None,
+    )?;
+    let lease = ExportLease {
+        owner: Arc::downgrade(&manager.service_exports),
+        grant_id: offer.grant_id,
     };
-    let (lease, offer) = manager
-        .service_exports
-        .export(peer.peer, request_id, location, contract)?;
     if claim.service_sessions() {
         // The recorded grant is offered on the session's current publication
         // and again on each successor until the recipient acknowledges it.
@@ -487,4 +508,26 @@ pub(crate) unsafe fn start_imported_actor_call(
             mode.kind,
         )
     }
+}
+
+pub(super) fn actor_location(
+    manager: &HewConnMgr,
+    actor: crate::lifetime::local_handles::HewLocalPidId,
+    session: NodeSessionIdentity,
+) -> Result<crate::node_identity::Location, AskError> {
+    Ok(
+        if crate::lifetime::local_handles::current_actor_role_root(actor).is_some() {
+            crate::node_identity::Location::role(
+                session.node_id,
+                actor.as_usize() as u64,
+                session.session_incarnation,
+            )
+            .map_err(|_| AskError::StaleRef)?
+        } else {
+            let actor = crate::lifetime::local_handles::resolve_current_actor(actor)
+                .ok_or(AskError::StaleRef)?;
+            connection::local_location_for_actor(manager, actor.actor_id())
+                .ok_or(AskError::StaleRef)?
+        },
+    )
 }

@@ -1,0 +1,50 @@
+import std.stream;
+
+pub actor PipeOwner {
+    var input: Stream<i64>;
+    var started: Sink<i64>;
+
+    #[on(start)]
+    fn announce() {
+        let value = input.recv().expect("owned stream value");
+        started.send(value).expect("published value");
+    }
+}
+
+pub fn channels() -> (Stream<i64>, Sink<i64>, Stream<i64>) {
+    let (writer, input): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("value pipe");
+    writer.send(42).expect("buffered value");
+    let (started, ready): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("receipt pipe");
+    (input, started, ready)
+}
+
+pub fn verify(ready: Stream<i64>) {
+    assert(ready.recv().expect("actor started once") == 42);
+}
+
+fn ordinary(owner: PipeOwner) -> PipeOwner {
+    owner
+}
+
+actor Harness {
+    receive fn run() {
+        {
+            let (input, started, ready) = channels();
+            let owner = spawn PipeOwner { input: input, started: started };
+            let _ = ordinary(owner);
+            verify(ready);
+        };
+        {
+            let (input, started, ready) = channels();
+            let _ = ordinary(spawn PipeOwner { input: input, started: started });
+            verify(ready);
+        }
+    }
+}
+
+pub fn shared_calls() {
+    let harness = spawn Harness;
+    harness.run().expect("shared actor calls");
+    stop(harness);
+    stopped(harness);
+}

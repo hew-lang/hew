@@ -278,6 +278,167 @@ impl ServiceOffer {
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LookupRequest {
+    pub(crate) request_id: u64,
+    pub(crate) name: String,
+    pub(crate) contract: Vec<u8>,
+}
+impl LookupRequest {
+    pub(crate) fn encode(&self, format: Format) -> Vec<u8> {
+        let mut sink = Sink::new(format);
+        self.write(&mut sink);
+        sink.finish()
+    }
+    pub(crate) fn decode(format: Format, bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut source = Source::new(format, bytes)?.reject_unknown_fields();
+        Self::read(&mut source)
+    }
+    const MEMBERS: &'static [Member<'static>] = &[
+        Member::new("request_id", 1, 0),
+        Member::new("name", 2, 0),
+        Member::new("contract", 3, 0),
+    ];
+    fn write(&self, sink: &mut Sink<'_>) {
+        sink.record_begin(Table::new(Self::MEMBERS, true));
+        sink.field(0);
+        let value = &self.request_id;
+        sink.u64(*value);
+        sink.field(1);
+        let value = &self.name;
+        sink.str(value);
+        sink.field(2);
+        let value = &self.contract;
+        sink.bytes(value);
+        sink.record_end();
+    }
+    fn read(source: &mut Source<'_>) -> Result<Self, DecodeError> {
+        source.record_begin(Table::new(Self::MEMBERS, true))?;
+        let mut request_id = None;
+        let mut name = None;
+        let mut contract = None;
+        while let Some(index) = source.record_next()? {
+            match index {
+                0 => {
+                    request_id = Some(source.read_u64(u64::MAX)?);
+                }
+                1 => {
+                    name = Some(source.read_str()?);
+                }
+                2 => {
+                    contract = Some(source.read_bytes()?);
+                }
+                _ => unreachable!("checked record index"),
+            }
+        }
+        Ok(Self {
+            request_id: request_id.expect("checked required field"),
+            name: name.expect("checked required field"),
+            contract: contract.expect("checked required field"),
+        })
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LookupResult {
+    pub(crate) request_id: u64,
+    pub(crate) status: u8,
+    pub(crate) grant: Vec<u8>,
+}
+impl LookupResult {
+    pub(crate) fn encode(&self, format: Format) -> Vec<u8> {
+        let mut sink = Sink::new(format);
+        self.write(&mut sink);
+        sink.finish()
+    }
+    pub(crate) fn decode(format: Format, bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut source = Source::new(format, bytes)?.reject_unknown_fields();
+        Self::read(&mut source)
+    }
+    const MEMBERS: &'static [Member<'static>] = &[
+        Member::new("request_id", 1, 0),
+        Member::new("status", 2, 0),
+        Member::new("grant", 3, 0),
+    ];
+    fn write(&self, sink: &mut Sink<'_>) {
+        sink.record_begin(Table::new(Self::MEMBERS, true));
+        sink.field(0);
+        let value = &self.request_id;
+        sink.u64(*value);
+        sink.field(1);
+        let value = &self.status;
+        sink.u64(u64::from(*value));
+        sink.field(2);
+        let value = &self.grant;
+        sink.bytes(value);
+        sink.record_end();
+    }
+    fn read(source: &mut Source<'_>) -> Result<Self, DecodeError> {
+        source.record_begin(Table::new(Self::MEMBERS, true))?;
+        let mut request_id = None;
+        let mut status = None;
+        let mut grant = None;
+        while let Some(index) = source.record_next()? {
+            match index {
+                0 => {
+                    request_id = Some(source.read_u64(u64::MAX)?);
+                }
+                1 => {
+                    status = Some(
+                        u8::try_from(source.read_u64(u64::from(u8::MAX))?)
+                            .expect("checked integer width"),
+                    );
+                }
+                2 => {
+                    grant = Some(source.read_bytes()?);
+                }
+                _ => unreachable!("checked record index"),
+            }
+        }
+        Ok(Self {
+            request_id: request_id.expect("checked required field"),
+            status: status.expect("checked required field"),
+            grant: grant.expect("checked required field"),
+        })
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LookupRelease {
+    pub(crate) request_id: u64,
+}
+impl LookupRelease {
+    pub(crate) fn encode(&self, format: Format) -> Vec<u8> {
+        let mut sink = Sink::new(format);
+        self.write(&mut sink);
+        sink.finish()
+    }
+    pub(crate) fn decode(format: Format, bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut source = Source::new(format, bytes)?.reject_unknown_fields();
+        Self::read(&mut source)
+    }
+    const MEMBERS: &'static [Member<'static>] = &[Member::new("request_id", 1, 0)];
+    fn write(&self, sink: &mut Sink<'_>) {
+        sink.record_begin(Table::new(Self::MEMBERS, true));
+        sink.field(0);
+        let value = &self.request_id;
+        sink.u64(*value);
+        sink.record_end();
+    }
+    fn read(source: &mut Source<'_>) -> Result<Self, DecodeError> {
+        source.record_begin(Table::new(Self::MEMBERS, true))?;
+        let mut request_id = None;
+        while let Some(index) = source.record_next()? {
+            match index {
+                0 => {
+                    request_id = Some(source.read_u64(u64::MAX)?);
+                }
+                _ => unreachable!("checked record index"),
+            }
+        }
+        Ok(Self {
+            request_id: request_id.expect("checked required field"),
+        })
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ServiceRetract {
     pub(crate) grant_id: u64,
     pub(crate) target: WireLocation,
@@ -747,6 +908,54 @@ impl ClusterMember {
         }
         Ok(Self {
             signer: signer.expect("checked required field"),
+        })
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RegionalClusterMember {
+    pub(crate) signer: Vec<u8>,
+    pub(crate) region: String,
+}
+impl RegionalClusterMember {
+    pub(crate) fn encode(&self, format: Format) -> Vec<u8> {
+        let mut sink = Sink::new(format);
+        self.write(&mut sink);
+        sink.finish()
+    }
+    pub(crate) fn decode(format: Format, bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut source = Source::new(format, bytes)?.reject_unknown_fields();
+        Self::read(&mut source)
+    }
+    const MEMBERS: &'static [Member<'static>] =
+        &[Member::new("signer", 1, 0), Member::new("region", 2, 0)];
+    fn write(&self, sink: &mut Sink<'_>) {
+        sink.record_begin(Table::new(Self::MEMBERS, true));
+        sink.field(0);
+        let value = &self.signer;
+        sink.bytes(value);
+        sink.field(1);
+        let value = &self.region;
+        sink.str(value);
+        sink.record_end();
+    }
+    fn read(source: &mut Source<'_>) -> Result<Self, DecodeError> {
+        source.record_begin(Table::new(Self::MEMBERS, true))?;
+        let mut signer = None;
+        let mut region = None;
+        while let Some(index) = source.record_next()? {
+            match index {
+                0 => {
+                    signer = Some(source.read_bytes()?);
+                }
+                1 => {
+                    region = Some(source.read_str()?);
+                }
+                _ => unreachable!("checked record index"),
+            }
+        }
+        Ok(Self {
+            signer: signer.expect("checked required field"),
+            region: region.expect("checked required field"),
         })
     }
 }

@@ -13,6 +13,40 @@ mod reply;
 mod service_offers;
 mod swim;
 
+struct TestPublication(*mut names::HewPublication);
+
+impl Drop for TestPublication {
+    fn drop(&mut self) {
+        // SAFETY: this guard owns the only lease.
+        unsafe { names::hew_publication_close(self.0) };
+    }
+}
+
+/// Exercise the same lease and gossip path as a cluster-visible Hew actor.
+unsafe fn publish_actor(name: &CStr, actor: *mut crate::actor::HewActor) -> TestPublication {
+    let text = hew_cabi::string::string_from_str(name.to_str().unwrap());
+    let mut publication = ptr::null_mut();
+    // SAFETY: the caller holds the live actor. The name and local type slot
+    // are borrowed for publication and no wire contract or filter is supplied.
+    unsafe {
+        let token = crate::lifetime::live_actors::ActorIncarnation::of(actor).token();
+        let status = names::hew_node_publish(
+            text,
+            token,
+            [1].as_ptr(),
+            1,
+            ptr::null(),
+            0,
+            1,
+            ptr::null_mut(),
+            &raw mut publication,
+        );
+        hew_cabi::string::string_release(text);
+        assert_eq!(status, 0);
+    }
+    TestPublication(publication)
+}
+
 /// Ask deadline for tests whose outcome IS the timeout: no reply can ever
 /// arrive, so a late-firing deadline on a loaded host still reports Timeout.
 const TEST_REMOTE_ASK_TIMEOUT_MS: u64 = 250;

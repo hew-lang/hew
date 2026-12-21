@@ -235,10 +235,14 @@ class Node:
         self.role = role
         self.lines = Queue()
         package = root / role
+        # These nodes share one host. Avoid creating a full host-sized
+        # scheduler for each process in the cluster.
+        env = dict(os.environ, ROLE=role, COORDINATOR=address)
+        env.setdefault("HEW_WORKERS", "2")
         self.process = subprocess.Popen(
             [package / BINARY],
             cwd=package,
-            env=dict(os.environ, ROLE=role, COORDINATOR=address),
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -271,11 +275,9 @@ class Node:
         self.process.stdin.write(line + "\n")
         self.process.stdin.flush()
 
-    def offer_to(self, address):
-        # A receiver can decline an incompatible contract before the offer
-        # acknowledgement reaches its worker. Keep the receiver alive for both.
+    def connect_to(self, address):
         self.send(address)
-        self.expect("OFFERED next")
+        self.expect("CONNECTED next")
 
     def finish(self):
         self.process.stdin.close()
@@ -311,7 +313,7 @@ def retire(start):
     provider = start("provider")
     provider.expect(f"OFFER original to legacy {first}")
     provider.send(address)
-    provider.expect(f"OFFER updated to modern {second}")
+    provider.expect(f"CONNECTED modern {second}")
 
     legacy.send("start")
     provider.expect("IN_FLIGHT original 9")
@@ -349,7 +351,7 @@ def recover(root, start):
         address = local_address()
         successor = client("next", address)
         successor.send(worker.role)
-        worker.offer_to(address)
+        worker.connect_to(address)
         successor.expect(expected)
         successor.finish()
 
@@ -408,7 +410,7 @@ def recover(root, start):
     address = local_address()
     rolling = client("next", address)
     rolling.send("roll")
-    restored.offer_to(address)
+    restored.connect_to(address)
     rolling.expect("ORIGINAL 31 left=2")
     restored.finish()
     restored.expect("STOP warehouse calls=3")
@@ -429,7 +431,7 @@ def recover(root, start):
         rolling.expect(f"BUSY {order}")
     depth = check_inbox("next", [(32, 1), (31, 1)])
     upgraded = start("replacement", hub)
-    upgraded.offer_to(address)
+    upgraded.connect_to(address)
     rolling.expect("UPDATED 32 left=1")
     upgrade_ns = monotonic_ns() - gap
     rolling.expect("REPLAYED 31 left=2")
@@ -441,7 +443,7 @@ def recover(root, start):
     offer(32)
     check_inbox("next", [(33, 1), (32, 1)])
     rollback = start("warehouse", hub)
-    rollback.offer_to(address)
+    rollback.connect_to(address)
     rolling.expect("DEAD previous warehouse")
     rolling.expect("RESTORED 33 left=0")
     rollback_ns = monotonic_ns() - gap
@@ -527,9 +529,10 @@ def run(root, scenario=None):
         endpoint = local_address()
         successor = start("next", endpoint)
         successor.expect("READY next")
-        second.offer_to(endpoint)
+        second.connect_to(endpoint)
         successor.expect("REFUSED B missing capacity")
-        upgraded.offer_to(endpoint)
+        upgraded.connect_to(endpoint)
+        successor.send("upgraded")
         successor.expect("DONE capacity=1 7 100")
         successor.finish()
         hub.send("resume")

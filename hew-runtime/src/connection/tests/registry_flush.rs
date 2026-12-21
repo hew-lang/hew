@@ -178,7 +178,7 @@ fn broadcast_parks_behind_pending_flush_preserving_order() {
                 10,
                 PendingRegistryFlush {
                     token,
-                    intents: vec![add],
+                    intents: vec![add.into()],
                     attempts: 0,
                 },
             );
@@ -284,10 +284,13 @@ fn registry_retry_uses_current_local_name() {
                 PendingRegistryFlush {
                     token,
                     intents: ["rebound", "removed"]
-                        .map(|name| RegistryGossipPayload {
-                            op: REGISTRY_GOSSIP_OP_ADD,
-                            name: name.to_owned(),
-                            location: original,
+                        .map(|name| {
+                            RegistryGossipPayload {
+                                op: REGISTRY_GOSSIP_OP_ADD,
+                                name: name.to_owned(),
+                                location: original,
+                            }
+                            .into()
                         })
                         .into(),
                     attempts: 0,
@@ -578,6 +581,90 @@ fn control_frame_before_install_applies_registry_event_after_real_publish() {
         crate::cluster::hew_cluster_free(cluster);
         drop(Box::from_raw(transport_ptr));
         drop(Box::from_raw(applied));
+    }
+    drop(ops);
+}
+
+/// Repointing A -> B and closing B while a peer's send lock is held must turn
+/// the delayed add into a removal of A (the displaced location the peer still
+/// observes), rather than a no-op removal of B.
+#[test]
+fn delayed_repoint_after_replacement_close_removes_displaced_location() {
+    let state = Box::into_raw(Box::new(FailingOnceSends {
+        fail_remaining: AtomicUsize::new(0),
+        sends: Mutex::new(Vec::new()),
+    }));
+    let ops = Box::new(crate::transport::HewTransportOps {
+        connect: None,
+        listen: None,
+        accept: None,
+        send: Some(fail_once_then_record_send),
+        recv: None,
+        close_conn: None,
+        destroy: None,
+    });
+    let transport_ptr = Box::into_raw(Box::new(HewTransport {
+        ops: &raw const *ops,
+        r#impl: state.cast(),
+    }));
+    let cfg = crate::cluster::ClusterConfig {
+        local_node_id: 1,
+        ..crate::cluster::ClusterConfig::default()
+    };
+    // SAFETY: cfg valid for the call.
+    let cluster = unsafe { crate::cluster::hew_cluster_new(&raw const cfg) };
+    assert!(!cluster.is_null());
+
+    // SAFETY: test-owned pointers remain valid until explicit cleanup.
+    unsafe {
+        let mgr = hew_connmgr_new(transport_ptr, None, std::ptr::null_mut(), cluster, 1);
+        assert!(!mgr.is_null());
+        let loc_a = test_location(1, 0x11);
+        let loc_b = test_location(1, 0x22);
+        (*mgr).local_identity = Some(loc_a.node());
+        (*mgr).local_session_incarnation = Some(loc_a.incarnation());
+
+        let mut peer = test_actor(10);
+        peer.peer_node_id = 2;
+        peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
+        peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
+        (&*mgr).connections.access(|conns| conns.push(peer));
+        let token = test_publish_claim(&*mgr, 2, 10);
+
+        let registry = crate::hew_node::HewRegistry::default();
+        (*mgr).registry = &raw const registry;
+
+        // Recipient already observes A. Now repoint A -> B, then close B before
+        // the queued add is prepared under the channel send lock.
+        let intent = registry_gossip_intent("svc".into(), loc_b, Some(loc_a), true).unwrap();
+        // Local registry has no "svc" entry (B already closed).
+        assert_eq!(send_registry_intent(&*mgr, 10, token, &intent, false), 0);
+
+        let frames = (*state)
+            .sends
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(frames.len(), 1);
+        let WireFrame::Control(frame) =
+            decode_wire_frame(&frames[0].1).expect("wire control frame")
+        else {
+            panic!("expected control frame");
+        };
+        assert_eq!(frame.ctrl_kind, crate::envelope::CTRL_REGISTRY_GOSSIP);
+        let gossip = crate::envelope::decode_registry_gossip_payload(&frame.payload)
+            .expect("gossip payload");
+        assert_eq!(gossip.op, crate::envelope::REGISTRY_GOSSIP_OP_REMOVE);
+        assert_eq!(gossip.name, "svc");
+        assert_eq!(
+            gossip.location, loc_a,
+            "delayed add after replacement close must remove the displaced location A"
+        );
+        drop(frames);
+
+        hew_connmgr_free(mgr);
+        crate::cluster::hew_cluster_free(cluster);
+        drop(Box::from_raw(transport_ptr));
+        drop(Box::from_raw(state));
     }
     drop(ops);
 }

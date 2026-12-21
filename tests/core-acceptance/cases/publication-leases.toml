@@ -1,0 +1,10 @@
+[[case]]
+id = "publication-leases"
+intent = "Independent leases survive another lease's close, derived grants do not, and a role publication follows worker replacement until its supervisor ends."
+source = "cases/publication-leases.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "independent leases\n"
+exit = 0

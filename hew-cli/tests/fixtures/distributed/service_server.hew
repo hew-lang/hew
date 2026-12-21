@@ -2,7 +2,6 @@ import std.os;
 import std.fs;
 import std.net;
 import std.net.cluster;
-import std.net.service;
 import revisions.v1;
 import revisions.v3;
 
@@ -281,7 +280,7 @@ fn main() {
     let scenario = os.env("HEW_DIST_SCENARIO").expect("scenario");
     Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: f"{kx}/server.key", cluster: f"{kx}/server.enrollment", seeds: [] }).expect("server start");
     let ledger = spawn PrivateLedger;
-    Node.register("server", ledger).expect("register server");
+    let server_publication = Node.publish("server", ledger, visibility: .Cluster).expect("publish");
     fs.write(f"{kx}/server.ready", f"{unsafe { hew_dist_bound_port() }}").expect("publish port");
     println("READY server");
     let client = cluster.wait_registered("client").expect("discover client");
@@ -295,10 +294,9 @@ fn main() {
         grant.close();
     } else if scenario == "open_reply" {
         let worker = spawn Engine;
-        Node.register("worker", worker).expect("register worker");
-        let grant = service.offer(client.node_id(), worker).expect("offer worker");
+        let worker_publication = Node.publish("worker", worker, visibility: .Cluster).expect("publish");
         wait_done(kx);
-        grant.close();
+        worker_publication.close();
     } else if scenario == "pending" || scenario == "pending_exact" {
         let original = spawn v1.Provider;
         let required = spawn v3.Provider;
@@ -324,13 +322,13 @@ fn main() {
         if scenario == "exact" {
             let original = spawn v1.Provider;
             let exact = peer.export(original).expect("offer V1");
-            Node.register("queued", required).expect("fence grants");
+            let queued_publication = Node.publish("queued", required, visibility: .Cluster).expect("publish");
             wait_done(kx);
             assert(original.read().expect("V1") == 42);
             assert(ledger.read().expect("V2") == 37);
             exact.close();
         } else {
-            Node.register("queued", required).expect("fence grants");
+            let queued_publication = Node.publish("queued", required, visibility: .Cluster).expect("publish");
             wait_done(kx);
             assert(ledger.read().expect("V2") == 42);
         }

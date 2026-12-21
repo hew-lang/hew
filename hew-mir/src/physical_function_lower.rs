@@ -1017,7 +1017,7 @@ impl FunctionLowerer<'_> {
                 unwind: self.lower_edge(unwind)?,
             }),
             SemTerminator::Suspend {
-                kind: hew_sir::SuspendKind::ServiceAcquire { actor, export },
+                kind: hew_sir::SuspendKind::ServiceAcquire { actor, operation },
                 inputs,
                 result: CallResult::Value(result),
                 resumes,
@@ -1025,7 +1025,7 @@ impl FunctionLowerer<'_> {
                 unwind,
             } => Ok(PhysicalTerminator::ServiceAcquire {
                 actor: *actor,
-                export: *export,
+                operation: *operation,
                 args: self.argument_transfers(inputs)?,
                 result: self.value(result.id)?,
                 normal: self.lower_edge(&resumes[0])?,
@@ -1853,7 +1853,7 @@ impl FunctionLowerer<'_> {
         Ok(PhysicalRuntimeCarrier::Vector { operation, glue })
     }
 
-    /// `Node::start`, `Node::connect` and `Node::lookup` all return a `Result`
+    /// Synchronous node operations return a `Result`
     /// whose success and error cases are separate variant glue.
     pub(crate) fn node_result_carrier(
         &self,
@@ -1895,33 +1895,13 @@ impl FunctionLowerer<'_> {
                 "node lifecycle operation has no Result value",
             ));
         };
-        let error_ty = if family == RuntimeCallFamily::NodeLookup {
-            match &value.ty {
-                ResolvedTy::Named {
-                    head: hew_types::TypeHead::Builtin(BuiltinType::Result),
-                    args,
-                    ..
-                } if args.len() == 2
-                    && args[0].is_builtin(BuiltinType::Location)
-                    && args[1].is_builtin(BuiltinType::LookupError) =>
-                {
-                    &args[1]
-                }
-                _ => {
-                    return Err(PhysicalError::new(
-                        "Node::lookup result is not Result<Location, LookupError>",
-                    ))
-                }
-            }
-        } else {
-            match &value.ty {
-                ResolvedTy::Named { args, .. } if args.len() == 2 => &args[1],
-                _ => {
-                    return Err(PhysicalError::new(
-                        "node lifecycle result is not Result<(), NodeError>",
-                    ))
-                }
-            }
+        let ResolvedTy::Named { args, .. } = &value.ty else {
+            return Err(PhysicalError::new("node operation requires a Result"));
+        };
+        let [_, error_ty] = args.as_slice() else {
+            return Err(PhysicalError::new(
+                "node operation requires a success and failure type",
+            ));
         };
         Ok(PhysicalRuntimeCarrier::NodeResult {
             result: self.variant_id(&value.ty)?,

@@ -52,6 +52,38 @@ pub(super) fn active_gossip_peers(mgr: &HewConnMgr) -> Vec<GossipPeer> {
     candidates
 }
 
+/// Select authenticated peers for a named lookup. Filtered publications
+/// deliberately leave no name in the registry. In their absence we ask each
+/// admitted session directly, revalidating its carrier before every request.
+pub(crate) fn lookup_peers(mgr: &HewConnMgr, target: Option<Location>) -> Vec<super::SendClaim> {
+    let peers = mgr
+        .claims
+        .0
+        .lock_or_recover()
+        .iter()
+        .filter_map(|(identity, claim)| {
+            let (_, publication) = claim.carrier()?;
+            Some((*identity, publication))
+        })
+        .collect::<Vec<_>>();
+    let mut claims = Vec::new();
+    for (peer, publication) in peers {
+        if let Some(claim) = super::claim_send_by_identity(mgr, peer, Some(publication)) {
+            if !claim.supports_lookup() {
+                continue;
+            }
+            if target.is_some_and(|location| {
+                location.node() == peer
+                    && location.incarnation() == claim.peer_session().session_incarnation
+            }) {
+                return vec![claim];
+            }
+            claims.push(claim);
+        }
+    }
+    claims
+}
+
 /// Retire buried members whose retention has ended, then everything this
 /// manager keeps for them.
 ///

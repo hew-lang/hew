@@ -1,0 +1,44 @@
+// Duplicate publications own independent grants. Publishing through a lookup
+// cannot extend its grant, even under another name.
+actor Worker {
+    receive fn instance() -> Worker {
+        self
+    }
+}
+
+supervisor Group {
+    child worker: Worker;
+}
+
+fn main() {
+    let group = spawn Group;
+    let role = group.worker;
+    let first = Node.publish("slot", role, visibility: .Local).expect("first");
+    let original = Node.lookup<Worker>("slot").expect("first lookup");
+    let alias = Node.publish("alias", original, visibility: .Local).expect("alias");
+    let through_alias = Node.lookup<Worker>("alias").expect("alias lookup");
+    let second = Node.publish("slot", role, visibility: .Local).expect("second");
+    let active = Node.lookup<Worker>("slot").expect("second lookup");
+    assert(original is role);
+    assert(active is through_alias);
+    first.close();
+    match through_alias.instance() {
+        .Err(.Dead) => {}
+        _ => panic("inherited grant survived close"),
+    }
+    assert(Node.lookup<Worker>("alias").is_err());
+    assert(Node.lookup<Worker>("slot").expect("remaining lease") is role);
+    let occupant = active.instance().expect("current occupant");
+    stop(role);
+    stopped(occupant);
+    restarted(active);
+    let replacement = active.instance().expect("replacement");
+    assert(!(replacement is occupant));
+    assert(Node.lookup<Worker>("slot").expect("stable role") is active);
+    stop(group);
+    stopped(group);
+    assert(Node.lookup<Worker>("slot").is_err());
+    second.close();
+    alias.close();
+    println("independent leases");
+}

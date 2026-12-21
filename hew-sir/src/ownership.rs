@@ -537,7 +537,7 @@ pub enum SuspendKind {
     /// is encoded before the caller parks; the reply is decoded on resume.
     ServiceAcquire {
         actor: crate::ActorId,
-        export: bool,
+        operation: hew_types::runtime_call::ServiceOp,
     },
     Read,
     Accept,

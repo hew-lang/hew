@@ -664,7 +664,15 @@ impl Checker {
             }
             // A primitive type name (`bytes.from(v)`) is a type head with no
             // such associated function, not a value receiver.
-            if !receiver_is_binding && crate::ty::is_reserved_type_name(name.name.as_str()) {
+            // The same applies to compiler namespaces. A missing associated
+            // function must not turn the head into an unrelated bare variant.
+            if !receiver_is_binding
+                && (crate::ty::is_reserved_type_name(name.name.as_str())
+                    || self.builtin_call_targets.keys().any(|key| {
+                        key.split_once("::")
+                            .is_some_and(|(head, _)| head == name.name.as_str())
+                    }))
+            {
                 for arg in args {
                     let (expr, sp) = arg.expr();
                     self.synthesize(expr, sp);

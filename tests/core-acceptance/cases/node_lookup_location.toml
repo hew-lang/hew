@@ -1,6 +1,6 @@
 [[case]]
 id = "node_lookup_location"
-intent = "Lookup returns stable Location metadata for a registered actor and NotFound for an absent name."
+intent = "Lookup grants an ordinary actor handle or answers NotFound. Observation supplies its Location."
 source = "../vertical-slice/accept/node_lookup_location.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

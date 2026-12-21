@@ -1,5 +1,5 @@
-// Accept: Node::lookup returns discovery metadata for a
-// registration, and a different name remains LookupError.NotFound.
+// Typed lookup grants an actor. Observe its location separately.
+import std.net.cluster;
 import std.os;
 
 actor Worker {
@@ -13,20 +13,19 @@ fn main() -> i64 {
         .Err(_) => return 1,
     }
     let worker = spawn Worker;
-    if Node.register("node-lookup-location-worker", worker).is_err() {
-        return 2;
-    }
-    let missing: Result<Location, LookupError> = Node.lookup("node-lookup-location-missing");
+    let publication = Node.publish("worker", worker, visibility: .Cluster).expect("publish worker");
+    let missing: Result<Worker, LookupError> = Node.lookup<Worker>("missing");
     match missing {
         .Ok(_) => return 3,
         .Err(LookupError.NotFound) => {}
         .Err(_) => return 4,
     }
-    let found: Result<Location, LookupError> = Node.lookup("node-lookup-location-worker");
+    let found: Result<Worker, LookupError> = Node.lookup<Worker>("worker");
     let status = match found {
-        .Ok(location) => {
-            let again = Node.lookup("node-lookup-location-worker").expect("same registration");
-            assert(location == again);
+        .Ok(handle) => {
+            handle.ping().expect("call through lookup");
+            assert(handle is worker);
+            let location = cluster.wait_registered("worker").expect("location");
             assert(location.node_id() == Node.id().expect("running node"));
             assert(location.incarnation() > 0);
             0

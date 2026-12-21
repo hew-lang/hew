@@ -3373,6 +3373,7 @@ impl Checker {
             current_trait_for_self_projection: self.current_trait_for_self_projection.clone(),
             associated_schema_parameters: self.associated_schema_parameters.clone(),
             wasm_target: self.wasm_target,
+            sandbox_target: self.sandbox_target,
             pointer_width: self.pointer_width,
             repl_fragment: self.repl_fragment,
             is_stdlib_source: self.is_stdlib_source.clone(),
@@ -4605,6 +4606,7 @@ impl Checker {
         )
         .for_new_program();
         let wasm_target = self.wasm_target;
+        let sandbox_target = self.sandbox_target;
         let pointer_width = self.pointer_width;
         let repl_fragment = self.repl_fragment;
         let is_stdlib_source = self.is_stdlib_source;
@@ -4615,6 +4617,7 @@ impl Checker {
 
         *self = Self::new(module_registry);
         self.wasm_target = wasm_target;
+        self.sandbox_target = sandbox_target;
         self.pointer_width = pointer_width;
         self.repl_fragment = repl_fragment;
         self.is_stdlib_source = is_stdlib_source;

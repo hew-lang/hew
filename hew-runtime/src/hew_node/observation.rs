@@ -1,5 +1,6 @@
 //! Node-instance observation. Canonical membership and names stay in their owners.
 
+use std::collections::VecDeque;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -11,6 +12,7 @@ use crate::channel_core::ChannelCore;
 use crate::node_identity::{HewLocation, HewNodeId};
 use crate::util::MutexExt;
 
+const FILTER_HISTORY: usize = 64;
 const SUBSCRIPTION_LIMIT: usize = 64;
 
 #[derive(Debug, Default)]
@@ -22,12 +24,35 @@ struct Observers {
 #[derive(Debug, Default)]
 pub(crate) struct NodeObservation {
     observers: Mutex<Observers>,
+    filter_events: Mutex<VecDeque<FilterEvent>>,
     /// Readiness notifications issued, for membership tests.
     #[cfg(test)]
     notified: std::sync::atomic::AtomicUsize,
 }
 
+#[derive(Clone, Debug)]
+struct FilterEvent {
+    name: String,
+    peer: crate::node_identity::NodeId,
+    reason: &'static str,
+}
+
 impl NodeObservation {
+    pub(super) fn filter_failed(
+        &self,
+        name: String,
+        peer: crate::node_identity::NodeId,
+        reason: &'static str,
+    ) {
+        let mut events = self.filter_events.lock_or_recover();
+        if events.len() == FILTER_HISTORY {
+            events.pop_front();
+        }
+        events.push_back(FilterEvent { name, peer, reason });
+        drop(events);
+        self.notify();
+    }
+
     #[cfg(test)]
     pub(crate) fn notified_for_test(&self) -> usize {
         self.notified.load(Ordering::Acquire)
@@ -130,6 +155,7 @@ pub struct HewNodeSnapshot {
     local: Member,
     members: Vec<Member>,
     registrations: Vec<(String, HewLocation)>,
+    filter_events: VecDeque<FilterEvent>,
 }
 
 #[derive(Debug, Default)]
@@ -203,6 +229,7 @@ fn snapshot(owner: Option<&Arc<NodeObservation>>) -> *mut HewNodeSnapshot {
             local,
             members,
             registrations,
+            filter_events: registry.observer().filter_events.lock_or_recover().clone(),
         })
     });
     value.map_or(ptr::null_mut(), |value| Box::into_raw(Box::new(value)))
@@ -357,6 +384,44 @@ pub unsafe extern "C" fn hew_node_snapshot_registration(
 }
 
 /// # Safety
+#[derive(Debug, Default)]
+#[repr(C)]
+pub struct PublicationFilterEvent {
+    name: *mut HewString,
+    peer: *mut HewString,
+    reason: *mut HewString,
+}
+
+/// # Safety
+/// The snapshot is borrowed and live, or null.
+#[no_mangle]
+pub unsafe extern "C" fn hew_node_snapshot_filter_count(snapshot: *const HewNodeSnapshot) -> i64 {
+    // SAFETY: the caller pins this snapshot.
+    unsafe { snapshot.as_ref() }.map_or(0, |value| {
+        i64::try_from(value.filter_events.len()).unwrap_or(0)
+    })
+}
+
+/// # Safety
+/// The caller pins the snapshot and takes ownership of the three strings.
+#[no_mangle]
+pub unsafe extern "C" fn hew_node_snapshot_filter_event(
+    snapshot: *const HewNodeSnapshot,
+    index: i64,
+) -> PublicationFilterEvent {
+    // SAFETY: the caller lends an immutable snapshot.
+    let Some(event) = (unsafe { snapshot.as_ref() })
+        .and_then(|value| value.filter_events.get(usize::try_from(index).ok()?))
+    else {
+        return PublicationFilterEvent::default();
+    };
+    PublicationFilterEvent {
+        name: string_from_str(&event.name),
+        peer: string_from_str(&event.peer.to_string()),
+        reason: string_from_str(event.reason),
+    }
+}
+
 /// Consume the uniquely owned snapshot, or null after a failed read.
 #[no_mangle]
 pub unsafe extern "C" fn hew_node_snapshot_free(snapshot: *mut HewNodeSnapshot) {
@@ -569,6 +634,7 @@ mod tests {
                 },
                 members: Vec::new(),
                 registrations: Vec::new(),
+                filter_events: VecDeque::new(),
             }));
             assert_eq!(hew_node_snapshot_local(snapshot).session, 7);
             assert_eq!(hew_node_snapshot_member(snapshot, -1).state, 0);

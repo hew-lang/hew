@@ -934,3 +934,949 @@ fn local_export_checks_the_registered_contract_before_allocating_a_grant() {
     drop(lease);
     pair.stop();
 }
+
+fn publish_ledger(pair: &Pair) -> *mut names::HewPublication {
+    let data = service_contract(HANDLER).encode().unwrap();
+    let name = hew_cabi::string::string_from_str("ledger");
+    let mut publication = ptr::null_mut();
+    // SAFETY: the pair holds the live actor, all descriptors are immutable and
+    // the publication output is writable for the duration of the call.
+    unsafe {
+        let token = crate::lifetime::live_actors::ActorIncarnation::of(pair.actor).token();
+        assert_eq!(
+            names::hew_node_publish(
+                name,
+                token,
+                [1].as_ptr(),
+                1,
+                data.as_ptr(),
+                data.len(),
+                1,
+                ptr::null_mut(),
+                &raw mut publication
+            ),
+            0
+        );
+        hew_cabi::string::string_release(name);
+    }
+    publication
+}
+
+/// Keep a predicate inside an uninterruptible foreign call. The same
+/// connection must carry a release and an unrelated successful lookup
+/// before the callback can return. No scheduling delay decides the result.
+#[test]
+fn blocked_filter_does_not_own_the_reader_or_issue_after_cancellation() {
+    use hew_cabi::callable::{HewCallableDescriptor, HewCallableValue};
+    use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
+    static FILTER: std::sync::LazyLock<Arc<super::super::inbound::TestGate>> =
+        std::sync::LazyLock::new(Arc::default);
+    unsafe extern "C" fn hold(
+        _: *mut c_void,
+        _: *const *mut c_void,
+        accepted: *mut c_void,
+        _: *mut *mut c_void,
+    ) -> i32 {
+        FILTER.hit();
+        // SAFETY: the publisher lends a writable Boolean result slot.
+        unsafe { accepted.cast::<bool>().write(true) };
+        0
+    }
+    const DESCRIPTOR: &HewCallableDescriptor = &HewCallableDescriptor {
+        environment: &HewValueLayout {
+            size: 0,
+            align: 1,
+            ownership_kind: HewTypeOwnershipKind::Plain,
+            clone_fn: None,
+            drop_fn: None,
+            release_start: None,
+            code_owner: ptr::null(),
+            managed: ptr::null(),
+        },
+        invoke_borrow: None,
+        invoke_once: None,
+        invoke_borrow_sync: Some(hold),
+        invoke_once_sync: None,
+        specializations: ptr::null(),
+    };
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(691, 692);
+    let ledger = publish_ledger(&pair);
+    let mut filter = HewCallableValue {
+        environment: ptr::null_mut(),
+        descriptor: DESCRIPTOR,
+    };
+    let data = service_contract(HANDLER).encode().unwrap();
+    let name = hew_cabi::string::string_from_str("held");
+    let mut held = ptr::null_mut();
+    // SAFETY: the pair holds the actor, the static predicate has no captures
+    // and the name, type slot and contract are borrowed only for publication.
+    unsafe {
+        let token = crate::lifetime::live_actors::ActorIncarnation::of(pair.actor).token();
+        assert_eq!(
+            names::hew_node_publish(
+                name,
+                token,
+                [1].as_ptr(),
+                1,
+                data.as_ptr(),
+                data.len(),
+                2,
+                &raw mut filter,
+                &raw mut held
+            ),
+            0
+        );
+        hew_cabi::string::string_release(name);
+    }
+    FILTER.arm(true);
+    let release = ReleaseGate(Arc::clone(&FILTER));
+    let exports = &pair.issuer_manager().service_exports;
+    let (ready, waker) = crate::wake::blocking::Readiness::new();
+    let acquire = |name| {
+        lookup::RemoteLookup::start(
+            pair.recipient_manager(),
+            name,
+            Some(service_contract(HANDLER)),
+            &waker,
+        )
+        .unwrap()
+    };
+    let operation = acquire("held");
+    assert!(FILTER.wait_until_entered());
+    exports.lookup_released.arm(false);
+    drop(operation);
+    assert!(exports.lookup_released.wait_until_entered());
+    let other = acquire("ledger");
+    while !other.ready() {
+        ready.wait();
+    }
+    let token = lookup::Lookup::Remote(other).take().unwrap();
+    exports.lookup_released.arm(false);
+    crate::actor_native::hew_actor_stop_native(token);
+    assert!(exports.lookup_released.wait_until_entered());
+    // SAFETY: the pair owns this live actor. A remote stop has no authority.
+    let actor = unsafe { crate::lifetime::live_actors::ActorIncarnation::of(pair.actor) };
+    assert!(names::live(actor.token()));
+    crate::lifetime::local_handles::hew_actor_handle_release(token);
+    drop(release);
+    // SAFETY: the test owns both leases. The worker retains its own entry.
+    unsafe {
+        names::hew_publication_close(held);
+        names::hew_publication_close(ledger);
+    }
+    assert_eq!(exports.lookup_count_for_test(), 0);
+    pair.stop();
+}
+
+#[test]
+fn one_recipient_cannot_consume_the_node_grant_pool() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(687, 688);
+    let manager = pair.issuer_manager();
+    let exports = &manager.service_exports;
+    // SAFETY: the pair owns the live actor.
+    let target =
+        connection::local_location_for_actor(manager, unsafe { (*pair.actor).id }).unwrap();
+    let grant = |recipient, id| exports.export(recipient, id, target, service_contract(HANDLER));
+    let mut leases = Vec::new();
+    for id in 1..=256 {
+        match grant(pair.recipient_session(), id) {
+            Ok((lease, _)) => leases.push(lease),
+            Err(AskError::WorkerAtCapacity) => break,
+            Err(other) => panic!("unexpected refusal {other:?}"),
+        }
+    }
+    assert!(!leases.is_empty() && leases.len() < 256);
+    let mut successor = pair.recipient_session();
+    successor.session_incarnation += 1;
+    assert!(matches!(
+        grant(successor, 500),
+        Err(AskError::WorkerAtCapacity)
+    ));
+    let (other, _) =
+        grant(pair.issuer_session(), 501).expect("another identity still has capacity");
+    drop(leases);
+    drop(grant(pair.recipient_session(), 502).expect("released capacity"));
+    drop(other);
+    pair.stop();
+}
+
+#[test]
+fn release_before_admission_prevents_a_late_grant() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(689, 690);
+    let manager = pair.issuer_manager();
+    let exports = &manager.service_exports;
+    let peer = pair.recipient_session();
+    let pending = exports.begin_lookup(peer, 123).unwrap();
+    exports.release_lookup(peer, 123);
+    // Even a retry with the same identifier cannot authorize the old request.
+    let retry = exports.begin_lookup(peer, 123).unwrap();
+    // SAFETY: the pair owns the live actor.
+    let target =
+        connection::local_location_for_actor(manager, unsafe { (*pair.actor).id }).unwrap();
+    let grant = |token| {
+        exports.grant(
+            peer,
+            123,
+            target,
+            service_contract(HANDLER),
+            None,
+            Some(token),
+        )
+    };
+    assert!(matches!(grant(&pending), Err(AskError::Cancelled)));
+    assert_eq!(exports.lookup_count_for_test(), 0);
+    assert!(grant(&retry).is_ok());
+    exports.release_lookup(peer, 123);
+    assert_eq!(exports.lookup_count_for_test(), 0);
+    pair.stop();
+}
+
+/// Pause the reader after admission but before the reply is sent. Cancelling
+/// the operation must remove the pending waiter and return the issuer's grant,
+/// even if the reply subsequently crosses the withdrawal on the wire.
+#[test]
+fn cancelling_a_lookup_releases_the_in_flight_grant() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(681, 682);
+    let issuer = &pair.issuer_manager().service_exports;
+    let contract = service_contract(HANDLER);
+    let publication = publish_ledger(&pair);
+    let (_, waker) = crate::wake::blocking::Readiness::new();
+    issuer.lookup_issued.arm(true);
+    issuer.lookup_released.arm(false);
+    let release = ReleaseGate(Arc::clone(&issuer.lookup_issued));
+    let operation =
+        lookup::RemoteLookup::start(pair.recipient_manager(), "ledger", Some(contract), &waker)
+            .unwrap();
+    assert!(issuer.lookup_issued.wait_until_entered());
+    assert!(!operation.ready());
+    let request = operation.request_for_test();
+    assert!(reply_table().pending.lock().unwrap().contains_key(&request));
+    assert_eq!(issuer.lookup_count_for_test(), 1);
+    drop(operation);
+    assert!(!reply_table().pending.lock().unwrap().contains_key(&request));
+    drop(release);
+    assert!(issuer.lookup_released.wait_until_entered());
+    assert_eq!(issuer.lookup_count_for_test(), 0);
+    // A reply can also win the race and sit untaken in the operation.
+    issuer.lookup_released.arm(false);
+    let (ready, waker) = crate::wake::blocking::Readiness::new();
+    let delivered = lookup::RemoteLookup::start(
+        pair.recipient_manager(),
+        "ledger",
+        Some(service_contract(HANDLER)),
+        &waker,
+    )
+    .unwrap();
+    while !delivered.ready() {
+        ready.wait();
+    }
+    assert_eq!(issuer.lookup_count_for_test(), 1);
+    drop(delivered);
+    assert!(issuer.lookup_released.wait_until_entered());
+    assert_eq!(issuer.lookup_count_for_test(), 0);
+    // SAFETY: this test owns the sole publication lease.
+    unsafe { names::hew_publication_close(publication) };
+    pair.stop();
+}
+
+#[test]
+fn revoked_lookup_preserves_an_independent_session_grant() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(683, 684);
+    let publication = publish_ledger(&pair);
+    let issuer = &pair.issuer_manager().service_exports;
+    let (readiness, waker) = crate::wake::blocking::Readiness::new();
+    let acquire = |name, required| {
+        let operation =
+            lookup::RemoteLookup::start(pair.recipient_manager(), name, required, &waker).unwrap();
+        while !operation.ready() {
+            readiness.wait();
+        }
+        lookup::Lookup::Remote(operation)
+    };
+    assert_eq!(acquire("ledger", None).take(), Err(AskError::Refused));
+    assert_eq!(acquire("absent", None).take(), Err(AskError::StaleRef));
+    let handle = acquire("ledger", Some(service_contract(HANDLER)))
+        .take()
+        .unwrap();
+    let descriptor = crate::lifetime::local_handles::current_imported_actor(handle).unwrap();
+    let target = descriptor.identity();
+    let grant = descriptor.grant_for_test();
+    assert!(pair.admits(grant));
+    assert!(!pair
+        .recipient_manager()
+        .service_exports
+        .holds_offer(pair.issuer_session(), grant));
+    let (independent, offer) = pair.export(222_111);
+    // SAFETY: this test owns the sole publication lease.
+    unsafe { names::hew_publication_close(publication) };
+    let alive = AtomicBool::new(false);
+    assert_eq!(
+        issuer.claim_observation(target, pair.recipient_session(), grant, &alive, || ()),
+        Err(AskError::StaleRef)
+    );
+    assert_eq!(
+        issuer.claim_observation(target, pair.issuer_session(), grant, &alive, || ()),
+        Err(AskError::Unauthorized)
+    );
+    assert!(pair.admits(offer.grant_id));
+    drop(descriptor);
+    crate::lifetime::local_handles::hew_actor_handle_release(handle);
+    drop(independent);
+    pair.stop();
+}
+
+/// Once a submission enters the mailbox, dropping the client's final
+/// reference cannot withdraw it. Only the publisher controls revocation.
+#[test]
+fn queued_lookup_retains_publication_authority_after_client_release() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(685, 686);
+    let publication = publish_ledger(&pair);
+    let issuer = pair.issuer_manager();
+    let (readiness, waker) = crate::wake::blocking::Readiness::new();
+    let remote = lookup::RemoteLookup::start(
+        pair.recipient_manager(),
+        "ledger",
+        Some(service_contract(HANDLER)),
+        &waker,
+    )
+    .unwrap();
+    while !remote.ready() {
+        readiness.wait();
+    }
+    let handle = lookup::Lookup::Remote(remote).take().unwrap();
+    let descriptor = crate::lifetime::local_handles::current_imported_actor(handle).unwrap();
+    let grant = descriptor.grant_for_test();
+    let connection = connection::claim_send_by_identity(issuer, pair.recipient_id(), None).unwrap();
+    // SAFETY: the pair retains this actor while the request is queued.
+    let actor = unsafe { crate::lifetime::live_actors::ActorIncarnation::of(pair.actor) };
+    let admission = service::RemoteAdmission::new(
+        issuer,
+        descriptor.identity(),
+        actor,
+        pair.recipient_id(),
+        connection.publication_token,
+        grant,
+        HANDLER,
+    )
+    .unwrap();
+    drop(connection);
+    issuer.service_exports.lookup_released.arm(false);
+    drop(descriptor);
+    crate::lifetime::local_handles::hew_actor_handle_release(handle);
+    assert!(issuer.service_exports.lookup_released.wait_until_entered());
+    assert!(!pair.admits(grant));
+    assert_eq!(admission.claim(|| ()), Ok(()));
+    // SAFETY: this test owns the sole publication lease.
+    unsafe { names::hew_publication_close(publication) };
+    assert_eq!(admission.claim(|| ()), Err(AskError::StaleRef));
+    drop(admission);
+    pair.stop();
+}
+
+/// Dropping a lookup handle while disconnected must replay its release once
+/// the same peer session reconnects so the issuer's quota never leaks.
+#[test]
+fn lookup_release_replays_after_session_reconnect() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(691, 692);
+    let publication = publish_ledger(&pair);
+    let issuer = &pair.issuer_manager().service_exports;
+    let (readiness, waker) = crate::wake::blocking::Readiness::new();
+    let remote = lookup::RemoteLookup::start(
+        pair.recipient_manager(),
+        "ledger",
+        Some(service_contract(HANDLER)),
+        &waker,
+    )
+    .unwrap();
+    while !remote.ready() {
+        readiness.wait();
+    }
+    let handle = lookup::Lookup::Remote(remote).take().unwrap();
+    assert_eq!(issuer.lookup_count_for_test(), 1);
+
+    // Drop the recipient's active connection before releasing the handle so
+    // the initial one-shot release cannot reach the issuer.
+    let conn_id =
+        connection::claim_send_by_identity(pair.recipient_manager(), pair.issuer_id(), None)
+            .expect("recipient connection")
+            .connection_id();
+    // SAFETY: recipient manager is pinned for the lifetime of `pair`.
+    unsafe { connection::hew_connmgr_remove((*pair.recipient.as_ptr()).conn_mgr, conn_id) };
+    crate::lifetime::local_handles::hew_actor_handle_release(handle);
+    assert_eq!(issuer.lookup_count_for_test(), 1);
+
+    // Reconnect the same session; observe_session must replay the pending release.
+    issuer.lookup_released.arm(false);
+    // SAFETY: both nodes stay live; this publishes a successor connection.
+    unsafe { connect_with_retry(pair.recipient.as_ptr(), &pair.address) };
+    assert!(
+        issuer.lookup_released.wait_until_entered(),
+        "reconnecting the session must replay pending lookup releases"
+    );
+    assert!(eventually(|| issuer.lookup_count_for_test() == 0));
+
+    // SAFETY: this test owns the sole publication lease.
+    unsafe { names::hew_publication_close(publication) };
+    pair.stop();
+}
+
+/// Closing a publication reclaims its lookup grants from the capacity budget
+/// while preserving `Dead` (`StaleRef`) for retained stale handles.
+#[test]
+fn revoked_publication_reclaims_lookup_capacity_and_stays_dead() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(693, 694);
+    let manager = pair.issuer_manager();
+    let exports = &manager.service_exports;
+    let peer = pair.recipient_session();
+    // SAFETY: the pair owns the live actor.
+    let target =
+        connection::local_location_for_actor(manager, unsafe { (*pair.actor).id }).unwrap();
+    // SAFETY: the pair owns the live actor.
+    let actor_token =
+        unsafe { crate::lifetime::live_actors::ActorIncarnation::of(pair.actor).token() };
+    let mut authorities = Vec::new();
+    let mut grants = Vec::new();
+    for id in 1..=256 {
+        let authority = crate::lifetime::local_handles::PublicationAuthority::new(actor_token);
+        let pending = exports.begin_lookup(peer, id).unwrap();
+        match exports.grant(
+            peer,
+            id,
+            target,
+            service_contract(HANDLER),
+            Some(authority.clone()),
+            Some(&pending),
+        ) {
+            Ok(offer) => {
+                authorities.push(authority);
+                grants.push(offer);
+            }
+            Err(AskError::WorkerAtCapacity) => {
+                exports.finish_lookup(peer, id, &pending);
+                break;
+            }
+            Err(other) => panic!("unexpected grant failure: {other:?}"),
+        }
+    }
+    assert!(!grants.is_empty());
+    // Revoke the first publication without releasing the client's handle.
+    authorities[0].revoke();
+    let revoked_grant = grants[0].grant_id;
+    let pending = exports.begin_lookup(peer, 9_999).unwrap();
+    let replacement = exports.grant(
+        peer,
+        9_999,
+        target,
+        service_contract(HANDLER),
+        Some(crate::lifetime::local_handles::PublicationAuthority::new(
+            actor_token,
+        )),
+        Some(&pending),
+    );
+    assert!(
+        replacement.is_ok(),
+        "revoking a publication must reclaim its lookup slot: {replacement:?}"
+    );
+    // Retained stale grant still answers Dead (`StaleRef`), never `Unauthorized`.
+    let alive = AtomicBool::new(false);
+    assert_eq!(
+        exports.claim_observation(target, peer, revoked_grant, &alive, || ()),
+        Err(AskError::StaleRef)
+    );
+    // A different peer still receives `Unauthorized`.
+    assert_eq!(
+        exports.claim_observation(target, pair.issuer_session(), revoked_grant, &alive, || ()),
+        Err(AskError::Unauthorized)
+    );
+    for offer in &grants {
+        exports.release_lookup(peer, offer.request_id);
+    }
+    exports.release_lookup(peer, 9_999);
+    pair.stop();
+}
+
+/// A filter queued behind a slow invocation must not run its predicate once
+/// its own budget has already expired.
+#[test]
+fn expired_filter_waiting_for_lock_skips_predicate_execution() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Condvar, Mutex};
+
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(695, 696);
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let runs = Arc::new(AtomicUsize::new(0));
+    let shared_lock = Arc::new(Mutex::new(()));
+    let pool = super::super::admission::Pool::default();
+    let observer = Arc::new(super::super::observation::NodeObservation::default());
+
+    let (done1_tx, done1_rx) = std::sync::mpsc::channel();
+    let (done2_tx, done2_rx) = std::sync::mpsc::channel();
+
+    // First job acquires `shared_lock` and blocks until released.
+    let entered = Arc::new((Mutex::new(false), Condvar::new()));
+    let entered_job = Arc::clone(&entered);
+    let gate_job = Arc::clone(&gate);
+    let lock_job1 = Arc::clone(&shared_lock);
+    let runs1 = Arc::clone(&runs);
+    pool.submit(
+        Arc::clone(&observer),
+        pair.recipient_id(),
+        "gated".into(),
+        Box::new(move |_| {
+            let _held = lock_job1.lock().unwrap();
+            runs1.fetch_add(1, Ordering::SeqCst);
+            {
+                let (m, cv) = &*entered_job;
+                *m.lock().unwrap() = true;
+                cv.notify_all();
+            }
+            let (m, cv) = &*gate_job;
+            let mut open = m.lock().unwrap();
+            while !*open {
+                open = cv.wait(open).unwrap();
+            }
+            Some(true)
+        }),
+        Box::new(move |ok| {
+            let _ = done1_tx.send(ok);
+        }),
+    );
+    {
+        let (m, cv) = &*entered;
+        let mut started = m.lock().unwrap();
+        while !*started {
+            started = cv.wait(started).unwrap();
+        }
+    }
+
+    // Second job waits on `shared_lock`, expires while waiting, and checks `still_pending`.
+    let (job2_exited_tx, job2_exited_rx) = std::sync::mpsc::channel();
+    let lock_job2 = Arc::clone(&shared_lock);
+    let runs2 = Arc::clone(&runs);
+    pool.submit(
+        Arc::clone(&observer),
+        pair.recipient_id(),
+        "gated".into(),
+        Box::new(move |still_pending| {
+            let _held = lock_job2.lock().unwrap();
+            let result = if still_pending() {
+                runs2.fetch_add(1, Ordering::SeqCst);
+                Some(true)
+            } else {
+                Some(false)
+            };
+            let _ = job2_exited_tx.send(());
+            result
+        }),
+        Box::new(move |ok| {
+            let _ = done2_tx.send(ok);
+        }),
+    );
+
+    assert_eq!(
+        done1_rx.recv_timeout(Duration::from_secs(5)),
+        Ok(false),
+        "first job should time out"
+    );
+    assert_eq!(
+        done2_rx.recv_timeout(Duration::from_secs(5)),
+        Ok(false),
+        "second job should time out"
+    );
+
+    // Release the first job; the second must observe expiry and skip execution.
+    {
+        let (m, cv) = &*gate;
+        *m.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    assert_eq!(
+        job2_exited_rx.recv_timeout(Duration::from_secs(5)),
+        Ok(()),
+        "second job should finish after lock release"
+    );
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "expired filter waiting for the mutex must not run its predicate"
+    );
+    pair.stop();
+}
+
+/// Transport loss and deadline expiry on remote lookup must preserve
+/// partition/timeout errors rather than collapsing into `NotFound` (`StaleRef`).
+#[test]
+fn remote_lookup_preserves_connection_drop_and_timeout_errors() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(697, 698);
+    let issuer = &pair.issuer_manager().service_exports;
+    let publication = publish_ledger(&pair);
+    let (readiness, waker) = crate::wake::blocking::Readiness::new();
+    issuer.lookup_issued.arm(true);
+    let release = ReleaseGate(Arc::clone(&issuer.lookup_issued));
+    let remote = lookup::RemoteLookup::start(
+        pair.recipient_manager(),
+        "ledger",
+        Some(service_contract(HANDLER)),
+        &waker,
+    )
+    .unwrap();
+    assert!(issuer.lookup_issued.wait_until_entered());
+
+    // Fail the pending connection on the recipient before the reply arrives.
+    let conn_id =
+        connection::claim_send_by_identity(pair.recipient_manager(), pair.issuer_id(), None)
+            .expect("recipient connection")
+            .connection_id();
+    fail_remote_replies_for_connection(pair.recipient_manager(), conn_id);
+    while !remote.ready() {
+        readiness.wait();
+    }
+    assert_eq!(
+        lookup::Lookup::Remote(remote).take(),
+        Err(AskError::ConnectionDropped)
+    );
+    drop(release);
+
+    // Timed-out lookup via hew_remote_call_take reports Timeout, not StaleRef.
+    let (_, waker2) = crate::wake::blocking::Readiness::new();
+    let remote2 = lookup::RemoteLookup::start(
+        pair.recipient_manager(),
+        "ledger",
+        Some(service_contract(HANDLER)),
+        &waker2,
+    )
+    .unwrap();
+    let mut call = super::super::HewRemoteCall {
+        route: super::super::RemoteCallRoute::Lookup(Box::new(lookup::Lookup::Remote(remote2))),
+        timer: std::ptr::null_mut(),
+        timed_out: true,
+        deadline: crate::request_deadline::RequestDeadline::default(),
+        dispatch: std::ptr::null(),
+        msg_type: 0,
+        reply_size: 0,
+        failure: None,
+    };
+    let mut out_handle: usize = 0;
+    // SAFETY: `call` and `out_handle` are valid for this call.
+    let status = unsafe {
+        super::super::remote_call::hew_remote_call_take(&raw mut call, (&raw mut out_handle).cast())
+    };
+    assert_eq!(status, AskError::Timeout as i32);
+
+    // SAFETY: this test owns the sole publication lease.
+    unsafe { names::hew_publication_close(publication) };
+    pair.stop();
+}
+
+/// Retiring a session (SWIM burial) must not drop pending lookup releases
+/// before same-session reconnect/readmission, and completed unsuccessful
+/// lookups must not enqueue releases that could evict real handle releases.
+#[test]
+fn burial_and_denied_lookups_do_not_lose_pending_lookup_releases() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(699, 700);
+    let publication = publish_ledger(&pair);
+    let issuer = &pair.issuer_manager().service_exports;
+    let recipient_exports = &pair.recipient_manager().service_exports;
+    let (readiness, waker) = crate::wake::blocking::Readiness::new();
+    let remote = lookup::RemoteLookup::start(
+        pair.recipient_manager(),
+        "ledger",
+        Some(service_contract(HANDLER)),
+        &waker,
+    )
+    .unwrap();
+    while !remote.ready() {
+        readiness.wait();
+    }
+    let handle = lookup::Lookup::Remote(remote).take().unwrap();
+    assert_eq!(issuer.lookup_count_for_test(), 1);
+
+    // Disconnect before releasing the handle, then bury the issuer session.
+    let conn_id =
+        connection::claim_send_by_identity(pair.recipient_manager(), pair.issuer_id(), None)
+            .expect("recipient connection")
+            .connection_id();
+    // SAFETY: recipient manager is pinned for the lifetime of `pair`.
+    unsafe { connection::hew_connmgr_remove((*pair.recipient.as_ptr()).conn_mgr, conn_id) };
+    crate::lifetime::local_handles::hew_actor_handle_release(handle);
+    recipient_exports.retire_session(pair.issuer_session());
+    assert_eq!(issuer.lookup_count_for_test(), 1);
+
+    // Reconnect and verify the release survives burial and reaches the issuer.
+    issuer.lookup_released.arm(false);
+    // SAFETY: both nodes stay live; this publishes a successor connection.
+    unsafe { connect_with_retry(pair.recipient.as_ptr(), &pair.address) };
+    assert!(issuer.lookup_released.wait_until_entered());
+    assert!(eventually(|| issuer.lookup_count_for_test() == 0));
+
+    // A denied lookup must not send or enqueue a spurious lookup release.
+    let (ready2, waker2) = crate::wake::blocking::Readiness::new();
+    let denied = lookup::RemoteLookup::start(
+        pair.recipient_manager(),
+        "absent-name",
+        Some(service_contract(HANDLER)),
+        &waker2,
+    )
+    .unwrap();
+    while !denied.ready() {
+        ready2.wait();
+    }
+    assert_eq!(
+        lookup::Lookup::Remote(denied).take(),
+        Err(AskError::StaleRef)
+    );
+
+    // SAFETY: this test owns the sole publication lease.
+    unsafe { names::hew_publication_close(publication) };
+    pair.stop();
+}
+
+/// Stateless lookup grant authentication preserves `Dead` (`StaleRef`) across
+/// arbitrarily many revoked publications without retaining history.
+#[test]
+fn revoked_lookup_stays_dead_past_history_scale() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(701, 702);
+    let manager = pair.issuer_manager();
+    let exports = &manager.service_exports;
+    let peer = pair.recipient_session();
+    // SAFETY: the pair owns the live actor.
+    let target =
+        connection::local_location_for_actor(manager, unsafe { (*pair.actor).id }).unwrap();
+    // SAFETY: the pair owns the live actor.
+    let actor_token =
+        unsafe { crate::lifetime::live_actors::ActorIncarnation::of(pair.actor).token() };
+
+    let mut first_grant = 0;
+    for id in 1..=4_100_u64 {
+        let authority = crate::lifetime::local_handles::PublicationAuthority::new(actor_token);
+        let pending = exports.begin_lookup(peer, id).unwrap();
+        let offer = exports
+            .grant(
+                peer,
+                id,
+                target,
+                service_contract(HANDLER),
+                Some(authority.clone()),
+                Some(&pending),
+            )
+            .expect("revoked publications free capacity immediately");
+        if id == 1 {
+            first_grant = offer.grant_id;
+        }
+        authority.revoke();
+    }
+
+    let alive = AtomicBool::new(false);
+    assert_eq!(
+        exports.claim_observation(target, peer, first_grant, &alive, || ()),
+        Err(AskError::StaleRef),
+        "first revoked lookup grant must still report Dead after 4,100 revocations"
+    );
+    assert_eq!(
+        exports.claim_observation(target, pair.issuer_session(), first_grant, &alive, || ()),
+        Err(AskError::Unauthorized),
+        "a different peer must still receive Unauthorized"
+    );
+    pair.stop();
+}
+
+/// An already-expired lookup deadline must fail with `Timeout` (`Partition`),
+/// never `StaleRef` (`NotFound`).
+#[test]
+fn expired_lookup_deadline_reports_timeout() {
+    let _guard = crate::runtime_test_guard();
+    let (_, waker) = crate::wake::blocking::Readiness::new();
+    let name = hew_cabi::string::string_from_str("anything");
+    // Deadline 0 is strictly in the past relative to monotonic clock.
+    // SAFETY: `name` and `waker` are live for this call.
+    let call =
+        unsafe { lookup::hew_node_lookup_new(name, 1, std::ptr::null(), 0, 0, waker.descriptor()) };
+    let mut out_handle: usize = 0;
+    // SAFETY: `call` is owned by this test and `out_handle` is writable.
+    let status = unsafe {
+        super::super::remote_call::hew_remote_call_take(call, (&raw mut out_handle).cast())
+    };
+    // SAFETY: `call` and `name` are owned by this test.
+    unsafe {
+        super::super::remote_call::hew_remote_call_free(call);
+        hew_cabi::string::string_release(name);
+    }
+    assert_eq!(status, AskError::Timeout as i32);
+}
+
+/// Disconnected handle releases stay in the unsent set until transmitted, so a
+/// burst of >256 cancelled in-flight lookup releases cannot evict them.
+#[test]
+fn disconnected_handle_release_survives_pending_lookup_burst() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(703, 704);
+    let publication = publish_ledger(&pair);
+    let issuer = &pair.issuer_manager().service_exports;
+    let recipient_exports = &pair.recipient_manager().service_exports;
+    let (readiness, waker) = crate::wake::blocking::Readiness::new();
+    let remote = lookup::RemoteLookup::start(
+        pair.recipient_manager(),
+        "ledger",
+        Some(service_contract(HANDLER)),
+        &waker,
+    )
+    .unwrap();
+    while !remote.ready() {
+        readiness.wait();
+    }
+    let handle = lookup::Lookup::Remote(remote).take().unwrap();
+    assert_eq!(issuer.lookup_count_for_test(), 1);
+
+    // Disconnect, release the acquired handle, then enqueue 260 pending
+    // (unacquired) lookup releases for the same disconnected issuer.
+    let conn_id =
+        connection::claim_send_by_identity(pair.recipient_manager(), pair.issuer_id(), None)
+            .expect("recipient connection")
+            .connection_id();
+    // SAFETY: recipient manager is pinned for the lifetime of `pair`.
+    unsafe { connection::hew_connmgr_remove((*pair.recipient.as_ptr()).conn_mgr, conn_id) };
+    crate::lifetime::local_handles::hew_actor_handle_release(handle);
+    for burst_id in 50_000..50_260_u64 {
+        recipient_exports.relinquish(pair.issuer_session(), burst_id, false);
+    }
+    assert_eq!(issuer.lookup_count_for_test(), 1);
+
+    // Reconnect; the acquired handle's unsent release must survive the burst.
+    // SAFETY: both nodes stay live; this publishes a successor connection.
+    unsafe { connect_with_retry(pair.recipient.as_ptr(), &pair.address) };
+    assert!(
+        eventually(|| issuer.lookup_count_for_test() == 0),
+        "acquired handle release must not be evicted by pending lookup releases"
+    );
+
+    // SAFETY: this test owns the sole publication lease.
+    unsafe { names::hew_publication_close(publication) };
+    pair.stop();
+}
+
+/// Wrapping the 31-bit lookup sequence rotates the signing key instead of
+/// permanently disabling grants, while keeping earlier revoked grants `Dead`.
+#[test]
+fn lookup_sequence_wraparound_rotates_key_and_preserves_revoked_grants() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(705, 706);
+    let manager = pair.issuer_manager();
+    let exports = &manager.service_exports;
+    let peer = pair.recipient_session();
+    // SAFETY: the pair owns the live actor.
+    let target =
+        connection::local_location_for_actor(manager, unsafe { (*pair.actor).id }).unwrap();
+    // SAFETY: the pair owns the live actor.
+    let actor_token =
+        unsafe { crate::lifetime::live_actors::ActorIncarnation::of(pair.actor).token() };
+
+    exports.set_next_lookup_seq_for_test(0x7fff_ffff);
+    let auth1 = crate::lifetime::local_handles::PublicationAuthority::new(actor_token);
+    let p1 = exports.begin_lookup(peer, 1).unwrap();
+    let grant1 = exports
+        .grant(
+            peer,
+            1,
+            target,
+            service_contract(HANDLER),
+            Some(auth1.clone()),
+            Some(&p1),
+        )
+        .expect("final sequence grant must succeed");
+    auth1.revoke();
+
+    // Next grant wraps sequence and rotates the key rather than failing.
+    let auth2 = crate::lifetime::local_handles::PublicationAuthority::new(actor_token);
+    let p2 = exports.begin_lookup(peer, 2).unwrap();
+    let grant2 = exports
+        .grant(
+            peer,
+            2,
+            target,
+            service_contract(HANDLER),
+            Some(auth2),
+            Some(&p2),
+        )
+        .expect("wrapped sequence must rotate key and allocate new grant");
+    assert_ne!(grant1.grant_id, grant2.grant_id);
+
+    // Revoked grant from the previous key generation still reports Dead.
+    let alive = AtomicBool::new(false);
+    assert_eq!(
+        exports.claim_observation(target, peer, grant1.grant_id, &alive, || ()),
+        Err(AskError::StaleRef)
+    );
+    assert_eq!(
+        exports.claim_observation(
+            target,
+            pair.issuer_session(),
+            grant1.grant_id,
+            &alive,
+            || ()
+        ),
+        Err(AskError::Unauthorized)
+    );
+    exports.release_lookup(peer, 2);
+    pair.stop();
+}
+
+/// Replaying an unsent acquired release when the recent ring is already full
+/// must retain the newly transmitted release at the newest tail rather than
+/// letting older entries evict it, and dropping handles from superseded
+/// sessions must never recreate dead session queues.
+#[test]
+fn replay_retains_newest_release_and_ignores_superseded_sessions() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(707, 708);
+    let recipient_exports = &pair.recipient_manager().service_exports;
+    let issuer_session = pair.issuer_session();
+
+    // Fill the recent_acquired ring to 256 while connected.
+    for id in 1..=256_u64 {
+        recipient_exports.relinquish(issuer_session, id, true);
+    }
+
+    // Disconnect and record a brand-new acquired release (257).
+    let conn_id =
+        connection::claim_send_by_identity(pair.recipient_manager(), pair.issuer_id(), None)
+            .expect("recipient connection")
+            .connection_id();
+    // SAFETY: recipient manager is pinned for the lifetime of `pair`.
+    unsafe { connection::hew_connmgr_remove((*pair.recipient.as_ptr()).conn_mgr, conn_id) };
+    recipient_exports.relinquish(issuer_session, 257, true);
+
+    // Reconnect and replay: 257 must remain in the recent_acquired ring.
+    // SAFETY: both nodes stay live; this publishes a successor connection.
+    unsafe { connect_with_retry(pair.recipient.as_ptr(), &pair.address) };
+    assert!(
+        recipient_exports.has_recent_acquired_release_for_test(issuer_session, 257),
+        "newly transmitted acquired release must not be evicted by older ring entries"
+    );
+
+    // Supersede the issuer session; late drops for the old session must be ignored.
+    let successor = NodeSessionIdentity {
+        node_id: issuer_session.node_id,
+        session_incarnation: issuer_session.session_incarnation + 1,
+    };
+    recipient_exports.observe_session(successor);
+    assert_eq!(recipient_exports.lookup_release_sessions_for_test(), 0);
+    recipient_exports.relinquish(issuer_session, 999, true);
+    assert_eq!(
+        recipient_exports.lookup_release_sessions_for_test(),
+        0,
+        "superseded session must not recreate unreplayable release queues"
+    );
+    pair.stop();
+}

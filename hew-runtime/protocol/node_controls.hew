@@ -37,6 +37,25 @@ pub type ServiceOffer {
 }
 
 #[wire]
+pub type LookupRequest {
+    request_id: u64 @1;
+    name: string @2;
+    contract: bytes @3;
+}
+
+#[wire]
+pub type LookupResult {
+    request_id: u64 @1;
+    status: u8 @2;
+    grant: bytes @3;
+}
+
+#[wire]
+pub type LookupRelease {
+    request_id: u64 @1;
+}
+
+#[wire]
 pub type ServiceRetract {
     grant_id: u64 @1;
     target: WireLocation @2;
@@ -86,6 +105,13 @@ pub type SwimControl {
 #[wire]
 pub type ClusterMember {
     signer: bytes @1;
+}
+
+// Keep existing signed member bytes canonical when no region was assigned.
+#[wire]
+pub type RegionalClusterMember {
+    signer: bytes @1;
+    region: string @2;
 }
 
 #[wire]

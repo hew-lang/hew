@@ -159,7 +159,7 @@ impl RequestState {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has_authenticated_admission(&self) -> bool {
-        self.admission.is_some()
+        self.admission.authenticated()
     }
 
     fn claim(&self) -> Result<bool, AskError> {
@@ -167,8 +167,8 @@ impl RequestState {
             self.dispatch
                 .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire)
         };
-        // The CAS stays inside the export authority's lock when present;
-        // readiness is notified only after that authority has released its lock.
+        // The CAS stays inside the publication or export lock when present.
+        // Notify readiness after the authority releases its lock.
         let claimed = self.admission.claim(claim)?;
         if claimed.is_ok() {
             self.notify();

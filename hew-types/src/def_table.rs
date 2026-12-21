@@ -452,6 +452,8 @@ pub enum KnownDecl {
     Outcome,
     PeerSession,
     ServiceExport,
+    Publication,
+    Visibility,
     ActorTimerMailbox,
     Timer,
     SemaphoreHandle,
@@ -483,7 +485,7 @@ pub enum KnownDecl {
 }
 
 impl KnownDecl {
-    pub const ALL: [Self; 53] = [
+    pub const ALL: [Self; 55] = [
         Self::ActorError,
         Self::StartError,
         Self::Never,
@@ -509,6 +511,8 @@ impl KnownDecl {
         Self::Outcome,
         Self::PeerSession,
         Self::ServiceExport,
+        Self::Publication,
+        Self::Visibility,
         Self::ActorTimerMailbox,
         Self::Timer,
         Self::SemaphoreHandle,
@@ -571,6 +575,8 @@ impl KnownDecl {
             Self::Outcome => "std.builtins.Outcome",
             Self::PeerSession => "std.net.PeerSession",
             Self::ServiceExport => "std.net.Export",
+            Self::Publication => "std.builtins.Publication",
+            Self::Visibility => "std.builtins.Visibility",
             Self::NetConnection => "std.net.Connection",
             Self::NetListener => "std.net.Listener",
             Self::TlsStream => "std.net.tls.TlsStream",

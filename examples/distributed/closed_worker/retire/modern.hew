@@ -1,10 +1,11 @@
 import view.{Worker};
 import std.io;
-import std.net.service;
 
 pub fn run() {
-    let worker = service.acquire<Worker>("provider").expect("updated worker");
+    // The provider confirms the filtered publication before the launcher
+    // starts the drain. Its name is private to this client.
     assert(io.read_line().expect("read drain").expect("launcher") == "draining");
+    let worker = Node.lookup<Worker>("provider").expect("updated worker");
     assert(worker.capacity().expect("capacity") == 1);
     let first = worker.compute(10).expect("job during drain");
     assert(first == 100);

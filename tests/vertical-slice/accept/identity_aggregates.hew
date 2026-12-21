@@ -1,4 +1,5 @@
 import std.os;
+import std.net.cluster;
 
 type Ping {
     value: i64;
@@ -18,8 +19,8 @@ fn main() -> i64 {
         .None => return 1,
     };
     let worker = spawn Worker;
-    Node.register("identity-worker", worker).expect("register");
-    let location = match Node.lookup("identity-worker") {
+    let identity_worker_publication = Node.publish("identity-worker", worker, visibility: .Cluster).expect("publish");
+    let location = match cluster.wait_registered("identity-worker") {
         .Ok(found) => found,
         .Err(_) => return 2,
     };
@@ -29,7 +30,7 @@ fn main() -> i64 {
     if location.incarnation() == 0 {
         return 4;
     }
-    let same = Node.lookup("identity-worker").expect("same registration");
+    let same = cluster.wait_registered("identity-worker").expect("same registration");
     if same != location {
         return 5;
     }

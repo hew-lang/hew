@@ -1,0 +1,58 @@
+interface Reader {
+    receive fn read() -> i64;
+}
+
+actor Counter: Reader {
+    let value: i64;
+    // The provider's first slot has a different meaning from Reader's.
+    receive fn other() -> i64 {
+        99
+    }
+
+    receive fn read() -> i64 {
+        value
+    }
+}
+
+fn dead(handle: Counter) {
+    match handle.read() {
+        .Err(.Dead) => println("revoked"),
+        _ => panic("lookup grant survived close"),
+    }
+}
+
+fn temporary(target: Counter) -> Counter {
+    let lease = Node.publish("temp", target, visibility: .Local).expect("publish");
+    Node.lookup<Counter>("temp").expect("temporary")
+}
+
+fn main() {
+    let a = spawn Counter { value: 1 };
+    let b = spawn Counter { value: 2 };
+    let first = Node.publish("counter", a, visibility: .Local).expect("first");
+    let x = Node.lookup<Counter>("counter").expect("x");
+    let y = Node.lookup<Counter>("counter").expect("y");
+    assert(x == a);
+    let reader = Node.lookup<Reader>("counter").expect("declared interface");
+    assert(reader.read().expect("public slot") == 1);
+    let alias = Node.publish("alias", reader, visibility: .Local).expect("interface alias");
+    assert(Node.lookup<Reader>("alias").expect("alias").read().expect("aliased slot") == 1);
+    let second = Node.publish("counter", b, visibility: .Local).expect("second");
+    assert(x.read().expect("first grant") == 1);
+    let z = Node.lookup<Counter>("counter").expect("z");
+    assert(z.read().expect("repointed") == 2);
+    first.close();
+    match reader.read() {
+        .Err(.Dead) => {}
+        _ => panic("revoked interface still callable"),
+    }
+    dead(x);
+    dead(y);
+    assert(a.read().expect("original") == 1);
+    assert(z.read().expect("other grant") == 2);
+    assert(Node.lookup<Counter>("counter").expect("still published") == b);
+    second.close();
+    dead(z);
+    dead(temporary(a));
+    println("done");
+}

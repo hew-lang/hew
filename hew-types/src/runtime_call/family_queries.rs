@@ -163,14 +163,11 @@ impl RuntimeCallFamily {
     pub const fn is_node_builtin(self) -> bool {
         matches!(
             self,
-            Self::Service(super::ServiceOp::Peer)
-                | Self::NodeConnect
+            Self::Service(
+                super::ServiceOp::Peer | super::ServiceOp::Publish | super::ServiceOp::Lookup
+            ) | Self::NodeConnect
                 | Self::NodeId
                 | Self::NodeIdentityKey
-                | Self::NodeLookup
-                | Self::NodeRegister
-                | Self::NodeUnregister
-                | Self::NodeWhereis
                 | Self::NodeShutdown
                 | Self::NodeStart
         )
@@ -458,7 +455,6 @@ impl RuntimeCallFamily {
                     | RuntimeValueKind::IoHandle(_)
                     | RuntimeValueKind::ServiceHandle(_)
                     | RuntimeValueKind::ServiceResult(_)
-                    | RuntimeValueKind::WhereisResult
                     | RuntimeValueKind::FileReadHandle(_)
                     | RuntimeValueKind::Named(_)
                     | RuntimeValueKind::NamedOpaque(_)
@@ -560,7 +556,7 @@ impl RuntimeCallFamily {
         match self {
             F::AsyncIo(op) => Some(AsyncSuspendKind::NativeIo(op)),
             F::Semaphore(op) => Some(AsyncSuspendKind::Semaphore(op)),
-            F::Service(op @ (super::ServiceOp::Export | super::ServiceOp::Receive)) => Some(AsyncSuspendKind::Service(op)),
+            F::Service(op @ (super::ServiceOp::Export | super::ServiceOp::Receive | super::ServiceOp::Lookup)) => Some(AsyncSuspendKind::Service(op)),
             // The suspending symbols (HIR await-classifier source of truth).
             // Every describable sink-send element rides the layout-witness
             // stream send on the backpressure-aware `SuspendKind::StreamSend`
@@ -570,7 +566,7 @@ impl RuntimeCallFamily {
 
             // Everything else: NOT suspending today. Exhaustively listed
             // so adding a new variant requires an explicit decision.
-            F::Service(super::ServiceOp::Peer | super::ServiceOp::ClosePeer | super::ServiceOp::CloseExport)
+            F::Service(super::ServiceOp::Peer | super::ServiceOp::ClosePeer | super::ServiceOp::CloseExport | super::ServiceOp::Publish | super::ServiceOp::ClosePublication)
             | F::FileRead(_)
             | F::Tcp(_)
             | F::Array(_)
@@ -694,10 +690,6 @@ impl RuntimeCallFamily {
             | F::LocationIncarnation
             | F::LocationDisplay
             | F::NodeIdentityKey
-            | F::NodeLookup
-            | F::NodeRegister
-            | F::NodeUnregister
-            | F::NodeWhereis
             | F::NodeShutdown
             | F::NodeStart
             | F::ObserveReadU64

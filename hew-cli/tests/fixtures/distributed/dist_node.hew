@@ -19,7 +19,7 @@
 //     on a line of its own. A replacement server rebinds the published port.
 //     A node that cannot start prints FAIL and exits 2 without either signal.
 //   - The client receives typed actor grants over its authenticated peer.
-//     Registry lookup is used only for discovery metadata.
+//     Cluster observation supplies discovery metadata.
 //
 // Output contract (the harness asserts on these, with teeth):
 //   - "PASS <scenario> <detail>"  on success
@@ -40,9 +40,6 @@ import std.failure.{CrashNotification, CrashKind, DownTarget, TrapKind};
 import std.observe;
 import std.link_monitor.{DownNotification, DownReason, MonitorRef,};
 
-// hew_node_api_unregister: the repoint_preserves_ref scenario re-points a
-// registered name to a DIFFERENT actor. `Node::unregister` is not yet a Hew
-// surface, so the server calls the runtime api directly.
 extern "C" {
     fn hew_actor_self_id() -> i64;
     fn hew_dist_setup_race_kind() -> i64;
@@ -112,7 +109,9 @@ type WireResult {
 /// from its peer itself rather than as an argument.
 actor CycleRoot {
     #[wire]
-    receive fn value() -> i64 { 41 }
+    receive fn value() -> i64 {
+        41
+    }
     #[wire]
     receive fn start() -> i64 {
         let echo = authenticated_peer().receive_service<CycleEcho>().expect("cycle echo");
@@ -156,7 +155,7 @@ fn cycle_outcome<Req>(result: Result<i64, ActorError<Never, Req>>) -> i64 {
         .Err(ActorError.Trapped(info)) => match info.kind {
             CrashKind.WaitCycle => -2,
             _ => -3,
-        },
+        }
         .Err(_) => -3,
     }
 }
@@ -240,17 +239,17 @@ fn new_service_facade(path: string) -> ServiceFacade {
     spawn ServiceFacade { file: fs.open_read(path).expect("file"), started: started, gate: gate }
 }
 
+// A listener can be ready before a previous session has retired. Only
+// retry the handshake. No grant or actor operation has started yet.
 fn connect_service_peer(port: string) {
-    var attempts: i64 = 0;
-    loop {
-        match Node.connect(dial_endpoint("server", port)) {
+    let endpoint = dial_endpoint("server", port);
+    for attempt in 0..8 {
+        match Node.connect(endpoint) {
             .Ok(_) => return,
-            .Err(_) => {
-                attempts += 1;
-                if attempts >= 100 {
-                    panic("service peer reconnect");
+            .Err(error) => {
+                if attempt == 7 {
+                    panic(f"service peer connection failed: {error}");
                 }
-                sleep(20ms);
             }
         }
     }
@@ -320,7 +319,7 @@ fn scenario_server_service_grants(kx: string) {
     let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("gate");
     let facade = spawn ServiceFacade { file: fs.open_read(path).expect("file"), started: started, gate: gate };
     assert(supplied_sum(facade) == 42);
-    Node.register("service-facade", facade).expect("register");
+    let service_facade_publication = Node.publish("service-facade", facade, visibility: .Cluster).expect("publish");
     let peer = authenticated_peer();
     let generic = spawn GenericEcho<i64>;
     let generic_export = peer.export(generic).expect("generic offer admission");
@@ -383,7 +382,7 @@ fn scenario_service_grants(kx: string, port: string) -> i64 {
             .Deadline { message } => {}
             .Fault { message } => panic(message),
         }
-    }
+    };
     let service = peer.receive_service<ServiceFacade>().expect("receive service");
     let alias = peer.receive_service<ServiceFacade>().expect("independent service grant");
     assert(service is alias);
@@ -405,7 +404,7 @@ fn scenario_service_grants(kx: string, port: string) -> i64 {
     }
     // Discovery remains available; the Rust companion rejects using this
     // metadata as a callable actor or observation target.
-    let _ = discover_with_retry("service-facade").expect("raw location metadata");
+    let _ = cluster.wait_registered("service-facade").expect("raw location metadata");
     match mailbox(service).submission("owned submission".to_upper().to_lower()) {
         .Ok(Delivery.Accepted) => {}
         _ => panic("imported mailbox admission"),
@@ -610,7 +609,7 @@ fn serve_deadline_actors(peer: net.PeerSession) {
     let (release, gate): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("deadline gate");
     let (started, begins): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("deadline began");
     let leaf = spawn DeadlineLeaf;
-    Node.register("deadline-server-leaf", leaf).expect("register");
+    let deadline_server_leaf_publication = Node.publish("deadline-server-leaf", leaf, visibility: .Cluster).expect("publish");
     let leaf_export = peer.export(leaf).expect("server leaf grant");
     let remote_leaf = peer.receive_service<DeadlineLeaf>().expect("client leaf grant");
     let worker = spawn DeadlineWorker { leaf: leaf, remote_leaf: remote_leaf, gate: gate, started: started };
@@ -622,7 +621,7 @@ fn serve_deadline_actors(peer: net.PeerSession) {
 
 fn scenario_deadline_budget() -> i64 {
     let leaf = spawn DeadlineLeaf;
-    Node.register("deadline-client-leaf", leaf).expect("register");
+    let deadline_client_leaf_publication = Node.publish("deadline-client-leaf", leaf, visibility: .Cluster).expect("publish");
     let peer = fixture_peer();
     let leaf_export = peer.export(leaf).expect("client leaf grant");
     let server_leaf = peer.receive_service<DeadlineLeaf>().expect("server leaf grant");
@@ -1010,7 +1009,7 @@ enum IdentityResp {
 actor IdentityProbe {
     #[wire]
     receive fn handle(_req: IdentityReq) -> IdentityResp {
-        let self_pid: Result<Location, LookupError> = Node.lookup("identity");
+        let self_pid = cluster.wait_registered("identity");
         let identity = match self_pid {
             Result.Ok(pid) => DistIdentity { node_id: pid.node_id().display(), location: pid.display(), incarnation: pid.incarnation() },
             Result.Err(_) => DistIdentity { node_id: "", location: "", incarnation: 0 },
@@ -1075,26 +1074,26 @@ fn scenario_server_stable_role(peer: net.PeerSession, kx: string) {
     let group = spawn RoleGroup;
     let rack = group.rack;
     let role = rack.worker;
-    assert(Node.register("stable-role", role).is_ok());
-    let original = Node.lookup("stable-role").expect("role registration");
+    let stable_role_publication = Node.publish("stable-role", role, visibility: .Cluster).expect("publish");
+    let original = cluster.wait_registered("stable-role").expect("role registration");
     let export = peer.export(role).expect("role grant");
     let _ = wait_for_file(f"{kx}/role.crashed");
     restarted(role);
     assert(role.handle(RoleReq.Read).expect("replacement") == 0);
-    assert(Node.lookup("stable-role").expect("role survives restart") == original);
+    assert(cluster.wait_registered("stable-role").expect("role survives restart") == original);
     assert(fs.read(f"{kx}/role.calls").expect("crash count") == "x");
     publish_atomic(kx, "role.restarted", "1");
     let _ = wait_for_file(f"{kx}/role.fresh");
     stop(rack);
     restarted(rack);
-    assert(Node.lookup("stable-role").expect("nested owner replacement preserves role") == original);
+    assert(cluster.wait_registered("stable-role").expect("nested owner replacement preserves role") == original);
     assert(role.handle(RoleReq.Read).expect("replacement nested owner") == 0);
     let new_export = peer.export(role).expect("new export after nested owner restart");
     publish_atomic(kx, "role.owner-restarted", "1");
     let _ = wait_for_file(f"{kx}/role.owner-fresh");
     stop(group);
     stopped(group);
-    match Node.lookup("stable-role") {
+    match Node.lookup<RoleService>("stable-role") {
         .Err(.NotFound) => {}
         _ => panic("closed role retained discovery"),
     }
@@ -1106,7 +1105,7 @@ fn scenario_server_stable_role(peer: net.PeerSession, kx: string) {
 
 fn scenario_stable_role(kx: string) -> i64 {
     let service = fixture_peer().receive_service<RoleService>().expect("stable role grant");
-    let original = discover_with_retry("stable-role").expect("role metadata");
+    let original = cluster.wait_registered("stable-role").expect("role metadata");
     let (completed, notices): (Sink<Location>, Stream<Location>) = stream.pipe(1).expect("role notices");
     let observer = spawn RoleObserver { registration: .Err(.NoContext), completed: completed };
     observer.arm(service).expect("monitor role");
@@ -1118,7 +1117,7 @@ fn scenario_stable_role(kx: string) -> i64 {
     assert(notices.recv().expect("selected worker completed") == original);
     publish_atomic(kx, "role.crashed", "1");
     let _ = wait_for_file(f"{kx}/role.restarted");
-    assert(Node.lookup("stable-role").expect("same role metadata") == original);
+    assert(cluster.wait_registered("stable-role").expect("same role metadata") == original);
     assert(service.handle(RoleReq.Read).expect("same grant replacement") == 0);
     assert(service.handle(RoleReq.Add(7)).expect("fresh role call") == 7);
     publish_atomic(kx, "role.fresh", "1");
@@ -1596,11 +1595,7 @@ actor MonitorProbe {
         if down_count == 0 {
             100
         } else {
-            if down_count == 1 {
-                down_reason
-            } else {
-                -99
-            }
+            if down_count == 1 { down_reason } else { -99 }
         }
     }
     receive fn monitor_id() -> u64 {
@@ -1609,16 +1604,6 @@ actor MonitorProbe {
 
     // Server → client listener-liveness signal. The client waits on this before it
     // connects, because it cannot observe the harness READY line.
-
-    // Bounded poll for the remote actor: retry Node::lookup until registry gossip
-    // resolves it, instead of a single fixed-interval sleep. ~50 attempts at 100 ms
-    // = 5 s deadline, generous for loopback gossip while still failing closed if the
-    // peer never registers.
-
-    // Same bounded poll, typed for the WireProbe actor (the #[wire] scenario).
-
-    // Also register the #[wire] probe actor so the wire_cbor scenario has a
-    // remote target. Registering both keeps run_server scenario-independent.
 
     // Listener-liveness signal: emitted ONLY after the actors are registered.
     // The client waits on this file before it connects, because it cannot
@@ -1634,10 +1619,6 @@ actor MonitorProbe {
 
     // The server watches its target-side count rise then fall after
     // the client closes its cross-node monitor (CTRL_DEMONITOR received).
-
-    // After the client captures the original actor's pid, re-point
-    // "kv" to a DIFFERENT live actor. Future lookups must observe the
-    // replacement while the already-issued Location remains valid.
 
     // All other scenarios: stay alive until the harness kills us.
 
@@ -1771,12 +1752,6 @@ actor MonitorProbe {
     // A proactive, fast typed fail-closed verdict — the invariant
     // holds. Name the cause for diagnostics; any of these is a
     // correct outcome for a peer that is gone.
-
-    // Scenario: repoint_preserves_ref
-    //
-    // The client seeds the ORIGINAL actor, then waits until a future lookup returns a
-    // DIFFERENT exact Location. The captured ref must still address the original
-    // live actor, while the replacement starts with independent state.
 
     // Scenario: monitor_watcher_node_death
     //
@@ -1949,11 +1924,7 @@ actor LinkSetupRaceProbe {
         if down_count == 0 {
             100
         } else {
-            if down_count == 1 {
-                down_reason
-            } else {
-                -99
-            }
+            if down_count == 1 { down_reason } else { -99 }
         }
     }
     #[on(down)]
@@ -2135,16 +2106,6 @@ fn fixture_peer() -> net.PeerSession {
     authenticated_peer()
 }
 
-fn discover_with_retry(name: string) -> Result<Location, LookupError> {
-    for _ in 0..300 {
-        match Node.lookup(name) {
-            .Ok(location) => return .Ok(location),
-            .Err(_) => sleep(20ms),
-        }
-    }
-    Node.lookup(name)
-}
-
 fn run_server(scenario: string) {
     let kx = os.env("HEW_DIST_KX_DIR") ?? "";
     // A replacement server comes back on the port its predecessor published.
@@ -2162,11 +2123,11 @@ fn run_server(scenario: string) {
     start_admitted(kx, "server", addr);
     let s: HashMap<string, string> = HashMap.new();
     let kv = spawn KeyValue { store: s };
-    Node.register("kv", kv).expect("register");
+    let kv_publication = Node.publish("kv", kv, visibility: .Cluster).expect("publish");
     let wp = spawn WireProbe { calls: 0 };
-    Node.register("wire", wp).expect("register");
+    let wire_publication = Node.publish("wire", wp, visibility: .Cluster).expect("publish");
     let identity = spawn IdentityProbe;
-    Node.register("identity", identity).expect("register");
+    let identity_publication = Node.publish("identity", identity, visibility: .Cluster).expect("publish");
     let port = signal_server_listening(kx);
     if (os.env("HEW_DIST_RESTARTED") ?? "") == "1" {
         publish_atomic(kx, "server.restarted", "1");
@@ -2227,13 +2188,13 @@ fn run_server(scenario: string) {
     let race_exports = if scenario == "remote_setup_exit_race" {
         let monitor_store: HashMap<string, string> = HashMap.new();
         let monitor_target = spawn KeyValue { store: monitor_store };
-        Node.register("monitor-race", monitor_target).expect("register");
+        let monitor_race_publication = Node.publish("monitor-race", monitor_target, visibility: .Cluster).expect("publish");
         let link_store: HashMap<string, string> = HashMap.new();
         let link_target = spawn KeyValue { store: link_store };
-        Node.register("link-race", link_target).expect("register");
+        let link_race_publication = Node.publish("link-race", link_target, visibility: .Cluster).expect("publish");
         let stopper = spawn SetupRaceStopper { monitor_target: monitor_target, link_target: link_target };
         let _ = fork stopper.run();
-        Option.Some((peer.export(monitor_target).expect("monitor race grant"), peer.export(link_target).expect("link race grant")))
+        Option.Some((monitor_race_publication, link_race_publication, peer.export(monitor_target).expect("monitor race grant"), peer.export(link_target).expect("link race grant")))
     } else {
         Option.None
     };
@@ -2262,16 +2223,18 @@ fn run_server(scenario: string) {
             scenario_server_monitor_leak(kx, "monitor_leak_high", 50);
         } else {
             if scenario == "repoint_preserves_ref" {
-                // Re-point only after the client holds its captured ref and has
-                // seeded the original actor.
-                let _ = wait_for_file(f"{kx}/client.seeded");
-                // Registering the name again re-points it to the new actor.
-                let s2: HashMap<string, string> = HashMap.new();
-                let kv2 = spawn KeyValue { store: s2 };
-                Node.register("kv", kv2).expect("register");
-                let replacement_export = peer.export(kv2).expect("replacement grant");
-                println("SERVER_REPOINTED repoint_preserves_ref");
-                sleep(2m);
+                let _ = cluster.wait_registered("seeded").expect("original seeded");
+                let kv2 = spawn KeyValue { store: HashMap.new() };
+                let replacement = Node.publish("kv", kv2, visibility: .Cluster).expect("repoint");
+                let ready = Node.publish("repointed", kv2, visibility: .Cluster).expect("acknowledge repoint");
+                let client = cluster.wait_registered("checked").expect("client compared both actors");
+                kv_publication.close();
+                let retired = Node.publish("retired", kv2, visibility: .Cluster).expect("acknowledge retirement");
+                for member in cluster.snapshot().expect("membership").members {
+                    if member.id == client.node_id() {
+                        cluster.wait_departed(member).expect("client finished");
+                    }
+                }
             } else {
                 sleep(2m);
             }
@@ -2284,10 +2247,10 @@ fn scenario_server_inbound_isolation(kx: string) {
     let (release, gate) = stream.pipe(128).expect("reply gate");
     let slow = spawn HeldEcho { gate: gate };
     let releaser = spawn EchoRelease { gate: release };
-    Node.register("held", slow).expect("register");
-    Node.register("release", releaser).expect("register");
+    let held_publication = Node.publish("held", slow, visibility: .Cluster).expect("publish");
+    let release_publication = Node.publish("release", releaser, visibility: .Cluster).expect("publish");
     let trapped = spawn KeyValue { store: HashMap.new() };
-    Node.register("trapped", trapped).expect("register");
+    let trapped_publication = Node.publish("trapped", trapped, visibility: .Cluster).expect("publish");
     let peer = fixture_peer();
     let slow_export = peer.export(slow).expect("held grant");
     let release_export = peer.export(releaser).expect("release grant");
@@ -2311,17 +2274,9 @@ fn held_request(target: HeldEcho, results: InboundResults, index: i64, closing: 
             .Fault { message } => panic(message),
         }
     }) {
-        .Ok(reply) => if !closing && reply == value {
-            0
-        } else {
-            3
-        }
+        .Ok(reply) => if !closing && reply == value { 0 } else { 3 }
         .Err(ActorError.RoutingFailed) => 1,
-        .Err(ActorError.ConnectionDropped) => if closing {
-            2
-        } else {
-            3
-        }
+        .Err(ActorError.ConnectionDropped) => if closing { 2 } else { 3 }
         .Err(_) => 3,
     };
     results.record(status).expect("record completion");
@@ -2542,7 +2497,7 @@ fn scenario_identity_location(identity: IdentityProbe) -> i64 {
             return 2;
         }
     };
-    let location = discover_with_retry("identity").expect("identity metadata");
+    let location = cluster.wait_registered("identity").expect("identity metadata");
     let remote_node = location.node_id();
     let remote_location = location.display();
     let remote_incarnation = location.incarnation();
@@ -2581,7 +2536,7 @@ fn scenario_identity_location(identity: IdentityProbe) -> i64 {
 }
 
 fn scenario_identity_display(_identity: IdentityProbe, scenario: string, iterations: i64) -> i64 {
-    let location = discover_with_retry("identity").expect("identity metadata");
+    let location = cluster.wait_registered("identity").expect("identity metadata");
     let node_id = location.node_id();
     for _ in 0..iterations {
         // Direct temporaries must release fresh strings after `.len()`.
@@ -2716,7 +2671,9 @@ fn scenario_remote_monitor_survives_reconnect(kv: KeyValue, port: string) -> i64
         }
     }
     // The server is route slot 1 on the client.
-    let dropped = unsafe { hew_dist_drop_peer_connection(1) };
+    let dropped = unsafe {
+        hew_dist_drop_peer_connection(1)
+    };
     if dropped != 0 {
         println(f"FAIL {scenario} drop={dropped}");
         return 3;
@@ -2762,9 +2719,11 @@ fn scenario_remote_monitor_survives_reconnect(kv: KeyValue, port: string) -> i64
 // as a fault rather than a partition.
 fn scenario_link_survives_reconnect(kv: KeyValue, port: string) -> i64 {
     let scenario = "link_survives_reconnect";
-    let observer = spawn RemoteCrashObserver { expected: discover_with_retry("kv").expect("kv metadata") };
+    let observer = spawn RemoteCrashObserver { expected: cluster.wait_registered("kv").expect("kv metadata") };
     observer.attach(kv).expect("observer alive").expect("remote link registered");
-    let dropped = unsafe { hew_dist_drop_peer_connection(1) };
+    let dropped = unsafe {
+        hew_dist_drop_peer_connection(1)
+    };
     if dropped != 0 {
         println(f"FAIL {scenario} drop={dropped}");
         return 3;
@@ -2916,7 +2875,9 @@ fn scenario_remote_setup_exit_race(monitor_target: KeyValue, link_target: KeyVal
 
 fn scenario_partition_ask(kv: KeyValue) -> i64 {
     let injector = spawn PartitionInjector;
-    defer { terminate(injector); }
+    defer {
+        terminate(injector);
+    }
     let _ = mailbox(injector).arm();
     let fast_fail_ceiling_ms: i64 = 900;
     // Phase A — the armed probe must PROVE it fired. The route is still live
@@ -3016,77 +2977,32 @@ fn scenario_partition_ask(kv: KeyValue) -> i64 {
     }
 }
 
-fn scenario_repoint_preserves_ref(kv: KeyValue, kx: string) -> i64 {
-    let seeded = kv.handle(KvReq.Put(KvPut { key: "owner", val: "original" }));
-    match seeded {
-        Result.Err(_) => {
-            println("FAIL repoint_preserves_ref seed-error");
-            return 2;
-        }
-        Result.Ok(_) => {}
+actor RepointMarker {
+}
+
+fn scenario_repoint_preserves_ref(exported: KeyValue) -> i64 {
+    let marker = spawn RepointMarker;
+    let _ = cluster.wait_registered("kv").expect("original publication");
+    let original = Node.lookup<KeyValue>("kv").expect("original");
+    assert(original is exported);
+    assert(original.handle(KvReq.Put(KvPut { key: "owner", val: "original" })).expect("seed") == KvResp.Ack);
+    let seeded = Node.publish("seeded", marker, visibility: .Cluster).expect("seeded");
+    let _ = cluster.wait_registered("repointed").expect("repointed");
+    let replacement = Node.lookup<KeyValue>("kv").expect("replacement");
+    assert(!(replacement is original));
+    assert(original.handle(KvReq.GetKey("owner")).expect("captured grant") == KvResp.Value("original"));
+    assert(replacement.handle(KvReq.GetKey("owner")).expect("fresh state") == KvResp.Value(""));
+    let checked = Node.publish("checked", marker, visibility: .Cluster).expect("checked");
+    let _ = cluster.wait_registered("retired").expect("retired");
+    match original.count() {
+        .Err(.Dead) => {}
+        _ => panic("old publication still usable"),
     }
-    publish_atomic(kx, "client.seeded", "1");
-    var attempts: i64 = 0;
-    loop {
-        let current = fixture_peer().receive_service<KeyValue>();
-        match current {
-            Result.Err(_) => {
-                attempts = attempts + 1;
-                if attempts >= 60 {
-                    println("FAIL repoint_preserves_ref lookup-error");
-                    return 3;
-                }
-                sleep(100ms);
-            }
-            Result.Ok(replacement) => {
-                if replacement is kv {
-                    attempts = attempts + 1;
-                    if attempts >= 60 {
-                        println("FAIL repoint_preserves_ref location-never-changed");
-                        return 4;
-                    }
-                    sleep(100ms);
-                } else {
-                    let old_value = kv.handle(KvReq.GetKey("owner"));
-                    match old_value {
-                        Result.Err(_) => {
-                            println("FAIL repoint_preserves_ref captured-ref-error");
-                            return 5;
-                        }
-                        Result.Ok(KvResp.Ack) => {
-                            println("FAIL repoint_preserves_ref captured-ref-ack");
-                            return 6;
-                        }
-                        Result.Ok(KvResp.Value(v)) => {
-                            if v != "original" {
-                                println("FAIL repoint_preserves_ref captured-ref-wrong-actor");
-                                return 7;
-                            }
-                        }
-                    }
-                    let new_value = replacement.handle(KvReq.GetKey("owner"));
-                    match new_value {
-                        Result.Err(_) => {
-                            println("FAIL repoint_preserves_ref replacement-error");
-                            return 8;
-                        }
-                        Result.Ok(KvResp.Ack) => {
-                            println("FAIL repoint_preserves_ref replacement-ack");
-                            return 9;
-                        }
-                        Result.Ok(KvResp.Value(v)) => {
-                            if v != "" {
-                                println("FAIL repoint_preserves_ref replacement-not-fresh");
-                                return 10;
-                            }
-                        }
-                    }
-                    println("PASS repoint_preserves_ref captured=live future=replacement");
-                    return 0;
-                }
-            }
-        }
-    }
+    assert(exported.count().expect("independent session export") == 1);
+    assert(replacement.count().expect("successor") == 0);
+    assert(Node.lookup<KeyValue>("kv").expect("current publication") is replacement);
+    println("PASS repoint_preserves_ref captured=live future=replacement");
+    0
 }
 
 extern "C" {
@@ -3157,7 +3073,7 @@ fn scenario_client_watcher_node_death(kv: KeyValue) -> i64 {
 }
 
 fn link_cascade_common(kv: KeyValue, scenario: string, drive: string) -> i64 {
-    let origin = discover_with_retry("kv").expect("linked peer metadata");
+    let origin = cluster.wait_registered("kv").expect("linked peer metadata");
     println(f"LINK_ORIGIN {origin}");
     let linker = spawn Linker { policy_sel: 0 };
     let linker_id = linker.link_go(kv);
@@ -3267,7 +3183,7 @@ fn scenario_link_remote_clean_exit(kv: KeyValue) -> i64 {
 }
 
 fn scenario_link_remote_typed_crash(kv: KeyValue) -> i64 {
-    let observer = spawn RemoteCrashObserver { expected: discover_with_retry("kv").expect("kv metadata") };
+    let observer = spawn RemoteCrashObserver { expected: cluster.wait_registered("kv").expect("kv metadata") };
     observer.attach(kv).expect("observer alive").expect("remote link registered");
     mailbox(kv).crash_self().expect("remote crash submitted");
     var attempts = 0;
@@ -3348,25 +3264,20 @@ fn scenario_link_remote_crash_kind_parity() -> i64 {
     let remote_heap = peer.receive_service<HeapHog>().expect("parity remote heap");
     let rec = spawn ParityRecorder;
     let tree = spawn ParityTree;
-
     let local_kv = spawn KeyValue { store: HashMap.new() };
     tree.local_div.arm(local_kv, "local_div", rec).expect("arm local div");
     let _ = local_kv.div_by_zero(0);
     restarted(tree.local_div);
-
     tree.remote_div.arm(remote_kv, "remote_div", rec).expect("arm remote div");
     let _ = remote_kv.div_by_zero(0);
     restarted(tree.remote_div);
-
     let local_hog = spawn HeapHog;
     tree.local_heap.arm(local_hog, "local_heap", rec).expect("arm local heap");
     let _ = local_hog.blow();
     restarted(tree.local_heap);
-
     tree.remote_heap.arm(remote_heap, "remote_heap", rec).expect("arm remote heap");
     let _ = remote_heap.blow();
     restarted(tree.remote_heap);
-
     var attempts = 0;
     while rec.count().expect("parity count") < 4 {
         attempts = attempts + 1;
@@ -3713,7 +3624,7 @@ fn scenario_quarantine_rejoin() -> i64 {
 }
 
 fn scenario_handshake_reject() -> i64 {
-    match discover_with_retry("kv") {
+    match Node.lookup<KeyValue>("kv") {
         Result.Err(_) => {
             println("PASS handshake_reject unroutable");
             0
@@ -3726,24 +3637,23 @@ fn scenario_handshake_reject() -> i64 {
 }
 
 fn scenario_stale_incarnation_restart(old: KeyValue, kx: string, port: string) -> i64 {
-    let old_location = discover_with_retry("kv").expect("old metadata");
+    let old_location = cluster.wait_registered("kv").expect("old metadata");
     let old_node = old_location.node_id();
     let old_incarnation = old_location.incarnation();
     println(f"READY_STALE_CAPTURED node={old_node.display()} incarnation={old_incarnation}");
     let _ = wait_for_file(f"{kx}/server.restarted");
-    let _ = Node.connect(dial_endpoint("server", port));
+    connect_service_peer(port);
     let fresh_peer = fixture_peer();
     let fresh = fresh_peer.receive_service<KeyValue>().expect("fresh kv grant");
     let _wire = fresh_peer.receive_service<WireProbe>().expect("fresh wire grant");
     let _identity = fresh_peer.receive_service<IdentityProbe>().expect("fresh identity grant");
     assert(!(old is fresh));
-    var attempts: i64 = 0;
+    let observation = cluster.watch().expect("watch replacement");
     loop {
-        let candidate = discover_with_retry("kv");
-        match candidate {
-            Result.Ok(fresh_location) => {
-                let fresh_incarnation = fresh_location.incarnation();
-                if fresh_location.node_id() == old_node && fresh_incarnation > old_incarnation {
+        for item in observation.snapshot().expect("replacement metadata").registrations {
+            if item.name == "kv" {
+                let fresh_incarnation = item.location.incarnation();
+                if item.location.node_id() == old_node && fresh_incarnation > old_incarnation {
                     match fresh.handle(KvReq.GetKey("restart-proof")) {
                         Result.Err(_) => {
                             println("FAIL stale_incarnation_restart fresh-pid-unusable");
@@ -3772,14 +3682,8 @@ fn scenario_stale_incarnation_restart(old: KeyValue, kx: string, port: string) -
                     }
                 }
             }
-            Result.Err(_) => {}
         }
-        attempts = attempts + 1;
-        if attempts >= 200 {
-            println("FAIL stale_incarnation_restart replacement-not-observed");
-            return 3;
-        }
-        sleep(100ms);
+        assert(observation.changes.recv().is_some());
     }
 }
 
@@ -3853,16 +3757,16 @@ fn run_client(scenario: string) -> i64 {
     let bound_port = wait_for_server_listening(kx);
     let port = os.env("HEW_DIST_PROXY_PORT") ?? bound_port;
     let route = os.env("HEW_DIST_ROUTE") ?? "";
-    if scenario == "service_grants" {
-        connect_service_peer(port);
-    } else if route == "connect" {
+    if route == "connect" {
         match Node.connect("hew://production/disabled") {
             .Err(.TransportUnavailable(_)) => {}
             _ => panic("route bypassed the transport policy"),
         }
         Node.connect("hew://production/orders").expect("connect by service name");
+    } else if scenario == "handshake_reject" {
+        assert(Node.connect(dial_endpoint("server", port)).is_err());
     } else if scenario != "persistent_seed" && route != "seed" {
-        let _ = Node.connect(dial_endpoint("server", port));
+        connect_service_peer(port);
     }
     let status = if scenario == "handshake_reject" {
         scenario_handshake_reject()
@@ -3932,7 +3836,7 @@ fn run_client(scenario: string) -> i64 {
         } else if scenario == "partition_ask" {
             scenario_partition_ask(kv)
         } else if scenario == "repoint_preserves_ref" {
-            scenario_repoint_preserves_ref(kv, kx)
+            scenario_repoint_preserves_ref(kv)
         } else if scenario == "monitor_watcher_node_death" {
             scenario_client_watcher_node_death(kv)
         } else if scenario == "link_remote_clean_exit" {
@@ -4079,7 +3983,7 @@ actor TransitCounter {
     }
     #[wire]
     receive fn location() -> string {
-        let location = Node.lookup("transit-server").expect("origin name");
+        let location = cluster.wait_registered("transit-server").expect("origin name");
         f"{location}"
     }
 }
@@ -4088,7 +3992,7 @@ fn run_transitive(role: string) -> i64 {
     let kx = os.env("HEW_DIST_KX_DIR") ?? "";
     start_admitted(kx, role, "127.0.0.1:0");
     let counter = spawn TransitCounter;
-    Node.register(f"transit-{role}", counter).expect("register");
+    let actor_publication = Node.publish(f"transit-{role}", counter, visibility: .Cluster).expect("publish");
     if role == "server" {
         let _ = signal_server_listening(kx);
         println(f"READY {unsafe { hew_dist_bound_port() }}");
@@ -4166,7 +4070,7 @@ fn run_transitive_restart(role: string) -> i64 {
     let kx = os.env("HEW_DIST_KX_DIR") ?? "";
     start_admitted(kx, role, "127.0.0.1:0");
     let counter = spawn TransitCounter;
-    Node.register(f"transit-{role}", counter).expect("register");
+    let actor_publication = Node.publish(f"transit-{role}", counter, visibility: .Cluster).expect("publish");
     if role == "server" {
         let _ = signal_server_listening(kx);
         println(f"READY {unsafe { hew_dist_bound_port() }}");

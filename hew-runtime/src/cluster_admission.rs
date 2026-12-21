@@ -11,7 +11,7 @@ use hew_codec::Format;
 use rand::{rngs::SysRng, TryRng};
 use zeroize::Zeroizing;
 
-use crate::node_protocol_generated::{ClusterEnrollment, ClusterMember};
+use crate::node_protocol_generated::{ClusterEnrollment, ClusterMember, RegionalClusterMember};
 
 pub(crate) const MAX_ENROLLMENT_BYTES: usize = 4096;
 const AUTHORITY_MAGIC: &[u8; 8] = b"HEW-CA01";
@@ -70,6 +70,17 @@ fn member(signer: &[u8; 32]) -> ClusterMember {
     }
 }
 
+fn encoded_member(credential: &[u8; 32], region: Option<&str>) -> Vec<u8> {
+    match region {
+        None => member(credential).encode(Format::Cbor),
+        Some(region) => RegionalClusterMember {
+            signer: credential.to_vec(),
+            region: region.into(),
+        }
+        .encode(Format::Cbor),
+    }
+}
+
 fn signed_bytes(encoded: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(SIGNATURE_DOMAIN.len() + encoded.len());
     bytes.extend_from_slice(SIGNATURE_DOMAIN);
@@ -77,14 +88,36 @@ fn signed_bytes(encoded: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn decode(bytes: &[u8]) -> io::Result<(ClusterEnrollment, ClusterMember)> {
+fn decode(bytes: &[u8]) -> io::Result<(ClusterEnrollment, ClusterMember, String)> {
     if bytes.len() > MAX_ENROLLMENT_BYTES {
         return Err(invalid("cluster enrollment exceeds its size limit"));
     }
     let enrollment = ClusterEnrollment::decode(Format::Cbor, bytes)
         .map_err(|_| invalid("invalid cluster enrollment structure"))?;
-    let member = ClusterMember::decode(Format::Cbor, &enrollment.member)
-        .map_err(|_| invalid("invalid cluster member structure"))?;
+    // Signer-only enrolments retain their exact canonical encoding. Both
+    // records reject unknown fields and both sign the complete member bytes.
+    let (member, region) =
+        if let Ok(member) = ClusterMember::decode(Format::Cbor, &enrollment.member) {
+            if enrollment.member != member.encode(Format::Cbor) {
+                return Err(invalid("noncanonical cluster member"));
+            }
+            (member, String::new())
+        } else {
+            let regional = RegionalClusterMember::decode(Format::Cbor, &enrollment.member)
+                .map_err(|_| invalid("invalid cluster member structure"))?;
+            if regional.region.is_empty()
+                || regional.region.contains('\0')
+                || enrollment.member != regional.encode(Format::Cbor)
+            {
+                return Err(invalid("invalid or noncanonical regional member"));
+            }
+            (
+                ClusterMember {
+                    signer: regional.signer,
+                },
+                regional.region,
+            )
+        };
     let public = VerifyingKey::from_bytes(
         member
             .signer
@@ -93,10 +126,10 @@ fn decode(bytes: &[u8]) -> io::Result<(ClusterEnrollment, ClusterMember)> {
             .map_err(|_| invalid("invalid node signer length"))?,
     )
     .map_err(|_| invalid("invalid node signer"))?;
-    if public.is_weak() || enrollment.member != member.encode(Format::Cbor) {
+    if public.is_weak() {
         return Err(invalid("weak key or noncanonical member"));
     }
-    Ok((enrollment, member))
+    Ok((enrollment, member, region))
 }
 
 fn verify(enrollment: &ClusterEnrollment, authority: &VerifyingKey) -> io::Result<()> {
@@ -115,8 +148,21 @@ fn verify(enrollment: &ClusterEnrollment, authority: &VerifyingKey) -> io::Resul
 /// # Errors
 /// Returns an error for invalid credential bytes or authority storage.
 pub fn issue(path: &Path, credential: &[u8; 32]) -> io::Result<Vec<u8>> {
+    issue_with_region(path, credential, None)
+}
+
+/// Sign a node enrolment and the region available to publication filters.
+///
+/// # Errors
+/// Refuses an empty or NUL-containing region, an oversized enrolment, or
+/// invalid credential bytes or authority storage.
+pub fn issue_with_region(
+    path: &Path,
+    credential: &[u8; 32],
+    region: Option<&str>,
+) -> io::Result<Vec<u8>> {
     let signing = authority_key(path, false)?;
-    let member = member(credential).encode(Format::Cbor);
+    let member = encoded_member(credential, region);
     let signature = signing.sign(&signed_bytes(&member)).to_bytes().to_vec();
     let bytes = ClusterEnrollment {
         authority: signing.verifying_key().to_bytes().to_vec(),
@@ -154,6 +200,7 @@ pub fn write_bundle(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub struct Admission {
     authority: VerifyingKey,
     credential: [u8; 32],
+    region: String,
     bundle: Vec<u8>,
 }
 
@@ -167,7 +214,7 @@ impl Admission {
     }
 
     fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
-        let (enrollment, member) = decode(bytes)?;
+        let (enrollment, member, region) = decode(bytes)?;
         let authority_bytes: [u8; 32] = enrollment
             .authority
             .as_slice()
@@ -183,6 +230,7 @@ impl Admission {
         Ok(Self {
             authority,
             credential,
+            region,
             bundle: bytes.to_vec(),
         })
     }
@@ -191,6 +239,11 @@ impl Admission {
     #[must_use]
     pub fn bundle(&self) -> &[u8] {
         &self.bundle
+    }
+
+    /// The local region verified against the same root as peer enrolments.
+    pub(crate) fn region(&self) -> &str {
+        &self.region
     }
 
     /// The credential enrolled by the operator for this node.
@@ -204,14 +257,23 @@ impl Admission {
     /// # Errors
     /// Returns an error for another root, forged enrollment or wrong credential.
     pub fn verify_peer(&self, bytes: &[u8], credential: &[u8; 32]) -> io::Result<()> {
-        let (enrollment, enrolled_member) = decode(bytes)?;
+        self.verify_peer_region(bytes, credential).map(drop)
+    }
+
+    /// Verify the member and return its authority-assigned region. Existing
+    /// enrolments without a region yield the empty string.
+    ///
+    /// # Errors
+    /// Refuses an invalid enrolment, untrusted authority or wrong credential.
+    pub fn verify_peer_region(&self, bytes: &[u8], credential: &[u8; 32]) -> io::Result<String> {
+        let (enrollment, enrolled_member, region) = decode(bytes)?;
         verify(&enrollment, &self.authority)?;
         if enrolled_member != member(credential) {
             return Err(invalid(
                 "enrollment does not bind the authenticated credential",
             ));
         }
-        Ok(())
+        Ok(region)
     }
 }
 
@@ -226,7 +288,7 @@ fn test_public(byte: u8) -> [u8; 32] {
 /// one enrolled credential, both fixed.
 #[cfg(any(test, feature = "fuzzing"))]
 pub(crate) mod fuzzing {
-    use super::{member, signed_bytes, test_public, Admission, ClusterEnrollment};
+    use super::{encoded_member, signed_bytes, test_public, Admission, ClusterEnrollment};
     use ed25519_dalek::{Signer, SigningKey};
     use hew_codec::Format;
 
@@ -234,9 +296,9 @@ pub(crate) mod fuzzing {
         SigningKey::from_bytes(&[7; 32])
     }
 
-    fn enrolled(credential: &[u8; 32]) -> Vec<u8> {
+    fn enrolled(credential: &[u8; 32], region: Option<&str>) -> Vec<u8> {
         let signing = authority();
-        let member = member(credential).encode(Format::Cbor);
+        let member = encoded_member(credential, region);
         let signature = signing.sign(&signed_bytes(&member)).to_bytes().to_vec();
         ClusterEnrollment {
             authority: signing.verifying_key().to_bytes().to_vec(),
@@ -247,7 +309,8 @@ pub(crate) mod fuzzing {
     }
 
     fn local() -> Admission {
-        Admission::from_bytes(&enrolled(&test_public(1))).expect("fixture enrollment is valid")
+        Admission::from_bytes(&enrolled(&test_public(1), None))
+            .expect("fixture enrollment is valid")
     }
 
     fn peer() -> [u8; 32] {
@@ -257,20 +320,24 @@ pub(crate) mod fuzzing {
     /// A peer's enrollment is accepted only when the authority signed exactly
     /// the authenticated credential's member record.
     pub(crate) fn check_peer_enrollment(bytes: &[u8]) {
-        if local().verify_peer(bytes, &peer()).is_err() {
+        let Ok(region) = local().verify_peer_region(bytes, &peer()) else {
             return;
-        }
+        };
         let accepted =
             ClusterEnrollment::decode(Format::Cbor, bytes).expect("accepted enrollment decodes");
         assert_eq!(
             accepted.member,
-            member(&peer()).encode(Format::Cbor),
+            encoded_member(&peer(), (!region.is_empty()).then_some(region.as_str())),
             "an enrollment the authority never signed was accepted"
         );
     }
 
     pub(crate) fn peer_enrollment_seeds() -> Vec<Vec<u8>> {
-        vec![enrolled(&peer()), enrolled(&test_public(3))]
+        vec![
+            enrolled(&peer(), None),
+            enrolled(&peer(), Some("eu")),
+            enrolled(&test_public(3), None),
+        ]
     }
 }
 
@@ -303,13 +370,37 @@ mod tests {
         authority_identity(&other_path).expect("create other authority");
         let other = issue(&other_path, &b).expect("other issuer");
         assert!(local.verify_peer(&other, &b).is_err());
-        let (mut forged, mut forged_member) = decode(&remote).expect("record");
+        let (mut forged, mut forged_member, _) = decode(&remote).expect("record");
         forged_member.signer[0] ^= 1;
         forged.member = forged_member.encode(Format::Cbor);
         assert!(local.verify_peer(&forged.encode(Format::Cbor), &b).is_err());
         let mut trailing = remote;
         trailing.push(0);
         assert!(local.verify_peer(&trailing, &b).is_err());
+    }
+
+    #[test]
+    fn only_the_enrolling_authority_can_set_a_lookup_region() {
+        let directory = tempfile::tempdir().unwrap();
+        let authority = directory.path().join("authority.key");
+        authority_identity(&authority).unwrap();
+        let legacy = issue(&authority, &test_public(1)).unwrap();
+        let local = Admission::from_bytes(&legacy).unwrap();
+        assert_eq!(
+            local.verify_peer_region(&legacy, &test_public(1)).unwrap(),
+            ""
+        );
+        let peer = test_public(2);
+        let regional = issue_with_region(&authority, &peer, Some("eu")).unwrap();
+        assert_eq!(local.verify_peer_region(&regional, &peer).unwrap(), "eu");
+        assert_eq!(Admission::from_bytes(&regional).unwrap().region(), "eu");
+        let (mut envelope, _, _) = decode(&regional).unwrap();
+        let mut changed = RegionalClusterMember::decode(Format::Cbor, &envelope.member).unwrap();
+        "ca".clone_into(&mut changed.region);
+        envelope.member = changed.encode(Format::Cbor);
+        assert!(local
+            .verify_peer_region(&envelope.encode(Format::Cbor), &peer)
+            .is_err());
     }
 
     #[test]
@@ -324,7 +415,7 @@ mod tests {
         );
         authority_identity(&authority).expect("authority");
         let bytes = issue(&authority, &credential).expect("issue");
-        let (mut wire, _) = decode(&bytes).expect("decode");
+        let (mut wire, _, _) = decode(&bytes).expect("decode");
         assert!(Admission::from_bytes(&vec![0; MAX_ENROLLMENT_BYTES + 1]).is_err());
         let original = wire.member.clone();
         // Add an unknown field to the generated single-field record.

@@ -10,7 +10,6 @@
 //   HEW_NODE_CLUSTER=client.enrollment hew run examples/quic_mesh/client.hew
 //
 // Without HEW_NODE_CLUSTER, each program prints its public signing key and exits.
-import std.net;
 import std.net.cluster;
 
 import std.os;
@@ -29,9 +28,8 @@ fn main() {
         return;
     }
     Node.connect("quic://127.0.0.1:9000").expect("connect to admitted QUIC peer");
-    let location = cluster.wait_registered("counter").expect("discover Counter server");
-    let peer = Node.peer(location.node_id()).expect("admitted Counter server");
-    let counter: Counter = peer.receive_service<Counter>().expect("receive Counter service");
+    let _ = cluster.wait_registered("counter").expect("discover Counter server");
+    let counter = Node.lookup<Counter>("counter").expect("look up Counter");
     println("[client] received the Counter service");
     for amount in [10, 20, 30] {
         let total = counter.increment(amount).expect("increment completes");

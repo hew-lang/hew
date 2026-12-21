@@ -273,6 +273,15 @@ Old spellings and layouts quoted below are history, not current guidance.
   type-checks. For a handler without a declared failure, change
   `Result<i64, ActorError>` to `Result<i64, ActorError<Never, _>>` or
   omit the annotation. Generic helpers take `ActorError<E, Req>`.
+- Replace `Node.register` and `Node.unregister` with
+  `let publication = Node.publish(name, actor, visibility: .Cluster)?` and
+  `publication.close()`. Keep the publication alive for as long as clients
+  need their handles. `Visibility.Filter` requires a
+  `fn[nowait, send](PeerInfo) -> bool` predicate. Replace `whereis<A>`,
+  untyped `Node.lookup` and `std.net.service.acquire<A>` with
+  `Node.lookup<A>(name)` for an actor or interface, or use
+  `cluster.snapshot()` and `cluster.wait_registered(name)` for location
+  metadata. Handle `LookupError.AtCapacity` on remote lookups.
 
 ### Behaviour changes
 
@@ -397,6 +406,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   change either limit with `mailbox.set_capacity(n)` or
   `mailbox.set_waiters(n)`; a lower limit applies to later admissions and
   keeps work already accepted.
+- Closing or dropping a `Publication` withdraws its name and revokes every
+  handle acquired through it, including queued calls that have yet to enter a
+  handler; their later calls answer `ActorError.Dead`. Repointing a name
+  preserves earlier grants until their own lease closes. `.Local` and
+  `.Filter` names stay out of cluster gossip, and a trapping or over-budget
+  filter predicate denies admission with `LookupError.NotFound` and records a
+  `PublicationFilterEvent`.
 
 ### Native, ABI and wire changes
 
@@ -572,6 +588,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   native programs and embedders against the matching runtime.
 - Native clients of `hew_actor_construct_native` pass the new waiter
   bound. Regenerate sandbox packages.
+- Native embedders must rebuild for the publication, lease release, cluster
+  filter-event and cancellable lookup ABI replacing
+  `hew_node_name_{register,unregister,whereis}`,
+  `hew_node_api_lookup_location_string` and `hew_node_api_unregister`.
+  Wire version 15 gains control kinds `CTRL_LOOKUP_REQUEST` (17),
+  `CTRL_LOOKUP_RESULT` (18) and `CTRL_LOOKUP_RELEASE` (19), gated by feature
+  flag `HEW_FEATURE_LOOKUP` (`1 << 9`); upgrade distributed peers together to
+  negotiate remote lookups.
 
 ## Hew 0.14.0
 

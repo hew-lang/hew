@@ -1,30 +1,22 @@
 import engine;
 import std.io;
-import std.net.cluster;
-import std.net.service;
 import std.os;
 
 fn main() {
     let role = os.env("ROLE").expect("worker name");
     let address = os.env("COORDINATOR").expect("coordinator address");
-    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: "node.key", cluster: "node.enrollment", seeds: [] }).expect("worker start");
-    Node.connect(address).expect("connect to coordinator");
+    Node.start(NodeConfig { listen: ["tcp://127.0.0.1:0"], key: "node.key", cluster: "node.enrollment", seeds: [address] }).expect("worker start");
     let worker = spawn engine.Engine { role };
-    Node.register(role, worker).expect("register worker");
-    let target = cluster.wait_registered("dispatch").expect("discover coordinator");
-    let grant = service.offer(target.node_id(), worker).expect("offer worker");
+    let actor_publication = Node.publish(role, worker, visibility: .Cluster).expect("publish");
 
-    // A new coordinator needs its own grant. Keep the original grant
-    // alive so the old coordinator can take back traffic.
+    // A second coordinator can acquire its own handle while the first keeps
+    // using the same publication.
     if let .Some(next) = io.read_line().expect("wait for coordinator") {
         Node.connect(next).expect("connect to next coordinator");
-        let peer = cluster.wait_registered("next").expect("discover next coordinator");
-        let second = service.offer(peer.node_id(), worker).expect("offer to next coordinator");
-        println("OFFERED next");
+        println("CONNECTED next");
         let _ = io.read_line().expect("wait for shutdown");
-        second.close();
     }
-    grant.close();
+    actor_publication.close();
     let calls = worker.count().expect("local dispatch count");
     println(f"STOP {role} calls={calls}");
     Node.shutdown();

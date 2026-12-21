@@ -46,8 +46,8 @@ fn main() {
     let lossy = spawn Lossy;
     let fill = spawn Fill;
     fill.run(lossy).expect("mailbox filled");
+    let observation = Node.publish(f"observe-{os.pid()}", fill, visibility: .Cluster).expect("publish observation");
     if !key.is_empty() {
-        assert(Node.register(f"observe-{os.pid()}", fill).is_ok());
         let address = os.env("HEW_OBSERVE_CONNECT") ?? "";
         if !address.is_empty() {
             var attempts = 0;

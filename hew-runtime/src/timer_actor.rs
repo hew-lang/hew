@@ -588,6 +588,7 @@ mod tests {
                         false,
                         state,
                         ptr::null(),
+                        ptr::null(),
                     );
                     assert!(!handle.is_null(), "one-shot timer arm must succeed");
                     handle

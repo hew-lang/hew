@@ -189,7 +189,12 @@ pub unsafe extern "C" fn hew_coro_state_sender(
     // SAFETY: the caller retains a non-null invocation throughout this snapshot.
     let Some(state) = (unsafe { state.as_ref() }) else {
         // SAFETY: the compiler lends space for one sender.
-        unsafe { out.write(HewSender { stamp: local_sender(), metadata }) };
+        unsafe {
+            out.write(HewSender {
+                stamp: local_sender(),
+                metadata,
+            })
+        };
         return;
     };
     let id = state.execution().actor_turn.actor_id();

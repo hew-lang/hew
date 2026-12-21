@@ -1278,6 +1278,7 @@ fn full_queue_admission_distinguishes_refusal_from_waiting() {
                     crate::platform::host_io::RemoteAdmissionSlot::NONE,
                     ptr::null(),
                     ptr::null(),
+                    crate::call_metadata::DeliveryContext::default(),
                 )
             };
             let held = start(RequestKind::CallWait);

@@ -17,7 +17,7 @@ fn acquire() -> i64 {
 
 fn cancel_after_poll() -> i64 {
     unsafe {
-        await_grant()
+        await_grant().expect("grant")
     }
 }
 

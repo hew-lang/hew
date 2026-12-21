@@ -1,26 +1,54 @@
-//! A request to an actor allocates a bounded number of heap blocks.
+//! A completion call to a local actor stays within the HEW-SPEC-2026 §1.3
+//! budget of at most 2 heap allocations, end to end.
 //!
-//! An actor runs an unmeasured warm-up to settle one-time allocations, then
-//! takes five paired `(long - short)` deltas across 512 requests and prints the
-//! minimum raw delta. Driving the asks from an actor on one worker fixes the
-//! order of every turn, while taking the minimum across repeated samples filters
-//! out occasional 1–2 block incidental process-wide runtime allocations without
-//! masking a sustained +1 allocation/request regression (+512 blocks on every
-//! sample). The bound is an exact-multiplication upper limit.
+//! A driver actor asks a counter actor from inside its own turn, so every ask
+//! runs through the ordinary stackful wait, the request envelope, the reply
+//! channel, the handler's invocation and its reply publication. Each reply
+//! shape (scalar, unit, a plain record wider than the inline reply buffer and
+//! a heap string) is measured separately: after an unmeasured warm-up, the
+//! fixture prints five paired samples of 64 and 576 asks, and the test takes
+//! the median of the signed `(long - short)` deltas across 512 asks. Driving
+//! the asks from an actor on one worker fixes the order of every turn;
+//! pairing cancels per-turn setup, and the median discards an occasional
+//! process-wide runtime allocation in either window without masking a
+//! sustained +1 allocation per ask (+512 blocks on every sample).
+//!
+//! A calibration case that allocates one string per iteration proves the
+//! counter is connected, so an all-zero reading cannot pass silently.
 
 mod support;
 
 use support::{hew_command, require_codegen, run_bounded_command};
 
-const MAX_ALLOCATIONS_PER_REQUEST: u64 = 11;
-const DELTA_REQUESTS: u64 = 512;
+/// HEW-SPEC-2026 §1.3: heap allocations per local completion call.
+const MAX_ALLOCATIONS_PER_REQUEST: i64 = 2;
+const DELTA_REQUESTS: i64 = 512;
 
 const SOURCE: &str = r#"
+type Quad {
+    a: i64;
+    b: i64;
+    c: i64;
+    d: i64;
+}
+
 actor Counter {
     var count: i64;
+    var label: string;
     receive fn increment() -> i64 {
         count += 1;
         count
+    }
+    receive fn touch() {
+        count += 1;
+    }
+    receive fn quad() -> Quad {
+        count += 1;
+        Quad { a: count, b: count + 1, c: count + 2, d: count + 3 }
+    }
+    receive fn name() -> string {
+        count += 1;
+        label
     }
 }
 
@@ -29,8 +57,9 @@ extern "C" {
 }
 
 actor Driver {
-    var unused: i64;
-    receive fn asks(counter: Counter, count: i64) -> u64 {
+    var tag: string;
+
+    receive fn scalar(counter: Counter, count: i64) -> u64 {
         let before = unsafe { hew_memory_alloc_count() };
         var sum = 0;
         for _ in 0..count {
@@ -40,36 +69,160 @@ actor Driver {
             }
         }
         let after = unsafe { hew_memory_alloc_count() };
+        if sum <= 0 {
+            panic("scalar replies were lost");
+        }
+        after - before
+    }
+
+    receive fn unit(counter: Counter, count: i64) -> u64 {
+        let before = unsafe { hew_memory_alloc_count() };
+        for _ in 0..count {
+            match counter.touch() {
+                .Ok(_) => {}
+                .Err(_) => panic("counter request failed"),
+            }
+        }
+        let after = unsafe { hew_memory_alloc_count() };
+        after - before
+    }
+
+    receive fn record(counter: Counter, count: i64) -> u64 {
+        let before = unsafe { hew_memory_alloc_count() };
+        var sum = 0;
+        for _ in 0..count {
+            match counter.quad() {
+                .Ok(q) => { sum += q.d - q.a; }
+                .Err(_) => panic("counter request failed"),
+            }
+        }
+        let after = unsafe { hew_memory_alloc_count() };
+        if sum != 3 * count {
+            panic("record replies were corrupted");
+        }
+        after - before
+    }
+
+    receive fn text(counter: Counter, count: i64) -> u64 {
+        let before = unsafe { hew_memory_alloc_count() };
+        var sum = 0;
+        for _ in 0..count {
+            match counter.name() {
+                .Ok(s) => { sum += s.len(); }
+                .Err(_) => panic("counter request failed"),
+            }
+        }
+        let after = unsafe { hew_memory_alloc_count() };
+        if sum <= 0 {
+            panic("string replies were lost");
+        }
+        after - before
+    }
+
+    receive fn calibrate(count: i64) -> u64 {
+        let before = unsafe { hew_memory_alloc_count() };
+        var sum = 0;
+        for i in 0..count {
+            let s = f"{tag}{i}";
+            sum += s.len();
+        }
+        let after = unsafe { hew_memory_alloc_count() };
+        if sum <= 0 {
+            panic("calibration strings were lost");
+        }
         after - before
     }
 }
 
-fn run(driver: Driver, counter: Counter, count: i64) -> u64 {
-    match driver.asks(counter, count) {
-        .Ok(value) => value,
-        .Err(_) => panic("driver request failed"),
+fn measure(driver: Driver, counter: Counter, shape: string, count: i64) -> u64 {
+    if shape == "scalar" {
+        match driver.scalar(counter, count) {
+            .Ok(value) => value,
+            .Err(_) => panic("driver request failed"),
+        }
+    } else if shape == "unit" {
+        match driver.unit(counter, count) {
+            .Ok(value) => value,
+            .Err(_) => panic("driver request failed"),
+        }
+    } else if shape == "record" {
+        match driver.record(counter, count) {
+            .Ok(value) => value,
+            .Err(_) => panic("driver request failed"),
+        }
+    } else if shape == "text" {
+        match driver.text(counter, count) {
+            .Ok(value) => value,
+            .Err(_) => panic("driver request failed"),
+        }
+    } else {
+        match driver.calibrate(count) {
+            .Ok(value) => value,
+            .Err(_) => panic("driver request failed"),
+        }
+    }
+}
+
+fn sample(driver: Driver, counter: Counter, shape: string) {
+    let _ = measure(driver, counter, shape, 64);
+    for _ in 0..5 {
+        let short = measure(driver, counter, shape, 64);
+        let long = measure(driver, counter, shape, 576);
+        println(f"SAMPLE {shape} {short} {long}");
     }
 }
 
 fn main() {
-    let counter = spawn Counter { count: 0 };
-    let driver = spawn Driver { unused: 0 };
-    let _ = run(driver, counter, 64);
-    var best: u64 = 0;
-    for i in 0..5 {
-        let short = run(driver, counter, 64);
-        let long = run(driver, counter, 576);
-        let delta = long - short;
-        if i == 0 || delta < best {
-            best = delta;
-        }
+    let counter = spawn Counter {
+        count: 0,
+        label: "a reply string well past any inline reply width",
+    };
+    let driver = spawn Driver { tag: "a calibration string past any inline width " };
+    for shape in ["calibrate", "scalar", "unit", "record", "text"] {
+        sample(driver, counter, shape);
     }
-    println(f"{best}");
 }
 "#;
 
+const SAMPLES: usize = 5;
+
+/// The median signed `(long - short)` delta of each shape's samples.
+fn parse_deltas(stdout: &str) -> std::collections::BTreeMap<String, i64> {
+    let mut samples: std::collections::BTreeMap<String, Vec<i64>> =
+        std::collections::BTreeMap::new();
+    for line in stdout.lines() {
+        let Some(rest) = line.trim().strip_prefix("SAMPLE ") else {
+            continue;
+        };
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        assert_eq!(fields.len(), 3, "malformed SAMPLE line: {line:?}");
+        let count = |field: &str| -> i64 {
+            field
+                .parse()
+                .unwrap_or_else(|_| panic!("malformed SAMPLE count: {line:?}"))
+        };
+        samples
+            .entry(fields[0].to_string())
+            .or_default()
+            .push(count(fields[2]) - count(fields[1]));
+    }
+    samples
+        .into_iter()
+        .map(|(shape, mut deltas)| {
+            assert_eq!(
+                deltas.len(),
+                SAMPLES,
+                "{shape} printed {} samples, expected {SAMPLES}",
+                deltas.len()
+            );
+            deltas.sort_unstable();
+            (shape, deltas[SAMPLES / 2])
+        })
+        .collect()
+}
+
 #[test]
-fn actor_request_allocations_stay_bounded() {
+fn local_asks_stay_within_two_allocations() {
     require_codegen();
     let dir = support::tempdir();
     let path = dir.path().join("actor_request_allocations.hew");
@@ -88,18 +241,30 @@ fn actor_request_allocations_stay_bounded() {
         "fixture should run; stdout: {stdout}\nstderr: {}",
         String::from_utf8_lossy(&output.stderr),
     );
-    let delta: u64 = stdout
-        .trim()
-        .parse()
-        .expect("raw allocation delta across 512 requests");
+    let deltas = parse_deltas(&stdout);
+
+    let calibration = deltas
+        .get("calibrate")
+        .copied()
+        .unwrap_or_else(|| panic!("missing calibration delta in:\n{stdout}"));
+    assert!(
+        calibration >= DELTA_REQUESTS,
+        "calibration made {DELTA_REQUESTS} heap strings but the allocation counter moved by \
+         {calibration}; the counter is not measuring this process"
+    );
+
     let budget = MAX_ALLOCATIONS_PER_REQUEST * DELTA_REQUESTS;
-    assert!(
-        delta > 0,
-        "allocation delta across {DELTA_REQUESTS} requests was zero"
-    );
-    assert!(
-        delta <= budget,
-        "{DELTA_REQUESTS} actor requests allocated {delta} blocks ({} per request); the bound is {MAX_ALLOCATIONS_PER_REQUEST} per request ({budget} total)",
-        delta / DELTA_REQUESTS,
-    );
+    for shape in ["scalar", "unit", "record", "text"] {
+        let delta = deltas
+            .get(shape)
+            .copied()
+            .unwrap_or_else(|| panic!("missing {shape} delta in:\n{stdout}"));
+        assert!(
+            delta <= budget,
+            "{DELTA_REQUESTS} local asks with {shape} replies allocated a median {delta} blocks \
+             ({} per ask); HEW-SPEC-2026 §1.3 allows {MAX_ALLOCATIONS_PER_REQUEST} per ask \
+             ({budget} total)",
+            delta / DELTA_REQUESTS,
+        );
+    }
 }

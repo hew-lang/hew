@@ -21,9 +21,11 @@ use support::{assert_success, hew_command, require_codegen, run_bounded_command}
 
 const SMALL_N: i64 = 64;
 const LARGE_N: i64 = 256;
-// Single warmed actor ask/reply uses 10–13 heap allocations (well below N = 64
-// and 4N = 256), with at most ±3 pool-recycling variance between `main` and
-// the worker thread.
+// A single cold actor send and reply from `main` uses 6–9 heap allocations
+// (first use of each thread's record caches plus the payload), well below
+// N = 64 and 4N = 256, with at most ±3 variance between `main` and the worker
+// thread. `actor_request_allocations_e2e` enforces the warmed §1.3 per-ask
+// budget of 2.
 const MAX_ACTOR_SEND_ALLOCS: i64 = 16;
 const MAX_ACTOR_ALLOC_DRIFT: u64 = 3;
 

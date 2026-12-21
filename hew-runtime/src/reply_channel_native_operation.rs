@@ -194,20 +194,23 @@ pub unsafe extern "C" fn hew_actor_reply_start_native(
         if !copied.is_null() {
             ptr::copy_nonoverlapping(value.cast::<u8>(), copied.cast::<u8>(), size);
         }
-        let operation = Box::into_raw(Box::new(HewNativeReply {
-            payload: ReplyPayload {
-                value: copied,
-                layout,
+        let operation = crate::recycle::boxed(
+            &REPLIES,
+            HewNativeReply {
+                payload: ReplyPayload {
+                    value: copied,
+                    layout,
+                },
+                inline_value,
+                is_inline: can_inline,
+                owner: owner.clone(),
+                channel: ptr::null_mut(),
+                transfer: None,
+                terminal: false,
+                taken: false,
+                code: crate::code_owner::CodeRoot::acquire((*layout).code_owner),
             },
-            inline_value,
-            is_inline: can_inline,
-            owner: owner.clone(),
-            channel: ptr::null_mut(),
-            transfer: None,
-            terminal: false,
-            taken: false,
-            code: crate::code_owner::CodeRoot::acquire((*layout).code_owner),
-        }));
+        );
         if let Some(reservation) = reservation {
             if let Err(failure) = reservation
                 .commit_value(&PAYLOAD_LAYOUT, ptr::from_ref(&(*operation).payload).cast())
@@ -486,11 +489,17 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_free_native(operation: *mut HewN
             std::process::abort();
         }
         let channel = std::mem::replace(&mut op.channel, ptr::null_mut());
-        drop(Box::from_raw(operation));
+        crate::recycle::free_boxed(&REPLIES, operation);
         if !channel.is_null() {
             super::super::hew_reply_channel_free(channel);
         }
     }
+}
+
+thread_local! {
+    /// Retired reply-operation blocks, reused by the next reply on this thread.
+    static REPLIES: crate::recycle::BoxCache<HewNativeReply> =
+        const { crate::recycle::BoxCache::new() };
 }
 
 #[cfg(test)]

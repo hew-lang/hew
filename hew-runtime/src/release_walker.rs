@@ -166,13 +166,29 @@ unsafe fn drain(item: ReleaseItem) {
 pub(crate) type ParkedReleaseSinks = Vec<Option<(i32, *mut crate::fault::HewFault)>>;
 
 /// Take the turn's armed release sinks off the thread at a park.
+///
+/// A turn that parks with no sink armed leaves the thread's empty worklist,
+/// and its capacity, in place, so the next release on this thread does not
+/// allocate a fresh one.
 pub(crate) fn take_release_sinks_for_park() -> ParkedReleaseSinks {
-    SINKS.with(|sinks| std::mem::take(&mut *sinks.borrow_mut()))
+    SINKS.with(|sinks| {
+        let mut sinks = sinks.borrow_mut();
+        if sinks.is_empty() {
+            Vec::new()
+        } else {
+            std::mem::take(&mut *sinks)
+        }
+    })
 }
 
 /// Give a resumed turn back the release sinks it armed.
 pub(crate) fn restore_release_sinks_after_park(parked: ParkedReleaseSinks) {
-    SINKS.with(|sinks| *sinks.borrow_mut() = parked);
+    SINKS.with(|sinks| {
+        let mut sinks = sinks.borrow_mut();
+        if !parked.is_empty() || !sinks.is_empty() {
+            *sinks = parked;
+        }
+    });
 }
 
 /// Arm a sink for the release about to run on this thread.

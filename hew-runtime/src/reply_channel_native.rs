@@ -36,7 +36,7 @@ pub(super) struct NativeReplyOwner {
     value_owner: Option<crate::owned_value_budget::ValueOwner>,
     payload_owned: bool,
     binding: Option<crate::owned_value_budget::transfer::DestinationBinding>,
-    gate: Option<Box<ReplyTransferGate>>,
+    gate: Option<crate::recycle::Recycled<ReplyTransferGate>>,
 }
 
 impl NativeReplyOwner {
@@ -49,7 +49,9 @@ impl NativeReplyOwner {
     }
 
     fn claim(&mut self, identity: usize, waker: Option<OwnedWaker>) -> bool {
-        let gate = self.gate.get_or_insert_with(Box::default);
+        let gate = self.gate.get_or_insert_with(|| {
+            crate::recycle::Recycled::new(&GATES, ReplyTransferGate::default())
+        });
         if !gate.waiters.iter().any(|(id, _)| *id == identity) {
             if let Some(waker) = waker {
                 gate.waiters.push((identity, waker));
@@ -61,6 +63,12 @@ impl NativeReplyOwner {
         gate.owner = Some(identity);
         true
     }
+}
+
+thread_local! {
+    /// Retired transfer-gate blocks, reused by the next gate on this thread.
+    static GATES: crate::recycle::BoxCache<ReplyTransferGate> =
+        const { crate::recycle::BoxCache::new() };
 }
 
 unsafe fn release_gate(channel: *const HewReplyChannel, identity: usize) {

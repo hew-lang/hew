@@ -89,11 +89,14 @@ pub unsafe extern "C" fn hew_cancel_observe(
         slots.push(AtomicU32::new(UNLINKED_SLOT));
     }
 
-    let observer = Arc::new(HewCancelObserver {
-        token,
-        waker: retained,
-        slots,
-    });
+    let observer = crate::recycle::arc(
+        &OBSERVERS,
+        HewCancelObserver {
+            token,
+            waker: retained,
+            slots,
+        },
+    );
     let mut current = token;
     let mut depth = 0usize;
     let mut cancelled = false;
@@ -175,6 +178,14 @@ pub unsafe extern "C" fn hew_cancel_unobserve(observer: *mut HewCancelObserver) 
         current = ancestor.parent;
         depth += 1;
     }
+    // Unlinked from every ancestor: a unique observer retires its block.
+    crate::recycle::release_arc(&OBSERVERS, observer);
+}
+
+thread_local! {
+    /// Retired observer blocks, reused by the next subscription on this thread.
+    static OBSERVERS: crate::recycle::ArcCache<HewCancelObserver> =
+        const { crate::recycle::ArcCache::new() };
 }
 
 #[cfg(test)]

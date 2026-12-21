@@ -61,9 +61,11 @@ unsafe fn hew_cancel_token_release_impl(mut token: *mut HewCancellationToken) {
             return;
         }
         std::sync::atomic::fence(Ordering::Acquire);
-        // SAFETY: this was the last reference, so reclaim the allocation.
-        let boxed = unsafe { Box::from_raw(token) };
-        token = boxed.parent;
+        // SAFETY: the last reference keeps its parent link readable.
+        let parent = unsafe { (*token).parent };
+        // SAFETY: this was the last reference, so retire the record.
+        unsafe { crate::recycle::free_boxed(&TOKENS, token) };
+        token = parent;
     }
 }
 
@@ -125,16 +127,24 @@ pub unsafe extern "C" fn hew_cancel_token_new_child(
         }
     }
 
-    let token = Box::new(HewCancellationToken {
-        refs: AtomicUsize::new(1),
-        state: AtomicI32::new(HewCancellationState::Active as i32),
-        reason: AtomicI32::new(0),
-        parent,
-        deadline_ns: AtomicI64::new(-1),
-        observers: Mutex::new(smallvec::SmallVec::new()),
-        children_total: AtomicI32::new(0),
-    });
-    Box::into_raw(token)
+    crate::recycle::boxed(
+        &TOKENS,
+        HewCancellationToken {
+            refs: AtomicUsize::new(1),
+            state: AtomicI32::new(HewCancellationState::Active as i32),
+            reason: AtomicI32::new(0),
+            parent,
+            deadline_ns: AtomicI64::new(-1),
+            observers: Mutex::new(smallvec::SmallVec::new()),
+            children_total: AtomicI32::new(0),
+        },
+    )
+}
+
+thread_local! {
+    /// Retired token blocks, reused by the next token made on this thread.
+    static TOKENS: crate::recycle::BoxCache<HewCancellationToken> =
+        const { crate::recycle::BoxCache::new() };
 }
 
 /// Read the minimum explicit scope deadline in this retained ancestry.

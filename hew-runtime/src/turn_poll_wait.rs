@@ -250,9 +250,10 @@ unsafe fn signal_of(state: *const HewCoroState) -> Arc<WaitSignal> {
 /// operation is freed.
 #[no_mangle]
 pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
-    let signal = Arc::new(WaitSignal::for_waiter(
-        crate::actor_native::wait_graph::Waiter::current(),
-    ));
+    let signal = crate::recycle::arc(
+        &SIGNALS,
+        WaitSignal::for_waiter(crate::actor_native::wait_graph::Waiter::current()),
+    );
     let waker = WaitSignal::descriptor(&signal);
     // SAFETY: the published invocation is live while code that belongs to it
     // runs; the state retains the waker, which keeps the signal.
@@ -328,8 +329,22 @@ pub unsafe extern "C" fn hew_stackful_close_leave(outer: *mut HewCoroState) {
 /// it.
 #[no_mangle]
 pub unsafe extern "C" fn hew_stackful_wait_end(state: *mut HewCoroState) {
+    if state.is_null() {
+        return;
+    }
+    // SAFETY: the caller hands over the live wait state it was given.
+    let signal = unsafe { signal_of(state) };
     // SAFETY: the caller hands over the heap state it was given.
     unsafe { crate::coro_state::hew_coro_state_free(state) };
+    // Once its operation and state are gone, nothing else normally holds the
+    // signal, and the next wait on this thread reuses its block.
+    crate::recycle::release_arc(&SIGNALS, signal);
+}
+
+thread_local! {
+    /// Retired wait-signal blocks, reused by the next wait on this thread.
+    static SIGNALS: crate::recycle::ArcCache<WaitSignal> =
+        const { crate::recycle::ArcCache::new() };
 }
 
 /// Wait until something wakes `state`: the operation polled with it, or a

@@ -221,6 +221,7 @@ impl Checker {
                 .chain(args.iter().map(CallArg::expr))
                 .filter_map(|expr| self.assignment_root_binding_name(&expr.0)),
         );
+        let prepared_depth = self.prepared_inputs.len();
         let mut arguments = Vec::with_capacity(args.len());
         for (i, arg) in args.iter().enumerate() {
             let parameters: Vec<_> = signatures
@@ -268,6 +269,7 @@ impl Checker {
             }
             arguments.push(actual);
         }
+        self.prepared_inputs.truncate(prepared_depth);
         let choices: Vec<_> = signatures
             .iter()
             .map(|(rx, sig)| (rx.clone(), self.project_assoc_types(&sig.return_type)))

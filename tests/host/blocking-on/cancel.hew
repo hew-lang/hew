@@ -1,0 +1,137 @@
+#[opaque]
+#[resource]
+type Conn {
+}
+
+extern "C" {
+    fn bo_new(hooks: i64) -> Conn;
+    fn bo_free(consume conn: Conn);
+    fn bo_closed() -> i64;
+    #[blocking_on(conn, interrupt: wake)]
+    fn bo_call(ms: i64, conn: Conn) -> i64;
+    #[extern_symbol("bo_interrupt")]
+    fn wake(conn: Conn);
+    #[extern_symbol("bo_echo")]
+    #[blocking_on(conn)]
+    fn wait_out(conn: Conn, text: string) -> string;
+}
+
+impl Conn {
+    fn close(consume self) {
+        unsafe {
+            bo_free(self);
+        }
+    }
+}
+
+extern "C" {
+    fn bo_running() -> i64;
+}
+
+fn bo_count() -> i64 {
+    unsafe {
+        bo_closed()
+    }
+}
+
+fn slow() -> i64 {
+    let c = unsafe {
+        bo_new(1)
+    };
+    unsafe {
+        bo_call(2000, c).expect("cancel me")
+    }
+}
+
+fn win() -> i64 {
+    while unsafe {
+        bo_running()
+    } == 0 {
+        sleep(1ms);
+    }
+    7
+}
+
+actor Ticker {
+    var start: instant = instant.now();
+    var ticks: i64 = 0;
+    var worst: i64 = 0;
+
+    #[every(5ms)]
+    receive fn tick() {
+        ticks += 1;
+        let late = instant.now().duration_since(start).nanos() - ticks * 5000000;
+        if late > worst {
+            worst = late;
+        }
+    }
+
+    receive fn report() -> i64 {
+        assert(ticks > 0);
+        worst
+    }
+}
+
+actor Client {
+    receive fn run() {
+        let _value = slow();
+    }
+}
+
+fn main() {
+    let loser_ticks = spawn Ticker;
+    sleep(30ms);
+    let value = select {
+        v from slow() => v,
+        v from win() => v,
+    };
+    assert(value == 7);
+    assert(unsafe {
+        bo_closed()
+    } == 1);
+    sleep(30ms);
+    println(loser_ticks.report().expect("select ticker"));
+    stop(loser_ticks);
+    stopped(loser_ticks);
+    let client = spawn Client;
+    let _ = mailbox(client).run();
+    let _token = win();
+    terminate(client);
+    stopped(client);
+    assert(unsafe {
+        bo_closed()
+    } == 2);
+    println("stop");
+    scope within 100ms {
+        let _ = slow();
+    } handle failure {
+        println("deadline");
+    };
+    let deadline_ticks = spawn Ticker;
+    let first = unsafe {
+        bo_new(1)
+    };
+    match unsafe {
+        bo_call(2000, first, timeout: 100ms)
+    } {
+        .Err(OffloadError.TimedOut) => first.close(),
+        _ => panic("expected interrupt"),
+    }
+    sleep(30ms);
+    println(deadline_ticks.report().expect("deadline ticker"));
+    stop(deadline_ticks);
+    stopped(deadline_ticks);
+    let second = unsafe {
+        bo_new(0)
+    };
+    let text = f"closed {bo_count()}";
+    match unsafe {
+        wait_out(second, text, timeout: 100ms)
+    } {
+        .Err(OffloadError.TimedOut) => second.close(),
+        _ => panic("expected timeout"),
+    }
+    assert(text == "closed 4");
+    assert(bo_count() == 5);
+    println("closed");
+}

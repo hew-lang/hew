@@ -1,0 +1,66 @@
+#[opaque]
+#[resource]
+type Conn {
+}
+
+extern "C" {
+    fn bo_new(hooks: i64) -> Conn;
+    fn bo_free(consume conn: Conn);
+    #[blocking_on(conn)]
+    fn bo_call(ms: i64, conn: Conn) -> i64;
+}
+
+impl Conn {
+    fn close(consume self) {
+        unsafe {
+            bo_free(self);
+        }
+    }
+}
+
+actor Ticker {
+    var start: instant = instant.now();
+    var ticks: i64 = 0;
+    var worst: i64 = 0;
+
+    #[every(10ms)]
+    receive fn tick() {
+        ticks += 1;
+        let late = instant.now().duration_since(start).nanos() - ticks * 10000000;
+        if late > worst {
+            worst = late;
+        }
+    }
+
+    receive fn report() -> i64 {
+        assert(ticks > 0);
+        worst
+    }
+}
+
+actor Library {
+    receive fn run() -> i64 {
+        let conn = unsafe {
+            bo_new(0)
+        };
+        let elapsed = unsafe {
+            bo_call(520, conn).expect("C call")
+        };
+        conn.close();
+        elapsed
+    }
+}
+
+fn main() {
+    let ticker = spawn Ticker;
+    let lib = spawn Library;
+    sleep(50ms);
+    let elapsed = lib.run().expect("library");
+    sleep(50ms);
+    let late = ticker.report().expect("ticker");
+    println(f"{elapsed} {late}");
+    stop(lib);
+    stop(ticker);
+    stopped(lib);
+    stopped(ticker);
+}

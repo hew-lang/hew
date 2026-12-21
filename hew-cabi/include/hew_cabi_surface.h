@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1369u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1370u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1369] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1370] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -648,6 +648,14 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1369] = {
      "u8)\"}",
      "native,wasm32-wasip1", "stable", "not-applicable", "not-applicable",
      HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_async_blocking_on",
+     "{\"native\": \"fn hew_async_blocking_on( OffloadRun, OffloadRelease, "
+     "*mut u8, usize, usize, *const HewWaker, *mut u8, Option<OffloadRun>, ) "
+     "-> *const HewAsyncIo\", \"wasm32-wasip1\": \"fn hew_async_blocking_on( "
+     "OffloadRun, OffloadRelease, *mut u8, usize, usize, *const HewWaker, *mut "
+     "u8, Option<OffloadRun>, ) -> *const HewAsyncIo\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "length-or-count", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_async_dir_read_open_file",
      "{\"native\": \"fn hew_async_dir_read_open_file( *const HewReadDir, "
      "*const HewString, *const HewWaker, ) -> *const HewAsyncIo\", "

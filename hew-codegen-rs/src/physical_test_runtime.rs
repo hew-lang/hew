@@ -143,6 +143,8 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         turn_poll::hew_stackful_publish,
         io_deadline::hew_io_deadline_enter,
         io_deadline::hew_io_deadline_leave,
+        async_io::hew_async_blocking_on,
+        async_io::hew_async_io_cleanup_status,
         async_io::hew_async_offload,
         async_io::hew_async_io_cancel,
         async_io::hew_async_io_free,

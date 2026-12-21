@@ -1151,18 +1151,23 @@ impl FunctionCostCtx<'_> {
                     ));
                 }
                 SuspendKind::Offload { function } => {
-                    let symbol = self
-                        .module
-                        .offloads
-                        .get(function.0 as usize)
-                        .map_or("extern", |sig| sig.symbol.as_str());
+                    let job = self.module.offloads.get(function.0 as usize);
+                    let symbol = job.map_or("extern", |sig| sig.symbol.as_str());
+                    let operation = if matches!(
+                        job.and_then(|sig| sig.offload.as_ref()),
+                        Some(hew_types::extern_table::OffloadKind::BlockingOn { .. })
+                    ) {
+                        "blocking_on"
+                    } else {
+                        "offload"
+                    };
                     events.push(self.make_event(
                         provenance,
                         CostCategory::Wait,
                         CostAction::Offload,
                         Some(symbol.to_string()),
                         None,
-                        format!("offload extern {symbol}"),
+                        format!("{operation} extern {symbol}"),
                         false,
                         block.id,
                         None,

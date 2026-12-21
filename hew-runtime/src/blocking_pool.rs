@@ -49,6 +49,8 @@ unsafe impl Send for Task {}
 struct Queue {
     tasks: VecDeque<Task>,
     running: bool,
+    /// Keep one interrupt worker available while a call can need it.
+    reservations: usize,
     /// Threads alive, including those running a job.
     threads: usize,
     /// Threads waiting for a job.
@@ -148,6 +150,7 @@ fn new_pool(max_threads: usize, idle_timeout: Duration) -> *mut HewBlockingPool 
             queue: Mutex::new(Queue {
                 tasks: VecDeque::new(),
                 running: true,
+                reservations: 0,
                 threads: 0,
                 idle: 0,
                 abandonable: Vec::new(),
@@ -506,6 +509,55 @@ impl Detach {
     }
 }
 
+/// A call cannot enter C until at least one independent worker can run
+/// its interrupt. Further interrupts grow this pool in the ordinary way.
+pub(crate) struct InterruptPermit(HewBlockingPool);
+
+impl InterruptPermit {
+    pub(crate) fn reserve(rt: &crate::runtime::RuntimeInner) -> Option<Self> {
+        let pool = rt.interrupt_pool.get_or_init(OwnedBlockingPool::resource);
+        // SAFETY: the runtime borrow covers admission. The cloned queue
+        // remains live independently of the runtime's pool handle.
+        let inner = Arc::clone(&unsafe { pool.as_ptr().as_ref()? }.inner);
+        let mut queue = inner.queue.lock_or_recover();
+        if !queue.running {
+            return None;
+        }
+        if queue.threads == 0 {
+            queue.threads += 1;
+            if !inner.spawn_worker(&mut queue) {
+                return None;
+            }
+            crate::observe::record_pool_threads(queue.threads);
+        }
+        queue.reservations += 1;
+        drop(queue);
+        Some(Self(HewBlockingPool { inner }))
+    }
+
+    /// # Safety
+    /// The callback must consume the box exactly once.
+    pub(crate) unsafe fn dispatch<T: Send + 'static>(mut self, func: HewBlockingFn, job: Box<T>) {
+        // SAFETY: the permit retains the queue and its last worker. Shutdown
+        // joins resource jobs and cancellation sources before stopping it.
+        let result = unsafe { submit_waiting_joined(&raw mut self.0, func, job) };
+        assert!(
+            result.is_ok(),
+            "reserved interrupt pool stopped during cancellation"
+        );
+    }
+}
+
+impl Drop for InterruptPermit {
+    fn drop(&mut self) {
+        let mut queue = self.0.inner.queue.lock_or_recover();
+        queue.reservations -= 1;
+        if queue.reservations == 0 {
+            self.0.inner.work.notify_all();
+        }
+    }
+}
+
 /// Per-runtime owner of a `*mut HewBlockingPool`.
 ///
 /// Held in a [`OnceLock`] field on the runtime (`RuntimeInner::blocking_pool`);
@@ -533,6 +585,18 @@ impl OwnedBlockingPool {
         Self(std::sync::atomic::AtomicPtr::new(unsafe {
             hew_blocking_pool_new()
         }))
+    }
+
+    pub(crate) fn resource() -> Self {
+        let limit = std::env::var("HEW_BLOCKING_ON_THREADS")
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(HEW_BLOCKING_POOL_MAX)
+            .clamp(1, HEW_BLOCKING_POOL_MAX);
+        Self(std::sync::atomic::AtomicPtr::new(new_pool(
+            limit,
+            idle_timeout_from_env(),
+        )))
     }
 
     /// The raw pool pointer, valid until [`Self::stop`] runs.
@@ -563,6 +627,12 @@ impl Drop for OwnedBlockingPool {
 /// `RuntimeInner` drops `scheduler` / `live_actors`, and at the head of
 /// `RuntimeInner::drop` as a belt-and-suspenders guard.
 pub(crate) fn stop_for_runtime(rt: &crate::runtime::RuntimeInner) {
+    if let Some(pool) = rt.resource_pool.get() {
+        pool.stop();
+    }
+    if let Some(pool) = rt.interrupt_pool.get() {
+        pool.stop();
+    }
     if let Some(pool) = rt.blocking_pool.get() {
         pool.stop();
     }
@@ -597,7 +667,14 @@ pub fn shared_blocking_pool_opt() -> Option<*mut HewBlockingPool> {
 /// caller that still waits on it. Such a job can still wake its caller.
 pub(crate) fn runtime_has_jobs() -> bool {
     crate::runtime::rt_default().is_some_and(|runtime| {
-        runtime.blocking_pool.get().is_some_and(|pool| {
+        [
+            &runtime.blocking_pool,
+            &runtime.resource_pool,
+            &runtime.interrupt_pool,
+        ]
+        .into_iter()
+        .filter_map(std::sync::OnceLock::get)
+        .any(|pool| {
             let ptr = pool.as_ptr();
             if ptr.is_null() {
                 return false;
@@ -699,7 +776,13 @@ fn worker_loop(inner: &Arc<PoolInner>) {
                 if let Some(task) = queue.tasks.pop_front() {
                     break Some(task);
                 }
-                let expired = if queue.running {
+                let expired = if queue.running && queue.reservations > 0 && queue.threads == 1 {
+                    queue.idle += 1;
+                    crate::program_end::idle_edge_if_parked();
+                    queue = inner.work.wait_or_recover(queue);
+                    queue.idle -= 1;
+                    false
+                } else if queue.running {
                     queue.idle += 1;
                     crate::program_end::idle_edge_if_parked();
                     let (next, waited) = inner
@@ -707,7 +790,9 @@ fn worker_loop(inner: &Arc<PoolInner>) {
                         .wait_timeout_or_recover(queue, inner.idle_timeout);
                     queue = next;
                     queue.idle -= 1;
-                    waited.timed_out() && queue.tasks.is_empty()
+                    waited.timed_out()
+                        && queue.tasks.is_empty()
+                        && (queue.reservations == 0 || queue.threads > 1)
                 } else {
                     true
                 };
@@ -809,6 +894,29 @@ mod tests {
                 submit_waiting_joined(pool, drop_owned_probe, probe)
             }
         }
+    }
+
+    #[test]
+    fn interrupt_reservation_survives_failed_thread_starts() {
+        let rt = crate::runtime::RuntimeInner::new(crate::scheduler::worker_less_scheduler());
+        let pool = rt.interrupt_pool.get_or_init(OwnedBlockingPool::resource);
+        // SAFETY: the test owns the runtime until the job drains.
+        let pool = unsafe { &*pool.as_ptr() };
+        pool.fail_thread_starts_for_test(true);
+        assert!(InterruptPermit::reserve(&rt).is_none());
+        pool.fail_thread_starts_for_test(false);
+        let permit = InterruptPermit::reserve(&rt).unwrap();
+        pool.fail_thread_starts_for_test(true);
+        let (done, finished) = std::sync::mpsc::channel();
+        let drops = Arc::new(AtomicU32::new(0));
+        let probe = Box::new(DropProbe {
+            drops: Arc::clone(&drops),
+            done,
+        });
+        // SAFETY: the callback owns exactly one probe on the reserved pool.
+        unsafe { permit.dispatch(drop_owned_probe, probe) };
+        finished.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
     #[test]

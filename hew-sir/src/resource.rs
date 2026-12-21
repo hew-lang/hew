@@ -64,7 +64,7 @@ pub struct ExternSignature {
     /// Runtime authority declared by the trusted source extern.
     pub runtime_capability: Option<hew_types::ExternRuntimeCapability>,
     /// A call parks its task while the C function runs on the blocking pool.
-    pub offload: bool,
+    pub offload: Option<hew_types::extern_table::OffloadKind>,
     /// `Some(n)` for a C variadic callee: `params[..n]` are the declared
     /// parameters. A call's signature appends one borrowed parameter per
     /// argument it passes through `...`, typed as that (already promoted)
@@ -266,7 +266,7 @@ pub(crate) fn resource_release_from_hir(
                 params: function.params.clone(),
                 result: function.return_ty.clone(),
                 runtime_capability: function.runtime_capability,
-                offload: function.offload,
+                offload: function.offload.clone(),
                 c_variadic: function.is_variadic.then_some(function.params.len()),
             })
         })

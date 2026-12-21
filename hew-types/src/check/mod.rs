@@ -3268,7 +3268,7 @@ impl Checker {
             failure_edge_inferred: self.failure_edge_inferred.clone(),
             in_generator: self.in_generator.clone(),
             suspension_operands: self.suspension_operands.clone(),
-            prepared_select_inputs: self.prepared_select_inputs.clone(),
+            prepared_inputs: self.prepared_inputs.clone(),
             loop_depth: self.loop_depth.clone(),
             deferred_body: self.deferred_body.clone(),
             loop_labels: self.loop_labels.clone(),

@@ -25,7 +25,9 @@ fn main() {}
 
 ## How to fix
 
-Mark the parameter `consume` when the callee takes ownership.
+Mark the parameter `consume` when the callee takes ownership. For a
+blocking C function that borrows one opaque resource, use
+[`#[blocking_on(conn)]`](E_BLOCKING_ON_SIGNATURE.md).
 
 ```hew
 #[resource]

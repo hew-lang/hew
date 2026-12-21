@@ -904,3 +904,15 @@ fn borrowed_callable_weakening_preserves_parameter_ownership() {
         "a borrowed callable must not change parameter ownership: {diagnostics:?}"
     );
 }
+
+#[test]
+fn move_closure_captures_an_extern_function_value() {
+    lower_source(
+        r#"extern "C" { fn read_counter() -> i64; }
+           fn main() {
+               let f = unsafe { read_counter };
+               let g = move |ms: i64| (unsafe { f() }) + ms;
+               println(g(5));
+           }"#,
+    );
+}

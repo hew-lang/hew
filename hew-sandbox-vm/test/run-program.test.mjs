@@ -2617,6 +2617,23 @@ test("live mode still names the native service before output or cleanup", async 
   }
 });
 
+test("blocking_on refuses a native-only loan before executing the program", async () => {
+  const source = fs.readFileSync(
+    path.join(repoRoot, "tests/core-acceptance/cases/blocking-on.hew"),
+    "utf8",
+  ).replaceAll("hew_deque_len", "native_size");
+  const { bytecode, diagnostics } = JSON.parse(
+    globalThis.__hewSandboxCompileToSandboxBytecode(source, "sandbox-vm-export"),
+  );
+  assert.ok(bytecode, JSON.stringify(diagnostics));
+  const trace = await runForResult(bytecode, wasmBridges);
+  assert.equal(trace.result, "sandbox_rejected");
+  assert.deepEqual(trace.final_state.stdout, []);
+  const [denied] = trace.final_state.sandbox_rejections;
+  assert.equal(denied.category, "native_only");
+  assert.equal(denied.capability, "blocking-on");
+});
+
 test("hot observations count completed messages once and reset between runs", async () => {
   const source = `import std.observe;
 actor Echo {

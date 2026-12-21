@@ -435,7 +435,10 @@ function checkAdmission(
       }
       if (term.op === "suspend") {
         if (term.kind === "Offload") {
-          const endpoint = resolveOffload(pkg.externs[term.detail.endpoint]!);
+          const endpoint = resolveOffload(
+            pkg.externs[term.detail.endpoint]!,
+            term,
+          );
           if (endpoint.kind === "refused") return rejectRegistration(endpoint);
         }
         const registration = resolveSuspension(term);

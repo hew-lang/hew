@@ -105,7 +105,20 @@ impl Checker {
             }
             Item::TypeDecl(record) if record.repr_c => self.check_c_record(record, span),
             Item::ExternBlock(block) => {
-                for function in &block.functions {
+                for (ordinal, function) in block.functions.iter().enumerate() {
+                    // The job validator checks every parameter, including malformed
+                    // loans. Suggesting consume here would contradict that contract.
+                    if function.attributes.iter().any(|a| a.name == "blocking_on")
+                        || self
+                            .require_declaration_occurrence(
+                                span,
+                                crate::DeclarationKind::ExternFunction,
+                                ordinal,
+                            )
+                            .is_some_and(|id| self.extern_table.is_interrupt(id))
+                    {
+                        continue;
+                    }
                     self.check_boundary_resource_params(
                         function.name.name.as_str(),
                         &function.params,
@@ -134,8 +147,8 @@ impl Checker {
     /// signature - must say `consume`: no body shows whether the other side
     /// closes it, and a wrong guess double-closes or leaks. A std extern whose
     /// generated ownership row proves an audited borrow of this exact nominal
-    /// is the one exception. Builtin runtime handles are not user resources
-    /// and ride the runtime's own drop path.
+    /// is exempt, as are checked resource jobs and their hooks. Builtin
+    /// handles use the runtime's own drop path.
     fn check_boundary_resource_params(
         &mut self,
         function: &str,

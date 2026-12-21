@@ -1491,6 +1491,11 @@ CORE_ACCEPTANCE_ARGS ?=
 core-acceptance: hew-native $(XTASK_PREREQ) ## Test: run audited native core acceptance cases
 	$(XTASK) core-acceptance --suite acceptance --hew-bin "$(DEBUG_HEW)" $(CORE_ACCEPTANCE_ARGS)
 
+.PHONY: test-blocking-on
+test-blocking-on: hew-native core-safety-build ## Test: resource pool latency, isolation and cancellation under ASan
+	python3 tests/host/blocking-on/run.py "$(abspath $(DEBUG_HEW))" \
+		"$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew"
+
 HOST_CLIENT_ARGS ?=
 EXTERN_BYTES_ARGS ?=
 .PHONY: test-extern-bytes test-extern-bytes-safety

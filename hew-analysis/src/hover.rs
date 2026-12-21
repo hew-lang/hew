@@ -40,6 +40,11 @@ pub fn hover(
     }
 
     if let Some((word, word_span)) = &simple_word {
+        if let Some(result) =
+            blocking_on_hover(source, parse_result, type_output, word, *word_span, offset)
+        {
+            return Some(result);
+        }
         if let Some(result) = regex_object_hover(type_output, word, *word_span) {
             return Some(result);
         }
@@ -116,6 +121,54 @@ pub fn hover(
 
             hover_named_type(type_output, word)
         })
+    })
+}
+
+/// Keep the declared C return type visible beside the Hew call outcome.
+fn blocking_on_hover(
+    source: &str,
+    parsed: &ParseResult,
+    output: &TypeCheckOutput,
+    word: &str,
+    word_span: OffsetSpan,
+    offset: usize,
+) -> Option<HoverResult> {
+    if word == "blocking_on"
+        && parsed.program.items.iter().any(|(item, _)| {
+            matches!(item, Item::ExternBlock(block) if block.functions.iter().any(|f|
+            f.attributes.iter().any(|a| a.name == "blocking_on" && a.span.contains(&offset))))
+        })
+    {
+        return Some(HoverResult {
+            contents: "Borrows one opaque resource exclusively on a dedicated pool. Cancellation waits for C and the optional interrupt hook to return. The call yields `Result<T, OffloadError>`.".into(),
+            span: Some(word_span),
+        });
+    }
+    let (span, Resolution::Def(id)) = crate::identity::resolution_at(output, 0, offset)
+        .or_else(|| crate::identity::declaration_at(output, source, parsed, offset))?
+    else {
+        return None;
+    };
+    let hew_types::extern_table::OffloadKind::BlockingOn {
+        parameter,
+        interrupt,
+    } = output.extern_contracts.offload(id)?
+    else {
+        return None;
+    };
+    let sig = output.sigs().of(id)?;
+    let param = sig.param_names.get(*parameter)?;
+    let hook = interrupt.as_ref().map_or_else(String::new, |(hook, _)| {
+        format!(", interrupt: {}", output.defs.name(*hook))
+    });
+    let signature = format_fn_signature_inline(word, sig);
+    let result = sig.return_type.user_facing();
+    Some(HoverResult {
+        contents: format!(
+            "```hew\n#[blocking_on({param}{hook})]\n{signature}\n```\n\n\
+             Borrows `{param}` exclusively until C returns. Yields `Result<{result}, OffloadError>`."
+        ),
+        span: Some(span),
     })
 }
 
@@ -2714,6 +2767,48 @@ trait Neat { /// Trait tidy.
             "hover must show the binding type i64; got: {}",
             hr.contents
         );
+    }
+
+    #[test]
+    fn resource_job_hover_shows_the_loan_and_typed_outcome() {
+        let source = r#"
+            #[opaque] #[resource] type Conn {}
+            impl Conn { fn close(consume self) {} }
+            extern "C" {
+                #[blocking_on(c, interrupt: wake)] fn read(c: Conn) -> i64;
+                fn wake(c: Conn);
+            }
+            fn run(c: Conn) -> Result<i64, OffloadError> { unsafe { read(c) } }
+            fn main() {}
+        "#;
+        let parsed = hew_parser::parse(source);
+        let output = type_check(&parsed);
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        for offset in [
+            source.find("read(").unwrap(),
+            source.rfind("read(").unwrap(),
+        ] {
+            let hover = hover(source, &parsed, Some(&output), offset).unwrap();
+            assert!(
+                hover
+                    .contents
+                    .contains("#[blocking_on(c, interrupt: wake)]"),
+                "{hover:?}"
+            );
+            assert!(
+                hover.contents.contains("Result<i64, OffloadError>"),
+                "{hover:?}"
+            );
+        }
+        assert!(hover(
+            source,
+            &parsed,
+            Some(&output),
+            source.find("blocking_on").unwrap()
+        )
+        .unwrap()
+        .contents
+        .contains("exclusive"));
     }
 
     #[test]

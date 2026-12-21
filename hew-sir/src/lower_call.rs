@@ -3252,7 +3252,7 @@ impl Builder<'_, '_> {
                         params: function.params.clone(),
                         result: function.return_ty.clone(),
                         runtime_capability: function.runtime_capability,
-                        offload: function.offload,
+                        offload: function.offload.clone(),
                         c_variadic: function.is_variadic.then_some(function.params.len()),
                     }
                 })
@@ -3364,7 +3364,8 @@ impl Builder<'_, '_> {
                     .push(hew_types::CallableParameter::borrowed(self.ty(&arg.ty)));
             }
         }
-        let timed = signature.offload && self.service.module.io_timeouts.contains(&expr.site);
+        let timed =
+            signature.offload.is_some() && self.service.module.io_timeouts.contains(&expr.site);
         if signature.params.len() + usize::from(timed) != args.len() {
             return Err(format!(
                 "extern `{endpoint}` declares {} parameters, called with {}",
@@ -3376,7 +3377,7 @@ impl Builder<'_, '_> {
         if signature.result == ResolvedTy::Never {
             return Err(format!("extern `{endpoint}` cannot be declared to never return").into());
         }
-        let result_ty = if signature.offload {
+        let result_ty = if signature.offload.is_some() {
             crate::offload_result(&signature.result)
         } else {
             signature.result.clone()
@@ -3412,7 +3413,7 @@ impl Builder<'_, '_> {
             && OwnKind::of_ty(&signature.result, self.service.checked_facts.rows())?
                 == OwnKind::Owned;
         Self::verify_extern_declaration_ownership(&signature, &obligations, result_owned)?;
-        if signature.offload {
+        if signature.offload.is_some() {
             let order = evaluation_sequence(evaluation_order, args.len());
             return self.lower_offload_call(expr.site, &signature, args, &order, result_ty);
         }
@@ -3523,10 +3524,8 @@ impl Builder<'_, '_> {
 
     /// An `#[offload]` extern call parks its task while the pool runs it.
     ///
-    /// The job owns an independent copy of every argument, because a
-    /// cancelled caller resumes at once and releases its own values while the
-    /// C function may still be running. Inputs are therefore moved into the
-    /// suspension, never borrowed, and the call has no loans to drain.
+    /// Only the designated resource is lent through suspension. Both fault
+    /// edges drain the job before ending that loan, just like native I/O.
     fn lower_offload_call(
         &mut self,
         site: hew_hir::SiteId,
@@ -3537,7 +3536,8 @@ impl Builder<'_, '_> {
     ) -> Result<Option<ValueId>, SirLoweringError> {
         self.service.require_variant_shape(&result_ty)?;
         let function = self.service.request_offload(signature)?;
-        let mut inputs = self.lower_offload_inputs(signature, args, order)?;
+        let mut loans = Vec::new();
+        let mut inputs = self.lower_offload_inputs(signature, args, order, &mut loans)?;
         let timeout = if inputs.len() > signature.params.len() {
             inputs.pop().map(|arg| arg.operand.value)
         } else {
@@ -3585,28 +3585,43 @@ impl Builder<'_, '_> {
             self.current = cleanup;
             self.owned_live = live.clone();
             self.unwind_io_deadline(previous)?;
+            self.end_call_loans(&loans)?;
             self.finish_fault_exit()?;
         }
         self.current = normal_target;
         self.owned_live = live;
         self.leave_io_deadline(previous)?;
+        self.end_call_loans(&loans)?;
         if own == OwnKind::Owned {
             self.owned_live.insert(value, result_ty);
         }
         Ok(Some(value))
     }
 
-    /// Each input becomes an independent owner moved into the job (or a copy
-    /// of a plain value); the caller keeps its own binding.
+    /// Move independent copies into the job and retain the resource owner.
     fn lower_offload_inputs(
         &mut self,
         signature: &crate::ExternSignature,
         args: &[HirExpr],
         order: &[usize],
+        loans: &mut Vec<ValueId>,
     ) -> Result<Vec<crate::BoundaryOperand>, SirLoweringError> {
+        let depth = self.argument_receiver_loans.len();
         let mut placed: Vec<Option<crate::BoundaryOperand>> = args.iter().map(|_| None).collect();
         for &index in order {
             let argument = &args[index];
+            if signature
+                .offload
+                .as_ref()
+                .is_some_and(|job| job.borrows(index))
+            {
+                placed[index] = Some(crate::BoundaryOperand {
+                    operand: self.lower_call_read(argument, loans, false, true)?,
+                    decision: crate::BoundaryDecision::BorrowMut,
+                });
+                self.argument_receiver_loans.extend_from_slice(loans);
+                continue;
+            }
             let own = OwnKind::of_ty(
                 signature
                     .params
@@ -3635,6 +3650,7 @@ impl Builder<'_, '_> {
                 decision,
             });
         }
+        self.argument_receiver_loans.truncate(depth);
         let inputs: Vec<_> = placed.into_iter().flatten().collect();
         // Moved inputs belong to the job from submission on.
         for input in &inputs {

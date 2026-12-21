@@ -920,6 +920,7 @@ non-declarable = [
   "hew_actor_wait_take_fault",
   "hew_alloc",
   "hew_array_release_begin",
+  "hew_async_blocking_on",
   "hew_async_dir_read_open_file",
   "hew_async_dir_write_open_file",
   "hew_async_file_open_read",

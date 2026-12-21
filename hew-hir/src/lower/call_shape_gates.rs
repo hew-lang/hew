@@ -243,7 +243,8 @@ fn scan_expr_for_call_shape_inner(
                         // presentation only, and a declaration emitted under a
                         // different one is still callable.
                         let admitted = match target {
-                            hew_types::CallTarget::User(declaration) => {
+                            hew_types::CallTarget::User(declaration)
+                            | hew_types::CallTarget::Extern { declaration, .. } => {
                                 callable.declarations.contains(declaration)
                             }
                             _ => callable.names.contains(name),

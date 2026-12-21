@@ -800,11 +800,13 @@ impl Checker {
             );
             return Some(Ty::Error);
         }
+        let prepared_depth = self.prepared_inputs.len();
         for (arg, param_ty) in args.iter().zip(params.iter()) {
             let (expr, sp) = arg.expr();
             self.check_against(expr, sp, &param_ty.ty);
             self.record_argument_consumption(param_ty.ownership, expr, sp);
         }
+        self.prepared_inputs.truncate(prepared_depth);
         self.record_fn_field_rewrite(&resolved_field, span);
         Some(ret)
     }

@@ -234,6 +234,15 @@ runtime_status = "Files and standard I/O use the earlier of the request deadline
 categories = ["runtime", "io"]
 
 [[feature]]
+id = "blocking-on"
+label = "Blocking calls on borrowed resources"
+prose_label = "`#[blocking_on]`"
+checker = "pass"
+runtime = "implemented"
+runtime_status = "WASI executes linked C functions synchronously after checking the deadline. The browser VM runs registered synchronous operations and refuses the blocking-on capability for other endpoints before execution."
+categories = ["runtime", "io"]
+
+[[feature]]
 id = "timers-every"
 label = "Timer operations"
 prose_label = "`#[every(duration)]` periodic handlers"

@@ -6643,25 +6643,29 @@ fn verify_terminator_shape(
                 crate::SuspendKind::Offload { function } => callable_context
                     .and_then(|context| context.offloads.get(usize::try_from(function.0).ok()?))
                     .is_some_and(|signature| {
+                        use hew_types::extern_table::OffloadKind;
+                        let Some(job) = &signature.offload else { return false };
+                        if matches!(job, OffloadKind::BlockingOn { parameter, .. } if *parameter >= inputs.len()) {
+                            return false;
+                        }
                         let owns = |ty: &ResolvedTy| OwnKind::of_ty(ty, variants.facts);
                         signature.failure_domain == hew_types::CallableFailureDomain::Abort
                             && resumes.len() == 1
                             && inputs.len() == signature.params.len()
-                            && inputs
-                                .iter()
-                                .zip(&signature.params)
-                                .all(|(input, parameter)| {
-                                    types.get(&input.operand.value) == Some(&parameter.ty)
-                                        && match owns(&parameter.ty) {
-                                            Ok(OwnKind::Owned) => {
-                                                input.decision == crate::BoundaryDecision::Move
-                                            }
-                                            Ok(OwnKind::None) => {
-                                                input.decision == crate::BoundaryDecision::Copy
-                                            }
-                                            _ => false,
-                                        }
-                                })
+                            && inputs.iter().zip(&signature.params).enumerate().all(|(index, (input, parameter))| {
+                                if types.get(&input.operand.value) != Some(&parameter.ty) {
+                                    return false;
+                                }
+                                if job.borrows(index) {
+                                    return input.decision == crate::BoundaryDecision::BorrowMut
+                                        && matches!(parameter.ty, ResolvedTy::Named { is_opaque: true, .. });
+                                }
+                                match owns(&parameter.ty) {
+                                    Ok(OwnKind::Owned) => input.decision == crate::BoundaryDecision::Move,
+                                    Ok(OwnKind::None) => input.decision == crate::BoundaryDecision::Copy,
+                                    _ => false,
+                                }
+                            })
                             && matches!(result, crate::CallResult::Value(value)
                                 if value.ty == crate::offload_result(&signature.result) && owns(&value.ty) == Ok(value.own))
                     }),

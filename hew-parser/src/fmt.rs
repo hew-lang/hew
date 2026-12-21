@@ -1454,7 +1454,7 @@ impl<'a> Formatter<'a> {
             let text = &self.source[span.start + token.start..span.start + token.end];
             if let Some(previous) = previous {
                 let tight = matches!(previous, "#[" | "(" | ".")
-                    || matches!(text, ")" | "]" | "," | "(" | ".");
+                    || matches!(text, ")" | "]" | "," | "(" | "." | ":");
                 if previous == "," || !tight {
                     out.push(' ');
                 }
@@ -3092,7 +3092,11 @@ impl<'a> Formatter<'a> {
                         }
                         AttributeArg::KeyValue { key, value } => {
                             self.write(key);
-                            self.write(" = ");
+                            self.write(if attr.name == "blocking_on" {
+                                ": "
+                            } else {
+                                " = "
+                            });
                             // Attribute values retain literal contents in the
                             // AST. Emit them bare only when lexing preserves a
                             // single identifier or the same integer value.
@@ -6478,6 +6482,23 @@ mod tests {
             result.errors
         );
         format_program(&result.program)
+    }
+
+    #[test]
+    fn blocking_on_keeps_the_interrupt_label() {
+        let source = r#"extern "C" { #[blocking_on(c,interrupt :wake)] fn query(c: Conn); }"#;
+        let parsed = parse(source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        for output in [
+            roundtrip(source),
+            super::format_source(source, &parsed.program),
+        ] {
+            assert!(
+                output.contains("#[blocking_on(c, interrupt: wake)]"),
+                "{output}"
+            );
+            assert_eq!(roundtrip(&output), output);
+        }
     }
 
     #[test]

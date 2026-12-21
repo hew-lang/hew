@@ -143,6 +143,7 @@ pub struct OpaqueResourceCandidateGraph {
 
 #[derive(Debug, Clone)]
 pub(super) struct SourceExternDeclaration {
+    pub(super) plain_c: bool,
     pub(super) declaration: crate::DefId,
     pub(super) symbol: String,
     /// Declarative endpoint template, when `symbol` has no call-independent
@@ -161,10 +162,14 @@ pub(super) struct SourceExternDeclaration {
     pub(super) direct_import_modules: BTreeSet<String>,
 }
 
-/// An `#[offload]` extern declaration awaiting signature validation, which
+/// Resource parameter and optional hook, before signature resolution.
+pub(super) type BlockingOnArgs = Result<(String, Option<String>), &'static str>;
+
+/// A pool function awaiting signature validation, which
 /// runs once every declared type has its class facts.
 #[derive(Debug, Clone)]
 pub(super) struct PendingOffload {
+    pub(super) blocking_on: Option<BlockingOnArgs>,
     pub(super) declaration: crate::DefId,
     pub(super) span: Span,
     pub(super) source_module: Option<String>,
@@ -426,19 +431,21 @@ pub enum CheckedSelectSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PreparedSelectAccess {
+pub(super) enum PreparedAccess {
+    /// An affine argument whose owner must survive later arguments.
+    Argument,
     Task,
     Shared,
     Exclusive,
 }
 
-/// An input place borrowed while later selection sources are evaluated.
+/// A place borrowed while evaluating later arguments or selection sources.
 #[derive(Debug, Clone)]
-pub(super) struct PreparedSelectInput {
+pub(super) struct PreparedInput {
     pub binding: TypeBindingId,
     pub path: Vec<String>,
     pub span: Span,
-    pub access: PreparedSelectAccess,
+    pub access: PreparedAccess,
 }
 
 /// How one `for` loop binds each `Vec<T>` element.
@@ -4225,7 +4232,7 @@ pub struct Checker {
     /// distinguish an actor ask under `await` (valid) from an actor ask without
     /// Only these operand calls are explicitly awaited or forked.
     pub(super) suspension_operands: HashSet<SpanKey>,
-    pub(super) prepared_select_inputs: Vec<PreparedSelectInput>,
+    pub(super) prepared_inputs: Vec<PreparedInput>,
     pub(super) loop_depth: u32,
     /// Loop and label floors of a currently checked deferred body.
     pub(super) deferred_body: Option<(u32, usize)>,
@@ -5101,7 +5108,7 @@ impl Checker {
             in_generator: false,
             implied_display_context: None,
             suspension_operands: HashSet::new(),
-            prepared_select_inputs: Vec::new(),
+            prepared_inputs: Vec::new(),
             loop_depth: 0,
             deferred_body: None,
             loop_labels: Vec::new(),

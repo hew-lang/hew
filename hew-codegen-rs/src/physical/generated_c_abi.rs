@@ -90,6 +90,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_array_free_walk", Some(Abi::Scalar("pv", "u")), Some(Abi::Scalar("pv", "u"))),
     ("hew_array_release_begin", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_assert", Some(Abi::Scalar("Cv", "")), Some(Abi::Scalar("Cv", ""))),
+    ("hew_async_blocking_on", Some(Abi::Scalar("pppwwpppp", "")), Some(Abi::Scalar("pppwwpppp", ""))),
     ("hew_async_dir_read_open_file", Some(Abi::Scalar("pppp", "")), Some(Abi::Scalar("pppp", ""))),
     ("hew_async_dir_write_open_file", Some(Abi::Scalar("pppp", "")), Some(Abi::Scalar("pppp", ""))),
     ("hew_async_file_open_read", Some(Abi::Scalar("ppp", "")), Some(Abi::Scalar("ppp", ""))),

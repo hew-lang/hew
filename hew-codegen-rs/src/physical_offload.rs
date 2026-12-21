@@ -205,7 +205,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             values.destroy_loaded_value(value, layout, action)
         };
         for (index, slot) in offload.params.iter().enumerate() {
-            destroy(index, slot)?;
+            if !offload.kind.borrows(index) {
+                destroy(index, slot)?;
+            }
         }
         if let Some(slot) = offload
             .result
@@ -239,8 +241,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     }
 
     /// Move the inputs into a fresh environment, hand it to the pool, and
-    /// park until the job finishes or the task is cancelled. Cancellation
-    /// does not wait: the operation keeps the environment until the job ends.
+    /// park until completion or cancellation. A resource loan also requires
+    /// quiescence on both paths before the frame can use the handle again.
     pub(super) fn emit_offload(
         &self,
         id: hew_mir::physical::OffloadId,
@@ -305,9 +307,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     value
                 }
                 ArgumentTransfer::Clone { source, action } => self.clone_value(*source, *action)?,
+                ArgumentTransfer::BorrowMut(source) if offload.kind.borrows(index) => {
+                    self.load(*source, "offload.resource")?
+                }
                 ArgumentTransfer::Borrow(_) | ArgumentTransfer::BorrowMut(_) => {
                     return Err(CodegenError::FailClosed(
-                        "an offloaded call owns its inputs and borrows none".into(),
+                        "unexpected borrow in offload environment".into(),
                     ));
                 }
             };
@@ -323,49 +328,65 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         // the turn's stack on a wait state of its own.
         let wait = self.begin_wait()?;
         let waker = self.task_pointer_call("hew_coro_state_waker", &[wait.state().into()])?;
-        let submit = get_or_declare_external(
-            self.llvm,
-            "hew_async_offload",
-            pointer.fn_type(
-                &[
-                    pointer.into(),
-                    pointer.into(),
-                    pointer.into(),
-                    usize_ty.into(),
-                    usize_ty.into(),
-                    pointer.into(),
-                    self.ctx.i32_type().into(),
-                ],
-                false,
-            ),
-        )?;
-        let request = suspend::call_value(
-            &self.builder,
-            submit,
-            &[
-                thunks.run.as_global_value().as_pointer_value().into(),
-                thunks.release.as_global_value().as_pointer_value().into(),
-                env.into(),
-                usize_ty.const_int(size.max(1), false).into(),
-                usize_ty.const_int(align, false).into(),
-                waker.into(),
-                self.ctx
-                    .i32_type()
-                    .const_int(u64::from(offload.observes_deadline), false)
-                    .into(),
-            ],
-            "offload.request",
-        )?
-        .into_pointer_value();
-        let (completed, cancelled) = self.wait_for_request(request, wait)?;
-        self.builder.position_at_end(cancelled);
-        self.state_value("hew_async_io_cancel", request)?;
-        self.free_handle("hew_async_io_free", request)?;
-        self.initialize_cancellation_fault()?;
-        wait.end(self)?;
-        self.emit_edge(cancel)?;
-
-        self.builder.position_at_end(completed);
+        use hew_types::{extern_table::OffloadKind, runtime_call::AsyncIoLoan};
+        let mut inputs: Vec<BasicMetadataValueEnum<'ctx>> = vec![
+            thunks.run.as_global_value().as_pointer_value().into(),
+            thunks.release.as_global_value().as_pointer_value().into(),
+            env.into(),
+            usize_ty.const_int(size.max(1), false).into(),
+            usize_ty.const_int(align, false).into(),
+            waker.into(),
+        ];
+        let mut types = vec![
+            pointer.into(),
+            pointer.into(),
+            pointer.into(),
+            usize_ty.into(),
+            usize_ty.into(),
+            pointer.into(),
+        ];
+        let (symbol, loan) = match &offload.kind {
+            OffloadKind::Shared => {
+                types.push(self.ctx.i32_type().into());
+                inputs.push(
+                    self.ctx
+                        .i32_type()
+                        .const_int(u64::from(offload.observes_deadline), false)
+                        .into(),
+                );
+                ("hew_async_offload", AsyncIoLoan::UntilSubmitReturns)
+            }
+            OffloadKind::BlockingOn {
+                parameter,
+                interrupt,
+            } => {
+                let Some(ArgumentTransfer::BorrowMut(handle)) = args.get(*parameter) else {
+                    return Err(CodegenError::FailClosed(
+                        "missing offload resource loan".into(),
+                    ));
+                };
+                let hook = if let Some((_, symbol)) = interrupt {
+                    get_or_declare_external(
+                        self.llvm,
+                        symbol,
+                        self.ctx.void_type().fn_type(&[pointer.into()], false),
+                    )?
+                    .as_global_value()
+                    .as_pointer_value()
+                } else {
+                    pointer.const_null()
+                };
+                types.push(pointer.into());
+                types.push(pointer.into());
+                inputs.push(self.load(*handle, "offload.handle")?.into());
+                inputs.push(hook.into());
+                ("hew_async_blocking_on", AsyncIoLoan::UntilQuiescent)
+            }
+        };
+        let submit = get_or_declare_external(self.llvm, symbol, pointer.fn_type(&types, false))?;
+        let request = suspend::call_value(&self.builder, submit, &inputs, "offload.request")?
+            .into_pointer_value();
+        self.await_request(loan, request, waker, wait, cancel)?;
         let taken = self.ctx.append_basic_block(self.value, "offload.taken");
         let invalid = self.ctx.append_basic_block(self.value, "offload.invalid");
         let success = self.ctx.append_basic_block(self.value, "offload.success");

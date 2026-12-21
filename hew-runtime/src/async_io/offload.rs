@@ -4,9 +4,8 @@
 //! generates two thunks for each offloaded extern: `run` calls the C function
 //! with those arguments and stores its result in the environment, and
 //! `release` destroys the arguments and, when asked, the result. The job owns
-//! the environment until the caller takes the result; a cancelled caller
-//! resumes at once and the environment is released by whichever side finishes
-//! last, exactly once.
+//! the environment until the caller takes the result. A resource loan also
+//! keeps the caller parked through both the C call and any interrupt.
 
 use std::alloc::Layout;
 use std::sync::Arc;
@@ -57,9 +56,60 @@ impl CarriedError {
     }
 }
 
+/// Transferred exactly once from the job to the operation at C entry.
+/// The affine owner remains in the parked frame until cleanup drains.
+pub(crate) struct ResourceLoan {
+    handle: *mut u8,
+    interrupt: Option<OffloadRun>,
+    #[cfg(not(target_arch = "wasm32"))]
+    dispatch: Option<(crate::blocking_pool::InterruptPermit, Arc<HewAsyncIo>)>,
+}
+
+// SAFETY: only the checked interrupt may touch the handle concurrently.
+unsafe impl Send for ResourceLoan {}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ResourceLoan {
+    pub(crate) fn prepare_interrupt(
+        &mut self,
+        rt: &crate::runtime::RuntimeInner,
+        operation: &Arc<HewAsyncIo>,
+    ) -> bool {
+        if self.interrupt.is_some() {
+            let Some(permit) = crate::blocking_pool::InterruptPermit::reserve(rt) else {
+                return false;
+            };
+            self.dispatch = Some((permit, Arc::clone(operation)));
+        }
+        true
+    }
+
+    fn interrupt(mut self) {
+        if let Some((permit, operation)) = self.dispatch.take() {
+            // Acquire before the terminal lease is released. A racing C
+            // return cannot make cleanup ready during the hand-off.
+            let job = Box::new((self, super::IoProducer::new(operation)));
+            // SAFETY: run_interrupt takes ownership of the box once.
+            unsafe { permit.dispatch(run_interrupt, job) };
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+unsafe extern "C" fn run_interrupt(context: *mut std::ffi::c_void) {
+    // SAFETY: only ResourceLoan::interrupt submits this callback.
+    let (loan, _lease) =
+        *unsafe { Box::from_raw(context.cast::<(ResourceLoan, super::IoProducer)>()) };
+    if let Some(interrupt) = loan.interrupt {
+        // SAFETY: the producer keeps the owner parked until the hook returns.
+        unsafe { interrupt(loan.handle) };
+    }
+}
+
 /// One call's argument and result storage. Dropping it releases what it still
 /// owns and frees the allocation.
 pub(crate) struct OffloadEnv {
+    pub(crate) loan: Option<ResourceLoan>,
     env: *mut u8,
     layout: Layout,
     run: OffloadRun,
@@ -68,9 +118,9 @@ pub(crate) struct OffloadEnv {
     pub(crate) error: CarriedError,
 }
 
-// SAFETY: the environment holds owned Hew values (atomically counted or bit
-// copies) and is touched by one thread at a time: the job until it completes,
-// then the caller's take or whichever side drops it.
+// SAFETY: one thread at a time touches the environment. The job owns each
+// value except the exclusive loan pinned in the caller. The interrupt gets
+// the handle alone and never reads the environment.
 unsafe impl Send for OffloadEnv {}
 
 impl OffloadEnv {
@@ -112,7 +162,7 @@ impl Drop for OffloadEnv {
 impl HewAsyncIo {
     /// Serialize entry to foreign code with the terminal transition. A timeout
     /// that wins before this point guarantees the job will never run.
-    pub(crate) fn begin_offload(&self) -> bool {
+    pub(crate) fn begin_offload(&self, loan: Option<ResourceLoan>) -> bool {
         use crate::util::MutexExt as _;
         let state = self.state.lock_or_recover();
         if !matches!(*state, super::State::Pending(_)) {
@@ -123,8 +173,30 @@ impl HewAsyncIo {
             self.complete(Err(super::IoFailure::timed_out()));
             return false;
         }
-        self.cleanup.lock_or_recover().offload_started = true;
+        let mut cleanup = self.cleanup.lock_or_recover();
+        cleanup.offload_started = true;
+        if let Some(loan) = loan {
+            // A second producer covers the terminal transition. Cancellation
+            // may still be inside the hook when the pool worker returns.
+            cleanup.producers += 1;
+            cleanup.busy = Some(loan);
+        }
         true
+    }
+
+    /// Only the winner of the terminal transition releases this lease.
+    pub(super) fn finish_loan(&self, cancelled: bool) {
+        use crate::util::MutexExt as _;
+        let loan = self.cleanup.lock_or_recover().busy.take();
+        if let Some(loan) = loan {
+            if cancelled {
+                #[cfg(not(target_arch = "wasm32"))]
+                loan.interrupt();
+                #[cfg(target_arch = "wasm32")]
+                let _ = (loan.handle, loan.interrupt);
+            }
+            self.release_producer();
+        }
     }
 }
 
@@ -153,9 +225,69 @@ pub unsafe extern "C" fn hew_async_offload(
     waker: *const HewWaker,
     deadline_aware: i32,
 ) -> *const HewAsyncIo {
+    // SAFETY: the compiler supplies a matching environment and descriptor.
+    unsafe {
+        submit(
+            run,
+            release,
+            env,
+            size,
+            align,
+            waker,
+            deadline_aware != 0,
+            None,
+        )
+    }
+}
+
+/// Run a C call with exclusive access to a parked resource.
+///
+/// # Safety
+/// As for [`hew_async_offload`]. The caller must drain this operation before
+/// touching the handle again. The optional interrupt must be safe to run
+/// concurrently with the call, must return promptly and must not close it.
+///
+/// # Panics
+/// Panics for an invalid compiler-supplied layout.
+#[no_mangle]
+pub unsafe extern "C" fn hew_async_blocking_on(
+    run: OffloadRun,
+    release: OffloadRelease,
+    env: *mut u8,
+    size: usize,
+    align: usize,
+    waker: *const HewWaker,
+    handle: *mut u8,
+    interrupt: Option<OffloadRun>,
+) -> *const HewAsyncIo {
+    let loan = ResourceLoan {
+        handle,
+        interrupt,
+        #[cfg(not(target_arch = "wasm32"))]
+        dispatch: None,
+    };
+    // SAFETY: the compiler retains the exclusive loan through cleanup.
+    unsafe { submit(run, release, env, size, align, waker, true, Some(loan)) }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "shared implementation of the two compiler entry points"
+)]
+unsafe fn submit(
+    run: OffloadRun,
+    release: OffloadRelease,
+    env: *mut u8,
+    size: usize,
+    align: usize,
+    waker: *const HewWaker,
+    deadline_aware: bool,
+    loan: Option<ResourceLoan>,
+) -> *const HewAsyncIo {
     let layout =
         Layout::from_size_align(size.max(1), align).expect("compiler-laid offload environment");
     let env = OffloadEnv {
+        loan,
         env,
         layout,
         run,
@@ -164,7 +296,7 @@ pub unsafe extern "C" fn hew_async_offload(
         error: CarriedError::default(),
     };
     // Only the standard library's infallible predicates have no error carrier.
-    let operation = if deadline_aware != 0 {
+    let operation = if deadline_aware {
         // SAFETY: the start entrypoint lends the waker for this call.
         let operation = unsafe { HewAsyncIo::new(waker) };
         if !operation.admit() {
@@ -175,13 +307,12 @@ pub unsafe extern "C" fn hew_async_offload(
         // SAFETY: the same borrowed descriptor is live through construction.
         unsafe { HewAsyncIo::unbounded(waker) }
     };
-    match crate::platform::host_io::try_submit_offload_job(&operation, env) {
-        Ok(()) | Err(None) => return Arc::into_raw(operation),
-        Err(Some(mut env)) => {
-            if operation.begin_offload() {
-                env.run();
-                operation.complete(Ok(IoValue::Offload(env)));
-            }
+    if let Some(mut env) = crate::platform::host_io::try_submit_offload_job(&operation, env) {
+        // Inline calls hold the same loan through completion. On WASI no
+        // other thread can interrupt the synchronous call.
+        if operation.begin_offload(env.loan.take()) {
+            env.run();
+            operation.complete(Ok(IoValue::Offload(env)));
         }
     }
     Arc::into_raw(operation)

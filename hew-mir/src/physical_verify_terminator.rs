@@ -354,8 +354,7 @@ pub(crate) fn terminator_successors(
             unwind,
             ..
         } => {
-            // The job owns every input once submitted, so the cancel edge sees
-            // them consumed exactly like the normal edge.
+            // Both edges consume the copies and retain the resource owner.
             let mut successors = call_successors(
                 function,
                 borrows,
@@ -1273,16 +1272,37 @@ pub(crate) fn verify_terminator(
                     "offloaded foreign calls cannot unwind across Hew frames",
                 ));
             }
+            if matches!(&offload.kind, hew_types::extern_table::OffloadKind::BlockingOn { parameter, .. } if *parameter >= args.len())
+            {
+                return Err(PhysicalError::new(
+                    "offload resource parameter is out of bounds",
+                ));
+            }
             if args.len() != offload.params.len() {
                 return Err(PhysicalError::new("offload arity differs from its extern"));
             }
-            for (argument, parameter) in args.iter().zip(&offload.params) {
-                let (ArgumentTransfer::Move(id) | ArgumentTransfer::Clone { source: id, .. }) =
-                    argument
-                else {
-                    return Err(PhysicalError::new(
-                        "an offloaded call owns its inputs and borrows none",
-                    ));
+            for (index, (argument, parameter)) in args.iter().zip(&offload.params).enumerate() {
+                let id = match (offload.kind.borrows(index), argument) {
+                    (true, ArgumentTransfer::BorrowMut(id))
+                        if matches!(
+                            parameter.recipe.ty,
+                            ResolvedTy::Named {
+                                is_opaque: true,
+                                ..
+                            }
+                        ) =>
+                    {
+                        id
+                    }
+                    (
+                        false,
+                        ArgumentTransfer::Move(id) | ArgumentTransfer::Clone { source: id, .. },
+                    ) => id,
+                    _ => {
+                        return Err(PhysicalError::new(
+                            "offload input disagrees with its resource loan",
+                        ))
+                    }
                 };
                 if slot(*id)?.ty != parameter.recipe.ty {
                     return Err(PhysicalError::new("offload input differs from its extern"));
@@ -1297,7 +1317,12 @@ pub(crate) fn verify_terminator(
                 .params
                 .iter()
                 .chain(&offload.result)
-                .filter_map(|slot| slot.recipe.destroy);
+                .enumerate()
+                .filter_map(|(i, slot)| {
+                    (!offload.kind.borrows(i))
+                        .then_some(slot.recipe.destroy)
+                        .flatten()
+                });
             for action in owned {
                 if module.releases.suspends(action)
                     || module.releases.raises_fault(action)

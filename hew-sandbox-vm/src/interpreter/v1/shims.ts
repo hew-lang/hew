@@ -531,13 +531,21 @@ export function resolveExtern(entry: {
   );
 }
 
-/** Offloads own their arguments and can only return plain data. A producer
- * that acquires a resource needs NativeIo's checked release slot instead. */
-export function resolveOffload(entry: {
-  symbol: string;
-  native_capability?: string | null;
-}) {
+/** A synchronous shim returns the exclusive loan before any other task
+ * can run. Only copied arguments may enter an abandonable host operation. */
+export function resolveOffload(
+  entry: { symbol: string; native_capability?: string | null },
+  term: Extract<SuspendTerm, { kind: "Offload" }>,
+) {
   const endpoint = resolveExtern(entry);
+  if (term.inputs.some((input) => input.decision === "borrow_mut")) {
+    if (endpoint.kind === "ordinary") return endpoint;
+    return {
+      ...refused("blocking-on", true),
+      description:
+        "Blocking calls without a synchronous sandbox implementation",
+    };
+  }
   if (endpoint.kind === "ordinary" || endpoint.kind === "refused")
     return endpoint;
   if (endpoint.kind === "directory") {

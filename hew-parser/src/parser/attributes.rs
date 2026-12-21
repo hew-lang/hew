@@ -121,7 +121,7 @@ fn legal_positions(name: &str) -> Option<&'static [AttrPosition]> {
         "nowait" => &[FreeFn, ImplMethod, ActorMemberFn, SupervisorMemberFn],
         "confined" => &[FreeFn, ActorDecl],
         "extern_symbol" => &[ImplMethod, ExternFn],
-        "offload" => &[ExternFn],
+        "offload" | "blocking_on" => &[ExternFn],
         // Substrate attributes (see `SUBSTRATE_ATTRIBUTES`): legal only inside
         // `std/`; non-`std/` uses are rejected with `E_UNKNOWN_ATTRIBUTE` by
         // the type checker.
@@ -290,15 +290,21 @@ impl Parser<'_> {
                 }
             }
             if !legal {
-                self.error_at(
-                    format!(
-                        "unrecognized attribute `#[{}]` in this position [E_UNKNOWN_ATTRIBUTE]",
-                        attr.name
-                    ),
-                    attr.span.clone(),
-                );
+                self.reject_attribute_position(attr);
             }
         }
+    }
+
+    fn reject_attribute_position(&mut self, attr: &Attribute) {
+        let message = if attr.name == "blocking_on" {
+            "`#[blocking_on]` requires an extern C function [E_BLOCKING_ON_SIGNATURE]".to_string()
+        } else {
+            format!(
+                "unrecognized attribute `#[{}]` in this position [E_UNKNOWN_ATTRIBUTE]",
+                attr.name
+            )
+        };
+        self.error_at(message, attr.span.clone());
     }
 }
 

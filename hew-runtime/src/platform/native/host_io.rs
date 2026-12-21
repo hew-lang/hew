@@ -522,8 +522,11 @@ unsafe extern "C" fn run_offload_job(context: *mut std::ffi::c_void) {
 
     // SAFETY: a successful submit transfers this unique Box to one callback.
     let (operation, mut env) =
-        *unsafe { Box::from_raw(context.cast::<(IoProducer, OffloadEnv)>()) };
-    if !operation.begin_offload() {
+        *unsafe { Box::from_raw(context.cast::<(Arc<crate::async_io::HewAsyncIo>, OffloadEnv)>()) };
+    // Register before racing admission. A queued job cancelled before
+    // registration cannot enter C and never delays the parked owner.
+    let operation = IoProducer::new(operation);
+    if !operation.begin_offload(env.loan.take()) {
         return;
     }
     if let Some(detach) = crate::blocking_pool::Detach::current() {
@@ -537,23 +540,47 @@ unsafe extern "C" fn run_offload_job(context: *mut std::ffi::c_void) {
 #[inline]
 pub(crate) fn try_submit_offload_job(
     operation: &Arc<crate::async_io::HewAsyncIo>,
-    env: crate::async_io::offload::OffloadEnv,
-) -> Result<(), Option<crate::async_io::offload::OffloadEnv>> {
-    let Some(pool) = crate::blocking_pool::shared_blocking_pool_opt() else {
-        return Err(Some(env));
-    };
-    let job = Box::new((crate::async_io::IoProducer::new(Arc::clone(operation)), env));
-    // SAFETY: the pool is installed; the job is owned until its callback.
-    match unsafe { crate::blocking_pool::submit_abandonable_owned(pool, run_offload_job, job) } {
-        Ok(()) => Ok(()),
-        Err(job) => {
-            drop(job);
+    mut env: crate::async_io::offload::OffloadEnv,
+) -> Option<crate::async_io::offload::OffloadEnv> {
+    let borrowed = env.loan.is_some();
+    let pool = if let Some(loan) = env.loan.as_mut() {
+        let Some(rt) = crate::runtime::rt_current_opt() else {
+            return Some(env);
+        };
+        if !loan.prepare_interrupt(&rt, operation) {
             operation.complete(Err(crate::async_io::IoFailure::invalid(
-                "offload blocking pool could not accept work",
+                "could not reserve a resource interrupt worker",
             )));
-            Err(None)
+            return None;
         }
+        Some(
+            rt.resource_pool
+                .get_or_init(crate::blocking_pool::OwnedBlockingPool::resource)
+                .as_ptr(),
+        )
+    } else {
+        crate::blocking_pool::shared_blocking_pool_opt()
+    };
+    let Some(pool) = pool else {
+        return Some(env);
+    };
+    let job = Box::new((Arc::clone(operation), env));
+    // SAFETY: the pool consumes the job once. Only a fully owned job may
+    // detach. The resource pool joins its jobs even during shutdown.
+    let submitted = unsafe {
+        if borrowed {
+            crate::blocking_pool::submit_waiting_joined(pool, run_offload_job, job)
+        } else {
+            crate::blocking_pool::submit_abandonable_owned(pool, run_offload_job, job)
+        }
+    };
+    if let Err(job) = submitted {
+        drop(job);
+        operation.complete(Err(crate::async_io::IoFailure::invalid(
+            "offload blocking pool could not accept work",
+        )));
     }
+    None
 }
 
 #[inline]

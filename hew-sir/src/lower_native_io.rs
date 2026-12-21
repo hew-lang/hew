@@ -196,7 +196,7 @@ impl Builder<'_, '_> {
                 params,
                 result: ty,
                 runtime_capability: Some(hew_types::ExternRuntimeCapability::Value),
-                offload: false,
+                offload: None,
                 c_variadic: None,
             }),
             args,

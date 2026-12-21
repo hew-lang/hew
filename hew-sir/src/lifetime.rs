@@ -3382,6 +3382,7 @@ impl<'a> Flow<'a> {
                         | SemTerminator::Suspend {
                             kind: crate::SuspendKind::Select { .. }
                                 | crate::SuspendKind::NativeIo { .. }
+                                | crate::SuspendKind::Offload { .. }
                                 | crate::SuspendKind::SemaphoreAcquire { .. }
                                 | crate::SuspendKind::ServiceAcquire { .. }
                                 // An ask reads its target to address the actor

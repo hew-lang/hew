@@ -8,7 +8,7 @@
 //! (`hew_parser::module::FileSpanIndices`): 0 is the root file, and imported
 //! modules, `std` and the bodies monomorphized from them use their own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hew_hir::{HirAnalysis, ItemId, SiteId};
 
@@ -47,6 +47,12 @@ pub struct SemDebugFacts {
     pub item_files: BTreeMap<ItemId, u32>,
     /// The `Self` type of each impl method body.
     pub item_receivers: BTreeMap<ItemId, hew_types::ResolvedTy>,
+    /// Sites corresponding to `return` statements or return expressions.
+    pub return_sites: BTreeSet<SiteId>,
+    /// Sites corresponding to lexical block closing delimiters.
+    pub scope_exit_sites: BTreeSet<SiteId>,
+    /// Checker invocation suspension verdicts projected to HIR sites.
+    pub checked_call_effects: BTreeMap<SiteId, hew_types::check::effects::SuspensionEffect>,
 }
 
 impl SemDebugFacts {
@@ -58,6 +64,8 @@ impl SemDebugFacts {
             scopes: extents,
             item_files,
             item_receivers,
+            return_sites,
+            scope_exit_sites,
         } = analysis.into_source_facts();
         let mut scopes: Vec<SemDebugScope> = extents
             .iter()
@@ -100,7 +108,32 @@ impl SemDebugFacts {
             sites,
             item_files: item_files.into_iter().collect(),
             item_receivers: item_receivers.into_iter().collect(),
+            return_sites: return_sites.into_iter().collect(),
+            scope_exit_sites: scope_exit_sites.into_iter().collect(),
+            checked_call_effects: BTreeMap::new(),
         }
+    }
+
+    /// The primary HIR site ID carried by `provenance`, preserving derived origins.
+    #[must_use]
+    pub fn primary_site_id(&self, provenance: &crate::Provenance) -> Option<SiteId> {
+        match provenance {
+            crate::Provenance::Site(site) => {
+                self.coverage_sites.contains_key(site).then_some(*site)
+            }
+            crate::Provenance::Derived(sites) => sites
+                .iter()
+                .find(|site| self.coverage_sites.contains_key(site))
+                .copied(),
+            crate::Provenance::Synthesized => None,
+        }
+    }
+
+    /// Full byte span and file attribution for `provenance`, when attributed.
+    #[must_use]
+    pub fn site_source(&self, provenance: &crate::Provenance) -> Option<&hew_hir::HirSiteSource> {
+        self.primary_site_id(provenance)
+            .and_then(|site| self.coverage_sites.get(&site))
     }
 
     /// The source point an operation's provenance names, when it has one.

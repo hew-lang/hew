@@ -308,11 +308,13 @@ fn dump_block(defs: &hew_types::DefTable, out: &mut String, block: &HirBlock, in
                 dump_expr(defs, out, value, indent + 2);
             }
             HirStmtKind::Expr(expr) => dump_expr(defs, out, expr, indent),
-            HirStmtKind::Return(Some(expr)) => {
+            HirStmtKind::Return {
+                value: Some(expr), ..
+            } => {
                 writeln!(out, "{pad}return").expect("write to string");
                 dump_expr(defs, out, expr, indent + 2);
             }
-            HirStmtKind::Return(None) => {
+            HirStmtKind::Return { value: None, .. } => {
                 writeln!(out, "{pad}return unit").expect("write to string");
             }
             HirStmtKind::Defer { body, .. } => {
@@ -632,11 +634,13 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
                         dump_expr(defs, out, value, indent + 6);
                     }
                     HirStmtKind::Expr(expr) => dump_expr(defs, out, expr, indent + 4),
-                    HirStmtKind::Return(Some(expr)) => {
+                    HirStmtKind::Return {
+                        value: Some(expr), ..
+                    } => {
                         writeln!(out, "{pad}    return").expect("write to string");
                         dump_expr(defs, out, expr, indent + 6);
                     }
-                    HirStmtKind::Return(None) => {
+                    HirStmtKind::Return { value: None, .. } => {
                         writeln!(out, "{pad}    return unit").expect("write to string");
                     }
                     HirStmtKind::Defer { body, .. } => {
@@ -673,11 +677,13 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
                         dump_expr(defs, out, value, indent + 6);
                     }
                     HirStmtKind::Expr(expr) => dump_expr(defs, out, expr, indent + 4),
-                    HirStmtKind::Return(Some(expr)) => {
+                    HirStmtKind::Return {
+                        value: Some(expr), ..
+                    } => {
                         writeln!(out, "{pad}    return").expect("write to string");
                         dump_expr(defs, out, expr, indent + 6);
                     }
-                    HirStmtKind::Return(None) => {
+                    HirStmtKind::Return { value: None, .. } => {
                         writeln!(out, "{pad}    return unit").expect("write to string");
                     }
                     HirStmtKind::Defer { body, .. } => {
@@ -730,11 +736,13 @@ fn dump_expr_inner(defs: &hew_types::DefTable, out: &mut String, expr: &HirExpr,
                         dump_expr(defs, out, value, indent + 6);
                     }
                     HirStmtKind::Expr(expr) => dump_expr(defs, out, expr, indent + 4),
-                    HirStmtKind::Return(Some(expr)) => {
+                    HirStmtKind::Return {
+                        value: Some(expr), ..
+                    } => {
                         writeln!(out, "{pad}    return").expect("write to string");
                         dump_expr(defs, out, expr, indent + 6);
                     }
-                    HirStmtKind::Return(None) => {
+                    HirStmtKind::Return { value: None, .. } => {
                         writeln!(out, "{pad}    return unit").expect("write to string");
                     }
                     HirStmtKind::Defer { body, .. } => {

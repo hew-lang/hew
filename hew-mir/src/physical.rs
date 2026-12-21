@@ -133,6 +133,12 @@ pub mod debug_names;
 mod module_lower;
 pub use module_lower::*;
 
+#[path = "physical_cost.rs"]
+pub mod cost;
+pub use cost::{
+    CostAction, CostCategory, PhysicalBoundarySend, PhysicalCostEvent, PhysicalCostReport,
+};
+
 #[path = "physical_function_lower.rs"]
 mod function_lower;
 #[path = "physical_managed.rs"]

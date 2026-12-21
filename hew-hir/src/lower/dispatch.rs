@@ -641,6 +641,7 @@ impl LowerCtx<'_> {
                 tail: None,
                 ty: ResolvedTy::Unit,
                 span: span.clone(),
+                exit: None,
             }),
             ResolvedTy::Unit,
         )
@@ -818,6 +819,7 @@ impl LowerCtx<'_> {
                 tail: Some(Box::new(panic_call)),
                 ty: ResolvedTy::Never,
                 span: span.clone(),
+                exit: None,
             }),
             span: span.clone(),
         };

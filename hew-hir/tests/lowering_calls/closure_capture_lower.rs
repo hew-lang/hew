@@ -352,7 +352,9 @@ fn callable_return_erasure_preserves_concrete_closure_type() {
         .statements
         .iter()
         .find_map(|stmt| match &stmt.kind {
-            HirStmtKind::Return(Some(value)) => Some(value),
+            HirStmtKind::Return {
+                value: Some(value), ..
+            } => Some(value),
             _ => None,
         })
         .unwrap();

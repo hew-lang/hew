@@ -42,7 +42,7 @@ fn collect_is_exprs<'a>(block: &'a HirBlock, out: &mut Vec<&'a HirExpr>) {
     for stmt in &block.statements {
         match &stmt.kind {
             HirStmtKind::Let(_, Some(value)) | HirStmtKind::Expr(value) => walk_expr(value, out),
-            HirStmtKind::Return(Some(e)) => walk_expr(e, out),
+            HirStmtKind::Return { value: Some(e), .. } => walk_expr(e, out),
             HirStmtKind::Assign { value, .. } => walk_expr(value, out),
             _ => {}
         }

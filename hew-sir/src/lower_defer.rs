@@ -319,7 +319,15 @@ fn edge(target: BlockId) -> Edge {
 impl Builder<'_, '_> {
     pub(super) fn finish_return_value(
         &mut self,
+        value: Option<crate::BoundaryOperand>,
+    ) -> Result<(), SirLoweringError> {
+        self.finish_return_value_at(value, None)
+    }
+
+    pub(super) fn finish_return_value_at(
+        &mut self,
         mut value: Option<crate::BoundaryOperand>,
+        return_site: Option<hew_hir::SiteId>,
     ) -> Result<(), SirLoweringError> {
         let saved = self.control_state();
         let recovery = self.recovery_bodies.clone();
@@ -362,10 +370,10 @@ impl Builder<'_, '_> {
         if self.terminal_linear_receiver().is_some() {
             self.emit_place_operation(SemOpKind::FinishLinearReceiver, Provenance::Synthesized)?;
         }
-        self.finish_recovery_scopes(0, &preserved)?;
-        self.finish_task_scopes(0)?;
+        self.finish_recovery_scopes_at(0, &preserved, return_site)?;
+        self.finish_task_scopes_at(0, return_site)?;
         self.end_loans_since(0)?;
-        self.drain_exit(0, &preserved)?;
+        self.drain_exit_at(0, &preserved, return_site)?;
         // A seat the body owes back cannot be returned unsettled; a local's
         // storage has ended.
         if let Some(&seat) = self
@@ -392,7 +400,11 @@ impl Builder<'_, '_> {
         if let Some(result) = &value {
             self.owned_live.remove(&result.operand.value);
         }
-        self.set_terminator(SemTerminator::Return { value })?;
+        let provenance = return_site
+            .or(self.current_site)
+            .or_else(|| self.scope_exit_sites.first().copied().flatten())
+            .map_or(Provenance::Synthesized, Provenance::Site);
+        self.set_terminator_with_provenance(SemTerminator::Return { value }, provenance)?;
         let terminal = self.current;
         self.restore_control_state(&saved);
         self.recovery_bodies = recovery;
@@ -402,10 +414,11 @@ impl Builder<'_, '_> {
 
     /// Finish a recovery boundary before an exit starts draining outer work.
     /// Its handler stays active until this scope's own cleanup has succeeded.
-    pub(super) fn finish_recovery_scopes(
+    pub(super) fn finish_recovery_scopes_at(
         &mut self,
         floor: usize,
         preserved: &BTreeMap<ValueId, ResolvedTy>,
+        exit_override: Option<hew_hir::SiteId>,
     ) -> Result<(), SirLoweringError> {
         while let Some(boundary) = self
             .recovery_bodies
@@ -413,10 +426,10 @@ impl Builder<'_, '_> {
             .filter(|body| body.floor >= floor)
             .cloned()
         {
-            self.finish_task_scopes(boundary.floor)?;
+            self.finish_task_scopes_at(boundary.floor, exit_override)?;
             let mut keep = boundary.preserved;
             keep.extend(preserved.iter().map(|(value, ty)| (*value, ty.clone())));
-            self.drain_exit(boundary.floor, &keep)?;
+            self.drain_exit_at(boundary.floor, &keep, exit_override)?;
             self.recovery_bodies.pop();
             while self.scopes.len() > boundary.floor {
                 self.leave_scope();
@@ -950,7 +963,7 @@ impl Builder<'_, '_> {
             matches!(step, super::cleanup::ExitStep::EndLoan(loan) if self.indexed_receiver_loans.contains_key(loan))
         }) {
             for step in steps.drain(..) {
-                self.emit_exit_step(&step, true)?;
+                self.emit_exit_step(&step, true, None)?;
             }
         }
         if self.callable.signature.hands_back_receiver() {
@@ -960,10 +973,10 @@ impl Builder<'_, '_> {
             // each fault site keeps its own chain to carry it.
             let outer = self.returned_receiver;
             for step in &steps {
-                self.emit_exit_step(step, true)?;
+                self.emit_exit_step(step, true, None)?;
             }
             for step in self.plan_fault_drain(floor, &preserved, boundary.is_none())? {
-                self.emit_exit_step(&step, true)?;
+                self.emit_exit_step(&step, true, None)?;
             }
             let handback = if boundary.is_none() {
                 Some(self.handed_back_receiver(self.returned_receiver)?)

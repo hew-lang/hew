@@ -380,6 +380,8 @@ impl Session {
             sir,
             compiled_roots,
             sources,
+            file_span_indices: std::sync::Arc::clone(&tco.file_span_indices),
+            sources_snapshot: None,
         })
     }
 }
@@ -419,9 +421,19 @@ pub struct SessionOutput {
     compiled_roots: Vec<hew_sir::CallableId>,
     /// Source files the lowered bodies index, for the image's file table.
     pub(crate) sources: std::collections::BTreeMap<u32, hew_mir::physical::PhysicalSourceFile>,
+    file_span_indices: std::sync::Arc<hew_parser::module::FileSpanIndices>,
+    sources_snapshot: Option<std::sync::Arc<crate::SourceSnapshot>>,
 }
 
 impl SessionOutput {
+    /// Attach the admitted [`SourceSnapshot`] so [`Self::cost_report`] resolves
+    /// positions from unsaved buffers rather than re-reading disk.
+    #[must_use]
+    pub fn with_sources(mut self, sources: std::sync::Arc<crate::SourceSnapshot>) -> Self {
+        self.sources_snapshot = Some(sources);
+        self
+    }
+
     /// Target facts under which this semantic module was lowered.
     #[must_use]
     pub fn target(&self) -> &SessionTarget {
@@ -450,6 +462,43 @@ impl SessionOutput {
     #[must_use]
     pub fn physical_plan(&self) -> hew_mir::physical::PhysicalPlan<'_> {
         hew_mir::physical::PhysicalPlan::new(self.sir.checked()).with_sources(self.sources.clone())
+    }
+
+    /// Project verified per-line waits, copies, closes and boundary sends on
+    /// demand from optimized SIR and [`PhysicalPlan`]'s target-independent
+    /// recipe inventory without invoking LLVM or target layout lowering.
+    ///
+    /// # Errors
+    /// Returns [`hew_mir::PhysicalError`] if a verified type lacks a required
+    /// physical glue descriptor.
+    pub fn cost_report(&self) -> Result<crate::cost::CostReport, hew_mir::PhysicalError> {
+        self.project_cost_report(self.sources_snapshot.as_deref())
+    }
+
+    /// Project a per-line cost report using the provided admitted
+    /// [`SourceSnapshot`] for source text and positions.
+    ///
+    /// # Errors
+    /// Returns [`hew_mir::PhysicalError`] if a verified type lacks a required
+    /// physical glue descriptor.
+    pub fn cost_report_with_sources(
+        &self,
+        sources: &crate::SourceSnapshot,
+    ) -> Result<crate::cost::CostReport, hew_mir::PhysicalError> {
+        self.project_cost_report(Some(sources))
+    }
+
+    fn project_cost_report(
+        &self,
+        admitted_sources: Option<&crate::SourceSnapshot>,
+    ) -> Result<crate::cost::CostReport, hew_mir::PhysicalError> {
+        let physical = self.physical_plan().cost_report()?;
+        Ok(crate::cost::build_cost_report(
+            physical,
+            &self.file_span_indices,
+            admitted_sources,
+            &self.sources,
+        ))
     }
 
     /// Realize verified semantics using the backend's measured target layouts.

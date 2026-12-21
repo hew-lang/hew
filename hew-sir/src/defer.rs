@@ -414,19 +414,24 @@ pub(crate) fn source_refusals(
         let mut spans = BTreeSet::new();
         for suspension in suspensions(module, function, checked) {
             let block = &function.blocks[suspension.block.0 as usize];
-            let source_span = |provenance: &crate::Provenance| {
+            let source_span = |provenance: &crate::Provenance, allow_scope_exit: bool| {
                 let site = match provenance {
                     crate::Provenance::Site(site) => *site,
                     crate::Provenance::Derived(sites) => *sites.first()?,
                     crate::Provenance::Synthesized => return None,
                 };
+                if !allow_scope_exit && debug.scope_exit_sites.contains(&site) {
+                    return None;
+                }
                 debug
                     .coverage_sites
                     .get(&site)
                     .map(|source| source.span.clone())
             };
-            let span = source_span(&suspension.provenance)
-                .or_else(|| source_span(&block.terminator_provenance))
+            let span = source_span(&suspension.provenance, false)
+                .or_else(|| source_span(&block.terminator_provenance, false))
+                .or_else(|| source_span(&suspension.provenance, true))
+                .or_else(|| source_span(&block.terminator_provenance, true))
                 .unwrap_or_else(|| function.span.clone());
             if spans.insert((span.start, span.end)) {
                 refusals.push((

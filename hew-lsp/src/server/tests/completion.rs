@@ -11,6 +11,7 @@ fn completions_include_keywords() {
         type_output: None,
         dependency_uris: None,
         diagnostics_by_uri: HashMap::new(),
+        cost_report: None,
     };
     let items = hew_analysis::completions::complete(
         &doc.source,
@@ -70,6 +71,7 @@ fn dot_completions_for_struct() {
         type_output: Some(type_output),
         dependency_uris: None,
         diagnostics_by_uri: HashMap::new(),
+        cost_report: None,
     };
     // Offset right after the dot in `p.x`
     let dot_pos = source.find("p.x").unwrap() + 2;
@@ -198,6 +200,7 @@ fn dot_completions_for_actor_handle_surface_its_receive_handlers() {
         type_output: Some(type_output),
         dependency_uris: None,
         diagnostics_by_uri: HashMap::new(),
+        cost_report: None,
     };
     // Cursor right after `c.` in `c.increment(1)`.
     let dot_pos = source.rfind("c.increment").unwrap() + 2;
@@ -254,6 +257,7 @@ fn completions_enum_variant_after_dot() {
         type_output: Some(type_output),
         dependency_uris: None,
         diagnostics_by_uri: HashMap::new(),
+        cost_report: None,
     };
     let offset = source.find("Color.Blue").unwrap() + "Color.".len();
     let items = hew_analysis::completions::complete(
@@ -286,6 +290,7 @@ fn spawn_completions_only_actors() {
         type_output: None,
         dependency_uris: None,
         diagnostics_by_uri: HashMap::new(),
+        cost_report: None,
     };
     let spawn_offset = source.find("spawn ").unwrap() + 7;
     let items = hew_analysis::completions::complete(
@@ -332,6 +337,7 @@ fn is_rhs_completion_includes_builtin_primitive_types() {
         type_output: Some(type_output),
         dependency_uris: None,
         diagnostics_by_uri: HashMap::new(),
+        cost_report: None,
     };
     // Position the cursor immediately after the trailing `is`.
     let offset = source.find("h is").unwrap() + "h is".len();
@@ -375,6 +381,7 @@ fn completions_include_local_variables() {
         type_output: Some(type_output),
         dependency_uris: None,
         diagnostics_by_uri: HashMap::new(),
+        cost_report: None,
     };
     let offset = source.find("0 }").unwrap();
     let items = hew_analysis::completions::complete(
@@ -417,6 +424,7 @@ fn completions_do_not_leak_if_block_locals_after_if() {
         type_output: None,
         dependency_uris: None,
         diagnostics_by_uri: HashMap::new(),
+        cost_report: None,
     };
     let offset = source.rfind("outside\n").unwrap();
     let items = hew_analysis::completions::complete(
@@ -490,6 +498,7 @@ impl Worker {
         type_output: None,
         dependency_uris: None,
         diagnostics_by_uri: HashMap::new(),
+        cost_report: None,
     };
 
     let else_if_offset = source.find("else_if_local\n").unwrap();

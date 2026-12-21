@@ -30,6 +30,7 @@
 mod agent;
 mod args;
 mod compile;
+mod cost;
 mod depfile;
 mod diagnostic;
 mod diagnostic_json;
@@ -517,7 +518,9 @@ fn collect_check_deep_gates(
     session.checks = checks;
     session
         .lower_program(&state.program, tco)
-        .map(Some)
+        .map(|output| {
+            Some(output.with_sources(std::sync::Arc::clone(&state.typecheck_result.sources)))
+        })
         .map_err(|error| {
             hew_compile::session_error_to_frontend(error, &state.typecheck_result.sources)
         })
@@ -2317,8 +2320,8 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
     if checked.is_ok() {
         measure_compile_phase("frontend", frontend_started.elapsed());
     }
-    // Only `--explain-cow` reads the optimized SIR; a plain check verifies once.
-    let checks = if !json && a.explain_cow {
+    // `--show-costs` and `--explain-cow` read the optimized SIR; a plain check verifies once.
+    let checks = if a.show_costs || (!json && a.explain_cow) {
         hew_compile::CheckSet::Build
     } else {
         hew_compile::CheckSet::Check
@@ -2326,7 +2329,7 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
     let outcome = finish_checked_program(&input, frontend_options.target.clone(), checked, checks);
     let exit_code = render_check_outcome(&outcome, !json, |result| {
         // Stack hints and explain-cow are human-only diagnostic surfaces; suppress
-        // them under JSON so stdout carries only the diagnostic array.
+        // them under JSON so stdout carries only the structured JSON payload.
         if !json && a.show_stack_hints {
             diagnostic::print_stack_hints(&result.source, &input, &result.stack_hints);
         }
@@ -2335,10 +2338,10 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
         return exit_code;
     }
     if let CheckOutcome::Passed { result, semantics } = outcome {
-        if !json && a.explain_cow {
-            if let Some(output) = semantics {
-                explain_cow::print(&output.semantics().module, &input, &result.source);
-            }
+        if let Some(code) =
+            emit_check_reports(a, json, &input, &result.source, semantics.as_deref())
+        {
+            return code;
         }
     }
 
@@ -2348,6 +2351,62 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
     // Clean program (warnings may still be in the array): the guard flushes the
     // collected diagnostics — `[]` when none — and we exit 0.
     0
+}
+
+fn emit_check_reports(
+    a: &args::CheckArgs,
+    json: bool,
+    input: &str,
+    source: &str,
+    semantics: Option<&hew_compile::SessionOutput>,
+) -> Option<i32> {
+    if !(a.show_costs || (!json && a.explain_cow)) {
+        return None;
+    }
+    let Some(output) = semantics else {
+        if a.show_costs && json {
+            let diagnostics = diagnostic_json::take_json_diagnostics_vec();
+            diagnostic_json::set_output_format(args::OutputFormat::Text);
+            if let Err(error) = cost::print_json(&hew_compile::CostReport::default(), diagnostics) {
+                eprintln!("Error: failed to serialize cost report: {error}");
+                return Some(1);
+            }
+        }
+        return None;
+    };
+    let report = match output.cost_report() {
+        Ok(report) => report,
+        Err(error) => {
+            let code = emit_semantic_error(
+                "E_PHYSICAL_LOWERING",
+                &error.to_string(),
+                hew_types::error::DiagChannel::Internal,
+            )
+            .exit_code();
+            return Some(code);
+        }
+    };
+    if !json && a.explain_cow {
+        explain_cow::print(
+            &output.semantics().module,
+            &report.boundary_sends,
+            input,
+            source,
+        );
+    }
+    if a.show_costs {
+        if json {
+            let diagnostics = diagnostic_json::take_json_diagnostics_vec();
+            diagnostic_json::set_output_format(args::OutputFormat::Text);
+            if let Err(error) = cost::print_json(&report, diagnostics) {
+                eprintln!("Error: failed to serialize cost report: {error}");
+                return Some(1);
+            }
+        } else {
+            cost::print_text(&report);
+        }
+    }
+    None
 }
 
 fn cmd_debug_attach(pid: u32) {

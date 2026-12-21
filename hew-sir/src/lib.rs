@@ -105,7 +105,7 @@ pub use verify::{
     VerifiedModule,
 };
 
-pub use hew_hir::HirSelectionOrder as TaskSelectionOrder;
+pub use hew_hir::{HirSelectionOrder as TaskSelectionOrder, SiteId};
 
 pub use wire::{
     SemWireDecodeResult, SemWireKind, SemWireMember, SemWirePayload, SemWirePlan, SemWirePlans,

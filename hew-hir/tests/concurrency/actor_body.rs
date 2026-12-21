@@ -60,6 +60,10 @@ fn assert_generator_handler_param_bound(handler: &hew_hir::HirActorReceiveFn, pa
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises all actor body shapes in one fixture"
+)]
 fn actor_body_params_are_bound_and_reachable() {
     let output = lower_checked(
         r"actor Counter {
@@ -125,11 +129,19 @@ fn main() {}
         inc.params[0].id, dec.params[0].id,
         "same-named receive params must be rebound per handler"
     );
-    let HirStmtKind::Return(Some(inc_value)) = &inc.body.statements[0].kind else {
+    let HirStmtKind::Return {
+        value: Some(inc_value),
+        ..
+    } = &inc.body.statements[0].kind
+    else {
         panic!("inc should return its param");
     };
     assert_binding_ref(inc_value, inc.params[0].id, "n");
-    let HirStmtKind::Return(Some(dec_value)) = &dec.body.statements[0].kind else {
+    let HirStmtKind::Return {
+        value: Some(dec_value),
+        ..
+    } = &dec.body.statements[0].kind
+    else {
         panic!("dec should return its param");
     };
     assert_binding_ref(dec_value, dec.params[0].id, "n");
@@ -146,7 +158,11 @@ fn main() {}
         .iter()
         .find(|method| method.name == "echo")
         .expect("method should lower");
-    let HirStmtKind::Return(Some(echo_value)) = &echo.body.statements[0].kind else {
+    let HirStmtKind::Return {
+        value: Some(echo_value),
+        ..
+    } = &echo.body.statements[0].kind
+    else {
         panic!("method should return its param");
     };
     assert_binding_ref(echo_value, echo.params[0].id, "value");

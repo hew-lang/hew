@@ -70,27 +70,30 @@ impl Builder<'_, '_> {
         }]);
         let cancel = self.new_block(Vec::new());
         let unwind = self.new_block(Vec::new());
-        self.set_terminator(SemTerminator::Suspend {
-            kind,
-            inputs,
-            result: CallResult::Value(ValueDef {
-                id: raw,
-                ty: result_ty.clone(),
-                own,
-            }),
-            resumes: vec![Edge {
-                target: normal,
-                args: vec![Operand { value: raw }],
-            }],
-            cancel: Edge {
-                target: cancel,
-                args: vec![],
+        self.set_terminator_with_provenance(
+            SemTerminator::Suspend {
+                kind,
+                inputs,
+                result: CallResult::Value(ValueDef {
+                    id: raw,
+                    ty: result_ty.clone(),
+                    own,
+                }),
+                resumes: vec![Edge {
+                    target: normal,
+                    args: vec![Operand { value: raw }],
+                }],
+                cancel: Edge {
+                    target: cancel,
+                    args: vec![],
+                },
+                unwind: Edge {
+                    target: unwind,
+                    args: vec![],
+                },
             },
-            unwind: Edge {
-                target: unwind,
-                args: vec![],
-            },
-        })?;
+            crate::Provenance::Site(expression.site),
+        )?;
         // The physical operation guarantees producer quiescence before either
         // fault continuation can release a resource lent to the request.
         for cleanup in [cancel, unwind] {

@@ -11,6 +11,15 @@ use super::{
 
 impl Builder<'_, '_> {
     fn loop_edge(&mut self, scope: &LoopScope, target: BlockId) -> Result<Edge, SirLoweringError> {
+        self.loop_edge_at(scope, target, None)
+    }
+
+    fn loop_edge_at(
+        &mut self,
+        scope: &LoopScope,
+        target: BlockId,
+        exit_site: Option<hew_hir::SiteId>,
+    ) -> Result<Edge, SirLoweringError> {
         let saved = self.control_state();
         let recovery = self.recovery_bodies.clone();
         let preserved = self
@@ -19,14 +28,14 @@ impl Builder<'_, '_> {
             .filter(|(value, _)| scope.preserved.contains(value))
             .map(|(value, ty)| (*value, ty.clone()))
             .collect();
-        self.finish_recovery_scopes(scope.scope_floor, &preserved)?;
-        self.finish_task_scopes(scope.scope_floor)?;
+        self.finish_recovery_scopes_at(scope.scope_floor, &preserved, exit_site)?;
+        self.finish_task_scopes_at(scope.scope_floor, exit_site)?;
         let args = scope
             .carried
             .iter()
             .map(|&binding| self.scalar_binding(binding).map(|value| Operand { value }))
             .collect::<Result<Vec<_>, SirLoweringError>>()?;
-        self.drain_exit(scope.scope_floor, &preserved)?;
+        self.drain_exit_at(scope.scope_floor, &preserved, exit_site)?;
         self.loop_edge_seats.push((target, self.seat_state()));
         let terminal = self.current;
         self.restore_control_state(&saved);
@@ -35,10 +44,11 @@ impl Builder<'_, '_> {
         Ok(Edge { target, args })
     }
 
-    pub(super) fn lower_loop_exit(
+    pub(super) fn lower_loop_exit_at(
         &mut self,
         continuing: bool,
         label: Option<&str>,
+        exit_site: Option<hew_hir::SiteId>,
     ) -> Result<(), SirLoweringError> {
         let index = self
             .loops
@@ -54,7 +64,7 @@ impl Builder<'_, '_> {
         self.check_deferred_loop_exit(index)?;
         let scope = self.loops[index].clone().unwrap();
         let target = if continuing { scope.header } else { scope.exit };
-        let edge = self.loop_edge(&scope, target)?;
+        let edge = self.loop_edge_at(&scope, target, exit_site)?;
         self.set_terminator(SemTerminator::Goto(edge))
     }
 

@@ -657,6 +657,9 @@ pub struct CheckArgs {
     /// Sealed requests and stream-producer tuples appear as complete payloads.
     #[arg(long)]
     pub explain_cow: bool,
+    /// Show verified per-line waits, copies and closes chosen by the compiler.
+    #[arg(long = "show-costs")]
+    pub show_costs: bool,
     /// Target triple.
     #[arg(long, value_name = "TRIPLE")]
     pub target: Option<String>,
@@ -701,6 +704,7 @@ impl FixArgs {
             watch: false,
             input: self.input.clone(),
             explain_cow: false,
+            show_costs: false,
             target: self.target.clone(),
             common: self.common.clone(),
             show_stack_hints: false,

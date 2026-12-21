@@ -234,30 +234,33 @@ impl Builder<'_, '_> {
         let cancel = self.new_block(Vec::new());
         let unwind = self.new_block(Vec::new());
         let inherited = self.control_state();
-        self.set_terminator(SemTerminator::Suspend {
-            kind: SuspendKind::Select {
-                has_timeout: timer.is_some(),
-                order: select.order,
+        self.set_terminator_with_provenance(
+            SemTerminator::Suspend {
+                kind: SuspendKind::Select {
+                    has_timeout: timer.is_some(),
+                    order: select.order,
+                },
+                inputs,
+                result: CallResult::Value(ValueDef {
+                    id: raw,
+                    ty: ResolvedTy::I64,
+                    own: OwnKind::None,
+                }),
+                resumes: vec![Edge {
+                    target: resumed,
+                    args: vec![Operand { value: raw }],
+                }],
+                cancel: Edge {
+                    target: cancel,
+                    args: Vec::new(),
+                },
+                unwind: Edge {
+                    target: unwind,
+                    args: Vec::new(),
+                },
             },
-            inputs,
-            result: CallResult::Value(ValueDef {
-                id: raw,
-                ty: ResolvedTy::I64,
-                own: OwnKind::None,
-            }),
-            resumes: vec![Edge {
-                target: resumed,
-                args: vec![Operand { value: raw }],
-            }],
-            cancel: Edge {
-                target: cancel,
-                args: Vec::new(),
-            },
-            unwind: Edge {
-                target: unwind,
-                args: Vec::new(),
-            },
-        })?;
+            provenance.clone(),
+        )?;
         for cleanup in [cancel, unwind] {
             self.restore_control_state(&inherited);
             self.current = cleanup;

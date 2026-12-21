@@ -155,7 +155,7 @@ fn block_diverges(statements: &[HirStmt]) -> bool {
         return false;
     };
     match &last.kind {
-        HirStmtKind::Return(_) => true,
+        HirStmtKind::Return { .. } => true,
         HirStmtKind::Expr(expr) | HirStmtKind::Let(_, Some(expr)) => {
             matches!(expr.ty, ResolvedTy::Never)
         }
@@ -638,6 +638,8 @@ impl<'checked> LazyDisplayFacts<'checked> {
 
 #[derive(Debug)]
 struct LowerCtx<'checked> {
+    /// Authored origins for machine/desugaring-generated spans, if any.
+    source_origins: Option<&'checked hew_types::check::SourceSpanOrigins>,
     /// Receiver binders active while materializing trait default bodies.
     default_receivers: Vec<DefaultReceiver>,
     compile_time_values: &'checked HashMap<SpanKey, hew_types::compile_time::ConstantValue>,

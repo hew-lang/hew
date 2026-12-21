@@ -2581,7 +2581,7 @@ fn collect_variant_ctors_in_block<'a>(block: &'a HirBlock, out: &mut Vec<(&'a st
         match &stmt.kind {
             HirStmtKind::Let(_, Some(e))
             | HirStmtKind::Expr(e)
-            | HirStmtKind::Return(Some(e))
+            | HirStmtKind::Return { value: Some(e), .. }
             | HirStmtKind::Destructure { value: e, .. } => collect_variant_ctors(e, out),
             HirStmtKind::Assign { target, value, .. } => {
                 collect_variant_ctors(target, out);

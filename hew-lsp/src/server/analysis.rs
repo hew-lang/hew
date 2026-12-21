@@ -221,6 +221,13 @@ pub(super) fn analyze_document_with_batch(
         .typecheck_result
         .take()
         .map_or((None, None), |result| (result.tco, Some(result.sources)));
+    let document_file = type_output.as_ref().and_then(|output| {
+        let path = root_path
+            .canonicalize()
+            .unwrap_or_else(|_| root_path.clone());
+        output.file_span_indices.path_index(&path)
+    });
+
     // HIR and semantic diagnostics below read the checker's own indices; only
     // the stored copy that position queries use is re-keyed afterwards.
     // HIR lowering and ownership-SIR verification run only on a program the
@@ -231,6 +238,7 @@ pub(super) fn analyze_document_with_batch(
         .errors
         .iter()
         .any(|error| error.severity == hew_parser::Severity::Error);
+    let mut cost_report = None;
     if let Some(tco) = type_output
         .as_ref()
         .filter(|tco| tco.errors.is_empty() && !parse_recovered)
@@ -253,18 +261,18 @@ pub(super) fn analyze_document_with_batch(
             ),
         );
         if frontend_findings.is_empty() {
-            merge_diagnostics(
-                &mut diagnostics_by_uri,
-                &build_semantic_lsp_diagnostics(
-                    uri,
-                    source,
-                    &line_offsets,
-                    &state.program,
-                    analysis,
-                    tco,
-                    admitted_sources,
-                ),
+            let (semantic_diags, report) = build_semantic_lsp_diagnostics(
+                uri,
+                source,
+                &line_offsets,
+                &state.program,
+                analysis,
+                tco,
+                admitted_sources,
+                document_file,
             );
+            merge_diagnostics(&mut diagnostics_by_uri, &semantic_diags);
+            cost_report = report;
         }
     }
 
@@ -294,12 +302,6 @@ pub(super) fn analyze_document_with_batch(
             .extend(diagnostics);
     }
 
-    let document_file = type_output.as_ref().and_then(|output| {
-        let path = root_path
-            .canonicalize()
-            .unwrap_or_else(|_| root_path.clone());
-        output.file_span_indices.path_index(&path)
-    });
     if let (Some(tco), Some(file)) = (type_output.as_mut(), document_file) {
         hew_analysis::identity::focus_file(tco, file);
     }
@@ -313,6 +315,7 @@ pub(super) fn analyze_document_with_batch(
         type_output,
         dependency_uris,
         diagnostics_by_uri: editor_diagnostics,
+        cost_report,
     }
 }
 
@@ -771,6 +774,10 @@ fn build_frontend_diagnostics_by_uri(
 /// Render shared semantic-boundary errors for an editor document.
 /// Target-independent ownership checks use the same resolved roots as native
 /// compilation; source-lint presentation remains separate.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "semantic lowering and compact per-document cost caching share one session pass"
+)]
 fn build_semantic_lsp_diagnostics(
     root_uri: &Url,
     root_source: &str,
@@ -779,7 +786,8 @@ fn build_semantic_lsp_diagnostics(
     analysis: hew_hir::HirAnalysis<'_>,
     tco: &TypeCheckOutput,
     admitted_sources: &hew_compile::SourceSnapshot,
-) -> DiagnosticMap {
+    document_file: Option<u32>,
+) -> (DiagnosticMap, Option<hew_compile::CostReport>) {
     // The LSP has no target selector, so it uses the same native target facts
     // as a default `hew build`. The session fixes the check set to Build.
     let session = hew_compile::Session::new(
@@ -788,18 +796,31 @@ fn build_semantic_lsp_diagnostics(
     );
     let result = hew_compile::Session::source_roots(program, tco)
         .and_then(|roots| session.lower_analyzed_hir(analysis, tco, &roots));
-    if let Err(error) = result {
-        let findings = hew_compile::session_error_to_frontend(error, admitted_sources);
-        return build_frontend_diagnostics_by_uri(
-            root_uri,
-            root_source,
-            root_line_offsets,
-            &findings,
-            None,
-        );
+    match result {
+        Ok(output) => {
+            let report = match output.cost_report_with_sources(admitted_sources) {
+                Ok(report) => Some(report.compact_for_file(document_file.unwrap_or(0))),
+                Err(error) => {
+                    tracing::warn!(error = %error, "failed to project LSP cost report");
+                    None
+                }
+            };
+            (DiagnosticMap::new(), report)
+        }
+        Err(error) => {
+            let findings = hew_compile::session_error_to_frontend(error, admitted_sources);
+            (
+                build_frontend_diagnostics_by_uri(
+                    root_uri,
+                    root_source,
+                    root_line_offsets,
+                    &findings,
+                    None,
+                ),
+                None,
+            )
+        }
     }
-
-    DiagnosticMap::new()
 }
 
 fn dedup_hir_diagnostics(
@@ -2527,7 +2548,7 @@ fn main() { println(push_while_walking() + replace_while_walking()); }
                 })
                 .collect(),
         };
-        let lsp = build_semantic_lsp_diagnostics(
+        let (lsp_diags, _) = build_semantic_lsp_diagnostics(
             &uri,
             source,
             &line_offsets,
@@ -2535,15 +2556,18 @@ fn main() { println(push_while_walking() + replace_while_walking()); }
             analysis,
             tco,
             &checked.sources,
-        )
-        .remove(&uri)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|diagnostic| match diagnostic.code {
-            Some(NumberOrString::String(code)) => Some((code, diagnostic.range)),
-            _ => None,
-        })
-        .collect();
+            None,
+        );
+        let lsp = lsp_diags
+            .get(&uri)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|diagnostic| match &diagnostic.code {
+                Some(NumberOrString::String(code)) => Some((code.clone(), diagnostic.range)),
+                _ => None,
+            })
+            .collect();
         (lsp, build)
     }
 

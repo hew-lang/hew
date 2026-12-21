@@ -148,21 +148,21 @@ impl LowerCtx<'_> {
         abi_return_ty: &ResolvedTy,
     ) {
         match &mut stmt.kind {
-            HirStmtKind::Return(Some(expr)) => {
+            HirStmtKind::Return {
+                value: Some(expr), ..
+            } => {
                 self.wrap_var_self_explicit_expr_returns(expr, receiver, abi_return_ty);
                 let span = expr.span.clone();
                 let old = std::mem::replace(expr, self.make_unit_expr(span.clone()));
                 *expr = self.make_var_self_return_expr(old, receiver, abi_return_ty, span);
             }
-            HirStmtKind::Return(None) => {
+            HirStmtKind::Return {
+                value: value @ None,
+                ..
+            } => {
                 let span = stmt.span.clone();
                 let unit = self.make_unit_expr(span.clone());
-                stmt.kind = HirStmtKind::Return(Some(self.make_var_self_return_expr(
-                    unit,
-                    receiver,
-                    abi_return_ty,
-                    span,
-                )));
+                *value = Some(self.make_var_self_return_expr(unit, receiver, abi_return_ty, span));
             }
             HirStmtKind::Let(_, Some(expr)) | HirStmtKind::Expr(expr) => {
                 self.wrap_var_self_explicit_expr_returns(expr, receiver, abi_return_ty);

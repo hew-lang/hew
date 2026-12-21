@@ -104,6 +104,7 @@ impl Builder<'_, '_> {
                 return Err("yield differs from its stream producer's element type".into());
             }
             let value = self.lower_yield_value(expression, value, &ty)?;
+            self.current_site = Some(expression.site);
             return self
                 .lower_stream_send(sink, value, &[], true, None)
                 .map(|_| ());
@@ -120,17 +121,20 @@ impl Builder<'_, '_> {
         let normal = self.new_block(Vec::new());
         let cancel = self.new_block(Vec::new());
         let unwind = self.new_block(Vec::new());
-        self.set_terminator(SemTerminator::Suspend {
-            kind: SuspendKind::Yield,
-            inputs: vec![BoundaryOperand {
-                operand: Operand { value },
-                decision: BoundaryDecision::Move,
-            }],
-            result: CallResult::Unit,
-            resumes: vec![edge(normal)],
-            cancel: edge(cancel),
-            unwind: edge(unwind),
-        })?;
+        self.set_terminator_with_provenance(
+            SemTerminator::Suspend {
+                kind: SuspendKind::Yield,
+                inputs: vec![BoundaryOperand {
+                    operand: Operand { value },
+                    decision: BoundaryDecision::Move,
+                }],
+                result: CallResult::Unit,
+                resumes: vec![edge(normal)],
+                cancel: edge(cancel),
+                unwind: edge(unwind),
+            },
+            Provenance::Site(expression.site),
+        )?;
         for cleanup in [cancel, unwind] {
             self.current = cleanup;
             self.owned_live = live.clone();
@@ -388,6 +392,7 @@ impl Builder<'_, '_> {
         let mut loans = Vec::new();
         let stream = self.lower_borrowed_read(receiver, &mut loans)?;
         let output = self.ty(&expression.ty);
+        self.current_site = Some(expression.site);
         self.lower_stream_next_prepared(stream, output, park, &loans)
     }
 
@@ -521,24 +526,27 @@ impl Builder<'_, '_> {
         let cancel = self.new_block(Vec::new());
         let unwind = self.new_block(Vec::new());
         let live = self.owned_live.clone();
-        self.set_terminator(SemTerminator::Suspend {
-            kind: SuspendKind::GeneratorNext { may_wait },
-            inputs: vec![BoundaryOperand {
-                operand: generator,
-                decision: BoundaryDecision::BorrowMut,
-            }],
-            result: CallResult::Value(ValueDef {
-                id: raw,
-                ty: output.clone(),
-                own,
-            }),
-            resumes: vec![Edge {
-                target: resumed,
-                args: vec![Operand { value: raw }],
-            }],
-            cancel: edge(cancel),
-            unwind: edge(unwind),
-        })?;
+        self.set_terminator_with_provenance(
+            SemTerminator::Suspend {
+                kind: SuspendKind::GeneratorNext { may_wait },
+                inputs: vec![BoundaryOperand {
+                    operand: generator,
+                    decision: BoundaryDecision::BorrowMut,
+                }],
+                result: CallResult::Value(ValueDef {
+                    id: raw,
+                    ty: output.clone(),
+                    own,
+                }),
+                resumes: vec![Edge {
+                    target: resumed,
+                    args: vec![Operand { value: raw }],
+                }],
+                cancel: edge(cancel),
+                unwind: edge(unwind),
+            },
+            Provenance::Site(expression.site),
+        )?;
         for cleanup in [cancel, unwind] {
             self.current = cleanup;
             self.owned_live = live.clone();

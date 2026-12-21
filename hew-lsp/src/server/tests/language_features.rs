@@ -552,3 +552,303 @@ fn lsp_signature_help_propagates_doc_comment_as_markdown() {
         }
     }
 }
+
+// ── Cost inlay hints and hover parity (Negative Control 4) ──────
+
+#[tokio::test(flavor = "current_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises opt-in inlay, UTF-16 emoji offset, hover, range filter, and edit/error invalidation together"
+)]
+async fn unsaved_document_emoji_two_waits_inlay_hover_range_and_invalidation() {
+    use tower_lsp_server::ls_types::{
+        DidChangeConfigurationParams, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
+        HoverParams, InitializeParams, InlayHintLabel, InlayHintParams,
+        TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
+        TextDocumentPositionParams, VersionedTextDocumentIdentifier,
+    };
+
+    let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
+    let server = service.inner();
+
+    // Initialize with cost inlay hints disabled (default opt-in behaviour).
+    let init = InitializeParams::default();
+    server.initialize(init).await.unwrap();
+
+    // Negative control 4: unsaved document (never written to disk) with a
+    // 4-byte / 2-UTF-16-unit emoji before two waits on the same line.
+    let uri = Url::parse("untitled:unsaved-cost-parity.hew").unwrap();
+    let initial = "\
+actor Worker {
+    receive fn ping() -> i64 { 1 }
+}
+
+fn main() {
+    let a = spawn Worker;
+    let b = spawn Worker;
+    println(\"🦫\"); let _ = a.ping(); let _ = b.ping();
+}
+";
+    server
+        .did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "hew".into(),
+                version: 1,
+                text: initial.into(),
+            },
+        })
+        .await;
+
+    let full_range = Range::new(Position::new(0, 0), Position::new(20, 0));
+    let hints_off = server
+        .inlay_hint(InlayHintParams {
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: full_range,
+        })
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    assert!(
+        !hints_off
+            .iter()
+            .any(|h| matches!(&h.label, InlayHintLabel::String(s) if s.contains("[wait:"))),
+        "cost inlay hints must be opt-in (off by default): {hints_off:#?}"
+    );
+
+    // Enable opt-in cost inlay hints via didChangeConfiguration.
+    server
+        .did_change_configuration(DidChangeConfigurationParams {
+            settings: serde_json::json!({ "hew": { "inlayHints": { "costs": true } } }),
+        })
+        .await;
+
+    let hints_on = server
+        .inlay_hint(InlayHintParams {
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: full_range,
+        })
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    let wait_hints: Vec<_> = hints_on
+        .iter()
+        .filter(|h| matches!(&h.label, InlayHintLabel::String(s) if s.contains("[wait:")))
+        .collect();
+    assert_eq!(
+        wait_hints.len(),
+        2,
+        "expected both waits on the emoji line: {hints_on:#?}"
+    );
+
+    let wait_line = initial.lines().position(|l| l.contains("🦫")).unwrap();
+    let line_text = initial.lines().nth(wait_line).unwrap();
+    let first_byte_col = line_text.find("a.ping()").unwrap();
+    let second_byte_col = line_text.find("b.ping()").unwrap();
+    let first_utf16_col = line_text[..first_byte_col].encode_utf16().count();
+    let second_utf16_col = line_text[..second_byte_col].encode_utf16().count();
+    // '🦫' is 4 UTF-8 bytes vs 2 UTF-16 code units, so UTF-16 col == byte col - 2.
+    assert_eq!(first_byte_col - first_utf16_col, 2);
+    assert_eq!(
+        wait_hints[0].position,
+        Position::new(
+            u32::try_from(wait_line).unwrap(),
+            u32::try_from(first_utf16_col).unwrap()
+        ),
+        "first wait must use UTF-16 column after emoji"
+    );
+    assert_eq!(
+        wait_hints[1].position,
+        Position::new(
+            u32::try_from(wait_line).unwrap(),
+            u32::try_from(second_utf16_col).unwrap()
+        ),
+        "second wait must use UTF-16 column after emoji"
+    );
+
+    // Range filtering: request only up to the first wait.
+    let narrow_hints = server
+        .inlay_hint(InlayHintParams {
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(
+                Position::new(u32::try_from(wait_line).unwrap(), 0),
+                Position::new(
+                    u32::try_from(wait_line).unwrap(),
+                    u32::try_from(first_utf16_col + 1).unwrap(),
+                ),
+            ),
+        })
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    let narrow_waits: Vec<_> = narrow_hints
+        .iter()
+        .filter(|h| matches!(&h.label, InlayHintLabel::String(s) if s.contains("[wait:")))
+        .collect();
+    assert_eq!(
+        narrow_waits.len(),
+        1,
+        "range filter must exclude second wait: {narrow_waits:#?}"
+    );
+
+    // Hover over the second wait shows compiler cost details.
+    let hover = server
+        .hover(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(
+                    u32::try_from(wait_line).unwrap(),
+                    u32::try_from(second_utf16_col + 2).unwrap(),
+                ),
+            },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        })
+        .await
+        .unwrap()
+        .expect("hover over wait should succeed");
+    let hover_text = match hover.contents {
+        tower_lsp_server::ls_types::HoverContents::Markup(m) => m.value,
+        _ => panic!("expected markdown hover"),
+    };
+    assert!(
+        hover_text.contains("**Compiler costs:**") && hover_text.contains("Worker.ping"),
+        "hover must include cost details: {hover_text}"
+    );
+
+    // Edit away both waits: `did_change` invalidates cached cost_report immediately,
+    // and settled analysis reflects zero waits.
+    let edited = "\
+actor Worker {
+    receive fn ping() -> i64 { 1 }
+}
+
+fn main() {
+    println(\"🦫\");
+}
+";
+    server
+        .did_change(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier {
+                uri: uri.clone(),
+                version: 2,
+            },
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: edited.into(),
+            }],
+        })
+        .await;
+    // Immediately after did_change (before debounced analysis completes),
+    // cached cost_report is already invalidated.
+    assert!(
+        server
+            .documents
+            .get(&uri)
+            .is_some_and(|doc| doc.cost_report.is_none()),
+        "cost_report must invalidate immediately on edit"
+    );
+
+    let hints_after_edit = server
+        .inlay_hint(InlayHintParams {
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: full_range,
+        })
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    assert!(
+        !hints_after_edit
+            .iter()
+            .any(|h| matches!(&h.label, InlayHintLabel::String(s) if s.contains("[wait:"))),
+        "waits must disappear after editing them away: {hints_after_edit:#?}"
+    );
+
+    // Introducing a type error invalidates cost_report to None.
+    let broken = "fn main() { let x: i64 = \"bad\"; }\n";
+    server
+        .did_change(DidChangeTextDocumentParams {
+            text_document: VersionedTextDocumentIdentifier {
+                uri: uri.clone(),
+                version: 3,
+            },
+            content_changes: vec![TextDocumentContentChangeEvent {
+                range: None,
+                range_length: None,
+                text: broken.into(),
+            }],
+        })
+        .await;
+    // Wait for debounced analysis via analyzed_snapshot().
+    let _ = server
+        .inlay_hint(InlayHintParams {
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: full_range,
+        })
+        .await;
+    assert!(
+        server
+            .documents
+            .get(&uri)
+            .is_some_and(|doc| doc.cost_report.is_none()),
+        "cost_report must remain None when document has errors"
+    );
+}
+
+#[test]
+fn dependent_document_refresh_updates_cached_cost_report() {
+    let dir = TestDir::new("cost-dep-refresh");
+    let lib_path = dir.path().join("lib.hew");
+    let main_path = dir.path().join("main.hew");
+    let lib_uri = Url::from_checked_file_path(&lib_path).unwrap();
+    let main_uri = Url::from_checked_file_path(&main_path).unwrap();
+
+    let lib_v1 = "pub fn compute(x: i64) -> i64 { x + 1 }\n";
+    let main_src = "import \"lib.hew\";\nfn main() {\n    println(lib.compute(1));\n}\n";
+    std::fs::write(&lib_path, lib_v1).unwrap();
+    std::fs::write(&main_path, main_src).unwrap();
+
+    let documents: DashMap<Url, DocumentState> = DashMap::new();
+    documents.insert(
+        lib_uri.clone(),
+        analyze_document(&lib_uri, lib_v1, &documents, &[]),
+    );
+    documents.insert(
+        main_uri.clone(),
+        analyze_document(&main_uri, main_src, &documents, &[]),
+    );
+    assert!(
+        !documents
+            .get(&main_uri)
+            .unwrap()
+            .cost_report
+            .as_ref()
+            .unwrap()
+            .events
+            .iter()
+            .any(|e| e.category_kind == hew_compile::CostCategory::Wait),
+        "non-waiting lib.compute must produce no wait event"
+    );
+
+    // Editing lib.hew (unsaved) so compute sleeps must refresh main.hew's cost_report.
+    let lib_v2 = "pub fn compute(x: i64) -> i64 { sleep(1ms); x + 1 }\n";
+    super::super::analysis::refresh_document_and_dependents(&lib_uri, lib_v2, &documents, &[]);
+    let main_doc = documents.get(&main_uri).unwrap();
+    let report = main_doc
+        .cost_report
+        .as_ref()
+        .expect("refreshed cost report");
+    assert!(
+        report
+            .events
+            .iter()
+            .any(|e| e.category_kind == hew_compile::CostCategory::Wait),
+        "dependent refresh must surface wait after lib.compute starts sleeping: {:#?}",
+        report.events
+    );
+}

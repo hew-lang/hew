@@ -5757,6 +5757,12 @@ checked member types and effective encoded keys, including `#[serial(key =
 while preserving its explicit encoded key and numeric tag; changing that key
 changes the text schema.
 
+Use `hew check --show-costs program.hew` to inspect every wait, copy (bit copy,
+retain, structural copy, element copy or conditional detach) and resource close
+chosen by the compiler for each source line, or add `--format json` for
+machine-readable cost events. Editors using `hew lsp` also surface cost details
+on hover and opt-in cost inlay hints (`inlayHints.costs`).
+
 Use `hew check --explain-cow program.hew` to inspect ownership at actor sends
 and typed codec calls. Codec entries show the demanded format and direction,
 borrowed input and checked member keys and tags. The compiler emits codec walks

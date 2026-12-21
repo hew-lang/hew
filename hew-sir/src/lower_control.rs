@@ -420,6 +420,21 @@ impl Builder<'_, '_> {
         self.current_block().is_open()
     }
     pub(super) fn set_terminator(&mut self, term: SemTerminator) -> Result<(), SirLoweringError> {
+        // The last expression visited is the source point this terminator
+        // belongs to: a `Return` is sealed after its operand is lowered, and a
+        // call terminator after its arguments, so the most recent leaf is the
+        // statement a debugger should stop on.
+        let provenance = self
+            .current_site
+            .map_or(Provenance::Synthesized, Provenance::Site);
+        self.set_terminator_with_provenance(term, provenance)
+    }
+
+    pub(super) fn set_terminator_with_provenance(
+        &mut self,
+        term: SemTerminator,
+        provenance: Provenance,
+    ) -> Result<(), SirLoweringError> {
         let mut borrowed = false;
         term.visit_boundary_operands(|_, operand| {
             if matches!(
@@ -433,13 +448,6 @@ impl Builder<'_, '_> {
         if borrowed {
             return Err(borrowed_transfer());
         }
-        // The last expression visited is the source point this terminator
-        // belongs to: a `Return` is sealed after its operand is lowered, and a
-        // call terminator after its arguments, so the most recent leaf is the
-        // statement a debugger should stop on.
-        let provenance = self
-            .current_site
-            .map_or(Provenance::Synthesized, Provenance::Site);
         let current = self.current;
         let sites = &mut self.value_sites;
         term.visit_results(|result| {

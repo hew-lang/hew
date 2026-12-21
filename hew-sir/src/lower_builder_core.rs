@@ -107,6 +107,16 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             .enumerate()
             .map(|(index, param)| (param.id, index))
             .collect();
+        let body_exit_site = match source {
+            BodySource::Closure(expression) => match &expression.kind {
+                HirExprKind::Closure { body, .. } => match &body.kind {
+                    HirExprKind::Block(block) => block.exit.as_ref().map(|(site, _)| *site),
+                    _ => Some(expression.site),
+                },
+                _ => Some(expression.site),
+            },
+            _ => function.body.exit.as_ref().map(|(site, _)| *site),
+        };
         let mut builder = Self {
             function,
             service,
@@ -132,6 +142,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             ended_loans: std::collections::HashSet::new(),
             branch_depth: 0,
             scopes: vec![Vec::new()],
+            scope_exit_sites: vec![body_exit_site],
+            place_scope_sites: HashMap::new(),
             source_bindings,
             params,
             loops: Vec::new(),
@@ -1174,19 +1186,37 @@ impl<'hir, 'service> Builder<'hir, 'service> {
     }
 
     pub(super) fn emit_destroy(&mut self, value: ValueId) -> Result<(), SirLoweringError> {
-        self.emit_release(SemOpKind::DestroyValue {
-            value: Operand { value },
-        })
+        self.emit_destroy_at(value, None)
+    }
+
+    pub(super) fn emit_destroy_at(
+        &mut self,
+        value: ValueId,
+        site: Option<hew_hir::SiteId>,
+    ) -> Result<(), SirLoweringError> {
+        self.emit_release_at(
+            SemOpKind::DestroyValue {
+                value: Operand { value },
+            },
+            site,
+        )
     }
 
     /// The explicit `abandon(value)`: the value's implicit release.
     pub(super) fn emit_abandon(&mut self, value: ValueId) -> Result<(), SirLoweringError> {
-        self.emit_release(SemOpKind::Abandon {
-            value: Operand { value },
-        })
+        self.emit_release_at(
+            SemOpKind::Abandon {
+                value: Operand { value },
+            },
+            None,
+        )
     }
 
-    fn emit_release(&mut self, kind: SemOpKind) -> Result<(), SirLoweringError> {
+    fn emit_release_at(
+        &mut self,
+        kind: SemOpKind,
+        site: Option<hew_hir::SiteId>,
+    ) -> Result<(), SirLoweringError> {
         let (SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value }) = &kind else {
             return Err("a release names the value it consumes".into());
         };
@@ -1199,8 +1229,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             id,
             results: Vec::new(),
             kind,
-            provenance: self
-                .current_site
+            provenance: site
+                .or(self.current_site)
                 .map_or(Provenance::Synthesized, Provenance::Site),
         })?;
         self.ops += 1;
@@ -1221,6 +1251,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             live_loans: self.live_loans.clone(),
             loans: self.argument_receiver_loans.clone(),
             scopes: self.scopes.clone(),
+            scope_exit_sites: self.scope_exit_sites.clone(),
             scope_loans: self.scope_loans.clone(),
             scope_loan_floors: self.scope_loan_floors.clone(),
             ended_loans: self.ended_loans.clone(),
@@ -1244,6 +1275,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.live_loans.clone_from(&state.live_loans);
         self.argument_receiver_loans.clone_from(&state.loans);
         self.scopes.clone_from(&state.scopes);
+        self.scope_exit_sites.clone_from(&state.scope_exit_sites);
         self.scope_loans.clone_from(&state.scope_loans);
         self.scope_loan_floors.clone_from(&state.scope_loan_floors);
         self.ended_loans.clone_from(&state.ended_loans);

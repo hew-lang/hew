@@ -536,8 +536,13 @@ impl LowerCtx<'_> {
             .collect();
 
         let init = decl.init.as_ref().map(|init| {
-            let (state_bindings, params, body) =
-                self.lower_actor_body(&state_fields, &init.params, &init.body, &ResolvedTy::Unit);
+            let (state_bindings, params, body) = self.lower_actor_body(
+                &state_fields,
+                &init.params,
+                &init.body,
+                &ResolvedTy::Unit,
+                None,
+            );
             HirActorInit {
                 declaration: init_declaration.expect("actor init identity preflighted above"),
                 state_bindings,
@@ -622,6 +627,7 @@ impl LowerCtx<'_> {
         params: &[Param],
         body: &Block,
         expected_ty: &ResolvedTy,
+        enclosing_span: Option<&Span>,
     ) -> (Vec<HirBinding>, Vec<HirBinding>, HirBlock) {
         let saved_scope_depth = self.scope_depth;
         self.scope_depth = 0;
@@ -632,8 +638,9 @@ impl LowerCtx<'_> {
             .map(|(index, field)| self.bind_actor_state_field(field, index))
             .collect();
         let params = params.iter().map(|p| self.bind_actor_param(p)).collect();
+        let close_span = enclosing_span.and_then(|span| self.closing_brace_span(span));
         let body = self.with_current_return_type(expected_ty.clone(), |ctx| {
-            ctx.lower_block(body, expected_ty)
+            ctx.lower_block_with_close(body, expected_ty, close_span)
         });
         self.pop_scope();
         self.scope_depth = saved_scope_depth;
@@ -649,9 +656,10 @@ impl LowerCtx<'_> {
         body: &Block,
         annotation: Option<&Spanned<hew_parser::ast::TypeExpr>>,
         return_ty: &ResolvedTy,
+        enclosing_span: Option<&Span>,
     ) -> (Vec<HirBinding>, Vec<HirBinding>, HirBlock) {
         let (state_bindings, params, mut body) =
-            self.lower_actor_body(state_fields, params, body, return_ty);
+            self.lower_actor_body(state_fields, params, body, return_ty, enclosing_span);
         if let Some(annotation) = annotation.filter(|annotation| {
             self.result_return_coercions
                 .contains_key(&self.mk_key(&annotation.1))
@@ -701,8 +709,13 @@ impl LowerCtx<'_> {
                 failing_stream.then(|| super::recovery::FailingGenerator::Actor(return_ty.clone()));
             let previous = std::mem::replace(&mut self.failing_generator_item, failing);
             self.generator_yield_tys.push(return_ty.clone());
-            let lowered =
-                self.lower_actor_body(state_fields, &rf.params, &rf.body, &ResolvedTy::Unit);
+            let lowered = self.lower_actor_body(
+                state_fields,
+                &rf.params,
+                &rf.body,
+                &ResolvedTy::Unit,
+                Some(&rf.span),
+            );
             self.generator_yield_tys.pop();
             self.failing_generator_item = previous;
             lowered
@@ -713,6 +726,7 @@ impl LowerCtx<'_> {
                 &rf.body,
                 rf.return_type.as_ref(),
                 &return_ty,
+                Some(&rf.span),
             )
         };
         let state_guard = match self
@@ -784,6 +798,7 @@ impl LowerCtx<'_> {
                 &method.body,
                 method.return_type.as_ref(),
                 &return_ty,
+                Some(&method.fn_span),
             );
             self.current_fn_type_params = actor_type_params;
             let hook_attr = method.attributes.iter().find(|a| a.name == "on");

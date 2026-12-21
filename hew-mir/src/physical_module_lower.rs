@@ -75,6 +75,16 @@ impl<'a> PhysicalPlan<'a> {
         polled
     }
 
+    /// Project verified waits, copies, closes and boundary ownership facts
+    /// from optimized SIR and the target-independent physical recipe inventory.
+    ///
+    /// # Errors
+    /// Returns a recipe-resolution error if a verified semantic type lacks its
+    /// expected physical glue descriptor.
+    pub fn cost_report(&self) -> Result<super::cost::PhysicalCostReport, PhysicalError> {
+        super::cost::project_cost_report(&self.checked, &self.inventory)
+    }
+
     /// Realize this plan with target layouts measured for its inventory.
     ///
     /// # Errors
@@ -512,15 +522,15 @@ pub(crate) struct PhysicalGlueIds {
 }
 
 pub(crate) struct PhysicalGlue {
-    resources: Vec<PhysicalResourceDescriptor>,
-    environment_glue: Vec<PhysicalEnvironmentGlue>,
-    aggregate_glue: Vec<PhysicalAggregateGlue>,
-    variant_glue: Vec<PhysicalVariantGlue>,
-    vector_glue: Vec<PhysicalVectorGlue>,
-    map_glue: Vec<PhysicalMapGlue>,
-    set_glue: Vec<PhysicalSetGlue>,
-    shared_glue: Vec<PhysicalSharedGlue>,
-    ids: PhysicalGlueIds,
+    pub(crate) resources: Vec<PhysicalResourceDescriptor>,
+    pub(crate) environment_glue: Vec<PhysicalEnvironmentGlue>,
+    pub(crate) aggregate_glue: Vec<PhysicalAggregateGlue>,
+    pub(crate) variant_glue: Vec<PhysicalVariantGlue>,
+    pub(crate) vector_glue: Vec<PhysicalVectorGlue>,
+    pub(crate) map_glue: Vec<PhysicalMapGlue>,
+    pub(crate) set_glue: Vec<PhysicalSetGlue>,
+    pub(crate) shared_glue: Vec<PhysicalSharedGlue>,
+    pub(crate) ids: PhysicalGlueIds,
 }
 
 #[allow(

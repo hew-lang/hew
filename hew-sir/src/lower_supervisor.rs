@@ -329,6 +329,7 @@ impl InstanceService<'_> {
                 tail: Some(Box::new(expression)),
                 ty: result_ty.clone(),
                 span: span.clone(),
+                exit: None,
             },
             span,
             is_generator: false,

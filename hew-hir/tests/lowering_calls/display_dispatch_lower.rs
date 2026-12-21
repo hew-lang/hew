@@ -95,11 +95,13 @@ fn walk_expr(expr: &HirExpr, f: &mut impl FnMut(&HirExpr)) {
 fn walk_block(block: &hew_hir::HirBlock, f: &mut impl FnMut(&HirExpr)) {
     for stmt in &block.statements {
         match &stmt.kind {
-            HirStmtKind::Let(_, Some(e)) | HirStmtKind::Expr(e) | HirStmtKind::Return(Some(e)) => {
+            HirStmtKind::Let(_, Some(e))
+            | HirStmtKind::Expr(e)
+            | HirStmtKind::Return { value: Some(e), .. } => {
                 walk_expr(e, f);
             }
             HirStmtKind::Destructure { value, .. } => walk_expr(value, f),
-            HirStmtKind::Let(_, None) | HirStmtKind::Return(None) => {}
+            HirStmtKind::Let(_, None) | HirStmtKind::Return { value: None, .. } => {}
             HirStmtKind::Assign { target, value, .. } => {
                 walk_expr(target, f);
                 walk_expr(value, f);

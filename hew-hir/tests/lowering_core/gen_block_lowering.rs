@@ -161,7 +161,10 @@ fn gen_block_with_string_yield_and_i64_return_lowers_types() {
     let value = value.as_ref().expect("yield must carry value");
     assert_eq!(value.ty, ResolvedTy::String);
     assert!(
-        matches!(body.statements[1].kind, HirStmtKind::Return(Some(_))),
+        matches!(
+            body.statements[1].kind,
+            HirStmtKind::Return { value: Some(_), .. }
+        ),
         "expected explicit return after yield"
     );
 }

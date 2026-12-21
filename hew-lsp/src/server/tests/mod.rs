@@ -134,6 +134,7 @@ fn make_doc(source: &str) -> DocumentState {
         type_output: None,
         dependency_uris: None,
         diagnostics_by_uri: HashMap::new(),
+        cost_report: None,
     }
 }
 
@@ -157,6 +158,7 @@ fn make_typed_doc(source: &str) -> DocumentState {
         type_output: Some(type_output),
         dependency_uris: None,
         diagnostics_by_uri: HashMap::new(),
+        cost_report: None,
     }
 }
 

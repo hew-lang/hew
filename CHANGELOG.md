@@ -23,6 +23,9 @@
 - `HEW_FORMAT=json` makes every command whose output is text or JSON print
   JSON, without passing `--format json` to each one. `hew explain` takes
   `--format json` for a page or for the list of codes.
+- `hew check --show-costs` (and `--format json`) reports the compiler's
+  verified per-line waits, copies and resource closes; `hew lsp` caches the
+  same report for hover details and opt-in cost inlay hints.
 - `std.observe` exposes the hot-tier collection counters
   `collection.retains_total`, `collection.copied_elements_total`,
   `collection.copied_bytes_total` and `collection.traversed_slots_total`, and

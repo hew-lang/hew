@@ -3,7 +3,29 @@
 use super::*;
 
 impl LowerCtx<'_> {
+    /// The 1-byte span of the closing `}` of an authored braced construct.
+    /// Expanded/synthetic spans (whose span resolves through `source_origins`)
+    /// have no authored closing brace of their own and return `None`.
+    pub(super) fn closing_brace_span(&self, span: &Span) -> Option<Span> {
+        if self
+            .source_origins
+            .is_some_and(|origins| origins.source_span(span).is_some())
+        {
+            return None;
+        }
+        (span.end > span.start).then(|| span.end.saturating_sub(1)..span.end)
+    }
+
     pub(super) fn lower_block(&mut self, block: &Block, expected_ty: &ResolvedTy) -> HirBlock {
+        self.lower_block_with_close(block, expected_ty, None)
+    }
+
+    pub(super) fn lower_block_with_close(
+        &mut self,
+        block: &Block,
+        expected_ty: &ResolvedTy,
+        close_span: Option<Span>,
+    ) -> HirBlock {
         self.push_scope();
         let scope = self.ids.scope();
         let prev_scope_id = std::mem::replace(&mut self.current_scope_id, scope);
@@ -30,6 +52,7 @@ impl LowerCtx<'_> {
         self.current_scope_id = prev_scope_id;
         self.pop_scope();
 
+        let exit = close_span.map(|span| (self.ids.site(), span));
         HirBlock {
             node: self.ids.node(),
             scope,
@@ -41,6 +64,7 @@ impl LowerCtx<'_> {
             // the scope owns lies inside it, which is what scope containment
             // asks. An empty block owns nothing and gets an empty extent.
             span: block_extent(block),
+            exit,
         }
     }
 
@@ -431,7 +455,10 @@ impl LowerCtx<'_> {
                             "return expression type differs from function return annotation",
                         ));
                     }
-                    HirStmtKind::Return(Some(expr))
+                    HirStmtKind::Return {
+                        value: Some(expr),
+                        site: Some(self.ids.site()),
+                    }
                 } else {
                     let value = self
                         .result_return_coercions
@@ -440,7 +467,10 @@ impl LowerCtx<'_> {
                             let value = self.make_unit_expr(span.clone());
                             self.apply_result_return_coercion(value, &span)
                         });
-                    HirStmtKind::Return(value)
+                    HirStmtKind::Return {
+                        value,
+                        site: Some(self.ids.site()),
+                    }
                 }
             }
             Stmt::If {
@@ -453,7 +483,14 @@ impl LowerCtx<'_> {
                 // descend into the branches.  An `else if` chain lowers the
                 // nested `if` recursively.
                 let lowered_condition = self.lower_expr(condition, IntentKind::Read);
-                let then_hir_block = self.lower_block(then_block, &ResolvedTy::Unit);
+                let then_close = if else_block.is_none() {
+                    self.closing_brace_span(&span)
+                } else {
+                    let extent = block_extent(then_block);
+                    (extent.end > extent.start).then_some(extent.end..extent.end)
+                };
+                let then_hir_block =
+                    self.lower_block_with_close(then_block, &ResolvedTy::Unit, then_close);
                 let then_ty = then_hir_block.ty.clone();
                 let then_expr = HirExpr {
                     node: self.ids.node(),
@@ -480,7 +517,9 @@ impl LowerCtx<'_> {
                             None
                         }
                     } else if let Some(block) = &eb.block {
-                        let hir_block = self.lower_block(block, &ResolvedTy::Unit);
+                        let close = self.closing_brace_span(&span);
+                        let hir_block =
+                            self.lower_block_with_close(block, &ResolvedTy::Unit, close);
                         let else_ty = hir_block.ty.clone();
                         Some(Box::new(HirExpr {
                             node: self.ids.node(),
@@ -519,7 +558,8 @@ impl LowerCtx<'_> {
                 // `while cond { body }` — lowered to a HIR `While` expression
                 // so that MIR can build the header/body/exit CFG shape.
                 let cond_hir = self.lower_expr(condition, IntentKind::Read);
-                let body_block = self.lower_block(body, &ResolvedTy::Unit);
+                let close = self.closing_brace_span(&span);
+                let body_block = self.lower_block_with_close(body, &ResolvedTy::Unit, close);
                 let while_expr = HirExpr {
                     node: self.ids.node(),
                     site: self.ids.site(),
@@ -564,6 +604,7 @@ impl LowerCtx<'_> {
                     tail: None,
                     ty: ResolvedTy::Unit,
                     span: span.clone(),
+                    exit: None,
                 };
                 let loop_expr = HirExpr {
                     node: self.ids.node(),
@@ -634,7 +675,8 @@ impl LowerCtx<'_> {
                 } else {
                     ResolvedTy::Never
                 };
-                let body_block = self.lower_block(body, &ResolvedTy::Unit);
+                let close = self.closing_brace_span(&span);
+                let body_block = self.lower_block_with_close(body, &ResolvedTy::Unit, close);
                 let loop_expr = HirExpr {
                     node: self.ids.node(),
                     site: self.ids.site(),
@@ -755,7 +797,8 @@ impl LowerCtx<'_> {
         .collect();
         escapees.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let else_hir_block = self.lower_block(else_block, &packed_ty);
+        let close = self.closing_brace_span(span);
+        let else_hir_block = self.lower_block_with_close(else_block, &packed_ty, close);
         let else_ty = else_hir_block.ty.clone();
         let fallthrough = HirExpr {
             node: self.ids.node(),

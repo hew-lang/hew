@@ -151,8 +151,10 @@ impl LowerCtx<'_> {
         let outer_bindings = self.visible_outer_bindings();
         self.generator_yield_tys.push(yield_ty.clone());
         let enclosing_failing = self.failing_generator_item.take();
-        let lowered_body = self
-            .with_current_return_type(return_ty.clone(), |ctx| ctx.lower_block(body, &return_ty));
+        let lowered_body = self.with_current_return_type(return_ty.clone(), |ctx| {
+            let close = ctx.closing_brace_span(&span);
+            ctx.lower_block_with_close(body, &return_ty, close)
+        });
         self.failing_generator_item = enclosing_failing;
         self.generator_yield_tys.pop();
         let captures = self.collect_gen_captures(

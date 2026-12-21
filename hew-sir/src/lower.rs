@@ -349,7 +349,18 @@ pub fn lower_analyzed_module_with_roots(
         service.request_entry();
         Ok::<_, Vec<SirRootSelectionError>>(())
     })?;
-    let debug = crate::SemDebugFacts::project(analysis);
+    let mut debug = crate::SemDebugFacts::project(analysis);
+    debug.checked_call_effects = module
+        .checked_sites
+        .iter()
+        .filter_map(|(&site, key)| {
+            facts
+                .suspension_effects
+                .calls
+                .get(key)
+                .map(|&effect| (site, effect))
+        })
+        .collect();
     let unreached_refusals = if service.hit_limit {
         Vec::new()
     } else {
@@ -2180,6 +2191,7 @@ struct ControlState {
     live_loans: BTreeSet<ValueId>,
     loans: Vec<ValueId>,
     scopes: Vec<Vec<BindingId>>,
+    scope_exit_sites: Vec<Option<hew_hir::SiteId>>,
     scope_loans: Vec<ValueId>,
     scope_loan_floors: Vec<usize>,
     ended_loans: std::collections::HashSet<ValueId>,
@@ -2391,6 +2403,11 @@ struct Builder<'hir, 'service> {
     /// Lexical declarations only. Storage activity and payload availability
     /// belong to the verified place lifetime relation.
     scopes: Vec<Vec<BindingId>>,
+    /// Closing delimiter site for each lexical scope in [`Self::scopes`].
+    scope_exit_sites: Vec<Option<hew_hir::SiteId>>,
+    /// Owning lexical scope exit site for each declared local place, used by
+    /// fault-path cleanup rungs that cannot take a single fault site.
+    place_scope_sites: HashMap<PlaceId, Option<hew_hir::SiteId>>,
     /// Loans held for the length of a lexical scope: the receiver loan behind
     /// a borrowed runtime read, whose result stays readable for as long as the
     /// binding that names it.

@@ -376,6 +376,7 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
         actor_message_type: message_type,
         actor_link_target: link_target,
         task_wait: std::ptr::null(),
+        deferred_actor_stream: crate::execution_context::DeferredActorStream::default(),
     };
     let prev_context = resume_context.prev_context;
     let installed_prev = crate::execution_context::set_current_context(&raw mut resume_context);
@@ -511,6 +512,9 @@ struct DispatchTurn<'a>(&'a HewActor);
 impl Drop for DispatchTurn<'_> {
     fn drop(&mut self) {
         if !crate::coro_exec::has_live_parked_cont(self.0) {
+            if let Some(native) = &self.0.native {
+                native.turn.delivery.set(None);
+            }
             self.0.turn().set_dispatch(DispatchKind::Idle);
         }
     }
@@ -887,6 +891,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     actor_message_type: msg_type,
                     actor_link_target: link_target,
                     task_wait: std::ptr::null(),
+                    deferred_actor_stream: crate::execution_context::DeferredActorStream::default(),
                 };
                 let prev_context = execution_context.prev_context;
                 // Thread one raw pointer through every use. Capturing the
@@ -1078,19 +1083,26 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                         }
                         crate::tracing::hew_trace_end(a.id, msg_type);
                         let crash_reply = take_reply_sender_on(ec_ptr);
+                        // SAFETY: this activation owns `ec_ptr` until context restoration.
+                        let crash_stream = unsafe { (*ec_ptr).deferred_actor_stream.take() };
                         let restored_context =
                             crate::execution_context::set_current_context(prev_context);
                         debug_assert_eq!(restored_context, ec_ptr);
+                        let fault_snapshot = a
+                            .native
+                            .as_ref()
+                            .and_then(crate::actor_native::NativeActor::fault_snapshot);
                         if !crash_reply.is_null() {
                             // SAFETY: the failed dispatch owns this live sender reference.
                             unsafe {
                                 crate::reply_channel::publish_crash_fallback_with_failure(
                                     crash_reply.cast(),
-                                    a.native
-                                        .as_ref()
-                                        .and_then(crate::actor_native::NativeActor::fault_snapshot),
+                                    fault_snapshot.clone(),
                                 );
                             }
+                        }
+                        if let Some(stream) = crash_stream {
+                            stream.finish_actor_stream_trapped(code, fault_snapshot);
                         }
                         // SAFETY: msg is exclusively owned by this worker.
                         unsafe { hew_msg_node_free(msg) };
@@ -1687,6 +1699,8 @@ unsafe fn finish_failed_resume(
     // resume context (carrying the handler's stashed reply channel) before
     // restoring the previous context.
     let crash_reply = take_reply_sender_on(resume_context);
+    // SAFETY: `resume_context` remains installed and exclusively owned here.
+    let crash_stream = unsafe { (*resume_context).deferred_actor_stream.take() };
     restore_current_context_after_dispatch();
 
     // The resume's reply channel was a snapshot of the actor's stashed slot;
@@ -1744,6 +1758,10 @@ unsafe fn finish_failed_resume(
     // fallback so the waiting `hew_actor_ask` caller resolves to `Err` rather
     // than deadlocking. Done before publishing `Crashed` so the channel-count
     // invariant is observable as soon as the actor is terminal.
+    let fault_snapshot = a
+        .native
+        .as_ref()
+        .and_then(crate::actor_native::NativeActor::fault_snapshot);
     if !crash_reply.is_null() {
         // SAFETY: `crash_reply` is a valid `HewReplyChannel` pointer.
         // Classified as a handler trap so the waiter's null reply is
@@ -1751,11 +1769,12 @@ unsafe fn finish_failed_resume(
         unsafe {
             crate::reply_channel::publish_crash_fallback_with_failure(
                 crash_reply.cast(),
-                a.native
-                    .as_ref()
-                    .and_then(crate::actor_native::NativeActor::fault_snapshot),
+                fault_snapshot.clone(),
             );
         }
+    }
+    if let Some(stream) = crash_stream {
+        stream.finish_actor_stream_trapped(code, fault_snapshot);
     }
 
     // Publish terminal `Crashed` and run supervisor / link / monitor

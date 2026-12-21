@@ -462,9 +462,17 @@ pub(crate) unsafe fn start_imported_actor_call(
     reply_size: usize,
     deadline_ns: i64,
     waker: *const crate::wake::HewWaker,
-    kind: crate::request_state::RequestKind,
+    mode: crate::request_state::RequestAdmission,
 ) -> *mut HewRemoteCall {
-    let target = imported_actor_target(service, dispatch, message);
+    // Only the destination can acknowledge admission. An interceptor must
+    // retain the unaccepted request before any bytes can reach the wire.
+    let target = imported_actor_target(service, dispatch, message).and_then(|target| {
+        if mode.immediate {
+            Err(AskError::Backpressure)
+        } else {
+            Ok(target)
+        }
+    });
     // SAFETY: encoding is synchronous and the source retains its wrapper.
     unsafe {
         super::remote_call::start_granted_call(
@@ -476,7 +484,7 @@ pub(crate) unsafe fn start_imported_actor_call(
             reply_size,
             deadline_ns,
             waker,
-            kind,
+            mode.kind,
         )
     }
 }

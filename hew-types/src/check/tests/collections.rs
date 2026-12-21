@@ -4,7 +4,7 @@
 )]
 pub(super) use super::*;
 
-fn check_source_with_stdlib(source: &str) -> TypeCheckOutput {
+pub(super) fn check_source_with_stdlib(source: &str) -> TypeCheckOutput {
     let parse_result = hew_parser::parse(source);
     assert!(
         parse_result.errors.is_empty(),

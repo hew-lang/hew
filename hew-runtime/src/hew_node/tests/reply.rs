@@ -585,6 +585,7 @@ fn remote_trap_retains_validated_failure_only_from_its_connection() {
     };
     let (id, _readiness, call) = remote_call_for_test(key);
     let failure = crate::failure_snapshot::FailureSnapshot {
+        stage: Some(crate::actor_caller::DeliveryStage::After),
         code: 212,
         message: Some("broken".into()),
         site: Some(crate::failure_snapshot::Location {

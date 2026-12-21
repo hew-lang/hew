@@ -1262,6 +1262,8 @@ pub enum TypeErrorKind {
     UseAfterConsume,
     /// A delivery token escaped its owning interceptor protocol.
     InterceptEscape,
+    /// A delivery interceptor waits outside its continuation.
+    InterceptWait,
     /// Mutation of borrowed storage requires an independent clone or owner.
     OwnMutateBorrowed,
     /// A linear value written where a type that would release it on drop is
@@ -1907,6 +1909,7 @@ impl TypeErrorKind {
             Self::UseAfterMove => "E_OWN_USE_AFTER_MOVE",
             Self::UseAfterConsume => "E_USE_AFTER_CONSUME",
             Self::InterceptEscape => "E_INTERCEPT_ESCAPE",
+            Self::InterceptWait => "E_INTERCEPT_WAIT",
             Self::OwnMutateBorrowed => "E_OWN_MUTATE_BORROWED",
             Self::OwnLinearErasure => "E_OWN_LINEAR_ERASURE",
             Self::ResourceCloseMustConsume => "E_RESOURCE_CLOSE_MUST_CONSUME",
@@ -2143,6 +2146,7 @@ impl TypeErrorKind {
             Self::UseAfterMove => "Owned value was used after being moved.",
             Self::UseAfterConsume => "Linear value was used after being consumed.",
             Self::InterceptEscape => "Actor interceptor `Call` or `Outcome` token escaped its protocol.",
+            Self::InterceptWait => "An interceptor may wait only through `call.proceed()`.",
             Self::OwnMutateBorrowed => {
                 "Mutating a borrowed place requires ownership or an independent copy."
             }
@@ -2438,6 +2442,7 @@ impl TypeErrorKind {
             Self::UseAfterMove,
             Self::UseAfterConsume,
             Self::InterceptEscape,
+            Self::InterceptWait,
             Self::OwnMutateBorrowed,
             Self::OwnLinearErasure,
             Self::ResourceCloseMustConsume,

@@ -28,6 +28,29 @@ pub const EXECUTION_CONTEXT_NOT_INSTALLED_AT_SPAWN: &str =
 #[derive(Debug)]
 pub enum HewActorStateLockState {}
 
+/// Bound actor stream whose terminal outcome is published by the scheduler
+/// activation after any supervisor crash ruling has been published.
+#[derive(Debug, Default)]
+pub struct DeferredActorStream(Option<std::sync::Arc<crate::channel_core::ChannelCore>>);
+
+impl DeferredActorStream {
+    pub(crate) fn set(&mut self, core: std::sync::Arc<crate::channel_core::ChannelCore>) {
+        self.0 = Some(core);
+    }
+
+    pub(crate) fn take(&mut self) -> Option<std::sync::Arc<crate::channel_core::ChannelCore>> {
+        self.0.take()
+    }
+}
+
+impl Drop for DeferredActorStream {
+    fn drop(&mut self) {
+        if let Some(core) = self.0.take() {
+            core.finish_actor_stream_result(None);
+        }
+    }
+}
+
 /// Target-architecture-aware byte size of [`HewExecutionContext`].
 ///
 /// Derived from `size_of` rather than a literal so the value is correct on
@@ -150,6 +173,8 @@ pub struct HewExecutionContext {
     pub actor_link_target: Option<crate::monitor::HewNotificationTarget>,
     /// Wait record of the task being polled, or null outside a task.
     pub task_wait: *const crate::actor_native::wait_graph::TaskWait,
+    /// Bound actor stream awaiting terminal fault publication after crash ruling.
+    pub deferred_actor_stream: DeferredActorStream,
 }
 
 /// The message type of an execution that handles no message. Declared handlers
@@ -177,6 +202,7 @@ impl Default for HewExecutionContext {
             actor_message_type: NO_MESSAGE,
             actor_link_target: None,
             task_wait: std::ptr::null(),
+            deferred_actor_stream: DeferredActorStream::default(),
         }
     }
 }

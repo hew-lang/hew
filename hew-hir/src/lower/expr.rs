@@ -384,9 +384,7 @@ impl LowerCtx<'_> {
             // readdressed description is an internal temporary that never
             // reaches a binding, so it is built and submitted here.
             if let ActorDeliveryCall::Readdress {
-                policy,
-                may_suspend,
-                ..
+                policy, admission, ..
             } = operation
             {
                 let Some(message_ty) = Self::submitted_message_ty(&ty) else {
@@ -415,10 +413,7 @@ impl LowerCtx<'_> {
                     kind: HirExprKind::ActorDelivery {
                         receiver: Box::new(readdressed),
                         args: Vec::new(),
-                        operation: ActorDeliveryCall::Submit {
-                            policy,
-                            may_suspend,
-                        },
+                        operation: ActorDeliveryCall::Submit { policy, admission },
                     },
                     span,
                 };

@@ -1312,6 +1312,7 @@ impl Checker {
             }
         });
         let previous = std::mem::replace(&mut self.effect_graph.current_body, body.clone());
+        let previous_interceptor = self.effect_graph.enclosing_interceptor.take();
         if let Some(body) = body {
             self.require_function_contract(fd, &body);
             self.effect_graph.bodies.entry(body).or_default();
@@ -1340,6 +1341,7 @@ impl Checker {
             self.record_direct_callback_parameters(declaration, fd);
         }
         self.effect_graph.current_body = previous;
+        self.effect_graph.enclosing_interceptor = previous_interceptor;
     }
 
     #[expect(
@@ -1711,7 +1713,7 @@ impl Checker {
         self.check_actor_field_defaults(ad);
         for field in &ad.fields {
             let ty = self.resolve_type_expr(&field.ty);
-            self.record_owned_cleanup_effect(&ty);
+            self.record_owned_cleanup_effect(&ty, &field.name_span);
         }
         self.effect_graph.current_body = previous_effect_body;
         self.current_function = previous_function;

@@ -1,0 +1,11 @@
+[[case]]
+id = "crash-info-shed"
+intent = "An observer whose budget cannot adopt the failure message sheds trace, site and message while preserving the failing delivery's stage. A full-budget observer receives the source site and message."
+source = "cases/crash-info-shed.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "site captured\nsite shed\ntrace shed\n"
+exit = 0

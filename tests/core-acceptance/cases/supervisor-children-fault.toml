@@ -1,6 +1,6 @@
 [[case]]
 id = "supervisor-children-fault"
-intent = "A faulting init releases its reservation without faulting the caller."
+intent = "A faulting init releases its reservation without faulting the caller or inheriting the caller's delivery stage."
 source = "cases/supervisor-children-fault.hew"
 suites = ["acceptance"]
 timeout_seconds = 30

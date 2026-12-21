@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-interceptor-admission"
+intent = "An interceptor fills its own blocking mailbox with one accepted submission and rejects the next without parking or publishing it."
+source = "cases/actor-interceptor-admission.hew"
+suites = ["acceptance", "safety"]
+engines = ["threads", "wasi", "vm"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "only the accepted record ran\n"
+exit = 0

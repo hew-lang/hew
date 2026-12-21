@@ -600,6 +600,7 @@ impl RuntimeCallFamily {
             | F::ActorMonitor
             | F::ActorCaller
             | F::ActorRefusalLog
+            | F::ActorSetStage
             | F::ActorUnlink
             | F::AutoMutexAlloc
             | F::AutoMutexFree

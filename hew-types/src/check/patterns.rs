@@ -2285,6 +2285,13 @@ impl Checker {
                     // same `pattern_resolutions` side-table that powers `match`.
                     self.record_arm_resolution(&pattern.0, &pattern.1, &scrutinee_ty);
                     self.record_pattern_value_sources(pattern, &scrutinee_ty, expr);
+                    self.record_pattern_discard_cleanups(pattern, &scrutinee_ty, expr, loan);
+                    self.record_refutable_pattern_mismatch_cleanups(
+                        pattern,
+                        &scrutinee_ty,
+                        expr,
+                        loan,
+                    );
                 }
                 ConditionItem::Expr(expr) => {
                     self.check_against(&expr.0, &expr.1, &Ty::Bool);
@@ -3085,7 +3092,7 @@ impl Checker {
         self.resolve_variant_match(nominal_path_leaf(path)?, scrutinee_ty)
     }
 
-    fn lookup_variant_path_types(
+    pub(super) fn lookup_variant_path_types(
         &self,
         path: &hew_parser::ast::Path,
         enum_ty: &Ty,

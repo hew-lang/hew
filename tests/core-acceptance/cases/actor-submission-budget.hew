@@ -1,0 +1,25 @@
+#[max_heap(39)]
+actor Small {
+    receive fn record(values: Vec<i64>) {
+        panic("unaccepted request was published");
+    }
+
+    #[on(crash)]
+    fn crashed(info: CrashInfo) -> CrashAction {
+        assert(info.kind == CrashKind.HeapExceeded);
+        assert(info.stage == .None);
+        println("recipient limit");
+        .GiveUp
+    }
+}
+
+fn main() {
+    let small = spawn Small;
+    let values: Vec<i64> = [1, 2, 3, 4, 5, 6, 7, 8];
+    match mailbox(small, on_full: .Reject).record(values) {
+        .Err(.Rejected(failure)) => assert(failure.reason == SendError.Backpressure),
+        _ => panic("admission must return the unpublished request"),
+    }
+    stopped(small);
+    println("request refused");
+}

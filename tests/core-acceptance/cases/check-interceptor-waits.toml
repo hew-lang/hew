@@ -1,0 +1,67 @@
+[[case]]
+id = "check-interceptor-waits"
+intent = "Actor and generic supervisor interceptors may wait only through the resolved proceed edge. A rejecting submission is immediate, while a rejecting completion still waits."
+source = "cases/check-interceptor-waits.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_INTERCEPT_WAIT"
+line = 9
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_INTERCEPT_WAIT"
+line = 10
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_INTERCEPT_WAIT"
+line = 11
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_INTERCEPT_WAIT"
+line = 12
+column = 17
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_INTERCEPT_WAIT"
+line = 13
+column = 21
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_INTERCEPT_WAIT"
+line = 14
+column = 17
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_INTERCEPT_WAIT"
+line = 15
+column = 17
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_INTERCEPT_WAIT"
+line = 16
+column = 17
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_INTERCEPT_WAIT"
+line = 17
+column = 17
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_INTERCEPT_WAIT"
+line = 26
+column = 9

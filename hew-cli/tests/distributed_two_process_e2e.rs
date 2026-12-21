@@ -1531,6 +1531,18 @@ fn remote_deadlines_timeout_callers_and_preserve_claimed_handlers() {
 }
 
 #[test]
+fn interceptor_delivery_preserves_remote_admission_and_trap_stages() {
+    let stdout = run_two_process_scenario("interceptor_delivery");
+    for expected in [
+        "PASS interceptor_delivery acknowledged backpressure retry",
+        "PASS interceptor_delivery before inside after",
+    ] {
+        assert!(stdout.lines().any(|line| line == expected), "{stdout}");
+    }
+    assert!(!stdout.contains("FAIL "), "{stdout}");
+}
+
+#[test]
 fn pending_inbound_asks_preserve_other_services_and_retire_on_shutdown() {
     let stdout = run_two_process_scenario("inbound_isolation");
     for expected in [

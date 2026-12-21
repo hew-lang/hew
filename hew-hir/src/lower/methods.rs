@@ -79,7 +79,7 @@ impl LowerCtx<'_> {
             ActorMethodKind::Message {
                 method: handler,
                 policy,
-                may_suspend,
+                admission,
             } => {
                 let Some(ty) = self.checker_expr_ty_if_present(&span) else {
                     return (
@@ -136,7 +136,7 @@ impl LowerCtx<'_> {
                         args: Vec::new(),
                         operation: hew_types::actor_delivery::ActorDeliveryCall::Submit {
                             policy,
-                            may_suspend,
+                            admission,
                         },
                     },
                     ty,

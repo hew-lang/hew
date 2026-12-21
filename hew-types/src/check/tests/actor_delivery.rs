@@ -1019,3 +1019,303 @@ fn declared_actor_outputs_require_send_at_the_call() {
         );
     }
 }
+
+fn assert_interceptor_waits(source: &str, expected: &[&str]) {
+    let output = check_source(source);
+    let mut waits = output
+        .errors
+        .iter()
+        .map(|error| {
+            assert_eq!(
+                error.kind.as_kind_str(),
+                "E_INTERCEPT_WAIT",
+                "{:#?}",
+                output.errors
+            );
+            error.span.clone()
+        })
+        .collect::<Vec<_>>();
+    waits.sort_by_key(|s| s.start);
+    let actual = waits
+        .iter()
+        .map(|s| source[s.clone()].trim())
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn interceptor_admission_is_scoped_to_the_authored_send() {
+    assert_interceptor_waits(
+        r"
+        actor Audit { mailbox 1 overflow drop_new; #[wire] receive fn record(n: i64) {} }
+        fn relay(target: Audit) {
+            let _ = mailbox(target, on_full: .Reject).record(2);
+        }
+        actor Worker {
+            let audit: Audit;
+            #[intercept] fn guard(call: Call<Self>) -> Outcome<Self> {
+                match mailbox(audit, on_full: .Reject).record(1) {
+                    .Err(.Rejected(f)) => { let _ = f.message.retry(); }
+                    _ => {}
+                }
+                match mailbox(audit).record(2) {
+                    .Err(.Rejected(f)) => { let _ = f.message.to(audit); }
+                    _ => {}
+                }
+                relay(audit);
+                call.proceed()
+            }
+            receive fn run() {}
+        }
+        fn main() {}
+    ",
+        &["relay(audit)"],
+    );
+}
+
+#[test]
+fn interceptors_reject_each_wait_at_its_expression() {
+    let source =
+        include_str!("../../../../tests/core-acceptance/cases/check-interceptor-waits.hew");
+    assert_interceptor_waits(
+        source,
+        &[
+            "sleep(0ns)",
+            "helper()",
+            "apply(helper)",
+            "select { n from ready() => n, after 0ms => 0 }",
+            "fork { 1 }",
+            "await child",
+            "target.run()",
+            "policy(target, on_full: .Reject).run()",
+            "mailbox(target).run()",
+            "sleep(2ms)",
+        ],
+    );
+}
+
+#[test]
+fn interceptor_checks_each_callback_instantiation_across_proceed() {
+    let source = r"
+fn invoke(f: fn()) { f(); }
+fn pure() {}
+fn work() { sleep(0ns); }
+actor Worker {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        invoke(pure);
+        invoke(work);
+        let outcome = call.proceed();
+        invoke(work);
+        invoke(pure);
+        outcome
+    }
+    receive fn run() {}
+}
+fn main() {}
+";
+    assert_interceptor_waits(source, &["invoke(work)", "invoke(work)"]);
+}
+
+#[test]
+fn interceptor_checks_generator_pulls_and_releases_with_their_callbacks() {
+    let source = r"
+gen fn run(f: fn[clone]() -> i64) -> i64 { yield f(); }
+fn pure() -> i64 { 3 }
+fn work() -> i64 { sleep(1ms); 4 }
+actor Worker {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        for n in run(pure) { println(n); }
+        for n in run(work) { println(n); }
+        let _ = run(pure);
+        let _ = run(work);
+        call.proceed()
+    }
+    receive fn handle() {}
+}
+fn main() {}
+";
+    assert_interceptor_waits(source, &["for n in run(work) { println(n); }", "run(work)"]);
+}
+
+#[test]
+fn interceptor_cannot_start_or_retry_a_supervised_member() {
+    let source = r"
+actor Job { let id: i64; receive fn read() -> i64 { id } }
+supervisor Jobs { children job: Job max: 1; }
+actor Worker {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let jobs = spawn Jobs;
+        let attempt = spawn jobs.job { id: 1 };
+        match attempt {
+            .Err(.Full(keys)) => { let _ = keys.retry(); }
+            _ => {}
+        }
+        call.proceed()
+    }
+    receive fn handle() {}
+}
+fn main() {}
+";
+    assert_interceptor_waits(
+        source,
+        &["spawn Jobs", "spawn jobs.job { id: 1 }", "keys.retry()"],
+    );
+}
+
+#[test]
+fn interceptor_refusal_consumes_without_suspending() {
+    let source = r#"actor Worker {
+        #[intercept]
+        fn guard(call: Call<Self>) -> Outcome<Self> { call.refuse("denied") }
+        receive fn run() {}
+    }
+    fn main() {}"#;
+    let output = check_source(source);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+    assert!(output
+        .suspension_effects
+        .calls
+        .iter()
+        .any(|(span, effect)| span.module_idx == 0
+            && source[span.start..span.end].trim() == r#"call.refuse("denied")"#
+            && *effect == SuspensionEffect::Never));
+}
+
+#[test]
+fn interceptor_waits_include_trait_dispatch_iteration_and_cleanup() {
+    let source = r"
+trait Guard { fn proceed(self); }
+type Slow { n: i64; }
+impl Guard for Slow { fn proceed(self) { sleep(1ms); } }
+impl Iterator for Slow {
+    type Item = i64;
+    fn next(var self) -> Option<i64> { sleep(0ns); .None }
+}
+gen fn items() -> i64 { yield 1; }
+gen fn delayed() -> i64 { sleep(0ns); yield 2; }
+type Ticket { output: Option<Sink<i64>>; }
+fn discard<T>(consume item: T) {}
+actor Worker {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let slow = Slow { n: 0 };
+        slow.proceed();
+        let wait = || { sleep(0ns); };
+        wait();
+        for n in slow { println(n); }
+        for n in items() { println(n); }
+        for n in delayed() { println(n); }
+        discard(Ticket { output: .None });
+        let _ = Ticket { output: .None };
+        call.proceed()
+    }
+    receive fn run() {}
+}
+fn main() {}
+";
+    assert_interceptor_waits(
+        source,
+        &[
+            "slow.proceed()",
+            "wait()",
+            "for n in slow { println(n); }",
+            "for n in delayed() { println(n); }",
+            "discard(Ticket { output: .None })",
+            "Ticket { output: .None }",
+        ],
+    );
+}
+
+#[test]
+fn interceptor_waits_include_temporary_stream_receivers_and_wildcard_patterns() {
+    let source = r"
+import std.stream;
+actor Source {
+    receive gen fn items() -> i64 { yield 1; }
+}
+actor Target {
+    receive fn take(consume s: Stream<i64>) {}
+}
+gen fn nums() -> i64 { yield 1; }
+fn peek(s: Stream<i64>) {}
+actor Worker {
+    let src: Source;
+    let target: Target;
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let _ = src.items().try_recv();
+        let _ = stream.from_generator(nums()).try_recv();
+        match src.items() { _ => {} }
+        match stream.from_generator(nums()) { _ => {} }
+        let (_, n) = (src.items(), 2);
+        let (_, m) = (nums(), n);
+        let _ = (src.items(), m).1;
+        peek(src.items());
+        match mailbox(target, on_full: .Reject).take(src.items()) {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+        call.proceed()
+    }
+    receive fn run() {}
+}
+fn main() {}
+";
+    let output = super::collections::check_source_with_stdlib(source);
+    let mut waits = output
+        .errors
+        .iter()
+        .map(|error| {
+            assert_eq!(
+                error.kind.as_kind_str(),
+                "E_INTERCEPT_WAIT",
+                "{:#?}",
+                output.errors
+            );
+            error.span.clone()
+        })
+        .collect::<Vec<_>>();
+    waits.sort_by_key(|s| s.start);
+    let actual = waits
+        .iter()
+        .map(|s| source[s.clone()].trim())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        &[
+            "src.items().try_recv()",
+            "stream.from_generator(nums()).try_recv()",
+            "src.items()",
+            "stream.from_generator(nums())",
+            "src.items()",
+            "(src.items(), m).1",
+            "src.items()",
+            "mailbox(target, on_full: .Reject).take(src.items())",
+        ]
+    );
+}
+
+#[test]
+fn interceptor_groups_destructured_cleanup_but_preserves_nested_calls() {
+    let source = r"
+type Ticket { output: Option<Sink<i64>>; }
+fn pair() -> (Ticket, Ticket) { (Ticket { output: .None }, Ticket { output: .None }) }
+type Slow {}
+impl Slow { fn again(self) -> Slow { sleep(0ns); self } }
+fn delayed() -> Slow { sleep(0ns); Slow {} }
+actor Worker {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        let (left, right) = pair();
+        let _ = delayed().again();
+        call.proceed()
+    }
+    receive fn run() {}
+}
+fn main() {}
+";
+    assert_interceptor_waits(source, &["pair()", "delayed()", "delayed().again()"]);
+}

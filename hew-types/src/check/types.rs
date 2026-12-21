@@ -2587,7 +2587,7 @@ pub enum ActorMethodKind {
     /// `call` protocol row.
     Message {
         method: crate::DefId,
-        may_suspend: bool,
+        admission: crate::actor_delivery::Admission,
         policy: crate::actor_delivery::SendPolicy,
     },
     /// A completion call: dispatch to an actor receive handler and wait for

@@ -47,6 +47,7 @@ pub enum RuntimeCallFamily {
     ActorMonitor,
     ActorCaller,
     ActorRefusalLog,
+    ActorSetStage,
     ActorUnlink,
 
     // --- Auto-injected mutex substrate (closure-env / generator-state) ------
@@ -1362,6 +1363,7 @@ impl RuntimeCallFamily {
             | Self::ActorMonitor
             | Self::ActorCaller
             | Self::ActorRefusalLog
+            | Self::ActorSetStage
             | Self::ActorUnlink
             | Self::AutoMutexAlloc
             | Self::AutoMutexFree

@@ -1584,6 +1584,23 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .llvm_ctx("complete invalid protocol dispatch")?;
         for (handler, block) in handlers {
             builder.position_at_end(block);
+            let stage = callable(self.module, handler.callable)?
+                .instance
+                .initial_delivery_stage();
+            let set_stage = get_or_declare_external(
+                &self.llvm,
+                "hew_call_set_stage",
+                self.ctx
+                    .void_type()
+                    .fn_type(&[self.ctx.i32_type().into()], false),
+            )?;
+            builder
+                .build_call(
+                    set_stage,
+                    &[self.ctx.i32_type().const_int(stage as u64, false).into()],
+                    "",
+                )
+                .llvm_ctx("begin receive delivery")?;
             let ramp = self.emit_actor_handler_ramp(actor, handler)?;
             let handle = call_value(
                 &builder,
@@ -2136,6 +2153,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             } => self.emit_actor_timer(actor, message, policy, &sources, result)?,
             ActorOperation::Submit {
                 policy,
+                admission,
                 message_ty,
                 result_ty,
                 ..
@@ -2151,6 +2169,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 self.emit_actor_submit(
                     actor,
                     policy,
+                    admission,
                     &message_ty,
                     &result_ty,
                     *source,
@@ -3230,6 +3249,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         &self,
         actor: &SemActor,
         policy: hew_types::actor_delivery::SendPolicy,
+        admission: hew_types::actor_delivery::Admission,
         message_ty: &ResolvedTy,
         result_ty: &ResolvedTy,
         source: StorageId,
@@ -3367,6 +3387,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             source,
             unwind,
             policy,
+            admission,
             dispatch.as_global_value().as_pointer_value(),
             true,
         )?;

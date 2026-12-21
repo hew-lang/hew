@@ -321,18 +321,7 @@ pub(crate) unsafe fn drive_actor_cleanup(actor: &HewActor) -> bool {
             if terminal == HewActorState::Crashed as i32 {
                 if let Some(start) = native.crash {
                     let code = actor.error_code.load(Ordering::Acquire);
-                    let message = native.fault_message().unwrap_or_else(|| {
-                        crate::internal::types::ExitReason::from_error_code(code)
-                            .trap_kind_name()
-                            .to_owned()
-                    });
-                    work.failure = Some(native.fault_snapshot().unwrap_or_else(|| {
-                        std::sync::Arc::new(
-                            crate::failure_snapshot::FailureSnapshot::without_detail(
-                                code, &message,
-                            ),
-                        )
-                    }));
+                    work.failure = Some(native.crash_snapshot(code));
                     // SAFETY: terminal ownership retains this incarnation and tree.
                     let stop_ns = unsafe { crate::supervisor::actor_stop_budget(actor) };
                     work.crash = Some(HewNativeCrashContext {

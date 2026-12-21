@@ -20,6 +20,7 @@ actor BrokenCleanup {
     #[on(crash)]
     fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
         assert(info.kind == CrashKind.Fault);
+        assert(info.stage == .Some(DeliveryStage.BeforeHandler));
         failure.CrashAction.Restart
     }
 }
@@ -32,7 +33,7 @@ fn main() {
     let group = spawn Group;
     let worker = group.worker;
     match worker.work(BrokenTicket { text: "refused request cleanup failed" }) {
-        .Err(.Trapped(_)) => {}
+        .Err(.Trapped(info)) => assert(info.stage == .Some(DeliveryStage.BeforeHandler)),
         _ => panic("cleanup failure must trap instead of becoming Refused"),
     }
     restarted(worker);

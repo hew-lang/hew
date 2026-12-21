@@ -9,7 +9,7 @@ use super::{
 use crate::check::cleanup_effects::{CleanupSession, CleanupTarget};
 use crate::{ParamHead, Ty};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 type Actuals = HashMap<ParamHead, Ty>;
 
@@ -376,6 +376,19 @@ enum EffectScope {
     Interceptor,
 }
 
+impl EffectScope {
+    fn for_slot(slot: &super::ObligationSlot) -> Self {
+        use super::{MethodContract, ObligationSlot};
+        match slot {
+            ObligationSlot::Method(MethodContract::ResourceClose | MethodContract::RuntimeHook) => {
+                Self::Calls
+            }
+            ObligationSlot::Method(MethodContract::Interceptor) => Self::Interceptor,
+            _ => Self::Full,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Instance {
     body: EffectBody,
@@ -393,13 +406,41 @@ struct Node {
     expanding: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Dependencies {
     intrinsic: Option<String>,
     bodies: Vec<(Instance, String)>,
 }
 
+/// Most contracts need one witness for the body. Interceptors need one
+/// per expression, even when a loop or a release has several edges.
+enum DependencySink<'a> {
+    Body(&'a mut Dependencies),
+    Sites(&'a mut BTreeMap<SpanKey, Dependencies>, &'a SpanKey),
+}
+
+impl DependencySink<'_> {
+    fn at(&mut self, key: Option<&SpanKey>) -> &mut Dependencies {
+        match self {
+            Self::Body(all) => all,
+            Self::Sites(sites, fallback) => {
+                sites.entry(key.unwrap_or(fallback).clone()).or_default()
+            }
+        }
+    }
+}
+
 impl Dependencies {
+    fn restrict_to_calls(&mut self) {
+        self.bodies.retain_mut(|(dependency, _)| {
+            if dependency.scope == EffectScope::Captures {
+                return false;
+            }
+            dependency.scope = EffectScope::Calls;
+            true
+        });
+    }
+
     fn suspends(&mut self, witness: &str) {
         self.intrinsic.get_or_insert_with(|| witness.to_string());
     }
@@ -722,18 +763,16 @@ impl<'a> EffectSolver<'a> {
                 continue;
             }
             let instance = self.instances[id].clone();
-            let dependencies = self.dependencies(&instance);
+            let mut dependencies = Dependencies::default();
+            self.dependencies(&instance, DependencySink::Body(&mut dependencies));
             if let Some(witness) = dependencies.intrinsic {
                 self.mark(id, witness);
                 continue;
             }
-            for (mut dependency, witness) in dependencies.bodies {
-                if instance.scope == EffectScope::Calls {
-                    if dependency.scope == EffectScope::Captures {
-                        continue;
-                    }
-                    dependency.scope = EffectScope::Calls;
-                }
+            if instance.scope == EffectScope::Calls {
+                dependencies.restrict_to_calls();
+            }
+            for (dependency, witness) in dependencies.bodies {
                 let dependency = self.intern_dependency(dependency, Some(id));
                 self.nodes[dependency].users.push((id, witness.clone()));
                 if self.nodes[dependency].witness.is_some() {
@@ -771,7 +810,7 @@ impl<'a> EffectSolver<'a> {
             },
             &mut dependencies,
         );
-        self.may_wait(dependencies)
+        self.wait_witness(dependencies).is_some()
     }
 
     pub(super) fn generator_may_wait(
@@ -789,7 +828,7 @@ impl<'a> EffectSolver<'a> {
             "generator release",
             &mut dependencies,
         );
-        self.may_wait(dependencies)
+        self.wait_witness(dependencies).is_some()
     }
 
     /// A stored generator parameter can have both waiting and non-waiting
@@ -837,7 +876,7 @@ impl<'a> EffectSolver<'a> {
                     "next()",
                     &mut dependencies,
                 );
-                if self.may_wait(dependencies) {
+                if self.wait_witness(dependencies).is_some() {
                     let source = self
                         .checker
                         .expr_type_source_modules
@@ -859,15 +898,17 @@ impl<'a> EffectSolver<'a> {
         failures
     }
 
-    fn may_wait(&mut self, dependencies: Dependencies) -> bool {
+    fn wait_witness(&mut self, dependencies: Dependencies) -> Option<String> {
         let ids: Vec<_> = dependencies
             .bodies
             .into_iter()
-            .map(|(instance, _)| self.intern(instance))
+            .map(|(instance, witness)| (self.intern(instance), witness))
             .collect();
         self.solve();
-        dependencies.intrinsic.is_some()
-            || ids.into_iter().any(|id| self.nodes[id].witness.is_some())
+        dependencies.intrinsic.or_else(|| {
+            ids.into_iter()
+                .find_map(|(id, witness)| self.nodes[id].witness.is_some().then_some(witness))
+        })
     }
 
     fn apply_obligation_substitutions(
@@ -933,17 +974,10 @@ impl<'a> EffectSolver<'a> {
             },
         );
         let mut instances = Vec::new();
+        let mut sites = BTreeMap::new();
+        let scope = EffectScope::for_slot(&obligation.slot);
         for (mut actuals, boundary) in contexts {
             self.apply_obligation_substitutions(obligation, &mut actuals);
-            let scope = match obligation.slot {
-                super::ObligationSlot::Method(
-                    super::MethodContract::ResourceClose | super::MethodContract::RuntimeHook,
-                ) => EffectScope::Calls,
-                super::ObligationSlot::Method(super::MethodContract::Interceptor) => {
-                    EffectScope::Interceptor
-                }
-                _ => EffectScope::Full,
-            };
             let mut instance = Self::instance(&obligation.body, &actuals, true, scope);
             let value_types = self.body_value_types(&obligation.body, &actuals);
             if !value_types.is_empty() && self.value_parameters.contains(&obligation.body) {
@@ -963,6 +997,13 @@ impl<'a> EffectSolver<'a> {
                     &mut self.values.borrow_mut(),
                 );
             }
+            if scope == EffectScope::Interceptor {
+                self.dependencies(
+                    &instance,
+                    DependencySink::Sites(&mut sites, &obligation.key),
+                );
+                continue;
+            }
             let body = self.intern(instance);
             let captures = obligation.once.then(|| {
                 let mut instance =
@@ -979,7 +1020,7 @@ impl<'a> EffectSolver<'a> {
             instances.push((boundary, body, captures));
         }
         self.solve();
-        instances
+        let mut failures: Vec<_> = instances
             .into_iter()
             .filter_map(|(boundary, body, captures)| {
                 let witness = self.nodes[body]
@@ -991,11 +1032,40 @@ impl<'a> EffectSolver<'a> {
                     .unwrap_or_else(|| (obligation.key.clone(), obligation.source_module.clone()));
                 Some((key, source, witness))
             })
-            .collect()
+            .collect();
+        failures.extend(
+            self.interceptor_waits(sites)
+                .into_iter()
+                .map(|(key, witness)| (key, obligation.source_module.clone(), witness)),
+        );
+        failures
     }
 
-    fn dependencies(&self, instance: &Instance) -> Dependencies {
-        let mut result = Dependencies::default();
+    fn interceptor_waits(
+        &mut self,
+        sites: BTreeMap<SpanKey, Dependencies>,
+    ) -> BTreeMap<SpanKey, String> {
+        let mut waits = BTreeMap::new();
+        for (key, dependencies) in sites {
+            let origin = self.graph.cleanup_origin(&key);
+            if origin != &key {
+                // A call may wait in its own right, independently of releasing
+                // the value it returns. Keep that call at its authored site.
+                let mut calls = dependencies.clone();
+                calls.restrict_to_calls();
+                if let Some(witness) = self.wait_witness(calls) {
+                    waits.insert(key, witness);
+                    continue;
+                }
+            }
+            if let Some(witness) = self.wait_witness(dependencies) {
+                waits.insert(origin.clone(), witness);
+            }
+        }
+        waits
+    }
+
+    fn dependencies(&self, instance: &Instance, mut sink: DependencySink<'_>) {
         let actuals = instance.arguments.iter().cloned().collect();
         if instance.scope == EffectScope::Captures {
             for target in self.checker.once_cleanup_targets(
@@ -1012,31 +1082,28 @@ impl<'a> EffectSolver<'a> {
                         unknown: instance.unknown,
                     },
                     "implicit release of captured values",
-                    &mut result,
+                    sink.at(None),
                 );
             }
-            return result;
+            return;
         }
-        if self
-            .graph
-            .bodies
-            .get(&instance.body)
-            .copied()
-            .unwrap_or(true)
-        {
-            result.suspends(
-                self.graph
-                    .witnesses
-                    .get(&instance.body)
-                    .map_or("an unchecked body", String::as_str),
-            );
+        if let Some(sites) = self.graph.bodies.get(&instance.body) {
+            for (site, witness) in sites {
+                sink.at(Some(&site.key)).suspends(witness);
+            }
+        } else {
+            sink.at(None).suspends("an unchecked body");
         }
         if let Some(releases) = self
             .releases
             .get(&instance.body)
-            .filter(|_| instance.scope == EffectScope::Full)
+            .filter(|_| matches!(instance.scope, EffectScope::Full | EffectScope::Interceptor))
         {
             for release in releases {
+                let site = release
+                    .site
+                    .as_ref()
+                    .map(|key| self.graph.cleanup_origin(key));
                 for target in
                     self.checker
                         .cleanup_effect_targets(release, &actuals, instance.unknown)
@@ -1049,7 +1116,7 @@ impl<'a> EffectSolver<'a> {
                             unknown: instance.unknown,
                         },
                         &release.witness,
-                        &mut result,
+                        sink.at(site),
                     );
                 }
             }
@@ -1062,7 +1129,9 @@ impl<'a> EffectSolver<'a> {
                     && site.authored_span().is_some_and(|key| {
                         matches!(
                             self.checker.actor_delivery_calls.get(key),
-                            Some(crate::actor_delivery::ActorDeliveryCall::Intercept(_))
+                            Some(crate::actor_delivery::ActorDeliveryCall::Intercept(
+                                crate::actor_delivery::InterceptorOperation::Proceed
+                            ))
                         )
                     })
                 {
@@ -1082,11 +1151,10 @@ impl<'a> EffectSolver<'a> {
                         values: instance.values,
                         unknown: instance.unknown,
                     },
-                    &mut result,
+                    sink.at(Some(site.diagnostic_span())),
                 );
             }
         }
-        result
     }
 
     fn cleanup_dependency(

@@ -268,7 +268,7 @@ pub(crate) unsafe fn try_start_imported_actor_call(
     reply_size: usize,
     deadline_ns: i64,
     waker: *const HewWaker,
-    kind: crate::request_state::RequestKind,
+    mode: crate::request_state::RequestAdmission,
 ) -> Option<ImportedActorCall> {
     // SAFETY: forwarded from caller contract.
     unsafe {
@@ -280,7 +280,7 @@ pub(crate) unsafe fn try_start_imported_actor_call(
             reply_size,
             deadline_ns,
             waker,
-            kind,
+            mode,
         )
     }
 }

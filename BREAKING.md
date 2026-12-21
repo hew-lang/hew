@@ -246,6 +246,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   `select { v from a() => v, v from b() => v }`. For the first success, call
   `std.concurrency.first_ok(calls)`; its `consume calls` parameter takes the
   vector and its sendable operations.
+- An actor or supervisor interceptor may wait only through
+  `call.proceed()`. `E_INTERCEPT_WAIT` marks each other operation that can
+  wait, including waits in helpers, callbacks, iteration and cleanup; move
+  that work into the receive handler. For a one-way notification, use
+  `mailbox(target, on_full: .Reject).record(x)` and handle its result.
+- `CrashInfo` gains `stage: Option<DeliveryStage>`. Add `stage: .None` to a
+  `CrashInfo` built by hand outside a delivery.
 
 ### Behaviour changes
 
@@ -353,6 +360,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   A last successful item alone does not release it. Calling back into the
   producer before that, including through a joined task, is a wait cycle
   that crashes the waiting turn with `CrashKind.WaitCycle`.
+- In an interceptor, a one-way `.Reject` submission reports acceptance at
+  once. When an ownership transfer or remote acknowledgement would have to
+  wait, it returns the sealed request with `SendError.Backpressure` before
+  publication. Ordinary sends, retries and redirects retain destination
+  acknowledgement.
+- Crash hooks and trapped replies report where a delivery trapped:
+  `BeforeHandler` (including refusal cleanup), `InHandler` or
+  `AfterHandler`. Lifecycle and system faults have no stage.
 
 ### Native, ABI and wire changes
 
@@ -516,6 +531,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   rejected at compile time and at runtime registration.
 - The C export `hew_checked_task_race` and the sandbox opcode `task.race`
   are removed. Rebuild callers and sandbox packages.
+- The `failure-diagnostic` wire payload moves from version 1 to version 2
+  to carry the delivery stage (the outer envelope remains wire version 15).
+  Upgrade communicating peers together, rebuild native and WASI programs
+  and regenerate sandbox bytecode.
 
 ## Hew 0.14.0
 

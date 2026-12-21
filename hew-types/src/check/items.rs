@@ -1013,7 +1013,7 @@ impl Checker {
                 self.deferred_supervisor_bounds
                     .push(defer(SupervisorBounds::Intensity {
                         owner,
-                        intensity: intensity.clone(),
+                        intensity: intensity.as_ref().clone(),
                     }));
             } else {
                 self.supervisor_restart_budgets

@@ -770,6 +770,9 @@ fn count_idents_in_item(item: &Item, counts: &mut HashMap<String, usize>) {
     match item {
         Item::Function(f) => count_idents_in_block(&f.body, counts),
         Item::Actor(a) => {
+            for expr in a.mailbox_expressions() {
+                count_idents_in_expr(&expr.0, counts);
+            }
             if let Some(init) = &a.init {
                 count_idents_in_block(&init.body, counts);
             }
@@ -796,8 +799,8 @@ fn count_idents_in_item(item: &Item, counts: &mut HashMap<String, usize>) {
         }
         Item::Const(c) => count_idents_in_expr(&c.value.0, counts),
         Item::Supervisor(s) => {
-            if let Some(backoff) = &s.backoff {
-                count_idents_in_expr(&backoff.0, counts);
+            for expr in s.policy_expressions() {
+                count_idents_in_expr(&expr.0, counts);
             }
             for child in &s.children {
                 for arg in child.expressions() {
@@ -1073,6 +1076,23 @@ mod tests {
 
     fn parse(source: &str) -> hew_parser::ParseResult {
         hew_parser::parse(source)
+    }
+
+    #[test]
+    fn construction_limits_contribute_references() {
+        let source = "fn capacity() -> i64 { 4 }
+            fn grace() -> duration { 1ms }
+            actor Worker { mailbox { capacity: capacity(); waiters: capacity(); } }
+            supervisor Farm { intensity: capacity() within grace(); child w: Worker; }";
+        let parsed = parse(source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let counts = count_all_references(&parsed);
+        for (name, expected) in [("capacity", 3), ("grace", 1)] {
+            assert_eq!(counts.get(name), Some(&expected));
+            let (_, spans) =
+                find_all_references(source, &parsed, source.rfind(name).unwrap()).unwrap();
+            assert_eq!(spans.len(), expected);
+        }
     }
 
     #[test]

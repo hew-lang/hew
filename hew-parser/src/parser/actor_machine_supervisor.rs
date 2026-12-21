@@ -1499,7 +1499,7 @@ impl Parser<'_> {
                             format!("write `{value}s` or add another duration unit"),
                         );
                     }
-                    intensity = Some(Intensity { restarts, window });
+                    intensity = Some(Box::new(Intensity { restarts, window }));
                     self.expect_member_terminator("field");
                 }
                 // Legacy `max_restarts:` / `window:` fields — removed in the

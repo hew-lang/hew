@@ -212,6 +212,9 @@ fn collect_inlay_hints_from_item(
             collect_inlay_hints_from_block(source, &f.body, tc, index, hints);
         }
         Item::Actor(a) => {
+            for expr in a.mailbox_expressions() {
+                collect_inlay_hints_from_expr(source, &expr.0, tc, index, hints);
+            }
             if let Some(init) = &a.init {
                 collect_inlay_hints_from_block(source, &init.body, tc, index, hints);
             }
@@ -278,8 +281,8 @@ fn collect_inlay_hints_from_item(
             }
         }
         Item::Supervisor(s) => {
-            if let Some(backoff) = &s.backoff {
-                collect_inlay_hints_from_expr(source, &backoff.0, tc, index, hints);
+            for expr in s.policy_expressions() {
+                collect_inlay_hints_from_expr(source, &expr.0, tc, index, hints);
             }
             for child in &s.children {
                 for arg in child.expressions() {

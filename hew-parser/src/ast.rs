@@ -2161,6 +2161,32 @@ pub enum MailboxField {
 }
 
 impl ActorDecl {
+    /// Mailbox expressions are evaluated before the actor takes its inputs.
+    pub fn mailbox_expressions(&self) -> impl Iterator<Item = &Spanned<Expr>> {
+        self.mailbox
+            .iter()
+            .flat_map(|mailbox| match mailbox {
+                MailboxDecl::Unbounded => [None, None],
+                MailboxDecl::Bounded {
+                    capacity, waiters, ..
+                } => [Some(capacity.as_ref()), waiters.as_deref()],
+            })
+            .flatten()
+    }
+
+    /// The same traversal for expansion and binding.
+    pub fn mailbox_expressions_mut(&mut self) -> impl Iterator<Item = &mut Spanned<Expr>> {
+        self.mailbox
+            .iter_mut()
+            .flat_map(|mailbox| match mailbox {
+                MailboxDecl::Unbounded => [None, None],
+                MailboxDecl::Bounded {
+                    capacity, waiters, ..
+                } => [Some(capacity.as_mut()), waiters.as_deref_mut()],
+            })
+            .flatten()
+    }
+
     /// Construction bindings follow non-deferred fields, then init parameters.
     /// The name-through-type span distinguishes each read-only binding from
     /// its field or init-body counterpart in the resolution table.
@@ -2263,13 +2289,31 @@ pub struct SupervisorDecl {
     /// Fuses the legacy `max_restarts:` + `window:` fields into one typed
     /// field so a budget can never be half-specified. `None` when the
     /// declaration omits the clause — runtime defaults apply at codegen.
-    pub intensity: Option<Intensity>,
+    pub intensity: Option<Box<Intensity>>,
     /// An ordinary `std.restart.Backoff` value, evaluated once at construction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backoff: Option<Spanned<Expr>>,
     pub children: Vec<ChildSpec>,
     #[serde(default)]
     pub methods: Vec<FnDecl>,
+}
+
+impl SupervisorDecl {
+    /// Supervisor-wide construction expressions, separate from each child's keys.
+    pub fn policy_expressions(&self) -> impl Iterator<Item = &Spanned<Expr>> {
+        self.intensity
+            .iter()
+            .flat_map(|i| [&i.restarts, &i.window])
+            .chain(&self.backoff)
+    }
+
+    /// The same traversal for expansion and binding.
+    pub fn policy_expressions_mut(&mut self) -> impl Iterator<Item = &mut Spanned<Expr>> {
+        self.intensity
+            .iter_mut()
+            .flat_map(|i| [&mut i.restarts, &mut i.window])
+            .chain(&mut self.backoff)
+    }
 }
 
 /// A supervisor restart-budget contract: at most `restarts` restarts are

@@ -469,6 +469,16 @@ impl TemplateNames<'_> {
                 for method in &actor.methods {
                     self.bind(method.name);
                 }
+                self.push();
+                if let Some(init) = &actor.init {
+                    for param in &init.params {
+                        self.bind(param.name);
+                    }
+                }
+                for value in actor.mailbox_expressions_mut() {
+                    self.expr(value)?;
+                }
+                self.pop();
                 if let Some(init) = &mut actor.init {
                     self.push();
                     self.params(&init.params, None)?;
@@ -495,7 +505,9 @@ impl TemplateNames<'_> {
                 }
             }
             Item::Supervisor(supervisor) => {
-                if let Some(value) = &mut supervisor.backoff {
+                self.generics(&supervisor.type_params, None)?;
+                self.params(&supervisor.params, None)?;
+                for value in supervisor.policy_expressions_mut() {
                     self.expr(value)?;
                 }
                 self.types.define(Ident::new("Self"), Ty::Error, false);

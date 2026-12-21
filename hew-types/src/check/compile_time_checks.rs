@@ -451,6 +451,9 @@ pub(super) fn walk_item_bodies<V: NodeVisitor>(item: &Item, visitor: &mut V) {
             }
         }
         Item::Actor(ad) => {
+            for (expr, span) in ad.mailbox_expressions() {
+                walk_expr(expr, span, visitor);
+            }
             if let Some(init) = &ad.init {
                 walk_block(&init.body, visitor);
             }
@@ -467,8 +470,8 @@ pub(super) fn walk_item_bodies<V: NodeVisitor>(item: &Item, visitor: &mut V) {
             }
         }
         Item::Supervisor(sd) => {
-            if let Some((backoff, span)) = &sd.backoff {
-                walk_expr(backoff, span, visitor);
+            for (policy, span) in sd.policy_expressions() {
+                walk_expr(policy, span, visitor);
             }
             for child in &sd.children {
                 for (arg, span) in child.expressions() {

@@ -96,34 +96,28 @@ fn item_contains_macro_syntax_inner(
             TraitItem::AssociatedType { .. } => false,
         }),
         Item::Actor(actor) => {
-            if let Some(hew_parser::ast::MailboxDecl::Bounded {
-                capacity, waiters, ..
-            }) = &actor.mailbox
-            {
-                if expr_contains_macro_syntax(capacity)
-                    || waiters.as_deref().is_some_and(expr_contains_macro_syntax)
-                {
-                    return true;
-                }
-            }
-            actor.init.as_ref().is_some_and(|init| {
-                params_contain_macro_syntax(&init.params) || block_contains_macro_syntax(&init.body)
-            }) || actor.fields.iter().any(|field| {
-                field
-                    .default
-                    .as_ref()
-                    .is_some_and(expr_contains_macro_syntax)
-            }) || actor.receive_fns.iter().any(|receiver| {
-                params_contain_macro_syntax(&receiver.params)
-                    || block_contains_macro_syntax(&receiver.body)
-            }) || actor.methods.iter().any(fn_contains_macro_syntax)
+            actor.mailbox_expressions().any(expr_contains_macro_syntax)
+                || actor.init.as_ref().is_some_and(|init| {
+                    params_contain_macro_syntax(&init.params)
+                        || block_contains_macro_syntax(&init.body)
+                })
+                || actor.fields.iter().any(|field| {
+                    field
+                        .default
+                        .as_ref()
+                        .is_some_and(expr_contains_macro_syntax)
+                })
+                || actor.receive_fns.iter().any(|receiver| {
+                    params_contain_macro_syntax(&receiver.params)
+                        || block_contains_macro_syntax(&receiver.body)
+                })
+                || actor.methods.iter().any(fn_contains_macro_syntax)
         }
         Item::Supervisor(supervisor) => {
             params_contain_macro_syntax(&supervisor.params)
                 || supervisor
-                    .backoff
-                    .as_ref()
-                    .is_some_and(expr_contains_macro_syntax)
+                    .policy_expressions()
+                    .any(expr_contains_macro_syntax)
                 || supervisor
                     .children
                     .iter()

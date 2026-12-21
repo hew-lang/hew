@@ -231,6 +231,38 @@ impl<'src, 'ast, V: AstVisitor<'ast>> AstWalker<'src, 'ast, V> {
         VisitContext { body }
     }
 
+    fn walk_mailbox(&mut self, actor: &'ast hew_parser::ast::ActorDecl) {
+        let Some(span) = &actor.mailbox_span else {
+            return;
+        };
+        let body = BodyInfo {
+            kind: BodyKind::ActorInit,
+            name: Some(actor.name.name.as_str()),
+            span: Some(span),
+        };
+        self.visitor.enter_body(body, Self::context(Some(body)));
+        let bindings =
+            actor
+                .fields
+                .iter()
+                .filter(|f| !f.is_mutable)
+                .map(|field| BindingInfo {
+                    kind: BindingKind::Param,
+                    name: field.name.name.as_str(),
+                    span: field.name_span.clone(),
+                })
+                .chain(actor.init.iter().flat_map(|init| {
+                    params_to_bindings(self.source, Some(&init.span), &init.params)
+                }))
+                .collect();
+        self.push_scope(bindings);
+        for (expr, span) in actor.mailbox_expressions() {
+            self.walk_expr(expr, span, Some(body));
+        }
+        self.pop_scope();
+        self.visitor.leave_body(body, Self::context(Some(body)));
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "item-body dispatch needs exhaustive coverage for walker parity"
@@ -251,6 +283,7 @@ impl<'src, 'ast, V: AstVisitor<'ast>> AstWalker<'src, 'ast, V> {
                 );
             }
             Item::Actor(actor) => {
+                self.walk_mailbox(actor);
                 if let Some(init) = &actor.init {
                     let body_info = BodyInfo {
                         kind: BodyKind::ActorInit,
@@ -341,9 +374,9 @@ impl<'src, 'ast, V: AstVisitor<'ast>> AstWalker<'src, 'ast, V> {
                 };
                 self.visitor
                     .enter_body(body_info, Self::context(Some(body_info)));
-                self.push_scope(Vec::new());
-                if let Some(backoff) = &supervisor.backoff {
-                    self.walk_expr(&backoff.0, &backoff.1, Some(body_info));
+                self.push_scope(params_to_bindings(self.source, body_info.span, &supervisor.params));
+                for policy in supervisor.policy_expressions() {
+                    self.walk_expr(&policy.0, &policy.1, Some(body_info));
                 }
                 for child in &supervisor.children {
                     for arg in child.expressions() {
@@ -419,9 +452,9 @@ impl<'src, 'ast, V: AstVisitor<'ast>> AstWalker<'src, 'ast, V> {
                     span: None,
                 };
                 self.visitor.enter_body(body_info, Self::context(Some(body_info)));
-                self.push_scope(Vec::new());
-                if let Some(backoff) = &supervisor.backoff {
-                    self.walk_expr(&backoff.0, &backoff.1, Some(body_info));
+                self.push_scope(params_to_bindings(self.source, body_info.span, &supervisor.params));
+                for policy in supervisor.policy_expressions() {
+                    self.walk_expr(&policy.0, &policy.1, Some(body_info));
                 }
                 for child in &supervisor.children {
                     for arg in child.expressions() {
@@ -454,6 +487,10 @@ impl<'src, 'ast, V: AstVisitor<'ast>> AstWalker<'src, 'ast, V> {
                 true
             }
             Item::Actor(actor) => {
+                if actor.name == Ident::new(body_name) && actor.mailbox_span.is_some() {
+                    self.walk_mailbox(actor);
+                    return true;
+                }
                 if let Some(recv) = actor.receive_fns.iter().find(|recv| recv.name == Ident::new(body_name)) {
                     let body_info = BodyInfo {
                         kind: BodyKind::ActorReceive,

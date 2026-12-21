@@ -193,8 +193,8 @@ pub unsafe extern "C" fn hew_coro_state_sender(
             out.write(HewSender {
                 stamp: local_sender(),
                 metadata,
-            })
-        };
+            });
+        }
         return;
     };
     let id = state.execution().actor_turn.actor_id();

@@ -1122,7 +1122,7 @@ define_keywords! {
     OneForOne  => "one_for_one" : SupervisorStrategy,
     OneForAll  => "one_for_all" : SupervisorStrategy,
     RestForOne => "rest_for_one" : SupervisorStrategy,
-    SimpleOneForOne => "simple_one_for_one" : SupervisorStrategy,
+    SimpleOneForOne => "simple_one_for_one" : Other,
     With       => "with" : ControlFlow,
     Scope      => "scope" : ControlFlow,
     Fork       => "fork" : Actors,
@@ -1356,8 +1356,14 @@ mod tests {
     }
 
     #[test]
-    fn race_stays_reserved() {
-        assert_eq!(tokens("race"), vec![Token::Race]);
+    fn retired_keywords_stay_reserved_without_advertising_active_syntax() {
+        for (word, token) in [
+            ("race", Token::Race),
+            ("simple_one_for_one", Token::SimpleOneForOne),
+        ] {
+            assert_eq!(token.keyword_category(), Some(KeywordCategory::Other));
+            assert_eq!(tokens(word), [token]);
+        }
     }
 
     #[test]

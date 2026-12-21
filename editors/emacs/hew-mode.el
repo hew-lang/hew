@@ -68,8 +68,8 @@
     "package" "indirect" "enum" "trait" "impl" "type" "extern" "gen"
     "where" "as" "mut" "actor" "fork" "spawn" "receive" "init"
     "move" "supervisor" "child" "restart" "strategy" "reserved" "optional" "deprecated"
-    "machine" "state" "event" "on" "when" "entry" "exit" "dyn"
-    "unsafe" "race" "is")
+    "machine" "state" "event" "on" "when" "entry" "exit" "simple_one_for_one"
+    "dyn" "unsafe" "race" "is")
   "Hew language keywords.")
 
 (defconst hew-builtin-types
@@ -86,8 +86,8 @@
   "Hew built-in traits.")
 
 (defconst hew-constants
-  '("true" "false" "None" "one_for_one" "one_for_all" "rest_for_one" "simple_one_for_one" "permanent"
-    "transient" "temporary" "block" "drop_new" "drop_old" "fail" "coalesce" "fallback")
+  '("true" "false" "None" "one_for_one" "one_for_all" "rest_for_one" "permanent" "transient"
+    "temporary" "block" "drop_new" "drop_old" "fail" "coalesce" "fallback")
   "Hew built-in constants.")
 ;; END GENERATED SYNTAX TABLES
 

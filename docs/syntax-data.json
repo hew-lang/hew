@@ -254,6 +254,7 @@
       "exit"
     ],
     "other": [
+      "simple_one_for_one",
       "dyn",
       "unsafe",
       "race",
@@ -276,8 +277,7 @@
     "supervisor_strategy": [
       "one_for_one",
       "one_for_all",
-      "rest_for_one",
-      "simple_one_for_one"
+      "rest_for_one"
     ],
     "wire": [
       "reserved"

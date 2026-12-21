@@ -40,6 +40,7 @@ function render(node) {
       const item = render(node.content);
       return `${item} { ${item} }`;
     }
+    case 'RESERVED':
     case 'FIELD':
     case 'ALIAS':
     case 'TOKEN':
@@ -61,8 +62,8 @@ const lines = [
   '   Start rule: source_file',
   '',
   '   This view describes the editor grammar, not native execution support.',
-  '   Precedence, lexical priority/adjacency, conflict resolution and tree',
-  '   field/alias annotations remain in the tree-sitter source. Regular',
+  '   Reserved word contexts, precedence, lexical priority/adjacency, conflict',
+  '   resolution and field/alias annotations stay in tree-sitter. Regular',
   '   expressions appear as special sequences. Whitespace concatenates terms.',
   '   Compiler parsing, checking and execution decide valid Hew programs.',
   '*)',

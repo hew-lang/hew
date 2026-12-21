@@ -58,7 +58,6 @@ color brightgreen "\<(actor|fork|spawn|receive|init|move)\>"
 
 # Supervisor configuration
 color brightgreen "\<(supervisor|child|restart|strategy|permanent|transient|temporary|one_for_one|one_for_all|rest_for_one)\>"
-color brightgreen "\<(simple_one_for_one)\>"
 
 # Wire protocol
 color green "\<(reserved|optional|deprecated)\>"
@@ -67,7 +66,7 @@ color green "\<(reserved|optional|deprecated)\>"
 color green "\<(machine|state|event|on|when|entry|exit)\>"
 
 # Other keywords
-color green "\<(dyn|unsafe|race|is)\>"
+color green "\<(simple_one_for_one|dyn|unsafe|race|is)\>"
 
 # Contextual words
 color green "\<(always|backoff|clone|coalesce|completion|emit|emits|fails|fallback|intensity)\>"

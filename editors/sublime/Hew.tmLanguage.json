@@ -298,7 +298,7 @@
         {
           "comment": "Supervisor strategy and overflow policy values",
           "name": "constant.language.strategy.hew",
-          "match": "\\b(one_for_all|one_for_one|permanent|rest_for_one|simple_one_for_one|temporary|transient)\\b"
+          "match": "\\b(one_for_all|one_for_one|permanent|rest_for_one|temporary|transient)\\b"
         },
         {
           "comment": "Wire protocol keywords",
@@ -313,7 +313,7 @@
         {
           "comment": "Other keywords",
           "name": "keyword.other.hew",
-          "match": "\\b(dyn|is|race|unsafe)\\b"
+          "match": "\\b(dyn|is|race|simple_one_for_one|unsafe)\\b"
         },
         {
           "comment": "Boolean literals",

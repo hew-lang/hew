@@ -92,6 +92,9 @@ cleanup() {
     if [ -n "$CHECK_ROOT" ] && [ -d "$CHECK_ROOT" ]; then
         rm -rf "$CHECK_ROOT"
     fi
+    if [ -n "${APP_SNAPSHOT_ROOT:-}" ] && [ -d "$APP_SNAPSHOT_ROOT" ]; then
+        rm -rf "$APP_SNAPSHOT_ROOT"
+    fi
 }
 
 copy_repo_snapshot() {
@@ -161,8 +164,8 @@ compare_files() {
 
 if $CHECK_ONLY; then
     CHECK_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/hew-downstream-sync.XXXXXX")"
-    trap cleanup EXIT
 fi
+trap cleanup EXIT
 
 echo ""
 echo "╔══════════════════════════════════════════════════════╗"
@@ -401,30 +404,58 @@ else
     SKIPPED=$((SKIPPED + 1))
 fi
 
-# 3e. playground apps — copy the generated syntax tables into each app
+# 3e. playground apps — each app's syntax tables follow the Hew version of
+# the compiler engine it bundles (compiler_version in its wasm manifest), so
+# an app on an older engine is compared with that release's tables, not
+# with this tree's. An app on an engine from before the generator existed
+# gets its tables with its next engine sync.
+TREE_VERSION=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).version)' "$REPO_ROOT/docs/syntax-data.json")
+
+APP_SNAPSHOT_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/hew-app-syntax.XXXXXX")"
+
+app_tables_for() {
+    # Prints the directory holding HewSyntax.{kt,swift} for Hew version $1,
+    # or nothing when that release has no app tables.
+    local version=$1
+    if [ "$version" = "$TREE_VERSION" ]; then
+        echo "$DIST_DIR"
+        return
+    fi
+    git -C "$REPO_ROOT" cat-file -e "v$version:tools/downstream/generate-app-syntax.mjs" 2>/dev/null || return 0
+    local snapshot="$APP_SNAPSHOT_ROOT/v$version"
+    mkdir -p "$snapshot"
+    git -C "$REPO_ROOT" archive "v$version" tools/downstream docs/syntax-data.json | tar -x -C "$snapshot"
+    node "$snapshot/tools/downstream/generate-app-syntax.mjs" >/dev/null && echo "$snapshot/dist"
+}
+
 distribute_app_syntax() {
-    local label=$1 app_dir=$2 generated=$3 target=$4
+    local label=$1 app_dir=$2 manifest=$3 generated=$4 target=$5
     next_step "$label (syntax tables)..."
     if [ ! -d "$app_dir" ]; then
         warn "Not found at $app_dir (skipped)"
         SKIPPED=$((SKIPPED + 1))
-    elif [ ! -f "$DIST_DIR/$generated" ]; then
-        warn "dist/$generated not available (skipped)"
+        return
+    fi
+    local pinned tables
+    pinned=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).compiler_version)' "$app_dir/$manifest")
+    tables=$(app_tables_for "$pinned")
+    if [ -z "$tables" ] || [ ! -f "$tables/$generated" ]; then
+        warn "Bundles Hew $pinned, which has no generated tables; they arrive with its engine sync (skipped)"
         SKIPPED=$((SKIPPED + 1))
     elif $CHECK_ONLY; then
-        if cmp -s "$DIST_DIR/$generated" "$app_dir/$target"; then
-            ok "Already in sync"
+        if cmp -s "$tables/$generated" "$app_dir/$target"; then
+            ok "In sync with Hew $pinned"
         else
-            fail "Drift detected in $label $target"
+            fail "Drift detected in $label $target against Hew $pinned"
             DRIFTS=$((DRIFTS + 1))
         fi
     else
-        cp "$DIST_DIR/$generated" "$app_dir/$target"
+        cp "$tables/$generated" "$app_dir/$target"
         cd "$app_dir"
         if file_unchanged "$target"; then
-            ok "Already up to date"
+            ok "Already up to date for Hew $pinned"
         else
-            ok "Updated $target"
+            ok "Updated $target for Hew $pinned"
             UPDATED=$((UPDATED + 1))
             if $COMMIT; then
                 try_commit "$app_dir" "chore(editor): sync syntax tables with compiler syntax data" \
@@ -434,10 +465,10 @@ distribute_app_syntax() {
     fi
 }
 
-distribute_app_syntax hew-app-android "$APP_ANDROID" HewSyntax.kt \
-    app/src/main/java/sh/hew/playground/editor/HewSyntax.kt
-distribute_app_syntax hew-app-ios "$APP_IOS" HewSyntax.swift \
-    HewPlayground/Services/HewSyntax.swift
+distribute_app_syntax hew-app-android "$APP_ANDROID" app/src/main/assets/wasm/wasm_manifest.json \
+    HewSyntax.kt app/src/main/java/sh/hew/playground/editor/HewSyntax.kt
+distribute_app_syntax hew-app-ios "$APP_IOS" HewPlayground/Resources/wasm/wasm_manifest.json \
+    HewSyntax.swift HewPlayground/Services/HewSyntax.swift
 
 # ── Summary ───────────────────────────────────────────────────────────
 echo ""

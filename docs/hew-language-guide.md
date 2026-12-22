@@ -6940,7 +6940,8 @@ before publishing and capture the result. If a predicate traps or exceeds
 its budget, the lookup receives `LookupError.NotFound`. The publisher records
 the name, peer ID and reason in `cluster.snapshot().filter_events` and wakes
 local watchers. Set `HEW_NODE_FILTER_BUDGET_MS` before startup to change
-the default 50 ms budget.
+the default 50 ms budget. The budget covers the predicate call itself, not
+the wait behind another lookup of the same publication.
 
 Each recipient may hold 64 remote grants by default. Set
 `HEW_NODE_GRANT_LIMIT` before startup to change that limit (maximum 255 of

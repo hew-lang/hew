@@ -54,6 +54,12 @@ impl NodeObservation {
     }
 
     #[cfg(test)]
+    pub(crate) fn filter_reasons_for_test(&self) -> Vec<&'static str> {
+        let events = self.filter_events.lock_or_recover();
+        events.iter().map(|event| event.reason).collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn notified_for_test(&self) -> usize {
         self.notified.load(Ordering::Acquire)
     }

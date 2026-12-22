@@ -134,7 +134,7 @@ A Unix socket, loopback address or gateway never grants additional trust.
   is incompatible or the caller has used its entire grant quota. Close
   the publication to revoke its grants. Repointing leaves earlier grants live.
 - **Bound lookup work.** The publisher runs predicates on workers with a
-  50 ms budget by default. Set `HEW_NODE_FILTER_BUDGET_MS` before startup
+  50 ms budget by default, measured from the predicate call. Set `HEW_NODE_FILTER_BUDGET_MS` before startup
   to adjust it. Check `cluster.snapshot().filter_events` for traps and
   overruns. `HEW_NODE_GRANT_LIMIT` caps each recipient across connections
   (default 64, maximum 255 of the node's 256 grants).

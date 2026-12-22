@@ -50,11 +50,11 @@ impl string {
         }
         var start = 0;
         var negative = false;
-        let first = self[0..1];
-        if first == "-" {
+        let first = self[0];
+        if first == '-' {
             negative = true;
             start = 1;
-        } else if first == "+" {
+        } else if first == '+' {
             start = 1;
         }
         if start >= slen {
@@ -68,7 +68,7 @@ impl string {
         let max_last_digit = if negative { 8 } else { 7 };
         var result = 0;
         for i in start..slen {
-            let digit = self[i .. i + 1];
+            let digit = self[i];
             let d = digit_value(digit);
             if d < 0 {
                 return error .Invalid(self);
@@ -117,8 +117,8 @@ fn is_valid_float_literal(s: string) -> bool {
 
 fn float_parse_start(s: string, slen: i64) -> i64 {
     var start = 0;
-    let first = s[0..1];
-    let has_sign = first == "-" || first == "+";
+    let first = s[0];
+    let has_sign = first == '-' || first == '+';
     if has_sign {
         start = 1;
     }
@@ -131,8 +131,8 @@ fn float_parse_start(s: string, slen: i64) -> i64 {
 fn parse_valid_float_literal(s: string) -> f64 {
     let slen = s.len();
     let start = float_parse_start(s, slen);
-    let first = s[0..1];
-    let negative = first == "-";
+    let first = s[0];
+    let negative = first == '-';
     let exponent_index = find_exponent_index(s, start, slen);
     let significand_end = if exponent_index < 0 { slen } else { exponent_index };
     var value = parse_float_significand(s, start, significand_end);
@@ -143,19 +143,19 @@ fn parse_valid_float_literal(s: string) -> f64 {
     if negative { 0.0 - value } else { value }
 }
 
-/// Return the numeric value of a single-character digit string, or `-1` if not a digit.
-fn digit_value(ch: string) -> i64 {
+/// Return the numeric value of a decimal digit, or `-1` if not a digit.
+fn digit_value(ch: char) -> i64 {
     match ch {
-        "0" => 0,
-        "1" => 1,
-        "2" => 2,
-        "3" => 3,
-        "4" => 4,
-        "5" => 5,
-        "6" => 6,
-        "7" => 7,
-        "8" => 8,
-        "9" => 9,
+        '0' => 0,
+        '1' => 1,
+        '2' => 2,
+        '3' => 3,
+        '4' => 4,
+        '5' => 5,
+        '6' => 6,
+        '7' => 7,
+        '8' => 8,
+        '9' => 9,
         _ => -1,
     }
 }
@@ -163,8 +163,8 @@ fn digit_value(ch: string) -> i64 {
 fn find_exponent_index(s: string, start: i64, end: i64) -> i64 {
     var exponent_index = -1;
     for i in start..end {
-        let ch = s[i .. i + 1];
-        let is_exponent = ch == "e" || ch == "E";
+        let ch = s[i];
+        let is_exponent = ch == 'e' || ch == 'E';
         if is_exponent {
             if exponent_index >= 0 {
                 return -2;
@@ -182,8 +182,8 @@ fn is_valid_float_significand(s: string, start: i64, end: i64) -> bool {
     var saw_digit = false;
     var saw_decimal = false;
     for i in start..end {
-        let ch = s[i .. i + 1];
-        let is_decimal = ch == ".";
+        let ch = s[i];
+        let is_decimal = ch == '.';
         if is_decimal {
             if saw_decimal {
                 return false;
@@ -205,8 +205,8 @@ fn is_valid_float_exponent(s: string, start: i64, end: i64) -> bool {
         return false;
     }
     var index = start;
-    let first = s[start .. start + 1];
-    let has_sign = first == "-" || first == "+";
+    let first = s[start];
+    let has_sign = first == '-' || first == '+';
     if has_sign {
         index = start + 1;
     }
@@ -214,7 +214,7 @@ fn is_valid_float_exponent(s: string, start: i64, end: i64) -> bool {
         return false;
     }
     for i in index..end {
-        let digit = s[i .. i + 1];
+        let digit = s[i];
         let value = digit_value(digit);
         if value < 0 {
             return false;
@@ -229,8 +229,8 @@ fn parse_float_significand(s: string, start: i64, end: i64) -> f64 {
     var fraction_scale = 1.0;
     var saw_decimal = false;
     for i in start..end {
-        let ch = s[i .. i + 1];
-        let is_decimal = ch == ".";
+        let ch = s[i];
+        let is_decimal = ch == '.';
         if is_decimal {
             saw_decimal = true;
             continue;
@@ -250,9 +250,9 @@ fn parse_float_significand(s: string, start: i64, end: i64) -> f64 {
 fn parse_float_exponent(s: string, start: i64, end: i64) -> i64 {
     var index = start;
     var negative = false;
-    let first = s[start .. start + 1];
-    let has_negative_sign = first == "-";
-    let has_positive_sign = first == "+";
+    let first = s[start];
+    let has_negative_sign = first == '-';
+    let has_positive_sign = first == '+';
     if has_negative_sign {
         negative = true;
         index = start + 1;
@@ -261,7 +261,7 @@ fn parse_float_exponent(s: string, start: i64, end: i64) -> i64 {
     }
     var exponent = 0;
     for i in index..end {
-        let digit = s[i .. i + 1];
+        let digit = s[i];
         let value = digit_value(digit);
         exponent = exponent * 10 + value;
     }

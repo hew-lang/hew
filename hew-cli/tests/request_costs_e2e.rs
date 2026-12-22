@@ -305,7 +305,7 @@ fn http_routing_stays_within_its_budget() {
             "http_routing",
             747,
             RoundBudget {
-                allocations: [169, 169],
+                allocations: [166, 166],
                 // Includes the formatted appends the counter covers since #4307:
                 // the f-string segments, and the text they move when they grow it.
                 string_bytes: 2030,
@@ -359,7 +359,7 @@ fn query_loop_stays_within_its_budget() {
             "query_loop",
             1324,
             RoundBudget {
-                allocations: [124, 124],
+                allocations: [84, 84],
                 string_bytes: 0,
                 slots: 0,
                 retains: 147,

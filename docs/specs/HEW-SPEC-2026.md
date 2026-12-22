@@ -11562,10 +11562,16 @@ fn main() {
 
 ### Keywords
 
-The keyword set is closed. A word in the reserved list below may not be used
-as an identifier; every other word may. `docs/syntax-data.json` is exported
-from the lexer and is the machine-readable form of this table — the
-downstream highlighters generate from it, not from this section.
+The keyword set is closed. A word in the table below is tokenized as a keyword
+by the lexer: core language keywords may not be used as identifiers, while
+domain-specific keywords (`after`, `init`, `child`, `restart`, `strategy`,
+`permanent`, `transient`, `temporary`, `one_for_one`, `one_for_all`,
+`rest_for_one`, `optional`, `deprecated`, `reserved`, `state`, `event`, `on`,
+`when`, `entry` and `exit`) are accepted in ordinary identifier positions
+where unambiguous. Every other word may be used freely as an identifier.
+`docs/syntax-data.json` is exported from the compiler and is the
+machine-readable form of the active keyword table — downstream highlighters
+generate from it, not from this section.
 
 | Group | Keywords |
 | --- | --- |

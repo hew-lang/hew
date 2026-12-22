@@ -211,9 +211,12 @@ while (i < lines.length) {
     }
   } else {
     // Chunk keywords into lines of reasonable width
-    output.push(formatKeywordLine(paddedPrefix,
-      config.suffix ? [...keep(config.keywords), config.suffix] : keep(config.keywords),
-      maxLineWidth));
+    // Vim applies an option such as `contained` to one command at a time.
+    const suffix = config.suffix ? ` ${config.suffix}` : '';
+    const commands = formatKeywordLine(paddedPrefix, keep(config.keywords), maxLineWidth - suffix.length);
+    for (const command of commands.split('\n')) {
+      output.push(command + suffix);
+    }
   }
 
   // Add extra lines if defined

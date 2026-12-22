@@ -13,6 +13,9 @@ import tempfile
 from run import command
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "proofs"))
+import anchors  # noqa: E402
+
 PROOFS = Path(__file__).resolve().parent
 # name, feature, source, defect, replacement, optional harness filter
 MUTATIONS = [
@@ -2128,47 +2131,20 @@ class Tree:
         return f"{name}: {reason}; see {log}"
 
 
-def stale_anchors():
-    """Every defect whose anchor does not name exactly one site in its source."""
-    stale = []
-    for name, _, filename, before, _, _ in MUTATIONS:
-        path = ROOT / "hew-runtime/src" / filename
-        if not path.is_file():
-            stale.append(f"{name}: {filename} does not exist")
-        elif (matches := path.read_text().count(before)) != 1:
-            stale.append(f"{name}: {matches} matches in {filename} for {before!r}")
-    return stale
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mutation", choices=[mutation[0] for mutation in MUTATIONS])
     parser.add_argument(
         "--feature", choices=sorted({mutation[1] for mutation in MUTATIONS})
     )
-    parser.add_argument(
-        "--anchors-only",
-        action="store_true",
-        help="check that every anchor matches exactly once, and run no proof",
-    )
     # Most checks keep one core busy.
     parser.add_argument(
         "--jobs", type=int, default=min(4, max(1, (os.cpu_count() or 1) // 2))
     )
-    selected = parser.parse_args()
-    if stale := stale_anchors():
-        raise SystemExit(
-            "\n".join(
-                [
-                    f"{len(stale)} of {len(MUTATIONS)} mutation anchors do not match "
-                    "exactly once; re-anchor each to the code that now holds its rule:"
-                ]
-                + stale
-            )
-        )
-    if selected.anchors_only:
-        print(f"All {len(MUTATIONS)} mutation anchors match exactly once")
-        return
+    selected = anchors.parse(
+        parser,
+        [(m[0], ROOT / "hew-runtime/src" / m[2], m[3]) for m in MUTATIONS],
+    )
     mutations = [
         m
         for m in MUTATIONS

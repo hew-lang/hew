@@ -1438,6 +1438,114 @@ mod tests {
         );
     }
 
+    /// Four roles in identity order: an actor, a nested supervisor, then an
+    /// actor set of two. Every spent subset is met by every failed role under
+    /// every strategy, and only the roles still eligible come back.
+    fn check_spent_roles_stay_down(declared: bool) {
+        use super::super::restart_policy::choose_roles;
+        let _runtime = crate::runtime_test_guard();
+        let child = |role_kind, initial_count| HewNativeChildSpec {
+            restart_policy: RESTART_PERMANENT,
+            role_kind,
+            spawn: Some(begin_child),
+            initial_count,
+            unbounded: 0,
+            member_max: if role_kind == ROLE_KIND_SET { 2 } else { 0 },
+            name: ptr::null(),
+            stop_ns: 0,
+            startup_rank: 0,
+            dispatch: None,
+            backoff_initial_ns: 0,
+            backoff_maximum_ns: 0,
+        };
+        let children = [
+            child(ROLE_KIND_ACTOR, 0),
+            child(ROLE_KIND_SUPERVISOR, 0),
+            child(ROLE_KIND_SET, 2),
+        ];
+        // SAFETY: this test owns the supervisor, which never starts a child.
+        let parent = unsafe { hew_supervisor_new(STRATEGY_ONE_FOR_ALL, 3, 5) };
+        // SAFETY: construction succeeded and nothing else frees the supervisor.
+        let sup = unsafe { &*parent };
+        let mut roster = sup.roster.lock_or_recover();
+        let plan = register_native_roster(&sup.book, &mut roster, &children).unwrap();
+        roster.declarations[2].slots.clone_from(&plan[2]);
+        if !declared {
+            // The C registration API leaves no declarations.
+            roster.declarations.clear();
+        }
+        let identity = |slot: usize| roster.child_specs[slot].identity;
+        let roles = [
+            RestartChildRole::Actor(identity(plan[0][0])),
+            RestartChildRole::Supervisor {
+                index: plan[1][0],
+                identity: roster.child_supervisor_specs[plan[1][0]]
+                    .as_ref()
+                    .unwrap()
+                    .identity,
+            },
+            RestartChildRole::Actor(identity(plan[2][0])),
+            RestartChildRole::Actor(identity(plan[2][1])),
+        ];
+        for spent in 0_u32..16 {
+            let is_spent = |position: usize| spent & (1 << position) != 0;
+            roster.child_specs[plan[0][0]].spent = is_spent(0);
+            roster.child_supervisor_specs[plan[1][0]]
+                .as_mut()
+                .unwrap()
+                .spent = is_spent(1);
+            roster.child_specs[plan[2][0]].spent = is_spent(2);
+            roster.child_specs[plan[2][1]].spent = is_spent(3);
+            let declarations = restart::strategy_roles(&roster);
+            let occupied: Vec<_> = restart::strategy_roles(&roster)
+                .into_iter()
+                .filter(|entry| !entry.roles.is_empty())
+                .collect();
+            for strategy in [
+                STRATEGY_ONE_FOR_ONE,
+                STRATEGY_ONE_FOR_ALL,
+                STRATEGY_REST_FOR_ONE,
+            ] {
+                for (failed, &role) in roles.iter().enumerate() {
+                    let alone = strategy == STRATEGY_ONE_FOR_ONE || (declared && failed >= 2);
+                    let expected: Vec<_> = (0..roles.len())
+                        .filter(|&position| !is_spent(failed) && !is_spent(position))
+                        .filter(|&position| match strategy {
+                            _ if alone => position == failed,
+                            STRATEGY_ONE_FOR_ALL => true,
+                            _ => position >= failed,
+                        })
+                        .map(|position| roles[position])
+                        .collect();
+                    let chosen = choose_roles(&declarations, strategy, role);
+                    assert_eq!(
+                        chosen, expected,
+                        "spent {spent:04b}, strategy {strategy}, failed {failed}"
+                    );
+                    assert_eq!(
+                        chosen,
+                        choose_roles(&occupied, strategy, role),
+                        "an empty declaration changed the group: spent {spent:04b}, \
+                         strategy {strategy}, failed {failed}"
+                    );
+                }
+            }
+        }
+        drop(roster);
+        // SAFETY: the supervisor is live and holds no started child.
+        unsafe { hew_supervisor_stop(parent) };
+    }
+
+    #[test]
+    fn spent_supervisor_roles_stay_down_without_declarations() {
+        check_spent_roles_stay_down(false);
+    }
+
+    #[test]
+    fn spent_supervisor_roles_stay_down_under_declarations() {
+        check_spent_roles_stay_down(true);
+    }
+
     fn suspended_start(
         owner: HewLocalPidId,
         waker: &OwnedWaker,

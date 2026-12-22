@@ -45,6 +45,7 @@ pub(super) fn strategy_roles(roster: &SupervisorRoster) -> Vec<restart_policy::D
                 let identity = spec.identity;
                 Some((RestartChildRole::Supervisor { index, identity }, spec.spent))
             });
+    // A spent role leaves an empty declaration, which no strategy selects from.
     let mut roles = actors.chain(supervisors).collect::<Vec<_>>();
     roles.sort_unstable_by_key(|(role, _)| role.identity());
     roles

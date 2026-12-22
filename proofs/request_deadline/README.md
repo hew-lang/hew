@@ -62,7 +62,8 @@ and concrete counterexamples: choosing the later bound, discarding an inherited
 bound, wrapping addition, accepting a negative duration without clamping it,
 returning negative remaining time and expiring strictly after the deadline. Compilation errors
 or a failed solver invocation alone do not count as detecting a defect.
-If a refactor changes a mutation site, the witness script asks for its update.
+`make mutation-anchors-check`, part of `make lint` and of every PR, fails when a
+refactor moves or copies a mutation site, and names the witness to update.
 
 For an implementation refactor, preserve the contracts and rerun the target.
 An intentional change in deadline semantics requires reviewing the affected

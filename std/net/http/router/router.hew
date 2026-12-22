@@ -345,9 +345,9 @@ fn valid_method(method: string) -> bool {
 }
 
 fn has_control(text: string) -> bool {
-    let data = text.to_bytes();
-    for i in 0..data.len() {
-        if data[i] < 32 || data[i] == 127 {
+    for i in 0..text.len() {
+        let ch = text[i];
+        if ch < ' ' || ch == '\x7F' {
             return true;
         }
     }

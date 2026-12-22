@@ -266,6 +266,10 @@ pub fn decode(s: string) -> string fails DecodeError {
 }
 
 fn decode_component(s: string, form: bool) -> string fails DecodeError {
+    // A string is valid UTF-8, so text with nothing to replace is its own result.
+    if !s.contains("%") && !(form && s.contains("+")) {
+        return s;
+    }
     let data = s.to_bytes();
     var out: bytes = bytes.new();
     var i = 0;

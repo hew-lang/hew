@@ -1149,22 +1149,30 @@ fn assert_wasi_shard(shard: usize, shards: usize, level: &str, engine: WasiEngin
             WasiEngine::Host => format!("{} wasm32-wasi side module O{level}", case.id),
         };
         let binary = output_dir.path().join(format!("{}-{level}.wasm", case.id));
-        let mut build = support::hew_command();
-        build.current_dir(repo_root()).args([
-            "build",
-            case.source.to_str().expect("source path"),
-            "--opt-level",
-            level,
-            "--target",
-            "wasm32-wasi",
-            "-o",
-            binary.to_str().expect("binary path"),
-        ]);
-        if engine == WasiEngine::Host {
-            build.arg("--link=dynamic");
+        // CI builds each side module once for Node, Chromium and WebKit.
+        // Keep the test-private path and guest argv[0] identical to a local build.
+        if let (WasiEngine::Host, Some(dir)) = (engine, std::env::var_os("HEW_WASM_HOST_CASES")) {
+            let module = PathBuf::from(dir).join(format!("{}-O{level}.wasm", case.id));
+            fs::copy(&module, &binary)
+                .unwrap_or_else(|error| panic!("copy {}: {error}", module.display()));
+        } else {
+            let mut build = support::hew_command();
+            build.current_dir(repo_root()).args([
+                "build",
+                case.source.to_str().expect("source path"),
+                "--opt-level",
+                level,
+                "--target",
+                "wasm32-wasi",
+                "-o",
+                binary.to_str().expect("binary path"),
+            ]);
+            if engine == WasiEngine::Host {
+                build.arg("--link=dynamic");
+            }
+            let compiled = support::run_bounded_command(build, format!("build {label}"));
+            support::assert_success(&compiled, &format!("build {label}"));
         }
-        let compiled = support::run_bounded_command(build, format!("build {label}"));
-        support::assert_success(&compiled, &format!("build {label}"));
         let mut run = match &runtime {
             Some(runtime) => host_command(runtime),
             None => support::wasmtime::run_command().expect("WASI runner"),

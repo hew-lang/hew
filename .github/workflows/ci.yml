@@ -260,7 +260,9 @@ jobs:
 
       - name: Build compiler, native archive, WASI runtime and xtask once
         run: |
-          make hew-native wasm-runtime-debug xtask-debug
+          make hew-native HOST_BUILD_ARGS="--config .github/ci-compiler.toml"
+          make xtask-debug
+          make wasm-runtime-debug XTASK_BIN=target/debug/xtask
           mkdir -p compiled-hew/debug compiled-hew/wasm32-wasip1/debug
           cp target/debug/hew target/debug/xtask target/debug/libhew_native.a \
             target/debug/libhew_native.so target/debug/libhew_runtime.a compiled-hew/debug/
@@ -633,7 +635,12 @@ jobs:
           path: target/ecosystem
           persist-credentials: false
       - name: Run core acceptance partition
-        run: make -o hew-native core-acceptance CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/4"
+        env:
+          HEW_ACCEPTANCE_TIMINGS: "1"
+        run: |
+          make -s -o hew-native core-acceptance CORE_ACCEPTANCE_ARGS=--list > "$RUNNER_TEMP/cases"
+          cases="$(python3 scripts/ci-shards.py acceptance ${{ matrix.shard }} "$RUNNER_TEMP/cases")"
+          make -o hew-native core-acceptance CORE_ACCEPTANCE_ARGS="$cases"
       - name: Run package integration
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && matrix.shard == 0 }}
         env:
@@ -680,7 +687,7 @@ jobs:
 
   nextest:
     name: Workspace nextest (${{ matrix.shard }}/4)
-    needs: compiled-hew-linux
+    needs: [compiled-hew-linux, wasm-host-cases]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -730,13 +737,27 @@ jobs:
         with:
           name: compiled-hew-linux-${{ github.sha }}
           path: ${{ runner.temp }}/compiled-hew-download
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wasm-host-cases-*-${{ github.sha }}
+          merge-multiple: true
+          path: build/wasm-host-cases
+      # Cargo builds its own target/debug/hew alongside integration binaries.
+      # Install the shared compiler last and reuse nextest's binary inventory
+      # so Cargo cannot replace it before the tests start.
+      - name: Build workspace tests
+        run: make nextest-binaries
       - name: Install compiled Hew artefacts
         id: native_bundle
-        run: bash scripts/ci-install-compiled-hew.sh "${{ runner.temp }}/compiled-hew-download/compiled-hew-linux.tar.gz"
-      # Use the Makefile's hash partitioning. Counting every fourth test
-      # puts all 64 Wasmtime O2 batches on the same runner.
+        run: |
+          bash scripts/ci-install-compiled-hew.sh "${{ runner.temp }}/compiled-hew-download/compiled-hew-linux.tar.gz"
+          # A relocated compiler searches <prefix>/std. Use the same checkout
+          # as the test binaries even when the producer built elsewhere.
+          ln -s ../std target/std
       - name: Run workspace test partition with ratchet accounting
-        run: make -o test-artifacts test NEXTEST_PARTITION="${{ matrix.shard }}/4"
+        env:
+          HEW_WASM_HOST_CASES: ${{ github.workspace }}/build/wasm-host-cases
+        run: make test-weighted NEXTEST_SHARD=${{ matrix.shard }}
       - name: Run C ABI crate tests
         if: ${{ !cancelled() && steps.native_bundle.outcome == 'success' && matrix.shard == 4 }}
         run: make test-cabi
@@ -795,21 +816,48 @@ jobs:
 
   # Compiled programs as browsers run them: side modules linked against the
   # shared runtime module by hew-wasm-host, in Chromium and WebKit.
-  wasm-host:
-    name: Browser host (Chromium, WebKit)
+  wasm-host-cases:
+    name: Build WASI side modules (${{ matrix.shard }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     needs: compiled-hew-linux
-    if: ${{ !cancelled() && needs.compiled-hew-linux.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      XTASK_BIN: ${{ github.workspace }}/target/debug/xtask
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
       - uses: ./.github/actions/setup-ubuntu-dns
-      - name: Set up Python 3.12
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
       - uses: ./.github/actions/setup-llvm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compiled-hew-linux-${{ github.sha }}
+          path: ${{ runner.temp }}/compiled-hew-download
+      - name: Build both optimization levels once for Node and browsers
+        run: |
+          bash scripts/ci-install-compiled-hew.sh "${{ runner.temp }}/compiled-hew-download/compiled-hew-linux.tar.gz"
+          make -o hew-native -o wasm-runtime-debug wasm-host-cases WASM_HOST_CASES_ARGS="--partition ${{ matrix.shard }}/4"
+          mv build/wasm-host-cases/cases.json build/wasm-host-cases/cases-${{ matrix.shard }}.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-host-cases-${{ matrix.shard }}-${{ github.sha }}
+          path: build/wasm-host-cases/
+          retention-days: 1
+          if-no-files-found: error
+
+  wasm-host:
+    name: Browser host (Chromium, WebKit)
+    needs: [compiled-hew-linux, wasm-host-cases]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: target
+      HOST_TRIPLE: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-ubuntu-dns
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -819,17 +867,40 @@ jobs:
         with:
           name: compiled-hew-linux-${{ github.sha }}
           path: ${{ runner.temp }}/compiled-hew-download
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wasm-host-cases-*-${{ github.sha }}
+          merge-multiple: true
+          path: build/wasm-host-cases
       - name: Install compiled Hew artefacts
         run: bash scripts/ci-install-compiled-hew.sh "${{ runner.temp }}/compiled-hew-download/compiled-hew-linux.tar.gz"
       - name: Unit-test the host
         run: make wasm-host-test
-      - name: Install browsers
-        timeout-minutes: 10
+      - name: Select the browser image from the npm lock
+        id: playwright
         run: |
-          npm --prefix hew-wasm-host ci --ignore-scripts
-          npx --prefix hew-wasm-host playwright install --with-deps chromium webkit
+          version="$(node -p "require('./hew-wasm-host/package-lock.json').packages['node_modules/playwright'].version")"
+          tag="v${version}-noble"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "BROWSER_IMAGE=mcr.microsoft.com/playwright:$tag" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: browsers
+        with:
+          path: ${{ runner.temp }}/playwright.tar
+          key: playwright-${{ runner.arch }}-${{ steps.playwright.outputs.tag }}
+      - name: Load browsers and their Ubuntu libraries
+        run: |
+          if [[ "${{ steps.browsers.outputs.cache-hit }}" == true ]]; then
+            docker image load -i "$RUNNER_TEMP/playwright.tar"
+          else
+            docker pull "$BROWSER_IMAGE"
+            docker image save -o "$RUNNER_TEMP/playwright.tar" "$BROWSER_IMAGE"
+          fi
       - name: Run every wasi acceptance case in Chromium and WebKit
-        run: make -o hew-native -o wasm-runtime-debug wasm-host-browser-test WASM_HOST_BROWSERS="chromium webkit"
+        run: |
+          jq -s 'add | sort_by(.id)' build/wasm-host-cases/cases-{0..3}.json > build/wasm-host-cases/cases.json
+          make -o wasm-host-cases wasm-host-browser-test WASM_HOST_BROWSERS="chromium webkit" \
+            WASM_HOST_NODE="docker run --rm --init --shm-size=1g -v ${PWD}:${PWD}:ro -w $PWD $BROWSER_IMAGE node"
 
   sandbox-parity:
     name: Sandbox parity

@@ -5990,7 +5990,7 @@ string, bytes, Vec, HashMap, HashSet, Rc, Weak, Range
 Task, Generator, Stream, Sink
 NodeId, ActorId, Location, NodeConfig, SourceLocation
 ActorError, SendFailure, SendError, Delivery, OnFull, Mailbox, MailboxError
-LinkError, NodeError, LookupError, RegisterError, ScopeFailure
+LinkError, NodeError, LookupError, PublishError, ScopeFailure
 MachineStepError, MachineStepInfo
 CrashInfo, CrashAction, CrashNotification, CrashKind, DeliveryStage, DownTarget
 LinkPartition, MonitorId, DownReason, DownNotification, MonitorRef
@@ -11190,14 +11190,22 @@ let publication = Node.publish("counter", counter, visibility: .Cluster)?;
 publication.close();
 ```
 
-`Node.publish(name, actor: A, visibility: ...)` returns a `Publication<A>`
-resource. The visibility says who may look the name up: this process only
-(local), every admitted member of the cluster, or the members a peer filter
-admits. Publishing works whether or not a node has started; a name published
-before `Node.start` becomes visible to the cluster when the node starts. It
-fails with `RegisterError.InvalidName` for an empty name or one holding a NUL,
-and `RegisterError.Dead` for an actor that has ended. There is no separate
-registration verb.
+`Node.publish(name, actor: A, visibility: ...) -> Result<Publication<A>, PublishError>`
+returns a `Publication<A>` resource on success. The visibility says who may
+look the name up: this process only (local), every admitted member of the
+cluster, or the members a peer filter admits. Publishing works whether or not
+a node has started; a name published before `Node.start` becomes visible to
+the cluster when the node starts. It fails with `PublishError.InvalidName` for
+an empty name or one holding a NUL, and `PublishError.Dead` for an actor that
+has ended. There is no separate registration verb.
+
+Each `Node.publish` call returns an independent lease. Publishing the same
+name again for the same live actor, type and non-filtered visibility (`.Local`
+or `.Cluster`) keeps both independent leases and selects the newest entry for
+future lookups; closing one duplicate lease leaves the name available while
+another lease stays open. Publishing the same name with a different actor, a
+different visibility or `.Filter(...)` replaces the active binding for future
+lookups while existing leases remain live until closed or the actor ends.
 
 `Node.lookup<A>(name) -> Result<A, LookupError>` is the one lookup. It returns
 an ordinary actor value of type `A`, whether the publication is on this node
@@ -11209,7 +11217,10 @@ chose. The registry records `A`'s contract beside the name; a lookup whose
 Instantiations of one generic actor are different types. `A` must be an actor
 type or an interface.
 
-`Visibility.Filter` takes a `fn[nowait, send](PeerInfo) -> bool` predicate.
+`Visibility.Filter` takes a `fn[nowait, send](PeerInfo) -> bool` predicate,
+where `PeerInfo { id: NodeId; region: string; }` carries the requesting peer's
+authenticated node identity and admitted region (`""` when admission metadata
+is absent).
 It runs once per lookup on a bounded admission worker on the publishing
 node. It cannot wait or declare a failure, and every capture must be
 `Send`. Do any waiting before publishing and capture the result.

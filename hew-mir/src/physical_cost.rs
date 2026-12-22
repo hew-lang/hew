@@ -1609,7 +1609,7 @@ impl FunctionCostCtx<'_> {
 
     fn place_binding_name(&self, place: PlaceId) -> Option<String> {
         if let Some(binding) = self.function.binding_rooting(place) {
-            return clean_subject_name(&binding.name);
+            return binding_subject_name(binding);
         }
         let decl = self.function.places.get(place.0 as usize)?;
         if let hew_sir::PlaceOrigin::Aggregate { base, shape, field } = &decl.origin {
@@ -1623,7 +1623,7 @@ impl FunctionCostCtx<'_> {
         if let Some(projection) = self.place_plan.projection(place) {
             if let hew_sir::OwnerRoot::Local(root) = projection.root {
                 if let Some(binding) = self.function.binding_rooting(root) {
-                    return clean_subject_name(&binding.name);
+                    return binding_subject_name(binding);
                 }
             }
         }
@@ -1634,7 +1634,7 @@ impl FunctionCostCtx<'_> {
         let mut visited = BTreeSet::new();
         while visited.insert(value) {
             if let Some(binding) = self.function.binding_naming(value) {
-                return clean_subject_name(&binding.name);
+                return binding_subject_name(binding);
             }
             if let Some(Some(incoming)) = self.forwarded.get(&value) {
                 value = *incoming;
@@ -1662,7 +1662,7 @@ impl FunctionCostCtx<'_> {
                 return false;
             }
             if let Some(binding) = self.function.binding_naming(value) {
-                return binding.name.starts_with("__hew_literal_");
+                return binding.origin == hew_sir::BindingOrigin::LiteralBuilder;
             }
             if let Some(Some(incoming)) = self.forwarded.get(&value) {
                 value = *incoming;
@@ -1679,7 +1679,9 @@ impl FunctionCostCtx<'_> {
                     return self
                         .function
                         .binding_rooting(*place)
-                        .is_some_and(|binding| binding.name.starts_with("__hew_literal_"));
+                        .is_some_and(|binding| {
+                            binding.origin == hew_sir::BindingOrigin::LiteralBuilder
+                        });
                 }
                 _ => return false,
             }
@@ -2271,26 +2273,11 @@ fn describe_clone(
     Ok(Some(result))
 }
 
-fn clean_subject_name(name: &str) -> Option<String> {
-    const SYNTHETIC_PREFIXES: &[&str] = &[
-        "__hew_",
-        "__forelem_",
-        "__payload_",
-        "__destructure_",
-        "__unsupported_",
-        "__chain_value",
-        "__recovery_value",
-        "__try_",
-        "$",
-    ];
-    if name.is_empty()
-        || SYNTHETIC_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-    {
+fn binding_subject_name(binding: &hew_sir::Binding) -> Option<String> {
+    if binding.origin != hew_sir::BindingOrigin::Authored || binding.name.is_empty() {
         None
     } else {
-        Some(name.to_string())
+        Some(binding.name.clone())
     }
 }
 

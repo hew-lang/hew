@@ -1779,6 +1779,7 @@ impl Builder<'_, '_> {
             mutable: false,
             span: argument.span.clone(),
             is_consume,
+            origin: hew_hir::BindingOrigin::Synthetic,
         })
     }
 
@@ -2019,6 +2020,7 @@ impl Builder<'_, '_> {
                 span: binding.span.clone(),
                 mutable: field.mutable || descriptor.init == Some(self.callable.id),
                 target: BindingTarget::Place(place),
+                origin: binding.origin,
             });
             self.binding_declarations.insert(binding.id, declaration);
             // The actor owns these seats beyond this body's lexical scope.

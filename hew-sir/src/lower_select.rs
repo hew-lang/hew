@@ -427,6 +427,7 @@ impl Builder<'_, '_> {
                             mutable: false,
                             span: arm.body.span.clone(),
                             is_consume: false,
+                            origin: hew_hir::BindingOrigin::Authored,
                         },
                         value,
                     )?;

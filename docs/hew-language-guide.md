@@ -5888,9 +5888,12 @@ and resource close chosen by the compiler for each source line:
   objects, and descriptor-backed `Vec`/`HashMap`/`HashSet`/`[T; N]` values),
   field-by-field structural copy (`structural_copy`), element copy
   (`element_copy` — collection slices, vector appends, map/set projections and
-  owned-element cursors), deep copy (`deep_copy` — `bytes` or `string`
-  concatenation and encoding clones), authored `impl Clone` (`user_clone`) and
-  conditional CoW detach on write (`conditional_detach`).
+  owned-element cursors), deep copy (`deep_copy` — `bytes` concatenation,
+  literal-prefix `string` concatenation such as `"a" + x`, and encoding
+  clones), authored `impl Clone` (`user_clone`) and conditional CoW detach on
+  write (`conditional_detach` — including variable-prefix `string`
+  concatenation such as `x + "!"`, paired with a `retain` when `x` stays
+  live).
 - **Close kinds:** lexical scope exit (`scope_exit_close`), early return or
   `?` propagation (`early_return_close`), overwriting an occupied binding
   (`replacement_close`), temporary or losing `select` arm close

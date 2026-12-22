@@ -645,6 +645,8 @@ pub enum BindingTarget {
 /// later alias vanished. The function carries the bindings in source order, and
 /// a value's user-facing name is its most recent binding
 /// ([`crate::SemFunction::binding_naming`]).
+pub use hew_hir::BindingOrigin;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
     pub id: BindingId,
@@ -652,6 +654,7 @@ pub struct Binding {
     pub span: Span,
     pub mutable: bool,
     pub target: BindingTarget,
+    pub origin: BindingOrigin,
 }
 
 /// The element type of an exact `Stream<T>`.

@@ -78,6 +78,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                         span: param.span.clone(),
                         mutable: param.mutable,
                         target: crate::BindingTarget::Value(value),
+                        origin: param.origin,
                     },
                 ))
             })
@@ -311,6 +312,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 span: expression.span.clone(),
                 mutable: capture.access == hew_types::ClosureCaptureAccess::Var,
                 target: crate::BindingTarget::Place(place),
+                origin: crate::BindingOrigin::Authored,
             });
             let declaration = self.source_bindings.len() - 1;
             self.binding_declarations
@@ -1118,6 +1120,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             span: source.span,
             mutable: source.mutable,
             target: crate::BindingTarget::Value(value),
+            origin: source.origin,
         });
         Ok(())
     }
@@ -1173,6 +1176,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             span: binding.span.clone(),
             mutable: binding.mutable,
             target,
+            origin: binding.origin,
         });
         self.binding_declarations.insert(binding.id, declaration);
         self.bindings.insert(binding.id, target);

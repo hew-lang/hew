@@ -62,6 +62,7 @@ impl LowerCtx<'_> {
             mutable: true,
             span: value.span.clone(),
             is_consume: consume,
+            origin: crate::BindingOrigin::Synthetic,
         };
         statements.push(HirStmt {
             node: self.ids.node(),

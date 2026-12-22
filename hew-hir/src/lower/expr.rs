@@ -840,6 +840,7 @@ impl LowerCtx<'_> {
                     mutable: false,
                     span: span.clone(),
                     is_consume: false,
+                    origin: crate::BindingOrigin::Synthetic,
                 };
                 let previous = self.metadata_snapshot.replace(snapshot.id);
                 let close = self.block_close_span(&span, body);

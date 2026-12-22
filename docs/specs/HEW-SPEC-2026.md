@@ -11078,11 +11078,14 @@ wait, copy (`bit_copy`, `retain`, `structural_copy`, `element_copy`,
 `deep_copy`, `user_clone`, `conditional_detach`) and resource close
 (`scope_exit_close`, `early_return_close`, `replacement_close`,
 `temporary_close`, `explicit_close`, `abandon_close`, `exceptional_close`)
-projected from verified SIR without invoking LLVM. Adding `--format json`
-emits the `{ "events": [...], "diagnostics": [...] }` JSON envelope on both
-success and failure. `hew lsp` caches the same report to display cost details
-on hover and opt-in inline hints controlled by the boolean setting
-`hew.inlayHints.costs` (default `false`).
+projected from verified SIR without invoking LLVM. Concatenation reports what
+codegen emits: `bytes` concatenation and literal-prefix `string` concatenation
+(`"a" + x`) report `deep_copy`, whereas variable-prefix `string` concatenation
+(`x + "!"`) reports `conditional_detach` (with a `retain` when `x` stays live).
+Adding `--format json` emits the `{ "events": [...], "diagnostics": [...] }`
+JSON envelope on both success and failure. `hew lsp` caches the same report to
+display cost details on hover and opt-in inline hints controlled by the boolean
+setting `hew.inlayHints.costs` (default `false`).
 
 > Tooling contracts are described in [observability](../observe.md),
 > [troubleshooting](../troubleshooting.md), the

@@ -677,7 +677,13 @@ impl Builder<'_, '_> {
         } = &arm.predicate
         {
             let value = self.whole_scrutinee_value(plan, variant, fields, rebuilt)?;
-            self.bind_selected_value(*binding_id, name, value, arm.span.clone())?;
+            self.bind_selected_value(
+                *binding_id,
+                name,
+                value,
+                arm.span.clone(),
+                crate::BindingOrigin::Authored,
+            )?;
         }
         for predicate in &arm.payload_predicates {
             for condition in self.lower_payload_literal_test(fields, predicate)? {
@@ -1780,7 +1786,13 @@ impl Builder<'_, '_> {
                 .into());
             }
             let value = field.value;
-            self.bind_selected_value(binding.binding, &binding.name, value, span.clone())?;
+            self.bind_selected_value(
+                binding.binding,
+                &binding.name,
+                value,
+                span.clone(),
+                binding.origin,
+            )?;
         }
         Ok(())
     }
@@ -1848,6 +1860,7 @@ impl Builder<'_, '_> {
                             })?,
                             name: binding.name.clone(),
                             ty: binding.ty.clone(),
+                            origin: binding.origin,
                         }],
                         &projected,
                         &binding.span,

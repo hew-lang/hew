@@ -36,7 +36,7 @@ pub use monomorph::{
     synthetic_cursor_layout_key,
 };
 pub use node::{
-    ExternProvenance, HirActorDecl, HirActorInit, HirActorMethod, HirActorReceiveFn,
+    BindingOrigin, ExternProvenance, HirActorDecl, HirActorInit, HirActorMethod, HirActorReceiveFn,
     HirActorStateGuard, HirBinaryResult, HirBinaryStep, HirBinding, HirBlock, HirCaptureKind,
     HirClosureCapture, HirCompoundOp, HirConst, HirDestructureField, HirDestructureSelector,
     HirExpr, HirExprKind, HirExternFn, HirField, HirFn, HirGenCapture, HirInterpolationSegment,

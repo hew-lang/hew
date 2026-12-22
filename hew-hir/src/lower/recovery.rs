@@ -504,6 +504,7 @@ impl LowerCtx<'_> {
                     field_idx: 0,
                     name: "__chain_value".into(),
                     ty: payload,
+                    origin: crate::BindingOrigin::Synthetic,
                 }],
                 payload_predicates: Vec::new(),
                 payload_variant_predicates: Vec::new(),
@@ -591,6 +592,7 @@ impl LowerCtx<'_> {
                 field_idx: 0,
                 name: binding.name.clone(),
                 ty: error_ty,
+                origin: binding.origin,
             }]
         } else {
             Vec::new()
@@ -607,6 +609,7 @@ impl LowerCtx<'_> {
                     field_idx: 0,
                     name: "__recovery_value".to_string(),
                     ty: payload.clone(),
+                    origin: crate::BindingOrigin::Synthetic,
                 }],
                 payload_predicates: Vec::new(),
                 payload_variant_predicates: Vec::new(),
@@ -779,6 +782,7 @@ impl LowerCtx<'_> {
                     field_idx: 0,
                     name: ok_name.to_string(),
                     ty: ok_ty.clone(),
+                    origin: crate::BindingOrigin::Synthetic,
                 }],
                 payload_predicates: Vec::new(),
                 payload_variant_predicates: Vec::new(),
@@ -797,6 +801,7 @@ impl LowerCtx<'_> {
                     field_idx: 0,
                     name: err_name.to_string(),
                     ty: err_ty,
+                    origin: crate::BindingOrigin::Synthetic,
                 }],
                 payload_predicates: Vec::new(),
                 payload_variant_predicates: Vec::new(),
@@ -851,6 +856,7 @@ impl LowerCtx<'_> {
                     field_idx: 0,
                     name: some_name.to_string(),
                     ty: some_ty.clone(),
+                    origin: crate::BindingOrigin::Synthetic,
                 }],
                 payload_predicates: Vec::new(),
                 payload_variant_predicates: Vec::new(),

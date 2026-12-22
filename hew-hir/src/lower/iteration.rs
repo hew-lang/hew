@@ -857,6 +857,7 @@ impl LowerCtx<'_> {
             field_idx: 0,
             name: var_name.clone(),
             ty: elem_ty.clone(),
+            origin: loop_binding.origin,
         };
         let mut body_prelude = Vec::new();
         if let Some(destructure_pattern) = &destructure_pattern {

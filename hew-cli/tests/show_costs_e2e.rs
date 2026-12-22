@@ -5,7 +5,7 @@ mod support;
 use std::process::Command;
 
 use serde_json::Value;
-use support::{describe_output, hew_binary, strip_ansi};
+use support::{describe_output, hew_binary, require_codegen, strip_ansi};
 
 fn write_fixture(name: &str, content: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = support::tempdir();
@@ -361,9 +361,38 @@ fn main() {
     assert!(diags2.iter().any(|d| d["code"] == "E_OWN_CONSUME_BORROWED"));
 }
 
-/// Extract `call` / `invoke` instructions inside `define ... { ... }` bodies
-/// of emitted LLVM IR so `declare` prototypes cannot satisfy call checks.
-fn llvm_defined_call_instructions(ir: &str) -> Vec<&str> {
+/// Parse `!N = !DILocation(line: L, ...)` metadata from LLVM IR and extract
+/// `(resolved_line, instruction)` pairs for every `call` / `invoke` inside a
+/// `define ... { ... }` body. Matching each check against the exact `DILocation`
+/// line prevents `declare` prototypes, glue functions (`hew.val.clone.*`), or
+/// calls on sibling lines from satisfying a check.
+fn llvm_defined_calls_with_lines(ir: &str) -> Vec<(Option<usize>, &str)> {
+    let mut dbg_lines = std::collections::HashMap::<u32, usize>::new();
+    for line in ir.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix('!') else {
+            continue;
+        };
+        let Some((id_str, rhs)) = rest.split_once(" = ") else {
+            continue;
+        };
+        let Ok(id) = id_str.parse::<u32>() else {
+            continue;
+        };
+        let rhs = rhs.strip_prefix("distinct ").unwrap_or(rhs);
+        if let Some(after_loc) = rhs.strip_prefix("!DILocation(") {
+            if let Some(after_line) = after_loc.strip_prefix("line: ") {
+                let digits: String = after_line
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                if let Ok(line_no) = digits.parse::<usize>() {
+                    dbg_lines.insert(id, line_no);
+                }
+            }
+        }
+    }
+
     let mut calls = Vec::new();
     let mut in_define = false;
     for line in ir.lines() {
@@ -378,11 +407,24 @@ fn llvm_defined_call_instructions(ir: &str) -> Vec<&str> {
                 continue;
             }
             if trimmed.contains("call ") || trimmed.contains("invoke ") {
-                calls.push(trimmed);
+                let dbg_line = trimmed.split(", !dbg !").nth(1).and_then(|after| {
+                    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+                    digits
+                        .parse::<u32>()
+                        .ok()
+                        .and_then(|id| dbg_lines.get(&id).copied())
+                });
+                calls.push((dbg_line, trimmed));
             }
         }
     }
     calls
+}
+
+fn has_ir_call_at_line(calls: &[(Option<usize>, &str)], line: usize, needle: &str) -> bool {
+    calls
+        .iter()
+        .any(|(dbg_line, call)| *dbg_line == Some(line) && call.contains(needle))
 }
 
 fn line_of(source: &str, needle: &str) -> usize {
@@ -409,8 +451,18 @@ struct IrCostCheck {
 )]
 fn show_costs_classifications_match_emitted_llvm_ir() {
     assert!(
-        llvm_defined_call_instructions("declare ptr @hew_vec_clone_owned(ptr)\n").is_empty(),
+        llvm_defined_calls_with_lines("declare ptr @hew_vec_clone_owned(ptr)\n").is_empty(),
         "declare lines must never satisfy defined call checks"
+    );
+    assert!(
+        !has_ir_call_at_line(
+            &llvm_defined_calls_with_lines(
+                "define internal void @hew.val.clone.arr() {\n  call ptr @hew_array_clone(ptr null)\n}\n"
+            ),
+            10,
+            "@hew_array_clone("
+        ),
+        "glue calls without a matching !dbg DILocation must never satisfy a line check"
     );
 
     let source = "\
@@ -482,6 +534,7 @@ fn main() {
     println(m[\"a\"]);
     let _ = m.get(\"a\");
     let s1 = \"hello\";
+    let s0 = \"hi\" + s1;
     let s2 = s1 + \"!\";
     let b1: bytes = b\"ab\";
     let b2 = b1 + b\"cd\";
@@ -498,7 +551,7 @@ fn main() {
     }
     let c = spawn C { a: spawn A, b: spawn A };
     let _ = c.pick(1);
-    println(m2.len() + ks.len() + set2.len() + v2.len() + dst.len() + sl.len() + arr2.len() + nums[0] + nums2[0] + s2.len() + b2.len() + b0.len() + rl.id + q.x + r.x + p.x);
+    println(m2.len() + ks.len() + set2.len() + v2.len() + dst.len() + sl.len() + arr2.len() + nums[0] + nums2[0] + s1.len() + s0.len() + s2.len() + b2.len() + b0.len() + rl.id + q.x + r.x + p.x);
 }
 ";
     let (dir, path) = write_fixture("cost_vs_ir.hew", source);
@@ -517,11 +570,12 @@ fn main() {
     let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&cost_out.stdout)).unwrap();
     let events = parsed["events"].as_array().expect("events array");
 
-    // 2. Emit LLVM IR without linking (`--emit-obj --emit-llvm`).
+    // 2. Emit LLVM IR with debug locations (`-g --emit-obj --emit-llvm`).
     let obj_path = dir.path().join("cost_vs_ir.o");
     let ir_out = Command::new(hew_binary())
         .args([
             "build",
+            "-g",
             "--emit-obj",
             "--emit-llvm",
             "-o",
@@ -529,15 +583,15 @@ fn main() {
             path_str,
         ])
         .output()
-        .expect("hew build --emit-obj --emit-llvm must run");
+        .expect("hew build -g --emit-obj --emit-llvm must run");
     assert!(
         ir_out.status.success(),
-        "hew build --emit-obj --emit-llvm failed:\n{}",
+        "hew build -g --emit-obj --emit-llvm failed:\n{}",
         describe_output(&ir_out)
     );
     let ir = std::fs::read_to_string(dir.path().join("cost_vs_ir.ll"))
         .expect("emitted LLVM IR file must exist");
-    let ir_calls = llvm_defined_call_instructions(&ir);
+    let ir_calls = llvm_defined_calls_with_lines(&ir);
 
     // 3. Cross-check each site-specific cost event directly against actual
     //    `call` / `invoke` instructions inside defined LLVM IR bodies.
@@ -650,7 +704,23 @@ fn main() {
             conditional: false,
             ir_needle: "@hew_hashmap_keys_layout_checked(",
         },
-        // String append detach, bytes concat deep copy, and conditional bytes slice retain
+        // Literal-prefix string concat -> deep_copy; variable-prefix -> retain + conditional_detach
+        IrCostCheck {
+            snippet: "let s0 = \"hi\" + s1;",
+            action: "deep_copy",
+            subject: None,
+            ty: "string",
+            conditional: false,
+            ir_needle: "@hew_string_concat(",
+        },
+        IrCostCheck {
+            snippet: "let s2 = s1 + \"!\";",
+            action: "retain",
+            subject: Some("s1"),
+            ty: "string",
+            conditional: false,
+            ir_needle: "@hew_string_clone(",
+        },
         IrCostCheck {
             snippet: "let s2 = s1 + \"!\";",
             action: "conditional_detach",
@@ -715,7 +785,7 @@ fn main() {
             subject: None,
             ty: "Generator<i64, ()>",
             conditional: false,
-            ir_needle: "@hew_checked_generator_free(",
+            ir_needle: "@\"__hew_release_Resource(",
         },
         IrCostCheck {
             snippet: "r from a.f(1)",
@@ -723,17 +793,36 @@ fn main() {
             subject: Some("a.f"),
             ty: "ActorCall",
             conditional: true,
-            ir_needle: "@hew_actor_call_free(",
+            ir_needle: "@__hew_release_handle_actor_call(",
         },
     ];
+
+    // Confirm the release helpers invoked at those lines actually call the
+    // underlying generator and actor-call free functions in defined bodies.
+    assert!(
+        ir_calls
+            .iter()
+            .any(|(_, call)| call.contains("@hew_checked_generator_free(")),
+        "expected release helper to call @hew_checked_generator_free("
+    );
+    assert!(
+        ir_calls
+            .iter()
+            .any(|(_, call)| call.contains("@hew_actor_call_free(")),
+        "expected release helper to call @hew_actor_call_free("
+    );
 
     for check in &checks {
         let expected_line = line_of(source, check.snippet);
         assert!(
-            ir_calls.iter().any(|call| call.contains(check.ir_needle)),
-            "expected a `call`/`invoke` inside an LLVM `define` body containing `{}` for `{}`",
+            has_ir_call_at_line(&ir_calls, expected_line, check.ir_needle),
+            "expected a `call`/`invoke` at !dbg line {expected_line} containing `{}` for `{}`\nmatching calls in module: {:?}",
             check.ir_needle,
-            check.snippet
+            check.snippet,
+            ir_calls
+                .iter()
+                .filter(|(_, call)| call.contains(check.ir_needle))
+                .collect::<Vec<_>>()
         );
         assert!(
             events.iter().any(|e| {
@@ -752,6 +841,29 @@ fn main() {
             check.conditional
         );
     }
+
+    // Negative controls: dropping calls at one line must fail that line even
+    // when sibling lines or glue functions call the exact same symbol.
+    let arr2_line = line_of(source, "let arr2 = arr;");
+    let without_arr2: Vec<_> = ir_calls
+        .iter()
+        .copied()
+        .filter(|(line, _)| *line != Some(arr2_line))
+        .collect();
+    assert!(
+        !has_ir_call_at_line(&without_arr2, arr2_line, "@hew_array_clone("),
+        "sibling nums2 or glue functions must not satisfy arr2's line check"
+    );
+    let v0_line = line_of(source, "println(v[0]);");
+    let without_v0: Vec<_> = ir_calls
+        .iter()
+        .copied()
+        .filter(|(line, _)| *line != Some(v0_line))
+        .collect();
+    assert!(
+        !has_ir_call_at_line(&without_v0, v0_line, "@hew_vec_get_clone_managed("),
+        "sibling arr[0] must not satisfy v[0]'s line check"
+    );
 
     // Verify no collection clone is falsely reported as element_copy when
     // codegen only emits retain calls.
@@ -1093,4 +1205,140 @@ fn main() {
             "JSON events leaked internal subject `{needle}`:\n{events:#?}"
         );
     }
+}
+
+#[test]
+fn show_costs_user_binding_with_internal_prefix_keeps_real_events() {
+    let source = "\
+fn main() {
+    var __hew_literal_v: Vec<string> = [];
+    let w = __hew_literal_v.clone();
+    __hew_literal_v.push(\"z\");
+    println(w.len() + __hew_literal_v.len());
+}
+";
+    let (_dir, path) = write_fixture("user_internal_prefix.hew", source);
+    let path_str = path.to_str().unwrap();
+
+    let json_out = Command::new(hew_binary())
+        .args(["check", "--show-costs", "--format", "json", path_str])
+        .output()
+        .expect("hew check --show-costs --format json must run");
+    assert!(
+        json_out.status.success(),
+        "hew check --show-costs --format json failed:\n{}",
+        describe_output(&json_out)
+    );
+    let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&json_out.stdout)).unwrap();
+    let events = parsed["events"].as_array().expect("events array");
+
+    let clone_line = line_of(source, "let w = __hew_literal_v.clone();");
+    let push_line = line_of(source, "__hew_literal_v.push(\"z\");");
+    assert!(
+        events.iter().any(|e| {
+            e["generated"] == false
+                && e["action"] == "retain"
+                && e["subject"] == "__hew_literal_v"
+                && e["type"] == "Vec<string>"
+                && e["span"]["start_line"] == clone_line
+        }),
+        "authored `__hew_literal_v` retain must preserve subject and event:\n{events:#?}"
+    );
+    assert!(
+        events.iter().any(|e| {
+            e["generated"] == false
+                && e["action"] == "conditional_detach"
+                && e["subject"] == "__hew_literal_v"
+                && e["type"] == "Vec<string>"
+                && e["conditional"] == true
+                && e["span"]["start_line"] == push_line
+        }),
+        "authored `__hew_literal_v.push(...)` must not drop its real conditional_detach:\n{events:#?}"
+    );
+}
+
+#[test]
+fn ask_quota_refusal_reports_call_expression_location() {
+    require_codegen();
+    let source = "\
+actor Sink {
+    receive fn take(a: i64, b: i64, c: i64) -> i64 {
+        a + b + c
+    }
+}
+
+#[max_heap(16)]
+actor Caller {
+    let sink: Sink;
+    receive fn send_large() -> i64 {
+        let result = sink
+            .take(
+                1,
+                2,
+                3,
+            );
+        match result {
+            .Ok(n) => n,
+            .Err(_) => -1,
+        }
+    }
+}
+
+fn main() {
+    let sink = spawn Sink;
+    let caller = spawn Caller { sink: sink };
+    match caller.send_large() {
+        .Err(.Trapped(info)) => {
+            assert(match info.trap { .Some(.HeapExceeded) => true, _ => false });
+            match info.site {
+                .Some(site) => println(f\"loc:{site.line}:{site.column}\"),
+                .None => println(\"loc:none\"),
+            }
+        }
+        _ => panic(\"expected heap quota refusal\"),
+    }
+}
+";
+    let (dir, path) = write_fixture("ask_quota_loc.hew", source);
+    let bin_path = hew_testutil::compiled_binary_path(dir.path(), "ask_quota_loc");
+    let build_out = Command::new(hew_binary())
+        .args([
+            "build",
+            "-g",
+            "-o",
+            bin_path.to_str().unwrap(),
+            path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("hew build -g must run");
+    assert!(
+        build_out.status.success(),
+        "hew build -g failed:\n{}",
+        describe_output(&build_out)
+    );
+    let run_out = Command::new(&bin_path)
+        .output()
+        .expect("compiled ask_quota_loc binary must run");
+    assert_eq!(
+        run_out.status.code(),
+        Some(1),
+        "unrecovered actor heap quota refusal should exit 1:\n{}",
+        describe_output(&run_out)
+    );
+    let stdout = String::from_utf8_lossy(&run_out.stdout);
+    let stderr = String::from_utf8_lossy(&run_out.stderr);
+    let call_line = line_of(source, "let result = sink");
+    let arg_line = line_of(source, "                3,");
+    assert!(
+        stdout.contains(&format!("loc:{call_line}:")),
+        "ask quota refusal must report the call expression line ({call_line}), not the argument line ({arg_line}); got:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains(&format!("loc:{arg_line}:")),
+        "ask quota refusal must not report the argument line ({arg_line}); got:\n{stdout}"
+    );
+    assert!(
+        stderr.contains(&format!("ask_quota_loc.hew:{call_line}:")),
+        "runtime diagnostic must also point at the call expression line ({call_line}); got:\n{stderr}"
+    );
 }

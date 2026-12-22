@@ -307,7 +307,7 @@ impl LowerCtx<'_> {
         let scope = self.ids.scope();
         self.push_scope();
         let name = format!("__hew_literal_{}", self.ids.binding().0);
-        let binding = self.bind(name.clone(), ty.clone(), true, span.clone());
+        let binding = self.bind_literal_builder(name.clone(), ty.clone(), true, span.clone());
         let id = binding.id;
         let mut statements = vec![HirStmt {
             node: self.ids.node(),

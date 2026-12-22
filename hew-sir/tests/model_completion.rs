@@ -46,6 +46,7 @@ fn two_aliases_can_target_one_value() {
                 span: 1..7,
                 mutable: false,
                 target: BindingTarget::Value(value),
+                origin: hew_sir::BindingOrigin::Authored,
             },
             Binding {
                 id: BindingId(1),
@@ -53,6 +54,7 @@ fn two_aliases_can_target_one_value() {
                 span: 9..14,
                 mutable: false,
                 target: BindingTarget::Value(value),
+                origin: hew_sir::BindingOrigin::Authored,
             },
         ],
         Vec::new(),
@@ -88,6 +90,7 @@ fn mutable_source_binding_can_target_a_place() {
             span: 4..11,
             mutable: true,
             target: BindingTarget::Place(place),
+            origin: hew_sir::BindingOrigin::Authored,
         }],
         vec![PlaceDecl {
             id: place,

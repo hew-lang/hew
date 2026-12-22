@@ -875,6 +875,7 @@ impl Builder<'_, '_> {
         name: &str,
         value: ValueId,
         span: Range<usize>,
+        origin: crate::BindingOrigin,
     ) -> Result<(), SirLoweringError> {
         // Candidate names refer to the projected owner until every predicate
         // and guard has passed. A failed candidate must leave it available.
@@ -889,6 +890,7 @@ impl Builder<'_, '_> {
             span,
             mutable: false,
             target,
+            origin,
         });
         self.binding_declarations.insert(binding, declaration);
         self.bindings.insert(binding, target);

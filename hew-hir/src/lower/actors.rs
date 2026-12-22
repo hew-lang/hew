@@ -134,6 +134,7 @@ impl LowerCtx<'_> {
             mutable: false,
             span: span.clone(),
             is_consume: true,
+            origin: crate::BindingOrigin::Synthetic,
         };
         let startup_order = self
             .supervisor_startup_order

@@ -2,7 +2,7 @@ actor Gate {
     mailbox 2;
 
     fn no_parking() {
-        mailbox.set_waiters(0);
+        Mailbox.set_waiters(0).expect("resize");
     }
 
     receive fn resize(n: i64) {
@@ -11,11 +11,11 @@ actor Gate {
         inbox.record(1).expect("first");
         inbox.record(2).expect("second");
         assert(shed(inbox.record(9)).expect("cannot park") == Delivery.Discarded);
-        mailbox.set_capacity(n);
+        Mailbox.set_capacity(n).expect("resize");
         match inbox.record(3) {
             .Err(ActorError.Rejected(failure)) => {
                 assert(failure.reason == SendError.Full);
-                mailbox.set_capacity(3);
+                Mailbox.set_capacity(3).expect("resize");
                 failure.message.retry().expect("retry after raising capacity");
             }
             _ => panic("a lowered queue bound must refuse new work"),

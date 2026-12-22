@@ -8,7 +8,7 @@ enum Reply { Ready; Value { label: string; count: i64; } Failed(string); }
 actor Counter {
     var count: i64 = 0;
     let label: string = "counter";
-    mailbox 64 overflow drop_new;
+    mailbox { capacity: 64; overflow: drop_new; }
     receive fn bump() { count += 1; }
 }
 machine Flow {
@@ -115,10 +115,13 @@ fn mailbox_preserves_written_bounds_and_policy() {
         "",
         "mailbox unbounded;",
         "mailbox 256;",
-        "mailbox 256 waiters 32;",
-        "mailbox 256 waiters 32 overflow block;",
-        "mailbox 1 waiters 0 overflow coalesce(id) fallback fail;",
-        "mailbox 2147483647 waiters 2147483647;",
+        "mailbox { capacity: 256; }",
+        "mailbox burst + 1;",
+        "mailbox { capacity: queue; waiters: burst * 2; }",
+        "mailbox { capacity: 256; waiters: 32; }",
+        "mailbox { capacity: 256; waiters: 32; overflow: block; }",
+        "mailbox { capacity: 1; waiters: 0; overflow: coalesce(id); fallback: fail; }",
+        "mailbox { capacity: 2147483647; waiters: 2147483647; }",
     ] {
         let source = format!("actor A {{ {clause} receive fn run(id: i64) {{ let unbounded = id; let waiters = unbounded; }} }}");
         let parsed = parse(&source);
@@ -157,12 +160,9 @@ fn mailbox_rejects_duplicate_or_invalid_bounds() {
         ("-1", "capacity"),
         ("2147483648", "capacity"),
         ("4294967296", "capacity"),
-        ("1 waiters", "waiter"),
-        ("1 waiters -1", "waiter"),
-        ("1 waiters 2147483648", "waiter"),
-        ("unbounded overflow fail", "unbounded"),
-        ("unbounded waiters 0", "unbounded"),
-        ("1 overflow", "overflow"),
+        ("1 waiters 0", "block"),
+        ("unbounded overflow fail", "block"),
+        ("1 overflow fail", "block"),
     ] {
         let parsed = parse(&format!("actor A {{ mailbox {clause}; }}"));
         assert!(
@@ -174,4 +174,63 @@ fn mailbox_rejects_duplicate_or_invalid_bounds() {
             parsed.errors
         );
     }
+}
+
+#[test]
+fn mailbox_fields_are_keyed_and_order_independent() {
+    let source =
+        "actor A { mailbox { fallback: fail; waiters: 0; overflow: coalesce(id); capacity: 2; } }";
+    let parsed = parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    assert!(format_source(source, &parsed.program)
+        .contains("mailbox { fallback: fail; waiters: 0; overflow: coalesce(id); capacity: 2; }"));
+    for clause in [
+        "{}",
+        "{ capacity: 1; };",
+        "{ capacity: 1 }",
+        "{ capacity: 1; capacity: 2; }",
+        "{ capacity: 1; waiters: 2; waiters: 1; }",
+        "{ capacity: 1; overflow: fail; overflow: block; }",
+        "{ capacity: 1; overflow: coalesce(id); fallback: fail; fallback: fail; }",
+        "{ capacity: 1; waiters: -1; }",
+        "{ capacity: 1; waiters: 2147483648; }",
+        "{ capacity: 1; limit: 3; }",
+        "{ capacity: 1; overflow: block; fallback: drop_new; }",
+    ] {
+        let parsed = parse(&format!("actor A {{ mailbox {clause} }}"));
+        assert!(
+            parsed
+                .errors
+                .iter()
+                .any(|err| err.severity == Severity::Error),
+            "{clause}"
+        );
+    }
+}
+
+#[test]
+fn unknown_mailbox_policies_point_to_the_name() {
+    for (clause, name) in [
+        ("overflow: discard;", "discard"),
+        ("overflow: coalesce(id); fallback: block;", "block"),
+    ] {
+        let source = format!("actor A {{ mailbox {{ capacity: 1; {clause} }} }}");
+        let parsed = parse(&source);
+        let [error] = parsed.errors.as_slice() else {
+            panic!("{clause}: {:?}", parsed.errors);
+        };
+        assert_eq!(error.severity, Severity::Error);
+        assert_eq!(&source[error.span.clone()], name);
+    }
+}
+
+#[test]
+fn mailbox_fidelity_keeps_comments_and_key_order() {
+    let source =
+        "actor Worker { mailbox {\n// no parking\nwaiters: 0;\ncapacity: size * 2; // burst\n} }";
+    let parsed = parse(source);
+    assert!(parsed.errors.is_empty());
+    let first = hew_parser::fmt::format_checked(source, &parsed.program).unwrap();
+    let second = hew_parser::fmt::format_checked(&first, &parse(&first).program).unwrap();
+    assert_eq!(first, second);
 }

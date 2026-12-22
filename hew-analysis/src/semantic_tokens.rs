@@ -825,6 +825,7 @@ fn take(consume owned: string, consume: i64) -> i64 {
     let err = 3;
     let waiters = 4;
     let unbounded = 5;
+    let capacity = 6;
     let r = work() handle e { 0 };
     consume + handle + err
 }
@@ -849,6 +850,7 @@ fn work() -> i64 fails string { return error "no"; }
         assert!(!keyword("send", 1), "binding named send");
         assert!(!keyword("nowait", 0), "binding named nowait");
         assert!(!keyword("waiters", 0), "binding named waiters");
+        assert!(!keyword("capacity", 0), "binding named capacity");
         assert!(!keyword("unbounded", 0), "binding named unbounded");
     }
 
@@ -862,12 +864,12 @@ type Record { added: string @2 repeated since 3; }
 
 actor Counter {
     let n: i64;
-    mailbox 8 overflow coalesce(n) fallback drop_new;
+    mailbox { capacity: 8; overflow: coalesce(n); fallback: drop_new; }
     receive fn ping(consume msg: string) -> i64 { 1 }
 }
 
 actor Bounded {
-    mailbox 4 waiters 2 overflow block;
+    mailbox { capacity: 4; waiters: 2; overflow: block; }
     receive fn go() {}
 }
 
@@ -877,13 +879,13 @@ actor Unbounded {
 }
 
 actor Dropping {
-    mailbox 4 overflow drop_old;
+    mailbox { capacity: 4; overflow: drop_old; }
     receive fn go() {}
 }
 
 actor Failing {
     let key: i64;
-    mailbox 4 overflow coalesce(key) fallback fail;
+    mailbox { capacity: 4; overflow: coalesce(key); fallback: fail; }
     receive fn go() {}
 }
 

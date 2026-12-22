@@ -1,0 +1,16 @@
+actor Queue {
+    mailbox n;
+
+    init(n: i64, label: string) {
+        println(label);
+    }
+}
+
+fn main() {
+    defer {
+        println("caller cleaned");
+    }
+    let queue = spawn Queue { n: 0, label: "init ran" };
+    stop(queue);
+    stopped(queue);
+}

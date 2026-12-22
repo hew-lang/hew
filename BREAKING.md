@@ -266,13 +266,20 @@ Old spellings and layouts quoted below are history, not current guidance.
   `ProcessError`.
 - An actor without a `mailbox` declaration now queues at most 1,024
   messages and parks at most 1,024 callers, where both were unbounded.
-  Declare `mailbox 256 waiters 32;` to set the two limits or
-  `mailbox unbounded;` to remove them. A call that finds the waiter list
-  full returns `ActorError.Rejected` with `SendError.Full` and the original
-  request. A bare `ActorError` annotation on a completion call no longer
-  type-checks. For a handler without a declared failure, change
-  `Result<i64, ActorError>` to `Result<i64, ActorError<Never, _>>` or
-  omit the annotation. Generic helpers take `ActorError<E, Req>`.
+  Replace `mailbox 256 waiters 32;` with
+  `mailbox { capacity: 256; waiters: 32; }`. Put `overflow:` and any
+  coalescing `fallback:` inside that block. A fallback cannot block.
+  Keep `mailbox 256;` for equal initial limits or `mailbox unbounded;`
+  for an unbounded queue. Invalid bounds fail checking or construction.
+- Add `ActorError.Full` to exhaustive matches. A bare completion call now
+  returns `ActorError<E>` on failure and releases the payload if it cannot
+  wait. To keep the request for retry, use `policy(target, on_full: .Reject)`
+  or a `mailbox(target)` submission and match `ActorError.Rejected`.
+- Replace `mailbox.set_capacity(n)` and `mailbox.set_waiters(n)` with
+  `Mailbox.set_capacity(n)` and `Mailbox.set_waiters(n)`. Handle their
+  `Result<(), MailboxError>` or use `Mailbox.set_limits(n, m)` for both.
+- Remove duplicate supervisor fields and child clauses. Use `i64` for
+  restart counts and set sizes, and `duration` for restart windows.
 - Replace `Node.register` and `Node.unregister` with
   `let publication = Node.publish(name, actor, visibility: .Cluster)?` and
   `publication.close()`. Keep the publication alive for as long as clients
@@ -422,10 +429,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   A losing `select` arm leaves socket bytes and pending errors in place. A
   ready item or EOF wins over expiry, and a file read that crosses its
   deadline delivers its chunk before the terminal `IoError.TimedOut`.
-- `waiters 0` refuses any call that would park. The owning actor can
-  change either limit with `mailbox.set_capacity(n)` or
-  `mailbox.set_waiters(n)`; a lower limit applies to later admissions and
-  keeps work already accepted.
+- `waiters: 0;` refuses any call that would park. Lowering a mailbox
+  limit preserves queued messages and waiting senders. Increasing capacity
+  wakes waiting senders immediately.
+- Supervisor restart windows now count nanoseconds. Explicit `count: 0`
+  starts an empty set and `max: 0` refuses every member start.
 - Closing or dropping a `Publication` withdraws its name and revokes every
   handle acquired through it, including queued calls that have yet to enter a
   handler; their later calls answer `ActorError.Dead`. Repointing a name
@@ -448,6 +456,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   `@trace_span` for the receiving span.
 
 ### Native, ABI and wire changes
+
+- Rebuild sandbox packages and native clients. Supervisor construction
+  now takes an `i64` restart count and a nanosecond window. The runtime
+  entry point `hew_actor_mailbox_limits` replaces `hew_actor_set_mailbox_bound`.
+  C callers of `hew_mailbox_new_with_policy` must keep capacity within
+  `u32` or the constructor returns null.
 
 - The native `hew_http_set_timeout` export is removed. Rebuild callers of
   `#[offload]` externs against the updated private ABI.

@@ -96,24 +96,28 @@ fn item_contains_macro_syntax_inner(
             TraitItem::AssociatedType { .. } => false,
         }),
         Item::Actor(actor) => {
-            actor.init.as_ref().is_some_and(|init| {
-                params_contain_macro_syntax(&init.params) || block_contains_macro_syntax(&init.body)
-            }) || actor.fields.iter().any(|field| {
-                field
-                    .default
-                    .as_ref()
-                    .is_some_and(expr_contains_macro_syntax)
-            }) || actor.receive_fns.iter().any(|receiver| {
-                params_contain_macro_syntax(&receiver.params)
-                    || block_contains_macro_syntax(&receiver.body)
-            }) || actor.methods.iter().any(fn_contains_macro_syntax)
+            actor.mailbox_expressions().any(expr_contains_macro_syntax)
+                || actor.init.as_ref().is_some_and(|init| {
+                    params_contain_macro_syntax(&init.params)
+                        || block_contains_macro_syntax(&init.body)
+                })
+                || actor.fields.iter().any(|field| {
+                    field
+                        .default
+                        .as_ref()
+                        .is_some_and(expr_contains_macro_syntax)
+                })
+                || actor.receive_fns.iter().any(|receiver| {
+                    params_contain_macro_syntax(&receiver.params)
+                        || block_contains_macro_syntax(&receiver.body)
+                })
+                || actor.methods.iter().any(fn_contains_macro_syntax)
         }
         Item::Supervisor(supervisor) => {
             params_contain_macro_syntax(&supervisor.params)
                 || supervisor
-                    .backoff
-                    .as_ref()
-                    .is_some_and(expr_contains_macro_syntax)
+                    .policy_expressions()
+                    .any(expr_contains_macro_syntax)
                 || supervisor
                     .children
                     .iter()
@@ -487,6 +491,10 @@ mod tests {
             "const X: i64 = m!(1);",
             "fn f(x: i64 = m!(1)) -> i64 { x }",
             "actor A { let x: i64 = m!(1); }",
+            "actor A { mailbox { capacity: m!(1); } }",
+            "actor A { mailbox { capacity: 1; waiters: m!(2); } }",
+            "supervisor S { intensity: m!(1) within 1s; }",
+            "supervisor S { intensity: 1 within m!(1s); }",
         ] {
             let parsed = hew_parser::parse(macro_source);
             assert!(

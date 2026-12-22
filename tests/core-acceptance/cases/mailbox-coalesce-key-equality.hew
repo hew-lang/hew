@@ -4,7 +4,7 @@ actor Coalescer {
     var ready: stream.Sink<i64>;
     var gate: stream.Stream<i64>;
 
-    mailbox 1 overflow coalesce(key) fallback drop_new;
+    mailbox { capacity: 1; overflow: coalesce(key); fallback: drop_new; }
 
     receive fn hold() {
         ready.send(1).expect("ready");

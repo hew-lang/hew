@@ -1,0 +1,121 @@
+import std.failure;
+
+fn resize(n: i64) -> Result<(), MailboxError> {
+    Mailbox.set_limits(waiters: 0, capacity: n)
+}
+
+fn check_closed() {
+    match resize(2) {
+        .Err(MailboxError.NoContext) => {}
+        _ => panic("expected a closed turn"),
+    }
+    assert(Mailbox.capacity().is_none());
+    assert(Mailbox.waiters().is_none());
+}
+
+fn check_limits(capacity: i64, waiters: i64) {
+    assert(Mailbox.capacity().expect("capacity") == capacity);
+    assert(Mailbox.waiters().expect("waiters") == waiters);
+}
+
+fn check_invalid(result: Result<(), MailboxError>) {
+    match result {
+        .Err(MailboxError.InvalidLimit(detail)) => assert(!detail.is_empty()),
+        _ => panic("expected an invalid limit"),
+    }
+}
+
+actor Gate {
+    mailbox 2;
+
+    init() {
+        check_limits(2, 2);
+        Mailbox.set_capacity(3).expect("initialize");
+    }
+
+    #[on(start)]
+    fn started() {
+        check_limits(3, 2);
+        Mailbox.set_waiters(1).expect("start");
+    }
+
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        if call.handler_name() == "inspect" {
+            check_limits(3, 1);
+            Mailbox.set_waiters(2).expect("interceptor");
+        }
+        call.proceed()
+    }
+
+    receive fn inspect() {
+        check_limits(3, 2);
+        resize(8).expect("named arguments");
+        check_limits(8, 0);
+        check_invalid(Mailbox.set_capacity(0));
+        check_invalid(Mailbox.set_waiters(-1));
+        check_invalid(Mailbox.set_limits(1, 2147483648));
+        check_invalid(Mailbox.set_limits(2147483648, 1));
+        check_limits(8, 0);
+        Mailbox.set_limits(2147483647, 2147483647).expect("largest limits");
+        check_limits(2147483647, 2147483647);
+    }
+
+    receive fn fail() {
+        panic("restart");
+    }
+
+    #[on(crash)]
+    fn crashed(info: failure.CrashInfo) -> failure.CrashAction {
+        check_closed();
+        println("crashed");
+        failure.CrashAction.Restart
+    }
+
+    #[on(stop)]
+    fn stopping() {
+        check_closed();
+        println("stopped");
+    }
+}
+
+actor Unlimited {
+    mailbox unbounded;
+
+    receive fn inspect() {
+        assert(Mailbox.capacity().is_none());
+        assert(Mailbox.waiters().is_none());
+        match Mailbox.set_limits(1, 0) {
+            .Err(MailboxError.Unbounded) => {}
+            _ => panic("expected an unbounded mailbox"),
+        }
+    }
+}
+
+supervisor Group {
+    intensity: 1 within 60s;
+    child gate: Gate;
+}
+
+fn main() {
+    check_closed();
+    let resize_lambda = actor |n: i64| -> i64 {
+        Mailbox.set_limits(n, 0).expect("lambda");
+        Mailbox.capacity().expect("lambda capacity")
+    };
+    assert(resize_lambda(7).expect("lambda reply") == 7);
+    stop(resize_lambda);
+    stopped(resize_lambda);
+    let unlimited = spawn Unlimited;
+    unlimited.inspect().expect("unbounded");
+    stop(unlimited);
+    stopped(unlimited);
+    let group = spawn Group;
+    group.gate.inspect().expect("first");
+    let _ = group.gate.fail();
+    restarted(group.gate);
+    group.gate.inspect().expect("restarted");
+    stop(group);
+    stopped(group);
+    println("done");
+}

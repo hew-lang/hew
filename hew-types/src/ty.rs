@@ -1549,7 +1549,7 @@ impl Ty {
     }
 
     /// Construct `ActorError<E>` without an addressed request. The handler
-    /// signature determines `E`, and a checked call adds the request type.
+    /// signature determines `E`, and a rejecting policy adds the request type.
     #[must_use]
     pub fn actor_error(error: Ty) -> Ty {
         Self::actor_error_with_request(error, Self::never_type())

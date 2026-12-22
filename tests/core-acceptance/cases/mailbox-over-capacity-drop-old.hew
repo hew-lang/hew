@@ -1,23 +1,23 @@
 import std.stream;
 
 actor Queue {
-    mailbox 3 waiters 0 overflow drop_old;
+    mailbox { capacity: 3; waiters: 0; overflow: drop_old; }
 
     receive fn hold(ready: Sink<i64>, gate: Stream<i64>) {
         ready.send(1).expect("entered");
         gate.recv().expect("both calls queued");
-        mailbox.set_capacity(1);
+        Mailbox.set_capacity(1).expect("resize");
         let inbox = mailbox(self);
         match inbox.record(3) {
             .Err(ActorError.Rejected(failure)) => {
                 assert(failure.reason == SendError.Full);
-                mailbox.set_capacity(4);
+                Mailbox.set_capacity(4).expect("resize");
                 failure.message.retry().expect("queue after both calls");
                 inbox.record(4).expect("second evictable");
             }
             _ => panic("drop_old cannot evict a completion call"),
         }
-        mailbox.set_capacity(1);
+        Mailbox.set_capacity(1).expect("resize");
         assert(inbox.record(5).expect("replace 3") == Delivery.Accepted);
         assert(mailbox(self, on_full: .Reject).record(6).expect("replace 4") == Delivery.Accepted);
     }

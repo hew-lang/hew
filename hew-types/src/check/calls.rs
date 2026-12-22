@@ -2099,7 +2099,7 @@ impl Checker {
     }
 
     /// A forked call or a `select` source runs apart from the actor's turn, so
-    /// it cannot call the actor's own methods or resize its mailbox. Return
+    /// it cannot call the actor's own methods. Return
     /// true on refusal so the caller can avoid a second source diagnostic.
     pub(super) fn refuse_concurrent_actor_method(
         &mut self,
@@ -2107,22 +2107,6 @@ impl Checker {
         reason: ActorMethodRefusal,
     ) -> bool {
         let key = SpanKey::in_module(call, self.current_module_idx);
-        if let Some(crate::actor_delivery::ActorDeliveryCall::MailboxSetBound { waiters }) =
-            self.actor_delivery_calls.get(&key)
-        {
-            let method = if *waiters {
-                "set_waiters"
-            } else {
-                "set_capacity"
-            };
-            self.report_error_with_suggestions(
-                TypeErrorKind::MailboxOwner,
-                call,
-                format!("`mailbox.{method}` requires the owning actor's turn because {reason}"),
-                vec!["call the setter directly in the actor's receive handler".to_string()],
-            );
-            return true;
-        }
         let Some(CallTarget::User(declaration)) = self.call_target(&key) else {
             return false;
         };
@@ -2481,6 +2465,26 @@ impl Checker {
         args: &[CallArg],
         span: &Span,
     ) -> Ty {
+        // The prelude owns the public signatures and typed results. Only its
+        // adapter may request the current invocation from the actor boundary.
+        if matches!(callee.expr().map(|f| &f.0), Some(Expr::Ident(name)) if name.name.as_str() == "__mailbox_limits")
+            && self.checking_canonical_stdlib_source("std.builtins")
+        {
+            if !self.check_arity(args, 3, "__mailbox_limits", span) {
+                self.synthesize_call_arguments(args);
+                return Ty::Error;
+            }
+            for arg in args {
+                let (value, position) = arg.expr();
+                self.check_against(value, position, &Ty::I64);
+            }
+            self.actor_delivery_calls.insert(
+                SpanKey::in_module(span, self.current_module_idx),
+                crate::actor_delivery::ActorDeliveryCall::MailboxLimits,
+            );
+            self.record_submission_suspension(span, false);
+            return Ty::I64;
+        }
         if let Some(view) = callee
             .expr()
             .and_then(|func| self.actor_delivery_view_builtin(&func.0))

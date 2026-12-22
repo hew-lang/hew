@@ -927,9 +927,9 @@ fn fmt_machine_and_supervisor_syntax_roundtrip() {
         "pub machine Lifecycle<T> {\n    events {\n        Start;\n    }\n\n    state Created;\n    state Running;\n\n    on Start: Created => Running;\n    on Start: Running => Running;\n}\n",
         "supervisor Pool {\n    strategy: one_for_one;\n    intensity: 5 within 30s;\n\n    child worker: Worker { id: 1 };\n}\n",
         "supervisor Pool {\n    intensity: 5 within 30s;\n\n    child w: Worker { id: 1 };\n}\n",
-        "supervisor ServiceStack {\n    strategy: rest_for_one;\n    intensity: 5 within 60s;\n\n    child db: Database { connections: 4 } restart: permanent stop: 10s;\n    child api: ApiHandler { port: 8080 } restart: transient stop: 0s wired_to: { backend: db };\n}\n",
-        "supervisor ConnectionPool {\n    strategy: one_for_one;\n    intensity: 20 within 60s;\n\n    children handler: ApiHandler max: 5;\n    children fixed: ApiHandler {} max: 6 count: 4;\n}\n",
-        "supervisor Pool {\n    strategy: one_for_one;\n    intensity: 5 within 60s;\n\n    children workers: Worker { value: 7 } count: 3;\n}\n",
+        "supervisor ServiceStack {\n    strategy: rest_for_one;\n    intensity: 5 within 1m;\n\n    child db: Database { connections: 4 } restart: permanent stop: 10s;\n    child api: ApiHandler { port: 8080 } restart: transient stop: 0s wired_to: { backend: db };\n}\n",
+        "supervisor ConnectionPool {\n    strategy: one_for_one;\n    intensity: 20 within 1m;\n\n    children handler: ApiHandler max: 5;\n    children fixed: ApiHandler {} max: 6 count: 4;\n}\n",
+        "supervisor Pool {\n    strategy: one_for_one;\n    intensity: 5 within 1m;\n\n    children workers: Worker { value: 7 } count: 3;\n}\n",
     ]);
 
     let formatted = roundtrip("machine Delivery{events{Send;Completion;}state Ready;state Running{initial state Waiting;final state Paid;on Send:Waiting=>Paid;}final state Finished;on Completion:Ready=>Running;on completion:Running=>Finished;always:Ready=>Finished when false;default{state}}");

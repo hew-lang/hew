@@ -1384,6 +1384,7 @@ fn expected_runtime_roles(
             (Role::ActorErrorRefused, "Refused"),
             (Role::ActorErrorDead, "Dead"),
             (Role::ActorErrorRestarting, "Restarting"),
+            (Role::ActorErrorFull, "Full"),
             (Role::ActorErrorTimedOut, "TimedOut"),
             (Role::ActorErrorNodeNotRunning, "NodeNotRunning"),
             (Role::ActorErrorRoutingFailed, "RoutingFailed"),

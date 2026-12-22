@@ -11,7 +11,7 @@ actor KindCoalescer {
     var beta_count: i64 = 0;
     var alpha_latest: i64 = -1;
 
-    mailbox 64 overflow coalesce(id) fallback drop_new;
+    mailbox { capacity: 64; overflow: coalesce(id); fallback: drop_new; }
 
     // Holds the actor: reports that it is running, then waits for its gate.
     receive fn hold(started: stream.Sink<i64>, gate: stream.Stream<i64>) {

@@ -79,8 +79,8 @@ pub struct SemSupervisor {
     /// callables borrow them.
     pub config: Vec<ResolvedTy>,
     pub strategy: SemRestartStrategy,
-    pub max_restarts: u32,
-    pub window_secs: u32,
+    pub max_restarts: hew_hir::node::SupervisorBound<CallableId>,
+    pub window_ns: hew_hir::node::SupervisorBound<CallableId>,
     /// The checked construction expression and its ordinary policy value type.
     pub backoff: Option<CallableId>,
     pub children: Vec<SemSupervisorChild>,
@@ -309,8 +309,19 @@ impl SemSupervisor {
         {
             return Err("supervisor handle refers to another declaration".into());
         }
-        if self.window_secs == 0 {
-            return Err("supervisor restart budget requires a positive window".into());
+        for (bound, ty, minimum) in [
+            (self.max_restarts, ResolvedTy::I64, 0),
+            (self.window_ns, ResolvedTy::Duration, 1),
+        ] {
+            use hew_hir::node::SupervisorBound;
+            match bound {
+                SupervisorBound::Fixed(value) if value >= minimum => {}
+                SupervisorBound::Evaluated(id)
+                    if module.callable(id).is_some_and(|callable| {
+                        self.evaluates_config(callable) && callable.signature.return_ty == ty
+                    }) => {}
+                _ => return Err("invalid supervisor restart budget".into()),
+            }
         }
         self.validate_backoff(module)?;
         self.validate_stop_bounds(module)?;
@@ -342,7 +353,9 @@ impl SemSupervisor {
             .ok_or("supervised role has no descriptor")?;
             for count in child.count.into_iter().chain(child.max) {
                 let callable = module.callable(count).ok_or("set size has no callable")?;
-                if !self.evaluates_config(callable) || !callable.signature.return_ty.is_integer() {
+                if !self.evaluates_config(callable)
+                    || callable.signature.return_ty != ResolvedTy::I64
+                {
                     return Err(
                         "set size callable differs from its config or integer result".into(),
                     );

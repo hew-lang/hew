@@ -258,6 +258,7 @@ fn verify_user(
         | hew_sir::CallableInstance::Closure(_)
         | hew_sir::CallableInstance::EntryAdapter
         | hew_sir::CallableInstance::SupervisorChild { .. }
+        | hew_sir::CallableInstance::SupervisorIntensity { .. }
         | hew_sir::CallableInstance::SupervisorSize { .. }
         | hew_sir::CallableInstance::SupervisorMember { .. }
         | hew_sir::CallableInstance::SupervisorBackoff { .. }

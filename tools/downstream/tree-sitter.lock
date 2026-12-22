@@ -1,4 +1,4 @@
-commit = "c82a75339e4eddf78cb4df25aa19f3d769dcaccb"
+commit = "700af47524d757671b28f28fc28abd4fdb5d563f"
 repository = "https://github.com/hew-lang/tree-sitter-hew"
-archive_sha256 = "6370618e3801f3258e72717daa410dee683ccd27a7120959f2424c5fe8527243"
+archive_sha256 = "2670c6fb52f70a39dfed18bdc00bb9423187066f17838daeb201827c3abefd2b"
 npm = "1.4.9"

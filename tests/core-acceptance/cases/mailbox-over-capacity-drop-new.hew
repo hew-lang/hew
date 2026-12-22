@@ -1,11 +1,11 @@
 actor Queue {
-    mailbox 3 waiters 0 overflow drop_new;
+    mailbox { capacity: 3; waiters: 0; overflow: drop_new; }
 
     receive fn fill() {
         let inbox = mailbox(self);
         inbox.record(1).expect("first");
         inbox.record(2).expect("second");
-        mailbox.set_capacity(1);
+        Mailbox.set_capacity(1).expect("resize");
         assert(inbox.record(3).expect("drop_new") == Delivery.Discarded);
         assert(mailbox(self, on_full: .Reject).record(4).expect("drop_new through view") == Delivery.Discarded);
     }

@@ -62,7 +62,7 @@ impl Ticket {
 }
 
 actor Worker {
-    mailbox 1 overflow fail;
+    mailbox { capacity: 1; overflow: fail; }
     let audit: Audit;
     let case_id: i64;
     let mode: i64;

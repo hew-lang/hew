@@ -28,14 +28,15 @@
 //! ```
 //!
 //! `fork counter.total()` creates a task and `await task` joins its result.
-//! A bare handle can wait for room even if the actor declares `overflow fail`.
+//! A bare handle can wait for room even if the actor declares `overflow: fail;`.
 //! If the waiter bound is reached, the actor refuses the call immediately.
 //! Use `policy(target, on_full: .Reject)` to refuse a full queue immediately.
 //! An admitted call still waits for the handler to finish.
 //!
-//! Completion errors are `ActorError<E, Req>`. Even a bare handle infers a
-//! sealed request type for `Req`. A completion call or mailbox submission
-//! returns `Rejected(SendFailure<Req>)` only when the request
+//! A bare call returns `ActorError<E>` on failure. A full waiter list
+//! gives `ActorError.Full` with outcome `CallOutcome.NotRun`.
+//! A rejecting policy call or mailbox submission infers a sealed request
+//! type and returns `Rejected(SendFailure<Req>)` only when the request
 //! was definitely not admitted. Its message supports `retry()` and `to(target)`.
 //! Other errors can leave remote admission or completion uncertain and do not
 //! return a request to retry. Remote mailbox success acknowledges destination
@@ -49,21 +50,23 @@
 //! runs one handler at a time.
 //!
 //! By default, an actor can queue 1,024 messages and park 1,024 more callers.
-//! This includes lambda actors. Declare `mailbox 256 waiters 32;` to queue
-//! 256 messages and let up to 32 callers wait for room. The next caller
-//! receives `ActorError.Rejected` with `SendError.Full` and keeps its request.
+//! This includes lambda actors. Declare `mailbox { capacity: 256; waiters: 32; }` to queue
+//! 256 messages and let up to 32 callers wait for room. The next bare call
+//! returns `ActorError.Full`.
 //! Omit `waiters` to use the queue size as the initial waiter bound, or write
-//! `waiters 0` to refuse immediately whenever a call would wait.
+//! `waiters: 0;` to refuse immediately whenever a call would wait.
 //!
-//! Inside the actor, `mailbox.set_capacity(n)` and `mailbox.set_waiters(n)`
-//! change the bounds independently. Lowering either preserves existing work.
+//! Inside the actor, `Mailbox.set_capacity(n)` and `Mailbox.set_waiters(n)`
+//! change the bounds independently. `Mailbox.set_limits(n, m)` changes both
+//! atomically. Each returns `Result<(), MailboxError>`. Read the current limits
+//! with `Mailbox.capacity()` and `Mailbox.waiters()`. Lowering either preserves existing work.
 //! With `mailbox unbounded;`, omit the waiter bound and overflow policy.
 //! An unbounded mailbox cannot be resized.
 //!
 //! Use `mailbox(target)` to submit work without waiting for the handler to
 //! finish. This view accepts only unit-returning handlers. The receiver
 //! chooses how a full mailbox handles a submission. The default is to wait
-//! for space. With `mailbox 1024 overflow fail;`, a full queue refuses it.
+//! for space. With `mailbox { capacity: 1024; overflow: fail; }`, a full queue refuses it.
 //! `drop_new` discards the new submission and `drop_old` evicts the oldest
 //! queued submission. `coalesce(key)` replaces queued work with the same
 //! handler and key. Completion calls and stream starts are never evicted.

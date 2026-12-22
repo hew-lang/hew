@@ -10,7 +10,10 @@ fn main() {
         println("caller cleaned");
     }
     let jobs = spawn Jobs { limit: 0 };
-    println("unexpected start");
+    match spawn jobs.workers {} {
+        .Err(.Full(_)) => println("full"),
+        _ => panic("expected full"),
+    }
     stop(jobs);
     stopped(jobs);
 }

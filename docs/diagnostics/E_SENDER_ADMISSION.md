@@ -10,7 +10,7 @@ requires the literal `.Reject`, even if a variable holds that value.
 
 ```hew,compile_fail
 actor Gauge {
-    mailbox 1 overflow fail;
+    mailbox { capacity: 1; overflow: fail; }
     receive fn set(reading: i64) {}
 }
 

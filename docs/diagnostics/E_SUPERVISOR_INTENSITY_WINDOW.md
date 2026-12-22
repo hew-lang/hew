@@ -1,10 +1,9 @@
 # E_SUPERVISOR_INTENSITY_WINDOW
 
-A supervisor's restart window is not a positive whole number of seconds.
+A supervisor's restart window must be positive.
 
 In `intensity: N within D`, `D` is the window over which restarts are counted.
-It must be a duration of at least one second, in whole seconds, such as `10s`
-or `5m`.
+It must be a `duration` expression greater than zero, such as `250ms` or `5m`.
 
 ## Example
 
@@ -25,7 +24,7 @@ fn main() {}
 
 ## How to fix
 
-Use a positive window in whole seconds.
+Use a positive duration.
 
 ```hew
 actor Worker {
@@ -35,7 +34,7 @@ actor Worker {
 
 supervisor Service {
     strategy: one_for_one;
-    intensity: 5 within 10s;
+    intensity: 5 within 250ms;
     child first: Worker { id: 1 };
     child second: Worker { id: 2 };
 }

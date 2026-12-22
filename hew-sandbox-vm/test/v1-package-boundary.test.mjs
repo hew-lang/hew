@@ -264,7 +264,7 @@ test("mailbox bounds preserve the signed admission range and reject unbounded wa
   }
 });
 
-test("bounded waiting calls must carry the shape of a retained request", async () => {
+test("only a rejecting completion requires a retained request layout", async () => {
   const pkg = JSON.parse(
     fs.readFileSync(
       new URL("../fixtures/16-actor-ask-reply/bytecode.json", import.meta.url),
@@ -278,6 +278,8 @@ test("bounded waiting calls must carry the shape of a retained request", async (
   assert.equal(ask.detail.policy, "wait");
   pkg.actors[ask.detail.actor].mailbox_capacity = 1;
   delete ask.request_shapes;
+  assert.equal((await runBytecode(pkg)).result, "ok");
+  ask.detail.policy = "reject";
   await rejected(pkg);
 });
 

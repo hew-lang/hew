@@ -256,7 +256,8 @@ Call the handle directly to wait for admission and completion. To refuse a
 capacity wait, use `mailbox(target, on_full: .Reject)` for a submission or
 `policy(target, on_full: .Reject)` for a completion call. Apply `shed` to a
 submission result to count a full mailbox as a successful discard.
-Rejected calls and mailbox submissions return
+A bare call returns `ActorError.Full` when no waiter place remains.
+Rejected policy calls and mailbox submissions return
 `ActorError.Rejected(SendFailure { reason, message })`, carrying a sealed
 request that can be resubmitted with `.retry()` or redirected with
 `.to(target)`.

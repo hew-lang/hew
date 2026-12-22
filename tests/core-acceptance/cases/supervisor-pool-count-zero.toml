@@ -1,10 +1,11 @@
 [[case]]
 id = "supervisor-pool-count-zero"
-intent = "An invalid initial count fails supervisor construction before any child starts and unwinds the caller."
+intent = "An initial count of zero evaluates the count once without running the child template."
 source = "cases/supervisor-pool-count-zero.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "count evaluated\ncaller cleaned\n"
-exit = 1
+exit = 0

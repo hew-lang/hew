@@ -2529,7 +2529,7 @@ fn only_waiting_submissions_register_a_parking_edge() {
             )
         };
         let semantic = lower_source(&format!(
-            "actor Audit {{ mailbox 1 overflow drop_new; #[wire] receive fn record(n: i64) {{}} }} {body}"
+            "actor Audit {{ mailbox {{ capacity: 1; overflow: drop_new; }} #[wire] receive fn record(n: i64) {{}} }} {body}"
         ));
         let inventory = hew_mir::physical::physical_type_inventory(&semantic);
         let target = physical_target_for_inventory(&triple, &inventory).unwrap();
@@ -3216,7 +3216,7 @@ actor Leaf {
 
 fn descend(leaf: Leaf, depth: i64) -> i64 {
     if depth == 0 {
-        let reply = leaf.add(41);
+        let reply = policy(leaf, on_full: .Reject).add(41);
         assert(reply.is_ok());
         return reply.expect("leaf answers");
     }

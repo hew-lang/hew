@@ -1,5 +1,5 @@
 actor Recorder {
-    mailbox 1 overflow block;
+    mailbox { capacity: 1; overflow: block; }
     var recorded: i64 = 0;
 
     #[intercept]

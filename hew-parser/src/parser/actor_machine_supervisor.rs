@@ -5,7 +5,7 @@
     reason = "grammar-area submodules share the parent parser namespace via the split"
 )]
 use super::*;
-use crate::ast::MailboxDecl;
+use crate::ast::{MailboxDecl, MailboxField};
 
 /// Which side of a machine transition head a state pattern occupies.
 ///
@@ -263,7 +263,6 @@ impl Parser<'_> {
                 }
                 self.advance_contextual_keyword();
                 let declaration = self.parse_mailbox();
-                self.expect_member_terminator("mailbox");
                 if mailbox_span.is_none() {
                     mailbox = declaration;
                     mailbox_span = Some(member_start..self.last_token_end);
@@ -361,61 +360,113 @@ impl Parser<'_> {
     }
 
     fn parse_mailbox(&mut self) -> Option<MailboxDecl> {
-        let unbounded = matches!(self.peek(), Some(Token::Identifier("unbounded")));
-        let capacity = if unbounded {
-            self.advance_contextual_keyword();
+        if !self.eat(&Token::LeftBrace) {
+            let result = if matches!(self.peek(), Some(Token::Identifier("unbounded"))) {
+                self.advance_contextual_keyword();
+                Some(MailboxDecl::Unbounded)
+            } else {
+                self.parse_mailbox_bound("capacity", 1)
+                    .map(|capacity| MailboxDecl::Bounded {
+                        capacity,
+                        waiters: None,
+                        overflow: None,
+                        fields: Vec::new(),
+                    })
+            };
             if matches!(self.peek(), Some(Token::Identifier("waiters" | "overflow"))) {
-                self.error(
-                    "`mailbox unbounded` takes neither `waiters` nor `overflow`".to_string(),
-                );
+                self.error_with_hint("mailbox options require a block".to_string(),
+                    "use `mailbox { capacity: n; waiters: m; overflow: block; }` or `mailbox unbounded;`");
             }
-            None
-        } else {
-            self.parse_mailbox_bound("capacity", 1)
-        };
-        let waiters = if matches!(self.peek(), Some(Token::Identifier("waiters"))) {
-            self.advance_contextual_keyword();
-            self.parse_mailbox_bound("waiter bound", 0)
-        } else {
-            None
-        };
-        let overflow = if matches!(self.peek(), Some(Token::Identifier("overflow"))) {
-            self.advance_contextual_keyword();
-            self.parse_overflow_policy()
-        } else {
-            None
-        };
-        if unbounded {
-            Some(MailboxDecl::Unbounded)
-        } else {
-            Some(MailboxDecl::Bounded {
-                capacity: capacity?,
-                waiters,
-                overflow,
-            })
+            self.expect_member_terminator("mailbox");
+            return result;
         }
+        let mut capacity = None;
+        let mut waiters = None;
+        let mut overflow = None;
+        let mut fallback = None;
+        let mut fields = Vec::new();
+        while !matches!(self.peek(), None | Some(Token::RightBrace)) {
+            let Some(Token::Identifier(key)) = self.peek() else {
+                self.error("expected a mailbox field".to_string());
+                return None;
+            };
+            let key = *key;
+            let start = self.peek_span().start;
+            let field = match key {
+                "capacity" => MailboxField::Capacity,
+                "waiters" => MailboxField::Waiters,
+                "overflow" => MailboxField::Overflow,
+                "fallback" => MailboxField::Fallback,
+                _ => {
+                    self.error_with_hint(
+                        format!("unknown mailbox field `{key}`"),
+                        "valid fields: capacity, waiters, overflow, fallback",
+                    );
+                    return None;
+                }
+            };
+            if fields.iter().any(|(seen, _)| *seen == field) {
+                self.error(format!("duplicate mailbox field `{key}`"));
+                return None;
+            }
+            self.advance_contextual_keyword();
+            self.expect(&Token::Colon)?;
+            match field {
+                MailboxField::Capacity => capacity = self.parse_mailbox_bound("capacity", 1),
+                MailboxField::Waiters => waiters = self.parse_mailbox_bound("waiters", 0),
+                MailboxField::Overflow => overflow = self.parse_overflow_policy(),
+                MailboxField::Fallback => fallback = self.parse_overflow_fallback(),
+            }
+            self.expect_member_terminator("mailbox field");
+            fields.push((field, start..self.last_token_end));
+        }
+        if capacity.is_none() {
+            self.error("a mailbox block requires `capacity`".to_string());
+        }
+        if let Some(policy) = fallback {
+            if let Some(OverflowPolicy::Coalesce { fallback, .. }) = &mut overflow {
+                *fallback = Some(policy);
+            } else {
+                self.error("mailbox `fallback` requires `overflow: coalesce(key);`".to_string());
+            }
+        }
+        self.expect(&Token::RightBrace)?;
+        self.refuse_mark_after_body();
+        Some(MailboxDecl::Bounded {
+            capacity: capacity?,
+            waiters,
+            overflow,
+            fields,
+        })
     }
 
-    fn parse_mailbox_bound(&mut self, name: &str, min: u32) -> Option<u32> {
-        let span = self.peek_span();
-        let negative = self.eat(&Token::Minus);
-        if let Some(Token::Integer(n)) = self.peek() {
-            let value = parse_int_literal(n)
-                .ok()
-                .and_then(|(v, _)| u32::try_from(v).ok());
-            self.advance();
-            if !negative && value.is_some_and(|v| v >= min && i32::try_from(v).is_ok()) {
-                return value;
-            }
+    fn parse_mailbox_bound(&mut self, name: &str, min: u32) -> Option<Box<Spanned<Expr>>> {
+        if matches!(self.peek(), Some(Token::Semicolon | Token::RightBrace)) {
+            self.error(format!("expected a mailbox {name} expression"));
+            return None;
         }
-        self.error_at(
-            format!(
-                "mailbox {name} must be an integer from {min} to {}",
-                i32::MAX
-            ),
-            span,
-        );
-        None
+        let expr = self.parse_expr()?;
+        let literal = match &expr.0 {
+            Expr::Literal(Literal::Integer { value, .. }) => Some(*value),
+            Expr::Unary {
+                op: UnaryOp::Negate,
+                operand,
+            } => match operand.0 {
+                Expr::Literal(Literal::Integer { value, .. }) => value.checked_neg(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if literal.is_some_and(|n| !(i128::from(min)..=i128::from(i32::MAX)).contains(&n)) {
+            self.error_at(
+                format!(
+                    "mailbox {name} must be an integer from {min} to {}",
+                    i32::MAX
+                ),
+                expr.1.clone(),
+            );
+        }
+        Some(Box::new(expr))
     }
 
     fn parse_overflow_policy(&mut self) -> Option<OverflowPolicy> {
@@ -424,6 +475,7 @@ impl Parser<'_> {
             return None;
         };
         let name = *name;
+        let span = self.peek_span();
         self.advance_contextual_keyword();
         Some(match name {
             "drop_new" => OverflowPolicy::DropNew,
@@ -434,20 +486,15 @@ impl Parser<'_> {
                 self.expect(&Token::LeftParen)?;
                 let key_field = self.expect_ident()?;
                 self.expect(&Token::RightParen)?;
-                let fallback = if matches!(self.peek(), Some(Token::Identifier("fallback"))) {
-                    self.advance_contextual_keyword();
-                    self.parse_overflow_fallback()
-                } else {
-                    None
-                };
                 OverflowPolicy::Coalesce {
                     key_field,
-                    fallback,
+                    fallback: None,
                 }
             }
             _ => {
-                self.error_with_hint(
+                self.error_at_with_hint(
                     format!("unknown overflow policy '{name}'"),
+                    span,
                     "valid policies: drop_new, drop_old, block, fail, coalesce(key)",
                 );
                 return None;
@@ -461,16 +508,17 @@ impl Parser<'_> {
             return None;
         };
         let name = *name;
+        let span = self.peek_span();
         self.advance_contextual_keyword();
         match name {
             "drop_new" => Some(OverflowFallback::DropNew),
             "drop_old" => Some(OverflowFallback::DropOld),
-            "block" => Some(OverflowFallback::Block),
             "fail" => Some(OverflowFallback::Fail),
             _ => {
-                self.error_with_hint(
+                self.error_at_with_hint(
                     format!("unknown fallback policy '{name}'"),
-                    "valid fallbacks: drop_new, drop_old, block, fail",
+                    span,
+                    "valid fallbacks: drop_new, drop_old, fail",
                 );
                 None
             }
@@ -1397,6 +1445,9 @@ impl Parser<'_> {
             self.validate_attributes_for(&attributes, AttrPosition::Unsupported);
             match self.peek() {
                 Some(Token::Strategy) => {
+                    if strategy.is_some() {
+                        self.error("duplicate supervisor `strategy:` field".into());
+                    }
                     self.advance();
                     self.expect(&Token::Colon)?;
                     strategy = match self.peek() {
@@ -1430,72 +1481,29 @@ impl Parser<'_> {
                 // Fuses the legacy `max_restarts:` + `window:` fields. `within`
                 // is a contextual keyword (a plain identifier outside this body).
                 Some(Token::Identifier(s)) if *s == "intensity" => {
+                    if intensity.is_some() {
+                        self.error("duplicate supervisor `intensity:` field".into());
+                    }
                     self.advance_contextual_keyword();
                     self.expect(&Token::Colon)?;
-                    let restarts = if let Some(Token::Integer(num_str)) = self.peek() {
-                        // The declared restart count keeps its `i64` range;
-                        // the literal carrier is wider than the field.
-                        let n = parse_int_literal(num_str)
-                            .ok()
-                            .and_then(|(v, _)| i64::try_from(v).ok());
-                        self.advance();
-                        n
-                    } else {
-                        self.error_with_hint(
-                            "supervisor `intensity:` requires a restart count, \
-                             e.g. `intensity: 5 within 60s`"
-                                .to_string(),
-                            "write the maximum number of restarts as an integer",
-                        );
-                        None
-                    };
-                    // The `within` contextual keyword separates the count from
-                    // the window duration. Require it so the budget reads as one
-                    // English clause and can never be half-specified.
-                    if matches!(self.peek(), Some(Token::Identifier(w)) if *w == "within") {
+                    let restarts = self.parse_expr()?;
+                    if self.peek() == Some(&Token::Identifier("within")) {
                         self.advance_contextual_keyword();
                     } else {
                         self.error_with_hint(
-                            "supervisor `intensity:` requires `within <duration>`, \
-                             e.g. `intensity: 5 within 60s`"
-                                .to_string(),
-                            "add `within` followed by a duration literal (60s, 5m, 1h)",
+                            "supervisor `intensity:` requires `within <duration>`".into(),
+                            "write `intensity: 5 within 60s`",
                         );
                     }
-                    // The window is a real `Token::Duration` literal. A bare
-                    // integer is a parse error with a fix-it — the implicit-unit
-                    // ambiguity of the old `window:` field is gone.
-                    let window = match self.peek() {
-                        Some(Token::Duration(d)) => {
-                            let d = d.to_string();
-                            self.advance();
-                            Some(d)
-                        }
-                        Some(Token::Integer(n)) => {
-                            let n = n.to_string();
-                            self.error_with_hint(
-                                format!(
-                                    "supervisor `intensity:` window must be a duration literal, \
-                                     not a bare integer `{n}`"
-                                ),
-                                format!("write `{n}s` (or another unit: {n}m, {n}h)"),
-                            );
-                            self.advance();
-                            None
-                        }
-                        _ => {
-                            self.error_with_hint(
-                                "supervisor `intensity:` requires a duration window, \
-                                 e.g. `intensity: 5 within 60s`"
-                                    .to_string(),
-                                "add a duration literal after `within` (60s, 5m, 1h)",
-                            );
-                            None
-                        }
-                    };
-                    if let (Some(restarts), Some(window)) = (restarts, window) {
-                        intensity = Some(Intensity { restarts, window });
+                    let window = self.parse_expr()?;
+                    if let Expr::Literal(Literal::Integer { value, .. }) = window.0 {
+                        self.error_at_with_hint(
+                            "supervisor `intensity:` window requires a duration".into(),
+                            window.1.clone(),
+                            format!("write `{value}s` or add another duration unit"),
+                        );
                     }
+                    intensity = Some(Box::new(Intensity { restarts, window }));
                     self.expect_member_terminator("field");
                 }
                 // Legacy `max_restarts:` / `window:` fields — removed in the
@@ -1674,7 +1682,24 @@ impl Parser<'_> {
                                 self.advance_contextual_keyword();
                                 self.expect(&Token::Colon)?;
                                 let value = match self.peek() {
-                                    Some(Token::Integer(n)) => {
+                                    Some(Token::Integer(n))
+                                        if matches!(
+                                            self.peek_at(self.pos + 1),
+                                            None | Some(
+                                                Token::Comma
+                                                    | Token::Semicolon
+                                                    | Token::RightBrace
+                                                    | Token::Restart
+                                                    | Token::Identifier(
+                                                        "backoff"
+                                                            | "stop"
+                                                            | "wired_to"
+                                                            | "count"
+                                                            | "max"
+                                                    )
+                                            )
+                                        ) =>
+                                    {
                                         let n = n.to_string();
                                         self.error_with_hint(
                                             format!(
@@ -1788,7 +1813,10 @@ impl Parser<'_> {
                                         "declare a set with `children` or drop the size clause",
                                     );
                                 } else if clause.replace(size).is_some() {
-                                    self.error_at(format!("duplicate `{word}:` clause"), at);
+                                    self.error_at(
+                                        format!("duplicate supervisor child `{word}:` clause"),
+                                        at,
+                                    );
                                 }
                             }
                             _ => break,

@@ -1,0 +1,41 @@
+const EXTRA: i64 = 2;
+
+fn once(n: i64) -> i64 {
+    println("evaluated");
+    n
+}
+
+actor Queue {
+    let burst: i64;
+    mailbox { waiters: burst - 1; capacity: burst * EXTRA + reserve; overflow: fail; }
+
+    init(reserve: i64) {
+        assert(Mailbox.capacity().expect("queue") == burst * EXTRA + reserve);
+        assert(Mailbox.waiters().expect("waiters") == burst - 1);
+    }
+
+    receive fn size() -> i64 {
+        Mailbox.capacity().expect("queue")
+    }
+}
+
+actor Simple {
+    let size: i64 = 2;
+    mailbox once(size + 1);
+
+    receive fn check() {
+        assert(Mailbox.capacity().expect("limit") == 3);
+        assert(Mailbox.waiters().expect("coupled") == 3);
+    }
+}
+
+fn main() {
+    let queue = spawn Queue { reserve: 1, burst: once(3) };
+    println(queue.size().expect("configured"));
+    stop(queue);
+    stopped(queue);
+    let simple = spawn Simple;
+    simple.check().expect("shorthand");
+    stop(simple);
+    stopped(simple);
+}

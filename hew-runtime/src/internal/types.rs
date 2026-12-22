@@ -256,9 +256,8 @@ pub enum AskError {
     /// The target actor was stopped, or the mailbox rejected the send
     /// (e.g. actor not found, mailbox closed, or `ErrClosed` in WASM).
     ActorStopped = 9,
-    /// The target actor's mailbox was full and the message was dropped.
-    ///
-    /// Only raised when the mailbox overflow policy is `DropNew` or `Fail`.
+    /// The full mailbox refused admission. A waiting completion call
+    /// exhausted the waiter limit before any delivery code ran.
     MailboxFull = 10,
     /// The ask was orphaned: the actor's mailbox was torn down before the
     /// handler called `hew_reply`.
@@ -332,6 +331,7 @@ pub enum ActorErrorRole {
     Trapped,
     Dead,
     Restarting,
+    Full,
     TimedOut,
     NodeNotRunning,
     RoutingFailed,
@@ -376,9 +376,8 @@ impl AskError {
     ///
     /// The runtime's statuses are finer-grained than the public envelope, so
     /// each folds to the variant with the same consequence for the caller.
-    /// Every fold that is not an exact rename lands on a non-retryable variant:
-    /// only `Rejected` (built at the call site) and `Restarting` guarantee
-    /// the handler did not run.
+    /// Refusals that return the original request are handled at the call
+    /// site before consulting this mapping.
     #[must_use]
     pub const fn public_role(self) -> Option<ActorErrorRole> {
         Some(match self {
@@ -386,11 +385,11 @@ impl AskError {
             Self::HandlerTrapped => ActorErrorRole::Trapped,
             Self::Refused => ActorErrorRole::Refused,
             Self::ActorRestarting => ActorErrorRole::Restarting,
+            Self::MailboxFull => ActorErrorRole::Full,
             // The target is gone, or its fate is settled against ever running
             // this request: the caller must not resubmit.
             Self::SendFailed
             | Self::ActorStopped
-            | Self::MailboxFull
             | Self::OrphanedAsk
             | Self::StaleRef
             | Self::Cancelled

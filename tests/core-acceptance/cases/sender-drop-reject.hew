@@ -1,5 +1,5 @@
 actor Worker {
-    mailbox 1 overflow fail;
+    mailbox { capacity: 1; overflow: fail; }
     receive fn work() {}
 }
 

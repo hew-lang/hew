@@ -54,8 +54,6 @@ function constructorPackage(withOwner) {
       {
         id: 0,
         strategy: "one_for_one",
-        max_restarts: 3,
-        window_secs: 5,
         ...(withOwner ? { startup_order: [0] } : {}),
         children: [
           {
@@ -78,10 +76,24 @@ function constructorPackage(withOwner) {
         blocks: [
           block(
             0,
-            [{ op: "const.str", dst: 0, str: 0, span: null }],
+            [
+              { op: "const.str", dst: 0, str: 0, span: null },
+              { op: "const.int", dst: 2, value: "3", ty: "i64", span: null },
+              {
+                op: "const.int",
+                dst: 3,
+                value: "5000000000",
+                ty: "i64",
+                span: null,
+              },
+            ],
             call(
               { op: "supervisor_spawn", supervisor: 0 },
-              [{ value: 0, decision: "move" }],
+              [
+                { value: 0, decision: "move" },
+                { value: 2, decision: "copy" },
+                { value: 3, decision: "copy" },
+              ],
               { value: 1, own: "none" },
               1,
             ),
@@ -148,11 +160,11 @@ test("sets supply count and max together and may omit an initial constructor", a
     "sandbox.package.supervisor_constructor",
   );
   for (const [dst, value] of [
-    [2, "-1"],
-    [3, "1"],
+    [4, "-1"],
+    [5, "1"],
   ]) {
     entry.ops.push({ op: "const.int", dst, ty: "i64", value, span: null });
-    entry.term.args.push({ value: dst, decision: "copy" });
+    entry.term.args.splice(-2, 0, { value: dst, decision: "copy" });
   }
   assert.equal(admitPackage(bytecode), null);
   const trace = await runBytecode(bytecode);
@@ -164,6 +176,28 @@ test("sets supply count and max together and may omit an initial constructor", a
   assert.ok(
     !trace.events.some((event) => event.message === "supervisor.child"),
   );
+});
+
+test("invalid intensity refuses construction before publishing any child", async () => {
+  for (const [count, window] of [
+    ["-1", "1"],
+    ["1", "0"],
+    ["1", "-1"],
+  ]) {
+    const bytecode = constructorPackage(true);
+    const ops = bytecode.functions[0].blocks[0].ops;
+    ops[1].value = count;
+    ops[2].value = window;
+    const trace = await runBytecode(bytecode);
+    assert.equal(trace.result, "panic");
+    assert.match(
+      trace.final_state.runtime_failures[0].message,
+      /supervisor intensity/,
+    );
+    assert.ok(
+      !trace.events.some((event) => event.message === "supervisor.child"),
+    );
+  }
 });
 
 test("a member constructor requires a managed descriptor per key", () => {
@@ -258,7 +292,12 @@ function lateConstructorPackage(stopNs) {
     block(
       1,
       [],
-      call({ op: "stop", supervisor: 0 }, [{ value: 9, decision: "borrow" }], null, 2),
+      call(
+        { op: "stop", supervisor: 0 },
+        [{ value: 9, decision: "borrow" }],
+        null,
+        2,
+      ),
     ),
     block(2, [], {
       op: "return",

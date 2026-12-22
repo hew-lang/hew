@@ -1,7 +1,7 @@
 // `==` on actor references is handle identity, the same test `is` makes, and
 // values that carry actor references compare through it.
 actor Printer {
-    mailbox 2 overflow fail;
+    mailbox { capacity: 2; overflow: fail; }
 
     var printed: i64 = 0;
 

@@ -59,17 +59,6 @@ impl NodeVisitor for MethodInputs<'_> {
                 self.state.fields.insert(*index);
             }
         }
-        // A mailbox change needs the actor's turn and cannot run on a
-        // callback's snapshot. A nested lambda actor has its own mailbox.
-        if matches!(
-            self.checker.actor_delivery_calls.get(&key),
-            Some(crate::actor_delivery::ActorDeliveryCall::MailboxSetBound { .. })
-        ) && matches!(
-            self.checker.effect_graph.expression_owners.get(&key),
-            Some(EffectBody::Declaration(_))
-        ) {
-            self.state.writes = true;
-        }
         if let Some(CallTarget::User(method)) = self.checker.call_target(&key) {
             if self.checker.actor_method_owner(*method) == Some(self.actor) {
                 self.state.calls.insert(*method);

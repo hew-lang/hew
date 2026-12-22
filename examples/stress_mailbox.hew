@@ -7,7 +7,7 @@
 actor Counter {
     var count: i64;
 
-    mailbox 4 overflow block;
+    mailbox { capacity: 4; overflow: block; }
     receive fn increment() {
         count = count + 1;
     }

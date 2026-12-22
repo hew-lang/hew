@@ -182,6 +182,11 @@ fn name_of(
         CallableInstance::SupervisorMember { child, .. } => {
             source(format!("{}.start#{}", declared(), child + 1))
         }
+        CallableInstance::SupervisorIntensity { window, .. } => source(format!(
+            "{}.intensity.{}",
+            declared(),
+            if *window { "window" } else { "restarts" }
+        )),
         CallableInstance::SupervisorSize { child, .. } => {
             source(format!("{}.size#{}", declared(), child + 1))
         }

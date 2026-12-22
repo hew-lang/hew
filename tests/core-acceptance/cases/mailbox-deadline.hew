@@ -1,7 +1,7 @@
 import std.stream;
 
 actor Queue {
-    mailbox 1 waiters 1;
+    mailbox { capacity: 1; waiters: 1; }
     receive fn hold(entered: Sink<i64>, gate: Stream<i64>) {
         entered.send(1).expect("entered");
         gate.recv();
@@ -30,7 +30,7 @@ fn main() {
     select {
         first from worker.record(3) => panic("deadline leaked the waiter credit"),
         second from worker.record(4) => match second {
-            .Err(ActorError.Rejected(failure)) => assert(failure.reason == SendError.Full),
+            .Err(ActorError.Full) => {}
             _ => panic("expected Full"),
         }
     };

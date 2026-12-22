@@ -184,7 +184,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         // MIR edge.
         let mut join = self.exit_join("ask.release");
         self.builder.position_at_end(completed);
-        self.emit_actor_call_take(operation, actor, message, target, result)?;
+        self.emit_actor_call_take(operation, actor, message, policy, target, result)?;
         self.leave(&mut join, suspend::EXIT_NORMAL)?;
         self.builder.position_at_end(cancelled);
         self.initialize_cancellation_fault()?;
@@ -568,6 +568,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         operation: PointerValue<'ctx>,
         actor: ActorId,
         message: u32,
+        policy: hew_types::actor_delivery::SendPolicy,
         target: StorageId,
         result: StorageId,
     ) -> CodegenResult<()> {
@@ -616,26 +617,28 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .value(&self.builder, take, "ask.outcome")?
             .into_int_value();
         let done = self.ctx.append_basic_block(self.value, "ask.taken");
-        let rejected = self.ctx.append_basic_block(self.value, "ask.rejected");
-        let replied = self.ctx.append_basic_block(self.value, "ask.replied");
-        let rejected_request = self
-            .builder
-            .build_load(ptr, request, "ask.rejected.envelope")
-            .llvm_ctx("take returned request evidence")?
-            .into_pointer_value();
-        let refused = self
-            .builder
-            .build_is_not_null(rejected_request, "ask.refused")
-            .llvm_ctx("classify owned request rejection")?;
-        self.builder
-            .build_conditional_branch(refused, rejected, replied)
-            .llvm_ctx("select owned rejection")?;
-        self.builder.position_at_end(rejected);
-        self.emit_ask_refused(result, target, message, rejected_request, status)?;
-        self.builder
-            .build_unconditional_branch(done)
-            .llvm_ctx("finish rejected request")?;
-        self.builder.position_at_end(replied);
+        if policy == hew_types::actor_delivery::SendPolicy::Reject {
+            let rejected = self.ctx.append_basic_block(self.value, "ask.rejected");
+            let replied = self.ctx.append_basic_block(self.value, "ask.replied");
+            let rejected_request = self
+                .builder
+                .build_load(ptr, request, "ask.rejected.envelope")
+                .llvm_ctx("take returned request evidence")?
+                .into_pointer_value();
+            let refused = self
+                .builder
+                .build_is_not_null(rejected_request, "ask.refused")
+                .llvm_ctx("classify owned request rejection")?;
+            self.builder
+                .build_conditional_branch(refused, rejected, replied)
+                .llvm_ctx("select owned rejection")?;
+            self.builder.position_at_end(rejected);
+            self.emit_ask_refused(result, target, message, rejected_request, status)?;
+            self.builder
+                .build_unconditional_branch(done)
+                .llvm_ctx("finish rejected request")?;
+            self.builder.position_at_end(replied);
+        }
         let is_ok = self
             .builder
             .build_int_compare(
@@ -1398,6 +1401,7 @@ pub(super) const fn actor_error_variant_role(
         Role::Refused => Variant::ActorErrorRefused,
         Role::Dead => Variant::ActorErrorDead,
         Role::Restarting => Variant::ActorErrorRestarting,
+        Role::Full => Variant::ActorErrorFull,
         Role::TimedOut => Variant::ActorErrorTimedOut,
         Role::NodeNotRunning => Variant::ActorErrorNodeNotRunning,
         Role::RoutingFailed => Variant::ActorErrorRoutingFailed,

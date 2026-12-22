@@ -1,0 +1,20 @@
+actor Worker {
+    #[on(start)]
+    fn started() {
+        println("unexpected child start");
+    }
+}
+
+supervisor Farm(n: i64, grace: duration) {
+    intensity: n within grace;
+    child worker: Worker;
+}
+
+fn main() {
+    defer {
+        println("caller cleaned");
+    }
+    let farm = spawn Farm { n: 1, grace: 0ns };
+    stop(farm);
+    stopped(farm);
+}

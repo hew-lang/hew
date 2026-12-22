@@ -1,7 +1,7 @@
 import std.stream;
 
 actor Worker {
-    mailbox 1 overflow drop_old;
+    mailbox { capacity: 1; overflow: drop_old; }
     receive fn hold(started: Sink<i64>, gate: Stream<i64>) {
         started.send(1).expect("started");
         gate.recv();

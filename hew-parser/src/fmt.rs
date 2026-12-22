@@ -2370,6 +2370,7 @@ impl<'a> Formatter<'a> {
     }
 
     fn format_actor_mailbox(&mut self, decl: &ActorDecl) {
+        use crate::ast::{MailboxField, OverflowFallback};
         let Some(mailbox) = &decl.mailbox else {
             return;
         };
@@ -2378,42 +2379,92 @@ impl<'a> Formatter<'a> {
             capacity,
             waiters,
             overflow,
+            fields,
         } = mailbox
         else {
             self.write("mailbox unbounded;\n");
             return;
         };
-        self.write(&format!("mailbox {capacity}"));
-        if let Some(waiters) = waiters {
-            self.write(&format!(" waiters {waiters}"));
+        if fields.is_empty() {
+            self.write("mailbox ");
+            self.format_expr(capacity);
+            self.write(";\n");
+            return;
         }
-        if let Some(policy) = overflow {
-            self.write(" overflow ");
-            match policy {
-                OverflowPolicy::DropNew => self.write("drop_new"),
-                OverflowPolicy::DropOld => self.write("drop_old"),
-                OverflowPolicy::Block => self.write("block"),
-                OverflowPolicy::Fail => self.write("fail"),
-                OverflowPolicy::Coalesce {
-                    key_field,
-                    fallback,
-                } => {
-                    self.write("coalesce(");
-                    self.write_ident(*key_field);
-                    self.write(")");
-                    if let Some(fb) = fallback {
-                        self.write(" fallback ");
-                        match fb {
-                            crate::ast::OverflowFallback::DropNew => self.write("drop_new"),
-                            crate::ast::OverflowFallback::DropOld => self.write("drop_old"),
-                            crate::ast::OverflowFallback::Block => self.write("block"),
-                            crate::ast::OverflowFallback::Fail => self.write("fail"),
+        let multiline = decl.mailbox_span.as_ref().is_some_and(|span| {
+            self.source
+                .get(span.clone())
+                .is_some_and(|text| text.contains('\n'))
+                || self.has_comment_before(span.end)
+        });
+        self.write("mailbox {");
+        if multiline {
+            self.write("\n");
+            self.indent += 1;
+        }
+        for (field, span) in fields {
+            if multiline {
+                self.begin_member(span.start, false);
+                self.write_indent();
+            } else {
+                self.write(" ");
+            }
+            match field {
+                MailboxField::Capacity => {
+                    self.write("capacity: ");
+                    self.format_expr(capacity);
+                }
+                MailboxField::Waiters => {
+                    self.write("waiters: ");
+                    if let Some(expr) = waiters {
+                        self.format_expr(expr);
+                    }
+                }
+                MailboxField::Overflow => {
+                    self.write("overflow: ");
+                    let Some(policy) = overflow else { return };
+                    match policy {
+                        OverflowPolicy::DropNew => self.write("drop_new"),
+                        OverflowPolicy::DropOld => self.write("drop_old"),
+                        OverflowPolicy::Block => self.write("block"),
+                        OverflowPolicy::Fail => self.write("fail"),
+                        OverflowPolicy::Coalesce { key_field, .. } => {
+                            self.write("coalesce(");
+                            self.write_ident(*key_field);
+                            self.write(")");
                         }
                     }
                 }
+                MailboxField::Fallback => {
+                    if let Some(OverflowPolicy::Coalesce {
+                        fallback: Some(policy),
+                        ..
+                    }) = overflow
+                    {
+                        self.write("fallback: ");
+                        self.write(match policy {
+                            OverflowFallback::DropNew => "drop_new",
+                            OverflowFallback::DropOld => "drop_old",
+                            OverflowFallback::Fail => "fail",
+                        });
+                    }
+                }
+            }
+            self.write(";");
+            if multiline {
+                self.write("\n");
+                self.end_member(span.end);
             }
         }
-        self.write(";\n");
+        if multiline {
+            if let Some(span) = &decl.mailbox_span {
+                self.flush_block_end_comments(span.end);
+            }
+            self.indent -= 1;
+            self.writeln("}");
+        } else {
+            self.write(" }\n");
+        }
     }
 
     #[expect(clippy::too_many_lines, reason = "machine formatting has many clauses")]
@@ -3252,9 +3303,9 @@ impl<'a> Formatter<'a> {
                     if let Some(intensity) = &decl.intensity {
                         self.write_indent();
                         self.write("intensity: ");
-                        self.write(&intensity.restarts.to_string());
+                        self.format_expr(&intensity.restarts);
                         self.write(" within ");
-                        self.write(&intensity.window);
+                        self.format_expr(&intensity.window);
                     }
                 }
                 Member::Backoff => {
@@ -4545,6 +4596,15 @@ impl<'a> Formatter<'a> {
             Stmt::Expression(expr) => {
                 self.write_indent();
                 self.format_expr(expr);
+                if matches!(expr.0, Expr::SpawnLambdaActor { .. })
+                    && !matches!(
+                        self.tokens.get(self.token_at_or_after(expr.1.end)),
+                        Some((hew_lexer::Token::Semicolon, _))
+                    )
+                {
+                    self.write("\n");
+                    return;
+                }
                 self.write_token(";\n", |t| matches!(t, hew_lexer::Token::Semicolon));
             }
             Stmt::Defer {
@@ -8067,7 +8127,7 @@ impl<T> Vec<T> {
 
     #[test]
     fn supervisor_backoff_expression_roundtrips_in_source_order() {
-        let source = "supervisor Team(config: Config) {\n    intensity: 5 within 60s;\n    backoff: restart.exponential(initial: config.initial, maximum: 5s);\n\n    child worker: Worker;\n}\n";
+        let source = "supervisor Team(config: Config) {\n    intensity: config.limit + 5 within 2 * config.initial;\n    backoff: restart.exponential(initial: config.initial, maximum: 5s);\n\n    child worker: Worker;\n}\n";
         assert_eq!(roundtrip(source), source);
     }
 

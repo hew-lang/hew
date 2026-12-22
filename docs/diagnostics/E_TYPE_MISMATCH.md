@@ -36,11 +36,10 @@ fn main() {
 }
 ```
 
-An actor completion call can return its sealed request if admission fails.
-Bare `ActorError` means `ActorError<Never, Never>`, which has no place for
-that request. Omit the annotation to infer the full result type, or write
-`ActorError<Never, _>` for a handler without a `fails` clause. For a handler
-that declares `fails E`, use `ActorError<E, _>` with that error type.
+A call on a bare actor handle returns `Result<R, ActorError<E>>`.
+For an infallible handler, write `ActorError` or infer the type.
+A call through `policy(target, on_full: .Reject)` can return a sealed
+request on refusal. Use `ActorError<E, _>` to infer that request type.
 
 ```hew
 actor Counter {
@@ -51,7 +50,7 @@ actor Counter {
 
 fn main() {
     let counter = spawn Counter;
-    let result: Result<i64, ActorError<Never, _>> = counter.bump();
+    let result: Result<i64, ActorError> = counter.bump();
     println(result.expect("counter replies"));
     stop(counter);
 }

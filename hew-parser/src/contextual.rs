@@ -64,6 +64,12 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         description: "Overflow policy: block sender",
     },
     ContextualWord {
+        word: "capacity",
+        callable_qualifier: false,
+        position: ContextualPosition::Structural,
+        description: "Limit the number of queued messages in a mailbox.",
+    },
+    ContextualWord {
         word: "children",
         callable_qualifier: false,
         position: ContextualPosition::Structural,

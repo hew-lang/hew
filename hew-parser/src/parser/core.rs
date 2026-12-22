@@ -348,7 +348,10 @@ impl<'src> Parser<'src> {
             Some(Token::Unsafe | Token::With | Token::Scope | Token::Select) => true,
             Some(Token::Fork | Token::Gen) => self.peek_at(self.pos + 1) == Some(&Token::LeftBrace),
             Some(Token::Actor) => {
-                matches!(self.peek_at(self.pos + 1), Some(Token::Pipe | Token::Move))
+                matches!(
+                    self.peek_at(self.pos + 1),
+                    Some(Token::Pipe | Token::PipePipe | Token::Move)
+                )
             }
             Some(Token::LeftBrace) => !self.peek_opens_map_literal(),
             _ => false,

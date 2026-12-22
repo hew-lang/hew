@@ -61,23 +61,7 @@
         "message"
       ],
       "id": 3,
-      "name": "SendFailure<Message<Echo, ActorRequest<Echo::echo<(string), string, Never>>, DeclaredSend>>"
-    },
-    {
-      "fields": [
-        "target",
-        "message_id",
-        "payload"
-      ],
-      "id": 4,
-      "name": "Message<Echo, ActorRequest<Echo::echo<(string), string, Never>>, DeclaredSend>"
-    },
-    {
-      "fields": [
-        "owner"
-      ],
-      "id": 5,
-      "name": "ActorRequest<Echo::echo<(string), string, Never>>"
+      "name": "SendFailure<Never>"
     }
   ],
   "bytes": [],
@@ -135,7 +119,7 @@
             },
             "op": "call",
             "result": {
-              "managed_type": 15,
+              "managed_type": 12,
               "own": "owned",
               "value": 0
             },
@@ -182,7 +166,11 @@
               "to": 5
             },
             "op": "goto",
-            "span": null
+            "source_site": 2,
+            "span": {
+              "end": 173,
+              "start": 173
+            }
           }
         },
         {
@@ -217,7 +205,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 15,
+                  "managed_type": 12,
                   "own": "guaranteed",
                   "value": 2
                 }
@@ -226,7 +214,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 0,
-              "source_site": 2,
+              "source_site": 3,
               "span": {
                 "end": 132,
                 "start": 132
@@ -235,7 +223,7 @@
           ],
           "params": [
             {
-              "managed_type": 15,
+              "managed_type": 12,
               "own": "owned",
               "value": 1
             }
@@ -263,14 +251,14 @@
               "dst": 3,
               "op": "const.str",
               "own": "owned",
-              "source_site": 3,
+              "source_site": 4,
               "span": {
                 "end": 142,
                 "start": 142
               },
               "str": 0
             },
-            "source_site": 3,
+            "source_site": 4,
             "span": {
               "end": 142,
               "start": 142
@@ -330,12 +318,12 @@
             "op": "suspend",
             "request_shapes": {
               "failure": 3,
-              "message": 4,
+              "message": null,
               "reason": 9,
-              "request": 5
+              "request": null
             },
             "result": {
-              "managed_type": 20,
+              "managed_type": 17,
               "own": "owned",
               "value": 5
             },
@@ -350,8 +338,8 @@
             ],
             "source_site": 3,
             "span": {
-              "end": 142,
-              "start": 142
+              "end": 132,
+              "start": 132
             },
             "unwind": {
               "args": [],
@@ -369,7 +357,7 @@
               "to": 10
             },
             "op": "checked_raise",
-            "source_site": 3,
+            "source_site": 4,
             "span": {
               "end": 142,
               "start": 142
@@ -387,7 +375,7 @@
               "to": 13
             },
             "op": "goto",
-            "source_site": 3,
+            "source_site": 4,
             "span": {
               "end": 142,
               "start": 142
@@ -401,7 +389,11 @@
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
-              "span": null
+              "source_site": 2,
+              "span": {
+                "end": 173,
+                "start": 173
+              }
             }
           ],
           "params": [],
@@ -444,7 +436,11 @@
               "to": 14
             },
             "op": "goto",
-            "span": null
+            "source_site": 2,
+            "span": {
+              "end": 173,
+              "start": 173
+            }
           }
         },
         {
@@ -472,7 +468,7 @@
           ],
           "params": [
             {
-              "managed_type": 20,
+              "managed_type": 17,
               "own": "owned",
               "value": 6
             }
@@ -487,7 +483,7 @@
               "to": 20
             },
             "op": "cleanup.dispatch",
-            "source_site": 3,
+            "source_site": 4,
             "span": {
               "end": 142,
               "start": 142
@@ -511,7 +507,7 @@
               "to": 18
             },
             "op": "goto",
-            "source_site": 3,
+            "source_site": 4,
             "span": {
               "end": 142,
               "start": 142
@@ -535,7 +531,7 @@
               "to": 18
             },
             "op": "goto",
-            "source_site": 3,
+            "source_site": 4,
             "span": {
               "end": 142,
               "start": 142
@@ -552,7 +548,11 @@
               "to": 19
             },
             "op": "goto",
-            "span": null
+            "source_site": 2,
+            "span": {
+              "end": 173,
+              "start": 173
+            }
           }
         },
         {
@@ -574,7 +574,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 20,
+                  "managed_type": 17,
                   "own": "owned",
                   "value": 7
                 }
@@ -583,7 +583,7 @@
               "op": "move",
               "own": "owned",
               "source": 6,
-              "source_site": 2,
+              "source_site": 3,
               "span": {
                 "end": 132,
                 "start": 132
@@ -629,7 +629,7 @@
             "op": "switch.variant",
             "scrutinee": 7,
             "shape": 10,
-            "source_site": 2,
+            "source_site": 3,
             "span": {
               "end": 132,
               "start": 132
@@ -646,7 +646,7 @@
               "to": 23
             },
             "op": "goto",
-            "source_site": 3,
+            "source_site": 4,
             "span": {
               "end": 142,
               "start": 142
@@ -683,7 +683,11 @@
               "to": 24
             },
             "op": "goto",
-            "span": null
+            "source_site": 2,
+            "span": {
+              "end": 173,
+              "start": 173
+            }
           }
         },
         {
@@ -717,7 +721,7 @@
               "to": 35
             },
             "op": "goto",
-            "source_site": 2,
+            "source_site": 3,
             "span": {
               "end": 132,
               "start": 132
@@ -730,7 +734,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 20,
+                  "managed_type": 17,
                   "own": "owned",
                   "value": 12
                 }
@@ -776,14 +780,14 @@
               "dst": 13,
               "op": "const.str",
               "own": "owned",
-              "source_site": 4,
+              "source_site": 5,
               "span": {
                 "end": 157,
                 "start": 157
               },
               "str": 1
             },
-            "source_site": 4,
+            "source_site": 5,
             "span": {
               "end": 157,
               "start": 157
@@ -805,7 +809,7 @@
               "op": "move",
               "own": "owned",
               "source": 14,
-              "source_site": 4,
+              "source_site": 5,
               "span": {
                 "end": 157,
                 "start": 157
@@ -843,7 +847,7 @@
               "own": "owned",
               "value": 16
             },
-            "source_site": 2,
+            "source_site": 3,
             "span": {
               "end": 132,
               "start": 132
@@ -864,7 +868,7 @@
               "to": 29
             },
             "op": "checked_raise",
-            "source_site": 4,
+            "source_site": 5,
             "span": {
               "end": 157,
               "start": 157
@@ -882,7 +886,7 @@
               "to": 31
             },
             "op": "goto",
-            "source_site": 4,
+            "source_site": 5,
             "span": {
               "end": 157,
               "start": 157
@@ -919,7 +923,11 @@
               "to": 32
             },
             "op": "goto",
-            "span": null
+            "source_site": 2,
+            "span": {
+              "end": 173,
+              "start": 173
+            }
           }
         },
         {
@@ -953,7 +961,7 @@
               "to": 35
             },
             "op": "goto",
-            "source_site": 2,
+            "source_site": 3,
             "span": {
               "end": 132,
               "start": 132
@@ -970,7 +978,7 @@
               "to": 18
             },
             "op": "goto",
-            "source_site": 2,
+            "source_site": 3,
             "span": {
               "end": 132,
               "start": 132
@@ -1005,7 +1013,7 @@
             "result": null,
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 5,
+            "source_site": 6,
             "span": {
               "end": 124,
               "start": 124
@@ -1020,7 +1028,7 @@
             {
               "dst": null,
               "op": "destroy_value",
-              "source_site": 5,
+              "source_site": 6,
               "span": {
                 "end": 124,
                 "start": 124
@@ -1035,10 +1043,10 @@
               "to": 37
             },
             "op": "goto",
-            "source_site": 5,
+            "source_site": 2,
             "span": {
-              "end": 124,
-              "start": 124
+              "end": 173,
+              "start": 173
             }
           }
         },
@@ -1049,13 +1057,17 @@
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
-              "span": null
+              "source_site": 2,
+              "span": {
+                "end": 173,
+                "start": 173
+              }
             }
           ],
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 5,
+            "source_site": 6,
             "span": {
               "end": 124,
               "start": 124
@@ -1071,7 +1083,7 @@
       "places": [
         {
           "id": 0,
-          "managed_type": 15,
+          "managed_type": 12,
           "origin": "local"
         }
       ],
@@ -1129,7 +1141,7 @@
             },
             "request_shapes": null,
             "result": {
-              "managed_type": 15,
+              "managed_type": 12,
               "own": "owned",
               "value": 0
             },
@@ -1203,7 +1215,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 15,
+              "managed_type": 12,
               "own": "owned",
               "value": 1
             }
@@ -1214,11 +1226,7 @@
               "to": 8
             },
             "op": "goto",
-            "source_site": 1,
-            "span": {
-              "end": 108,
-              "start": 108
-            }
+            "span": null
           }
         },
         {
@@ -1302,7 +1310,8 @@
               "to": 2
             },
             "detail": {
-              "budget": 4000
+              "budget": 4000,
+              "stack_check_only": true
             },
             "error_shape": null,
             "inputs": [],
@@ -1327,7 +1336,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 20,
+                  "managed_type": 17,
                   "own": "guaranteed",
                   "value": 2
                 }
@@ -1336,7 +1345,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 0,
-              "source_site": 7,
+              "source_site": 8,
               "span": null
             }
           ],
@@ -1379,7 +1388,7 @@
             "op": "switch.variant",
             "scrutinee": 2,
             "shape": 10,
-            "source_site": 8,
+            "source_site": 9,
             "span": null
           }
         },
@@ -1412,6 +1421,7 @@
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
+              "source_site": 10,
               "span": null
             }
           ],
@@ -1432,6 +1442,7 @@
               "dst": null,
               "op": "end_lifetime",
               "place": 1,
+              "source_site": 10,
               "span": null
             }
           ],
@@ -1455,6 +1466,7 @@
               "to": 7
             },
             "op": "goto",
+            "source_site": 10,
             "span": null
           }
         },
@@ -1505,90 +1517,16 @@
               "op": "copy_value",
               "own": "owned",
               "source": 4,
-              "source_site": 7,
+              "source_site": 8,
               "span": null
             },
-            "source_site": 8,
+            "source_site": 9,
             "span": null
           }
         },
         {
           "id": 9,
-          "ops": [
-            {
-              "borrow": 6,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            },
-            {
-              "borrow": 2,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            },
-            {
-              "definitions": [
-                {
-                  "managed_type": 20,
-                  "own": "owned",
-                  "value": 11
-                }
-              ],
-              "dst": 11,
-              "op": "load.take",
-              "own": "owned",
-              "place": 0,
-              "source_site": 7,
-              "span": null
-            },
-            {
-              "definitions": [
-                {
-                  "managed_type": 5,
-                  "own": "owned",
-                  "value": 12
-                }
-              ],
-              "dst": null,
-              "op": "variant.destructure",
-              "results": [
-                12
-              ],
-              "shape": 10,
-              "source": 11,
-              "span": null,
-              "variant": 1
-            },
-            {
-              "dst": null,
-              "op": "alloc_place",
-              "place": 3,
-              "span": null
-            },
-            {
-              "dst": null,
-              "op": "store.init",
-              "place": 3,
-              "span": null,
-              "value": 12
-            },
-            {
-              "definitions": [
-                {
-                  "managed_type": 2,
-                  "own": "owned",
-                  "value": 13
-                }
-              ],
-              "dst": 13,
-              "op": "load.take",
-              "own": "owned",
-              "place": 1,
-              "source_site": 9,
-              "span": null
-            }
-          ],
+          "ops": [],
           "params": [
             {
               "managed_type": 5,
@@ -1597,14 +1535,33 @@
             }
           ],
           "term": {
-            "edge": {
+            "failure": {
+              "args": [],
+              "to": 19
+            },
+            "normal": {
               "args": [
-                13
+                11
               ],
               "to": 18
             },
-            "op": "goto",
-            "source_site": 10,
+            "op": "materialize",
+            "operation": {
+              "definitions": [
+                {
+                  "managed_type": 5,
+                  "own": "owned",
+                  "value": 11
+                }
+              ],
+              "dst": 11,
+              "op": "copy_value",
+              "own": "owned",
+              "source": 6,
+              "source_site": 8,
+              "span": null
+            },
+            "source_site": 9,
             "span": null
           }
         },
@@ -1667,7 +1624,7 @@
               "to": 17
             },
             "op": "goto",
-            "source_site": 8,
+            "source_site": 9,
             "span": null
           }
         },
@@ -1681,7 +1638,7 @@
               "to": 12
             },
             "op": "checked_raise",
-            "source_site": 8,
+            "source_site": 9,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -1696,7 +1653,7 @@
               "to": 15
             },
             "op": "goto",
-            "source_site": 8,
+            "source_site": 9,
             "span": null
           }
         },
@@ -1750,6 +1707,7 @@
               "to": 16
             },
             "op": "goto",
+            "source_site": 10,
             "span": null
           }
         },
@@ -1773,6 +1731,7 @@
               "dst": null,
               "op": "end_lifetime",
               "place": 2,
+              "source_site": 9,
               "span": null
             }
           ],
@@ -1788,10 +1747,10 @@
               "args": [
                 10
               ],
-              "to": 41
+              "to": 45
             },
             "op": "goto",
-            "source_site": 8,
+            "source_site": 9,
             "span": null
           }
         },
@@ -1799,9 +1758,148 @@
           "id": 18,
           "ops": [
             {
+              "borrow": 6,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            },
+            {
+              "borrow": 2,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            },
+            {
+              "dst": null,
+              "op": "alloc_place",
+              "place": 3,
+              "span": null
+            },
+            {
+              "dst": null,
+              "op": "store.init",
+              "place": 3,
+              "span": null,
+              "value": 12
+            },
+            {
               "definitions": [
                 {
-                  "managed_type": 25,
+                  "managed_type": 2,
+                  "own": "owned",
+                  "value": 13
+                }
+              ],
+              "dst": 13,
+              "op": "load.take",
+              "own": "owned",
+              "place": 1,
+              "source_site": 12,
+              "span": null
+            }
+          ],
+          "params": [
+            {
+              "managed_type": 5,
+              "own": "owned",
+              "value": 12
+            }
+          ],
+          "term": {
+            "edge": {
+              "args": [
+                13
+              ],
+              "to": 24
+            },
+            "op": "goto",
+            "source_site": 13,
+            "span": null
+          }
+        },
+        {
+          "id": 19,
+          "ops": [],
+          "params": [],
+          "term": {
+            "cleanup": {
+              "args": [],
+              "to": 20
+            },
+            "op": "checked_raise",
+            "source_site": 9,
+            "span": null,
+            "trap": "heap_exceeded"
+          }
+        },
+        {
+          "id": 20,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 22
+            },
+            "op": "goto",
+            "source_site": 9,
+            "span": null
+          }
+        },
+        {
+          "id": 21,
+          "ops": [
+            {
+              "borrow": 6,
+              "dst": null,
+              "op": "end_borrow",
+              "span": null
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 13
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 22,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 23
+            },
+            "op": "goto",
+            "source_site": 10,
+            "span": null
+          }
+        },
+        {
+          "id": 23,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 21
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 24,
+          "ops": [
+            {
+              "definitions": [
+                {
+                  "managed_type": 22,
                   "own": "none",
                   "value": 15
                 }
@@ -1809,7 +1907,7 @@
               "dst": 15,
               "op": "const.str",
               "own": "none",
-              "source_site": 10,
+              "source_site": 13,
               "span": null,
               "str": 2
             },
@@ -1824,7 +1922,7 @@
               "dst": 16,
               "op": "const.int",
               "own": "none",
-              "source_site": 10,
+              "source_site": 13,
               "span": null,
               "ty": "u32",
               "value": "2"
@@ -1859,7 +1957,7 @@
               "args": [
                 17
               ],
-              "to": 22
+              "to": 26
             },
             "op": "runtime.call",
             "releases_contents": false,
@@ -1870,37 +1968,17 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 10,
+            "source_site": 13,
             "span": null,
             "structural": null,
             "unwind": {
               "args": [],
-              "to": 23
+              "to": 27
             }
           }
         },
         {
-          "id": 19,
-          "ops": [
-            {
-              "dst": null,
-              "op": "end_lifetime",
-              "place": 1,
-              "span": null
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 3
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 20,
+          "id": 25,
           "ops": [
             {
               "dst": null,
@@ -1913,34 +1991,14 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 19
+              "to": 5
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 21,
-          "ops": [
-            {
-              "dst": null,
-              "op": "end_lifetime",
-              "place": 0,
-              "span": null
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 20
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 22,
+          "id": 26,
           "ops": [
             {
               "definitions": [
@@ -1954,7 +2012,7 @@
               "op": "load.borrow",
               "own": "guaranteed",
               "place": 3,
-              "source_site": 12,
+              "source_site": 14,
               "span": null
             }
           ],
@@ -1977,7 +2035,7 @@
               "args": [
                 20
               ],
-              "to": 27
+              "to": 31
             },
             "op": "call",
             "result": {
@@ -1985,30 +2043,30 @@
               "own": "owned",
               "value": 20
             },
-            "source_site": 12,
+            "source_site": 14,
             "span": null,
             "unwind": {
               "args": [],
-              "to": 28
+              "to": 32
             }
           }
         },
         {
-          "id": 23,
+          "id": 27,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 25
+              "to": 29
             },
             "op": "goto",
-            "source_site": 10,
+            "source_site": 13,
             "span": null
           }
         },
         {
-          "id": 24,
+          "id": 28,
           "ops": [
             {
               "dst": null,
@@ -2021,40 +2079,41 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 21
+              "to": 25
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 25,
+          "id": 29,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 26
+              "to": 30
             },
             "op": "goto",
+            "source_site": 10,
             "span": null
           }
         },
         {
-          "id": 26,
+          "id": 30,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 24
+              "to": 28
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 27,
+          "id": 31,
           "ops": [
             {
               "borrow": 19,
@@ -2088,7 +2147,7 @@
               "args": [
                 22
               ],
-              "to": 32
+              "to": 36
             },
             "op": "runtime.call",
             "releases_contents": false,
@@ -2099,17 +2158,17 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 10,
+            "source_site": 13,
             "span": null,
             "structural": null,
             "unwind": {
               "args": [],
-              "to": 33
+              "to": 37
             }
           }
         },
         {
-          "id": 28,
+          "id": 32,
           "ops": [
             {
               "borrow": 19,
@@ -2122,15 +2181,15 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 30
+              "to": 34
             },
             "op": "goto",
-            "source_site": 12,
+            "source_site": 14,
             "span": null
           }
         },
         {
-          "id": 29,
+          "id": 33,
           "ops": [
             {
               "dst": null,
@@ -2143,45 +2202,46 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 21
+              "to": 25
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 30,
+          "id": 34,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 31
+              "to": 35
             },
             "op": "goto",
+            "source_site": 10,
             "span": null
           }
         },
         {
-          "id": 31,
+          "id": 35,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 29
+              "to": 33
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 32,
+          "id": 36,
           "ops": [
             {
               "dst": null,
               "op": "destroy_value",
-              "source_site": 10,
+              "source_site": 13,
               "span": null,
               "value": 21
             }
@@ -2197,74 +2257,14 @@
             "assertion": null,
             "cleanup": {
               "args": [],
-              "to": 37
+              "to": 41
             },
             "message": {
               "decision": "borrow",
               "value": 23
             },
             "op": "panic",
-            "source_site": 10,
-            "span": null
-          }
-        },
-        {
-          "id": 33,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 35
-            },
-            "op": "goto",
-            "source_site": 10,
-            "span": null
-          }
-        },
-        {
-          "id": 34,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 21
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 29
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 35,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 36
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 36,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 34
-            },
-            "op": "goto",
+            "source_site": 13,
             "span": null
           }
         },
@@ -2278,7 +2278,7 @@
               "to": 39
             },
             "op": "goto",
-            "source_site": 10,
+            "source_site": 13,
             "span": null
           }
         },
@@ -2289,14 +2289,14 @@
               "dst": null,
               "op": "destroy_value",
               "span": null,
-              "value": 23
+              "value": 21
             }
           ],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 21
+              "to": 33
             },
             "op": "goto",
             "span": null
@@ -2312,6 +2312,7 @@
               "to": 40
             },
             "op": "goto",
+            "source_site": 10,
             "span": null
           }
         },
@@ -2331,6 +2332,67 @@
         {
           "id": 41,
           "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 43
+            },
+            "op": "goto",
+            "source_site": 13,
+            "span": null
+          }
+        },
+        {
+          "id": 42,
+          "ops": [
+            {
+              "dst": null,
+              "op": "destroy_value",
+              "span": null,
+              "value": 23
+            }
+          ],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 25
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 43,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 44
+            },
+            "op": "goto",
+            "source_site": 10,
+            "span": null
+          }
+        },
+        {
+          "id": 44,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 42
+            },
+            "op": "goto",
+            "span": null
+          }
+        },
+        {
+          "id": 45,
+          "ops": [],
           "params": [
             {
               "managed_type": 2,
@@ -2341,90 +2403,40 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 42
+              "to": 46
             },
             "op": "goto",
-            "source_site": 8,
+            "source_site": 10,
             "span": null
           }
         },
         {
-          "id": 42,
+          "id": 46,
           "ops": [
             {
               "dst": null,
               "op": "end_lifetime",
               "place": 1,
+              "source_site": 10,
               "span": null
             },
             {
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
+              "source_site": 10,
               "span": null
             }
           ],
           "params": [],
           "term": {
-            "fault": {
-              "args": [],
-              "to": 44
-            },
-            "normal": {
-              "args": [],
-              "to": 43
-            },
-            "op": "cleanup.dispatch",
-            "source_site": 8,
-            "span": null
-          }
-        },
-        {
-          "id": 43,
-          "ops": [],
-          "params": [],
-          "term": {
             "op": "return",
-            "source_site": 8,
+            "source_site": 9,
             "span": null,
             "value": {
               "decision": "move",
               "value": 24
             }
-          }
-        },
-        {
-          "id": 44,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 45
-            },
-            "op": "goto",
-            "source_site": 8,
-            "span": null
-          }
-        },
-        {
-          "id": 45,
-          "ops": [
-            {
-              "dst": null,
-              "op": "destroy_value",
-              "span": null,
-              "value": 24
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 3
-            },
-            "op": "goto",
-            "span": null
           }
         }
       ],
@@ -2433,7 +2445,7 @@
       "name": "__hew_fn_std.result.Result::expect$instance$2",
       "params": [
         {
-          "managed_type": 20,
+          "managed_type": 17,
           "own": "owned",
           "value": 0
         },
@@ -2446,7 +2458,7 @@
       "places": [
         {
           "id": 0,
-          "managed_type": 20,
+          "managed_type": 17,
           "origin": "local"
         },
         {
@@ -2465,7 +2477,7 @@
           "origin": "local"
         }
       ],
-      "source_site": 6
+      "source_site": 7
     },
     {
       "blocks": [
@@ -2528,7 +2540,7 @@
               "op": "load.take",
               "own": "owned",
               "place": 0,
-              "source_site": 13,
+              "source_site": 15,
               "span": {
                 "end": 67,
                 "start": 67
@@ -2542,7 +2554,11 @@
               "to": 7
             },
             "op": "goto",
-            "span": null
+            "source_site": 16,
+            "span": {
+              "end": 77,
+              "start": 77
+            }
           }
         },
         {
@@ -2574,7 +2590,11 @@
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
-              "span": null
+              "source_site": 16,
+              "span": {
+                "end": 77,
+                "start": 77
+              }
             }
           ],
           "params": [],
@@ -2597,7 +2617,11 @@
               "to": 6
             },
             "op": "goto",
-            "span": null
+            "source_site": 16,
+            "span": {
+              "end": 77,
+              "start": 77
+            }
           }
         },
         {
@@ -2620,13 +2644,21 @@
               "dst": null,
               "op": "end_lifetime",
               "place": 0,
-              "span": null
+              "source_site": 16,
+              "span": {
+                "end": 77,
+                "start": 77
+              }
             }
           ],
           "params": [],
           "term": {
             "op": "return",
-            "span": null,
+            "source_site": 16,
+            "span": {
+              "end": 77,
+              "start": 77
+            },
             "value": {
               "decision": "move",
               "value": 2
@@ -2656,7 +2688,7 @@
           "origin": "local"
         }
       ],
-      "source_site": 13
+      "source_site": 15
     },
     {
       "blocks": [
@@ -2705,8 +2737,8 @@
                 },
                 "fields": [
                   {
-                    "managed_type": 8,
-                    "own": "guaranteed",
+                    "managed_type": 7,
+                    "own": "none",
                     "value": 1
                   }
                 ],
@@ -2745,7 +2777,7 @@
                 },
                 "fields": [
                   {
-                    "managed_type": 22,
+                    "managed_type": 19,
                     "own": "guaranteed",
                     "value": 5
                   }
@@ -2823,12 +2855,20 @@
                 },
                 "fields": [],
                 "variant": 12
+              },
+              {
+                "edge": {
+                  "args": [],
+                  "to": 19
+                },
+                "fields": [],
+                "variant": 13
               }
             ],
             "op": "switch.variant",
             "scrutinee": 0,
             "shape": 0,
-            "source_site": 15,
+            "source_site": 18,
             "span": null
           }
         },
@@ -2864,6 +2904,7 @@
               "to": 5
             },
             "op": "goto",
+            "source_site": 19,
             "span": null
           }
         },
@@ -2885,21 +2926,21 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 8,
-              "own": "guaranteed",
+              "managed_type": 7,
+              "own": "none",
               "value": 2
             }
           ],
           "term": {
             "failure": {
               "args": [],
-              "to": 20
+              "to": 21
             },
             "normal": {
               "args": [
                 7
               ],
-              "to": 19
+              "to": 20
             },
             "op": "materialize",
             "operation": {
@@ -2913,11 +2954,11 @@
               "dst": 7,
               "op": "const.str",
               "own": "owned",
-              "source_site": 16,
+              "source_site": 20,
               "span": null,
               "str": 3
             },
-            "source_site": 16,
+            "source_site": 20,
             "span": null
           }
         },
@@ -2934,13 +2975,13 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 38
+              "to": 34
             },
             "normal": {
               "args": [
                 14
               ],
-              "to": 37
+              "to": 33
             },
             "op": "materialize",
             "operation": {
@@ -2954,11 +2995,11 @@
               "dst": 14,
               "op": "const.str",
               "own": "owned",
-              "source_site": 17,
+              "source_site": 21,
               "span": null,
               "str": 4
             },
-            "source_site": 17,
+            "source_site": 21,
             "span": null
           }
         },
@@ -2969,13 +3010,13 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 51
+              "to": 47
             },
             "normal": {
               "args": [
                 20
               ],
-              "to": 50
+              "to": 46
             },
             "op": "materialize",
             "operation": {
@@ -2989,11 +3030,11 @@
               "dst": 20,
               "op": "const.str",
               "own": "owned",
-              "source_site": 18,
+              "source_site": 22,
               "span": null,
               "str": 5
             },
-            "source_site": 18,
+            "source_site": 22,
             "span": null
           }
         },
@@ -3002,7 +3043,7 @@
           "ops": [],
           "params": [
             {
-              "managed_type": 22,
+              "managed_type": 19,
               "own": "guaranteed",
               "value": 6
             }
@@ -3010,13 +3051,13 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 54
+              "to": 50
             },
             "normal": {
               "args": [
                 22
               ],
-              "to": 53
+              "to": 49
             },
             "op": "materialize",
             "operation": {
@@ -3030,11 +3071,11 @@
               "dst": 22,
               "op": "const.str",
               "own": "owned",
-              "source_site": 19,
+              "source_site": 23,
               "span": null,
               "str": 6
             },
-            "source_site": 19,
+            "source_site": 23,
             "span": null
           }
         },
@@ -3045,13 +3086,13 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 60
+              "to": 56
             },
             "normal": {
               "args": [
                 24
               ],
-              "to": 59
+              "to": 55
             },
             "op": "materialize",
             "operation": {
@@ -3065,11 +3106,11 @@
               "dst": 24,
               "op": "const.str",
               "own": "owned",
-              "source_site": 20,
+              "source_site": 24,
               "span": null,
               "str": 7
             },
-            "source_site": 20,
+            "source_site": 24,
             "span": null
           }
         },
@@ -3080,13 +3121,13 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 63
+              "to": 59
             },
             "normal": {
               "args": [
                 26
               ],
-              "to": 62
+              "to": 58
             },
             "op": "materialize",
             "operation": {
@@ -3100,11 +3141,11 @@
               "dst": 26,
               "op": "const.str",
               "own": "owned",
-              "source_site": 21,
+              "source_site": 25,
               "span": null,
               "str": 8
             },
-            "source_site": 21,
+            "source_site": 25,
             "span": null
           }
         },
@@ -3115,13 +3156,13 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 66
+              "to": 62
             },
             "normal": {
               "args": [
                 28
               ],
-              "to": 65
+              "to": 61
             },
             "op": "materialize",
             "operation": {
@@ -3135,11 +3176,11 @@
               "dst": 28,
               "op": "const.str",
               "own": "owned",
-              "source_site": 22,
+              "source_site": 26,
               "span": null,
               "str": 9
             },
-            "source_site": 22,
+            "source_site": 26,
             "span": null
           }
         },
@@ -3150,13 +3191,13 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 69
+              "to": 65
             },
             "normal": {
               "args": [
                 30
               ],
-              "to": 68
+              "to": 64
             },
             "op": "materialize",
             "operation": {
@@ -3170,11 +3211,11 @@
               "dst": 30,
               "op": "const.str",
               "own": "owned",
-              "source_site": 23,
+              "source_site": 27,
               "span": null,
               "str": 10
             },
-            "source_site": 23,
+            "source_site": 27,
             "span": null
           }
         },
@@ -3185,13 +3226,13 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 72
+              "to": 68
             },
             "normal": {
               "args": [
                 32
               ],
-              "to": 71
+              "to": 67
             },
             "op": "materialize",
             "operation": {
@@ -3205,11 +3246,11 @@
               "dst": 32,
               "op": "const.str",
               "own": "owned",
-              "source_site": 24,
+              "source_site": 28,
               "span": null,
               "str": 11
             },
-            "source_site": 24,
+            "source_site": 28,
             "span": null
           }
         },
@@ -3220,13 +3261,13 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 75
+              "to": 71
             },
             "normal": {
               "args": [
                 34
               ],
-              "to": 74
+              "to": 70
             },
             "op": "materialize",
             "operation": {
@@ -3240,11 +3281,11 @@
               "dst": 34,
               "op": "const.str",
               "own": "owned",
-              "source_site": 25,
+              "source_site": 29,
               "span": null,
               "str": 12
             },
-            "source_site": 25,
+            "source_site": 29,
             "span": null
           }
         },
@@ -3255,13 +3296,13 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 78
+              "to": 74
             },
             "normal": {
               "args": [
                 36
               ],
-              "to": 77
+              "to": 73
             },
             "op": "materialize",
             "operation": {
@@ -3275,11 +3316,11 @@
               "dst": 36,
               "op": "const.str",
               "own": "owned",
-              "source_site": 26,
+              "source_site": 30,
               "span": null,
               "str": 13
             },
-            "source_site": 26,
+            "source_site": 30,
             "span": null
           }
         },
@@ -3290,13 +3331,13 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 81
+              "to": 77
             },
             "normal": {
               "args": [
                 38
               ],
-              "to": 80
+              "to": 76
             },
             "op": "materialize",
             "operation": {
@@ -3310,11 +3351,11 @@
               "dst": 38,
               "op": "const.str",
               "own": "owned",
-              "source_site": 27,
+              "source_site": 31,
               "span": null,
               "str": 14
             },
-            "source_site": 27,
+            "source_site": 31,
             "span": null
           }
         },
@@ -3325,13 +3366,13 @@
           "term": {
             "failure": {
               "args": [],
-              "to": 84
+              "to": 80
             },
             "normal": {
               "args": [
                 40
               ],
-              "to": 83
+              "to": 79
             },
             "op": "materialize",
             "operation": {
@@ -3345,22 +3386,57 @@
               "dst": 40,
               "op": "const.str",
               "own": "owned",
-              "source_site": 28,
+              "source_site": 32,
               "span": null,
               "str": 15
             },
-            "source_site": 28,
+            "source_site": 32,
             "span": null
           }
         },
         {
           "id": 19,
+          "ops": [],
+          "params": [],
+          "term": {
+            "failure": {
+              "args": [],
+              "to": 83
+            },
+            "normal": {
+              "args": [
+                42
+              ],
+              "to": 82
+            },
+            "op": "materialize",
+            "operation": {
+              "definitions": [
+                {
+                  "managed_type": 2,
+                  "own": "owned",
+                  "value": 42
+                }
+              ],
+              "dst": 42,
+              "op": "const.str",
+              "own": "owned",
+              "source_site": 33,
+              "span": null,
+              "str": 16
+            },
+            "source_site": 33,
+            "span": null
+          }
+        },
+        {
+          "id": 20,
           "ops": [
             {
               "aggregate": 2,
               "definitions": [
                 {
-                  "managed_type": 24,
+                  "managed_type": 21,
                   "own": "none",
                   "value": 9
                 }
@@ -3370,7 +3446,7 @@
               "op": "aggregate.project_copy",
               "own": "none",
               "shape": 3,
-              "source_site": 29,
+              "source_site": 34,
               "span": null
             }
           ],
@@ -3393,7 +3469,7 @@
               "args": [
                 10
               ],
-              "to": 25
+              "to": 23
             },
             "op": "call",
             "result": {
@@ -3401,27 +3477,12 @@
               "own": "owned",
               "value": 10
             },
-            "source_site": 29,
+            "source_site": 34,
             "span": null,
             "unwind": {
               "args": [],
-              "to": 26
+              "to": 24
             }
-          }
-        },
-        {
-          "id": 20,
-          "ops": [],
-          "params": [],
-          "term": {
-            "cleanup": {
-              "args": [],
-              "to": 21
-            },
-            "op": "checked_raise",
-            "source_site": 16,
-            "span": null,
-            "trap": "heap_exceeded"
           }
         },
         {
@@ -3429,63 +3490,32 @@
           "ops": [],
           "params": [],
           "term": {
-            "edge": {
+            "cleanup": {
               "args": [],
-              "to": 23
+              "to": 22
             },
-            "op": "goto",
-            "source_site": 16,
-            "span": null
+            "op": "checked_raise",
+            "source_site": 20,
+            "span": null,
+            "trap": "heap_exceeded"
           }
         },
         {
           "id": 22,
-          "ops": [
-            {
-              "borrow": 2,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            }
-          ],
+          "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 3
+              "to": 4
             },
             "op": "goto",
+            "source_site": 20,
             "span": null
           }
         },
         {
           "id": 23,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 24
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 24,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 22
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 25,
           "ops": [],
           "params": [
             {
@@ -3512,7 +3542,7 @@
               "args": [
                 12
               ],
-              "to": 31
+              "to": 28
             },
             "op": "runtime.call",
             "releases_contents": false,
@@ -3523,31 +3553,31 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 16,
+            "source_site": 20,
             "span": null,
             "structural": null,
             "unwind": {
               "args": [],
-              "to": 32
+              "to": 29
             }
           }
         },
         {
-          "id": 26,
+          "id": 24,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 29
+              "to": 26
             },
             "op": "goto",
-            "source_site": 29,
+            "source_site": 34,
             "span": null
           }
         },
         {
-          "id": 27,
+          "id": 25,
           "ops": [
             {
               "dst": null,
@@ -3567,15 +3597,8 @@
           }
         },
         {
-          "id": 28,
-          "ops": [
-            {
-              "borrow": 2,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            }
-          ],
+          "id": 26,
+          "ops": [],
           "params": [],
           "term": {
             "edge": {
@@ -3583,50 +3606,32 @@
               "to": 27
             },
             "op": "goto",
+            "source_site": 19,
             "span": null
           }
         },
         {
-          "id": 29,
+          "id": 27,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 30
+              "to": 25
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 30,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 28
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 31,
+          "id": 28,
           "ops": [
             {
               "dst": null,
               "op": "destroy_value",
-              "source_site": 16,
+              "source_site": 20,
               "span": null,
               "value": 11
-            },
-            {
-              "borrow": 2,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
             }
           ],
           "params": [
@@ -3641,29 +3646,29 @@
               "args": [
                 13
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 16,
+            "source_site": 20,
             "span": null
           }
         },
         {
-          "id": 32,
+          "id": 29,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 35
+              "to": 31
             },
             "op": "goto",
-            "source_site": 16,
+            "source_site": 20,
             "span": null
           }
         },
         {
-          "id": 33,
+          "id": 30,
           "ops": [
             {
               "dst": null,
@@ -3676,60 +3681,41 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 27
+              "to": 25
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 34,
-          "ops": [
-            {
-              "borrow": 2,
-              "dst": null,
-              "op": "end_borrow",
-              "span": null
-            }
-          ],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 33
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 35,
+          "id": 31,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 36
+              "to": 32
             },
             "op": "goto",
+            "source_site": 19,
             "span": null
           }
         },
         {
-          "id": 36,
+          "id": 32,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 34
+              "to": 30
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 37,
+          "id": 33,
           "ops": [],
           "params": [
             {
@@ -3750,7 +3736,7 @@
               "args": [
                 16
               ],
-              "to": 40
+              "to": 36
             },
             "op": "call",
             "result": {
@@ -3758,31 +3744,31 @@
               "own": "owned",
               "value": 16
             },
-            "source_site": 30,
+            "source_site": 35,
             "span": null,
             "unwind": {
               "args": [],
-              "to": 41
+              "to": 37
             }
           }
         },
         {
-          "id": 38,
+          "id": 34,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 39
+              "to": 35
             },
             "op": "checked_raise",
-            "source_site": 17,
+            "source_site": 21,
             "span": null,
             "trap": "heap_exceeded"
           }
         },
         {
-          "id": 39,
+          "id": 35,
           "ops": [],
           "params": [],
           "term": {
@@ -3791,12 +3777,12 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 17,
+            "source_site": 21,
             "span": null
           }
         },
         {
-          "id": 40,
+          "id": 36,
           "ops": [],
           "params": [
             {
@@ -3823,7 +3809,7 @@
               "args": [
                 18
               ],
-              "to": 45
+              "to": 41
             },
             "op": "runtime.call",
             "releases_contents": false,
@@ -3834,31 +3820,31 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 17,
+            "source_site": 21,
             "span": null,
             "structural": null,
             "unwind": {
               "args": [],
-              "to": 46
+              "to": 42
             }
           }
         },
         {
-          "id": 41,
+          "id": 37,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 43
+              "to": 39
             },
             "op": "goto",
-            "source_site": 30,
+            "source_site": 35,
             "span": null
           }
         },
         {
-          "id": 42,
+          "id": 38,
           "ops": [
             {
               "dst": null,
@@ -3878,38 +3864,39 @@
           }
         },
         {
-          "id": 43,
+          "id": 39,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 44
+              "to": 40
+            },
+            "op": "goto",
+            "source_site": 19,
+            "span": null
+          }
+        },
+        {
+          "id": 40,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 38
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 44,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 42
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 45,
+          "id": 41,
           "ops": [
             {
               "dst": null,
               "op": "destroy_value",
-              "source_site": 17,
+              "source_site": 21,
               "span": null,
               "value": 17
             }
@@ -3926,29 +3913,29 @@
               "args": [
                 19
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 17,
+            "source_site": 21,
             "span": null
           }
         },
         {
-          "id": 46,
+          "id": 42,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 48
+              "to": 44
             },
             "op": "goto",
-            "source_site": 17,
+            "source_site": 21,
             "span": null
           }
         },
         {
-          "id": 47,
+          "id": 43,
           "ops": [
             {
               "dst": null,
@@ -3961,40 +3948,41 @@
           "term": {
             "edge": {
               "args": [],
-              "to": 42
+              "to": 38
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 48,
+          "id": 44,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 49
+              "to": 45
             },
             "op": "goto",
+            "source_site": 19,
             "span": null
           }
         },
         {
-          "id": 49,
+          "id": 45,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 47
+              "to": 43
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 50,
+          "id": 46,
           "ops": [],
           "params": [
             {
@@ -4008,30 +3996,30 @@
               "args": [
                 21
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 18,
+            "source_site": 22,
             "span": null
           }
         },
         {
-          "id": 51,
+          "id": 47,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 52
+              "to": 48
             },
             "op": "checked_raise",
-            "source_site": 18,
+            "source_site": 22,
             "span": null,
             "trap": "heap_exceeded"
           }
         },
         {
-          "id": 52,
+          "id": 48,
           "ops": [],
           "params": [],
           "term": {
@@ -4040,12 +4028,12 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 18,
+            "source_site": 22,
             "span": null
           }
         },
         {
-          "id": 53,
+          "id": 49,
           "ops": [
             {
               "borrow": 6,
@@ -4066,44 +4054,44 @@
               "args": [
                 23
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 19,
+            "source_site": 23,
             "span": null
           }
         },
         {
-          "id": 54,
+          "id": 50,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 55
+              "to": 51
             },
             "op": "checked_raise",
-            "source_site": 19,
+            "source_site": 23,
             "span": null,
             "trap": "heap_exceeded"
           }
         },
         {
-          "id": 55,
+          "id": 51,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 57
+              "to": 53
             },
             "op": "goto",
-            "source_site": 19,
+            "source_site": 23,
             "span": null
           }
         },
         {
-          "id": 56,
+          "id": 52,
           "ops": [
             {
               "borrow": 6,
@@ -4123,33 +4111,34 @@
           }
         },
         {
-          "id": 57,
+          "id": 53,
           "ops": [],
           "params": [],
           "term": {
             "edge": {
               "args": [],
-              "to": 58
+              "to": 54
+            },
+            "op": "goto",
+            "source_site": 19,
+            "span": null
+          }
+        },
+        {
+          "id": 54,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 52
             },
             "op": "goto",
             "span": null
           }
         },
         {
-          "id": 58,
-          "ops": [],
-          "params": [],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 56
-            },
-            "op": "goto",
-            "span": null
-          }
-        },
-        {
-          "id": 59,
+          "id": 55,
           "ops": [],
           "params": [
             {
@@ -4163,30 +4152,30 @@
               "args": [
                 25
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 20,
+            "source_site": 24,
             "span": null
           }
         },
         {
-          "id": 60,
+          "id": 56,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 61
+              "to": 57
             },
             "op": "checked_raise",
-            "source_site": 20,
+            "source_site": 24,
             "span": null,
             "trap": "heap_exceeded"
           }
         },
         {
-          "id": 61,
+          "id": 57,
           "ops": [],
           "params": [],
           "term": {
@@ -4195,12 +4184,12 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 20,
+            "source_site": 24,
             "span": null
           }
         },
         {
-          "id": 62,
+          "id": 58,
           "ops": [],
           "params": [
             {
@@ -4214,30 +4203,30 @@
               "args": [
                 27
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 21,
+            "source_site": 25,
             "span": null
           }
         },
         {
-          "id": 63,
+          "id": 59,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 64
+              "to": 60
             },
             "op": "checked_raise",
-            "source_site": 21,
+            "source_site": 25,
             "span": null,
             "trap": "heap_exceeded"
           }
         },
         {
-          "id": 64,
+          "id": 60,
           "ops": [],
           "params": [],
           "term": {
@@ -4246,12 +4235,12 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 21,
+            "source_site": 25,
             "span": null
           }
         },
         {
-          "id": 65,
+          "id": 61,
           "ops": [],
           "params": [
             {
@@ -4265,30 +4254,30 @@
               "args": [
                 29
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 22,
+            "source_site": 26,
             "span": null
           }
         },
         {
-          "id": 66,
+          "id": 62,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 67
+              "to": 63
             },
             "op": "checked_raise",
-            "source_site": 22,
+            "source_site": 26,
             "span": null,
             "trap": "heap_exceeded"
           }
         },
         {
-          "id": 67,
+          "id": 63,
           "ops": [],
           "params": [],
           "term": {
@@ -4297,12 +4286,12 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 22,
+            "source_site": 26,
             "span": null
           }
         },
         {
-          "id": 68,
+          "id": 64,
           "ops": [],
           "params": [
             {
@@ -4316,30 +4305,30 @@
               "args": [
                 31
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 23,
+            "source_site": 27,
             "span": null
           }
         },
         {
-          "id": 69,
+          "id": 65,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 70
+              "to": 66
             },
             "op": "checked_raise",
-            "source_site": 23,
+            "source_site": 27,
             "span": null,
             "trap": "heap_exceeded"
           }
         },
         {
-          "id": 70,
+          "id": 66,
           "ops": [],
           "params": [],
           "term": {
@@ -4348,12 +4337,12 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 23,
+            "source_site": 27,
             "span": null
           }
         },
         {
-          "id": 71,
+          "id": 67,
           "ops": [],
           "params": [
             {
@@ -4367,30 +4356,30 @@
               "args": [
                 33
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 24,
+            "source_site": 28,
             "span": null
           }
         },
         {
-          "id": 72,
+          "id": 68,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 73
+              "to": 69
             },
             "op": "checked_raise",
-            "source_site": 24,
+            "source_site": 28,
             "span": null,
             "trap": "heap_exceeded"
           }
         },
         {
-          "id": 73,
+          "id": 69,
           "ops": [],
           "params": [],
           "term": {
@@ -4399,12 +4388,12 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 24,
+            "source_site": 28,
             "span": null
           }
         },
         {
-          "id": 74,
+          "id": 70,
           "ops": [],
           "params": [
             {
@@ -4418,30 +4407,30 @@
               "args": [
                 35
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 25,
+            "source_site": 29,
             "span": null
           }
         },
         {
-          "id": 75,
+          "id": 71,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 76
+              "to": 72
             },
             "op": "checked_raise",
-            "source_site": 25,
+            "source_site": 29,
             "span": null,
             "trap": "heap_exceeded"
           }
         },
         {
-          "id": 76,
+          "id": 72,
           "ops": [],
           "params": [],
           "term": {
@@ -4450,12 +4439,12 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 25,
+            "source_site": 29,
             "span": null
           }
         },
         {
-          "id": 77,
+          "id": 73,
           "ops": [],
           "params": [
             {
@@ -4469,30 +4458,30 @@
               "args": [
                 37
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 26,
+            "source_site": 30,
             "span": null
           }
         },
         {
-          "id": 78,
+          "id": 74,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 79
+              "to": 75
             },
             "op": "checked_raise",
-            "source_site": 26,
+            "source_site": 30,
             "span": null,
             "trap": "heap_exceeded"
           }
         },
         {
-          "id": 79,
+          "id": 75,
           "ops": [],
           "params": [],
           "term": {
@@ -4501,12 +4490,12 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 26,
+            "source_site": 30,
             "span": null
           }
         },
         {
-          "id": 80,
+          "id": 76,
           "ops": [],
           "params": [
             {
@@ -4520,30 +4509,30 @@
               "args": [
                 39
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 27,
+            "source_site": 31,
             "span": null
           }
         },
         {
-          "id": 81,
+          "id": 77,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 82
+              "to": 78
             },
             "op": "checked_raise",
-            "source_site": 27,
+            "source_site": 31,
             "span": null,
             "trap": "heap_exceeded"
           }
         },
         {
-          "id": 82,
+          "id": 78,
           "ops": [],
           "params": [],
           "term": {
@@ -4552,12 +4541,12 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 27,
+            "source_site": 31,
             "span": null
           }
         },
         {
-          "id": 83,
+          "id": 79,
           "ops": [],
           "params": [
             {
@@ -4571,30 +4560,30 @@
               "args": [
                 41
               ],
-              "to": 86
+              "to": 85
             },
             "op": "goto",
-            "source_site": 28,
+            "source_site": 32,
             "span": null
           }
         },
         {
-          "id": 84,
+          "id": 80,
           "ops": [],
           "params": [],
           "term": {
             "cleanup": {
               "args": [],
-              "to": 85
+              "to": 81
             },
             "op": "checked_raise",
-            "source_site": 28,
+            "source_site": 32,
             "span": null,
             "trap": "heap_exceeded"
           }
         },
         {
-          "id": 85,
+          "id": 81,
           "ops": [],
           "params": [],
           "term": {
@@ -4603,41 +4592,92 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 28,
+            "source_site": 32,
+            "span": null
+          }
+        },
+        {
+          "id": 82,
+          "ops": [],
+          "params": [
+            {
+              "managed_type": 2,
+              "own": "owned",
+              "value": 43
+            }
+          ],
+          "term": {
+            "edge": {
+              "args": [
+                43
+              ],
+              "to": 85
+            },
+            "op": "goto",
+            "source_site": 33,
+            "span": null
+          }
+        },
+        {
+          "id": 83,
+          "ops": [],
+          "params": [],
+          "term": {
+            "cleanup": {
+              "args": [],
+              "to": 84
+            },
+            "op": "checked_raise",
+            "source_site": 33,
+            "span": null,
+            "trap": "heap_exceeded"
+          }
+        },
+        {
+          "id": 84,
+          "ops": [],
+          "params": [],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 4
+            },
+            "op": "goto",
+            "source_site": 33,
+            "span": null
+          }
+        },
+        {
+          "id": 85,
+          "ops": [],
+          "params": [
+            {
+              "managed_type": 2,
+              "own": "owned",
+              "value": 44
+            }
+          ],
+          "term": {
+            "edge": {
+              "args": [],
+              "to": 86
+            },
+            "op": "goto",
+            "source_site": 19,
             "span": null
           }
         },
         {
           "id": 86,
           "ops": [],
-          "params": [
-            {
-              "managed_type": 2,
-              "own": "owned",
-              "value": 42
-            }
-          ],
-          "term": {
-            "edge": {
-              "args": [],
-              "to": 87
-            },
-            "op": "goto",
-            "source_site": 15,
-            "span": null
-          }
-        },
-        {
-          "id": 87,
-          "ops": [],
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 15,
+            "source_site": 18,
             "span": null,
             "value": {
               "decision": "move",
-              "value": 42
+              "value": 44
             }
           }
         }
@@ -4653,7 +4693,7 @@
         }
       ],
       "places": [],
-      "source_site": 14
+      "source_site": 17
     },
     {
       "blocks": [
@@ -4825,7 +4865,7 @@
             "op": "switch.variant",
             "scrutinee": 0,
             "shape": 9,
-            "source_site": 32,
+            "source_site": 37,
             "span": null
           }
         },
@@ -4861,6 +4901,7 @@
               "to": 5
             },
             "op": "goto",
+            "source_site": 38,
             "span": null
           }
         },
@@ -4904,11 +4945,11 @@
               "dst": 3,
               "op": "const.str",
               "own": "owned",
-              "source_site": 33,
+              "source_site": 39,
               "span": null,
-              "str": 16
+              "str": 17
             },
-            "source_site": 33,
+            "source_site": 39,
             "span": null
           }
         },
@@ -4939,11 +4980,11 @@
               "dst": 5,
               "op": "const.str",
               "own": "owned",
-              "source_site": 34,
+              "source_site": 40,
               "span": null,
-              "str": 17
+              "str": 18
             },
-            "source_site": 34,
+            "source_site": 40,
             "span": null
           }
         },
@@ -4974,11 +5015,11 @@
               "dst": 7,
               "op": "const.str",
               "own": "owned",
-              "source_site": 35,
+              "source_site": 41,
               "span": null,
               "str": 13
             },
-            "source_site": 35,
+            "source_site": 41,
             "span": null
           }
         },
@@ -5009,11 +5050,11 @@
               "dst": 9,
               "op": "const.str",
               "own": "owned",
-              "source_site": 36,
+              "source_site": 42,
               "span": null,
-              "str": 18
+              "str": 19
             },
-            "source_site": 36,
+            "source_site": 42,
             "span": null
           }
         },
@@ -5044,11 +5085,11 @@
               "dst": 11,
               "op": "const.str",
               "own": "owned",
-              "source_site": 37,
+              "source_site": 43,
               "span": null,
-              "str": 19
+              "str": 20
             },
-            "source_site": 37,
+            "source_site": 43,
             "span": null
           }
         },
@@ -5079,11 +5120,11 @@
               "dst": 13,
               "op": "const.str",
               "own": "owned",
-              "source_site": 38,
+              "source_site": 44,
               "span": null,
-              "str": 20
+              "str": 21
             },
-            "source_site": 38,
+            "source_site": 44,
             "span": null
           }
         },
@@ -5114,11 +5155,11 @@
               "dst": 15,
               "op": "const.str",
               "own": "owned",
-              "source_site": 39,
+              "source_site": 45,
               "span": null,
-              "str": 21
+              "str": 22
             },
-            "source_site": 39,
+            "source_site": 45,
             "span": null
           }
         },
@@ -5149,11 +5190,11 @@
               "dst": 17,
               "op": "const.str",
               "own": "owned",
-              "source_site": 40,
+              "source_site": 46,
               "span": null,
-              "str": 22
+              "str": 23
             },
-            "source_site": 40,
+            "source_site": 46,
             "span": null
           }
         },
@@ -5184,11 +5225,11 @@
               "dst": 19,
               "op": "const.str",
               "own": "owned",
-              "source_site": 41,
+              "source_site": 47,
               "span": null,
-              "str": 23
+              "str": 24
             },
-            "source_site": 41,
+            "source_site": 47,
             "span": null
           }
         },
@@ -5225,11 +5266,11 @@
               "dst": 21,
               "op": "const.str",
               "own": "owned",
-              "source_site": 42,
+              "source_site": 48,
               "span": null,
-              "str": 24
+              "str": 25
             },
-            "source_site": 42,
+            "source_site": 48,
             "span": null
           }
         },
@@ -5260,11 +5301,11 @@
               "dst": 29,
               "op": "const.str",
               "own": "owned",
-              "source_site": 43,
+              "source_site": 49,
               "span": null,
-              "str": 26
+              "str": 27
             },
-            "source_site": 43,
+            "source_site": 49,
             "span": null
           }
         },
@@ -5295,11 +5336,11 @@
               "dst": 31,
               "op": "const.str",
               "own": "owned",
-              "source_site": 44,
+              "source_site": 50,
               "span": null,
-              "str": 27
+              "str": 28
             },
-            "source_site": 44,
+            "source_site": 50,
             "span": null
           }
         },
@@ -5330,11 +5371,11 @@
               "dst": 33,
               "op": "const.str",
               "own": "owned",
-              "source_site": 45,
+              "source_site": 51,
               "span": null,
-              "str": 28
+              "str": 29
             },
-            "source_site": 45,
+            "source_site": 51,
             "span": null
           }
         },
@@ -5365,11 +5406,11 @@
               "dst": 35,
               "op": "const.str",
               "own": "owned",
-              "source_site": 46,
+              "source_site": 52,
               "span": null,
-              "str": 29
+              "str": 30
             },
-            "source_site": 46,
+            "source_site": 52,
             "span": null
           }
         },
@@ -5400,11 +5441,11 @@
               "dst": 37,
               "op": "const.str",
               "own": "owned",
-              "source_site": 47,
+              "source_site": 53,
               "span": null,
               "str": 15
             },
-            "source_site": 47,
+            "source_site": 53,
             "span": null
           }
         },
@@ -5426,7 +5467,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 33,
+            "source_site": 39,
             "span": null
           }
         },
@@ -5440,7 +5481,7 @@
               "to": 23
             },
             "op": "checked_raise",
-            "source_site": 33,
+            "source_site": 39,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5455,7 +5496,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 33,
+            "source_site": 39,
             "span": null
           }
         },
@@ -5477,7 +5518,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 34,
+            "source_site": 40,
             "span": null
           }
         },
@@ -5491,7 +5532,7 @@
               "to": 26
             },
             "op": "checked_raise",
-            "source_site": 34,
+            "source_site": 40,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5506,7 +5547,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 34,
+            "source_site": 40,
             "span": null
           }
         },
@@ -5528,7 +5569,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 35,
+            "source_site": 41,
             "span": null
           }
         },
@@ -5542,7 +5583,7 @@
               "to": 29
             },
             "op": "checked_raise",
-            "source_site": 35,
+            "source_site": 41,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5557,7 +5598,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 35,
+            "source_site": 41,
             "span": null
           }
         },
@@ -5579,7 +5620,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 36,
+            "source_site": 42,
             "span": null
           }
         },
@@ -5593,7 +5634,7 @@
               "to": 32
             },
             "op": "checked_raise",
-            "source_site": 36,
+            "source_site": 42,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5608,7 +5649,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 36,
+            "source_site": 42,
             "span": null
           }
         },
@@ -5630,7 +5671,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 37,
+            "source_site": 43,
             "span": null
           }
         },
@@ -5644,7 +5685,7 @@
               "to": 35
             },
             "op": "checked_raise",
-            "source_site": 37,
+            "source_site": 43,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5659,7 +5700,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 37,
+            "source_site": 43,
             "span": null
           }
         },
@@ -5681,7 +5722,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 38,
+            "source_site": 44,
             "span": null
           }
         },
@@ -5695,7 +5736,7 @@
               "to": 38
             },
             "op": "checked_raise",
-            "source_site": 38,
+            "source_site": 44,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5710,7 +5751,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 38,
+            "source_site": 44,
             "span": null
           }
         },
@@ -5732,7 +5773,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 39,
+            "source_site": 45,
             "span": null
           }
         },
@@ -5746,7 +5787,7 @@
               "to": 41
             },
             "op": "checked_raise",
-            "source_site": 39,
+            "source_site": 45,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5761,7 +5802,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 39,
+            "source_site": 45,
             "span": null
           }
         },
@@ -5783,7 +5824,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 40,
+            "source_site": 46,
             "span": null
           }
         },
@@ -5797,7 +5838,7 @@
               "to": 44
             },
             "op": "checked_raise",
-            "source_site": 40,
+            "source_site": 46,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5812,7 +5853,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 40,
+            "source_site": 46,
             "span": null
           }
         },
@@ -5834,7 +5875,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 41,
+            "source_site": 47,
             "span": null
           }
         },
@@ -5848,7 +5889,7 @@
               "to": 47
             },
             "op": "checked_raise",
-            "source_site": 41,
+            "source_site": 47,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5863,7 +5904,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 41,
+            "source_site": 47,
             "span": null
           }
         },
@@ -5906,7 +5947,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 42,
+            "source_site": 48,
             "span": null,
             "structural": null,
             "unwind": {
@@ -5925,7 +5966,7 @@
               "to": 50
             },
             "op": "checked_raise",
-            "source_site": 42,
+            "source_site": 48,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -5940,7 +5981,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 42,
+            "source_site": 48,
             "span": null
           }
         },
@@ -5950,7 +5991,7 @@
             {
               "definitions": [
                 {
-                  "managed_type": 25,
+                  "managed_type": 22,
                   "own": "none",
                   "value": 25
                 }
@@ -5958,9 +5999,9 @@
               "dst": 25,
               "op": "const.str",
               "own": "none",
-              "source_site": 42,
+              "source_site": 48,
               "span": null,
-              "str": 25
+              "str": 26
             },
             {
               "definitions": [
@@ -5973,7 +6014,7 @@
               "dst": 26,
               "op": "const.int",
               "own": "none",
-              "source_site": 42,
+              "source_site": 48,
               "span": null,
               "ty": "u32",
               "value": "18"
@@ -6019,7 +6060,7 @@
             },
             "result_member_shapes": [],
             "result_shape": null,
-            "source_site": 42,
+            "source_site": 48,
             "span": null,
             "structural": null,
             "unwind": {
@@ -6038,7 +6079,7 @@
               "to": 54
             },
             "op": "goto",
-            "source_site": 42,
+            "source_site": 48,
             "span": null
           }
         },
@@ -6072,6 +6113,7 @@
               "to": 55
             },
             "op": "goto",
+            "source_site": 38,
             "span": null
           }
         },
@@ -6106,7 +6148,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 42,
+            "source_site": 48,
             "span": null
           }
         },
@@ -6120,7 +6162,7 @@
               "to": 59
             },
             "op": "goto",
-            "source_site": 42,
+            "source_site": 48,
             "span": null
           }
         },
@@ -6154,6 +6196,7 @@
               "to": 60
             },
             "op": "goto",
+            "source_site": 38,
             "span": null
           }
         },
@@ -6188,7 +6231,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 43,
+            "source_site": 49,
             "span": null
           }
         },
@@ -6202,7 +6245,7 @@
               "to": 63
             },
             "op": "checked_raise",
-            "source_site": 43,
+            "source_site": 49,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6217,7 +6260,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 43,
+            "source_site": 49,
             "span": null
           }
         },
@@ -6239,7 +6282,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 44,
+            "source_site": 50,
             "span": null
           }
         },
@@ -6253,7 +6296,7 @@
               "to": 66
             },
             "op": "checked_raise",
-            "source_site": 44,
+            "source_site": 50,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6268,7 +6311,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 44,
+            "source_site": 50,
             "span": null
           }
         },
@@ -6290,7 +6333,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 45,
+            "source_site": 51,
             "span": null
           }
         },
@@ -6304,7 +6347,7 @@
               "to": 69
             },
             "op": "checked_raise",
-            "source_site": 45,
+            "source_site": 51,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6319,7 +6362,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 45,
+            "source_site": 51,
             "span": null
           }
         },
@@ -6341,7 +6384,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 46,
+            "source_site": 52,
             "span": null
           }
         },
@@ -6355,7 +6398,7 @@
               "to": 72
             },
             "op": "checked_raise",
-            "source_site": 46,
+            "source_site": 52,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6370,7 +6413,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 46,
+            "source_site": 52,
             "span": null
           }
         },
@@ -6392,7 +6435,7 @@
               "to": 76
             },
             "op": "goto",
-            "source_site": 47,
+            "source_site": 53,
             "span": null
           }
         },
@@ -6406,7 +6449,7 @@
               "to": 75
             },
             "op": "checked_raise",
-            "source_site": 47,
+            "source_site": 53,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6421,7 +6464,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 47,
+            "source_site": 53,
             "span": null
           }
         },
@@ -6441,7 +6484,7 @@
               "to": 77
             },
             "op": "goto",
-            "source_site": 48,
+            "source_site": 38,
             "span": null
           }
         },
@@ -6451,7 +6494,7 @@
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 48,
+            "source_site": 54,
             "span": null,
             "value": {
               "decision": "move",
@@ -6465,13 +6508,13 @@
       "name": "__hew_fn_std.builtins.SendError::fmt",
       "params": [
         {
-          "managed_type": 24,
+          "managed_type": 21,
           "own": "none",
           "value": 0
         }
       ],
       "places": [],
-      "source_site": 31
+      "source_site": 36
     },
     {
       "blocks": [
@@ -6532,11 +6575,11 @@
               "dst": 1,
               "op": "const.str",
               "own": "owned",
-              "source_site": 50,
+              "source_site": 56,
               "span": null,
-              "str": 30
+              "str": 31
             },
-            "source_site": 50,
+            "source_site": 56,
             "span": null
           }
         },
@@ -6572,6 +6615,7 @@
               "to": 5
             },
             "op": "goto",
+            "source_site": 57,
             "span": null
           }
         },
@@ -6604,7 +6648,7 @@
               "to": 9
             },
             "op": "goto",
-            "source_site": 50,
+            "source_site": 57,
             "span": null
           }
         },
@@ -6618,7 +6662,7 @@
               "to": 8
             },
             "op": "checked_raise",
-            "source_site": 50,
+            "source_site": 56,
             "span": null,
             "trap": "heap_exceeded"
           }
@@ -6633,7 +6677,7 @@
               "to": 4
             },
             "op": "goto",
-            "source_site": 50,
+            "source_site": 56,
             "span": null
           }
         },
@@ -6643,7 +6687,7 @@
           "params": [],
           "term": {
             "op": "return",
-            "source_site": 50,
+            "source_site": 56,
             "span": null,
             "value": {
               "decision": "move",
@@ -6663,7 +6707,7 @@
         }
       ],
       "places": [],
-      "source_site": 49
+      "source_site": 55
     }
   ],
   "hew_version": "0.15.0",
@@ -6698,15 +6742,16 @@
     {
       "cases": [
         [
-          8
+          7
         ],
         [
           6
         ],
         [],
         [
-          22
+          19
         ],
+        [],
         [],
         [],
         [],
@@ -6740,6 +6785,7 @@
         [],
         [],
         [],
+        [],
         []
       ],
       "shape": 0,
@@ -6757,52 +6803,17 @@
     },
     {
       "fields": [
-        15,
-        1,
-        9
+        21,
+        6
       ],
       "id": 7,
-      "kind": "aggregate",
-      "release": [
-        2,
-        1,
-        0
-      ],
-      "shape": 4,
-      "slot_bytes": "20"
-    },
-    {
-      "fields": [
-        24,
-        7
-      ],
-      "id": 8,
       "kind": "aggregate",
       "release": [
         1,
         0
       ],
       "shape": 3,
-      "slot_bytes": "32"
-    },
-    {
-      "fields": [
-        10
-      ],
-      "id": 9,
-      "kind": "aggregate",
-      "release": [
-        0
-      ],
-      "shape": 5,
-      "slot_bytes": "8"
-    },
-    {
-      "children": [],
-      "id": 10,
-      "kind": "provider",
-      "provider": "opaque",
-      "slot_bytes": "8"
+      "slot_bytes": "16"
     },
     {
       "fields": [
@@ -6810,7 +6821,7 @@
         0,
         0
       ],
-      "id": 11,
+      "id": 8,
       "kind": "aggregate",
       "release": [
         2,
@@ -6826,7 +6837,7 @@
         [],
         []
       ],
-      "id": 12,
+      "id": 9,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -6841,10 +6852,10 @@
     {
       "fields": [
         2,
-        16,
+        13,
         0
       ],
-      "id": 13,
+      "id": 10,
       "kind": "aggregate",
       "release": [
         2,
@@ -6873,13 +6884,15 @@
         [],
         [],
         [],
+        [],
         []
       ],
-      "id": 14,
+      "id": 11,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
       "release": [
+        [],
         [],
         [],
         [],
@@ -6904,18 +6917,18 @@
     },
     {
       "category": "actor",
-      "id": 15,
+      "id": 12,
       "kind": "handle",
       "slot_bytes": "8"
     },
     {
       "cases": [
         [
-          11
+          8
         ],
         []
       ],
-      "id": 16,
+      "id": 13,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "28",
@@ -6931,11 +6944,11 @@
     {
       "cases": [
         [
-          12
+          9
         ],
         []
       ],
-      "id": 17,
+      "id": 14,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
@@ -6951,11 +6964,11 @@
     {
       "cases": [
         [
-          14
+          11
         ],
         []
       ],
-      "id": 18,
+      "id": 15,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "8",
@@ -6971,11 +6984,11 @@
     {
       "cases": [
         [
-          21
+          18
         ],
         []
       ],
-      "id": 19,
+      "id": 16,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
@@ -6997,7 +7010,7 @@
           5
         ]
       ],
-      "id": 20,
+      "id": 17,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "76",
@@ -7013,21 +7026,21 @@
       "slot_bytes": "76"
     },
     {
-      "element": 13,
-      "id": 21,
+      "element": 10,
+      "id": 18,
       "kind": "vector",
       "slot_bytes": "8"
     },
     {
       "fields": [
-        23,
-        18,
+        20,
+        15,
         2,
+        13,
         16,
-        19,
-        17
+        14
       ],
-      "id": 22,
+      "id": 19,
       "kind": "aggregate",
       "release": [
         5,
@@ -7050,7 +7063,7 @@
         [],
         []
       ],
-      "id": 23,
+      "id": 20,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "4",
@@ -7086,7 +7099,7 @@
         [],
         []
       ],
-      "id": 24,
+      "id": 21,
       "indirect": false,
       "kind": "variant",
       "payload_bytes": "12",
@@ -7114,7 +7127,7 @@
     },
     {
       "category": "pointer",
-      "id": 25,
+      "id": 22,
       "kind": "handle",
       "slot_bytes": "8"
     }
@@ -7125,11 +7138,7 @@
     "elements": "forward",
     "fields": "reverse"
   },
-  "resources": [
-    {
-      "kind": "actor_request"
-    }
-  ],
+  "resources": [],
   "runtime_families": [
     {
       "detail": {
@@ -7163,6 +7172,11 @@
       "column": 16,
       "file": "playground.hew",
       "line": 8
+    },
+    {
+      "column": 1,
+      "file": "playground.hew",
+      "line": 10
     },
     {
       "column": 13,
@@ -7200,6 +7214,16 @@
       "line": 75
     },
     {
+      "column": 6,
+      "file": "std/result.hew",
+      "line": 79
+    },
+    {
+      "column": 23,
+      "file": "std/result.hew",
+      "line": 76
+    },
+    {
       "column": 33,
       "file": "std/result.hew",
       "line": 77
@@ -7208,11 +7232,6 @@
       "column": 30,
       "file": "std/result.hew",
       "line": 77
-    },
-    {
-      "column": 23,
-      "file": "std/result.hew",
-      "line": 76
     },
     {
       "column": 43,
@@ -7225,189 +7244,214 @@
       "line": 3
     },
     {
+      "column": 6,
+      "file": "playground.hew",
+      "line": 4
+    },
+    {
       "column": 5,
       "file": "std/builtins.hew",
-      "line": 516
+      "line": 696
     },
     {
       "column": 9,
       "file": "std/builtins.hew",
-      "line": 517
+      "line": 697
+    },
+    {
+      "column": 6,
+      "file": "std/builtins.hew",
+      "line": 713
     },
     {
       "column": 45,
       "file": "std/builtins.hew",
-      "line": 518
+      "line": 698
     },
     {
       "column": 37,
       "file": "std/builtins.hew",
-      "line": 519
+      "line": 699
     },
     {
       "column": 35,
       "file": "std/builtins.hew",
-      "line": 520
+      "line": 700
     },
     {
       "column": 38,
       "file": "std/builtins.hew",
-      "line": 521
+      "line": 701
     },
     {
       "column": 32,
       "file": "std/builtins.hew",
-      "line": 522
+      "line": 702
     },
     {
       "column": 36,
       "file": "std/builtins.hew",
-      "line": 524
+      "line": 705
     },
     {
       "column": 42,
       "file": "std/builtins.hew",
-      "line": 525
+      "line": 706
     },
     {
       "column": 41,
       "file": "std/builtins.hew",
-      "line": 526
+      "line": 707
     },
     {
       "column": 40,
       "file": "std/builtins.hew",
-      "line": 527
+      "line": 708
     },
     {
       "column": 45,
       "file": "std/builtins.hew",
-      "line": 529
+      "line": 710
     },
     {
       "column": 37,
       "file": "std/builtins.hew",
-      "line": 530
+      "line": 711
     },
     {
       "column": 43,
       "file": "std/builtins.hew",
-      "line": 528
+      "line": 709
     },
     {
       "column": 38,
       "file": "std/builtins.hew",
-      "line": 523
+      "line": 703
+    },
+    {
+      "column": 32,
+      "file": "std/builtins.hew",
+      "line": 704
     },
     {
       "column": 58,
       "file": "std/builtins.hew",
-      "line": 518
+      "line": 698
     },
     {
       "column": 48,
       "file": "std/builtins.hew",
-      "line": 519
+      "line": 699
     },
     {
       "column": 5,
       "file": "std/builtins.hew",
-      "line": 327
+      "line": 471
     },
     {
       "column": 15,
       "file": "std/builtins.hew",
-      "line": 328
+      "line": 472
+    },
+    {
+      "column": 6,
+      "file": "std/builtins.hew",
+      "line": 489
     },
     {
       "column": 31,
       "file": "std/builtins.hew",
-      "line": 333
+      "line": 477
     },
     {
       "column": 33,
       "file": "std/builtins.hew",
-      "line": 334
+      "line": 478
     },
     {
       "column": 36,
       "file": "std/builtins.hew",
-      "line": 335
+      "line": 479
     },
     {
       "column": 35,
       "file": "std/builtins.hew",
-      "line": 336
+      "line": 480
     },
     {
       "column": 40,
       "file": "std/builtins.hew",
-      "line": 337
+      "line": 481
     },
     {
       "column": 36,
       "file": "std/builtins.hew",
-      "line": 338
+      "line": 482
     },
     {
       "column": 42,
       "file": "std/builtins.hew",
-      "line": 339
+      "line": 483
     },
     {
       "column": 39,
       "file": "std/builtins.hew",
-      "line": 340
+      "line": 484
     },
     {
       "column": 31,
       "file": "std/builtins.hew",
-      "line": 341
+      "line": 485
     },
     {
       "column": 51,
       "file": "std/builtins.hew",
-      "line": 343
+      "line": 487
     },
     {
       "column": 39,
       "file": "std/builtins.hew",
-      "line": 329
+      "line": 473
     },
     {
       "column": 41,
       "file": "std/builtins.hew",
-      "line": 330
+      "line": 474
     },
     {
       "column": 35,
       "file": "std/builtins.hew",
-      "line": 332
+      "line": 476
     },
     {
       "column": 42,
       "file": "std/builtins.hew",
-      "line": 331
+      "line": 475
     },
     {
       "column": 37,
       "file": "std/builtins.hew",
-      "line": 342
+      "line": 486
     },
     {
       "column": 9,
       "file": "std/builtins.hew",
-      "line": 328
+      "line": 472
     },
     {
       "column": 5,
       "file": "std/builtins.hew",
-      "line": 418
+      "line": 596
     },
     {
       "column": 9,
       "file": "std/builtins.hew",
-      "line": 419
+      "line": 597
+    },
+    {
+      "column": 6,
+      "file": "std/builtins.hew",
+      "line": 598
     }
   ],
   "strings": [
@@ -7427,6 +7471,7 @@
     "Partition: the route to the peer is unavailable or the peer is suspected dead",
     "MessageTooLarge: the encoded request or reply exceeds the route capacity",
     "Restarting: the supervised destination role is restarting",
+    "Full: the mailbox has reached its waiter limit",
     "Full: the destination mailbox is full",
     "Closed: the sink or connection is closed",
     "StaleRef: the pid refers to an old session or actor incarnation",
@@ -7510,15 +7555,20 @@
         {
           "fields": [],
           "name": "Restarting"
+        },
+        {
+          "fields": [],
+          "name": "Full"
         }
       ],
       "id": 0,
-      "name": "ActorError<Never, _>",
+      "name": "ActorError",
       "runtime_tags": {
         "ActorErrorConnectionDropped": 9,
         "ActorErrorDead": 4,
         "ActorErrorEncodeFailed": 8,
         "ActorErrorFailed": 1,
+        "ActorErrorFull": 13,
         "ActorErrorMessageTooLarge": 11,
         "ActorErrorNodeNotRunning": 6,
         "ActorErrorPartition": 10,
@@ -7702,6 +7752,10 @@
         {
           "fields": [],
           "name": "ActorWaitCycle"
+        },
+        {
+          "fields": [],
+          "name": "MetadataLimit"
         }
       ],
       "id": 6,
@@ -7858,7 +7912,7 @@
         }
       ],
       "id": 10,
-      "name": "Result<string, ActorError<Never, _>>",
+      "name": "Result<string, ActorError>",
       "runtime_tags": {
         "ResultErr": 1,
         "ResultOk": 0

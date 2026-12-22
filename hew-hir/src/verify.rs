@@ -202,6 +202,11 @@ impl Verifier {
         for param in &sup.params {
             self.binding(param.id, param.span.clone());
         }
+        for bound in [&sup.max_restarts, &sup.window_ns] {
+            if let crate::node::SupervisorBound::Evaluated(expr) = bound {
+                self.expr(expr);
+            }
+        }
         if let Some(backoff) = &sup.backoff {
             self.expr(backoff);
         }
@@ -272,6 +277,15 @@ impl Verifier {
                                 field.span.clone(),
                                 "a state field is initialized by its default or by init, never both",
                             ));
+                        }
+                    }
+                    if let Some(bounds) = &actor.mailbox_bounds {
+                        for binding in bounds.inputs.iter().flatten() {
+                            self.binding(*binding, actor.span.clone());
+                        }
+                        self.expr(&bounds.capacity);
+                        if let Some(waiters) = &bounds.waiters {
+                            self.expr(waiters);
                         }
                     }
                     if let Some(init) = &actor.init {

@@ -2310,6 +2310,21 @@ fn verify_callable_table<'a>(
                     }));
                 }
             }
+            CallableInstance::SupervisorIntensity { supervisor, window } => {
+                if module.supervisor(*supervisor).is_none_or(|owner| {
+                    let bound = if *window {
+                        owner.window_ns
+                    } else {
+                        owner.max_restarts
+                    };
+                    bound != hew_hir::node::SupervisorBound::Evaluated(callable.id)
+                }) {
+                    diagnostics.push(module_diag(SirDiagnosticKind::InvalidCallable {
+                        callable: callable.id,
+                        reason: "intensity body differs from its declaration".into(),
+                    }));
+                }
+            }
             CallableInstance::SupervisorSize {
                 supervisor,
                 child,
@@ -6111,14 +6126,6 @@ fn verify_terminator_shape(
             let check = (|| {
                 let context =
                     callable_context.ok_or("actor boundary requires its module contracts")?;
-                if let crate::ActorOperation::MailboxSetBound { actor, .. } = operation {
-                    if !context
-                        .callable(function.callable)
-                        .is_some_and(|owner| owner.kind == SemCallableKind::HewActor(*actor))
-                    {
-                        return Err("mailbox setter crosses actor identities".into());
-                    }
-                }
                 let signature = operation.signature(
                     context.defs,
                     context.actors,

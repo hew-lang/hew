@@ -49,7 +49,7 @@ fn main() {
         .Ok(left) => println(left),
         .Err(problem) => match problem {
             ActorError.Failed(reason) => println(f"{reason}"),
-            ActorError.Rejected(_) => println("rejected"),
+            ActorError.Full => println("full"),
             ActorError.Trapped(_) => println("trapped"),
             ActorError.Dead => println("dead"),
             ActorError.Restarting => println("restarting"),

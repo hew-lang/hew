@@ -52,7 +52,7 @@ fn two_instances_tick_independently() {
 }
 
 actor Evicting {
-    mailbox 1 overflow drop_old;
+    mailbox { capacity: 1; overflow: drop_old; }
     var ticks: i64 = 0;
 
     receive fn hold() {

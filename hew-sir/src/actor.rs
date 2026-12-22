@@ -135,7 +135,7 @@ pub enum SemActorOverflow {
 
 /// How a coalescing mailbox admits a message whose key is not already queued.
 /// `block` is refused at check time: cooperative backpressure is the top-level
-/// `overflow block` policy.
+/// `overflow: block;` policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SemCoalesceFallback {
     DropNew,
@@ -199,6 +199,8 @@ pub struct SemActor {
     pub handlers: Vec<SemActorHandler>,
     /// Canonical graph shared by all acquisitions of this specialization.
     pub service_contract: Option<std::sync::Arc<[u8]>>,
+    /// A dynamic spawn supplies two trailing i64 operands instead of constants.
+    pub mailbox_dynamic: bool,
     pub mailbox_capacity: Option<u32>,
     pub mailbox_waiters: Option<u32>,
     pub overflow: SemActorOverflow,
@@ -301,9 +303,9 @@ impl SemActor {
     }
 
     /// The receive protocol owns request parameter order and the reply value;
-    /// the call site owns the sealed message inside its `ActorError`, so the
-    /// caller supplies the complete checked error type. Source and downstream
-    /// verifiers consume this same signature.
+    /// the call site's admission policy determines whether its `ActorError`
+    /// can return a sealed message. Source and downstream verifiers consume
+    /// this same signature.
     ///
     /// # Errors
     /// Rejects an unknown protocol member or an unresolved reply type.
@@ -346,19 +348,6 @@ impl SemActor {
         }
         let [reply, error] = result_parts(&protocol.result)
             .ok_or("a completion call must return its checked Result")?;
-        // The handler declares either the reply itself, or `R fails E` — whose
-        // `Err` becomes the envelope's `Failed(E)`, so the call's success arm is
-        // `R` and its declared failure is the envelope's first argument.
-        let declared_failure = match error {
-            ResolvedTy::Named { args, .. } => args.first(),
-            _ => None,
-        };
-        let matches_protocol = handler.return_ty == *reply
-            || result_parts(&handler.return_ty)
-                .is_some_and(|[ok, err]| ok == reply && Some(err) == declared_failure);
-        if !matches_protocol {
-            return Err("ask reply differs from its receive protocol".into());
-        }
         let ResolvedTy::Named { head, args, .. } = error else {
             return Err("ask lacks its completion envelope".into());
         };
@@ -368,24 +357,41 @@ impl SemActor {
         if *head != hew_types::KnownDecl::ActorError.head() {
             return Err("ask must return the checked ActorError envelope".into());
         }
+        // A Result returned as data is the entire reply. Only a declared
+        // `fails E` moves the inner error into ActorError.Failed.
+        let matches_protocol = if handler.declared_failure {
+            result_parts(&handler.return_ty).is_some_and(|[ok, err]| ok == reply && err == failure)
+        } else {
+            handler.return_ty == *reply && failure.to_ty() == hew_types::Ty::never_type()
+        };
+        if !matches_protocol {
+            return Err("ask reply differs from its receive protocol".into());
+        }
         let request = request.to_ty();
-        let (request_target, payload, policy) = hew_types::actor_delivery::message_parts(&request)
-            .ok_or("ask rejection lacks its addressed request type")?;
-        let (method, parameters, success, request_failure) =
-            hew_types::actor_delivery::request_parts(payload)
-                .ok_or("ask rejection lacks its sealed handler protocol")?;
-        if *request_target != protocol.target.to_ty()
-            || policy != protocol.policy
-            || (method.id.declaration() != handler.declaration
-                && !(self.is_lambda()
-                    && defs.kind(method.id.declaration())
-                        == hew_types::DeclarationKind::RequestProtocol))
-            || *parameters
-                != hew_types::Ty::Tuple(handler.params.iter().map(ResolvedTy::to_ty).collect())
-            || *success != reply.to_ty()
-            || *request_failure != failure.to_ty()
-        {
-            return Err("sealed request differs from the admitted handler protocol".into());
+        if protocol.policy == hew_types::actor_delivery::SendPolicy::Declared {
+            if protocol.sealed || request != hew_types::Ty::never_type() {
+                return Err("a waiting completion call cannot carry a sealed request".into());
+            }
+        } else {
+            let (request_target, payload, policy) =
+                hew_types::actor_delivery::message_parts(&request)
+                    .ok_or("ask rejection lacks its addressed request type")?;
+            let (method, parameters, success, request_failure) =
+                hew_types::actor_delivery::request_parts(payload)
+                    .ok_or("ask rejection lacks its sealed handler protocol")?;
+            if *request_target != protocol.target.to_ty()
+                || policy != protocol.policy
+                || (method.id.declaration() != handler.declaration
+                    && !(self.is_lambda()
+                        && defs.kind(method.id.declaration())
+                            == hew_types::DeclarationKind::RequestProtocol))
+                || *parameters
+                    != hew_types::Ty::Tuple(handler.params.iter().map(ResolvedTy::to_ty).collect())
+                || *success != reply.to_ty()
+                || *request_failure != failure.to_ty()
+            {
+                return Err("sealed request differs from the admitted handler protocol".into());
+            }
         }
         Ok(crate::SemSignature {
             failure_domain: hew_types::CallableFailureDomain::HewFault,
@@ -502,9 +508,12 @@ impl SemActor {
 
     fn validate_mailbox(&self) -> Result<(), String> {
         match (self.mailbox_capacity, self.mailbox_waiters) {
-            (None, None) if self.overflow == SemActorOverflow::Block => Ok(()),
+            (None, None) if self.mailbox_dynamic || self.overflow == SemActorOverflow::Block => {
+                Ok(())
+            }
             (Some(capacity), Some(waiters))
-                if capacity != 0
+                if !self.mailbox_dynamic
+                    && capacity != 0
                     && i32::try_from(capacity).is_ok()
                     && i32::try_from(waiters).is_ok() =>
             {
@@ -900,11 +909,8 @@ pub enum ActorOperation {
     /// The running actor's own handle — bare `self` in an actor body. Takes no
     /// operands: the handle is the actor the boundary already runs inside.
     SelfHandle(ActorId),
-    /// Set one admission bound on the current actor's mailbox.
-    MailboxSetBound {
-        actor: ActorId,
-        waiters: bool,
-    },
+    /// Query or change the limits of the executing turn.
+    MailboxLimits,
     /// Start a stream producer turn: the request payload, whose last field is
     /// the consumer's sink, waits for mailbox capacity. A closed producer is a
     /// fault, so no consumer waits on a pipe nobody feeds.
@@ -1038,6 +1044,7 @@ impl ActorOperation {
                 for _ in supervisor.children.iter().filter(|child| child.is_set) {
                     arguments.extend([ResolvedTy::I64, ResolvedTy::I64]);
                 }
+                arguments.extend([ResolvedTy::I64, ResolvedTy::Duration]);
                 consume(arguments, supervisor.handle_ty.clone())
             }
             Self::SupervisorChild { child, .. }
@@ -1280,8 +1287,12 @@ impl ActorOperation {
                 .collect(),
             return_ty,
         };
+        if matches!(self, Self::MailboxLimits) {
+            return Ok(consume(vec![ResolvedTy::I64; 3], ResolvedTy::I64));
+        }
         let id = match self {
-            Self::SupervisorStart { .. }
+            Self::MailboxLimits
+            | Self::SupervisorStart { .. }
             | Self::SupervisorReplay { .. }
             | Self::RetryStart { .. }
             | Self::Identity { .. }
@@ -1296,7 +1307,6 @@ impl ActorOperation {
             }
             Self::Spawn(id)
             | Self::SelfHandle(id)
-            | Self::MailboxSetBound { actor: id, .. }
             | Self::StreamStart { actor: id, .. }
             | Self::Submit { actor: id, .. }
             | Self::TimerSchedule { actor: id, .. } => *id,
@@ -1311,7 +1321,8 @@ impl ActorOperation {
             .filter(|actor| actor.id == id)
             .ok_or("unknown actor identity")?;
         let (mut types, return_ty) = match self {
-            Self::SupervisorStart { .. }
+            Self::MailboxLimits
+            | Self::SupervisorStart { .. }
             | Self::SupervisorReplay { .. }
             | Self::RetryStart { .. }
             | Self::Identity { .. }
@@ -1344,12 +1355,6 @@ impl ActorOperation {
             | Self::SupervisorChild { .. }
             | Self::SupervisorChildren { .. } => unreachable!("supervisor boundaries return above"),
             Self::SelfHandle(_) => (Vec::new(), actor.handle_ty.clone()),
-            Self::MailboxSetBound { .. } => {
-                if actor.mailbox_capacity.is_none() {
-                    return Err("an unbounded mailbox cannot be resized".into());
-                }
-                (vec![ResolvedTy::I64], ResolvedTy::Unit)
-            }
             // Deferred fields (D447) receive their value inside init.
             Self::Spawn(_) => (
                 actor
@@ -1409,6 +1414,9 @@ impl ActorOperation {
             if let Some(init) = actor.init {
                 let (_, init) = callable(init).ok_or("actor init lacks its callable")?;
                 types.extend(init.params.iter().skip(1).map(|param| param.ty.clone()));
+            }
+            if actor.mailbox_dynamic {
+                types.extend([ResolvedTy::I64, ResolvedTy::I64]);
             }
         }
         let mut signature = consume(types, return_ty);

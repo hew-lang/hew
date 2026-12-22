@@ -285,7 +285,7 @@ fn main() {}
 #[test]
 fn actor_mailbox_and_overflow_lower() {
     let src = r"actor Bounded {
-    mailbox 16 overflow drop_old;
+    mailbox { capacity: 16; overflow: drop_old; }
 
     receive fn ping() {
         let ok = true;
@@ -314,7 +314,7 @@ fn main() {}
 #[test]
 fn actor_explicit_mailbox_contracts() {
     let output = lower(
-        "actor Queue { mailbox 256 waiters 0; receive fn work() {} }
+        "actor Queue { mailbox { capacity: 256; waiters: 0; } receive fn work() {} }
          actor Log { mailbox unbounded; receive fn write() {} }",
     );
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);

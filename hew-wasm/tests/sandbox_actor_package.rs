@@ -687,7 +687,7 @@ fn main() {
 fn mailbox_submission_reports_acceptance_and_full_rejection() {
     let trace = execute(
         r#"actor Worker {
-    mailbox 1 overflow block;
+    mailbox { capacity: 1; overflow: block; }
     receive fn work(value: i64) {
         println(value);
     }
@@ -724,7 +724,7 @@ fn main() {
 fn waiting_submission_resumes_when_a_mailbox_slot_opens() {
     let trace = execute(
         r#"actor Worker {
-    mailbox 1 overflow block;
+    mailbox { capacity: 1; overflow: block; }
     receive fn work(value: i64) {
         println(value);
     }
@@ -911,7 +911,7 @@ fn actor_timer_eviction_before_sleep_preserves_the_pending_fault() {
     let trace = execute(
         r#"
         actor Latest {
-            mailbox 1 overflow drop_old;
+            mailbox { capacity: 1; overflow: drop_old; }
             receive fn run() {
                 let _ = mailbox(self, after: 0ms, overdue: 1h).tick();
                 sleep(10ms);
@@ -1132,7 +1132,6 @@ fn children_replace_both_retired_pool_spellings() {
 #[test]
 fn children_count_refusal_precedes_child_bootstrap_and_cleans_the_caller() {
     for source in [
-        include_str!("../../tests/core-acceptance/cases/supervisor-pool-count-zero.hew"),
         include_str!("../../tests/core-acceptance/cases/supervisor-pool-count-negative.hew"),
         include_str!("../../tests/core-acceptance/cases/supervisor-pool-count-overflow.hew"),
     ] {
@@ -1140,7 +1139,7 @@ fn children_count_refusal_precedes_child_bootstrap_and_cleans_the_caller() {
         assert_eq!(stdout(&trace), "count evaluated\ncaller cleaned\n");
         assert_eq!(
             trace["final_state"]["runtime_failures"][0]["message"],
-            "children count and max must be between 1 and 2147483647, with count <= max",
+            "children count and max must be between 0 and 2147483647, with count <= max",
         );
     }
 }
@@ -2237,7 +2236,7 @@ fn main() {
 fn sender_rejection_only_tightens_a_declared_wait() {
     let source = r#"
 actor Worker {
-    mailbox 1 overflow OVERFLOW;
+    mailbox { capacity: 1; overflow: OVERFLOW; }
     receive fn work(value: i64) { println(value); }
     receive fn run() {
         let inbox = VIEW;
@@ -2262,7 +2261,7 @@ fn main() {
 "#;
     for (overflow, handled) in [
         ("fail", "full\n1\n"),
-        ("coalesce(value) fallback fail", "full\n1\n"),
+        ("coalesce(value); fallback: fail", "full\n1\n"),
         ("drop_old", "accepted\n2\n"),
         ("drop_new", "discarded\n1\n"),
     ] {
@@ -2289,7 +2288,7 @@ impl Ticket {
 }
 
 actor Worker {
-    mailbox 1 overflow drop_new;
+    mailbox { capacity: 1; overflow: drop_new; }
     receive fn work(ticket: Ticket) {
         println(f"handled {ticket.id}");
     }

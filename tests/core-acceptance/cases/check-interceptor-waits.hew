@@ -1,7 +1,7 @@
 fn helper() { sleep(1ms); }
 fn apply(f: fn[suspends]()) { f(); }
 fn ready() -> i64 { 42 }
-actor Other { mailbox 1 overflow block; receive fn run() {} }
+actor Other { mailbox { capacity: 1; overflow: block; } receive fn run() {} }
 actor Worker {
     let target: Other;
     #[intercept]

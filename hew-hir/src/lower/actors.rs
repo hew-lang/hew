@@ -277,6 +277,44 @@ impl LowerCtx<'_> {
             })
             .collect::<Option<Vec<_>>>()?;
 
+        let restart_budget = self
+            .supervisor_restart_budgets
+            .get(&declaration)
+            .copied()
+            .unwrap_or_else(|| {
+                self.diagnostics.push(
+                    HirDiagnostic::new(
+                        HirDiagnosticKind::CheckerBoundaryViolation {
+                            name: decl.name.to_string(),
+                            reason: "supervisor declaration has no checked restart budget"
+                                .to_string(),
+                        },
+                        span.clone(),
+                        "supervisor restart budgets must survive checker resolution",
+                    )
+                    .with_source_module(self.current_module_name.clone()),
+                );
+                hew_types::SupervisorRestartBudget::DEFAULT
+            });
+        let mut bound = |value, expr: Option<&hew_parser::ast::Spanned<hew_parser::ast::Expr>>| {
+            use crate::node::SupervisorBound;
+            match value {
+                Some(value) => SupervisorBound::Fixed(value),
+                None => SupervisorBound::Evaluated(Box::new(self.lower_expr(
+                    expr.expect("dynamic supervisor limit has a checked expression"),
+                    IntentKind::Read,
+                ))),
+            }
+        };
+        let max_restarts = bound(
+            restart_budget.max_restarts,
+            decl.intensity.as_ref().map(|i| &i.restarts),
+        );
+        let window_ns = bound(
+            restart_budget.window_ns,
+            decl.intensity.as_ref().map(|i| &i.window),
+        );
+
         // Pop the param scope now that every child's init-arg expr is lowered.
         self.pop_scope();
         self.current_fn_type_params = previous_type_params;
@@ -299,25 +337,6 @@ impl LowerCtx<'_> {
                 Some(member),
             )
         });
-        let restart_budget = self
-            .supervisor_restart_budgets
-            .get(&declaration)
-            .copied()
-            .unwrap_or_else(|| {
-                self.diagnostics.push(
-                    HirDiagnostic::new(
-                        HirDiagnosticKind::CheckerBoundaryViolation {
-                            name: decl.name.to_string(),
-                            reason: "supervisor declaration has no checked restart budget"
-                                .to_string(),
-                        },
-                        span.clone(),
-                        "supervisor restart budgets must survive checker resolution",
-                    )
-                    .with_source_module(self.current_module_name.clone()),
-                );
-                hew_types::SupervisorRestartBudget::DEFAULT
-            });
         Some(HirSupervisorDecl {
             owner,
             startup_order,
@@ -333,8 +352,8 @@ impl LowerCtx<'_> {
                 .map_or_else(Vec::new, |(_, _, parameters)| parameters.clone()),
             params,
             strategy,
-            max_restarts: restart_budget.max_restarts,
-            window_secs: restart_budget.window_secs,
+            max_restarts,
+            window_ns,
             backoff,
             children,
             span,
@@ -572,6 +591,16 @@ impl LowerCtx<'_> {
             .get(actor_identity.as_str())
             .cloned();
         let cycle_capable = self.cycle_capable_actors.contains(actor_identity.as_str());
+        let mailbox_bounds = protocol_descriptor.as_ref().and_then(|protocol| {
+            if matches!(
+                protocol.mailbox,
+                hew_types::actor_protocol::MailboxContract::Construction { .. }
+            ) {
+                self.lower_mailbox_bounds(decl)
+            } else {
+                None
+            }
+        });
 
         self.current_fn_type_params = previous_type_params;
         self.current_actor_nominal = previous_actor_nominal;
@@ -608,6 +637,7 @@ impl LowerCtx<'_> {
                 .map_or_else(Vec::new, |(_, _, parameters)| parameters.clone()),
             state_fields,
             init,
+            mailbox_bounds,
             receive_handlers,
             methods,
             lifecycle_hooks,
@@ -619,6 +649,44 @@ impl LowerCtx<'_> {
             lambda_handle_ty: None,
             span,
         })
+    }
+
+    fn lower_mailbox_bounds(
+        &mut self,
+        decl: &ActorDecl,
+    ) -> Option<Box<crate::node::HirMailboxBounds>> {
+        let Some(hew_parser::ast::MailboxDecl::Bounded {
+            capacity, waiters, ..
+        }) = &decl.mailbox
+        else {
+            return None;
+        };
+        self.push_scope();
+        let keys: Vec<_> = decl
+            .mailbox_inputs(|f| {
+                self.actor_deferred_field_decls
+                    .contains(&self.mk_key(&f.ty.1))
+            })
+            .collect();
+        let inputs = keys
+            .into_iter()
+            .map(|(name, annotation, span, visible)| {
+                visible.then(|| {
+                    let ty = self.lower_type(annotation);
+                    self.bind_checked(name.to_string(), ty, false, span).id
+                })
+            })
+            .collect();
+        let capacity = self.lower_expr(capacity, IntentKind::Read);
+        let waiters = waiters
+            .as_ref()
+            .map(|expr| self.lower_expr(expr, IntentKind::Read));
+        self.pop_scope();
+        Some(Box::new(crate::node::HirMailboxBounds {
+            inputs,
+            capacity,
+            waiters,
+        }))
     }
 
     pub(super) fn lower_actor_body(

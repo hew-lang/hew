@@ -1,12 +1,12 @@
 // `mailbox(worker)` with no `on_full:` takes the destination's declared
-// admission: `overflow fail` refuses a full queue, so the view refuses too and
+// admission: `overflow: fail;` refuses a full queue, so the view refuses too and
 // reports `SendError.Full`. The sender is itself an actor handler: with one
 // worker, that handler occupies the only thread that could activate
 // RejectingWorker, so the capacity-one queue cannot drain between the two
 // submissions. `main` runs on the process main thread, not on a scheduler
 // worker, so submitting from `main` would race the worker's wake.
 actor RejectingWorker {
-    mailbox 1 overflow fail;
+    mailbox { capacity: 1; overflow: fail; }
     receive fn work(value: i64) {
         if value == 2 {
             println("REJECTED_WORK_DELIVERED");

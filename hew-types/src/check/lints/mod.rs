@@ -1022,6 +1022,9 @@ fn scan_item_for_regex_literal(item: &hew_parser::ast::Item, finder: &mut RegexL
             }
         }
         Item::Actor(ad) => {
+            for (expr, span) in ad.mailbox_expressions() {
+                walk_expr(expr, span, finder);
+            }
             if let Some(init) = &ad.init {
                 walk_block(&init.body, finder);
             }
@@ -1038,8 +1041,8 @@ fn scan_item_for_regex_literal(item: &hew_parser::ast::Item, finder: &mut RegexL
             }
         }
         Item::Supervisor(sd) => {
-            if let Some((backoff, span)) = &sd.backoff {
-                walk_expr(backoff, span, finder);
+            for (policy, span) in sd.policy_expressions() {
+                walk_expr(policy, span, finder);
             }
             for child in &sd.children {
                 for (arg, span) in child.expressions() {

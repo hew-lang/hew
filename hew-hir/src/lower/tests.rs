@@ -1742,13 +1742,8 @@ fn missing_stdlib_module_uses_emit_import_missing() {
 
 // ── Select arm-binding scoping ──────────────────────────────────────────
 //
-// Source shared by several tests below: two asks against the same actor
-// type. Both arm bodies return the bound name so the arm body types
-// agree — `ActorError<E, M>` carries the source's actor-handle type
-// inside `Message<_, ..>`, so arms asking different actor types would produce
-// distinct arm-body types and fail the select's own arm-unification
-// check; that is a real type distinction, not a scoping one, so both
-// arms ask the same actor here to isolate binding scoping from it.
+// Bare calls to distinct actors share a result when their replies and
+// declared failures agree. This lets each arm return its bound result.
 // Distinct binding names (`reply` vs `verdict`) let us prove each arm
 // has its own BindingId.
 
@@ -1756,12 +1751,15 @@ const SELECT_SCOPE_SOURCE: &str = r"
         actor Pinger {
             receive fn ping() -> i64 { 1 }
         }
+        actor Checker {
+            receive fn check() -> i64 { 2 }
+        }
         fn main() {
             let p = spawn Pinger;
-            let c = spawn Pinger;
+            let c = spawn Checker;
             let result = select {
                 reply from p.ping() => reply,
-                verdict from c.ping() => verdict,
+                verdict from c.check() => verdict,
             };
         }
     ";

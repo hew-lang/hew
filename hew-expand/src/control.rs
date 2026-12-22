@@ -238,6 +238,9 @@ impl<'a> Control<'a> {
                 }
             }
             Item::Actor(actor) => {
+                for value in actor.mailbox_expressions_mut() {
+                    self.expr(value)?;
+                }
                 if let Some(init) = &mut actor.init {
                     self.function_block(&mut init.body, &init.span)?;
                 }
@@ -254,7 +257,7 @@ impl<'a> Control<'a> {
                 }
             }
             Item::Supervisor(supervisor) => {
-                if let Some(value) = &mut supervisor.backoff {
+                for value in supervisor.policy_expressions_mut() {
                     self.expr(value)?;
                 }
                 for child in &mut supervisor.children {

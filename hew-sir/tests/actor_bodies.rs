@@ -710,15 +710,24 @@ fn supervisor_sir_reads_checked_budget_and_rejects_cyclic_descriptors() {
         .iter()
         .find(|s| module.defs.path(s.declaration) == "Inner")
         .unwrap();
-    assert_eq!(inner.max_restarts, 4);
-    assert_eq!(inner.window_secs, 120);
+    assert_eq!(inner.max_restarts, hew_hir::node::SupervisorBound::Fixed(4));
+    assert_eq!(
+        inner.window_ns,
+        hew_hir::node::SupervisorBound::Fixed(120_000_000_000)
+    );
     let outer = module
         .supervisors
         .iter()
         .find(|s| module.defs.path(s.declaration) == "Outer")
         .unwrap();
-    assert_eq!(outer.max_restarts, 10);
-    assert_eq!(outer.window_secs, 5);
+    assert_eq!(
+        outer.max_restarts,
+        hew_hir::node::SupervisorBound::Fixed(10)
+    );
+    assert_eq!(
+        outer.window_ns,
+        hew_hir::node::SupervisorBound::Fixed(5_000_000_000)
+    );
     assert!(verify_module(&module).is_empty());
 
     // Mutate Inner's child role to point back at Outer to verify SIR's own

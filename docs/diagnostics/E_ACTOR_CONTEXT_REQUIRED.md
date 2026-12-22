@@ -1,7 +1,11 @@
 # E_ACTOR_CONTEXT_REQUIRED
 
-`link` or `monitor` was called from `main`, which cannot receive the
-notifications they send.
+This operation requires an actor context.
+
+Calling `Mailbox.capacity()`, `Mailbox.waiters()` or a `Mailbox` setter
+directly in `main` is an error. Call it from an actor turn. A helper
+called without a current actor gets `None` from the getters and
+`Err(MailboxError.NoContext)` from the setters.
 
 `monitor(actor)` asks for a message when the actor stops, and `link(actor)`
 ties two actors' lifetimes together. Both deliver their notice to the calling

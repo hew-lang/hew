@@ -1195,16 +1195,6 @@ pub unsafe extern "C" fn hew_actor_call_poll(operation: *mut HewActorCall) -> i3
     unsafe { operation.poll() }
 }
 
-/// Exhausting the waiter bound returns a sealed request even on a waiting
-/// call. Only a rejecting view also returns it on these route failures.
-fn call_returns_request(reject: bool, status: i32) -> bool {
-    status == AskError::MailboxFull as i32
-        || (reject
-            && (status == AskError::LocalShutdown as i32
-                || status == AskError::MessageTooLarge as i32
-                || status == AskError::ActorRestarting as i32))
-}
-
 /// Transfer the selected reply or the original request on refusal.
 /// No operation keeps either output address. Free the operation after taking.
 ///
@@ -1222,13 +1212,22 @@ pub unsafe extern "C" fn hew_actor_call_take(
         let operation = &mut *operation;
         *request = ptr::null_mut();
         let outcome = operation.take_outcome(output);
-        let status = outcome.code();
-        if matches!(outcome, RequestOutcome::Refused(_))
-            && call_returns_request(operation.kind == RequestKind::CallReject, status)
+        // Bare calls leave the unadmitted payload with the operation for
+        // cleanup. Only a rejecting view can take ownership of the request.
+        if operation.kind == RequestKind::CallReject
+            && matches!(
+                outcome,
+                RequestOutcome::Refused(
+                    AskError::MailboxFull
+                        | AskError::LocalShutdown
+                        | AskError::MessageTooLarge
+                        | AskError::ActorRestarting
+                )
+            )
         {
             *request = operation.detach_request();
         }
-        status
+        outcome.code()
     }
 }
 

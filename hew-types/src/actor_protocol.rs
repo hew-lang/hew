@@ -6,6 +6,10 @@ use crate::ResolvedTy;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailboxContract {
     Unbounded,
+    /// The spawn operation supplies both limits after evaluating its keys.
+    Construction {
+        overflow: OverflowContract,
+    },
     Bounded {
         capacity: u32,
         waiters: u32,
@@ -28,7 +32,7 @@ impl MailboxContract {
     #[must_use]
     pub const fn waiters(self) -> Option<u32> {
         match self {
-            Self::Unbounded => None,
+            Self::Unbounded | Self::Construction { .. } => None,
             Self::Bounded { waiters, .. } => Some(waiters),
         }
     }
@@ -36,7 +40,7 @@ impl MailboxContract {
     #[must_use]
     pub const fn capacity(self) -> Option<u32> {
         match self {
-            Self::Unbounded => None,
+            Self::Unbounded | Self::Construction { .. } => None,
             Self::Bounded { capacity, .. } => Some(capacity),
         }
     }
@@ -45,7 +49,7 @@ impl MailboxContract {
     pub const fn overflow(self) -> OverflowContract {
         match self {
             Self::Unbounded => OverflowContract::Block,
-            Self::Bounded { overflow, .. } => overflow,
+            Self::Bounded { overflow, .. } | Self::Construction { overflow } => overflow,
         }
     }
 }

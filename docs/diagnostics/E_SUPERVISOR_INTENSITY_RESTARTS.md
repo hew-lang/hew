@@ -3,7 +3,7 @@
 A supervisor's restart budget is out of range.
 
 `intensity: N within D` allows at most `N` restarts in any window of length
-`D`. `N` must be a whole number from 0 to 4294967295.
+`D`. `N` must be a non-negative `i64` expression.
 
 ## Example
 
@@ -15,7 +15,7 @@ actor Worker {
 
 supervisor Service {
     strategy: one_for_one;
-    intensity: 5000000000 within 10s;
+    intensity: -1 within 10s;
     child worker: Worker { id: 1 };
 }
 

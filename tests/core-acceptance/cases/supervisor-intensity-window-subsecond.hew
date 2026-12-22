@@ -1,16 +1,36 @@
 actor Worker {
+    receive fn crash_me() {
+        panic("restart the child");
+    }
     receive fn ping() -> i64 {
         1
     }
 }
 
-supervisor Pool {
+fn budget(n: i64) -> i64 {
+    println("budget");
+    n
+}
+
+fn window(grace: duration) -> duration {
+    println("window");
+    grace
+}
+
+supervisor Pool(n: i64, grace: duration) {
     strategy: one_for_one;
-    intensity: 3 within 1500ms;
-    child w: Worker;
+    intensity: budget(n + 1) within window(2 * grace);
+    child w: Worker stop: 2 * grace;
 }
 
 fn main() {
-    let s = spawn Pool;
-    println(s.w.ping().expect("x"));
+    let s = spawn Pool { n: 0, grace: 1ms };
+    for _ in 0..2 {
+        let _ = s.w.crash_me();
+        restarted(s.w);
+        println(s.w.ping().expect("replacement unavailable"));
+        sleep(5ms);
+    }
+    stop(s);
+    stopped(s);
 }

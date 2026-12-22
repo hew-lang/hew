@@ -76,8 +76,6 @@ impl InstanceService<'_> {
             Some(hew_hir::HirSupervisorStrategy::OneForAll) => SemRestartStrategy::OneForAll,
             Some(hew_hir::HirSupervisorStrategy::RestForOne) => SemRestartStrategy::RestForOne,
         };
-        let max_restarts = source.max_restarts;
-        let window_secs = source.window_secs;
         let config: Vec<ResolvedTy> = source
             .params
             .iter()
@@ -94,6 +92,27 @@ impl InstanceService<'_> {
             u32::try_from(self.supervisors.len())
                 .map_err(|_| SirLoweringError::from("supervisor count exceeds u32"))?,
         );
+        let mut bound = |expr: &hew_hir::node::SupervisorBound<Box<HirExpr>>, window| {
+            use hew_hir::node::SupervisorBound;
+            match expr {
+                SupervisorBound::Fixed(value) => Ok(SupervisorBound::Fixed(*value)),
+                SupervisorBound::Evaluated(expr) => self
+                    .register_supervisor_expression(
+                        id,
+                        &source,
+                        expr.as_ref().clone(),
+                        CallableInstance::SupervisorIntensity {
+                            supervisor: id,
+                            window,
+                        },
+                        if window { "window" } else { "restarts" },
+                        &substitution,
+                    )
+                    .map(SupervisorBound::Evaluated),
+            }
+        };
+        let max_restarts = bound(&source.max_restarts, false)?;
+        let window_ns = bound(&source.window_ns, true)?;
         // Publish the header first so a nested child resolves this identity.
         self.supervisors.push(SemSupervisor {
             id,
@@ -103,7 +122,7 @@ impl InstanceService<'_> {
             config: config.clone(),
             strategy,
             max_restarts,
-            window_secs,
+            window_ns,
             backoff: None,
             children: Vec::new(),
             startup_order: source.startup_order.clone(),
@@ -472,32 +491,6 @@ impl Builder<'_, '_> {
             None,
         )?
         .ok_or_else(|| SirLoweringError::from("supervisor configuration returned no value"))
-    }
-
-    pub(super) fn lower_supervisor_size(
-        &mut self,
-        expression: &HirExpr,
-        count: CallableId,
-        config: &[ValueId],
-    ) -> Result<ValueId, SirLoweringError> {
-        let value = self.lower_supervisor_configuration(expression, count, config)?;
-        if !self.value_ty(value).is_some_and(|ty| ty.is_integer()) {
-            return Err("set size returned no integer".into());
-        }
-        // Widen signed counts and preserve all unsigned bits. Values above
-        // i64::MAX become negative and fail the runtime's positive i32 range.
-        if self.value_ty(value) == Some(ResolvedTy::I64) {
-            Ok(value)
-        } else {
-            self.emit_typed(
-                Provenance::Site(expression.site),
-                &ResolvedTy::I64,
-                SemOpKind::Cast {
-                    value: crate::Operand { value },
-                    to: ResolvedTy::I64,
-                },
-            )
-        }
     }
 
     pub(super) fn lower_children_operation(

@@ -88,6 +88,7 @@
     "always": "Machine eventless transition trigger (contextual before a transition source).",
     "backoff": "Supervisor and supervisor-child restart-delay clause (backoff: <std.restart.Backoff>)",
     "block": "Overflow policy: block sender",
+    "capacity": "Limit the number of queued messages in a mailbox.",
     "children": "Supervisor children set declaration",
     "clone": "Prefix clone operator (clone <operand>) and independent-copy capability in fn[clone]; an ordinary identifier otherwise (x.clone(), fn clone(...)).",
     "coalesce": "Mailbox overflow policy",
@@ -163,6 +164,7 @@
       "fail"
     ],
     "structural": [
+      "capacity",
       "children",
       "consume",
       "count",

@@ -4,11 +4,11 @@ fn main() -> i64 {
     let printer = actor |x: i64| {
         println(x);
     };
-    let result: Result<(), ActorError<Never, _>> = printer(99);
+    let result: Result<(), ActorError> = printer(99);
     match result {
         Result.Ok(_) => 7,
         Result.Err(e) => match e {
-            ActorError.Rejected(_) => 1,
+            ActorError.Full => 1,
             ActorError.Failed(_) => 2,
             ActorError.Trapped(_) => 3,
             ActorError.Dead => 4,

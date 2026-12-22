@@ -1357,8 +1357,8 @@ pub struct HewSupervisor {
     /// Source-declared supervisor type name when spawned natively (`Tree`, `Cache`).
     type_name: Option<String>,
     strategy: c_int,
-    max_restarts: u32,
-    window_secs: u32,
+    max_restarts: u64,
+    window_ns: u64,
 
     running: AtomicI32,
     /// Only the stable token reaches the program: the native construction
@@ -2147,13 +2147,11 @@ fn monotonic_time_ns() -> u64 {
 }
 
 /// Count restarts within the sliding window.
-fn restart_within_window(window_secs: u32, history: &restart_history::RestartHistory) -> u32 {
-    // SAFETY: this clock read has no caller preconditions.
-    history.recent(unsafe { hew_now_ms() }, window_secs)
+fn restart_within_window(window_ns: u64, history: &restart_history::RestartHistory) -> u64 {
+    history.recent(crate::clock::runtime_now_ns(), window_ns)
 }
-fn record_restart(history: &mut restart_history::RestartHistory, max_restarts: u32) {
-    // SAFETY: this clock read has no caller preconditions.
-    history.record(unsafe { hew_now_ms() }, max_restarts);
+fn record_restart(history: &mut restart_history::RestartHistory, max_restarts: u64) {
+    history.record(crate::clock::runtime_now_ns(), max_restarts);
 }
 
 /// Resolve the supervisor's own actor id for trace attribution. Returns `0`

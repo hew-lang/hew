@@ -29,6 +29,46 @@ fn lower_source(source: &str) -> hew_sir::LoweredModule {
 }
 
 #[test]
+fn bare_call_signature_keeps_the_handler_failure_separate_from_its_reply() {
+    use hew_types::{actor_delivery::SendPolicy, Ty};
+    let module = lower_source(
+        r"actor Counter {
+            receive fn read() -> Result<i64, string> { .Ok(1) }
+        }
+        fn main() { let c = spawn Counter; let _ = c.read(); }",
+    )
+    .module;
+    let actor = &module.actors[0];
+    let signature = |reply, error, request, metadata| {
+        let result = Ty::result(reply, Ty::actor_error_with_request(error, request));
+        actor.ask_signature(
+            &module.defs,
+            &hew_sir::ActorCallProtocol {
+                actor: actor.id,
+                message: actor.handlers[0].message_id,
+                target: actor.handle_ty.clone(),
+                result: ResolvedTy::from_ty(&result).unwrap(),
+                policy: SendPolicy::Declared,
+                sealed: false,
+                metadata,
+            },
+        )
+    };
+    let reply = Ty::result(Ty::I64, Ty::String);
+    for metadata in [false, true] {
+        let valid = signature(reply.clone(), Ty::never_type(), Ty::never_type(), metadata).unwrap();
+        assert_eq!(valid.params.len(), 1 + usize::from(metadata));
+        if metadata {
+            assert_eq!(valid.params[1].ty, ResolvedTy::Bytes);
+            assert_eq!(valid.params[1].passing, hew_sir::SemParamPassing::Borrow);
+        }
+        assert!(signature(Ty::I64, Ty::String, Ty::never_type(), metadata).is_err());
+        assert!(signature(reply.clone(), Ty::String, Ty::never_type(), metadata).is_err());
+        assert!(signature(reply.clone(), Ty::never_type(), Ty::String, metadata).is_err());
+    }
+}
+
+#[test]
 fn task_publication_has_a_refusal_cleanup_before_consuming_inputs() {
     use hew_sir::SemOpKind;
     let module = lower_source(

@@ -21,7 +21,7 @@ actor Store {
     }
 }
 
-fn copy_pair(store: Store) -> bool fails ActorError<Never, _> {
+fn copy_pair(store: Store) -> bool fails ActorError {
     let left = Lease { name: "left" };
     let right = Lease { name: "right" };
     let ok = store.put("k", "v")?;

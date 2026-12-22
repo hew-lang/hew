@@ -1,13 +1,11 @@
 [[case]]
 id = "supervisor-intensity-window-subsecond"
-intent = "The checker refuses a sub-second or fractional-second supervisor intensity window with SupervisorIntensityWindow."
+intent = "A supervisor evaluates its limits once and recovers its restart budget after a subsecond window."
 source = "cases/supervisor-intensity-window-subsecond.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
-kind = "check"
+engines = ["threads", "wasi", "vm"]
 
-[[case.expected.diagnostics]]
-severity = "error"
-code = "E_SUPERVISOR_INTENSITY_WINDOW"
-line = 7
-column = 1
+[case.expected]
+stdout = "budget\nwindow\n1\n1\n"
+exit = 0

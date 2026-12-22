@@ -28,7 +28,7 @@ export type ActorOperation =
   | { op: "identity" }
   | { op: "spawn"; actor: number }
   | { op: "self_handle"; actor: number }
-  | { op: "mailbox_set_bound"; actor: number; waiters: boolean }
+  | { op: "mailbox_limits" }
   | ({ op: "stop" } & ({ actor: number } | { supervisor: number }))
   | ({ op: "terminate" } & ({ actor: number } | { supervisor: number }))
   | ({ op: "await_stopped" } & ({ actor: number } | { supervisor: number }))
@@ -85,6 +85,7 @@ export type ActorShape = {
   handlers: Array<ActorHandler>;
   mailbox_capacity?: number | null;
   mailbox_waiters?: number | null;
+  mailbox_dynamic?: boolean;
   overflow: ActorOverflow;
   coalesce?: Coalesce | null;
   max_heap_bytes?: string | null;
@@ -1055,6 +1056,7 @@ export type RuntimeVariantRole =
   | "CallerNode"
   | "ActorErrorDead"
   | "ActorErrorRestarting"
+  | "ActorErrorFull"
   | "ActorErrorTimedOut"
   | "ActorErrorNodeNotRunning"
   | "ActorErrorRoutingFailed"
@@ -1182,8 +1184,6 @@ export type SupervisorShape = {
   id: number;
   name?: string | null;
   strategy: RestartStrategy;
-  max_restarts: number;
-  window_secs: number;
   children: Array<SupervisorChild>;
   startup_order?: Array<number>;
 };

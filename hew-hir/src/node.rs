@@ -282,6 +282,8 @@ pub struct HirActorDecl {
     /// State fields in source order, which the runtime layout follows.
     pub state_fields: Vec<HirField>,
     pub init: Option<HirActorInit>,
+    /// Present only when the mailbox needs construction operands.
+    pub mailbox_bounds: Option<Box<HirMailboxBounds>>,
     pub receive_handlers: Vec<HirActorReceiveFn>,
     /// Plain methods on the actor (not lifecycle hooks). MIR emits one
     /// `{Actor}__fn__{name}` callable per entry, entered from the actor's own
@@ -318,6 +320,14 @@ pub struct HirActorDecl {
     /// answering to it.
     pub lambda_handle_ty: Option<Box<ResolvedTy>>,
     pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirMailboxBounds {
+    /// One slot per spawn input. Mutable state has no mailbox binding.
+    pub inputs: Vec<Option<BindingId>>,
+    pub capacity: HirExpr,
+    pub waiters: Option<HirExpr>,
 }
 
 impl HirActorDecl {
@@ -475,6 +485,13 @@ impl HirRecordDecl {
 
 // ── Supervisor declarations ──────────────────────────────────────────────────
 
+/// A checked supervisor limit, folded or evaluated at construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupervisorBound<T> {
+    Fixed(i64),
+    Evaluated(T),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirSupervisorDecl {
     /// Owning supervisor handle supplied to each incarnation constructor.
@@ -495,9 +512,8 @@ pub struct HirSupervisorDecl {
     pub params: Vec<HirBinding>,
     pub strategy: Option<HirSupervisorStrategy>,
     /// Defaulted by the checker (`10 within 5s`).
-    pub max_restarts: u32,
-    /// Whole seconds, at least 1.
-    pub window_secs: u32,
+    pub max_restarts: SupervisorBound<Box<HirExpr>>,
+    pub window_ns: SupervisorBound<Box<HirExpr>>,
     /// Checked policy expression, evaluated once against construction config.
     pub backoff: Option<Box<HirExpr>>,
     pub children: Vec<HirSupervisorChild>,

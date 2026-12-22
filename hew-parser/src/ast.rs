@@ -2144,10 +2144,67 @@ pub struct ActorDecl {
 pub enum MailboxDecl {
     Unbounded,
     Bounded {
-        capacity: u32,
-        waiters: Option<u32>,
+        capacity: Box<Spanned<Expr>>,
+        waiters: Option<Box<Spanned<Expr>>>,
         overflow: Option<OverflowPolicy>,
+        /// Fields in written order. An empty list denotes the shorthand.
+        fields: Vec<Spanned<MailboxField>>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MailboxField {
+    Capacity,
+    Waiters,
+    Overflow,
+    Fallback,
+}
+
+impl ActorDecl {
+    /// Mailbox expressions are evaluated before the actor takes its inputs.
+    pub fn mailbox_expressions(&self) -> impl Iterator<Item = &Spanned<Expr>> {
+        self.mailbox
+            .iter()
+            .flat_map(|mailbox| match mailbox {
+                MailboxDecl::Unbounded => [None, None],
+                MailboxDecl::Bounded {
+                    capacity, waiters, ..
+                } => [Some(capacity.as_ref()), waiters.as_deref()],
+            })
+            .flatten()
+    }
+
+    /// The same traversal for expansion and binding.
+    pub fn mailbox_expressions_mut(&mut self) -> impl Iterator<Item = &mut Spanned<Expr>> {
+        self.mailbox
+            .iter_mut()
+            .flat_map(|mailbox| match mailbox {
+                MailboxDecl::Unbounded => [None, None],
+                MailboxDecl::Bounded {
+                    capacity, waiters, ..
+                } => [Some(capacity.as_mut()), waiters.as_deref_mut()],
+            })
+            .flatten()
+    }
+
+    /// Construction bindings follow non-deferred fields, then init parameters.
+    /// The name-through-type span distinguishes each read-only binding from
+    /// its field or init-body counterpart in the resolution table.
+    pub fn mailbox_inputs(
+        &self,
+        deferred: impl Fn(&FieldDecl) -> bool,
+    ) -> impl Iterator<Item = (Ident, &Spanned<TypeExpr>, Span, bool)> {
+        self.fields
+            .iter()
+            .filter(move |field| !deferred(field))
+            .map(|f| (f.name, &f.ty, f.name_span.start..f.ty.1.end, !f.is_mutable))
+            .chain(
+                self.init
+                    .iter()
+                    .flat_map(|init| &init.params)
+                    .map(|p| (p.name, &p.ty, p.name_span.start..p.ty.1.end, true)),
+            )
+    }
 }
 
 /// Mailbox overflow policy.
@@ -2168,7 +2225,6 @@ pub enum OverflowPolicy {
 pub enum OverflowFallback {
     DropNew,
     DropOld,
-    Block,
     Fail,
 }
 
@@ -2233,7 +2289,7 @@ pub struct SupervisorDecl {
     /// Fuses the legacy `max_restarts:` + `window:` fields into one typed
     /// field so a budget can never be half-specified. `None` when the
     /// declaration omits the clause — runtime defaults apply at codegen.
-    pub intensity: Option<Intensity>,
+    pub intensity: Option<Box<Intensity>>,
     /// An ordinary `std.restart.Backoff` value, evaluated once at construction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backoff: Option<Spanned<Expr>>,
@@ -2242,16 +2298,32 @@ pub struct SupervisorDecl {
     pub methods: Vec<FnDecl>,
 }
 
+impl SupervisorDecl {
+    /// Supervisor-wide construction expressions, separate from each child's keys.
+    pub fn policy_expressions(&self) -> impl Iterator<Item = &Spanned<Expr>> {
+        self.intensity
+            .iter()
+            .flat_map(|i| [&i.restarts, &i.window])
+            .chain(&self.backoff)
+    }
+
+    /// The same traversal for expansion and binding.
+    pub fn policy_expressions_mut(&mut self) -> impl Iterator<Item = &mut Spanned<Expr>> {
+        self.intensity
+            .iter_mut()
+            .flat_map(|i| [&mut i.restarts, &mut i.window])
+            .chain(&mut self.backoff)
+    }
+}
+
 /// A supervisor restart-budget contract: at most `restarts` restarts are
 /// permitted inside the rolling `window`.  Written `intensity: N within <D>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Intensity {
     /// Maximum number of restarts permitted inside the window.
-    pub restarts: i64,
-    /// Window duration, retained as the raw `Token::Duration` source string
-    /// (e.g. `"60s"`, `"5m"`).  Duration unit interpretation stays in codegen
-    /// so the lexer remains the single source of truth for duration units.
-    pub window: String,
+    pub restarts: Spanned<Expr>,
+    /// Duration evaluated once alongside the restart count.
+    pub window: Spanned<Expr>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

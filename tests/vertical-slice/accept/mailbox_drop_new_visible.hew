@@ -3,7 +3,7 @@
 // one worker, Driver keeps the first message queued while it submits
 // the second one.
 actor LossyWorker {
-    mailbox 1 overflow drop_new;
+    mailbox { capacity: 1; overflow: drop_new; }
     receive fn work(value: i64) {
         if value == 2 {
             println("DROPPED_WORK_DELIVERED");

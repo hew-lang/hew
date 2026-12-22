@@ -307,10 +307,15 @@ export function validatePackageGraph(pkg: PackageV1): void {
     }
   }
   for (const actor of actors) {
-    require(actor.mailbox_capacity != null ||
-      (actor.mailbox_waiters == null &&
-        actor.overflow ===
-          "block"), "an unbounded mailbox cannot declare waiters or an overflow policy");
+    if (actor.mailbox_dynamic) {
+      require(actor.mailbox_capacity == null &&
+        actor.mailbox_waiters ==
+          null, "a dynamic mailbox cannot declare fixed limits");
+    } else
+      require(actor.mailbox_capacity != null ||
+        (actor.mailbox_waiters == null &&
+          actor.overflow ===
+            "block"), "an unbounded mailbox cannot declare waiters or an overflow policy");
     if (actor.max_heap_bytes != null) width(actor.max_heap_bytes);
     managedType(actor.state_type);
     for (const id of [
@@ -408,10 +413,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
     switch (operation.op) {
       case "identity":
       case "local_observation":
-        break;
-      case "mailbox_set_bound":
-        require(at(actors, operation.actor, "actor").mailbox_capacity !=
-          null, "mailbox setter requires a bounded actor");
+      case "mailbox_limits":
         break;
       case "spawn":
       case "self_handle":
@@ -758,14 +760,7 @@ export function validatePackageGraph(pkg: PackageV1): void {
             : term.op === "suspend" && term.kind === "Ask"
               ? term.detail
               : null;
-        // An old unbounded waiting call has no rejection payload. A
-        // bounded one can exhaust its waiter credits under either policy.
-        requestShapes(
-          term.request_shapes,
-          call !== null &&
-            (call.policy === "reject" ||
-              at(actors, call.actor, "actor").mailbox_capacity != null),
-        );
+        requestShapes(term.request_shapes, call?.policy === "reject");
       }
       switch (term.op) {
         case "materialize":
@@ -881,10 +876,10 @@ export function validatePackageGraph(pkg: PackageV1): void {
           break;
         case "actor.call":
           actorOperation(term.operation);
-          if (term.operation.op === "mailbox_set_bound")
-            require(term.args.length === 1 &&
-              term.result ==
-                null, "mailbox setter requires one bound and no result");
+          if (term.operation.op === "mailbox_limits")
+            require(term.args.length === 3 &&
+              term.result !=
+                null, "mailbox access requires a selector, two bounds and a result");
           if (
             term.operation.op === "supervisor_start" ||
             term.operation.op === "retry_start"

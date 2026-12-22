@@ -1,0 +1,27 @@
+actor Worker {
+    let burst: i64;
+    mailbox { capacity: burst * 2; waiters: burst - 1; }
+
+    init() {
+        assert(Mailbox.capacity().expect("queue") == burst * 2);
+        assert(Mailbox.waiters().expect("waiters") == burst - 1);
+    }
+}
+
+supervisor Farm(n: i64, spare: i64, grace: duration) {
+    intensity: n + 1 within grace * 2;
+    children workers: Worker { burst: n } count: n max: n + spare stop: 2 * grace;
+}
+
+fn main() {
+    let farm = spawn Farm { n: 2, spare: 1, grace: 100ms };
+    println(farm.workers.len());
+    let extra = spawn farm.workers { burst: 4 }.expect("spare");
+    println(farm.workers.len());
+    match spawn farm.workers { burst: 5 } {
+        .Err(.Full(_)) => println("full"),
+        _ => panic("expected full"),
+    }
+    stop(farm);
+    stopped(farm);
+}

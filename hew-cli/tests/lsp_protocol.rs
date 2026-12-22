@@ -623,6 +623,14 @@ fn file_uri(path: &Path) -> String {
 
 impl RenameSession {
     fn new(root: Option<&TestProject>, folders: &[&TestProject]) -> Self {
+        Self::with_inlay_refresh(root, folders, false)
+    }
+
+    fn with_inlay_refresh(
+        root: Option<&TestProject>,
+        folders: &[&TestProject],
+        refresh: bool,
+    ) -> Self {
         let mut server = ServerProcess {
             child: server_command()
                 .stdin(Stdio::piped())
@@ -654,7 +662,7 @@ impl RenameSession {
                 "processId": null,
                 "rootUri": root.map(|project| file_uri(&project.0)),
                 "workspaceFolders": if folders.is_empty() { Value::Null } else { json!(workspace_folders) },
-                "capabilities": {"workspace":{"workspaceEdit":{"documentChanges":true}}}
+                "capabilities": {"workspace":{"workspaceEdit":{"documentChanges":true}, "inlayHint":{"refreshSupport":refresh}}}
             }),
         );
         send(
@@ -2903,4 +2911,42 @@ fn lsp_workspace_index_handles_incremental_edits_close_fallback_and_external_dis
         def_at(&mut session, "ext_helper")["result"]["uri"],
         helper_uri
     );
+}
+
+#[test]
+fn lsp_refreshes_importer_inlays_on_edit_close_and_watched_change() {
+    let project = TestProject::new("inlay-refresh");
+    let library = "pub fn compute() -> i64 { 1 }";
+    let edited = "pub fn compute() -> i64 { sleep(1ms); 2 }";
+    let lib = project.write("lib.hew", library);
+    let source = "import lib; fn main() { println(lib.compute()); }";
+    let main = project.write("main.hew", source);
+    let mut session = RenameSession::with_inlay_refresh(Some(&project), &[], true);
+    let acknowledge = |session: &mut RenameSession| {
+        let refresh = recv_until(&session.rx, Instant::now() + SESSION_BUDGET, |message| {
+            message["method"] == "workspace/inlayHint/refresh"
+        });
+        send(
+            &mut session.stdin,
+            &json!({"jsonrpc":"2.0","id":refresh["id"],"result":null}),
+        );
+    };
+    session.open(&main, source, 1);
+    session.open(&lib, library, 1);
+    acknowledge(&mut session);
+    session.change_without_waiting(&lib, edited, 2);
+    acknowledge(&mut session);
+    send(
+        &mut session.stdin,
+        &json!({"jsonrpc":"2.0","method":"textDocument/didClose",
+        "params":{"textDocument":{"uri":file_uri(&lib)}}}),
+    );
+    acknowledge(&mut session);
+    project.write("lib.hew", edited);
+    send(
+        &mut session.stdin,
+        &json!({"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles",
+        "params":{"changes":[{"uri":file_uri(&lib),"type":2}]}}),
+    );
+    acknowledge(&mut session);
 }

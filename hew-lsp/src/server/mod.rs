@@ -345,7 +345,7 @@ impl HewLanguageServer {
     ///
     /// The function itself is synchronous — analysis runs in a `tokio::spawn`
     /// task so the handler path returns immediately.
-    fn reanalyze(&self, uri: &Url, source: &str) {
+    fn reanalyze(&self, uri: &Url, source: &str, dependency_changed: bool) {
         // Callers hold analysis_jobs while scheduling. Watchers and generation
         // refreshes must preserve a newer authored buffer over analyzed text.
         let source = self
@@ -375,6 +375,7 @@ impl HewLanguageServer {
         let pending = self.pending_analysis.clone();
         pending.send_if_modified(|documents| documents.insert(uri.clone()));
         let analysis_jobs = Arc::clone(&self.analysis_jobs);
+        let inlay_refresh = self.supports_inlay_refresh();
         let refresh_supported = self
             .diagnostic_refresh_supported
             .read()
@@ -394,6 +395,13 @@ impl HewLanguageServer {
 
             let published =
                 refresh_document_and_dependents(&uri, &source, &documents, &extra_pkg_paths);
+            // Clients already update the edited document. Other open buffers
+            // have no text change to trigger a new hint request.
+            let refresh_hints = inlay_refresh
+                && (dependency_changed
+                    || published
+                        .iter()
+                        .any(|(updated, _)| updated != &uri && documents.contains_key(updated)));
             pending.send_if_modified(|documents| documents.remove(&uri));
             for (updated_uri, diagnostics) in with_test_diagnostics(published, &test_diagnostics) {
                 client
@@ -401,9 +409,18 @@ impl HewLanguageServer {
                     .await;
             }
             drop(analysis);
-            if refresh_supported {
-                let _ = client.workspace_diagnostic_refresh().await;
-            }
+            tokio::join!(
+                async {
+                    if refresh_supported {
+                        let _ = client.workspace_diagnostic_refresh().await;
+                    }
+                },
+                async {
+                    if refresh_hints {
+                        let _ = client.inlay_hint_refresh().await;
+                    }
+                },
+            );
         });
     }
 
@@ -424,6 +441,12 @@ impl HewLanguageServer {
             analysis = self.analysis_jobs.lock().await;
         }
         analysis
+    }
+
+    fn supports_inlay_refresh(&self) -> bool {
+        self.inlay_hint_refresh_supported
+            .read()
+            .is_ok_and(|supported| *supported)
     }
 
     async fn refresh_pull_diagnostics(&self) {
@@ -504,7 +527,7 @@ impl LanguageServer for HewLanguageServer {
             })
             .collect();
         for (uri, source) in dependents {
-            self.reanalyze(&uri, &source);
+            self.reanalyze(&uri, &source, true);
         }
     }
 

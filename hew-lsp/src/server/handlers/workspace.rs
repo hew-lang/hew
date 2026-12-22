@@ -105,7 +105,7 @@ pub(crate) async fn execute_command(
                     .map(|document| (document.key().clone(), document.source.clone()))
                     .collect::<Vec<_>>();
                 for (uri, source) in documents {
-                    server.reanalyze(&uri, &source);
+                    server.reanalyze(&uri, &source, true);
                 }
             }
             Ok(Some(

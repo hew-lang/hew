@@ -52,6 +52,7 @@ pub fn complete(
 
     let mut items: Vec<CompletionItem> = KEYWORDS
         .iter()
+        .filter(|&&keyword| keyword != "race")
         .map(|kw| CompletionItem {
             label: (*kw).to_string(),
             kind: CompletionKind::Keyword,
@@ -1612,6 +1613,13 @@ fn item_name_and_kind(item: &Item) -> Option<(String, CompletionKind)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn general_completion_omits_the_retired_race_keyword() {
+        let items = complete("", &hew_parser::parse(""), None, 0);
+        assert!(items.iter().any(|item| item.label == "fn"));
+        assert!(!items.iter().any(|item| item.label == "race"));
+    }
 
     /// Every snippet, with its placeholders at their defaults, is source the
     /// parser accepts where the construct belongs.

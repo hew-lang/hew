@@ -20,7 +20,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { loadSyntaxModel } from './syntax-model.mjs';
+import { loadSyntaxModel, scopeGroups } from './syntax-model.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../..');
@@ -58,22 +58,12 @@ const grammar = JSON.parse(templateText);
 const originalGrammar = JSON.stringify(grammar);
 
 // -- Scope groups ----------------------------------------------------------
-// Each TextMate scope is a union of whole categories of syntax-data.json.
-// `mut` (pointer_mutability) is written only in raw-pointer types, so the
-// meta.type.pointer.raw.hew rule below carries it; listing it in a general
-// keyword scope would colour a spelling no valid construct reaches.
+// `invalid.removed.hew` is shared with hand-written retired spellings, so the
+// retired group is written by its own commented rule below.
 
-const keywordGroups = {
-  'keyword.control.hew': model.control,
-  'keyword.declaration.hew': model.declarations,
-  'keyword.actor.hew': model.actors,
-  'keyword.supervisor.hew': model.supervisor,
-  'constant.language.strategy.hew': [...model.restartPolicy, ...model.supervisorStrategy],
-  'keyword.wire.hew': model.wire,
-  'keyword.control.machine.hew': model.machine,
-  'keyword.other.hew': model.other,
-  'constant.language.boolean.hew': model.logical,
-};
+const allGroups = Object.fromEntries(scopeGroups(model)
+  .filter(group => group.name !== 'retired')
+  .map(group => [group.scope, group.words]));
 
 const scopedKeywordCategories = [
   'control_flow', 'declarations', 'actors', 'supervisor', 'restart_policy',
@@ -81,29 +71,6 @@ const scopedKeywordCategories = [
   'retired',
 ];
 const unscopedKeywordCategories = ['pointer_mutability'];
-
-const typeGroups = {
-  'constant.language.none.hew': model.none,
-  'storage.type.numeric.hew': model.numericTypes,
-  'storage.type.primitive.hew': model.primitiveTypes,
-  'storage.type.generic.hew': model.genericTypes,
-  'storage.type.concurrency.hew': model.concurrencyTypes,
-  'storage.type.trait.hew': model.traits,
-};
-
-// Contextual words whose spelling alone is syntax enough to colour. The
-// parser marks the others (`structural`, `attribute`) as names everywhere an
-// editor cannot see its clause; the language server colours those where the
-// parser reads them.
-const contextualGroup = {
-  'variable.language.contextual.hew': model.contextual,
-  // Inside `fn[...]`, the qualifiers the callable-capability rule colours.
-  'keyword.callable-capability.hew': model.callableQualifiers,
-};
-
-// -- Merge all groups ------------------------------------------------------
-
-const allGroups = { ...keywordGroups, ...typeGroups, ...contextualGroup };
 
 // -- Helper: build \b(word1|word2|...)\b regex -----------------------------
 

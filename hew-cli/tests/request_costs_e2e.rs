@@ -15,9 +15,9 @@
 //!
 //! `heap.allocations_total` covers every allocation made through Rust's global
 //! allocator, including those inside the JSON and URL helpers.
-//! `string.copied_bytes_total` covers concatenation and appending one string
-//! to another. It does not cover the literal and number segments of an
-//! f-string, slices, splits or text a codec writes. No runtime counter sees a
+//! `string.copied_bytes_total` covers concatenation and every append,
+//! including the literal and number segments of an f-string. It does not
+//! cover slices, splits or text a codec writes. No runtime counter sees a
 //! string or handle retain, so the copy and detach sites reported by
 //! `hew check --show-costs` are held to a budget too.
 //!
@@ -267,7 +267,7 @@ fn json_transform_stays_within_its_budget() {
                 "json_typed",
                 268,
                 RoundBudget {
-                    allocations: [116, 116],
+                    allocations: [63, 63],
                     string_bytes: 0,
                     slots: 0,
                     retains: 1,
@@ -306,7 +306,9 @@ fn http_routing_stays_within_its_budget() {
             747,
             RoundBudget {
                 allocations: [309, 309],
-                string_bytes: 1596,
+                // Includes the formatted appends the counter covers since #4307:
+                // the f-string segments, and the text they move when they grow it.
+                string_bytes: 2030,
                 slots: 0,
                 retains: 92,
                 detaches: 0,
@@ -331,7 +333,7 @@ fn frame_relay_stays_within_its_budget() {
             "frame_relay",
             862,
             RoundBudget {
-                allocations: [231, 227],
+                allocations: [195, 191],
                 string_bytes: 0,
                 slots: 0,
                 retains: 7,

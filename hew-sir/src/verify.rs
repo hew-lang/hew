@@ -7579,6 +7579,7 @@ mod binding_table_tests {
             span: 0..0,
             mutable: false,
             target: BindingTarget::Value(ValueId(value)),
+            origin: crate::BindingOrigin::Authored,
         }
     }
 

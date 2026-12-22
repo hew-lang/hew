@@ -706,6 +706,15 @@ pub struct HirFn {
     pub intrinsic_id: Option<String>,
 }
 
+/// Whether a local binding was authored in source or synthesized by lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BindingOrigin {
+    #[default]
+    Authored,
+    Synthetic,
+    LiteralBuilder,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirBinding {
     pub id: BindingId,
@@ -717,6 +726,7 @@ pub struct HirBinding {
     /// and the call site moves the argument. Compiler-generated transfer
     /// bindings set it when the checker requires moving their initializer.
     pub is_consume: bool,
+    pub origin: BindingOrigin,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1931,6 +1941,7 @@ pub struct HirMatchArmBinding {
     pub field_idx: u32,
     pub name: String,
     pub ty: ResolvedTy,
+    pub origin: BindingOrigin,
 }
 
 /// One checker-resolved capture used to synthesize an ordinary lambda actor.
@@ -2100,6 +2111,7 @@ mod chain_tests {
                                         mutable: false,
                                         span: 0..1,
                                         is_consume: false,
+                                        origin: super::BindingOrigin::Synthetic,
                                     },
                                     Some(spine),
                                 ),

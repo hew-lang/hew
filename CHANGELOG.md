@@ -79,6 +79,9 @@
 - The `monitor_dropped` warning no longer fires when a kept `MonitorRef` is
   taken out of storage and dropped, as in `watches.remove(peer);` inside an
   `#[on(down)]` handler. It still flags a reference dropped where it is made.
+- Actor ask quota refusals and `select`-arm traps now attribute their fault
+  location to the call expression rather than the last argument or the
+  `select` keyword.
 
 ### Changed (breaking)
 

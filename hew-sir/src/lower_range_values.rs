@@ -24,7 +24,7 @@ impl Builder<'_, '_> {
         for (index, (_, field_ty)) in fields.iter().enumerate() {
             values.push(Operand {
                 value: self.emit_typed(
-                    Provenance::Site(expr.site),
+                    Provenance::Synthesized,
                     field_ty,
                     SemOpKind::AggregateProjectCopy {
                         shape,

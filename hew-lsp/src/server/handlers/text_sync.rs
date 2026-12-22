@@ -84,21 +84,24 @@ pub(crate) fn build_initialize_result_from_caps_json(caps_json: Value) -> Result
     })
 }
 
+/// Extract the canonical `hew.inlayHints.costs` boolean setting from either
+/// `initialize.initializationOptions` or `workspace/didChangeConfiguration`.
+///
+/// Accepts the workspace configuration shape `{ "hew": { "inlayHints": { "costs": bool } } }`
+/// as well as the section-scoped `{ "inlayHints": { "costs": bool } }` object.
 fn extract_cost_inlay_hints_setting(value: &Value) -> Option<bool> {
-    if let Some(enabled) = value.get("costInlayHints").and_then(Value::as_bool) {
-        return Some(enabled);
-    }
     if let Some(enabled) = value
-        .get("inlayHints")
+        .get("hew")
+        .and_then(|hew| hew.get("inlayHints"))
         .and_then(|hints| hints.get("costs"))
         .and_then(Value::as_bool)
     {
         return Some(enabled);
     }
-    if let Some(hew) = value.get("hew") {
-        return extract_cost_inlay_hints_setting(hew);
-    }
-    None
+    value
+        .get("inlayHints")
+        .and_then(|hints| hints.get("costs"))
+        .and_then(Value::as_bool)
 }
 
 pub(crate) fn initialize(
@@ -380,5 +383,30 @@ mod tests {
         ));
         assert!(!defines("second"));
         assert!(server.open_documents.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cost_inlay_hints_setting_uses_canonical_path() {
+        assert_eq!(
+            extract_cost_inlay_hints_setting(
+                &json!({ "hew": { "inlayHints": { "costs": true } } })
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            extract_cost_inlay_hints_setting(
+                &json!({ "hew": { "inlayHints": { "costs": false } } })
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            extract_cost_inlay_hints_setting(&json!({ "inlayHints": { "costs": true } })),
+            Some(true)
+        );
+        assert_eq!(
+            extract_cost_inlay_hints_setting(&json!({ "costInlayHints": true })),
+            None
+        );
+        assert_eq!(extract_cost_inlay_hints_setting(&json!({})), None);
     }
 }

@@ -208,14 +208,32 @@ fn resolve_source(
     })
 }
 
+/// Snap a zero-width scope-exit placeholder forward to the block's closing `}`.
+///
+/// `hew_parser::ast::Block` carries no closing-brace span of its own (only its
+/// statements and trailing expression), so for `if ... { ... } else { ... }`,
+/// HIR emits a zero-width placeholder at `block_extent(then_block).end` and
+/// sets `snap_to_closing_brace = true`. Only whitespace, semicolons, and
+/// comments (`//` or nested `/* ... */`) can legally appear between the end of
+/// a block's last item and its closing `}`, so skipping those tokens locates
+/// the exact brace without altering the AST.
 fn snap_span_to_closing_brace(source: &str, span: Range<usize>) -> Range<usize> {
     let bytes = source.as_bytes();
-    let mut cursor = span.end.min(bytes.len());
+    let mut cursor = clamp_char_boundary(source, span.end);
     while cursor < bytes.len() {
         let byte = bytes[cursor];
         if byte.is_ascii_whitespace() || byte == b';' {
             cursor += 1;
             continue;
+        }
+        if !byte.is_ascii() {
+            if let Some(ch) = source[cursor..].chars().next() {
+                if ch.is_whitespace() {
+                    cursor += ch.len_utf8();
+                    continue;
+                }
+            }
+            break;
         }
         if byte == b'/' && bytes.get(cursor + 1) == Some(&b'/') {
             cursor += 2;
@@ -249,17 +267,16 @@ fn snap_span_to_closing_brace(source: &str, span: Range<usize>) -> Range<usize> 
     }
 }
 
+/// Narrow a braced-construct scope-exit span to its trailing `}` byte without
+/// scanning across comments or string literals.
 fn trim_to_closing_brace(source: &str, span: Range<usize>) -> Range<usize> {
     if source.get(span.clone()) == Some("}") {
         return span;
     }
-    let bytes = source.as_bytes();
-    let mut cursor = span.end.min(bytes.len());
-    while cursor > 0 && bytes[cursor - 1].is_ascii_whitespace() {
-        cursor -= 1;
-    }
-    if cursor > 0 && bytes[cursor - 1] == b'}' {
-        (cursor - 1)..cursor
+    let trimmed = source[..clamp_char_boundary(source, span.end)].trim_end();
+    if trimmed.ends_with('}') {
+        let end = trimmed.len();
+        (end - 1)..end
     } else {
         span
     }
@@ -296,4 +313,39 @@ fn offset_to_1based_line_col(source: &str, line_starts: &[usize], offset: usize)
         .unwrap_or(0);
     let col = 1 + source[line_start..offset].chars().count();
     (line.max(1), col)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snap_span_skips_comments_and_nested_block_comments_containing_braces() {
+        let source =
+            "if flag {\n    work();\n    // } stray brace\n    /* outer /* } */ } */\n} else {}";
+        let end_of_stmt = source.find("work();").unwrap() + "work();".len();
+        let snapped = snap_span_to_closing_brace(source, end_of_stmt..end_of_stmt);
+        let expected = source.find("} else").unwrap();
+        assert_eq!(snapped, expected..(expected + 1));
+        assert_eq!(&source[snapped], "}");
+    }
+
+    #[test]
+    fn snap_span_preserves_original_when_no_brace_follows() {
+        let source = "fn f() -> i64 { x + 1 }";
+        let pos = source.find('x').unwrap() + 1;
+        assert_eq!(snap_span_to_closing_brace(source, pos..pos), pos..pos);
+    }
+
+    #[test]
+    fn trim_to_closing_brace_ignores_non_brace_trailing_tokens() {
+        let source = "match n { 0 => x, _ => y }";
+        let arm_span = source.find('x').unwrap()..(source.find('x').unwrap() + 1);
+        assert_eq!(trim_to_closing_brace(source, arm_span.clone()), arm_span);
+        let block_span = 0..source.len();
+        assert_eq!(
+            trim_to_closing_brace(source, block_span),
+            (source.len() - 1)..source.len()
+        );
+    }
 }

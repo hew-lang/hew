@@ -317,6 +317,7 @@ impl Builder<'_, '_> {
             ExitStep::Destroy(value) => {
                 let provenance = exit_site
                     .or(self.current_site)
+                    .or_else(|| self.value_provenance_site(*value))
                     .map_or(Provenance::Synthesized, Provenance::Site);
                 self.emit_place_operation(
                     SemOpKind::DestroyValue {

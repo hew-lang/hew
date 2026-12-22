@@ -78,6 +78,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                         span: param.span.clone(),
                         mutable: param.mutable,
                         target: crate::BindingTarget::Value(value),
+                        origin: param.origin,
                     },
                 ))
             })
@@ -136,6 +137,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             live_loans: BTreeSet::new(),
             borrow_parents: HashMap::new(),
             value_sites: HashMap::new(),
+            value_authored_sites: HashMap::new(),
             scope_loans: Vec::new(),
             metadata: None,
             scope_loan_floors: vec![0],
@@ -310,6 +312,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 span: expression.span.clone(),
                 mutable: capture.access == hew_types::ClosureCaptureAccess::Var,
                 target: crate::BindingTarget::Place(place),
+                origin: crate::BindingOrigin::Authored,
             });
             let declaration = self.source_bindings.len() - 1;
             self.binding_declarations
@@ -1050,6 +1053,27 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         }
     }
 
+    /// The authored HIR site where `value` was created, if known.
+    pub(super) fn value_provenance_site(&self, value: ValueId) -> Option<hew_hir::SiteId> {
+        if let Some(&site) = self.value_authored_sites.get(&value) {
+            return Some(site);
+        }
+        let provenance = match *self.value_sites.get(&value)? {
+            super::ValueSite::Result(block, op, _) => {
+                &self.blocks[block.0 as usize].ops[op].provenance
+            }
+            super::ValueSite::Terminator(block) => {
+                &self.blocks[block.0 as usize].terminator_provenance
+            }
+            super::ValueSite::Argument(_, _) => return None,
+        };
+        match provenance {
+            Provenance::Site(site) => Some(*site),
+            Provenance::Derived(sites) => sites.first().copied(),
+            Provenance::Synthesized => None,
+        }
+    }
+
     pub(super) fn value_ty(&self, value: ValueId) -> Option<ResolvedTy> {
         if let Some(param) = self.params.iter().find(|param| param.value == value) {
             return Some(param.ty.clone());
@@ -1097,6 +1121,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             span: source.span,
             mutable: source.mutable,
             target: crate::BindingTarget::Value(value),
+            origin: source.origin,
         });
         Ok(())
     }
@@ -1152,6 +1177,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             span: binding.span.clone(),
             mutable: binding.mutable,
             target,
+            origin: binding.origin,
         });
         self.binding_declarations.insert(binding.id, declaration);
         self.bindings.insert(binding.id, target);
@@ -1329,6 +1355,16 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         root_loans: usize,
         outer_bindings: &std::collections::HashSet<BindingId>,
     ) -> Result<(), SirLoweringError> {
+        self.cleanup_match_candidate_at(root_live, root_loans, outer_bindings, None)
+    }
+
+    pub(super) fn cleanup_match_candidate_at(
+        &mut self,
+        root_live: &BTreeMap<ValueId, ResolvedTy>,
+        root_loans: usize,
+        outer_bindings: &std::collections::HashSet<BindingId>,
+        exit_site: Option<hew_hir::SiteId>,
+    ) -> Result<(), SirLoweringError> {
         self.end_loans_since(root_loans)?;
         let keep = root_live
             .iter()
@@ -1345,7 +1381,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             .copied()
             .collect::<Vec<_>>();
         for binding in leaving {
-            self.end_binding_scope(binding)?;
+            self.end_binding_scope_at(binding, exit_site)?;
         }
         for scope in &mut self.scopes {
             scope.retain(|binding| outer_bindings.contains(binding));

@@ -606,7 +606,7 @@ impl LowerCtx<'_> {
                 }
             }
             Expr::Block(block) => {
-                let close = self.closing_brace_span(&span);
+                let close = self.block_close_span(&span, block);
                 let block = self.lower_block_with_close(block, &ResolvedTy::Unit, close);
                 let ty = block.ty.clone();
                 (HirExprKind::Block(block), ty)
@@ -846,9 +846,11 @@ impl LowerCtx<'_> {
                     mutable: false,
                     span: span.clone(),
                     is_consume: false,
+                    origin: crate::BindingOrigin::Synthetic,
                 };
                 let previous = self.metadata_snapshot.replace(snapshot.id);
-                let body = self.lower_block(body, &result_ty);
+                let close = self.block_close_span(&span, body);
+                let body = self.lower_block_with_close(body, &result_ty, close);
                 self.metadata_snapshot = previous;
                 (
                     HirExprKind::With {

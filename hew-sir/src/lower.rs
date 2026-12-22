@@ -2397,6 +2397,9 @@ struct Builder<'hir, 'service> {
     /// Where each block argument, operation result and terminator result
     /// was defined, so a value's type and ownership are found directly.
     value_sites: HashMap<ValueId, ValueSite>,
+    /// Authored creation site for continuation/temporary values (such as
+    /// `ActorCall` results) so cleanup rungs preserve source attribution.
+    value_authored_sites: HashMap<ValueId, hew_hir::SiteId>,
     bindings: HashMap<BindingId, BindingTarget>,
     binding_declarations: HashMap<BindingId, usize>,
     owned_live: BTreeMap<ValueId, ResolvedTy>,

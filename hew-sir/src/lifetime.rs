@@ -3594,6 +3594,7 @@ mod tests {
                     super::PlaceBase::Value(value) => crate::BindingTarget::Value(value),
                     super::PlaceBase::Place(place) => crate::BindingTarget::Place(place),
                 },
+                origin: crate::BindingOrigin::Authored,
             })
             .collect();
         let mut facts = hew_types::TypeFactService::new(

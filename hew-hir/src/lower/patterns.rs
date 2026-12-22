@@ -904,6 +904,7 @@ impl LowerCtx<'_> {
                 field_idx: field_idx_u32,
                 name: temp_name.clone(),
                 ty: field_ty.clone(),
+                origin: bound.origin,
             });
             let temp_ref =
                 self.binding_ref_expr(temp_name, temp_id, field_ty.clone(), sub_span.clone());
@@ -997,6 +998,7 @@ impl LowerCtx<'_> {
                 field_idx: field_idx_u32,
                 name: temp_name.clone(),
                 ty: field_ty.clone(),
+                origin: bound.origin,
             });
             let temp_ref =
                 self.binding_ref_expr(temp_name, temp_id, field_ty.clone(), sub_span.clone());
@@ -1484,6 +1486,7 @@ impl LowerCtx<'_> {
                     field_idx,
                     name,
                     ty,
+                    origin: bound.origin,
                 });
             }
 
@@ -1696,7 +1699,11 @@ impl LowerCtx<'_> {
         span: &Span,
     ) -> HirExpr {
         let Some((first, rest)) = conditions.split_first() else {
-            let close = self.closing_brace_span(body_span);
+            let close = if matches!(fallthrough, ConditionFallthrough::Else(Some(_))) {
+                self.block_exit_anchor_span(body)
+            } else {
+                self.block_close_span(body_span, body)
+            };
             let block = self.lower_block_with_close(body, result_ty, close);
             let ty = block.ty.clone();
             return HirExpr {
@@ -1877,6 +1884,7 @@ impl LowerCtx<'_> {
                 field_idx: inner_field_idx,
                 name: payload.binding_name.clone(),
                 ty,
+                origin: bound.origin,
             });
         }
         let mut literals = Vec::with_capacity(pvp.literals.len());

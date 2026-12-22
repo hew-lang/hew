@@ -16,12 +16,13 @@ impl LowerCtx<'_> {
         }
     }
 
-    pub(super) fn bind(
+    pub(super) fn bind_with_origin(
         &mut self,
         name: String,
         ty: ResolvedTy,
         mutable: bool,
         span: std::ops::Range<usize>,
+        origin: crate::BindingOrigin,
     ) -> HirBinding {
         let id = self.ids.binding();
         if let Some(scope) = self.binding_scopes.last_mut() {
@@ -34,7 +35,34 @@ impl LowerCtx<'_> {
             mutable,
             span,
             is_consume: false,
+            origin,
         }
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        name: String,
+        ty: ResolvedTy,
+        mutable: bool,
+        span: std::ops::Range<usize>,
+    ) -> HirBinding {
+        self.bind_with_origin(name, ty, mutable, span, crate::BindingOrigin::Synthetic)
+    }
+
+    pub(super) fn bind_literal_builder(
+        &mut self,
+        name: String,
+        ty: ResolvedTy,
+        mutable: bool,
+        span: std::ops::Range<usize>,
+    ) -> HirBinding {
+        self.bind_with_origin(
+            name,
+            ty,
+            mutable,
+            span,
+            crate::BindingOrigin::LiteralBuilder,
+        )
     }
 
     /// Bind an authored declaration using the identity published by the
@@ -64,7 +92,13 @@ impl LowerCtx<'_> {
                 .unwrap_or(ty),
             _ => ty,
         };
-        let binding = self.bind(name.clone(), ty.clone(), mutable, span.clone());
+        let binding = self.bind_with_origin(
+            name.clone(),
+            ty.clone(),
+            mutable,
+            span.clone(),
+            crate::BindingOrigin::Authored,
+        );
         match source {
             Some(Resolution::Local(source)) => {
                 if let Some(scope) = self.checked_scopes.last_mut() {
@@ -94,7 +128,13 @@ impl LowerCtx<'_> {
         let span = field.span.clone();
         let key = self.mk_key(&span);
         let source = self.resolutions.get(&key).copied();
-        let binding = self.bind(field.name.clone(), field.ty.clone(), true, span.clone());
+        let binding = self.bind_with_origin(
+            field.name.clone(),
+            field.ty.clone(),
+            true,
+            span.clone(),
+            crate::BindingOrigin::Authored,
+        );
         let expected = self.current_actor_nominal.zip(u32::try_from(index).ok());
         match (source, expected) {
             (Some(Resolution::Field(owner, slot)), Some((expected_owner, expected_slot)))
@@ -145,11 +185,12 @@ impl LowerCtx<'_> {
         ty: ResolvedTy,
         span: Span,
     ) -> HirBinding {
-        let binding = self.bind(
+        let binding = self.bind_with_origin(
             fact.name.clone(),
             ty,
             fact.access == hew_types::ClosureCaptureAccess::Var,
             span,
+            crate::BindingOrigin::Authored,
         );
         let seat = (binding.id, binding.ty.clone(), binding.span.clone());
         if let Some(field) = self.checked_actor_fields.get(&fact.binding_id) {

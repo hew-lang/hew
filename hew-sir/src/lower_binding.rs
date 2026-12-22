@@ -109,7 +109,12 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn declare_in_scope(&mut self, binding: BindingId) {
-        let exit_site = self.scope_exit_sites.last().copied().flatten();
+        let exit_site = self
+            .scope_exit_sites
+            .last()
+            .copied()
+            .flatten()
+            .or(self.current_site);
         if let Some(&declaration) = self.binding_declarations.get(&binding) {
             if let BindingTarget::Place(place) = self.source_bindings[declaration].target {
                 self.place_scope_sites.insert(place, exit_site);
@@ -121,16 +126,17 @@ impl Builder<'_, '_> {
             .push(binding);
     }
 
-    pub(super) fn end_binding_scope(&mut self, binding: BindingId) -> Result<(), SirLoweringError> {
+    pub(super) fn end_binding_scope_at(
+        &mut self,
+        binding: BindingId,
+        exit_site: Option<hew_hir::SiteId>,
+    ) -> Result<(), SirLoweringError> {
         let declaration = self.binding_declarations[&binding];
         if let BindingTarget::Place(place) = self.source_bindings[declaration].target {
             if self.places[place.0 as usize].origin == PlaceOrigin::Local {
                 self.note_place_release_may_fault(place);
-                let provenance = self
-                    .place_scope_sites
-                    .get(&place)
-                    .copied()
-                    .flatten()
+                let provenance = exit_site
+                    .or_else(|| self.place_scope_sites.get(&place).copied().flatten())
                     .or(self.current_site)
                     .map_or(Provenance::Synthesized, Provenance::Site);
                 self.emit_place_operation(SemOpKind::EndLifetime { place }, provenance)?;

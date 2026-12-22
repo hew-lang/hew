@@ -148,6 +148,7 @@ fn unit_binding(name: &str) -> HirBinding {
         mutable: false,
         span: dummy_span(),
         is_consume: false,
+        origin: hew_hir::BindingOrigin::Authored,
     }
 }
 

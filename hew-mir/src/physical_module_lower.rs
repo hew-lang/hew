@@ -1591,7 +1591,14 @@ pub(crate) fn lower_function(
                 }
             }
             record_owners(block.id, block.ops.len(), ops.len())?;
-            if let Some(offset) = site_offset(&block.terminator_provenance) {
+            let terminator_offset = match &block.terminator {
+                hew_sir::SemTerminator::Materialize { operation, .. } => {
+                    site_offset(&operation.provenance)
+                        .or_else(|| site_offset(&block.terminator_provenance))
+                }
+                _ => site_offset(&block.terminator_provenance),
+            };
+            if let Some(offset) = terminator_offset {
                 // The terminator's attribution takes the index one past the
                 // last op, the position codegen reaches it at.
                 sites.insert((block.id, index_key(ops.len())), offset);

@@ -453,6 +453,11 @@ impl Builder<'_, '_> {
         term.visit_results(|result| {
             sites.insert(result.id, super::ValueSite::Terminator(current));
         });
+        let fallback_site = match &provenance {
+            Provenance::Site(site) => Some(*site),
+            Provenance::Derived(sites) => sites.first().copied(),
+            Provenance::Synthesized => None,
+        };
         let block = self.current_block_mut();
         block.terminator_provenance = provenance;
         if block.terminator.is_some() {
@@ -462,7 +467,28 @@ impl Builder<'_, '_> {
             )
             .into());
         }
-        block.terminator = Some(term);
+        let mut propagated_args = Vec::new();
+        term.visit_successors(|edge| {
+            for (index, operand) in edge.args.iter().enumerate() {
+                if let Some(arg) = self
+                    .blocks
+                    .get(edge.target.0 as usize)
+                    .and_then(|target| target.args.get(index))
+                {
+                    if !self.value_authored_sites.contains_key(&arg.value) {
+                        if let Some(site) =
+                            self.value_provenance_site(operand.value).or(fallback_site)
+                        {
+                            propagated_args.push((arg.value, site));
+                        }
+                    }
+                }
+            }
+        });
+        for (value, site) in propagated_args {
+            self.value_authored_sites.entry(value).or_insert(site);
+        }
+        self.current_block_mut().terminator = Some(term);
         Ok(())
     }
 }

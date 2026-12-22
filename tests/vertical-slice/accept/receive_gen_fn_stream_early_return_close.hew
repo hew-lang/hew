@@ -24,7 +24,8 @@ actor Ticker {
 }
 
 fn first(t: Ticker) -> i64 {
-    for v in t.stream() {
+    for item_result in t.stream() {
+        let v = item_result.expect("actor stream item");
         return v;
     }
     0 - 1

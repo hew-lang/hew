@@ -304,7 +304,7 @@ fn main() {
 supervisor App {
     children idle: Worker;
     child leader: Worker;
-    children workers: Worker {} count: 2;
+    children workers: Worker count: 2;
 }
 fn inspect(sup: App) {
     let workers: Children<Worker> = sup.workers;

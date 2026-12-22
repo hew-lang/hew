@@ -291,7 +291,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_SUPERVISOR_SET_OF_SUPERVISORS`](E_SUPERVISOR_SET_OF_SUPERVISORS.md)             | A children set cannot contain supervisors.                                                                                |
 | [`E_SUPERVISOR_SET_SIZE_RANGE`](E_SUPERVISOR_SET_SIZE_RANGE.md)                     | A children set size is out of range or the initial count exceeds the maximum.                                             |
 | [`E_SUPERVISOR_SET_SIZE_TYPE`](E_SUPERVISOR_SET_SIZE_TYPE.md)                       | A children set size needs an `i64` expression.                                                                            |
-| [`E_SUPERVISOR_SET_TEMPLATE`](E_SUPERVISOR_SET_TEMPLATE.md)                         | A children set needs its key template and `count:` together.                                                              |
+| [`E_SUPERVISOR_SET_TEMPLATE`](E_SUPERVISOR_SET_TEMPLATE.md)                         | A children set with a key template needs a `count:` clause.                                                               |
 | [`E_SUPERVISOR_STOP_NONE`](E_SUPERVISOR_STOP_NONE.md)                               | `stop: none` reads as "no limit", although a declaration named `none` is in scope.                                        |
 | [`E_SUPERVISOR_TEMPORARY_BACKOFF`](E_SUPERVISOR_TEMPORARY_BACKOFF.md)               | A supervisor child that is never restarted declares a restart backoff.                                                    |
 | [`E_SUPERVISOR_UNKNOWN_CHILD_ACTOR`](E_SUPERVISOR_UNKNOWN_CHILD_ACTOR.md)           | A supervisor child names an actor that is not in scope.                                                                   |

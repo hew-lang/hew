@@ -7,13 +7,13 @@ actor Producer {
 }
 
 actor Reader {
-    receive fn drain(consume rows: Stream<string>) {
-        assert(rows.recv().expect("first") == "first");
-        assert(rows.recv().expect("second") == "last");
+    receive fn drain(consume rows: Stream<Result<string, ActorError<Never>>>) {
+        assert(rows.recv().expect("first").expect("item") == "first");
+        assert(rows.recv().expect("second").expect("item") == "last");
         assert(rows.recv().is_none());
     }
 
-    receive fn hold(consume rows: Stream<string>, producer: Producer) {
+    receive fn hold(consume rows: Stream<Result<string, ActorError<Never>>>, producer: Producer) {
         producer.ping().expect("unexpected failure");
         rows.close();
     }
@@ -24,7 +24,7 @@ fn main() {
     let reader = spawn Reader;
     reader.drain(producer.rows("first")).expect("transferred request");
     let rows = producer.rows("next");
-    assert(rows.recv().expect("first") == "next");
+    assert(rows.recv().expect("first").expect("item") == "next");
     match reader.hold(rows, producer) {
         .Err(.Trapped(info)) => assert(info.kind == CrashKind.WaitCycle),
         _ => panic("expected cycle"),

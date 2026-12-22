@@ -9,6 +9,29 @@ type Actuals = HashMap<crate::ParamHead, Ty>;
 type Boundary = (Actuals, Option<(SpanKey, Option<String>)>);
 
 impl Checker {
+    /// A bound call can reach only implementations of the same slot.
+    /// Concrete selection follows once the caller's arguments are known.
+    pub(super) fn effect_target_candidate(
+        &self,
+        site: &EffectCallSite,
+        declaration: crate::DefId,
+    ) -> bool {
+        match self.effect_call_target(site) {
+            Some(CallTarget::User(id) | CallTarget::ImplMethod(id)) => *id == declaration,
+            Some(CallTarget::StaticTraitMethod {
+                declaring_trait,
+                method,
+            }) => {
+                self.fn_sigs
+                    .get(&declaration)
+                    .and_then(|sig| sig.impl_method.as_ref())
+                    .and_then(|implementation| implementation.trait_method)
+                    == Some((*declaring_trait, *method))
+            }
+            _ => false,
+        }
+    }
+
     /// Generic declarations whose call sites can construct an obligation's
     /// context: the same upward walk `effect_construction_contexts` takes.
     pub(super) fn obligation_context_declarations(
@@ -35,7 +58,7 @@ impl Checker {
                 {
                     declarations.insert(*declaration);
                     pending.extend(graph.calls.iter().filter_map(|(site, call)| {
-                        matches!(self.effect_call_target(site), Some(CallTarget::User(id) | CallTarget::ImplMethod(id)) if id == declaration)
+                        self.effect_target_candidate(site, *declaration)
                             .then(|| call.owner.clone())
                             .flatten()
                     }));
@@ -72,8 +95,7 @@ impl Checker {
                     .is_some_and(|sig| !sig.type_params.is_empty()) =>
             {
                 for (site, call) in &graph.calls {
-                    if !matches!(self.effect_call_target(site), Some(CallTarget::User(id) | CallTarget::ImplMethod(id)) if id == declaration)
-                    {
+                    if !self.effect_target_candidate(site, *declaration) {
                         continue;
                     }
                     let enclosing = call.owner.as_ref().map_or_else(
@@ -81,12 +103,14 @@ impl Checker {
                         |owner| self.effect_construction_contexts(owner, graph, visiting),
                     );
                     for (actuals, boundary) in enclosing {
-                        let applied = self.call_cleanup_substitutions(
-                            *declaration,
-                            site,
-                            call.receiver.as_ref(),
-                            &actuals,
-                        );
+                        let Some((selected, applied)) =
+                            self.instantiated_effect_target(site, call, &actuals)
+                        else {
+                            continue;
+                        };
+                        if selected != *declaration {
+                            continue;
+                        }
                         contexts.push((
                             applied,
                             Some(boundary.unwrap_or_else(|| {

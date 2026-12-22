@@ -15,7 +15,7 @@ fn main() {
     let source = spawn Source;
     for count in [100, 1] {
         let rows = source.values(count);
-        assert(rows.recv().expect("first") == 0);
+        assert(rows.recv().expect("first").expect("item") == 0);
         let outcome = if count == 100 {
             source.ping()
         } else {
@@ -38,7 +38,7 @@ fn main() {
     }
     // A withdrawn request must never run. A sibling can release this turn.
     let rows = source.values(1);
-    assert(rows.recv().expect("last") == 0);
+    assert(rows.recv().expect("last").expect("item") == 0);
     let closer = fork {
         rows.close();
     };

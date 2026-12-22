@@ -9,7 +9,7 @@ actor Consumer {
     receive fn run(producer: Producer, blocking: bool) {
         let values = producer.values();
         if blocking {
-            assert(values.recv().expect("first") == 7);
+            assert(values.recv().expect("first").expect("item") == 7);
         } else {
             // Admission can precede the producer's first turn.
             let _ = values.try_recv();

@@ -1028,6 +1028,16 @@ fn main() {
 }
 
 #[test]
+fn a_refused_stream_reports_to_the_reader_without_a_mailbox_warning() {
+    run_actor(
+        include_str!("../../tests/core-acceptance/cases/actor-stream-split.hew"),
+        "dead\n",
+        0,
+        "",
+    );
+}
+
+#[test]
 fn deferred_actor_stream_reads_release_mailbox_waiter_credit() {
     run_actor(
         r#"import std.stream;
@@ -1048,7 +1058,7 @@ actor Source {
         7
     }
 
-    receive gen fn rows() -> i64 fails string {
+    receive gen fn rows() -> i64 {
         yield 42;
     }
 }

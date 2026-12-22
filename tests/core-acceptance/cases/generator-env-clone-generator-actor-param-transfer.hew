@@ -13,7 +13,8 @@ fn main() {
     var total: i64 = 0;
     var frame: i64 = 0;
     while frame < 50 {
-        for value in streamer.emit("streamlabel".to_upper(), 3) {
+        for item_result in streamer.emit("streamlabel".to_upper(), 3) {
+            let value = item_result.expect("actor stream item");
             total = total + value;
         }
         frame = frame + 1;

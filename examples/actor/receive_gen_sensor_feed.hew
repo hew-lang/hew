@@ -30,11 +30,13 @@ actor SensorFeed {
 
 fn main() {
     let sensor = spawn SensorFeed { start_offset: 0 };
-    for reading in sensor.readings(3) {
+    for item_result in sensor.readings(3) {
+        let reading = item_result.expect("actor stream item");
         println(f"reading: {reading}");
     }
     let _ = sensor.calibrate(1000);
-    for reading in sensor.readings(3) {
+    for item_result in sensor.readings(3) {
+        let reading = item_result.expect("actor stream item");
         println(f"reading: {reading}");
     }
 }

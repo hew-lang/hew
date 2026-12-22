@@ -886,7 +886,7 @@ fn supervisor_set_rejects_missing_or_noninteger_count_producer() {
         r"
 actor Worker { receive fn read() -> i64 { 1 } }
 supervisor Farm(size: i64) {
-    children workers: Worker {} count: size + 1;
+    children workers: Worker count: size + 1;
 }
 fn main() {
     let farm = spawn Farm { size: 2 };

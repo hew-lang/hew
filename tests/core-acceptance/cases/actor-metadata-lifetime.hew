@@ -54,7 +54,8 @@ fn main() {
     let reader = spawn Reader;
     with (LABEL: Label { text: "OUT" + "ER" }) {
         assert(early(reader) == "INNER");
-        for label in reader.labels() {
+        for item_result in reader.labels() {
+            let label = item_result.expect("actor stream item");
             assert(label == "OUTER");
         }
         let recovered = scope {
@@ -72,7 +73,8 @@ fn main() {
     };
     var count = 0;
     with (LABEL: Label { text: "pulled" }) {
-        for label in pending {
+        for item_result in pending {
+            let label = item_result.expect("actor stream item");
             assert(label == "created");
             count += 1;
         }

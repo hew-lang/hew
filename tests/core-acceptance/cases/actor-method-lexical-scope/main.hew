@@ -119,7 +119,8 @@ fn main() {
     desk.methods().expect("methods");
     desk.locals(treble).expect("locals");
     println(desk.count().expect("count"));
-    for item in desk.stream() {
+    for item_result in desk.stream() {
+        let item = item_result.expect("actor stream item");
         println(item);
     }
 }

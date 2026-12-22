@@ -333,29 +333,35 @@ impl Checker {
         &mut self,
         entry: &OwnershipSnapshot,
         first: BranchBody<'_>,
-        first_scoped: bool,
+        first_scoped: Option<usize>,
         second: BranchBody<'_>,
         expected: Option<&Ty>,
     ) -> [(Ty, BranchArmExit); 2] {
         let open = self.concrete_join_expectation(expected).is_none();
         if open && self.branch_needs_context(first) && !self.branch_needs_context(second) {
             let first_start = self.env.ownership_snapshot();
-            let scope = first_scoped.then(|| self.env.suspend_scope());
+            let scope = first_scoped.map(|_| self.env.suspend_scope());
+            let saved_cursors = first_scoped.map(|depth| self.split_generator_cursors(depth));
             self.env.restore_ownership(entry);
             let (second_ty, second_exit) = self.checked_branch(second, expected);
             if let Some(scope) = scope {
                 self.env.resume_scope(scope);
             }
+            if let Some(saved) = saved_cursors {
+                self.restore_generator_cursors(saved);
+            }
             self.env.restore_ownership(&first_start);
             let sibling = Self::sibling_type(&second_ty);
             let first_checked = self.checked_branch(first, sibling.as_ref().or(expected));
-            if first_scoped {
+            if let Some(depth) = first_scoped {
+                self.truncate_generator_cursors(depth);
                 self.pop_scope_with_cleanup();
             }
             return [first_checked, (second_ty, second_exit)];
         }
         let (first_ty, first_exit) = self.checked_branch(first, expected);
-        if first_scoped {
+        if let Some(depth) = first_scoped {
+            self.truncate_generator_cursors(depth);
             self.pop_scope_with_cleanup();
         }
         self.env.restore_ownership(entry);

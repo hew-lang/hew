@@ -40,6 +40,7 @@ actor Starter {
             }
             .Err(.Full(_)) => "full",
             .Err(.Faulted(info)) => f"faulted: {info.message}",
+            .Err(_) => panic("unexpected start error"),
         }
     }
 }

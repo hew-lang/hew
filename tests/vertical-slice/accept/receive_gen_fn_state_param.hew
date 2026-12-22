@@ -18,7 +18,8 @@ actor Ticker {
 
 fn main() {
     let t = spawn Ticker { b: 100 };
-    for v in t.stream(3) {
+    for item_result in t.stream(3) {
+        let v = item_result.expect("actor stream item");
         println(f"{v}");
     }
 }

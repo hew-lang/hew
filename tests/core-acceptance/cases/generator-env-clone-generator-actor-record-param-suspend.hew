@@ -44,8 +44,8 @@ fn main() {
     let stream = streamer.endless(payload, tree);
     let first = stream.recv();
     match first {
-        .Some(value) => print(f"{value}:"),
-        .None => print("missing:"),
+        .Some(.Ok(value)) => print(f"{value}:"),
+        _ => print("missing:"),
     }
     terminate(sup);
     stopped(sup);

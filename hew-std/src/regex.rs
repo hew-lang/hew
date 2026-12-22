@@ -11,6 +11,8 @@ use hew_cabi::{
     },
 };
 
+use regex_automata::nfa::thompson;
+
 /// Opaque handle wrapping a compiled [`regex::Regex`].
 ///
 /// Created by [`hew_regex_new`], freed by [`hew_regex_free`].
@@ -19,9 +21,36 @@ pub struct HewRegex {
     inner: regex::Regex,
 }
 
+/// Most memory one search with a run-time pattern may take for its tables.
+const SEARCH_TABLE_LIMIT: usize = 256 << 20;
+
+/// The engine's own default limit on a compiled program, in bytes.
+const PROGRAM_SIZE_LIMIT: usize = 10 << 20;
+
+/// Whether searching with `regex` keeps its tables within the limit.
+///
+/// The engine's fallback matcher allocates two tables of one word per capture
+/// slot for every program state, even for `is_match`. The engine bounds the
+/// program but not that product, so a 1 KB pattern with many groups can
+/// demand gigabytes.
+fn search_tables_fit(regex: &regex::Regex) -> bool {
+    // A state takes at least three words of the bounded program.
+    const MAX_STATES: usize = PROGRAM_SIZE_LIMIT / (3 * size_of::<usize>());
+    let state_cost = 2 * (2 * regex.captures_len()) * size_of::<usize>();
+    if state_cost <= SEARCH_TABLE_LIMIT / MAX_STATES {
+        return true;
+    }
+    let config = thompson::Config::new().nfa_size_limit(Some(PROGRAM_SIZE_LIMIT));
+    thompson::Compiler::new()
+        .configure(config)
+        .build(regex.as_str())
+        .is_ok_and(|nfa| nfa.states().len() <= SEARCH_TABLE_LIMIT / state_cost)
+}
+
 /// Compile a regular expression pattern.
 ///
-/// Returns a heap-allocated [`HewRegex`], or null if the pattern is invalid.
+/// Returns a heap-allocated [`HewRegex`], or null if the pattern is invalid
+/// or a search with it could take more than [`SEARCH_TABLE_LIMIT`] bytes.
 /// The caller must free it with [`hew_regex_free`].
 ///
 /// # Safety
@@ -31,9 +60,9 @@ pub struct HewRegex {
 pub unsafe extern "C" fn hew_regex_new(pattern: *const HewString) -> *mut HewRegex {
     // SAFETY: caller guarantees pattern is a live managed string handle (null means empty).
     let pat = unsafe { string_as_str(pattern) };
-    match regex::Regex::new(pat) {
-        Ok(re) => Box::into_raw(Box::new(HewRegex { inner: re })),
-        Err(_) => std::ptr::null_mut(),
+    match regex::Regex::new(pat).ok().filter(search_tables_fit) {
+        Some(re) => Box::into_raw(Box::new(HewRegex { inner: re })),
+        None => std::ptr::null_mut(),
     }
 }
 
@@ -573,6 +602,26 @@ mod tests {
             out.push(s);
         }
         out
+    }
+
+    #[test]
+    fn a_pattern_whose_search_tables_exceed_the_limit_is_refused() {
+        // 200 groups across a program of tens of thousands of states: small
+        // source, but over a gigabyte of capture slots at the first search.
+        let hostile = ManagedString::new(format!("{}(?:ab?){{40000}}", "(a?)".repeat(200)));
+        // SAFETY: the pattern is live for the call.
+        assert!(unsafe { hew_regex_new(hostile.as_ptr()) }.is_null());
+
+        // Many groups, or a large program, are each fine alone.
+        for pattern in [r"(\w+)\s+".repeat(100), "(?:ab?){40000}".to_owned()] {
+            let pattern = ManagedString::new(&pattern);
+            // SAFETY: the pattern is live and the handle is released once.
+            unsafe {
+                let regex = hew_regex_new(pattern.as_ptr());
+                assert!(!regex.is_null());
+                hew_regex_free(regex);
+            }
+        }
     }
 
     #[test]

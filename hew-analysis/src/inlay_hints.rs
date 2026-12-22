@@ -571,6 +571,7 @@ fn collect_inlay_hints_from_expr_inner(
             target,
             fields,
             base,
+            ..
         } => {
             collect_inlay_hints_from_expr(source, &target.0, tc, index, hints);
             for (_, value) in fields {

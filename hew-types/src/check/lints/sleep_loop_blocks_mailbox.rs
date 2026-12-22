@@ -265,6 +265,7 @@ fn find_in_expr_inner(ctx: &LintCtx, levels: &LintLevels, expr: &Expr, out: &mut
             target,
             fields,
             base,
+            ..
         } => {
             find_in_expr(ctx, levels, &target.0, out);
             for (_, value) in fields {
@@ -683,6 +684,7 @@ fn bounded_expr_has_sleep_inner(ctx: &LintCtx, (expr, span): &Spanned<Expr>) -> 
             target,
             fields,
             base,
+            ..
         } => {
             bounded_expr_has_sleep(ctx, target)
                 || fields
@@ -1013,6 +1015,7 @@ fn expr_assigns_identifier_inner(expr: &Expr, name: &str) -> bool {
             target,
             fields,
             base,
+            ..
         } => {
             expr_assigns_identifier(&target.0, name)
                 || fields

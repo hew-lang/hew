@@ -266,6 +266,7 @@ fn expr_contains_defer_inner(expr: &Expr) -> bool {
             target,
             fields,
             base,
+            ..
         } => {
             expr_contains_defer(&target.0)
                 || fields.iter().any(|(_, expr)| expr_contains_defer(&expr.0))
@@ -555,6 +556,7 @@ fn mark_expr_inner(expr: &mut Expr, is_tail_position: bool) {
             target,
             fields,
             base,
+            ..
         } => {
             mark_expr(&mut target.0, false);
             for (_, expr) in fields {

@@ -552,6 +552,9 @@ pub enum Expr {
     RecordInitSuffix {
         target: Chain<Spanned<Expr>>,
         fields: Vec<(Ident, Spanned<Expr>)>,
+        /// Written labels, in `fields` order.
+        #[serde(skip)]
+        field_labels: Vec<FieldLabel>,
         base: Option<Box<Spanned<Expr>>>,
     },
     /// Fully-qualified associated item, `<T as module.Trait>.Item`.

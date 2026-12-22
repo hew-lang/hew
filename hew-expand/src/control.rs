@@ -580,6 +580,7 @@ impl<'a> Control<'a> {
                 target,
                 fields,
                 base,
+                ..
             } => {
                 self.expr(target)?;
                 for (_, value) in fields {

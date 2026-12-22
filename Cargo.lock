@@ -2269,6 +2269,7 @@ dependencies = [
  "quinn",
  "rcgen",
  "regex",
+ "regex-automata",
  "reqwest",
  "ring",
  "rmp-serde",

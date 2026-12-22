@@ -772,6 +772,7 @@ impl<'src, 'ast, V: AstVisitor<'ast>> AstWalker<'src, 'ast, V> {
                 target,
                 fields,
                 base,
+                ..
             } => {
                 self.walk_expr(&target.0, &target.1, body);
                 for (_, value) in fields {

@@ -224,12 +224,7 @@ impl Checker {
 
     /// This compilation's function signatures.
     pub(in crate::check) fn sigs(&self) -> crate::check::FnSigView<'_> {
-        crate::check::FnSigView::new(
-            &self.defs,
-            &self.fn_sigs,
-            &self.impl_method_declaration_ids,
-            &self.dispatch,
-        )
+        crate::check::FnSigView::new(&self.defs, &self.fn_sigs, &self.dispatch)
     }
 
     pub(in crate::check) fn signature_declaration(&self, key: &str) -> Option<crate::DefId> {

@@ -501,14 +501,10 @@ fn main() {
         entry.concrete_type,
         Ty::named_in(&output.defs, "Widget", vec![])
     );
-    let inherent = output
-        .impl_method_declaration_ids
-        .get("Widget::name")
-        .copied();
+    let inherent = output.sigs().test_declaration("Widget::name");
     assert!(
         inherent.is_some(),
-        "the inherent impl must publish a declaration identity: {:#?}",
-        output.impl_method_declaration_ids
+        "the inherent impl must publish a declaration identity"
     );
     let slot = &output.trait_object_layouts[&entry.target].slots[0];
     assert_eq!(

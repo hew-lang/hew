@@ -1,0 +1,12 @@
+[[case]]
+id = "trait-default-ownership-reject"
+intent = "An ownership error in a trait default points into the default's body"
+source = "cases/trait-default-ownership-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_OWN_CONSUME_BORROWED"
+line = 18
+column = 9

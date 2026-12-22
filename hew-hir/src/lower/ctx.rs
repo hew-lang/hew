@@ -199,6 +199,7 @@ impl<'checked> LowerCtx<'checked> {
             item_receivers: HashMap::new(),
             current_item_ordinal: 0,
             root_item_ids: HashSet::new(),
+            default_body_modules: HashMap::new(),
             lowering_injected_items: false,
             current_module_name: None,
             declaration_module_by_file_index: HashMap::new(),

@@ -1,0 +1,65 @@
+// The bounds a trait declares on its own parameters hold in its defaults.
+
+trait Named {
+    fn name(self) -> string;
+}
+
+impl Named for i64 {
+    fn name(self) -> string {
+        f"i{self}"
+    }
+}
+
+trait Holder<K: Clone + Display + Hash + Eq, N: Named> {
+    fn key(self) -> K;
+    fn named(self) -> N;
+    fn copy(self) -> K {
+        self.key().clone()
+    }
+    fn show(self) -> string {
+        f"<{self.key()}> {self.named().name()}"
+    }
+    fn matches(self, other: K) -> bool {
+        self.key() == other
+    }
+    fn distinct(self, other: K) -> i64 {
+        var seen: HashSet<K> = HashSet.new();
+        seen.insert(self.key());
+        seen.insert(other);
+        seen.len()
+    }
+}
+
+impl Holder<string, i64> for bool {
+    fn key(self) -> string {
+        "key"
+    }
+    fn named(self) -> i64 {
+        1
+    }
+}
+
+type Cell<T> {
+    value: T;
+}
+
+impl<T: Clone + Display + Hash + Eq> Holder<T, i64> for Cell<T> {
+    fn key(self) -> T {
+        self.value.clone()
+    }
+    fn named(self) -> i64 {
+        2
+    }
+}
+
+fn main() {
+    println(true.copy());
+    println(true.show());
+    println(true.matches("key"));
+    println(true.distinct("other"));
+    let cell = Cell { value: 8 };
+    println(cell.copy());
+    println(cell.show());
+    println(cell.matches(9));
+    println(cell.distinct(8));
+}

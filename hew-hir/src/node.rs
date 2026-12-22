@@ -56,8 +56,8 @@ pub struct HirModule {
     /// id: the receiver a person names the method by (`i64` in `i64.describe`).
     pub item_receivers: HashMap<ItemId, ResolvedTy>,
     /// Function items whose bodies provably index the root file's source:
-    /// those lowered from module index 0, excluding generated trait
-    /// default-method bodies, which index the imported trait's source.
+    /// those lowered from module index 0, and the materialized default
+    /// methods of traits the root file declares.
     ///
     /// A positive record: presence makes a caret against the root source
     /// safe, absence degrades to a bare diagnostic line. It is never inferred

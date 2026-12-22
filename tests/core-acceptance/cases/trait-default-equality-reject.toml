@@ -1,0 +1,22 @@
+[[case]]
+id = "trait-default-equality-reject"
+intent = "An impl supplies types with the equality its trait's defaults use"
+source = "cases/trait-default-equality-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 30
+column = 22
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 40
+column = 26
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 46
+column = 20

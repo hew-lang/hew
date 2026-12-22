@@ -4377,6 +4377,11 @@ Parent<U>`, a `Child<i64>` bound provides `Parent<i64>`. Inherited method
 signatures use those arguments for structural satisfaction, generic calls
 and dynamic dispatch.
 
+A default method may use what its trait declares of an abstract type: the
+bounds on the trait's own parameters (`trait Holder<K: Clone>`), on an
+associated type (`type Item: Display`) and on `Self` through supertraits. An
+impl whose trait arguments do not meet the parameter bounds is refused.
+
 #### 3.8.3 Trait Bounds
 
 **Inline bounds:**

@@ -399,9 +399,7 @@ impl LowerCtx<'_> {
                 continue;
             };
             // Injected builtin impls are lowered at index 0 but their bodies
-            // index `std/builtins.hew`, so they are not root items. Default
-            // methods (below) are never recorded: their bodies index the
-            // trait's source.
+            // index `std/builtins.hew`, so they are not root items.
             if self.current_module_idx == 0 && !self.lowering_injected_items {
                 self.root_item_ids.insert(hir_method.id);
             }
@@ -487,8 +485,6 @@ impl LowerCtx<'_> {
                                 ));
                             }
                         }
-                        // Not a root item: the body and its span belong to the
-                        // trait's file.
                         let receiver = self.current_impl_self_ty.clone().expect("impl receiver");
                         let hir_method =
                             self.with_default_bindings(default_method, body, &receiver, |ctx| {
@@ -507,6 +503,18 @@ impl LowerCtx<'_> {
                             self.impl_method_body_symbols
                                 .entry(body)
                                 .or_insert_with(|| symbol.clone());
+                        }
+                        // The body and its spans index the trait's file, not
+                        // the impl's.
+                        match &default_method.source_module {
+                            Some(module) => {
+                                self.default_body_modules
+                                    .insert(hir_method.id, module.clone());
+                            }
+                            None if default_method.file_index == 0 => {
+                                self.root_item_ids.insert(hir_method.id);
+                            }
+                            None => {}
                         }
                         self.note_item_receiver(hir_method.id);
                         method_item_ids.push(hir_method.id);

@@ -76,7 +76,15 @@
   receiver, and runs its own trait's method when another trait gives the type
   one of the same name; it previously ran whichever impl came last. Defaults
   can use `Self.Item` in signatures, annotations and bodies, along with its
-  declared bounds, and the trait's own type parameters.
+  declared bounds, and the trait's own type parameters. A `consume self`
+  default owns its receiver, so a resource closes when the default returns.
+- Bounds on associated types and on a trait's own type parameters apply
+  everywhere the type is abstract: `S.Item: Clone + Ord + Hash` can be cloned,
+  compared and used as a map key in a generic function too. An impl whose
+  trait arguments do not meet the trait's parameter bounds is refused with
+  `E_TRAIT_BOUND`.
+- Interpolating a generic value, as in `f"{self}"` inside `impl<T: Display>`,
+  no longer fails with an internal checker error.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A completion call to a local actor makes at most 2 heap allocations end

@@ -2665,6 +2665,7 @@ fn cyclic_trait_hierarchy_bound_check_surfaces_diagnostic() {
         methods: Vec::new(),
         associated_types: Vec::new(),
         type_params: Vec::new(),
+        bounds: ParamBounds::default(),
     };
     let trait_a = checker.test_trait_def("TraitA", empty());
     let trait_b = checker.test_trait_def("TraitB", empty());
@@ -3124,20 +3125,9 @@ fn local_trait_implemented_for_an_imported_type_dispatches() {
             .filter(|key| key.ends_with("::tag"))
             .collect::<Vec<_>>()
     );
-    // Declaration IDs register under the target's canonical identity (`pkg.thing.Thing::tag`),
-    // never under the caller's surface module spelling (`thing.Thing::tag`).
     assert!(
-        output
-            .impl_method_declaration_ids
-            .contains_key("pkg.thing.Thing::tag"),
-        "the canonical identity must select a declaration: {:?}",
-        output.impl_method_declaration_ids
-    );
-    assert_eq!(
-        output.impl_method_declaration_ids.get("thing.Thing::tag"),
-        None,
-        "surface alias key must not be registered: {:?}",
-        output.impl_method_declaration_ids
+        !output.sigs().contains("thing.Thing::tag"),
+        "the caller's module spelling must not name a second declaration"
     );
 }
 

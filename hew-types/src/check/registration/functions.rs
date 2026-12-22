@@ -641,6 +641,9 @@ impl Checker {
                                     default_body,
                                     self.trait_method_ids_of(trait_id, m.name.name.as_str()),
                                 ) {
+                                    if consumes_receiver {
+                                        self.consuming_methods.insert(declaration);
+                                    }
                                     self.record_default_effect(
                                         declaration,
                                         slot,
@@ -695,9 +698,24 @@ impl Checker {
                                     self.insert_fn_sig(declaration, sig.clone());
                                     self.impl_method_binders
                                         .insert(declaration, default_binders);
-                                    if let Some((declaring_trait, _)) =
+                                    if let Some((declaring_trait, slot)) =
                                         self.trait_method_ids_of(trait_id, m.name.name.as_str())
                                     {
+                                        // The impl instantiates the default,
+                                        // so it answers for what the body
+                                        // demands of the trait's binders.
+                                        let mut substitution = bindings.clone();
+                                        if let Some(signature) = self.fn_sigs.get(&slot) {
+                                            substitution.extend(signature.type_params.iter().map(
+                                                |parameter| (*parameter, Ty::param(*parameter)),
+                                            ));
+                                        }
+                                        self.record_generic_instantiation_site(
+                                            Some(declaration),
+                                            slot,
+                                            substitution,
+                                            &id.target_type.1,
+                                        );
                                         self.file_dispatch_method(
                                             &target,
                                             id.type_params

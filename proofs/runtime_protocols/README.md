@@ -348,6 +348,9 @@ not count as counterexamples. Mutated files exist only in a temporary tree.
 
 Refactors should preserve these contracts. Intentional policy/state changes
 need review of the assertions and bounds; mutation-site changes require an
-updated witness. Mutation rejection demonstrates sensitivity to selected
+updated witness. Each defect names its site by source text that must occur
+exactly once. The runner checks every anchor before it runs anything, and
+`make mutation-anchors-check`, part of `make lint` and of every PR, runs only
+that check, so a refactor that moves a site fails before merge. Mutation rejection demonstrates sensitivity to selected
 bugs, not specification completeness. The assertions are maintained separately
 from the implementation and are not regenerated to make it pass.

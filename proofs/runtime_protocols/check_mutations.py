@@ -1204,7 +1204,7 @@ MUTATIONS = [
         "restart_window_never_expires",
         "failure_properties",
         "supervisor/restart_history.rs",
-        ".take_while(|time| within_window(now, **time, window_secs))",
+        ".take_while(|time| within_window(now, **time, window_ns))",
         ".take_while(|_| true)",
         "generated_crash_histories",
     ),
@@ -2112,8 +2112,6 @@ class Tree:
     def survives(self, logs, name, feature, filename, before, after, harness):
         """Why the checks accept this defect, or None where they reject it."""
         source = (ROOT / "hew-runtime/src" / filename).read_text()
-        if source.count(before) != 1:
-            return f"{name}: mutation site is not unique in {filename}"
         args, detected = check(self.proof, name, feature, harness)
         try:
             (self.runtime / filename).write_text(source.replace(before, after, 1))
@@ -2130,17 +2128,47 @@ class Tree:
         return f"{name}: {reason}; see {log}"
 
 
+def stale_anchors():
+    """Every defect whose anchor does not name exactly one site in its source."""
+    stale = []
+    for name, _, filename, before, _, _ in MUTATIONS:
+        path = ROOT / "hew-runtime/src" / filename
+        if not path.is_file():
+            stale.append(f"{name}: {filename} does not exist")
+        elif (matches := path.read_text().count(before)) != 1:
+            stale.append(f"{name}: {matches} matches in {filename} for {before!r}")
+    return stale
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mutation", choices=[mutation[0] for mutation in MUTATIONS])
     parser.add_argument(
         "--feature", choices=sorted({mutation[1] for mutation in MUTATIONS})
     )
+    parser.add_argument(
+        "--anchors-only",
+        action="store_true",
+        help="check that every anchor matches exactly once, and run no proof",
+    )
     # Most checks keep one core busy.
     parser.add_argument(
         "--jobs", type=int, default=min(4, max(1, (os.cpu_count() or 1) // 2))
     )
     selected = parser.parse_args()
+    if stale := stale_anchors():
+        raise SystemExit(
+            "\n".join(
+                [
+                    f"{len(stale)} of {len(MUTATIONS)} mutation anchors do not match "
+                    "exactly once; re-anchor each to the code that now holds its rule:"
+                ]
+                + stale
+            )
+        )
+    if selected.anchors_only:
+        print(f"All {len(MUTATIONS)} mutation anchors match exactly once")
+        return
     mutations = [
         m
         for m in MUTATIONS

@@ -96,8 +96,8 @@ A `sandbox_rejected` result includes rejection entries with `category`, `code`,
 `capability`, `message` and `span`. Categories are `native_only`,
 `not_implemented` and `invalid_package`. Compiler errors, language panics,
 checked traps, VM failures and exhausted budgets have distinct statuses. A run may
-execute 1,000,000 steps and allocate 512 MiB for strings and collections by default;
-`stepBudget` and `allocationBudget` change those limits.
+execute 1,000,000 steps and allocate 512 MiB for strings, collections and output by
+default; `stepBudget` and `allocationBudget` change those limits.
 Consumers can offer explicit remote execution for native capabilities.
 
 ## Crash details

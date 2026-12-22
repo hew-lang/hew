@@ -312,6 +312,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- The browser and mobile sandbox ends a run with `budget_exhausted` and
+  `allocation budget exhausted` once the program has allocated 512 MiB for
+  strings, collections and output. The count includes memory the program has
+  since released. If a program needs more, set `allocationBudget` in the run
+  options to a larger number of bytes. Native programs are unaffected.
 - `Request.header(name)` and `Response.header(name)` reject empty or
   malformed HTTP header names. Pass a valid field name such as
   `"Content-Type"`. Only a valid name absent from the message returns

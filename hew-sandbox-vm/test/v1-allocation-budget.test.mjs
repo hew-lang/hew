@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runBytecode } from "../dist/interpreter/index.js";
+import {
+  bridgesFromWasmModule,
+  runBytecode,
+  runProgram,
+} from "../dist/interpreter/index.js";
+import { loadTestWasm } from "./support/wasm-test-module.mjs";
 
 const call = (family, args, result, to) => ({
   op: "runtime.call",
@@ -49,7 +54,13 @@ function repeatPackage(count) {
             ops: [
               { op: "const.str", dst: 0, str: 0, span: null },
               { op: "const.str", dst: 1, str: 1, span: null },
-              { op: "const.int", dst: 2, value: String(count), ty: "i64", span: null },
+              {
+                op: "const.int",
+                dst: 2,
+                value: String(count),
+                ty: "i64",
+                span: null,
+              },
             ],
             term: call(0, [{ value: 0, decision: "borrow" }], null, 1),
           },
@@ -97,4 +108,57 @@ test("each run has its own allocation budget", async () => {
   }
   const trace = await runBytecode(repeatPackage(5000), options);
   assert.equal(trace.result, "budget_exhausted");
+});
+
+// Each program repeats one operation that takes few steps for the bytes it uses.
+const programs = {
+  "printed output": `fn main() {
+    let text = "x".repeat(20000);
+    for _ in 0..1000 { print(text); }
+}`,
+  "string splitting": `fn main() {
+    let text = "x".repeat(20000);
+    for _ in 0..1000 { let parts = text.split(""); }
+}`,
+  "string replacement": `fn main() {
+    let text = "x".repeat(1000);
+    let wide = "y".repeat(1000000);
+    let all = text.replace("x", wide);
+}`,
+  "map copies": `fn main() {
+    var first: HashMap<i64, i64> = HashMap.new();
+    for i in 0..200 { first.insert(i, i); }
+    for i in 0..1000 {
+        var copy = first;
+        copy.insert(i, 0);
+    }
+}`,
+};
+
+test("operations that allocate in bulk count towards the budget", async (t) => {
+  const wasmModule = await loadTestWasm(t);
+  globalThis.__hewSandboxCompileToSandboxBytecode =
+    wasmModule.compileToSandboxBytecode ??
+    wasmModule.default?.compileToSandboxBytecode;
+  t.after(() => {
+    delete globalThis.__hewSandboxCompileToSandboxBytecode;
+  });
+  const options = {
+    ...bridgesFromWasmModule(wasmModule),
+    allocationBudget: 8 * 1024 * 1024,
+  };
+  for (const [name, source] of Object.entries(programs)) {
+    await t.test(name, async () => {
+      const result = await runProgram(source, "", undefined, options);
+      assert.equal(
+        result.status,
+        "budget_exhausted",
+        JSON.stringify(result).slice(0, 2000),
+      );
+      assert.equal(
+        result.runtime_failures[0].message,
+        "allocation budget exhausted",
+      );
+    });
+  }
 });

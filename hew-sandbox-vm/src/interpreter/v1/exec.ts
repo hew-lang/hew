@@ -9,7 +9,12 @@ import {
   type DirectoryOperation,
 } from "./browser-directory.js";
 import { wallTimeMillis } from "./crypto.js";
-import { DEFAULT_ALLOCATION_BUDGET, meterAllocations } from "../allocation.js";
+import {
+  chargeAllocation,
+  DEFAULT_ALLOCATION_BUDGET,
+  ELEMENT_BYTES,
+  meterAllocations,
+} from "../allocation.js";
 import type { EncodingFormat } from "./encoding-values.js";
 import { encodingStorage, releaseEncoding } from "./encoding-storage.js";
 /// The `hew.sandbox.bytecode.v1` executor.
@@ -1437,6 +1442,8 @@ class ExecutorV1 {
   private commitStep(): void {
     if (this.trace.budgetRemaining === 0) this.exhaustBudget("step");
     this.trace.stepCount += 1;
+    // A host operation may report the stop as its own failure.
+    if (this.allocationRemaining < 0) throw new Halt("budget_exhausted");
     // Runs share a page and interleave at host waits.
     meterAllocations(this);
   }
@@ -3658,6 +3665,7 @@ class ExecutorV1 {
         value = { kind: "vector", elementType: "", items: empty, storage };
         budget.check([{ value, type }]);
         const seed = read(op.value);
+        chargeAllocation(count * ELEMENT_BYTES);
         storage.items = Array.from({ length: count }, (_, index) =>
           index ? this.managed.copy(seed, row.element) : seed,
         );

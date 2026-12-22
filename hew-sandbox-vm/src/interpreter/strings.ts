@@ -1,4 +1,4 @@
-import { chargeAllocation } from "./allocation.js";
+import { chargeAllocation, STRING_BYTES } from "./allocation.js";
 
 /** The VM's owned UTF-8 string storage. Scalar positions use the same
  * bounded-stride index as native strings; no prefix is rescanned on access. */
@@ -35,7 +35,7 @@ function indexStorage(
 }
 
 function newStorage(bytes: Uint8Array, capacity = bytes.length): StringStorage {
-  chargeAllocation(capacity);
+  chargeAllocation(STRING_BYTES + capacity);
   const buffer = new Uint8Array(capacity);
   buffer.set(bytes);
   let scalars = 0;

@@ -442,7 +442,8 @@ const BYTE_VALUES = Array.from({ length: 256 }, (_, byte) =>
 );
 
 export function bytesValue(bytes: ArrayLike<number>): VmVector {
-  return byteVectorValue(
+  chargeAllocation(bytes.length * SLOT_BYTES);
+  return ownedBytes(
     Array.from(bytes, (byte) => {
       if (!Number.isInteger(byte) || byte < 0 || byte > 255)
         throw new Error("invalid byte value");
@@ -453,6 +454,10 @@ export function bytesValue(bytes: ArrayLike<number>): VmVector {
 
 export function byteVectorValue(items: VmValue[]): VmVector {
   chargeAllocation(items.length * SLOT_BYTES);
+  return ownedBytes(items);
+}
+
+function ownedBytes(items: VmValue[]): VmVector {
   return {
     kind: "vector",
     elementType: "u8",

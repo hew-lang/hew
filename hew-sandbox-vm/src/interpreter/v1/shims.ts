@@ -1,4 +1,4 @@
-import { chargeAllocation } from "../allocation.js";
+import { chargeAllocation, SLOT_BYTES } from "../allocation.js";
 import {
   DIRECTORY_OPERATIONS,
   requiresRoot,
@@ -75,6 +75,28 @@ export class ShimFault extends Error {
 function repeated(value: string, count: number): string {
   chargeAllocation(value.length * count);
   return value.repeat(count);
+}
+
+/** Split text, charging the array of parts before building it. */
+function split(value: string, separator: string): string[] {
+  let parts = separator === "" ? value.length : 1;
+  if (separator !== "")
+    for (
+      let at = value.indexOf(separator);
+      at >= 0;
+      at = value.indexOf(separator, at + separator.length)
+    )
+      parts++;
+  chargeAllocation(parts * SLOT_BYTES);
+  return separator === "" ? Array.from(value) : value.split(separator);
+}
+
+/** Join parts, charging the text before building it. */
+function joined(parts: string[], separator: string): string {
+  let length = separator.length * Math.max(0, parts.length - 1);
+  for (const part of parts) length += part.length;
+  chargeAllocation(length);
+  return parts.join(separator);
 }
 
 function checkedWrite(host: ShimHost, value: string, stderr: boolean): VmValue {
@@ -879,13 +901,12 @@ const UNIT_FAMILIES = {
   StringSplit: (_host, args) => {
     const value = indexed(args, 0).value;
     const separator = indexed(args, 1).value;
-    const parts = separator === "" ? Array.from(value) : value.split(separator);
-    return stringVector(parts);
+    return stringVector(split(value, separator));
   },
   StringLines: (_host, args) => {
     // Like hew_string_lines, keep the final empty line and remove one
     // trailing carriage return even on the last unterminated line.
-    const lines = indexed(args, 0).value.split("\n");
+    const lines = split(indexed(args, 0).value, "\n");
     return stringVector(
       lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line)),
     );
@@ -904,7 +925,7 @@ const UNIT_FAMILIES = {
     ) {
       return source.retainOrCompact();
     }
-    return str(original.split(pattern).join(replacement));
+    return str(joined(split(original, pattern), replacement));
   },
   StringRepeat: (_host, args) =>
     str(repeated(text(args, 0), Math.max(0, index(args, 1)))),
@@ -1393,9 +1414,10 @@ const VECTOR_SHIMS = {
     if (items.length === 0) return str("");
     if (items.length === 1) return indexed(items, 0).retainOrCompact();
     return str(
-      items
-        .map((_, at) => indexed(items, at).value)
-        .join(indexed(args, 1).value),
+      joined(
+        items.map((_, at) => indexed(items, at).value),
+        indexed(args, 1).value,
+      ),
     );
   },
   Slice: (_host, args) => {
@@ -2175,14 +2197,15 @@ const EXTERN_SHIMS: Record<string, RuntimeShim | Ordinary | undefined> = {
       const size = integer(args, 0);
       const errors = host.errors();
       errors.randomError = size < 0n ? 1 : size > 16777216n ? 2 : 0;
+      let bytes: ArrayLike<number> = [];
       if (!errors.randomError) {
         try {
-          return bytesValue(entropy(Number(size)));
+          bytes = entropy(Number(size));
         } catch {
           errors.randomError = 3;
         }
       }
-      return bytesValue([]);
+      return bytesValue(bytes);
     },
   },
   hew_random_last_error_code: (host) =>

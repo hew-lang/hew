@@ -536,6 +536,10 @@ impl Checker {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "coordinates match arm ownership, guards, contextual waits and generator Send"
+    )]
     pub(in crate::check) fn check_match_expr(
         &mut self,
         scrutinee_ty: &Ty,
@@ -627,7 +631,9 @@ impl Checker {
                 let pattern_entry = fall_through.clone();
                 let selected_pattern = self.env.ownership_snapshot();
                 self.env.restore_ownership(&fall_through);
+                let guard_held = self.enter_generator_cursor(&scrutinee.1);
                 let guard_ty = self.check_against(guard, gs, &Ty::Bool);
+                self.exit_generator_cursor_if(guard_held);
                 if Self::arm_skips_join(&guard_ty) {
                     guard_diverges = true;
                     // Rewind the guard's consumes: neither the unreachable body
@@ -648,6 +654,7 @@ impl Checker {
             }
             self.check_match_arm_body(
                 arm,
+                (scrutinee_ty, scrutinee, scrutinee_loan),
                 guard_diverges,
                 &mut result_ty,
                 resolved_expected.as_ref(),
@@ -661,6 +668,7 @@ impl Checker {
             self.env.restore_ownership(&start);
             self.check_match_arm_body(
                 arm,
+                (scrutinee_ty, scrutinee, scrutinee_loan),
                 guard_diverges,
                 &mut result_ty,
                 resolved_expected.as_ref(),
@@ -685,15 +693,27 @@ impl Checker {
 
     /// Check one arm body against the match's type so far, record its exit and
     /// fold its type into the join.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared immediate and deferred match-arm body checking"
+    )]
     fn check_match_arm_body(
         &mut self,
         arm: &MatchArm,
+        (scrutinee_ty, scrutinee, scrutinee_loan): (&Ty, &Spanned<Expr>, bool),
         guard_diverges: bool,
         result_ty: &mut Option<Ty>,
         resolved_expected: Option<&Ty>,
         arm_exits: &mut Vec<BranchArmExit>,
         span: &Span,
     ) {
+        let cursors = self.generator_cursor_depth();
+        self.enter_generator_pattern_discards(
+            &arm.pattern,
+            scrutinee_ty,
+            scrutinee,
+            scrutinee_loan,
+        );
         let arm_ty = if let Some(expected) = result_ty.as_ref() {
             if expected.contains_callable() && resolved_expected.is_none() {
                 self.synthesize(&arm.body.0, &arm.body.1)
@@ -703,6 +723,7 @@ impl Checker {
         } else {
             self.synthesize(&arm.body.0, &arm.body.1)
         };
+        self.truncate_generator_cursors(cursors);
         self.record_value_transfer(&arm.body.0, &arm.body.1);
         arm_exits.push(BranchArmExit {
             ownership: self.env.ownership_snapshot(),

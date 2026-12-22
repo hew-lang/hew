@@ -440,8 +440,8 @@ impl Checker {
                     ],
                     Ty::result(
                         crate::actor_delivery::nominal(crate::KnownDecl::Publication, vec![actor]),
-                        crate::builtin_enums::monomorphic_builtin_enum_ty("RegisterError")
-                            .expect("builtin RegisterError"),
+                        crate::builtin_enums::monomorphic_builtin_enum_ty("PublishError")
+                            .expect("builtin PublishError"),
                     ),
                 )
             },
@@ -848,7 +848,7 @@ impl Checker {
             "LinkError",
             "LookupError",
             "NodeError",
-            "RegisterError",
+            "PublishError",
             "PeerInfo",
             "Visibility",
             "Publication",

@@ -19,7 +19,7 @@ actor Ticker {
 actor Reader {
     receive fn run(t: Ticker) {
         let stream = t.stream(1000);
-        assert(stream.recv().expect("first") == 100);
+        assert(stream.recv().expect("first").expect("item") == 100);
         t.set_base(500).expect("unexpected success");
         stream.close();
     }
@@ -36,7 +36,8 @@ fn main() {
         _ => panic("expected a wait cycle"),
     }
     assert(t.set_base(500).expect("after close") == 500);
-    for v in t.stream(3) {
+    for item_result in t.stream(3) {
+        let v = item_result.expect("actor stream item");
         println(v);
     }
 }

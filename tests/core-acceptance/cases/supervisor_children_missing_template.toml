@@ -1,12 +1,12 @@
 [[case]]
 id = "supervisor_children_missing_template"
-intent = "A children declaration requires a template and count together."
+intent = "An initial set needs the required actor keys."
 source = "../vertical-slice/reject/supervisor_children_missing_template.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "E_SUPERVISOR_SET_TEMPLATE"
+code = "E_SPAWN_ARG_MISSING"
 line = 10
 column = 5

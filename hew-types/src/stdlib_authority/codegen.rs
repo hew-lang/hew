@@ -56,7 +56,7 @@ const BUILTIN_ENUM_ABI: &[BuiltinEnumAbi] = &[
     },
     BuiltinEnumAbi {
         module: "std.builtins",
-        name: "RegisterError",
+        name: "PublishError",
         variant_count: 2,
         order_fingerprint: 0x0a88_2588_c1fb_5b9f,
         suppress_from_sandbox_emit: true,

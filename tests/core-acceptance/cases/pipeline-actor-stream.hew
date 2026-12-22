@@ -24,7 +24,7 @@ fn main() {
     let producer = spawn Producer;
     let (keep, gate): (Sink<i64>, Stream<i64>) = stream.pipe(0).expect("gate");
     let (ready, entered): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("ready");
-    for value in pipeline.map(producer.values(gate, ready), |value: string| value + "!", concurrency: 2) {
+    for value in pipeline.map(producer.values(gate, ready), |value: Result<string, ActorError<Never>>| value.expect("item") + "!", concurrency: 2) {
         assert(value == "item 1!");
         entered.recv().expect("producer parked");
         break;

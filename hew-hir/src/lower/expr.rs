@@ -1076,15 +1076,18 @@ impl LowerCtx<'_> {
                     ));
                     ResolvedTy::Unit
                 };
-                let value = if self.yield_ok_coercions.contains(&self.mk_key(&span)) {
-                    value.map(|value| {
-                        Box::new(self.wrap_result_variant(
-                            *value,
-                            &yield_ty,
-                            super::recovery::ResultVariant::Ok,
-                            &span,
-                        ))
-                    })
+                let value = if matches!(
+                    self.failing_generator_item,
+                    Some(super::recovery::FailingGenerator::Actor(_))
+                ) || self.yield_ok_coercions.contains(&self.mk_key(&span))
+                {
+                    let payload = value.map_or_else(|| self.make_unit_expr(span.clone()), |v| *v);
+                    Some(Box::new(self.wrap_result_variant(
+                        payload,
+                        &yield_ty,
+                        super::recovery::ResultVariant::Ok,
+                        &span,
+                    )))
                 } else {
                     value
                 };

@@ -1,13 +1,11 @@
 [[case]]
 id = "receive_gen_fn_fault_trap"
-intent = "A `receive gen fn` producer that crashes mid-stream faults the pipe: the consumer traps on its next resume instead of reading a clean EOF, so the marker after the loop never prints."
+intent = "A producer without a fails clause delivers one trapped item after the last successful yield, then EOF."
+engines = ["threads", "driver", "wasi", "vm"]
 source = "../vertical-slice/accept/receive_gen_fn_fault_trap.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 
-[case.env]
-HEW_WORKERS = "4"
-
 [case.expected]
-stdout = "1\n"
+stdout = "1\ntrapped\n"
 exit = 1

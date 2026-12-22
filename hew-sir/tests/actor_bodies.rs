@@ -317,7 +317,7 @@ const STREAM: &str = r"actor Source {
 fn main() {
     let source = spawn Source;
     for item in source.items(3) {
-        println(item);
+        if let .Ok(value) = item { println(value); }
     }
     stop(source);
     stopped(source);
@@ -329,13 +329,13 @@ fn stream_producers_yield_into_the_request_sink_and_update_live_state() {
     let module = lower_source(STREAM);
     let actor = &module.actors[0];
     let handler = &actor.handlers[0];
-    assert_eq!(handler.stream, Some(hew_types::ResolvedTy::I64));
+    assert_eq!(
+        handler.stream.as_ref().unwrap().user_facing().to_string(),
+        "Result<i64, ActorError>"
+    );
     assert_eq!(handler.return_ty, hew_types::ResolvedTy::Unit);
     let sink = handler.params.last().unwrap();
-    assert_eq!(
-        hew_sir::sink_element(sink),
-        Some(&hew_types::ResolvedTy::I64)
-    );
+    assert_eq!(hew_sir::sink_element(sink), handler.stream.as_ref());
     let producer = module
         .callable(handler.callable)
         .expect("producer callable");

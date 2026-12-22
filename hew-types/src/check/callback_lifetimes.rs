@@ -16,12 +16,12 @@ pub(super) struct CallbackLifetimes {
     formal_uses: HashMap<TypeBindingId, Vec<SpanKey>>,
     formal_destinations: HashMap<TypeBindingId, Destination>,
     argument_contexts: HashMap<(SpanKey, SpanKey), AnonContext>,
-    iterator_members: HashMap<DefId, IteratorMember>,
+    pub(super) iterator_members: HashMap<DefId, IteratorMember>,
 }
 
 /// What a shipped `std.iter` declaration does with the iterator it consumes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IteratorMember {
+pub(super) enum IteratorMember {
     /// The result holds the iterator and the callback.
     Adapter,
     /// The call drives the iterator to completion.

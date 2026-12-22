@@ -116,7 +116,8 @@ fn main() {
         _ from fill(worker, audit, release) => panic("worker stopped before answering"),
     };
     var sum = 0;
-    for value in values {
+    for item_result in values {
+        let value = item_result.expect("actor stream item");
         sum = sum + value;
     }
     assert(sum == 7);

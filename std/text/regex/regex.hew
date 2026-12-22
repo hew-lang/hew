@@ -241,7 +241,9 @@ impl Error for RegexError {}
 
 /// Compile a regular expression pattern.
 ///
-/// Returns `RegexError.InvalidPattern` when the pattern cannot compile.
+/// Returns `RegexError.InvalidPattern` when the pattern cannot compile, or
+/// when it combines so many groups and repetitions that one search could need
+/// more than 256 MiB of memory.
 ///
 /// # Examples
 ///

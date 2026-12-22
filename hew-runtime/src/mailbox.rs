@@ -905,7 +905,7 @@ impl DetachedTerminalNodes {
     unsafe fn retire(mut self, mailbox: &HewMailbox) {
         if self.notify_not_full {
             mailbox.notify_not_full_all();
-            mailbox.capacity_readiness().notify();
+            mailbox.wake_all_capacity_waiters();
         }
         while !self.head.is_null() {
             let node = self.head;
@@ -1586,14 +1586,30 @@ impl Waiters {
         !self.promoting && self.fifo.is_empty()
     }
 
-    fn drain(&mut self) -> Vec<BlockedSender> {
-        self.fifo
-            .drain(..)
-            .filter_map(|entry| match entry {
-                Waiter::Cooperative(sender) => Some(sender),
-                Waiter::Native(_) | Waiter::Foreign(_) => None,
-            })
-            .collect()
+    fn drain(&mut self) -> (Vec<BlockedSender>, Vec<Arc<crate::wake::OwnedWaker>>) {
+        let mut cooperative = Vec::new();
+        let mut native = Vec::new();
+        for entry in self.fifo.drain(..) {
+            match entry {
+                Waiter::Cooperative(sender) => cooperative.push(sender),
+                Waiter::Native(weak) => {
+                    if let Some(waker) = weak.upgrade() {
+                        native.push(waker);
+                    }
+                }
+                Waiter::Foreign(_) => {}
+            }
+        }
+        (cooperative, native)
+    }
+
+    fn prune_dead_native_front(&mut self) {
+        while matches!(
+            self.fifo.front(),
+            Some(Waiter::Native(weak)) if weak.strong_count() == 0
+        ) {
+            self.fifo.pop_front();
+        }
     }
 }
 
@@ -1633,10 +1649,26 @@ impl ParkedAsk {
 pub(crate) struct CapacityRegistration {
     pub(crate) waker: Arc<crate::wake::OwnedWaker>,
     charged: Option<Weak<HewMailbox>>,
+    readiness: Option<Weak<HewMailbox>>,
 }
 
 impl CapacityRegistration {
+    pub(crate) fn new(waker: Arc<crate::wake::OwnedWaker>) -> Self {
+        Self {
+            waker,
+            charged: None,
+            readiness: None,
+        }
+    }
+
+    fn release_readiness(&mut self) {
+        if let Some(mailbox) = self.readiness.take().and_then(|weak| weak.upgrade()) {
+            mailbox.capacity_readiness().unregister(&self.waker);
+        }
+    }
+
     pub(crate) fn release(&mut self) {
+        self.release_readiness();
         let Some(mailbox) = self.charged.take().and_then(|weak| weak.upgrade()) else {
             return;
         };
@@ -1668,7 +1700,26 @@ impl CapacityRegistration {
         {
             self.release();
         }
+        if self
+            .readiness
+            .as_ref()
+            .is_some_and(|old| !old.ptr_eq(&mailbox.weak))
+        {
+            self.release_readiness();
+        }
+    }
+
+    fn subscribe_readiness(&mut self, mailbox: &HewMailbox) {
+        if self
+            .readiness
+            .as_ref()
+            .is_some_and(|old| old.ptr_eq(&mailbox.weak))
+        {
+            return;
+        }
+        self.release_readiness();
         mailbox.capacity_readiness().register(&self.waker);
+        self.readiness = Some(mailbox.weak.clone());
     }
 }
 
@@ -1826,6 +1877,7 @@ impl HewMailbox {
         if self.is_closed() {
             return Err(SendOutcome::Closed);
         }
+        waiters.prune_dead_native_front();
         let first = waiters.fifo.front().is_none_or(|head| {
             let Waiter::Native(head) = head else {
                 return false;
@@ -1867,6 +1919,7 @@ impl HewMailbox {
             && !self.is_closed()
             && self.count.load(Ordering::Acquire) < self.capacity()
         {
+            senders.prune_dead_native_front();
             let Some(Waiter::Cooperative(waiter)) = senders
                 .fifo
                 .pop_front_if(|entry| matches!(entry, Waiter::Cooperative(_)))
@@ -1886,6 +1939,81 @@ impl HewMailbox {
             // SAFETY: removal transferred this retained slot and the queue owns the node.
             unsafe { wake_blocked_sender(waiter, ReadStatus::Data) };
         }
+    }
+
+    /// Wake only the eligible FIFO head waiter (or non-FIFO readiness observers
+    /// when permitted) rather than broadcasting to every parked native caller.
+    fn notify_capacity_ready(&self) {
+        if self.is_closed() {
+            self.wake_all_capacity_waiters();
+            return;
+        }
+        let (native_head, wake_foreign, wake_readiness) = {
+            let mut waiters = self.waiters.lock_or_recover();
+            let capacity = self.capacity();
+            let has_vacancy = capacity <= 0 || self.count.load(Ordering::Acquire) < capacity;
+            let non_block = self.overflow != HewOverflowPolicy::Block;
+            if waiters.promoting {
+                (None, false, non_block)
+            } else if has_vacancy {
+                let native_head = loop {
+                    match waiters.fifo.front() {
+                        Some(Waiter::Native(weak)) => {
+                            if let Some(waker) = weak.upgrade() {
+                                break Some(waker);
+                            }
+                            waiters.fifo.pop_front();
+                        }
+                        _ => break None,
+                    }
+                };
+                if native_head.is_some() {
+                    (native_head, false, non_block)
+                } else {
+                    match waiters.fifo.front() {
+                        Some(Waiter::Foreign(_)) => (None, true, non_block),
+                        Some(Waiter::Cooperative(_)) => (None, false, non_block),
+                        Some(Waiter::Native(_)) => unreachable!("upgraded or popped above"),
+                        None => (None, false, true),
+                    }
+                }
+            } else {
+                (None, false, false)
+            }
+        };
+        if let Some(waker) = native_head {
+            waker.wake();
+        }
+        if wake_foreign {
+            self.notify_not_full_all();
+        }
+        if wake_readiness {
+            self.readiness.notify();
+        }
+    }
+
+    /// Wake every parked native FIFO waiter and non-FIFO readiness observer,
+    /// used during shutdown/drain when every parked caller must re-poll.
+    pub(crate) fn wake_all_capacity_waiters(&self) {
+        let native_wakers: Vec<_> = {
+            let mut waiters = self.waiters.lock_or_recover();
+            waiters.fifo.retain(|entry| match entry {
+                Waiter::Native(weak) => weak.strong_count() != 0,
+                Waiter::Cooperative(_) | Waiter::Foreign(_) => true,
+            });
+            waiters
+                .fifo
+                .iter()
+                .filter_map(|entry| match entry {
+                    Waiter::Native(weak) => weak.upgrade(),
+                    Waiter::Cooperative(_) | Waiter::Foreign(_) => None,
+                })
+                .collect()
+        };
+        for waker in native_wakers {
+            waker.wake();
+        }
+        self.readiness.notify();
     }
 
     /// Unlike a dequeue, rollback or cancellation can expose a vacancy
@@ -1909,8 +2037,7 @@ impl HewMailbox {
                 }
             }
         }
-        self.notify_not_full_all();
-        self.capacity_readiness().notify();
+        self.notify_capacity_ready();
     }
 
     fn resize(&self, capacity: u32, waiters: Option<u32>) {
@@ -1932,8 +2059,7 @@ impl HewMailbox {
         let promoted = self.promote_senders(&mut queue);
         drop(queue);
         Self::wake_promoted(&promoted);
-        self.notify_not_full_all();
-        self.capacity_readiness().notify();
+        self.notify_capacity_ready();
     }
 
     pub(crate) fn allow_first_main_turn(&self) {
@@ -2462,7 +2588,7 @@ unsafe fn send_with_overflow(
         };
         if node.is_null() {
             release_capacity(mb);
-            mb.capacity_readiness().notify();
+            mb.notify_capacity_ready();
             return SendOutcome::Oom;
         }
 
@@ -2999,6 +3125,9 @@ pub(crate) unsafe fn reserve_registered_request<'a>(
             // refusal, even for a sender that rejects capacity waits.
             if !queue.reserved.is_empty() || usize::try_from(occupied) != Ok(queue.user_queue.len())
             {
+                if let Some(entry) = registration {
+                    entry.subscribe_readiness(mb);
+                }
                 return Err(SendOutcome::TransferPending);
             }
             let declared = if mb.overflow == HewOverflowPolicy::Coalesce {
@@ -3054,7 +3183,12 @@ pub(crate) unsafe fn reserve_registered_request<'a>(
                     reservation.victim = victim;
                     return Ok(reservation);
                 }
-                DeclaredAdmission::AwaitCapacity => return Err(SendOutcome::WouldWait),
+                DeclaredAdmission::AwaitCapacity => {
+                    if let Some(entry) = registration {
+                        entry.subscribe_readiness(mb);
+                    }
+                    return Err(SendOutcome::WouldWait);
+                }
                 DeclaredAdmission::Refuse => return Err(SendOutcome::Failed),
             }
         }
@@ -3932,7 +4066,7 @@ unsafe fn close_mailbox(mb: *mut HewMailbox, flags: usize) {
     // SAFETY: Caller guarantees `mb` is valid.
     let mb = unsafe { &*mb };
     if mb.admission.fetch_or(flags, Ordering::AcqRel) & ADMISSION_CLOSED == 0 {
-        let blocked: Vec<_> = {
+        let (blocked, native_wakers) = {
             let mut waiters = mb.waiters.lock_or_recover();
             waiters.drain()
         };
@@ -3942,6 +4076,9 @@ unsafe fn close_mailbox(mb: *mut HewMailbox, flags: usize) {
             // SAFETY: the drained waiter owns its retained slot ref; Error wakes
             // the sender so it can continue across the now-stopped recipient.
             unsafe { wake_blocked_sender(&waiter, ReadStatus::Error) };
+        }
+        for waker in native_wakers {
+            waker.wake();
         }
         // Blocking senders join `block_wait` while still owning the queue,
         // recheck `closed`, release the queue, and atomically release
@@ -4096,13 +4233,12 @@ pub(crate) unsafe fn mailbox_try_recv_with_origin(mb: *mut HewMailbox) -> RecvNo
             };
         }
         if let Some(node) = q.user_queue.pop_front() {
-            mb.count.fetch_sub(1, Ordering::Release);
+            mb.count.fetch_sub(1, Ordering::AcqRel);
             MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
             let promoted = mb.promote_senders(&mut q);
             drop(q);
             HewMailbox::wake_promoted(&promoted);
-            mb.notify_not_full_all();
-            mb.capacity_readiness().notify();
+            mb.notify_capacity_ready();
             return RecvNode {
                 node,
                 origin: Origin::User,
@@ -4111,10 +4247,10 @@ pub(crate) unsafe fn mailbox_try_recv_with_origin(mb: *mut HewMailbox) -> RecvNo
     } else {
         // SAFETY: single-consumer invariant satisfied by caller.
         if let TryDequeueResult::Node(node) = unsafe { mb.user_fast.try_dequeue() } {
-            mb.count.fetch_sub(1, Ordering::Release);
+            mb.count.fetch_sub(1, Ordering::AcqRel);
             MESSAGES_RECEIVED.fetch_add(1, Ordering::Relaxed);
             if mb.capacity() > 0 {
-                mb.capacity_readiness().notify();
+                mb.notify_capacity_ready();
             }
             return RecvNode {
                 node,
@@ -4449,10 +4585,7 @@ mod tests {
                 mailbox.set_waiters(3);
                 assert_eq!(hew_mailbox_send(mb, 1, ptr::null_mut(), 0), 0);
                 let (ready, waker) = crate::wake::blocking::Readiness::new();
-                let mut first = CapacityRegistration {
-                    waker: Arc::new(waker),
-                    charged: None,
-                };
+                let mut first = CapacityRegistration::new(Arc::new(waker));
                 first.subscribe(mailbox);
                 let env = hew_msg_envelope_new(ptr::null_mut(), 0, None);
                 let attempt = |entry: &mut CapacityRegistration| {
@@ -7281,14 +7414,11 @@ mod tests {
                 assert_eq!(hew_mailbox_send(mb, 1, ptr::null_mut(), 0), 0);
                 let registration = || {
                     let (ready, waker) = crate::wake::blocking::Readiness::new();
-                    let mut entry = CapacityRegistration {
-                        waker: Arc::new(waker),
-                        charged: None,
-                    };
+                    let mut entry = CapacityRegistration::new(Arc::new(waker));
                     entry.subscribe(mailbox);
                     (ready, entry)
                 };
-                let (_, mut a) = registration();
+                let (a_ready, mut a) = registration();
                 let (ready, mut b) = registration();
                 let (_, mut c) = registration();
                 let attempt =
@@ -7300,7 +7430,11 @@ mod tests {
                 mailbox.set_waiters(0);
                 assert!(matches!(attempt(&mut c), Err(SendOutcome::Failed)));
                 assert_eq!(mailbox.control(3, 3, 0), 0);
-                assert!(ready.take_ready());
+                assert!(a_ready.take_ready(), "resize must wake the FIFO head");
+                assert!(
+                    !ready.take_ready(),
+                    "resize must not broadcast-wake a non-head FIFO waiter"
+                );
                 assert!(matches!(attempt(&mut b), Err(SendOutcome::WouldWait)));
                 let env = hew_msg_envelope_new(ptr::null_mut(), 0, None);
                 let reservation = reserve_registered_request(
@@ -7333,6 +7467,234 @@ mod tests {
                 hew_msg_envelope_release(env);
                 hew_msg_node_free(hew_mailbox_try_recv(mb));
                 assert_eq!(hew_mailbox_len(mb), 0);
+                hew_mailbox_free(mb);
+            }
+        }
+    }
+
+    #[test]
+    fn fifo_dequeue_wakes_only_head_waiter_and_preserves_order() {
+        // SAFETY: the fixture owns each mailbox, envelope and registration for
+        // the duration of this test; this thread is the sole consumer.
+        unsafe {
+            for policy in [HewOverflowPolicy::Block, HewOverflowPolicy::Fail] {
+                let mb = hew_mailbox_new_with_policy(1, policy);
+                let mailbox = &*mb;
+                mailbox.set_waiters(4);
+                assert_eq!(hew_mailbox_send(mb, 1, ptr::null_mut(), 0), 0);
+
+                let make_waiter = || {
+                    let (ready, waker) = crate::wake::blocking::Readiness::new();
+                    let mut entry = CapacityRegistration::new(Arc::new(waker));
+                    entry.subscribe(mailbox);
+                    (ready, entry)
+                };
+                let (r0, mut w0) = make_waiter();
+                let (r1, mut w1) = make_waiter();
+                let (r2, mut w2) = make_waiter();
+
+                assert!(matches!(
+                    mailbox.reserve_or_park(Some(&mut w0)),
+                    Err(SendOutcome::WouldWait)
+                ));
+                assert!(matches!(
+                    mailbox.reserve_or_park(Some(&mut w1)),
+                    Err(SendOutcome::WouldWait)
+                ));
+                assert!(matches!(
+                    mailbox.reserve_or_park(Some(&mut w2)),
+                    Err(SendOutcome::WouldWait)
+                ));
+
+                // Freeing one slot wakes only the FIFO head (`w0`), not `w1` or `w2`.
+                let node = hew_mailbox_try_recv(mb);
+                assert!(!node.is_null());
+                hew_msg_node_free(node);
+                assert!(r0.take_ready(), "head waiter must wake on dequeue");
+                assert!(
+                    !r1.take_ready(),
+                    "second waiter must stay asleep when one slot opens"
+                );
+                assert!(
+                    !r2.take_ready(),
+                    "third waiter must stay asleep when one slot opens"
+                );
+
+                // Non-head retries still park without stealing the head's turn.
+                assert!(matches!(
+                    mailbox.reserve_or_park(Some(&mut w1)),
+                    Err(SendOutcome::WouldWait)
+                ));
+
+                // `w0` publishes into the freed slot; `w1` and `w2` remain asleep.
+                let env0 = hew_msg_envelope_new(ptr::null_mut(), 0, None);
+                let res0 = reserve_registered_request(
+                    mailbox,
+                    2,
+                    env0,
+                    ptr::null_mut(),
+                    true,
+                    false,
+                    crate::actor_caller::local_sender(),
+                    Some(&mut w0),
+                )
+                .expect("head waiter must reserve the freed slot");
+                assert!(matches!(res0.publish(), SendOutcome::Enqueued));
+                assert!(
+                    !r1.take_ready(),
+                    "w1 must not wake while queue is full again"
+                );
+                assert!(
+                    !r2.take_ready(),
+                    "w2 must not wake while queue is full again"
+                );
+
+                // Freeing the next slot wakes `w1` only, leaving `w2` asleep.
+                let node = hew_mailbox_try_recv(mb);
+                assert!(!node.is_null());
+                assert_eq!((*node).msg_type, 2);
+                hew_msg_node_free(node);
+                assert!(r1.take_ready(), "new FIFO head w1 must wake on dequeue");
+                assert!(!r2.take_ready(), "trailing waiter w2 must remain asleep");
+
+                let env1 = hew_msg_envelope_new(ptr::null_mut(), 0, None);
+                let res1 = reserve_registered_request(
+                    mailbox,
+                    3,
+                    env1,
+                    ptr::null_mut(),
+                    true,
+                    false,
+                    crate::actor_caller::local_sender(),
+                    Some(&mut w1),
+                )
+                .expect("w1 must reserve once promoted to head");
+                assert!(matches!(res1.publish(), SendOutcome::Enqueued));
+
+                let node = hew_mailbox_try_recv(mb);
+                assert!(!node.is_null());
+                assert_eq!((*node).msg_type, 3);
+                hew_msg_node_free(node);
+                assert!(r2.take_ready(), "w2 must wake once it becomes FIFO head");
+
+                drop(w2);
+                hew_mailbox_free(mb);
+            }
+        }
+    }
+
+    #[test]
+    fn fifo_head_cancellation_hands_turn_to_next_waiter_while_tail_cancel_stays_quiet() {
+        // SAFETY: the fixture owns each mailbox and registration for the test.
+        unsafe {
+            for policy in [HewOverflowPolicy::Block, HewOverflowPolicy::Fail] {
+                let mb = hew_mailbox_new_with_policy(1, policy);
+                let mailbox = &*mb;
+                mailbox.set_waiters(4);
+                assert_eq!(hew_mailbox_send(mb, 1, ptr::null_mut(), 0), 0);
+
+                let make_waiter = || {
+                    let (ready, waker) = crate::wake::blocking::Readiness::new();
+                    let mut entry = CapacityRegistration::new(Arc::new(waker));
+                    entry.subscribe(mailbox);
+                    (ready, entry)
+                };
+                let (r0, mut w0) = make_waiter();
+                let (r1, mut w1) = make_waiter();
+                let (r2, mut w2) = make_waiter();
+
+                assert!(matches!(
+                    mailbox.reserve_or_park(Some(&mut w0)),
+                    Err(SendOutcome::WouldWait)
+                ));
+                assert!(matches!(
+                    mailbox.reserve_or_park(Some(&mut w1)),
+                    Err(SendOutcome::WouldWait)
+                ));
+                assert!(matches!(
+                    mailbox.reserve_or_park(Some(&mut w2)),
+                    Err(SendOutcome::WouldWait)
+                ));
+
+                // Free one slot: only `w0` wakes.
+                hew_msg_node_free(hew_mailbox_try_recv(mb));
+                assert!(r0.take_ready());
+                assert!(!r1.take_ready());
+                assert!(!r2.take_ready());
+
+                // Cancelling a non-head waiter (`w1`) must not wake `w2`.
+                w1.release();
+                assert!(
+                    !r2.take_ready(),
+                    "non-head cancel must not wake trailing waiters"
+                );
+
+                // Cancelling/timing out the head (`w0`) passes the vacancy to `w2`.
+                w0.release();
+                assert!(
+                    r2.take_ready(),
+                    "head cancellation must wake the next surviving FIFO waiter"
+                );
+                let env = hew_msg_envelope_new(ptr::null_mut(), 0, None);
+                let res = reserve_registered_request(
+                    mailbox,
+                    9,
+                    env,
+                    ptr::null_mut(),
+                    true,
+                    false,
+                    crate::actor_caller::local_sender(),
+                    Some(&mut w2),
+                )
+                .expect("w2 must claim the vacancy after head cancellation");
+                assert!(matches!(res.publish(), SendOutcome::Enqueued));
+                hew_msg_node_free(hew_mailbox_try_recv(mb));
+                hew_mailbox_free(mb);
+            }
+        }
+    }
+
+    #[test]
+    fn fifo_close_and_shutdown_wake_all_parked_native_waiters() {
+        // SAFETY: the fixture owns each mailbox and registration for the test.
+        unsafe {
+            for policy in [HewOverflowPolicy::Block, HewOverflowPolicy::Fail] {
+                let mb = hew_mailbox_new_with_policy(1, policy);
+                let mailbox = &*mb;
+                mailbox.set_waiters(4);
+                assert_eq!(hew_mailbox_send(mb, 1, ptr::null_mut(), 0), 0);
+
+                let make_waiter = || {
+                    let (ready, waker) = crate::wake::blocking::Readiness::new();
+                    let mut entry = CapacityRegistration::new(Arc::new(waker));
+                    entry.subscribe(mailbox);
+                    (ready, entry)
+                };
+                let (r0, mut w0) = make_waiter();
+                let (r1, mut w1) = make_waiter();
+                let (r2, mut w2) = make_waiter();
+
+                for entry in [&mut w0, &mut w1, &mut w2] {
+                    assert!(matches!(
+                        mailbox.reserve_or_park(Some(entry)),
+                        Err(SendOutcome::WouldWait)
+                    ));
+                }
+
+                // Shutdown/drain wakeup must wake every parked waiter.
+                mailbox.wake_all_capacity_waiters();
+                assert!(r0.take_ready(), "shutdown wake must reach waiter 0");
+                assert!(r1.take_ready(), "shutdown wake must reach waiter 1");
+                assert!(r2.take_ready(), "shutdown wake must reach waiter 2");
+
+                // Close must also wake every parked waiter.
+                mailbox_close(mb);
+                assert!(r0.take_ready(), "close must wake waiter 0");
+                assert!(r1.take_ready(), "close must wake waiter 1");
+                assert!(r2.take_ready(), "close must wake waiter 2");
+
+                drop((w0, w1, w2));
+                hew_msg_node_free(hew_mailbox_try_recv(mb));
                 hew_mailbox_free(mb);
             }
         }

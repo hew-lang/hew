@@ -1283,7 +1283,7 @@ impl Checker {
                     let [(then_ty, then_exit), (else_ty, else_exit)] = self.check_two_way_join(
                         &entry,
                         BranchBody::Block(then_block),
-                        false,
+                        None,
                         else_body,
                         expected,
                     );
@@ -1304,12 +1304,13 @@ impl Checker {
                 body,
                 else_body,
             } => {
+                let cursors = self.generator_cursor_depth();
                 let entry = self.check_condition(conditions, span);
                 if let Some(else_expr) = else_body {
                     let [(then_ty, then_exit), (else_ty, else_exit)] = self.check_two_way_join(
                         &entry,
                         BranchBody::Block(body),
-                        true,
+                        Some(cursors),
                         BranchBody::Expr(else_expr),
                         expected,
                     );
@@ -1321,6 +1322,7 @@ impl Checker {
                         ownership: self.env.ownership_snapshot(),
                         diverges: Self::arm_skips_join(&then_ty),
                     };
+                    self.truncate_generator_cursors(cursors);
                     self.pop_scope_with_cleanup();
                     self.join_fall_through(&entry, then_exit, span);
                     Ty::Unit
@@ -2244,12 +2246,14 @@ impl Checker {
                 body,
                 else_body,
             } => {
+                let cursors = self.generator_cursor_depth();
                 let entry = self.check_condition(conditions, span);
                 let then_ty = self.check_block(body, None);
                 let then_exit = BranchArmExit {
                     ownership: self.env.ownership_snapshot(),
                     diverges: Self::arm_skips_join(&then_ty),
                 };
+                self.truncate_generator_cursors(cursors);
                 self.pop_scope_with_cleanup();
                 if let Some(else_expr) = else_body {
                     self.env.restore_ownership(&entry);
@@ -2409,6 +2413,7 @@ impl Checker {
                 );
                 // The loop leaves where the condition fails, before its
                 // pattern takes the scrutinee.
+                let cursors = self.generator_cursor_depth();
                 let failure = self.check_condition(conditions, span);
                 let success = self.env.ownership_snapshot();
                 self.env.restore_ownership(&failure);
@@ -2424,6 +2429,7 @@ impl Checker {
                 if label.is_some() {
                     self.loop_labels.pop();
                 }
+                self.truncate_generator_cursors(cursors);
                 self.pop_scope_with_cleanup();
             }
             Stmt::Break { label } => {
@@ -2504,7 +2510,9 @@ impl Checker {
                 let pattern_entry = fall_through.clone();
                 let selected_pattern = self.env.ownership_snapshot();
                 self.env.restore_ownership(&fall_through);
+                let guard_held = self.enter_generator_cursor(&scrutinee.1);
                 let guard_ty = self.check_against(guard, gs, &Ty::Bool);
+                self.exit_generator_cursor_if(guard_held);
                 guard_diverges = Self::arm_skips_join(&guard_ty);
                 if guard_diverges {
                     self.env.restore_ownership(&fall_through);
@@ -2515,7 +2523,15 @@ impl Checker {
                 }
             }
 
+            let cursors = self.generator_cursor_depth();
+            self.enter_generator_pattern_discards(
+                &arm.pattern,
+                scrutinee_ty,
+                scrutinee,
+                scrutinee_loan,
+            );
             let arm_ty = self.synthesize(&arm.body.0, &arm.body.1);
+            self.truncate_generator_cursors(cursors);
             arm_exits.push(BranchArmExit {
                 ownership: self.env.ownership_snapshot(),
                 diverges: guard_diverges || Self::arm_skips_join(&arm_ty),

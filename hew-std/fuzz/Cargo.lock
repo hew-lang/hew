@@ -1006,6 +1006,7 @@ dependencies = [
  "quinn",
  "rcgen",
  "regex",
+ "regex-automata",
  "reqwest",
  "rmp-serde",
  "rustls",

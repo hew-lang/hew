@@ -179,6 +179,7 @@ fn effect_parameters(
             });
         }
     }
+    add_default_transfers(graph, &mut users);
     propagate_parameter_demands(checker, &mut parameters, &users);
     let mut pending: Vec<_> = values.iter().cloned().collect();
     while let Some(body) = pending.pop() {
@@ -189,6 +190,24 @@ fn effect_parameters(
         }
     }
     (parameters, values)
+}
+
+/// A default forwards the receiver and trait arguments to its source
+/// body. Method parameters retain their original identities.
+fn add_default_transfers(
+    graph: &EffectGraph,
+    users: &mut HashMap<EffectBody, Vec<ParameterTransfer>>,
+) {
+    for (owner, (body, actuals)) in &graph.defaults {
+        users
+            .entry(body.clone())
+            .or_default()
+            .push(ParameterTransfer {
+                owner: owner.clone(),
+                actuals: actuals.clone(),
+                inherited: true,
+            });
+    }
 }
 
 fn call_parameter_transfer(
@@ -400,7 +419,7 @@ struct Instance {
 
 #[derive(Clone, Default)]
 struct Node {
-    users: Vec<(usize, String)>,
+    users: Vec<(usize, Option<String>)>,
     witness: Option<String>,
     parent: Option<usize>,
     expanding: bool,
@@ -409,7 +428,7 @@ struct Node {
 #[derive(Clone, Default)]
 struct Dependencies {
     intrinsic: Option<String>,
-    bodies: Vec<(Instance, String)>,
+    bodies: Vec<(Instance, Option<String>)>,
 }
 
 /// Most contracts need one witness for the body. Interceptors need one
@@ -446,7 +465,11 @@ impl Dependencies {
     }
 
     fn body(&mut self, instance: Instance, witness: &str) {
-        self.bodies.push((instance, witness.to_string()));
+        self.bodies.push((instance, Some(witness.to_string())));
+    }
+
+    fn forward_body(&mut self, instance: Instance) {
+        self.bodies.push((instance, None));
     }
 }
 
@@ -775,14 +798,17 @@ impl<'a> EffectSolver<'a> {
             for (dependency, witness) in dependencies.bodies {
                 let dependency = self.intern_dependency(dependency, Some(id));
                 self.nodes[dependency].users.push((id, witness.clone()));
-                if self.nodes[dependency].witness.is_some() {
-                    self.mark(id, witness);
+                if let Some(dep_witness) = self.nodes[dependency].witness.clone() {
+                    self.mark(id, witness.unwrap_or(dep_witness));
                 }
             }
         }
         while let Some(id) = self.changed.pop_front() {
+            let Some(dep_witness) = self.nodes[id].witness.clone() else {
+                continue;
+            };
             for (user, witness) in self.nodes[id].users.clone() {
-                self.mark(user, witness);
+                self.mark(user, witness.unwrap_or_else(|| dep_witness.clone()));
             }
         }
     }
@@ -906,8 +932,12 @@ impl<'a> EffectSolver<'a> {
             .collect();
         self.solve();
         dependencies.intrinsic.or_else(|| {
-            ids.into_iter()
-                .find_map(|(id, witness)| self.nodes[id].witness.is_some().then_some(witness))
+            ids.into_iter().find_map(|(id, witness)| {
+                self.nodes[id]
+                    .witness
+                    .as_ref()
+                    .map(|dep_witness| witness.unwrap_or_else(|| dep_witness.clone()))
+            })
         })
     }
 
@@ -1085,6 +1115,18 @@ impl<'a> EffectSolver<'a> {
                     sink.at(None),
                 );
             }
+            return;
+        }
+        if let Some((source, substitutions)) = self.graph.defaults.get(&instance.body) {
+            let mut applied = actuals.clone();
+            applied.extend(
+                substitutions.iter().map(|(parameter, ty)| {
+                    (*parameter, ty.substitute_type_params_parallel(&actuals))
+                }),
+            );
+            let mut body = Self::instance(source, &applied, instance.unknown, instance.scope);
+            body.values = instance.values;
+            sink.at(None).forward_body(body);
             return;
         }
         if let Some(sites) = self.graph.bodies.get(&instance.body) {

@@ -80,13 +80,62 @@ mod pin_state;
 #[cfg(feature = "read_slot")]
 #[path = "../../../hew-runtime/src/read_slot.rs"]
 mod read_slot;
-#[cfg(any(
-    feature = "cancellation_delivery",
-    feature = "await_race",
-    feature = "read_slot"
+#[cfg(all(
+    not(kani),
+    any(
+        feature = "cancellation_delivery",
+        feature = "await_race",
+        feature = "read_slot"
+    )
 ))]
 #[path = "../../../hew-runtime/src/recycle.rs"]
 mod recycle;
+#[cfg(all(kani, feature = "read_slot"))]
+mod recycle {
+    // Kani 0.68.0 panics when lowering `std::panicking::catch_unwind` pulled in
+    // by `thread_local!` drop glue (`BoxCache::drop` / `ArcCache::drop`).
+    // `recycle.rs` documents that every recycled block keeps the exact `Box<T>`
+    // or `Arc<T>` layout and may always fall back directly to the allocator;
+    // this drop-free host stand-in keeps `cancel_token.rs` on that exact
+    // allocator contract under Kani.
+    use std::marker::PhantomData;
+    use std::sync::Arc;
+    use std::thread::LocalKey;
+
+    pub(crate) struct BoxCache<T: 'static>(PhantomData<T>);
+
+    impl<T: 'static> BoxCache<T> {
+        pub(crate) const fn new() -> Self {
+            Self(PhantomData)
+        }
+    }
+
+    pub(crate) struct ArcCache<T: 'static>(PhantomData<T>);
+
+    impl<T: 'static> ArcCache<T> {
+        pub(crate) const fn new() -> Self {
+            Self(PhantomData)
+        }
+    }
+
+    pub(crate) fn boxed<T: 'static>(_: &'static LocalKey<BoxCache<T>>, value: T) -> *mut T {
+        Box::into_raw(Box::new(value))
+    }
+
+    pub(crate) unsafe fn free_boxed<T: 'static>(_: &'static LocalKey<BoxCache<T>>, ptr: *mut T) {
+        if !ptr.is_null() {
+            drop(unsafe { Box::from_raw(ptr) });
+        }
+    }
+
+    pub(crate) fn arc<T: 'static>(_: &'static LocalKey<ArcCache<T>>, value: T) -> Arc<T> {
+        Arc::new(value)
+    }
+
+    pub(crate) fn release_arc<T: 'static>(_: &'static LocalKey<ArcCache<T>>, arc: Arc<T>) {
+        drop(arc);
+    }
+}
 #[cfg(feature = "semaphore")]
 #[path = "../../../hew-runtime/src/semaphore.rs"]
 mod semaphore;

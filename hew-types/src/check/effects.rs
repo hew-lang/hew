@@ -61,11 +61,10 @@ impl EffectMemo {
                 .any(|id| self.obligation_contexts.contains(id))
             && graph.calls.keys().all(|site| {
                 self.calls.contains_key(site)
-                    || !matches!(
-                        checker.effect_call_target(site),
-                        Some(CallTarget::User(id) | CallTarget::ImplMethod(id))
-                            if self.obligation_contexts.contains(id)
-                    )
+                    || !self
+                        .obligation_contexts
+                        .iter()
+                        .any(|id| checker.effect_target_candidate(site, *id))
             })
     }
 
@@ -312,6 +311,8 @@ enum ObligationSlot {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct EffectGraph {
+    /// The checked trait body and its substitutions for each materialized default.
+    pub(super) defaults: HashMap<EffectBody, (EffectBody, HashMap<crate::ParamHead, Ty>)>,
     /// Generic value construction is an instantiation, but does not
     /// execute the body or contribute its effect to the enclosing code.
     pub(super) value_uses: HashMap<SpanKey, crate::DefId>,
@@ -870,6 +871,77 @@ impl Checker {
                     .is_some_and(|owner| self.arithmetic_trait(owner))
                     || (matches!(method, "encode" | "decode")
                         && self.defs.lookup_path("std.stream.Codec") == Some(trait_id))
+            }
+        }
+    }
+
+    /// The trait owns the checked body. Link each selected implementation
+    /// to it with the receiver and trait arguments of that implementation.
+    pub(super) fn record_default_effect(
+        &mut self,
+        declaration: crate::DefId,
+        slot: crate::DefId,
+        receiver: &Ty,
+        trait_ref: &super::TraitRef,
+    ) {
+        let mut substitutions = HashMap::from([(
+            crate::ParamHead::receiver(trait_ref.trait_id),
+            receiver.clone(),
+        )]);
+        if let Some(info) = self.trait_info(trait_ref.trait_id) {
+            substitutions.extend(
+                info.type_params
+                    .iter()
+                    .copied()
+                    .zip(trait_ref.args.iter().cloned()),
+            );
+        }
+        let body = EffectBody::Declaration(declaration);
+        self.effect_graph.bodies.entry(body.clone()).or_default();
+        self.effect_graph
+            .defaults
+            .insert(body, (EffectBody::Declaration(slot), substitutions));
+    }
+
+    /// Materialized trait defaults share their source slot's checked body, so
+    /// their formal parameter identities and return provenance mirror the slot.
+    pub(super) fn inherit_default_callable_formals(&mut self) {
+        let mappings: Vec<(EffectBody, EffectBody)> = self
+            .effect_graph
+            .defaults
+            .iter()
+            .map(|(declaration, (slot, _))| (declaration.clone(), slot.clone()))
+            .collect();
+        for (declaration, slot) in mappings {
+            if let Some(formals) = self.callable_formals.get(&slot).cloned() {
+                self.callable_formals
+                    .entry(declaration.clone())
+                    .or_insert(formals);
+            }
+            if let Some(returns) = self.callable_return_candidates.get(&slot).cloned() {
+                self.callable_return_candidates
+                    .entry(declaration.clone())
+                    .or_insert(returns);
+            }
+            if let Some(outputs) = self.callable_receiver_outputs.get(&slot).cloned() {
+                self.callable_receiver_outputs
+                    .entry(declaration.clone())
+                    .or_insert(outputs);
+            }
+            if let (EffectBody::Declaration(decl_id), EffectBody::Declaration(slot_id)) =
+                (&declaration, &slot)
+            {
+                if let Some(member) = self
+                    .callback_lifetimes
+                    .iterator_members
+                    .get(slot_id)
+                    .copied()
+                {
+                    self.callback_lifetimes
+                        .iterator_members
+                        .entry(*decl_id)
+                        .or_insert(member);
+                }
             }
         }
     }

@@ -189,7 +189,7 @@ impl ServiceOp {
             }
             Self::Publish => {
                 ServiceHandleKind::Publication.matches(success)
-                    && failure.is_builtin(crate::BuiltinType::RegisterError)
+                    && failure.is_builtin(crate::BuiltinType::PublishError)
             }
             Self::Export | Self::Receive => {
                 (if self == Self::Receive {

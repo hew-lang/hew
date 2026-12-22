@@ -109,6 +109,13 @@ pub fn format_source(source: &str, program: &Program) -> String {
     format_source_with_tokens(source, program, &tokens, crlf)
 }
 
+fn is_doc_comment(token: &hew_lexer::Token<'_>) -> bool {
+    matches!(
+        token,
+        hew_lexer::Token::DocComment(_) | hew_lexer::Token::InnerDocComment(_)
+    )
+}
+
 fn format_source_with_tokens(
     source: &str,
     program: &Program,
@@ -118,7 +125,14 @@ fn format_source_with_tokens(
     // Doc comments travel with the other comments, so they keep their place
     // among attributes and declarations exactly as written.
     let comments = extract_comments_from_tokens(source, tokens, true);
-    let mut f = Formatter::with_tokens(source, tokens, comments);
+    // The lexer yields doc comments as tokens. Here they are comments only, so
+    // a lookup for the token at or after a position never lands on one.
+    let tokens: Vec<_> = tokens
+        .iter()
+        .filter(|(token, _)| !is_doc_comment(token))
+        .cloned()
+        .collect();
+    let mut f = Formatter::with_tokens(source, &tokens, comments);
     f.format_program(program);
     f.flush_comments_before(usize::MAX);
     with_line_endings(f.output, crlf)
@@ -247,7 +261,7 @@ struct Formatter<'a> {
     show_contexts: bool,
     indent: usize,
     source: &'a str,
-    /// The source's tokens, from the lexer that also yields its comments.
+    /// The source's tokens without its doc comments, which are in `comments`.
     tokens: &'a [(hew_lexer::Token<'a>, Range<usize>)],
     /// For each opening bracket token, the index of its closing token.
     closers: std::collections::HashMap<usize, usize>,
@@ -847,8 +861,7 @@ impl<'a> Formatter<'a> {
                 self.comma_sep(&fields, write_field);
                 self.write(", ");
                 self.flush_inline_comments(dots);
-                self.write("..");
-                self.format_expr(base);
+                self.format_record_base(base);
                 let after = self.token_at_or_after(base.1.end);
                 if matches!(self.tokens.get(after), Some((hew_lexer::Token::Comma, _))) {
                     self.write(",");
@@ -865,8 +878,7 @@ impl<'a> Formatter<'a> {
             Some((true, dots)) => {
                 self.flush_inline_comments(dots);
                 self.write_base_space();
-                self.write("..");
-                self.format_expr(base);
+                self.format_record_base(base);
                 self.flush_comments_before_token_after(base.1.end);
             }
             Some((false, dots)) => {
@@ -875,8 +887,7 @@ impl<'a> Formatter<'a> {
             }
             None => {
                 self.write_base_space();
-                self.write("..");
-                self.format_expr(base);
+                self.format_record_base(base);
                 self.flush_comments_before_token_after(base.1.end);
             }
         }
@@ -894,6 +905,17 @@ impl<'a> Formatter<'a> {
         // After a line comment the `}` starts its continuation line.
         let line_start = self.output.trim_end_matches(' ').ends_with('\n');
         self.write(if line_start { "}" } else { " }" });
+    }
+
+    /// Write `..base`. A base that itself starts with a dot (`.Variant`) keeps
+    /// a space after the `..`, since `...` is a different token.
+    fn format_record_base(&mut self, base: &Spanned<Expr>) {
+        self.write("..");
+        let start = self.output.len();
+        self.format_expr(base);
+        if self.output[start..].starts_with('.') {
+            self.output.insert(start, ' ');
+        }
     }
 
     fn write_base_space(&mut self) {
@@ -924,8 +946,7 @@ impl<'a> Formatter<'a> {
         let (next_comment, cursor) = (self.next_comment, self.prev_source_pos);
         self.next_comment = 0;
         self.prev_source_pos = dots;
-        self.write("..");
-        self.format_expr(base);
+        self.format_record_base(base);
         self.flush_inline_comments(end);
         self.comments = rest;
         self.next_comment = next_comment;
@@ -1231,7 +1252,8 @@ impl<'a> Formatter<'a> {
     /// or after `pos`: those between a receiver and its `.member`.
     fn flush_comments_before_token_after(&mut self, pos: usize) {
         if let Some(rest) = self.source.get(pos..) {
-            if let Some((_, span)) = hew_lexer::Lexer::new(rest).next() {
+            let mut tokens = hew_lexer::Lexer::new(rest);
+            if let Some((_, span)) = tokens.find(|(token, _)| !is_doc_comment(token)) {
                 self.flush_inline_comments(pos + span.start);
             }
         }
@@ -1564,12 +1586,6 @@ impl<'a> Formatter<'a> {
                 let token_end = self.tokens[token_start..]
                     .iter()
                     .take_while(|(_, span)| span.start < span_end)
-                    .filter(|(token, _)| {
-                        !matches!(
-                            token,
-                            hew_lexer::Token::DocComment(_) | hew_lexer::Token::InnerDocComment(_)
-                        )
-                    })
                     .last()
                     .map_or(span_start, |(_, span)| span.end);
                 if let Some(source) = self.source.get(span_start..token_end) {
@@ -3067,12 +3083,7 @@ impl<'a> Formatter<'a> {
     /// attributes and its first keyword.
     fn flush_after_attributes(&mut self, attrs: &[Attribute]) {
         if let Some(end) = attrs.iter().map(|a| a.span.end).max() {
-            let keyword = self.find_token(end, self.source.len(), |t| {
-                !matches!(
-                    t,
-                    hew_lexer::Token::DocComment(_) | hew_lexer::Token::InnerDocComment(_)
-                )
-            });
+            let keyword = self.find_token(end, self.source.len(), |_| true);
             if let Some(start) = keyword {
                 self.flush_comments_before(start);
             }
@@ -3216,6 +3227,36 @@ impl<'a> Formatter<'a> {
         self.newline();
     }
 
+    /// Write the clause of `supervisor App(config: T)`. The declaration does
+    /// not record an empty one, so that is found in the source.
+    fn format_supervisor_config(
+        &mut self,
+        decl: &SupervisorDecl,
+        span_start: usize,
+        span_end: usize,
+    ) {
+        if !decl.params.is_empty() {
+            self.write("(");
+            self.format_params(&decl.params);
+            self.write(")");
+        } else if let Some(bounds) = self
+            .find_token(span_start, span_end, |t| {
+                matches!(t, hew_lexer::Token::Supervisor)
+            })
+            .and_then(|keyword| self.params_list(keyword))
+        {
+            self.delimited_list(
+                "(",
+                ")",
+                &decl.params,
+                Some(bounds),
+                true,
+                true,
+                Self::format_param,
+            );
+        }
+    }
+
     fn format_supervisor(&mut self, decl: &SupervisorDecl, span_start: usize, span_end: usize) {
         enum Member<'a> {
             Strategy,
@@ -3231,14 +3272,7 @@ impl<'a> Formatter<'a> {
         if !decl.type_params.is_empty() {
             self.format_opt_type_params(Some(&decl.type_params));
         }
-        // Emit the config-param clause when present: `supervisor App(config: T)`.
-        // Without this, `hew fmt` silently drops the param and breaks all
-        // config.field references in the body — a fail-open on the dev-tool surface.
-        if !decl.params.is_empty() {
-            self.write("(");
-            self.format_params(&decl.params);
-            self.write(")");
-        }
+        self.format_supervisor_config(decl, span_start, span_end);
         self.write(" {\n");
         self.indent += 1;
 
@@ -3391,7 +3425,7 @@ impl<'a> Formatter<'a> {
             });
             self.write(">");
         }
-        if spec.count.is_some() && spec.args.is_empty() {
+        if spec.has_template && spec.args.is_empty() {
             self.write(" {}");
         } else if !spec.args.is_empty() {
             self.format_record_literal_body(&spec.args, &spec.arg_labels, None, None);
@@ -4172,6 +4206,7 @@ impl<'a> Formatter<'a> {
                 target,
                 fields,
                 base,
+                ..
             } => {
                 Self::can_format_expr_inline(&target.0)
                     && fields
@@ -5107,15 +5142,13 @@ impl<'a> Formatter<'a> {
             Expr::RecordInitSuffix {
                 target,
                 fields,
+                field_labels,
                 base,
             } => {
                 self.format_receiver(target);
-                // The suffix form keeps no labels, so a shorthand field
-                // prints in its explicit spelling. The form is refused at HIR
-                // lowering (`qualified-record-init`).
                 self.format_record_literal_body(
                     fields,
-                    &[],
+                    field_labels,
                     base.as_deref(),
                     self.trailing_list(&expr.1, "}"),
                 );
@@ -6380,12 +6413,7 @@ pub(crate) fn extract_comments_from_tokens(
     let mut gap_start = 0;
     for (token, span) in tokens {
         trivia_comments(source, gap_start, span.start, &mut comments);
-        if include_doc_comments
-            && matches!(
-                token,
-                hew_lexer::Token::DocComment(_) | hew_lexer::Token::InnerDocComment(_)
-            )
-        {
+        if include_doc_comments && is_doc_comment(token) {
             let text = source[span.start..span.end].trim_end_matches('\r');
             comments.push(Comment {
                 text: text.to_string(),

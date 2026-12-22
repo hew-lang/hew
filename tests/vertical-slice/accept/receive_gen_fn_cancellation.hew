@@ -19,7 +19,8 @@ actor Ticker {
 fn main() {
     let t = spawn Ticker;
     var count: i64 = 0;
-    for v in t.stream() {
+    for item_result in t.stream() {
+        let v = item_result.expect("actor stream item");
         println(f"{v}");
         count = count + 1;
         if count >= 3 {

@@ -750,19 +750,13 @@ impl LowerCtx<'_> {
         state_fields: &[HirField],
         declaration: hew_types::DefId,
     ) -> HirActorReceiveFn {
-        let failing_stream =
-            rf.is_generator && self.failing_generators.contains(&self.mk_key(&rf.span));
-        let return_ty = if failing_stream {
+        let return_ty = if rf.is_generator {
             self.fn_sigs
                 .get(&declaration)
                 .and_then(|sig| sig.return_type.as_stream())
                 .and_then(|item| ResolvedTy::from_ty(item).ok())
                 .unwrap_or_else(|| {
-                    self.missing_checked_fact(
-                        rf.span.clone(),
-                        "failing stream item",
-                        "actor-stream",
-                    );
+                    self.missing_checked_fact(rf.span.clone(), "actor stream item", "actor-stream");
                     ResolvedTy::Unit
                 })
         } else {
@@ -774,9 +768,9 @@ impl LowerCtx<'_> {
             // A producer is an exclusive actor turn. Its body uses the same
             // live state bindings as an ordinary receive; yields send through
             // the turn's sink instead of constructing a capture environment.
-            let failing =
-                failing_stream.then(|| super::recovery::FailingGenerator::Actor(return_ty.clone()));
-            let previous = std::mem::replace(&mut self.failing_generator_item, failing);
+            let previous = self
+                .failing_generator_item
+                .replace(super::recovery::FailingGenerator::Actor(return_ty.clone()));
             self.generator_yield_tys.push(return_ty.clone());
             let lowered = self.lower_actor_body(
                 state_fields,

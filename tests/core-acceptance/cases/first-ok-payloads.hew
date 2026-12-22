@@ -1,0 +1,51 @@
+import std.concurrency;
+
+actor Worker {
+    let base: i64;
+    init() {}
+    receive fn add(delta: i64) -> i64 {
+        self.base + delta
+    }
+}
+
+fn double_value(n: i64) -> i64 {
+    n * 2
+}
+
+fn main() {
+    let vec_calls: Vec<fn[send, suspends]() -> Result<Vec<string>, string>> = [
+        || .Err("retry"),
+        || .Ok(["alpha".to_upper(), "beta".to_upper()]),
+    ];
+    match concurrency.first_ok(vec_calls) {
+        .Ok(items) => {
+            assert(items.len() == 2);
+            println(f"vec:{items[0]},{items[1]}");
+        }
+        .Err(_) => panic("vec first_ok failed"),
+    }
+
+    let worker = spawn Worker { base: 40 };
+    let actor_calls: Vec<fn[send, suspends]() -> Result<Worker, string>> = [
+        || .Err("unavailable"),
+        move || .Ok(worker),
+    ];
+    match concurrency.first_ok(actor_calls) {
+        .Ok(handle) => {
+            let reply = handle.add(2).expect("worker reply");
+            println(f"actor:{reply}");
+            stop(handle);
+            stopped(handle);
+        }
+        .Err(_) => panic("actor first_ok failed"),
+    }
+
+    let fn_calls: Vec<fn[send, suspends]() -> Result<fn[send](i64) -> i64, string>> = [
+        || .Err("fallback"),
+        || .Ok(double_value),
+    ];
+    match concurrency.first_ok(fn_calls) {
+        .Ok(func) => println(f"callable:{func(21)}"),
+        .Err(_) => panic("callable first_ok failed"),
+    }
+}

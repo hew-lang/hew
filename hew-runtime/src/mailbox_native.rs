@@ -28,10 +28,8 @@ impl CapacityWake {
                 }
                 // Each retry registers under the current actor pin before admission.
                 // A stable role may now select a different incarnation and mailbox.
-                let mut registration = Box::new(super::CapacityRegistration {
-                    waker: Arc::new(waker.clone()),
-                    charged: None,
-                });
+                let mut registration =
+                    Box::new(super::CapacityRegistration::new(Arc::new(waker.clone())));
                 let outcome = admit(Some(&mut registration));
                 *self = Self::Registered(registration);
                 outcome

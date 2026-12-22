@@ -303,6 +303,7 @@ fn esc_visit_expr_inner(
             target,
             fields,
             base,
+            ..
         } => {
             esc_visit_expr(&target.0, name, in_fork, acc, false);
             for (_, (value, _)) in fields {

@@ -22,17 +22,17 @@ actor Producer {
 }
 
 #[test]
-fn interceptor_stream_refusal_faults_the_reader_without_crashing_the_actor() {
+fn interceptor_stream_refusal_reaches_the_reader_without_crashing_the_actor() {
     let producer = spawn Producer;
     let denied = producer.blocked("owned refused stream request");
-    let failed = scope {
-        denied.recv();
-        false
-    } handle failure { true };
-    assert(failed);
+    match denied.recv() {
+        .Some(.Err(.Refused)) => {}
+        _ => panic("expected refusal"),
+    }
+    assert(denied.recv().is_none());
     assert(producer.alive().expect("refusal leaves producer alive"));
     let next = producer.accepted();
-    assert(next.recv().expect("fresh stream item") == "next delivery");
+    assert(next.recv().expect("fresh stream item").expect("item") == "next delivery");
     assert(next.recv().is_none());
     stop(producer);
     stopped(producer);
@@ -68,13 +68,12 @@ fn interceptor_fault_after_stream_handler_cannot_become_clean_eof() {
     let group = spawn Group;
     let producer = group.producer;
     let input = producer.items("owned buffered item");
-    let failed = scope {
-        for text in input {
-            assert(text == "owned buffered item");
-        }
-        false
-    } handle failure { true };
-    assert(failed);
+    assert(input.recv().expect("first").expect("item") == "owned buffered item");
+    match input.recv() {
+        .Some(.Err(.Trapped(_))) => {}
+        _ => panic("expected interceptor fault"),
+    }
+    assert(input.recv().is_none());
     restarted(producer);
     stop(group);
     stopped(group);

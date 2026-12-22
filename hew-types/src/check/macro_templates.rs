@@ -961,6 +961,7 @@ impl TemplateNames<'_> {
                 target,
                 fields,
                 base,
+                ..
             } => {
                 self.expr(target)?;
                 for (_, value) in fields {

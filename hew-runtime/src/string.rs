@@ -232,8 +232,14 @@ pub unsafe extern "C" fn hew_string_concat(
 ) -> *mut HewString {
     // SAFETY: both arguments satisfy the managed-handle contract.
     let result = unsafe { hew_cabi::string::string_concat(a, b) };
-    if crate::observe::observe_hot_tier_enabled() {
-        // SAFETY: the fresh result is live, including the null empty string.
+    // Retaining an existing exact/immortal operand performs no UTF-8 payload
+    // copy; charge copied bytes only when a new allocation was populated.
+    if crate::observe::observe_hot_tier_enabled()
+        && !result.is_null()
+        && result.cast_const() != a
+        && result.cast_const() != b
+    {
+        // SAFETY: the freshly allocated result is live.
         crate::observe::record_string_copy(
             unsafe { hew_cabi::string::string_as_bytes(result) }.len(),
         );
@@ -752,6 +758,28 @@ pub unsafe extern "C" fn hew_string_get(s: *const HewString, idx: i64) -> i32 {
     unsafe { string_scalar_at(s, idx) }.map_or(-1, |ch| ch as i32)
 }
 
+/// Record UTF-8 bytes copied by appending `added` bytes to `value`, including
+/// the existing prefix whenever storage must grow or detach.
+///
+/// # Safety
+/// `value` must be null or a live managed string handle.
+unsafe fn record_string_append_copy(value: *const HewString, added: usize) {
+    if added != 0 && crate::observe::observe_hot_tier_enabled() {
+        // SAFETY: `value` is null or a live managed handle.
+        let (capacity, unique) = unsafe { hew_cabi::string::string_append_plan(value, added) }
+            .unwrap_or_else(|| std::process::abort());
+        // SAFETY: `value` is null or a live managed handle.
+        let prefix =
+            if !unique || capacity != unsafe { hew_cabi::string::string_payload_capacity(value) } {
+                // SAFETY: `value` is null or a live managed handle.
+                unsafe { hew_cabi::string::string_as_bytes(value) }.len()
+            } else {
+                0
+            };
+        crate::observe::record_string_copy(prefix + added);
+    }
+}
+
 /// Append a borrowed suffix, consuming and returning the receiver owner.
 ///
 /// # Safety
@@ -762,7 +790,11 @@ pub unsafe extern "C" fn hew_string_append(
     suffix: *const HewString,
 ) -> *mut HewString {
     // SAFETY: the caller transfers the receiver and borrows the suffix.
-    unsafe { string_append(s, suffix) }
+    unsafe {
+        let added = hew_cabi::string::string_as_bytes(suffix).len();
+        record_string_append_copy(s, added);
+        string_append(s, suffix)
+    }
 }
 
 /// Append a Unicode scalar, consuming and returning the receiver owner.
@@ -773,7 +805,10 @@ pub unsafe extern "C" fn hew_string_append(
 pub unsafe extern "C" fn hew_string_push(s: *mut HewString, scalar: u32) -> *mut HewString {
     let scalar = char::from_u32(scalar).unwrap_or_else(|| std::process::abort());
     // SAFETY: the caller transfers the receiver owner.
-    unsafe { string_push(s, scalar) }
+    unsafe {
+        record_string_append_copy(s, scalar.len_utf8());
+        string_push(s, scalar)
+    }
 }
 
 unsafe fn prepare_string_append(
@@ -829,17 +864,7 @@ pub unsafe extern "C" fn hew_string_append_checked(
                 return core::ptr::null_mut();
             }
         };
-        if added != 0 && crate::observe::observe_hot_tier_enabled() {
-            let (capacity, unique) = hew_cabi::string::string_append_plan(value, added)
-                .unwrap_or_else(|| std::process::abort());
-            let prefix = if !unique || capacity != hew_cabi::string::string_payload_capacity(value)
-            {
-                hew_cabi::string::string_as_bytes(value).len()
-            } else {
-                0
-            };
-            crate::observe::record_string_copy(prefix + added);
-        }
+        record_string_append_copy(value, added);
         let result = string_append(value, suffix);
         if let Some(permit) = permit {
             permit.commit(result as usize);
@@ -882,6 +907,7 @@ unsafe fn append_text_checked(
                 return core::ptr::null_mut();
             }
         };
+        record_string_append_copy(value, text.len());
         let result = hew_cabi::string::string_append_str(value, text);
         if let Some(permit) = permit {
             permit.commit(result as usize);

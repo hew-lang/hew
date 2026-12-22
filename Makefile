@@ -404,6 +404,12 @@ NEXTEST_PARTITION ?=
 NEXTEST_PARTITION_MODE ?= hash
 NEXTEST_WORKSPACE_EXCLUDE ?=
 NEXTEST_WORKSPACE_SELECTION_ARGS := --workspace --exclude hew-cabi $(foreach package,$(NEXTEST_WORKSPACE_EXCLUDE),--exclude $(package)) --profile ci
+# Reuse the test executables after CI installs the shared compiler and SDK.
+# Cargo selection flags apply only when building the binaries.
+NEXTEST_BINARIES = $(CARGO_TARGET_ROOT)/nextest-binaries.json
+ifdef NEXTEST_USE_BINARIES
+NEXTEST_WORKSPACE_SELECTION_ARGS = --profile ci --binaries-metadata "$(NEXTEST_BINARIES)"
+endif
 NEXTEST_WORKSPACE_ARGS := $(NEXTEST_WORKSPACE_SELECTION_ARGS) --no-fail-fast
 NEXTEST_FULL_INVENTORY = $(CARGO_TARGET_ROOT)/nextest-full-inventory.json
 NEXTEST_SELECTED_INVENTORY = $(CARGO_TARGET_ROOT)/nextest-selected-inventory.json
@@ -557,7 +563,7 @@ xtask-tool:
 # Build the native artifacts required for `hew build` from a source checkout:
 # the driver plus hew-lib's staticlib in the same Cargo profile.
 shared-host-debug:
-	cargo build -p hew-runtime -p hew-lib -p hew-cli $(CARGO_TARGET_FLAG)
+	cargo build -p hew-runtime -p hew-lib -p hew-cli $(CARGO_TARGET_FLAG) $(HOST_BUILD_ARGS)
 
 .PHONY: test-live-native
 test-live-native: hew-native ## Test: load native generations sharing one runtime
@@ -995,19 +1001,24 @@ sandbox-vm-test: sandbox-vm-deps
 	npm --prefix hew-sandbox-vm run build
 	HEW_NATIVE_BIN="$(HEW_NATIVE_BIN)" node --test $(SANDBOX_VM_TEST_ARGS) hew-sandbox-vm/test/*.test.mjs
 
-# The browser host for compiled programs: unit tests, then every `wasi`
-# acceptance case as a side module in real browsers.
+# The browser host for compiled programs: unit tests (run in `preflight`),
+# then every `wasi` acceptance case as a side module in real browsers
+# (opt-in locally because Playwright browsers are not installed by dev-setup.sh;
+# CI runs `wasm-host-browser-test` in its dedicated `wasm-host` job).
 WASM_HOST_BROWSERS ?= chromium
 WASM_HOST_CASES_DIR := $(BUILD_DIR)/wasm-host-cases
-.PHONY: wasm-host-test wasm-host-browser-test
+WASM_HOST_NODE ?= node
+.PHONY: wasm-host-test wasm-host-cases wasm-host-browser-test
 wasm-host-test: ## Test: unit-test the browser host for compiled programs
 	node --test hew-wasm-host/test/*.test.mjs
 
-wasm-host-browser-test: hew-native wasm-runtime-debug $(XTASK_PREREQ) ## Test: run every wasi acceptance case as a side module in browsers
+wasm-host-cases: hew-native wasm-runtime-debug $(XTASK_PREREQ)
+	$(XTASK) wasm-host-cases --hew $(DEBUG_HEW) --out $(WASM_HOST_CASES_DIR) $(WASM_HOST_CASES_ARGS)
+
+wasm-host-browser-test: wasm-host-cases ## Test: run every wasi acceptance case as a side module in browsers (opt-in; needs Playwright)
 	npm --prefix hew-wasm-host ci --ignore-scripts
-	$(XTASK) wasm-host-cases --hew $(DEBUG_HEW) --out $(WASM_HOST_CASES_DIR)
 	@set -e; for browser in $(WASM_HOST_BROWSERS); do \
-		node hew-wasm-host/test/browser.mjs --runtime $(WASM_DEBUG_DIR)/hew_runtime.wasm \
+		$(WASM_HOST_NODE) hew-wasm-host/test/browser.mjs --runtime $(WASM_DEBUG_DIR)/hew_runtime.wasm \
 			--cases $(WASM_HOST_CASES_DIR)/cases.json --browser $$browser; \
 	done
 
@@ -1059,12 +1070,14 @@ wasi-actor-lifecycle-check: wasm-runtime hew-native wasi-actor-drain-check ## Te
 	$(TEST_RUN_ENV) cargo nextest run -p hew-cli --test wasi_run_e2e --no-tests fail -E 'test(/^wasi_manifest_shard_/) | test(/^(actor_|supervised_|stack_overflow_)/)'
 
 # Standard per-branch gate: validate workflow syntax locally, then run the lint
-# graph, tooling tests, compiler measurements and the three Make-owned Linux
-# test groups used by hosted CI. One Make graph lets shared prerequisites
-# build once instead of being replanned by recursive invocations. Hosted CI invokes the named groups directly:
-# actionlint cannot rescue a workflow that is too malformed to start.
+# graph, tooling tests, browser-host Node unit tests, compiler measurements and
+# the three Make-owned Linux test groups used by hosted CI. One Make graph lets
+# shared prerequisites build once instead of being replanned by recursive
+# invocations. Hosted CI invokes the named groups directly; `wasm-host-browser-test`
+# stays opt-in locally because Playwright Chromium/WebKit browsers are provisioned
+# only in CI's `wasm-host` job.
 .NOTPARALLEL: preflight
-preflight: actionlint lint test-tooling ci-shard-1 ci-shard-2 ci-shard-3 ## Develop: run unconditional local branch gates
+preflight: actionlint lint test-tooling wasm-host-test ci-shard-1 ci-shard-2 ci-shard-3 ## Develop: run unconditional local branch gates
 	@:
 
 .PHONY: ci-shard-1 ci-shard-2 ci-shard-3 test-tooling lint-rust lint-source
@@ -1400,6 +1413,17 @@ assemble-release: require-host-cargo-target release-host libhew-cross-release-li
 	@echo "build/ assembled (release)."
 
 # ── Tests ───────────────────────────────────────────────────────────────────
+
+.PHONY: nextest-binaries test-weighted
+nextest-binaries:
+	@mkdir -p "$(CARGO_TARGET_ROOT)"
+	$(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --list-type binaries-only --message-format json > "$(NEXTEST_BINARIES)"
+
+test-weighted:
+	@set -e; \
+		$(TEST_RUN_ENV) cargo nextest list --profile ci --binaries-metadata "$(NEXTEST_BINARIES)" --message-format json > "$(NEXTEST_FULL_INVENTORY)"; \
+		filter="$$($(PYTHON) scripts/ci-shards.py nextest "$(NEXTEST_SHARD)" "$(NEXTEST_FULL_INVENTORY)")"; \
+		$(MAKE) -o test-artifacts test NEXTEST_USE_BINARIES=1 NEXTEST_WORKSPACE_FILTER="$$filter"
 
 # Build the combined runtime+stdlib static lib, the native runtime staticlib,
 # and the WASM runtime before running the full workspace test suite.  Several

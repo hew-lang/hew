@@ -72,7 +72,7 @@ fn set_child_gets_set_slot_index_zero() {
 }
 
 supervisor Pool {
-    children worker: Worker {} count: 2;
+    children worker: Worker count: 2;
 }
 ",
     );
@@ -83,7 +83,7 @@ supervisor Pool {
     assert_eq!(worker.slot_index, 0, "set child slot index is 0");
 }
 
-/// A `children worker: Worker {} count: 3` declaration lowers the arity clause into
+/// A `children worker: Worker count: 3` declaration lowers the arity clause into
 /// `count` (the set size) and leaves `init_args` (the per-member init
 /// template) untouched. The discriminator carries the count expr so the
 /// checker and codegen can read it (verify-ast-carries-discriminator).
@@ -95,7 +95,7 @@ fn count_clause_lowers_into_count() {
 }
 
 supervisor Pool {
-    children worker: Worker {} count: 3;
+    children worker: Worker count: 3;
 }
 ",
     );

@@ -1,0 +1,11 @@
+[[case]]
+id = "supervisor-zero-key-count"
+intent = "A count starts four members without keys and a nowait handler accepts a call."
+source = "cases/supervisor-zero-key-count.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "4\n7\n"
+exit = 0

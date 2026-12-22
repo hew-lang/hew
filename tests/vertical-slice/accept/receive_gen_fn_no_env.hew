@@ -11,7 +11,8 @@ actor Emitter {
 
 fn main() {
     let e = spawn Emitter;
-    for v in e.ticks() {
+    for item_result in e.ticks() {
+        let v = item_result.expect("actor stream item");
         println(f"{v}");
     }
 }

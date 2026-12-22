@@ -506,6 +506,7 @@ fn run_selected<'a>(
 ) -> Vec<(&'a str, bool)> {
     let next = AtomicUsize::new(0);
     let verdicts = std::sync::Mutex::new(Vec::with_capacity(selected.len()));
+    let timings = std::env::var_os("HEW_ACCEPTANCE_TIMINGS").is_some();
     thread::scope(|scope| {
         for _ in 0..jobs.min(selected.len().max(1)) {
             scope.spawn(|| loop {
@@ -514,7 +515,17 @@ fn run_selected<'a>(
                     return;
                 };
                 let mut log = String::new();
+                let start = std::time::Instant::now();
                 let passed = runner.run_case(case, &mut log);
+                if timings {
+                    let _ = writeln!(
+                        log,
+                        "TIME {} {} {:.3}s",
+                        case.id,
+                        case.kind.label(),
+                        start.elapsed().as_secs_f64()
+                    );
+                }
                 // A request that ended the run reached this case too.
                 if requests::latest().is_some() {
                     return;
@@ -1853,11 +1864,12 @@ fn summarise(text: &str) -> String {
 /// Build every case that names the `wasi` engine as a side module at O0 and
 /// O2, and write the case list `hew-wasm-host/test/browser.mjs` runs.
 pub(crate) fn wasm_host_cases(args: &[String]) -> Result<()> {
-    let [hew_flag, hew, out_flag, out] = args else {
-        return Err("usage: xtask wasm-host-cases --hew HEW --out DIR".into());
+    const USAGE: &str = "usage: xtask wasm-host-cases --hew HEW --out DIR [--partition K/N]";
+    let [hew_flag, hew, out_flag, out, rest @ ..] = args else {
+        return Err(USAGE.into());
     };
     if hew_flag != "--hew" || out_flag != "--out" {
-        return Err("usage: xtask wasm-host-cases --hew HEW --out DIR".into());
+        return Err(USAGE.into());
     }
     let root = workspace_root()?;
     let out = Path::new(out);
@@ -1865,15 +1877,19 @@ pub(crate) fn wasm_host_cases(args: &[String]) -> Result<()> {
     let mut manifest = load_manifest(&root, &[])?;
     resolve_stdout_files(&mut manifest, &root)?;
     validate_manifest(&manifest, &root)?;
+    let cases = manifest
+        .cases
+        .iter()
+        .filter(|case| case.engines.contains(&Engine::Wasi))
+        .collect();
+    let cases = match rest {
+        [] => cases,
+        [flag, value] if flag == "--partition" => partition_cases(cases, parse_partition(value)?),
+        _ => return Err(USAGE.into()),
+    };
     let jobs: Vec<(&Case, &str)> = ["0", "2"]
         .into_iter()
-        .flat_map(|level| {
-            manifest
-                .cases
-                .iter()
-                .filter(|case| case.engines.contains(&Engine::Wasi))
-                .map(move |case| (case, level))
-        })
+        .flat_map(|level| cases.iter().map(move |&case| (case, level)))
         .collect();
 
     let next = AtomicUsize::new(0);

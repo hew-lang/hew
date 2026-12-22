@@ -2,6 +2,8 @@
 
 use core::cmp::Ordering;
 use core::fmt;
+use std::borrow::Cow;
+use std::sync::Arc;
 
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
@@ -51,6 +53,18 @@ impl Value {
         }
     }
 
+    /// The form in which keys compare. Only a collection can hold a map whose
+    /// entries need ordering, so a scalar key is compared in place.
+    fn comparison_key(&self) -> Cow<'_, Self> {
+        if matches!(self, Self::Seq(_) | Self::Map(_)) {
+            let mut normalized = self.clone();
+            normalized.normalize_key();
+            Cow::Owned(normalized)
+        } else {
+            Cow::Borrowed(self)
+        }
+    }
+
     /// Normalize a comparison copy bottom-up, so sorting never recursively
     /// sorts the same child maps again. The parsed document keeps input order.
     fn normalize_key(&mut self) {
@@ -90,11 +104,38 @@ impl Value {
 
     /// Short rendering of a key for paths and messages.
     pub(crate) fn render_key(&self) -> String {
+        Label::new(self).to_string()
+    }
+}
+
+/// What a key or element needs to be named in a path or message after its
+/// value has moved on.
+#[derive(Debug, Clone)]
+pub(crate) enum Label {
+    Str(Arc<str>),
+    Int(i128),
+    Bool(bool),
+    Kind(&'static str),
+}
+
+impl Label {
+    pub(crate) fn new(value: &Value) -> Self {
+        match value {
+            Value::Str(text) => Self::Str(text.as_str().into()),
+            Value::Int(value) => Self::Int(*value),
+            Value::Bool(value) => Self::Bool(*value),
+            other => Self::Kind(other.kind()),
+        }
+    }
+}
+
+impl fmt::Display for Label {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Str(text) => format!("{text:?}"),
-            Self::Int(value) => value.to_string(),
-            Self::Bool(value) => value.to_string(),
-            other => other.kind().to_string(),
+            Self::Str(text) => write!(formatter, "{text:?}"),
+            Self::Int(value) => write!(formatter, "{value}"),
+            Self::Bool(value) => write!(formatter, "{value}"),
+            Self::Kind(kind) => formatter.write_str(kind),
         }
     }
 }
@@ -125,11 +166,7 @@ pub(crate) fn duplicate_key(entries: &[(Value, Value)]) -> Option<&Value> {
     let mut order: Vec<_> = entries
         .iter()
         .enumerate()
-        .map(|(index, (key, _))| {
-            let mut normalized = key.clone();
-            normalized.normalize_key();
-            (index, normalized)
-        })
+        .map(|(index, (key, _))| (index, key.comparison_key()))
         .collect();
     order.sort_by(|(_, a), (_, b)| a.total_cmp(b));
     order

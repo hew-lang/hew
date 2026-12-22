@@ -67,7 +67,8 @@ fn main() {
     let peer = spawn Peer;
     let h = spawn Host { held: "h", peer: peer };
     println(h.go().expect("go"));
-    for s in h.each() {
+    for item_result in h.each() {
+        let s = item_result.expect("actor stream item");
         println(s);
     }
     println(f"{h.all().expect("all"):?}");

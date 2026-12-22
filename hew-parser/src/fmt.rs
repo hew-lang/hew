@@ -3425,7 +3425,7 @@ impl<'a> Formatter<'a> {
             });
             self.write(">");
         }
-        if spec.count.is_some() && spec.args.is_empty() {
+        if spec.has_template && spec.args.is_empty() {
             self.write(" {}");
         } else if !spec.args.is_empty() {
             self.format_record_literal_body(&spec.args, &spec.arg_labels, None, None);

@@ -140,8 +140,9 @@
 - Generator `Send` is inferred from the frame; written `Generator` types
   are local-only. Non-waiting generators fill `dyn Iterator`, and
   `stream.from_generator` adapts a `Send` generator to a stream.
-- Actor generators support `fails E`, with call-style `ActorError<E>` items
-  and `ActorError.split()`; a producer crash is a terminal trapped item.
+- Actor generators return `Stream<Result<Y, ActorError<E>>>`. Without
+  `fails`, `E` is `Never`. A producer crash delivers one terminal trapped
+  item. Use `ActorError.split()` to separate a declared failure.
 - An actor stream is submitted on its first pull and holds its producer
   until close, end or terminal failure. Calls back to the producer through
   task joins are detected as wait cycles.

@@ -1,8 +1,4 @@
-// A `receive gen fn` producer that crashes mid-stream must fault-close
-// the stream — never a silent, clean EOF. The gen body yields one value, then
-// traps on a runtime div-by-zero; the consumer, having already received the
-// first value, observes the fault on its next resume rather than a clean
-// `None`.
+// A producer fault follows the successful item and ends the stream.
 actor Emitter {
     receive gen fn ticks() -> i64 {
         yield 1;
@@ -15,13 +11,11 @@ actor Emitter {
 
 fn main() {
     let e = spawn Emitter;
-    for v in e.ticks() {
-        println(f"{v}");
-        // The producer runs ahead into its fault; a call queued behind its
-        // turn returns only after the crash report printed, so the next
-        // resume observes the fault second and the two stderr lines have
-        // one order.
-        let _ = e.ping();
+    let ticks = e.ticks();
+    println(ticks.recv().expect("first").expect("item"));
+    match ticks.recv() {
+        .Some(.Err(.Trapped(_))) => println("trapped"),
+        _ => panic("expected producer fault"),
     }
-    println("unreached-eof"); // the consumer traps first; this must not print
+    assert(ticks.recv().is_none());
 }

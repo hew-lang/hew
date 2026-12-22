@@ -942,11 +942,7 @@ impl<'m> Walker<'m> {
     }
 
     fn handler_result_shape(&self, handler: &hew_sir::SemActorHandler) -> Option<u32> {
-        let result = handler
-            .stream
-            .as_ref()
-            .filter(|_| handler.declared_failure)
-            .unwrap_or(&handler.return_ty);
+        let result = handler.stream.as_ref().unwrap_or(&handler.return_ty);
         self.module
             .variant_shape_for_type(result)
             .map(|shape| shape.id.0)

@@ -207,7 +207,7 @@ fn test_receive_gen_fn_returns_stream() {
     assert!(output.errors.is_empty());
     assert_eq!(
         output.sigs()["NumberStream::numbers"].return_type,
-        Ty::stream(Ty::I64)
+        Ty::stream(Ty::result(Ty::I64, Ty::actor_error(Ty::never_type())))
     );
 }
 

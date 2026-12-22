@@ -2350,6 +2350,9 @@ pub struct ChildSpec {
     pub actor_type: Path,
     #[serde(default)]
     pub type_args: Vec<Spanned<TypeExpr>>,
+    /// Preserve written empty braces independently of the set's count.
+    #[serde(skip)]
+    pub has_template: bool,
     /// Keyed init values for this child's actor, e.g. `child w: Worker { id: 7 }`.
     /// Mirrors `Spawn.args` at the AST level: each entry is `(key, expr)`.
     pub args: Vec<(Ident, Spanned<Expr>)>,
@@ -2379,7 +2382,7 @@ pub struct ChildSpec {
     /// Replaces the supervisor's `backoff:` for this child; `None` inherits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backoff: Option<Spanned<Expr>>,
-    /// A count distinguishes a set's initial template (including `{}`) from
+    /// A count distinguishes a set with initial members from
     /// an empty set with no template. Neither size clause is an actor key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<Spanned<Expr>>,

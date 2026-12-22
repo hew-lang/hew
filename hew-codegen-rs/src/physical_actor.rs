@@ -3030,9 +3030,9 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .builder
             .build_extract_value(fields, sink_index, "stream.result.sink")
             .llvm_ctx("load actor stream sink")?;
-        if handler.declared_failure {
+        {
             let item = handler.stream.as_ref().ok_or_else(|| {
-                CodegenError::FailClosed("failing stream lacks its item type".into())
+                CodegenError::FailClosed("actor stream lacks its item type".into())
             })?;
             let glue = self
                 .module
@@ -3040,7 +3040,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .iter()
                 .find(|glue| &glue.ty == item)
                 .ok_or_else(|| {
-                    CodegenError::FailClosed("failing stream lacks its result recipe".into())
+                    CodegenError::FailClosed("actor stream lacks its result recipe".into())
                 })?;
             let writer = ask::ask_result_thunk(
                 self.ctx,

@@ -16,7 +16,8 @@ actor Namer {
 
 fn find_len(n: Namer, want: i64) -> i64 {
     var seen: i64 = 0;
-    for v in n.names() {
+    for item_result in n.names() {
+        let v = item_result.expect("actor stream item");
         seen = seen + 1;
         if v.len() >= want {
             return seen;

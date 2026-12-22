@@ -1823,11 +1823,11 @@ impl Parser<'_> {
                         }
                     }
 
-                    if !retired && kind == ChildKind::Set && has_template != count.is_some() {
+                    if !retired && kind == ChildKind::Set && has_template && count.is_none() {
                         self.error_at_with_kind_and_hint(
-                            "a `children` set needs its key template and `count:` together".into(),
+                            "a `children` key template needs a `count:` clause".into(),
                             keyword,
-                            "use `{} count: N` for members without keys, or omit both for an empty set",
+                            "add `count: N` or omit the template for an empty set",
                             ParseDiagnosticKind::SupervisorSetTemplate,
                         );
                     }
@@ -1836,6 +1836,7 @@ impl Parser<'_> {
                         name: child_name,
                         actor_type,
                         type_args,
+                        has_template,
                         args,
                         arg_labels,
                         restart,

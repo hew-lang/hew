@@ -3115,6 +3115,13 @@ impl Checker {
         let previous_effect_body =
             std::mem::replace(&mut self.effect_graph.current_body, effect_body.clone());
         if let Some(body) = effect_body {
+            if rf.attributes.iter().any(|attr| attr.name == "nowait") {
+                self.require_no_wait(
+                    body.clone(),
+                    &rf.span,
+                    super::effects::MethodContract::Nowait,
+                );
+            }
             self.effect_graph.bodies.entry(body).or_default();
         }
 
@@ -3158,16 +3165,9 @@ impl Checker {
         // The producer sees its own error E. Only the caller sees the
         // protocol envelope ActorError<E> recorded in the signature.
         let declared_ret = declaration
-            .filter(|id| !rf.is_generator || !self.receive_fails_methods.contains(id))
+            .filter(|_| !rf.is_generator)
             .and_then(|id| self.fn_sigs.get(&id))
             .map(|sig| &sig.return_type)
-            .and_then(|ty| {
-                if rf.is_generator {
-                    ty.as_stream()
-                } else {
-                    Some(ty)
-                }
-            })
             .cloned()
             .unwrap_or_else(|| {
                 rf.return_type

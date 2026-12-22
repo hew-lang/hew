@@ -2779,8 +2779,9 @@ configuration.
 ### Starting supervised members
 
 Declare a `children` set to start actors under a supervisor as work arrives.
-A set starts empty. To start several members at construction, give it both
-a key template and a count. Use `{}` for a template with no keys.
+A set starts empty unless you give it a count. Write
+`children workers: Worker count: 4;` to start four workers without keys.
+Supply a key template before the count when the workers need keys.
 
 ```hew
 actor Job {
@@ -6284,6 +6285,36 @@ stream, read to the end or read its terminal failure. Otherwise a call from
 another actor can crash the waiting turn with `CrashKind.WaitCycle`. A call
 from `main`, even through a task it awaits, returns `Err(.Trapped(info))`
 with that kind. Closing early cancels the producer and keeps its changes.
+
+Even a producer without a `fails` clause can crash or be unavailable.
+Its stream carries `Result<Y, ActorError<Never>>`. Handle each item as
+you would a reply to an actor call.
+
+```hew
+actor Counter {
+    #[nowait]
+    receive gen fn numbers() -> i64 {
+        yield 7;
+    }
+}
+
+fn main() {
+    let counter = spawn Counter;
+    let numbers: Stream<Result<i64, ActorError<Never>>> = counter.numbers();
+    for item in numbers {
+        match item {
+            .Ok(number) => println(number),
+            .Err(error) => println(error),
+        }
+    }
+    stop(counter);
+    stopped(counter);
+}
+```
+
+`#[nowait]` checks the handler body. Reading the stream can still wait.
+If the producer yields a `Result` as data, its errors arrive as
+`Ok(Err(e))` and the next item can still arrive.
 
 A handler declared `receive gen fn rows() -> Row fails DbError` gives you
 `Stream<Result<Row, ActorError<DbError>>>`. Each row arrives in `Ok`.

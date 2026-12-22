@@ -46,7 +46,8 @@ fn keep(v: string) -> string {
 fn drain(count: i64) -> i64 {
     let m = spawn Maker;
     var total = 0;
-    for v in m.items(count) {
+    for item_result in m.items(count) {
+        let v = item_result.expect("actor stream item");
         total = total + v.len();
     }
     total
@@ -55,7 +56,8 @@ fn drain(count: i64) -> i64 {
 fn early_exit(count: i64, stop: i64) -> i64 {
     let m = spawn Maker;
     var total = 0;
-    for v in m.items(count) {
+    for item_result in m.items(count) {
+        let v = item_result.expect("actor stream item");
         total = total + v.len();
         if total > stop {
             return total;
@@ -68,7 +70,8 @@ fn forward(count: i64) -> i64 {
     let m = spawn Maker;
     var carry = "init";
     var total = 0;
-    for v in m.items(count) {
+    for item_result in m.items(count) {
+        let v = item_result.expect("actor stream item");
         carry = keep(v);
         total = total + carry.len();
     }
@@ -78,7 +81,8 @@ fn forward(count: i64) -> i64 {
 fn record_frames(count: i64) -> i64 {
     let m = spawn Maker;
     var total = 0;
-    for f in m.frames(count) {
+    for item_result in m.frames(count) {
+        let f = item_result.expect("actor stream item");
         total = total + f.name.len() + f.body.len();
     }
     total

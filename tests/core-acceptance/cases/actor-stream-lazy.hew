@@ -10,7 +10,7 @@ actor Producer {
 }
 
 #[nowait]
-fn open(producer: Producer) -> Stream<i64> {
+fn open(producer: Producer) -> Stream<Result<i64, ActorError<Never>>> {
     producer.values()
 }
 
@@ -18,7 +18,7 @@ fn main() {
     let producer = spawn Producer;
     let values = open(producer);
     println(producer.current().expect("before pull"));
-    assert(values.recv().expect("first") == 1);
+    assert(values.recv().expect("first").expect("item") == 1);
     assert(values.recv().is_none());
     println(producer.current().expect("after end"));
     stop(producer);

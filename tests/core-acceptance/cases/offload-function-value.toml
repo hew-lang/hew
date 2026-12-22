@@ -1,0 +1,11 @@
+[[case]]
+id = "offload-function-value"
+intent = "Passing an offload through a suspending callable preserves its owned result."
+source = "cases/offload-function-value.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+
+[case.expected]
+stdout = "42\n"
+exit = 0

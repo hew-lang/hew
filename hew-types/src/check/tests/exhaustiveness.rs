@@ -1752,3 +1752,22 @@ fn incompatible_regex_object_alternatives_report_only_the_shape_mismatch() {
         );
     }
 }
+
+#[test]
+fn pool_and_start_errors_need_future_variant_coverage() {
+    for (ty, arms) in [
+        ("OffloadError", ".TimedOut => 1, .Failed => 2,"),
+        (
+            "StartError<Worker>",
+            ".Full(_) => 1, .Stopping(_) => 2, .Faulted(_) => 3,",
+        ),
+    ] {
+        let source = format!("actor Worker {{ receive fn ping() {{}} }} fn code(consume error: {ty}) -> i64 {{ match error {{ {arms} }} }}");
+        let (errors, _) = parse_and_check_with_stdlib(&source);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].message.contains("open enum"), "{errors:?}");
+        let (errors, _) =
+            parse_and_check_with_stdlib(&source.replace(arms, &format!("{arms} _ => 0,")));
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+}

@@ -1,4 +1,4 @@
-// Stream's source methods are available without a std.stream import.
+import std.stream;
 actor Feed {
     receive gen fn text() -> bytes {
         yield b"hello\r";
@@ -10,22 +10,31 @@ actor Feed {
     }
 }
 
+fn payloads(consume items: Stream<Result<bytes, ActorError<Never>>>) -> Stream<bytes> {
+    let (writer, reader): (Sink<bytes>, Stream<bytes>) = stream.pipe(2).expect("pipe");
+    for item in items {
+        writer.send(item.expect("chunk")).expect("send");
+    }
+    writer.close();
+    reader
+}
+
 fn main() {
     let feed = spawn Feed;
-    let lines = feed.text().lines();
+    let lines = payloads(feed.text()).lines();
     assert(lines.recv() == .Some("hello"));
     assert(lines.recv() == .Some(""));
     assert(lines.recv() == .Some("world"));
     assert(lines.recv() == .None);
     lines.close();
-    assert(feed.text().lines().collect() == "helloworld");
-    let chunks = feed.data().chunks(2);
+    assert(payloads(feed.text()).lines().collect() == "helloworld");
+    let chunks = payloads(feed.data()).chunks(2);
     assert(chunks.recv() == .Some(b"ab"));
     assert(chunks.recv() == .Some(b"cd"));
     assert(chunks.recv() == .Some(b"e"));
     assert(chunks.recv() == .None);
     chunks.close();
-    let single = feed.data().chunks(-1);
+    let single = payloads(feed.data()).chunks(-1);
     assert(single.recv() == .Some(b"a"));
     single.close();
     stop(feed);

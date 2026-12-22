@@ -58,7 +58,8 @@ fn main() {
     mailbox(worker).apply(callback, "mail").expect("submit");
     assert(worker.value().expect("read message") == "CAPTURED mail");
     assert(callback("caller") == "CAPTURED caller");
-    for text in worker.labels(|index| f"{prefix}{index}", 2) {
+    for item_result in worker.labels(|index| f"{prefix}{index}", 2) {
+        let text = item_result.expect("actor stream item");
         println(text);
     }
     let numbers = spawn Transform<i64> { current: 0 };

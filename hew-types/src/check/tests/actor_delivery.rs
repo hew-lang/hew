@@ -1375,10 +1375,10 @@ actor Source {
     receive gen fn items() -> i64 { yield 1; }
 }
 actor Target {
-    receive fn take(consume s: Stream<i64>) {}
+    receive fn take(consume s: Stream<Result<i64, ActorError<Never>>>) {}
 }
 gen fn nums() -> i64 { yield 1; }
-fn peek(s: Stream<i64>) {}
+fn peek(s: Stream<Result<i64, ActorError<Never>>>) {}
 actor Worker {
     let src: Source;
     let target: Target;

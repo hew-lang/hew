@@ -23,7 +23,8 @@ fn main() {
     var seen: i64 = 0;
     var i: i64 = 0;
     while i < 16 {
-        for value in reader.stream() {
+        for item_result in reader.stream() {
+            let value = item_result.expect("actor stream item");
             if value <= 0 {
                 panic("actor state value");
             }

@@ -275,7 +275,6 @@ fn children_templates_sizes_and_retirements() {
         "children a: A {} count: 2 max: 3 max: 4;",
         "children a: A {} count: 2 count: 3;",
         "children a: A {} restart: transient restart: permanent count: 1;",
-        "children a: A count: 3;",
         "children a: A { count: 3 };",
         "children a: A {};",
         "child a: A max: 3;",
@@ -6435,4 +6434,23 @@ fn private_record_fields_round_trip_without_reserving_the_identifier() {
     let formatted = crate::fmt::format_program(&parsed.program);
     assert!(formatted.contains("private: string;"));
     assert!(formatted.contains("private secret: i64;"));
+}
+
+#[test]
+fn zero_key_children_preserve_the_written_template() {
+    for template in ["", " {}"] {
+        let source = format!("supervisor Farm {{ children workers: Worker{template} count: 4; }}");
+        let result = parse(&source);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let Item::Supervisor(farm) = &result.program.items[0].0 else {
+            panic!("expected supervisor");
+        };
+        assert!(farm.children[0].args.is_empty());
+        assert!(farm.children[0].count.is_some());
+        let formatted = crate::fmt::format_checked(&source, &result.program).unwrap();
+        assert!(
+            formatted.contains(&format!("children workers: Worker{template} count: 4;")),
+            "{formatted}"
+        );
+    }
 }

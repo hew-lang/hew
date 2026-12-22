@@ -15,6 +15,8 @@
 #   HEW_SYNC_VSCODE_HEW   Path to vscode-hew repo
 #   HEW_SYNC_TREE_SITTER   Path to tree-sitter-hew repo
 #   HEW_SYNC_VIM_HEW      Path to vim-hew repo
+#   HEW_SYNC_APP_ANDROID  Path to hew-app-android repo
+#   HEW_SYNC_APP_IOS      Path to hew-app-ios repo
 
 set -euo pipefail
 
@@ -28,6 +30,8 @@ DOWNSTREAM_PARENT="${HEW_SYNC_PARENT:-$(dirname "$REPO_ROOT")}"
 VSCODE_HEW="${HEW_SYNC_VSCODE_HEW:-$DOWNSTREAM_PARENT/vscode-hew}"
 TREE_SITTER="${HEW_SYNC_TREE_SITTER:-$DOWNSTREAM_PARENT/tree-sitter-hew}"
 VIM_HEW="${HEW_SYNC_VIM_HEW:-$DOWNSTREAM_PARENT/vim-hew}"
+APP_ANDROID="${HEW_SYNC_APP_ANDROID:-$DOWNSTREAM_PARENT/hew-app-android}"
+APP_IOS="${HEW_SYNC_APP_IOS:-$DOWNSTREAM_PARENT/hew-app-ios}"
 
 COMMIT=false
 PUSH=false
@@ -52,6 +56,8 @@ for arg in "$@"; do
         echo "  HEW_SYNC_VSCODE_HEW   Path to vscode-hew repo"
         echo "  HEW_SYNC_TREE_SITTER   Path to tree-sitter-hew repo"
         echo "  HEW_SYNC_VIM_HEW      Path to vim-hew repo"
+        echo "  HEW_SYNC_APP_ANDROID  Path to hew-app-android repo"
+        echo "  HEW_SYNC_APP_IOS      Path to hew-app-ios repo"
         exit 0
         ;;
     esac
@@ -226,6 +232,15 @@ else
     ERRORS=$((ERRORS + 1))
 fi
 
+# 2c. playground app syntax tables
+info "Generating playground app syntax tables..."
+if node "$TOOLS_DIR/generate-app-syntax.mjs" 2>&1 | tail -2; then
+    ok "dist/HewSyntax.kt and dist/HewSyntax.swift generated"
+else
+    fail "app syntax table generation failed!"
+    ERRORS=$((ERRORS + 1))
+fi
+
 # ── Step 3: Distribute to downstream repos ────────────────────────────
 
 # 3a. vscode-hew — copy dist/hew.tmLanguage.json → syntaxes/
@@ -385,6 +400,44 @@ else
     warn "dist/hew.nanorc not available (skipped)"
     SKIPPED=$((SKIPPED + 1))
 fi
+
+# 3e. playground apps — copy the generated syntax tables into each app
+distribute_app_syntax() {
+    local label=$1 app_dir=$2 generated=$3 target=$4
+    next_step "$label (syntax tables)..."
+    if [ ! -d "$app_dir" ]; then
+        warn "Not found at $app_dir (skipped)"
+        SKIPPED=$((SKIPPED + 1))
+    elif [ ! -f "$DIST_DIR/$generated" ]; then
+        warn "dist/$generated not available (skipped)"
+        SKIPPED=$((SKIPPED + 1))
+    elif $CHECK_ONLY; then
+        if cmp -s "$DIST_DIR/$generated" "$app_dir/$target"; then
+            ok "Already in sync"
+        else
+            fail "Drift detected in $label $target"
+            DRIFTS=$((DRIFTS + 1))
+        fi
+    else
+        cp "$DIST_DIR/$generated" "$app_dir/$target"
+        cd "$app_dir"
+        if file_unchanged "$target"; then
+            ok "Already up to date"
+        else
+            ok "Updated $target"
+            UPDATED=$((UPDATED + 1))
+            if $COMMIT; then
+                try_commit "$app_dir" "chore(editor): sync syntax tables with compiler syntax data" \
+                    "$target"
+            fi
+        fi
+    fi
+}
+
+distribute_app_syntax hew-app-android "$APP_ANDROID" HewSyntax.kt \
+    app/src/main/java/sh/hew/playground/editor/HewSyntax.kt
+distribute_app_syntax hew-app-ios "$APP_IOS" HewSyntax.swift \
+    HewPlayground/Services/HewSyntax.swift
 
 # ── Summary ───────────────────────────────────────────────────────────
 echo ""

@@ -741,7 +741,9 @@ scripts/sync-downstream.sh --commit  # apply and commit in each sibling repo
 ```
 
 Verify the resulting commits in `tree-sitter-hew`, `vscode-hew`, `vim-hew`,
-`hew.sh`, and `hew.run` are merged before tagging the release.
+`hew.sh`, and `hew.run` are merged before tagging the release. The sync also
+writes `HewSyntax.kt` into `hew-app-android` and `HewSyntax.swift` into
+`hew-app-ios`; land those in each app repo.
 
 If the sibling-repo commits cannot land synchronously with the hew PR, open
 PRs in those repos as a follow-up immediately. Unsynced downstream grammars

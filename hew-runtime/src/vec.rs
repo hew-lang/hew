@@ -205,6 +205,9 @@ unsafe fn ensure_cap_with_source(
     // SAFETY: the input is readable through the operation. A source within
     // this live range is copied with the range before its old storage releases.
     unsafe {
+        if (*v).cap - (*v).front >= needed {
+            return source;
+        }
         let offset = source
             .addr()
             .checked_sub((*v).data.addr())

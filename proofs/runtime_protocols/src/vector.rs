@@ -31,6 +31,107 @@ kani::stub_set!(
     stub(crate::vec::abort_vector, unexpected_abort),
     stub(std::process::abort, unexpected_process_abort),
 );
+
+struct HeaderSlot(std::cell::UnsafeCell<HewVec>);
+unsafe impl Sync for HeaderSlot {}
+
+const fn const_header() -> HewVec {
+    HewVec {
+        data: ptr::null_mut(),
+        len: 0,
+        front: 0,
+        cap: 0,
+        elem_size: 0,
+        elem_kind: ElemKind::Plain,
+        layout: ptr::null(),
+        layout_storage: HewValueLayout {
+            code_owner: ptr::null(),
+            managed: ptr::null(),
+            release_start: None,
+            size: 0,
+            align: 1,
+            ownership_kind: HewTypeOwnershipKind::Plain,
+            clone_fn: None,
+            drop_fn: None,
+        },
+        owners: AtomicUsize::new(0),
+    }
+}
+
+// Separate typed static headers keep distinct `HewVec` instances in disjoint
+// CBMC objects with typed fields instead of untyped `u8[]` byte arrays.
+// Each slot tracks liveness so double-free, unknown free, and header leaks fail.
+static HEADER_0: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header()));
+static HEADER_1: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header()));
+static HEADER_2: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header()));
+static HEADER_3: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header()));
+
+struct HeaderLive(std::cell::UnsafeCell<[bool; 4]>);
+unsafe impl Sync for HeaderLive {}
+static HEADER_LIVE: HeaderLive = HeaderLive(std::cell::UnsafeCell::new([false; 4]));
+
+fn typed_buf_try_alloc(size: usize) -> *mut c_void {
+    assert_eq!(
+        size,
+        size_of::<HewVec>(),
+        "vector: unexpected header allocation size"
+    );
+    unsafe {
+        let live = &mut *HEADER_LIVE.0.get();
+        if !live[0] {
+            live[0] = true;
+            HEADER_0.0.get().cast()
+        } else if !live[1] {
+            live[1] = true;
+            HEADER_1.0.get().cast()
+        } else if !live[2] {
+            live[2] = true;
+            HEADER_2.0.get().cast()
+        } else if !live[3] {
+            live[3] = true;
+            HEADER_3.0.get().cast()
+        } else {
+            assert!(false, "vector: header pool exhausted");
+            ptr::null_mut()
+        }
+    }
+}
+unsafe fn typed_buf_free(ptr: *mut c_void) {
+    if ptr.is_null() {
+        return;
+    }
+    let live = &mut *HEADER_LIVE.0.get();
+    if ptr == HEADER_0.0.get().cast() {
+        assert!(live[0], "vector: double free of header");
+        live[0] = false;
+    } else if ptr == HEADER_1.0.get().cast() {
+        assert!(live[1], "vector: double free of header");
+        live[1] = false;
+    } else if ptr == HEADER_2.0.get().cast() {
+        assert!(live[2], "vector: double free of header");
+        live[2] = false;
+    } else if ptr == HEADER_3.0.get().cast() {
+        assert!(live[3], "vector: double free of header");
+        live[3] = false;
+    } else {
+        assert!(false, "vector: freed unknown header pointer");
+    }
+}
+fn assert_no_leaked_headers() {
+    unsafe {
+        let live = &*HEADER_LIVE.0.get();
+        assert!(
+            !live[0] && !live[1] && !live[2] && !live[3],
+            "vector: leaked HewVec header"
+        );
+    }
+}
+kani::stub_set!(
+    cow_checks,
+    use_stub_set(normal_checks),
+    stub(crate::mem::buf_try_alloc, typed_buf_try_alloc),
+    stub(crate::mem::buf_free, typed_buf_free),
+);
 fn header(layout: HewValueLayout) -> HewVec {
     HewVec {
         data: ptr::null_mut(),
@@ -222,7 +323,7 @@ fn vector_capacity_covers_request_without_wrapping() {
 
 #[kani::proof]
 #[kani::unwind(6)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::use_stub_set(cow_checks)]
 fn vector_shared_set_preserves_other_owner() {
     let a: i32 = kani::any();
     let b: i32 = kani::any();
@@ -236,6 +337,7 @@ fn vector_shared_set_preserves_other_owner() {
         hew_vec_free_owned(source);
         same(&mut *target, &[b]);
         hew_vec_free_owned(target);
+        assert_no_leaked_headers();
     }
 }
 
@@ -284,16 +386,12 @@ fn vector_buffer_layout_checks_full_width_extents() {
     kani::cover!(valid, "vector cover: representable buffer");
 }
 
-#[kani::proof]
-#[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
-fn vector_cow_mutations_preserve_sequences() {
+fn check_cow_mutation(op: u8) {
     let values: [i32; 4] = kani::any();
     let value: i32 = kani::any();
-    let op: u8 = kani::any();
     let i: usize = kani::any();
     let j: usize = kani::any();
-    kani::assume(op < 6 && i < 4 && j < 4);
+    kani::assume(i < 4 && j < 4);
     unsafe {
         let source = hew_vec_new_with_elem_layout(&plain_layout());
         seed(&mut *source, &values);
@@ -343,20 +441,58 @@ fn vector_cow_mutations_preserve_sequences() {
         hew_vec_free_owned(source);
         same(&mut *target, &expected[..len]);
         hew_vec_free_owned(target);
-        kani::cover!(op == 0, "vector cover: shared growth");
-        kani::cover!(op == 5, "vector cover: shared truncate");
+        assert_no_leaked_headers();
     }
 }
 
 #[kani::proof]
 #[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
-fn vector_interior_inputs_survive_reallocation() {
+#[kani::use_stub_set(cow_checks)]
+fn vector_cow_mutations_push_preserves_sequences() {
+    check_cow_mutation(0);
+    kani::cover!(true, "vector cover: shared growth");
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_cow_mutations_set_preserves_sequences() {
+    check_cow_mutation(1);
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_cow_mutations_pop_preserves_sequences() {
+    check_cow_mutation(2);
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_cow_mutations_remove_preserves_sequences() {
+    check_cow_mutation(3);
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_cow_mutations_swap_preserves_sequences() {
+    check_cow_mutation(4);
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_cow_mutations_truncate_preserves_sequences() {
+    check_cow_mutation(5);
+    kani::cover!(true, "vector cover: shared truncate");
+}
+
+fn check_interior_push(shared: bool) {
     let values: [i32; 4] = kani::any();
     let i: usize = kani::any();
-    let j: usize = kani::any();
-    let shared: bool = kani::any();
-    kani::assume(i < 4 && j < 5);
+    kani::assume(i < 4);
     unsafe {
         let mut vector = hew_vec_new_with_elem_layout(&plain_layout());
         seed(&mut *vector, &values);
@@ -367,10 +503,33 @@ fn vector_interior_inputs_survive_reallocation() {
         };
         let source = hew_vec_get_owned(vector, i as i64);
         hew_vec_push_owned(&mut vector, source);
-        let mut expected = [values[0], values[1], values[2], values[3], values[i]];
+        let expected = [values[0], values[1], values[2], values[3], values[i]];
         same(&mut *vector, &expected);
+        if shared {
+            same(&mut *alias, &values);
+            hew_vec_free_owned(alias);
+        }
+        hew_vec_free_owned(vector);
+        assert_no_leaked_headers();
+    }
+}
+
+fn check_interior_set(shared: bool) {
+    let values: [i32; 4] = kani::any();
+    let i: usize = kani::any();
+    let j: usize = kani::any();
+    kani::assume(i < 4 && j < 4);
+    unsafe {
+        let mut vector = hew_vec_new_with_elem_layout(&plain_layout());
+        seed(&mut *vector, &values);
+        let alias = if shared {
+            hew_vec_clone_owned(vector)
+        } else {
+            ptr::null_mut()
+        };
         let source = hew_vec_get_owned(vector, i as i64);
         hew_vec_set_owned(&mut vector, j as i64, source);
+        let mut expected = values;
         expected[j] = values[i];
         same(&mut *vector, &expected);
         if shared {
@@ -378,19 +537,43 @@ fn vector_interior_inputs_survive_reallocation() {
             hew_vec_free_owned(alias);
         }
         hew_vec_free_owned(vector);
-        kani::cover!(shared, "vector cover: shared interior source");
-        kani::cover!(!shared, "vector cover: relocated interior source");
+        assert_no_leaked_headers();
     }
 }
 
 #[kani::proof]
-#[kani::unwind(8)]
-#[kani::use_stub_set(normal_checks)]
-fn vector_append_preserves_self_and_shared_sources() {
+#[kani::unwind(7)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_interior_inputs_push_survives_unique_reallocation() {
+    check_interior_push(false);
+    kani::cover!(true, "vector cover: relocated interior source");
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_interior_inputs_push_survives_shared_detach() {
+    check_interior_push(true);
+    kani::cover!(true, "vector cover: shared interior source");
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_interior_inputs_set_survives_unique_overwrite() {
+    check_interior_set(false);
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_interior_inputs_set_survives_shared_detach() {
+    check_interior_set(true);
+}
+
+fn check_append(same_header: bool, shared: bool) {
     let a: [i32; 3] = kani::any();
     let b: [i32; 3] = kani::any();
-    let shared: bool = kani::any();
-    let same_header: bool = kani::any();
     unsafe {
         let mut dst = hew_vec_new_with_elem_layout(&plain_layout());
         seed(&mut *dst, &a);
@@ -411,12 +594,31 @@ fn vector_append_preserves_self_and_shared_sources() {
             hew_vec_free_owned(src);
         }
         hew_vec_free_owned(dst);
-        kani::cover!(same_header, "vector cover: self append");
-        kani::cover!(
-            !same_header && shared,
-            "vector cover: append shared backing"
-        );
+        assert_no_leaked_headers();
     }
+}
+
+#[kani::proof]
+#[kani::unwind(8)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_append_preserves_self_source() {
+    check_append(true, false);
+    kani::cover!(true, "vector cover: self append");
+}
+
+#[kani::proof]
+#[kani::unwind(8)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_append_preserves_shared_source() {
+    check_append(false, true);
+    kani::cover!(true, "vector cover: append shared backing");
+}
+
+#[kani::proof]
+#[kani::unwind(8)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_append_preserves_distinct_source() {
+    check_append(false, false);
 }
 
 #[kani::proof]

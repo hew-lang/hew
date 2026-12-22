@@ -9,6 +9,12 @@ import {
   type DirectoryOperation,
 } from "./browser-directory.js";
 import { wallTimeMillis } from "./crypto.js";
+import {
+  chargeAllocation,
+  DEFAULT_ALLOCATION_BUDGET,
+  ELEMENT_BYTES,
+  meterAllocations,
+} from "../allocation.js";
 import type { EncodingFormat } from "./encoding-values.js";
 import { encodingStorage, releaseEncoding } from "./encoding-storage.js";
 /// The `hew.sandbox.bytecode.v1` executor.
@@ -842,7 +848,7 @@ export async function runPackageV1(
     resultOnly?.schedulerBudget,
   );
   try {
-    await vm.run();
+    await vm.run().finally(() => meterAllocations(undefined));
   } catch (error) {
     if (!(error instanceof Halt)) {
       const message = error instanceof Error ? error.message : String(error);
@@ -947,6 +953,7 @@ class ExecutorV1 {
   private readonly managed: ManagedLayouts;
   private readonly directories: BrowserDirectories;
   private readonly semaphores: Semaphores;
+  private allocationRemaining: number;
 
   constructor(
     admission: AdmittedPackage,
@@ -959,6 +966,8 @@ class ExecutorV1 {
   ) {
     const pkg = admission.bytecode;
     this.pkg = pkg;
+    this.allocationRemaining =
+      options.allocationBudget ?? DEFAULT_ALLOCATION_BUDGET;
     this.managed = new ManagedLayouts(
       pkg.managed_types ?? [],
       (value, type) => this.managedRetained(value, type),
@@ -1432,9 +1441,21 @@ class ExecutorV1 {
   private commitStep(): void {
     if (this.trace.budgetRemaining === 0) this.exhaustBudget("step");
     this.trace.stepCount += 1;
+    // A host operation may report the stop as its own failure.
+    if (this.allocationRemaining < 0) throw new Halt("budget_exhausted");
+    // Runs share a page and interleave at host waits.
+    meterAllocations(this);
   }
 
-  private exhaustBudget(kind: "step" | "scheduler"): never {
+  chargeAllocation(bytes: number): void {
+    this.allocationRemaining -= bytes;
+    if (this.allocationRemaining >= 0) return;
+    // Reporting the failure allocates too.
+    meterAllocations(undefined);
+    this.exhaustBudget("allocation");
+  }
+
+  private exhaustBudget(kind: "step" | "scheduler" | "allocation"): never {
     this.reportHeldOpen();
     this.trace.fail(
       "budget_exhausted",
@@ -3643,6 +3664,7 @@ class ExecutorV1 {
         value = { kind: "vector", elementType: "", items: empty, storage };
         budget.check([{ value, type }]);
         const seed = read(op.value);
+        chargeAllocation(count * ELEMENT_BYTES);
         storage.items = Array.from({ length: count }, (_, index) =>
           index ? this.managed.copy(seed, row.element) : seed,
         );

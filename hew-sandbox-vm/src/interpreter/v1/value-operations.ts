@@ -1,3 +1,4 @@
+import { chargeAllocation, ELEMENT_BYTES } from "../allocation.js";
 import type { RuntimeContinuation } from "./shims.js";
 import {
   UNIT,
@@ -316,6 +317,7 @@ function publishTable(
   const detached = old.owners > 1;
   receiver.prepareMutation?.(staged, copiedKey);
   if (detached) {
+    chargeAllocation(staged.entries.size * 2 * ELEMENT_BYTES);
     const result = emptyTable(staged.capacity);
     result.tombstones = new Set(staged.tombstones);
     try {
@@ -682,6 +684,7 @@ export function* collectionOperation(
         )
       : null;
   if (rehashCapacity !== null) {
+    chargeAllocation(table.entries.size * ELEMENT_BYTES);
     staged = emptyTable(rehashCapacity);
     for (const { key, value } of occupiedSlots(table)) {
       const entry = { key, value };

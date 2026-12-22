@@ -1,3 +1,5 @@
+import { chargeAllocation, STRING_BYTES } from "./allocation.js";
+
 /** The VM's owned UTF-8 string storage. Scalar positions use the same
  * bounded-stride index as native strings; no prefix is rescanned on access. */
 const INDEX_STRIDE = 32;
@@ -33,6 +35,7 @@ function indexStorage(
 }
 
 function newStorage(bytes: Uint8Array, capacity = bytes.length): StringStorage {
+  chargeAllocation(STRING_BYTES + capacity);
   const buffer = new Uint8Array(capacity);
   buffer.set(bytes);
   let scalars = 0;
@@ -239,6 +242,7 @@ export class IndexedString {
     if (tail.byteLength === 0) {
       return this.retainOrCompact();
     }
+    chargeAllocation(prefix.byteLength + tail.byteLength);
     const bytes = new Uint8Array(prefix.byteLength + tail.byteLength);
     bytes.set(this.encoded());
     bytes.set(suffix.encoded(), prefix.byteLength);
@@ -287,6 +291,7 @@ export class IndexedString {
       storage = newStorage(this.encoded(), capacity);
       this.storage = storage;
     } else if (capacity !== storage.bytes.length) {
+      chargeAllocation(capacity);
       const buffer = new Uint8Array(capacity);
       buffer.set(storage.bytes.subarray(0, oldLength));
       storage.bytes = buffer;

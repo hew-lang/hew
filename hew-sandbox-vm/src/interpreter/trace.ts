@@ -1,3 +1,4 @@
+import { chargeAllocation } from "./allocation.js";
 import type {
   JsonValue,
   ReplayConfig,
@@ -103,12 +104,15 @@ export class TraceBuilder {
     this.events.push({ seq: this.events.length, ...event });
   }
 
+  // Output is kept until the run ends, so it counts towards the budget.
   writeStdout(text: string, span: TraceSpan | null): void {
+    chargeAllocation(text.length);
     this.stdout.push(text);
     this.push({ type: "io.stdout", phase: "run", span, text });
   }
 
   writeStderr(text: string, span: TraceSpan | null): void {
+    chargeAllocation(text.length);
     this.stderr.push(text);
     this.push({ type: "io.stderr", phase: "run", span, text });
   }

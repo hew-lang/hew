@@ -94,6 +94,12 @@
 
 ### Changed (breaking)
 
+- The browser and mobile sandbox stops a program once it has allocated
+  512 MiB for strings, collections and output, with `allocation budget
+  exhausted`. A program that kept doubling a string could take several
+  gigabytes and bring down the page or app. The `allocationBudget` run
+  option changes the limit.
+
 - `regex.new` returns `RegexError.InvalidPattern` for a pattern whose searches
   could need more than 256 MiB of memory.
 - Reserve `with`, `MetaKey`, `TraceContext`, `TraceId` and `SpanId`.

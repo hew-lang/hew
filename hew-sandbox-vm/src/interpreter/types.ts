@@ -225,6 +225,8 @@ export interface RunOptions extends WasmBridgeOptions {
   traceId?: string;
   replay?: Partial<ReplayConfig>;
   stepBudget?: number;
+  /** Bytes the run may allocate for strings, collections and output. */
+  allocationBudget?: number;
   sandboxVersion?: string;
   schedulerPolicy?: "round_robin" | "chaos";
 }

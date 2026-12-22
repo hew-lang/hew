@@ -65,8 +65,10 @@ thread interleavings and host scheduling fairness are outside that promise.
 Sleep and deadline operations advance a virtual clock. Random APIs use the
 run's seeded PRNG. Actor identifiers and scheduler resume tickets are
 deterministic, and an actor's identity is its place in spawn order, as
-natively. A step budget bounds execution; it does not represent native
-CPU time or allocator usage.
+natively. A step budget bounds execution, and an allocation budget bounds
+the bytes a run may allocate for strings, collections and output, including
+bytes it has since released. Neither represents native CPU time or
+allocator usage.
 
 Browser `isize` and `usize` use 64-bit semantics to match the native parity
 reference, rather than wasm32 pointer width. Strings and owned byte arrays

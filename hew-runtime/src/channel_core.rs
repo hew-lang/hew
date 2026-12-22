@@ -575,6 +575,14 @@ impl ChannelCore {
         )
     }
 
+    pub(crate) fn withdraw_sender<T: WakeTarget + 'static>(&self, waker: &Arc<T>) {
+        let weak: std::sync::Weak<T> = Arc::downgrade(waker);
+        let target: std::sync::Weak<dyn WakeTarget> = weak;
+        self.locked().native_producers.retain(|registration| {
+            !matches!(registration, NativeRegistration::Observe(other) if other.ptr_eq(&target))
+        });
+    }
+
     fn poll_send_registered(
         &self,
         registration: NativeRegistration,

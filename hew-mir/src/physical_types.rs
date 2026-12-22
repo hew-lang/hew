@@ -683,7 +683,7 @@ pub enum PhysicalSelectSource {
     /// A borrowed pipe stream; the winning arm performs the receive.
     StreamNext(ArgumentTransfer),
     /// A direct socket read watches the borrowed connection handle.
-    ConnectionReceive(ArgumentTransfer),
+    ConnectionReceive(ArgumentTransfer, Option<StorageId>),
     /// A borrowed ephemeral completion; the winning arm consumes its result.
     ActorCall(ArgumentTransfer),
 }
@@ -694,7 +694,7 @@ impl PhysicalSelectSource {
     pub const fn transfer(self) -> ArgumentTransfer {
         match self {
             Self::Task(transfer)
-            | Self::ConnectionReceive(transfer)
+            | Self::ConnectionReceive(transfer, _)
             | Self::StreamNext(transfer)
             | Self::ActorCall(transfer) => transfer,
         }

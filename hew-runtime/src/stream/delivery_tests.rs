@@ -81,6 +81,78 @@ fn poll_send(sink: *mut HewSink, value: i64, outcomes: &[i32], act: impl FnOnce(
     release(operation);
 }
 
+fn assert_backpressure_timeout(sink: *mut HewSink) {
+    use crate::execution_context::{HewExecutionContext, TestExecutionContext};
+    use crate::request_deadline::RequestDeadline;
+    use std::time::{Duration, Instant};
+    let (ready, waker) = Readiness::new();
+    let mut value = 99;
+    let context = TestExecutionContext::install(HewExecutionContext {
+        request_deadline: RequestDeadline::after(100_000_000),
+        ..HewExecutionContext::default()
+    });
+    let operation = send(sink, &waker, &mut value);
+    drop(context);
+    // SAFETY: the fixture retains the sink, input and descriptor until cleanup.
+    unsafe {
+        assert_eq!(hew_stream_write_poll_native(operation), 0);
+        assert!(ready.wait_until(Instant::now() + Duration::from_secs(5)));
+        assert_eq!(hew_stream_write_poll_native(operation), 4);
+        assert_eq!(super::hew_stream_write_committed_native(operation), 0);
+        assert_eq!(
+            super::hew_stream_cleanup_status_native(operation, waker.descriptor()),
+            1
+        );
+    }
+    release(operation);
+}
+
+#[test]
+fn response_backpressure_expires_without_enqueuing_the_waiting_item() {
+    let _guard = crate::runtime_test_guard();
+    let (sink, reader) = crate::stream::library::content_sink(64);
+    for value in 0..64 {
+        poll_send(sink, value, &[1], || {});
+    }
+    assert_backpressure_timeout(sink);
+    for value in 0..64 {
+        assert_eq!(read(&reader), item(value));
+    }
+    assert!(read(&reader).is_pending());
+    // SAFETY: every send has drained.
+    unsafe { crate::stream::hew_sink_close(sink) };
+}
+
+#[test]
+fn cloned_tcp_sender_backpressure_expires_while_gate_is_busy() {
+    use crate::stream::{
+        hew_sink_close, hew_stream_close, hew_stream_pair_free, hew_stream_pair_sink,
+        hew_stream_pair_stream, hew_tcp_stream_from_conn, sender,
+    };
+    let _guard = crate::runtime_test_guard();
+    let (connection, _peer) = crate::transport::tcp_socketpair_conn_for_test();
+    let layout = super::tests::sink_layout();
+    // SAFETY: the pair transfers both halves. The gate remains claimed until
+    // the waiting operation releases its input, so no payload reaches TCP.
+    unsafe {
+        let pair = hew_tcp_stream_from_conn(connection);
+        let sink = hew_stream_pair_sink(pair);
+        let stream = hew_stream_pair_stream(pair);
+        let clone = sender::hew_sink_clone(sink, &raw const layout);
+        let owner = sender::shared(sink).unwrap();
+        assert!(owner.claim());
+        assert_backpressure_timeout(clone);
+        owner.release();
+        assert!(owner.claim());
+        owner.release();
+        drop(owner);
+        hew_sink_close(clone);
+        hew_sink_close(sink);
+        hew_stream_close(stream);
+        hew_stream_pair_free(pair);
+    }
+}
+
 /// A library drains its sink after a request, and once it is gone a send finds
 /// the sink closed.
 #[test]

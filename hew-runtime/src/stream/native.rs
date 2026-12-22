@@ -18,6 +18,33 @@ use crate::channel_core::ChannelCore;
 use crate::platform;
 use crate::wake::{HewWaker, OwnedWaker, WakeTarget};
 
+/// A send keeps the same absolute budget across spurious wakes. Only
+/// a writer that actually parks needs to retain a timer.
+#[derive(Default)]
+pub(super) struct WriteBudget {
+    cap: crate::request_deadline::RequestDeadline,
+    timer: crate::channel_core::actor_result::WaitDeadline,
+}
+
+impl WriteBudget {
+    pub(super) fn capture(transport: bool) -> Self {
+        Self {
+            cap: transport
+                .then(crate::request_deadline::RequestDeadline::io_cap)
+                .unwrap_or_default(),
+            timer: crate::channel_core::actor_result::WaitDeadline::default(),
+        }
+    }
+
+    pub(super) fn expired(&self) -> bool {
+        self.cap.expired()
+    }
+
+    pub(super) fn expired_or_arm(&mut self, waker: &OwnedWaker) -> bool {
+        self.cap.raw() >= 0 && self.timer.observe_until(waker, self.cap)
+    }
+}
+
 /// What one stream operation waits on.
 ///
 /// A pipe waits on the shared queue core. Files and sockets use an owned I/O
@@ -25,7 +52,7 @@ use crate::wake::{HewWaker, OwnedWaker, WakeTarget};
 /// an already finished sink waits on nothing: the poll reports the closed
 /// status and `Drop` releases the element the operation took.
 enum Backing {
-    Pipe(Arc<ChannelCore>),
+    Pipe(Arc<ChannelCore>, WriteBudget),
     TypedWrite(Box<crate::channel_core::typed::TypedWrite>),
     TypedRead(Box<crate::channel_core::typed::TypedRead>),
     Io(platform::host_io::StreamAsyncIo),
@@ -136,7 +163,7 @@ pub unsafe extern "C" fn hew_managed_visit_stream_operation(
                     io.visit_stream_content(visitor)
                 }
             }
-            Backing::Pipe(_) => UNDESCRIBED,
+            Backing::Pipe(..) => UNDESCRIBED,
             Backing::Generator { .. } | Backing::Finished => 0,
         }
     }
@@ -275,7 +302,7 @@ pub unsafe extern "C" fn hew_stream_read_start_native(
                 )
             }
             Some(core) => (
-                Backing::Pipe(core),
+                Backing::Pipe(core, WriteBudget::default()),
                 platform::host_io::StreamIoFields::EMPTY,
             ),
             None => {
@@ -492,7 +519,8 @@ pub(super) unsafe fn start_underlying(
     let (backing, envelope) = match core {
         Some(core) => {
             core.stamp_elem_layout(&layout);
-            (Backing::Pipe(core), Some(envelope))
+            let budget = WriteBudget::capture(core.is_delivery());
+            (Backing::Pipe(core, budget), Some(envelope))
         }
         None => platform::host_io::missing_stream_pipe_backing("write"),
     };
@@ -534,7 +562,7 @@ pub unsafe extern "C" fn hew_stream_read_poll_native(operation: *mut HewNativeSt
             }
             (status, None)
         }
-        Backing::Pipe(core) => core.poll_recv_observed(&owner),
+        Backing::Pipe(core, _) => core.poll_recv_observed(&owner),
         Backing::Io(io) => {
             // SAFETY: the operation owns this live async request.
             unsafe { operation.io.poll_io(*io, operation.layout.size) }
@@ -621,7 +649,7 @@ pub unsafe extern "C" fn hew_stream_operation_fault_native(
     }
     let message = match &state.backing {
         Backing::TypedRead(read) => return read.fault(),
-        Backing::Pipe(core) => core.fault_message(),
+        Backing::Pipe(core, _) => core.fault_message(),
         Backing::Io(io) => {
             // SAFETY: the operation owns this live async request.
             unsafe { io.failure_message() }.unwrap_or_else(|| "stream I/O failed".to_string())
@@ -717,12 +745,21 @@ pub unsafe extern "C" fn hew_stream_write_poll_native(operation: *mut HewNativeS
             // SAFETY: this operation drives the unique pending frame under shared sender admission.
             unsafe { write.poll(&operation.layout, &owner) }
         }
-        Backing::Pipe(core) => {
+        Backing::Pipe(core, budget) => {
             let Some(envelope) = operation.envelope.take() else {
                 return 1;
             };
+            if budget.expired() {
+                core.withdraw_sender(&owner);
+                operation.envelope = Some(envelope);
+                return 4;
+            }
             let (status, envelope) = core.poll_send_observed(&owner, envelope);
             operation.envelope = envelope;
+            if status == 0 && budget.expired_or_arm(&owner.waker) {
+                core.withdraw_sender(&owner);
+                return 4;
+            }
             status
         }
         Backing::Io(io) => {
@@ -792,7 +829,7 @@ pub unsafe extern "C" fn hew_stream_cancel_native(operation: *mut HewNativeStrea
                 );
             }
         }
-        Backing::Pipe(_) | Backing::Immediate(_) | Backing::Finished => {}
+        Backing::Pipe(..) | Backing::Immediate(_) | Backing::Finished => {}
     }
 }
 
@@ -836,7 +873,7 @@ pub unsafe extern "C" fn hew_stream_cleanup_status_native(
                 i32::from(status != crate::coro_state::CoroStatus::Pending as i32)
             }
         }
-        Backing::Pipe(_)
+        Backing::Pipe(..)
         | Backing::TypedRead(_)
         | Backing::TypedWrite(_)
         | Backing::Immediate(_)
@@ -1116,7 +1153,7 @@ mod tests {
         unsafe { super::super::hew_sink_close(slot.cast::<*mut HewSink>().read()) };
     }
 
-    fn sink_layout() -> HewValueLayout {
+    pub(super) fn sink_layout() -> HewValueLayout {
         static MANAGED: hew_cabi::managed::HewManagedValueDescriptor =
             hew_cabi::managed::HewManagedValueDescriptor {
                 slot_bytes: size_of::<*mut HewSink>() as u64,

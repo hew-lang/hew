@@ -28,8 +28,6 @@ use std::sync::{Arc, Mutex};
 
 #[path = "task_scope_select.rs"]
 mod select;
-#[cfg(not(target_arch = "wasm32"))]
-pub use select::hew_checked_task_select_add_connection;
 pub use select::{
     hew_checked_task_select_add_actor, hew_checked_task_select_add_stream,
     hew_checked_task_select_add_task, hew_checked_task_select_arm_timer,
@@ -37,6 +35,10 @@ pub use select::{
     hew_checked_task_select_poll, hew_checked_task_select_poll_first,
     hew_checked_task_select_set_context, HewCheckedTaskSelect, HEW_SELECT_POLL_CYCLE,
     HEW_SELECT_POLL_ERROR, HEW_SELECT_POLL_PENDING,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use select::{
+    hew_checked_task_select_add_connection, hew_checked_task_select_add_connection_until,
 };
 
 const PENDING: i32 = 0;

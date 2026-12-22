@@ -155,7 +155,7 @@ impl Builder<'_, '_> {
                     true,
                     None,
                     &mut Vec::new(),
-                    Some((value, &[])),
+                    Some((value, &[], None)),
                 )?,
             }
             .ok_or_else(|| SirLoweringError::from("receiver call has no result"))?;
@@ -1219,7 +1219,7 @@ impl Builder<'_, '_> {
         value_required: bool,
         scope: Option<crate::TaskScopeId>,
         retained_loans: &mut Vec<ValueId>,
-        prelowered_receiver: Option<(ValueId, &[ValueId])>,
+        prelowered_receiver: Option<(ValueId, &[ValueId], Option<ValueId>)>,
     ) -> Result<Option<ValueId>, SirLoweringError> {
         let HirExprKind::Call {
             target,
@@ -1231,7 +1231,7 @@ impl Builder<'_, '_> {
             return Err("user-call lowering received a non-call".to_string().into());
         };
         let mut intermediates = Vec::new();
-        let mut loans = prelowered_receiver.map_or_else(Vec::new, |(_, loans)| loans.to_vec());
+        let mut loans = prelowered_receiver.map_or_else(Vec::new, |(_, loans, _)| loans.to_vec());
         let (callee, signature, actor) = match target {
             CallTarget::User(declaration) | CallTarget::ImplMethod(declaration) => {
                 let target = self.resolve_direct_user_call(*declaration, expr.site)?;
@@ -1372,6 +1372,14 @@ impl Builder<'_, '_> {
         }
         // Use the normal argument evaluation order even if the option was
         // written before another named argument. Remove it before invocation.
+        let deadline = prelowered_receiver.and_then(|(_, _, deadline)| deadline);
+        let (args, evaluation_order) = if deadline.is_some() {
+            // The selected receiver and its expiry were evaluated together.
+            (&args[..1], &[][..])
+        } else {
+            (args.as_slice(), evaluation_order.as_slice())
+        };
+        let timed = timed && deadline.is_none();
         if timed {
             signature.params.push(SemAbiParam {
                 ty: ResolvedTy::Duration,
@@ -1384,7 +1392,7 @@ impl Builder<'_, '_> {
             evaluation_order,
             &signature.params[seats..],
             &mut loans,
-            prelowered_receiver.map(|(value, _)| (0, value)),
+            prelowered_receiver.map(|(value, _, _)| (0, value)),
         )?;
         let timeout = if timed {
             signature.params.pop();
@@ -1458,6 +1466,15 @@ impl Builder<'_, '_> {
             self.leave_io_deadline(previous)?;
             return Ok(Some(task));
         }
+        let previous = if let Some(expiry) = deadline {
+            self.deadline_call(
+                "hew_io_deadline_enter_at",
+                Some((expiry, ResolvedTy::I64)),
+                ResolvedTy::I64,
+            )?
+        } else {
+            self.enter_io_deadline(timeout)?
+        };
         self.finish_call_with_timeout(
             callee,
             signature,
@@ -1466,7 +1483,7 @@ impl Builder<'_, '_> {
             &intermediates,
             value_required,
             None,
-            timeout,
+            previous,
         )
     }
 
@@ -2022,9 +2039,8 @@ impl Builder<'_, '_> {
         intermediates: &[ValueId],
         value_required: bool,
         handback: Option<FaultHandback>,
-        timeout: Option<ValueId>,
+        previous: Option<ValueId>,
     ) -> Result<Option<ValueId>, SirLoweringError> {
-        let previous = self.enter_io_deadline(timeout)?;
         for argument in &lowered_args {
             if argument.decision == crate::BoundaryDecision::Move {
                 self.owned_live.remove(&argument.operand.value);

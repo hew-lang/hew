@@ -159,6 +159,9 @@ pub(crate) fn terminator_successors(
                     ));
                 };
                 initialized(function, &state, handle, block, "selected source")?;
+                if let PhysicalSelectSource::ConnectionReceive(_, Some(deadline)) = source {
+                    initialized(function, &state, *deadline, block, "socket deadline")?;
+                }
             }
             if let Some(timeout) = timeout {
                 initialized(function, &state, *timeout, block, "selection timeout")?;
@@ -1144,7 +1147,15 @@ pub(crate) fn verify_terminator(
                     PhysicalSelectSource::ActorCall(_) => {
                         ty.is_builtin(hew_types::BuiltinType::ActorCall)
                     }
-                    PhysicalSelectSource::ConnectionReceive(_) => {
+                    PhysicalSelectSource::ConnectionReceive(_, deadline) => {
+                        if let Some(deadline) = deadline {
+                            let cap = slot(*deadline)?;
+                            if cap.ty != ResolvedTy::I64 || cap.own != OwnKind::None {
+                                return Err(PhysicalError::new(
+                                    "socket deadline must be a trivial i64",
+                                ));
+                            }
+                        }
                         hew_types::runtime_call::IoHandleKind::Connection.matches(ty)
                     }
                     PhysicalSelectSource::StreamNext(_) => {

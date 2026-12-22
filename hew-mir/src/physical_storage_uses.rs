@@ -195,7 +195,12 @@ pub(super) fn terminator_effects(
             result,
             ..
         } => {
-            used.extend(sources.iter().map(|input| source(&input.transfer())));
+            for input in sources {
+                used.insert(source(&input.transfer()));
+                if let super::PhysicalSelectSource::ConnectionReceive(_, deadline) = input {
+                    used.extend(deadline);
+                }
+            }
             used.extend(timeout);
             used.insert(*result);
             defined.insert(*result);

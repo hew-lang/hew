@@ -484,12 +484,15 @@ fn compare_table<T: PartialEq>(
         {
             continue;
         }
+        if unordered {
+            // Neither side establishes history. Apply the same moved-label
+            // and reservation checks to a number unique to either table.
+            missing_member(name, added, old, variant, true)?;
+            continue;
+        }
         let label = &added.label;
         let tag = match added.key {
             Key::Tag(n) if old.reserved.binary_search(&n).is_ok() => {
-                if unordered && added.flags & crate::Member::OMIT_NULL != 0 {
-                    continue;
-                }
                 return Err(item(
                     label,
                     format!("reused reserved number `{name}.{label} @{n}`"),

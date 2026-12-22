@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1370u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1373u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1370] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1373] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -1637,6 +1637,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1370] = {
     {"hew_checked_task_select_add_connection",
      "{\"native\": \"fn hew_checked_task_select_add_connection( *mut "
      "HewCheckedTaskSelect, i32, )\"}",
+     "native", "non-declarable", "not-applicable", "no-in-signature-extent",
+     HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_checked_task_select_add_connection_until",
+     "{\"native\": \"fn hew_checked_task_select_add_connection_until( *mut "
+     "HewCheckedTaskSelect, i32, i64, )\"}",
      "native", "non-declarable", "not-applicable", "no-in-signature-extent",
      HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_checked_task_select_add_stream",
@@ -3930,11 +3935,19 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1370] = {
      "\"wasm32-wasip1\": \"fn hew_int_to_string( i32) -> *mut HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_io_deadline_capture",
+     "{\"native\": \"fn hew_io_deadline_capture( i64) -> i64\"}", "native",
+     "non-declarable", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_io_deadline_enter",
      "{\"native\": \"fn hew_io_deadline_enter( i64) -> i64\", "
      "\"wasm32-wasip1\": \"fn hew_io_deadline_enter( i64) -> i64\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_io_deadline_enter_at",
+     "{\"native\": \"fn hew_io_deadline_enter_at( i64) -> i64\"}", "native",
+     "non-declarable", "not-applicable", "not-applicable",
+     HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_io_deadline_leave",
      "{\"native\": \"fn hew_io_deadline_leave( i64)\", \"wasm32-wasip1\": \"fn "
      "hew_io_deadline_leave( i64)\"}",

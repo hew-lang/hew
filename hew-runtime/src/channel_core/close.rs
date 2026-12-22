@@ -3,6 +3,17 @@ use super::ChannelCore;
 use std::sync::Arc;
 
 impl ChannelCore {
+    pub(crate) fn is_delivery(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.delivery.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
     /// A pipe whose content a native library delivers.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn delivering(

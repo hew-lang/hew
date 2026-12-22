@@ -1,4 +1,5 @@
 import std.net;
+import std.fs;
 import std.stream;
 
 fn check(reset: bool) {
@@ -16,6 +17,14 @@ fn check(reset: bool) {
         _ from socket.recv() => panic("peer is waiting"),
         item from ready.recv() => assert(item == .Some(1)),
     };
+    select {
+        _ from socket.recv(timeout: 5s) => panic("longer deadline won"),
+        result from socket.recv(timeout: 10ms) => match result {
+            .Err(fs.IoError.TimedOut(_)) => {}
+            _ => panic("expected an arm timeout"),
+        }
+        after 1s => panic("socket deadline was not armed"),
+    };
     socket.send(b"x").expect("ack");
 
     // The peer writes to the barrier only after sending the data and FIN
@@ -25,6 +34,11 @@ fn check(reset: bool) {
     select {
         item from ready.recv() => assert(item == .Some(2)),
         _ from socket.recv() => panic("pipe was ready first"),
+    };
+    send.send(3).expect("ready");
+    select {
+        item from ready.recv() => assert(item == .Some(3)),
+        _ from socket.recv(timeout: 1s) => panic("timed receive stole the tie"),
     };
     if reset {
         assert(socket.recv().is_err());

@@ -1629,6 +1629,7 @@ mod tests {
             fn tcp(consume conn: net.Connection) {
                 let _: Result<Option<bytes>, fs.IoError> = select {
                     item from conn.recv() => item,
+                    item from conn.recv(timeout: 1s) => item,
                 };
                 let (input, output) = conn.split();
                 let _: Option<Result<bytes, fs.IoError>> = input.try_recv();
@@ -1652,14 +1653,18 @@ mod tests {
         ]))
         .check_program(&parsed.program);
         assert!(output.errors.is_empty(), "{:?}", output.errors);
-        assert!(output
-            .select_sources
-            .values()
-            .flatten()
-            .any(|source| matches!(
-                source,
-                crate::check::CheckedSelectSource::ConnectionReceive { .. }
-            )));
+        assert_eq!(
+            output
+                .select_sources
+                .values()
+                .flatten()
+                .filter(|source| matches!(
+                    source,
+                    crate::check::CheckedSelectSource::ConnectionReceive { .. }
+                ))
+                .count(),
+            2
+        );
     }
 
     #[test]

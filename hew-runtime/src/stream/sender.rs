@@ -296,6 +296,7 @@ pub(super) struct SharedWrite {
     child: *mut super::native::HewNativeStream,
     claimed: bool,
     ticket: Option<u64>,
+    budget: super::native::WriteBudget,
     input: Option<(*mut c_void, std::alloc::Layout, bool)>,
     value_owner: Option<crate::owned_value_budget::ValueOwner>,
     input_slot_bytes: u64,
@@ -407,10 +408,13 @@ impl SharedWrite {
         Ok(Self {
             value_owner,
             input_slot_bytes,
-            owner,
             child: std::ptr::null_mut(),
             claimed: false,
             ticket: None,
+            budget: super::native::WriteBudget::capture(
+                park && owner.channel.as_ref().is_none_or(|core| core.is_delivery()),
+            ),
+            owner,
             input: Some((slot, allocation, true)),
             fault: std::ptr::null_mut(),
             source,
@@ -433,6 +437,10 @@ impl SharedWrite {
             return 3;
         }
         if !self.claimed {
+            if self.budget.expired() {
+                self.withdraw();
+                return 4;
+            }
             // SAFETY: the source loan pins the installed owner through admission.
             let admission = unsafe {
                 (*self.source).with_shared(
@@ -450,14 +458,17 @@ impl SharedWrite {
                 )
             };
             if admission != 1 {
-                return if admission == 2 {
-                    2
-                } else if self.park {
-                    0
-                } else {
-                    4
-                };
+                if admission == 2 {
+                    return 2;
+                }
+                if !self.park || self.budget.expired_or_arm(waker.owned_waker()) {
+                    self.withdraw();
+                    return 4;
+                }
+                return 0;
             }
+            // The child owns any subsequent I/O wait.
+            self.budget = super::native::WriteBudget::default();
             self.claimed = true;
         }
         if self.child.is_null() {
@@ -523,6 +534,12 @@ impl SharedWrite {
             4
         } else {
             status
+        }
+    }
+
+    fn withdraw(&mut self) {
+        if let Some(key) = self.ticket.take() {
+            self.owner.withdraw(key);
         }
     }
 
@@ -596,9 +613,7 @@ impl SharedWrite {
         {
             return 0;
         }
-        if let Some(key) = self.ticket.take() {
-            self.owner.withdraw(key);
-        }
+        self.withdraw();
         if self.claimed {
             self.owner.release();
             self.claimed = false;

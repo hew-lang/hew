@@ -158,6 +158,37 @@ fn admission_checks_each_fresh_optional_number_independently() {
 }
 
 #[test]
+fn admission_rejects_a_label_moved_onto_a_shared_number_in_either_direction() {
+    use hew_codec::contract::compare_shape;
+    let field = |label: &str, tag| Member {
+        label: label.into(),
+        key: Key::Tag(tag),
+        flags: hew_codec::Member::ACCEPT_ABSENT | hew_codec::Member::OMIT_NULL,
+        value: "Option<string>".into(),
+    };
+    for version in [None, Some(1)] {
+        let shape = |members| {
+            Shape::Record(Table {
+                tagged: true,
+                open: false,
+                version,
+                reserved: vec![],
+                members,
+            })
+        };
+        for tag in 2..16 {
+            let a = shape(vec![field("memo", 1), field("comment", tag)]);
+            let b = shape(vec![field("memo", tag)]);
+            for (old, new) in [(&a, &b), (&b, &a)] {
+                let issue = compare_shape("Message", old, new, Comparison::Admission).unwrap_err();
+                assert_eq!(issue.path, ["Message", "memo"]);
+                assert!(issue.reason.contains("changed tag"));
+            }
+        }
+    }
+}
+
+#[test]
 fn distributed_operation_limit_is_inclusive() {
     use hew_codec::contract::MAX_OPERATIONS;
     let mut contract = tree();

@@ -4038,6 +4038,19 @@
     },
     {
       "availability": [
+        "native"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_checked_task_select_add_connection_until( *mut HewCheckedTaskSelect, i32, i64, )"
+      },
+      "symbol": "hew_checked_task_select_add_connection_until"
+    },
+    {
+      "availability": [
         "native",
         "wasm32-wasip1"
       ],
@@ -11177,6 +11190,19 @@
     },
     {
       "availability": [
+        "native"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_io_deadline_capture( i64) -> i64"
+      },
+      "symbol": "hew_io_deadline_capture"
+    },
+    {
+      "availability": [
         "native",
         "wasm32-wasip1"
       ],
@@ -11189,6 +11215,19 @@
         "wasm32-wasip1": "fn hew_io_deadline_enter( i64) -> i64"
       },
       "symbol": "hew_io_deadline_enter"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_io_deadline_enter_at( i64) -> i64"
+      },
+      "symbol": "hew_io_deadline_enter_at"
     },
     {
       "availability": [

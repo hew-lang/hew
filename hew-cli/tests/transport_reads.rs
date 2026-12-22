@@ -5,6 +5,79 @@ mod support;
 use std::{fs, process::Command};
 use support::{assert_success, bounded_hew_command, run_bounded_command, tempdir};
 
+#[test]
+fn timed_socket_select_borrows_the_connection_and_copies_one_absolute_deadline() {
+    use hew_compile::{run_source_frontend, FrontendOptions, Session};
+    use hew_sir::{BoundaryDecision, SemTerminator, SuspendKind};
+
+    let options = FrontendOptions {
+        module_search_paths: Some(vec![support::repo_root().to_path_buf()]),
+        ..FrontendOptions::default()
+    };
+    let state = run_source_frontend(
+        r"
+        import std.net;
+        pub fn probe(socket: net.Connection) {
+            select {
+                _ from socket.recv(timeout: 1s) => {}
+                after 2s => {}
+            };
+        }
+        ",
+        "socket.hew",
+        &options,
+    );
+    assert!(state.stopped.is_none(), "{:?}", state.diagnostics);
+    let facts = state.typecheck_result.unwrap().tco.unwrap();
+    let lowered = Session::from_frontend_options(&options)
+        .lower_program(&state.program, &facts)
+        .unwrap()
+        .into_semantics();
+    let mut calls = Vec::new();
+    let mut selections = Vec::new();
+    for block in lowered
+        .module
+        .functions
+        .iter()
+        .flat_map(|function| &function.blocks)
+    {
+        match &block.terminator {
+            SemTerminator::ExternCall { signature, .. }
+                if signature.symbol.starts_with("hew_io_deadline_") =>
+            {
+                calls.push(signature.symbol.as_str());
+            }
+            SemTerminator::Suspend {
+                kind:
+                    SuspendKind::Select {
+                        has_timeout: true, ..
+                    },
+                inputs,
+                ..
+            } => {
+                selections.push(
+                    inputs
+                        .iter()
+                        .map(|input| input.decision)
+                        .collect::<Vec<_>>(),
+                );
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        selections,
+        [[
+            BoundaryDecision::Borrow,
+            BoundaryDecision::Copy,
+            BoundaryDecision::Copy
+        ]]
+    );
+    for symbol in ["hew_io_deadline_capture", "hew_io_deadline_enter_at"] {
+        assert_eq!(calls.iter().filter(|&&call| call == symbol).count(), 1);
+    }
+}
+
 #[cfg(unix)]
 mod tcp {
     use std::io::{Read, Write};
@@ -287,6 +360,41 @@ fn a_deadline_is_a_value_but_a_pipe_producer_crash_still_faults() {
                 let output = run_bounded_command(command, "reader controls");
                 check_read(name, &output, expected);
             }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ambient_expiry_prevents_process_launch_and_bounds_cloned_socket_writes() {
+    support::require_codegen();
+    let dir = tempdir();
+    for (source, expected) in [
+        (
+            include_str!("transport_reads/expired_process.hew"),
+            "refused\n",
+        ),
+        (
+            include_str!("transport_reads/backpressure.hew"),
+            "response expired\nexpired\n",
+        ),
+    ] {
+        fs::write(dir.path().join("handler.hew"), source).unwrap();
+        for opt in ["0", "2"] {
+            let build = bounded_hew_command(
+                ["build", "handler.hew", "--opt-level", opt, "-o", "handler"],
+                dir.path(),
+                "build deadline handler",
+            );
+            assert_success(&build, "build deadline handler");
+            let mut command = Command::new(dir.path().join("handler"));
+            command
+                .current_dir(dir.path())
+                .env("HEW_DETERMINISTIC", "schedule=fifo");
+            let output = run_bounded_command(command, "deadline handler");
+            assert_success(&output, "deadline handler");
+            assert_eq!(output.stdout, expected.as_bytes());
+            assert!(!dir.path().join("marker").exists());
         }
     }
 }

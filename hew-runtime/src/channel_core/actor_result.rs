@@ -155,12 +155,12 @@ impl ChannelCore {
     }
 }
 
-/// An incoming request expiry ends the read without cancelling the reader's
+/// An incoming request expiry ends a wait without cancelling the caller's
 /// turn. Lexical scope cancellation remains the invocation's own outcome.
 #[derive(Debug, Default)]
-pub(crate) struct ReadDeadline(Option<Box<crate::coro_sleep::HewCoroSleep>>);
+pub(crate) struct WaitDeadline(Option<Box<crate::coro_sleep::HewCoroSleep>>);
 
-impl ReadDeadline {
+impl WaitDeadline {
     /// Arms the deadline lazily, so ordinary pipes own no timers. A select
     /// only observes this readiness. Its winning receive commits the error.
     pub(crate) fn expired(&mut self, core: &ChannelCore, waker: &crate::wake::OwnedWaker) -> bool {
@@ -174,7 +174,15 @@ impl ReadDeadline {
     }
 
     pub(crate) fn observe(&mut self, waker: &crate::wake::OwnedWaker) -> bool {
-        let deadline = crate::request_deadline::RequestDeadline::current();
+        self.observe_until(waker, crate::request_deadline::RequestDeadline::default())
+    }
+
+    pub(crate) fn observe_until(
+        &mut self,
+        waker: &crate::wake::OwnedWaker,
+        cap: crate::request_deadline::RequestDeadline,
+    ) -> bool {
+        let deadline = crate::request_deadline::RequestDeadline::current().earlier(cap);
         if deadline.raw() < 0 {
             return false;
         }

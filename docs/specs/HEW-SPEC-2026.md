@@ -11214,7 +11214,9 @@ It runs once per lookup on a bounded admission worker on the publishing
 node. It cannot wait or declare a failure, and every capture must be
 `Send`. Do any waiting before publishing and capture the result.
 A trap or an evaluation that exceeds the node's filter budget denies
-the lookup with `LookupError.NotFound`. The publisher abandons the result,
+the lookup with `LookupError.NotFound`. The budget starts when the
+predicate is called. A lookup waiting for another evaluation of the same
+predicate is denied as an overrun after four budgets. The publisher abandons the result,
 records a local publication-filter event and continues serving requests.
 `std.net.cluster.watch()` signals the change. The publisher's
 `cluster.snapshot().filter_events` holds the latest 64 events in order.

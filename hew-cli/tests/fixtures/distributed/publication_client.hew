@@ -35,6 +35,8 @@ fn main() {
     assert(allowed.read().expect("filtered read") == 42);
     match Node.lookup<Ledger>("allowed") {
         .Err(.AtCapacity) => {}
+        .Ok(_) => panic("recipient quota admitted a third grant"),
+        .Err(.NotFound) => panic("filter denied an admitted recipient"),
         _ => panic("expected recipient quota"),
     }
     match Node.lookup<Ledger>("denied") {

@@ -423,13 +423,14 @@ impl Entry {
             registry.observer(),
             peer,
             name,
-            Box::new(move |still_pending| {
+            Box::new(move |begin| {
                 let Visibility::Filter(filter) = &entry.visibility else {
                     return Some(false);
                 };
                 // Captures are Send. Only one evaluation may borrow them.
                 let filter = filter.lock_or_recover();
-                if !entry.authority.is_live() || !still_pending() {
+                // The budget starts at the call, after the lock is held.
+                if !entry.authority.is_live() || !begin() {
                     return Some(false);
                 }
                 filter.admits(peer.into(), &region)

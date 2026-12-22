@@ -1,0 +1,33 @@
+//! Operations of known cost, one of each per round, prove every counter moves.
+import "probe.hew";
+
+actor Driver {
+    var numbers: Vec<i64>;
+    var table: HashMap<i64, i64>;
+    var word: string;
+
+    receive fn run() {
+        let values = numbers;
+        let entries = table;
+        let text = word;
+        sample("calibration", || {
+            // One retain, then one detach copying four 8-byte elements.
+            var copy = values;
+            copy[0] = 7;
+            // Eight bytes joined.
+            let joined = text + text;
+            var total = copy[0] + values[0] + joined.len();
+            for (_, value) in entries {
+                total += value;
+            }
+            total
+        });
+    }
+}
+
+fn main() {
+    var table: HashMap<i64, i64> = HashMap.new();
+    table.insert(1, 10);
+    let driver = spawn Driver { numbers: [1, 2, 3, 4], table: table, word: "word" };
+    driver.run().expect("driver finishes");
+}

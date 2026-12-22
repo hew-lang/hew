@@ -328,7 +328,11 @@ pub unsafe extern "C" fn hew_node_publish(
     };
     // SAFETY: the name is borrowed from the caller.
     let name = unsafe { string_as_str(name) };
-    if name.is_empty() || name.contains('\0') {
+    if name.is_empty()
+        || name.contains('\0')
+        || (matches!(visibility, Visibility::Cluster)
+            && name.len() > crate::envelope::MAX_REGISTRY_GOSSIP_NAME_BYTES)
+    {
         return 1;
     }
     let Some(handles) = current_handles() else {

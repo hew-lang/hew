@@ -935,6 +935,41 @@ fn local_export_checks_the_registered_contract_before_allocating_a_grant() {
     pair.stop();
 }
 
+#[test]
+fn cluster_publication_checks_the_gossip_byte_limit_before_binding() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(375, 376);
+    let limit = crate::envelope::MAX_REGISTRY_GOSSIP_NAME_BYTES;
+    let boundary = "é".repeat(limit / 2);
+    let oversized = format!("{boundary}a");
+    for (name, visibility, expected) in [(&boundary, 1, 0), (&oversized, 1, 1), (&oversized, 0, 0)]
+    {
+        let text = hew_cabi::string::string_from_str(name);
+        let mut publication = ptr::null_mut();
+        // SAFETY: the pair keeps the actor live. The name and type are
+        // borrowed for this call and the test owns every successful lease.
+        unsafe {
+            let token = crate::lifetime::live_actors::ActorIncarnation::of(pair.actor).token();
+            let status = names::hew_node_publish(
+                text,
+                token,
+                [1].as_ptr(),
+                1,
+                ptr::null(),
+                0,
+                visibility,
+                ptr::null_mut(),
+                &raw mut publication,
+            );
+            hew_cabi::string::string_release(text);
+            assert_eq!(status, expected);
+            assert_eq!(names::current(name).is_some(), expected == 0);
+            names::hew_publication_close(publication);
+        }
+    }
+    pair.stop();
+}
+
 fn publish_ledger(pair: &Pair) -> *mut names::HewPublication {
     let data = service_contract(HANDLER).encode().unwrap();
     let name = hew_cabi::string::string_from_str("ledger");

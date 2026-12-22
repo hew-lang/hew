@@ -1979,6 +1979,39 @@ fn ambient_expiry_prevents_offload_and_library_submission() {
 }
 
 #[test]
+fn expired_response_receipt_reports_timeout_before_timer_dispatch() {
+    use crate::deterministic::{hew_simtime_disable, hew_simtime_enable, hew_simtime_set_ms};
+    use crate::execution_context::{HewExecutionContext, TestExecutionContext};
+    let _runtime = crate::runtime_test_guard();
+    hew_simtime_enable(100);
+    let _context = TestExecutionContext::install(HewExecutionContext {
+        request_deadline: RequestDeadline::from_raw(10_100_000_000),
+        ..HewExecutionContext::default()
+    });
+    // SAFETY: no wake descriptor is borrowed and the test owns the operation until free.
+    unsafe {
+        let operation =
+            library::start_operation::<()>(ptr::null(), library::OperationKind::Socket, |job| {
+                let receipt = Arc::new(Mutex::new(Some(job.clone())));
+                let waiting = Arc::downgrade(&receipt);
+                hew_simtime_set_ms(10_101);
+                job.on_interrupt(move |_| {
+                    if let Some(receipt) = waiting.upgrade() {
+                        receipt.lock().unwrap().take();
+                    }
+                });
+                assert!(receipt.lock().unwrap().is_none());
+            });
+        hew_simtime_disable();
+        assert_eq!(
+            hew_async_io_error_kind(operation),
+            crate::stream_error::IO_ERROR_KIND_TIMED_OUT
+        );
+        hew_async_io_free(operation);
+    }
+}
+
+#[test]
 fn ambient_expiry_does_not_rewrite_a_completed_transfer() {
     use crate::deterministic::{hew_simtime_disable, hew_simtime_enable, hew_simtime_set_ms};
     use crate::execution_context::{HewExecutionContext, TestExecutionContext};

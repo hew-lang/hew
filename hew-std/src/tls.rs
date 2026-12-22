@@ -475,6 +475,44 @@ pub(crate) fn connect_tcp(
     Err(last)
 }
 
+// rustls may perform several syscalls inside one complete_io call.
+struct HandshakeIo<'a> {
+    tcp: &'a mut TcpStream,
+    deadline: Option<Instant>,
+}
+
+impl HandshakeIo<'_> {
+    fn remaining(&self) -> io::Result<Option<Duration>> {
+        self.deadline
+            .map(|deadline| {
+                deadline
+                    .checked_duration_since(Instant::now())
+                    .filter(|left| !left.is_zero())
+                    .ok_or_else(|| io::ErrorKind::TimedOut.into())
+            })
+            .transpose()
+    }
+}
+
+impl Read for HandshakeIo<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.tcp.set_read_timeout(self.remaining()?)?;
+        self.tcp.read(buffer)
+    }
+}
+
+impl Write for HandshakeIo<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.tcp.set_write_timeout(self.remaining()?)?;
+        self.tcp.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        check_deadline(self.deadline)?;
+        self.tcp.flush()
+    }
+}
+
 /// Drive a client handshake to completion within `deadline`, bounding each
 /// socket read and write by the time left.
 pub(crate) fn complete_handshake(
@@ -482,16 +520,13 @@ pub(crate) fn complete_handshake(
     tcp: &mut TcpStream,
     deadline: Option<Instant>,
 ) -> Result<(), ConnectFailure> {
+    let mut transport = HandshakeIo { tcp, deadline };
     while connection.is_handshaking() {
-        let left = remaining(deadline, "handshake")?;
-        tcp.set_read_timeout(left)
-            .and_then(|()| tcp.set_write_timeout(left))
-            .map_err(|err| ConnectFailure::from_io("handshake", &err))?;
         connection
-            .complete_io(tcp)
+            .complete_io(&mut transport)
             .map_err(|err| ConnectFailure::from_io("handshake", &err))?;
     }
-    Ok(())
+    remaining(deadline, "handshake").map(|_| ())
 }
 
 /// Per-operation socket timeout after the handshake; zero means none.
@@ -2474,6 +2509,32 @@ pub(crate) mod tests {
             );
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn handshake_progress_does_not_renew_the_socket_budget() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let mut transport = HandshakeIo {
+            tcp: &mut client,
+            deadline: Some(Instant::now() + Duration::from_secs(2)),
+        };
+        peer.write_all(b"ab").unwrap();
+        transport.read_exact(&mut [0]).unwrap();
+        transport.write_all(b"a").unwrap();
+        transport.deadline = Some(Instant::now());
+        assert_eq!(
+            transport.read(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            transport.write(b"b").unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        let mut byte = [0];
+        client.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, *b"b");
     }
 
     #[test]

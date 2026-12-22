@@ -172,8 +172,14 @@ struct OperationOwner {
 
 impl Drop for OperationOwner {
     fn drop(&mut self) {
-        self.operation
-            .complete(Err(IoFailure::invalid("native operation was abandoned")));
+        // An interrupt installed after expiry can drop the last receipt
+        // before the timer callback has published its result.
+        let failure = if self.cancel.is_timed_out() {
+            IoFailure::timed_out()
+        } else {
+            IoFailure::invalid("native operation was abandoned")
+        };
+        self.operation.complete(Err(failure));
         self.release();
     }
 }

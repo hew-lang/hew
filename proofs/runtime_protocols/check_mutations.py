@@ -1338,6 +1338,22 @@ MUTATIONS = [
         "core_timer_removal_preserves_sibling_links",
     ),
     (
+        "timer_index_collapse",
+        "timer",
+        "timer_index.rs",
+        "*node = sibling;",
+        "*node = Node::Empty;",
+        "core_timer_index_radix_three_keys_branching",
+    ),
+    (
+        "timer_index_split_order",
+        "timer",
+        "timer_index.rs",
+        "if key & bit == 0 {",
+        "if key & bit != 0 {",
+        "core_timer_index_radix_two_keys_full_width",
+    ),
+    (
         "wheel_generation",
         "timer",
         "timer_wheel.rs",

@@ -234,8 +234,8 @@ struct TimerRegistry {
 }
 
 static ACTOR_TIMERS: PoisonSafe<TimerRegistry> = PoisonSafe::new(TimerRegistry {
-    actors: Index::Empty,
-    periodic_owners: Index::Empty,
+    actors: Index::new(),
+    periodic_owners: Index::new(),
     one_shots: 0,
 });
 
@@ -324,7 +324,7 @@ pub(crate) fn unregister_timer(actor: *mut HewActor, ctx_addr: usize) {
             }
             None => return,
         }
-        if matches!(owner.entries, Index::Empty) {
+        if owner.entries.is_empty() {
             registry.actors.remove(actor as usize);
         }
     });

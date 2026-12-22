@@ -62,7 +62,9 @@ jobs:
             # alternative is building wasmtime from source inside a VM step that
             # already runs near its time limit. Every other runner takes the pinned
             # release asset.
-            pkg install -y -r FreeBSD llvm${{ env.LLVM_MAJOR }} gdb rustup-init python312 cmake ninja git gmake bash pkgconf libffi libxml2 wasmtime
+            # node24 runs hew-wasm-host's side-module runner in wasi_run_e2e,
+            # matching the Node 24 that setup-node provides on the Linux gates.
+            pkg install -y -r FreeBSD llvm${{ env.LLVM_MAJOR }} gdb rustup-init python312 cmake ninja git gmake bash pkgconf libffi libxml2 wasmtime node24
             pw useradd -n hew-ci -m -s /bin/sh
 
       # The VM shell pulls staged reports before propagating the test exit status.
@@ -137,6 +139,7 @@ jobs:
           # The wasm codegen tests link with wasm-ld from the pkg LLVM tree.
           command -v wasmtime && wasmtime --version
           command -v wasm-ld && wasm-ld --version
+          command -v node && node --version
           command -v bash && bash --version
 
           # ── Tests ──────────────────────────────────────────────────────

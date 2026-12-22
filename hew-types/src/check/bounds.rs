@@ -322,14 +322,19 @@ impl Checker {
         }
         let frames = self.current_type_param_bounds.iter();
         let signature = self.checking_signature().map(|sig| &sig.bounds);
-        // The binder's own declaration: a function's signature, or a type
-        // or actor whose bounds hold in every body it encloses.
+        // The binder's own declaration: a function's signature, or a type,
+        // actor, trait or impl whose bounds hold in every body it encloses.
         let declaration = param.declaration_owner().and_then(|owner| {
-            self.fn_sigs.get(&owner).map(|sig| &sig.bounds).or_else(|| {
-                self.type_defs
-                    .get(&crate::NominalId::of_declaration(owner))
-                    .map(|definition| &definition.bounds)
-            })
+            self.fn_sigs
+                .get(&owner)
+                .map(|sig| &sig.bounds)
+                .or_else(|| {
+                    self.type_defs
+                        .get(&crate::NominalId::of_declaration(owner))
+                        .map(|definition| &definition.bounds)
+                })
+                .or_else(|| self.trait_info(owner).map(|info| &info.bounds))
+                .or_else(|| self.impl_bounds.get(&owner))
         });
         for bounds in frames.chain(signature).chain(declaration) {
             for bound in bounds.of(param) {
@@ -683,6 +688,21 @@ impl Checker {
         self.active_bounds_of(param)
             .iter()
             .any(|bound| self.trait_marker(bound.trait_id) == Some(marker))
+    }
+
+    /// Whether an abstract type, a binder or a projection of one, declares
+    /// `marker`. `None` for a type with structure or a declaration of its own.
+    pub(in crate::check) fn abstract_type_carries_marker(
+        &self,
+        ty: &Ty,
+        marker: MarkerTrait,
+    ) -> Option<bool> {
+        let ty = self.normalize_preserving_aliases(ty);
+        (Self::bare_param(&ty).is_some() || matches!(ty, Ty::AssocType { .. })).then(|| {
+            self.active_bounds_for_type(&ty)
+                .iter()
+                .any(|bound| self.trait_marker(bound.trait_id) == Some(marker))
+        })
     }
 
     /// The key an impl files its conformance under: its target with the type

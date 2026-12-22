@@ -147,8 +147,8 @@ fn encoding_values_select_only_explicit_eq_methods() {
             .defs
             .module_for_path(&format!("std.encoding.{format}"));
         let expected = output
-            .impl_method_declaration_ids
-            .values()
+            .fn_sigs
+            .keys()
             .copied()
             .find(|id| output.defs.module(*id) == module && output.defs.name(*id).as_str() == "eq")
             .expect("the source Eq method keeps its declaration");

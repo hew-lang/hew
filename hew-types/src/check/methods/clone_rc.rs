@@ -690,8 +690,7 @@ impl Checker {
     /// does not satisfy `T: Clone`, which is what keeps affine resources
     /// non-clonable through a generic seam.
     pub(in crate::check) fn type_param_template_clone_capability(&self, ty: &Ty) -> Option<bool> {
-        let param = Self::bare_param(ty)?;
-        Some(self.param_carries_marker(param.id, MarkerTrait::Clone))
+        self.abstract_type_carries_marker(ty, MarkerTrait::Clone)
     }
 
     pub(in crate::check) fn check_rc_method(

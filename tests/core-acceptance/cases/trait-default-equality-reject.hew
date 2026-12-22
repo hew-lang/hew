@@ -1,0 +1,52 @@
+// An impl answers for the equality its trait's defaults demand of the types
+// it supplies.
+
+trait Source<K> {
+    type Item;
+    fn get(self) -> Self.Item;
+    fn key(self) -> K;
+    fn same_item(self) -> bool {
+        self.get() == self.get()
+    }
+}
+
+trait Keyed<K> {
+    fn key(self) -> K;
+    fn same_key(self) -> bool {
+        self.key() == self.key()
+    }
+}
+
+trait Reflexive {
+    fn same(self) -> bool {
+        self == self
+    }
+}
+
+type Block {
+    cells: [i64; 2];
+}
+
+impl Source<i64> for i64 {
+    type Item = [i64; 2];
+    fn get(self) -> [i64; 2] {
+        [self, self]
+    }
+    fn key(self) -> i64 {
+        self
+    }
+}
+
+impl Keyed<[i64; 2]> for i64 {
+    fn key(self) -> [i64; 2] {
+        [self, self]
+    }
+}
+
+impl Reflexive for Block {}
+
+fn main() {
+    println(3.same_item());
+    println(3.same_key());
+    println(Block { cells: [1, 2] }.same());
+}

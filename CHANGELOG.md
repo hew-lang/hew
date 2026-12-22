@@ -86,11 +86,20 @@
   supervisor clause (`supervisor App() { }`) is kept, and a `///` comment
   inside a function body no longer moves past an operator, method call or
   list item.
-- A trait default that calls a sibling method works on a generic or
-  specialized receiver. Defaults can use the trait's own type parameters,
-  and `Self.Item` in signatures, annotations and bodies when the impl's
-  associated type does not itself project a type parameter, as
-  `type Item = W.Item` does.
+- Trait default methods compile and dispatch correctly for every impl. A
+  default that calls a sibling method works on a generic or specialized
+  receiver, and runs its own trait's method when another trait gives the type
+  one of the same name; it previously ran whichever impl came last. Defaults
+  can use `Self.Item` in signatures, annotations and bodies, along with its
+  declared bounds, and the trait's own type parameters. A `consume self`
+  default owns its receiver, so a resource closes when the default returns.
+- Bounds on associated types and on a trait's own type parameters apply
+  everywhere the type is abstract: `S.Item: Clone + Ord + Hash` can be cloned,
+  compared and used as a map key in a generic function too. An impl whose
+  trait arguments do not meet the trait's parameter bounds is refused with
+  `E_TRAIT_BOUND`.
+- Interpolating a generic value, as in `f"{self}"` inside `impl<T: Display>`,
+  no longer fails with an internal checker error.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A completion call to a local actor makes at most 2 heap allocations end

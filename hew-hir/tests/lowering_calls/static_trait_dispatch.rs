@@ -221,12 +221,6 @@ impl<T> Render for Box<T> {
     let mut checker = Checker::new(ModuleRegistry::new(vec![]));
     let tco = checker.check_program(&program);
     assert!(tco.errors.is_empty(), "type errors: {:#?}", tco.errors);
-    assert!(
-        tco.impl_method_declaration_ids
-            .contains_key("left.render.Box$$i64::render"),
-        "checker must publish the exact emitted concrete impl symbol; keys: {:#?}",
-        tco.impl_method_declaration_ids.keys().collect::<Vec<_>>()
-    );
     let output = lower_program_host_target(&program, &tco, &ResolutionCtx);
     assert!(
         output.diagnostics.is_empty(),

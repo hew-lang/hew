@@ -57,13 +57,16 @@ impl Checker {
             .fn_sigs
             .get(&declaration)
             .map_or_else(Vec::new, |sig| sig.type_params.clone());
-        // A trait default is generic over `Self`, which each impl supplies.
-        parameters.extend(
-            self.defs
-                .owner(declaration)
-                .filter(|owner| self.trait_info(*owner).is_some())
-                .map(crate::ParamHead::receiver),
-        );
+        // A trait default is generic over the trait's parameters and `Self`,
+        // which each impl binds.
+        if let Some((owner, info)) = self
+            .defs
+            .owner(declaration)
+            .and_then(|owner| Some((owner, self.trait_info(owner)?)))
+        {
+            parameters.push(crate::ParamHead::receiver(owner));
+            parameters.extend(&info.type_params);
+        }
         let actor = if self.defs.kind(declaration) == crate::DeclarationKind::Actor {
             Some(declaration)
         } else {

@@ -1302,7 +1302,7 @@ impl Ty {
                 base, assoc_name, ..
             } => {
                 base.render(f, spelling)?;
-                write!(f, "::{assoc_name}")
+                write!(f, ".{assoc_name}")
             }
             Ty::Error => write!(f, "<error>"),
         }

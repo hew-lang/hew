@@ -616,7 +616,7 @@ impl Checker {
     }
 
     pub(super) fn hashmap_abstract_key_param(&self, key_ty: &Ty) -> Option<crate::ParamHead> {
-        Self::bare_param(&self.subst.resolve(key_ty).materialize_literal_defaults())
+        self.bound_parameter(&self.normalize_preserving_aliases(key_ty))
     }
 
     pub(super) fn is_hashmap_abstract_key_param(&self, key_ty: &Ty) -> bool {

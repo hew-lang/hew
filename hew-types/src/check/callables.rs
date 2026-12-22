@@ -951,8 +951,7 @@ impl Checker {
     }
 
     pub(super) fn parameter_clone_kind(&self, ty: &Ty) -> Option<crate::type_facts::CloneKind> {
-        let resolved =
-            ResolvedTy::from_ty(&self.subst.resolve(ty).materialize_literal_defaults()).ok()?;
+        let resolved = self.resolved_value_type(ty)?;
         let declarations = self.class_declarations();
         let context = crate::value_class::ClassContext::new(&declarations);
         crate::value_class::classify_ty(&resolved, &context)
@@ -1018,7 +1017,7 @@ impl Checker {
                 SnapshotSupport::Unavailable
             };
         }
-        let Ok(resolved) = ResolvedTy::from_ty(&ty.materialize_literal_defaults()) else {
+        let Some(resolved) = self.resolved_value_type(ty) else {
             return SnapshotSupport::Unavailable;
         };
         let declarations = self.class_declarations();

@@ -459,7 +459,7 @@ mod tests {
         let methods = collect_method_sigs_for_receiver(
             &defs,
             &type_defs,
-            FnSigView::new(&defs, &fn_sigs, &HashMap::new(), &dispatch),
+            FnSigView::new(&defs, &fn_sigs, &dispatch),
             &Ty::named_head(head, vec![Ty::String]),
         );
         let (_, value_sig) = methods

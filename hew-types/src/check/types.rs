@@ -813,10 +813,6 @@ pub struct TypeCheckOutput {
     pub trait_method_ids: HashMap<String, (crate::DefId, crate::DefId)>,
     /// Default bodies retain declaration identity and their checked source scope.
     pub trait_defaults: HashMap<crate::DefId, Vec<ResolvedTraitDefault>>,
-    /// Checker-allocated impl-method declaration identities keyed by their
-    /// linker presentation.  The key is a compatibility projection only;
-    /// HIR uses the stored ID directly and never constructs one from it.
-    pub impl_method_declaration_ids: HashMap<String, crate::DefId>,
     /// Exact inherent and trait-impl methods whose first receiver transfers
     /// into a terminal body.
     pub consuming_methods: HashSet<crate::DefId>,
@@ -1906,12 +1902,7 @@ impl TypeCheckOutput {
     /// The function signatures, read by declaration.
     #[must_use]
     pub fn sigs(&self) -> FnSigView<'_> {
-        FnSigView::new(
-            &self.defs,
-            &self.fn_sigs,
-            &self.impl_method_declaration_ids,
-            &self.dispatch,
-        )
+        FnSigView::new(&self.defs, &self.fn_sigs, &self.dispatch)
     }
 
     /// Resolve a callable spelling in the viewed source file.
@@ -3052,7 +3043,6 @@ impl<'a> TypeDefView<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct FnSigView<'a> {
     pub sigs: &'a HashMap<crate::DefId, FnSig>,
-    impl_names: &'a HashMap<String, crate::DefId>,
     defs: &'a crate::DefTable,
     pub(crate) dispatch: &'a super::dispatch_table::DispatchTable,
 }
@@ -3062,12 +3052,10 @@ impl<'a> FnSigView<'a> {
     pub fn new(
         defs: &'a crate::DefTable,
         sigs: &'a HashMap<crate::DefId, FnSig>,
-        impl_names: &'a HashMap<String, crate::DefId>,
         dispatch: &'a super::dispatch_table::DispatchTable,
     ) -> Self {
         Self {
             sigs,
-            impl_names,
             defs,
             dispatch,
         }
@@ -3079,13 +3067,39 @@ impl<'a> FnSigView<'a> {
         self.sigs.get(&declaration)
     }
 
+    /// Find a declaration by its presentation in a test fixture: its path, a
+    /// compiler callable's name, or `Receiver::method` for an impl method.
+    #[cfg(any(test, feature = "test"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn test_declaration(self, path: &str) -> Option<crate::DefId> {
+        self.defs
+            .builtin_callables()
+            .find_map(|(name, id)| (name.as_str() == path).then_some(id))
+            .filter(|id| self.sigs.contains_key(id))
+            .or_else(|| {
+                self.sigs.iter().find_map(|(id, signature)| {
+                    let method = signature.impl_method.as_ref();
+                    let named = method
+                        .and_then(|method| Some((method.receiver?, method)))
+                        .is_some_and(|(receiver, method)| {
+                            path.strip_prefix(self.defs.path(receiver))
+                                .and_then(|rest| rest.strip_prefix("::"))
+                                == Some(method.name.as_str())
+                        });
+                    let declared =
+                        !self.defs.is_builtin_callable(*id) && self.defs.path(*id) == path;
+                    (named || declared).then_some(*id)
+                })
+            })
+    }
+
     /// Find a signature by its presentation in a test fixture.
     #[cfg(any(test, feature = "test"))]
     #[doc(hidden)]
     #[must_use]
     pub fn test_entry(self, path: &str) -> Option<&'a FnSig> {
-        self.entries()
-            .find_map(|(name, signature)| (name == path).then_some(signature))
+        self.of(self.test_declaration(path)?)
     }
 
     #[cfg(any(test, feature = "test"))]
@@ -3100,11 +3114,6 @@ impl<'a> FnSigView<'a> {
             .iter()
             .filter(move |(id, _)| !self.defs.is_builtin_callable(**id))
             .map(move |(id, sig)| (self.defs.path(*id), sig))
-            .chain(
-                self.impl_names
-                    .iter()
-                    .filter_map(move |(name, id)| Some((name.as_str(), self.of(*id)?))),
-            )
             .chain(
                 self.builtin_entries()
                     .map(|(name, sig)| (name.as_str(), sig)),
@@ -3159,11 +3168,9 @@ impl FnSigFixture {
 
     #[must_use]
     pub fn view(&self) -> FnSigView<'_> {
-        static NO_IMPL_NAMES: std::sync::LazyLock<HashMap<String, crate::DefId>> =
-            std::sync::LazyLock::new(HashMap::new);
         static NO_DISPATCH: std::sync::LazyLock<super::dispatch_table::DispatchTable> =
             std::sync::LazyLock::new(super::dispatch_table::DispatchTable::default);
-        FnSigView::new(&self.defs, &self.sigs, &NO_IMPL_NAMES, &NO_DISPATCH)
+        FnSigView::new(&self.defs, &self.sigs, &NO_DISPATCH)
     }
 
     /// The signature tables of a hand-built
@@ -3249,6 +3256,10 @@ pub(super) struct TraitInfo {
     pub(super) methods: Vec<TraitMethod>,
     pub(super) associated_types: Vec<TraitAssociatedTypeInfo>,
     pub(super) type_params: Vec<crate::ParamHead>,
+    /// Bounds declared on the trait's own type parameters
+    /// (`trait K<T: Display>`). The trait's bodies rely on them, and every
+    /// impl's trait arguments must satisfy them.
+    pub(super) bounds: ParamBounds,
 }
 
 #[derive(Debug, Clone)]
@@ -4260,6 +4271,8 @@ pub struct Checker {
     /// Resolver-minted implementation method identities keyed by the exact
     /// implemented type, trait, and method selected during type checking.
     pub(super) impl_method_binders: HashMap<crate::DefId, crate::type_facts::ImplMethodBinders>,
+    /// Bounds each impl block declares on its own type parameters.
+    pub(super) impl_bounds: HashMap<crate::DefId, ParamBounds>,
     /// Trait impls keyed by canonical receiver kind for primitives and
     /// compiler-builtin generics (e.g. `int`, `bool`, `String`, `Vec`,
     /// `HashMap`, `HashSet`, `Bytes`).  Method dispatch on these receivers
@@ -5117,6 +5130,7 @@ impl Checker {
             reported_unknown_bounds: HashSet::new(),
             trait_impl_method_names: HashMap::new(),
             impl_method_binders: HashMap::new(),
+            impl_bounds: HashMap::new(),
             primitive_trait_impls: HashMap::new(),
             supervisor_children: HashMap::new(),
             supervisor_child_slots: HashMap::new(),

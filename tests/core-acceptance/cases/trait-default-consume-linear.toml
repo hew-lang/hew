@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-consume-linear"
+intent = "A consuming trait default satisfies the must-consume rule of a linear receiver"
+source = "cases/trait-default-consume-linear.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "redeemed\n7\nend\n"
+exit = 0

@@ -241,27 +241,28 @@ impl Checker {
         captures: &[ClosureCaptureFact],
         sources: &HashMap<crate::env::TypeBindingId, IndirectCallCandidates>,
     ) {
-        // An unstarted generator already holds its parameters and captures.
+        // An unstarted generator already holds its parameters and captures. An
+        // associated type is held under its binder, which carries its bounds.
+        let held: Vec<_> = frame_scan
+            .into_iter()
+            .flat_map(|scan| scan.frame)
+            .chain(captures.iter().map(|capture| {
+                (
+                    capture.ty.clone(),
+                    sources
+                        .get(&capture.binding_id)
+                        .cloned()
+                        .unwrap_or_else(IndirectCallCandidates::unknown),
+                )
+            }))
+            .map(|(ty, candidates)| (self.intern_associated_schema_type(&ty), candidates))
+            .collect();
         let frame = self
             .registry
             .generator_frame_types
             .entry(body.clone())
             .or_default();
-        for (ty, candidates) in
-            frame_scan
-                .into_iter()
-                .flat_map(|scan| scan.frame)
-                .chain(captures.iter().map(|capture| {
-                    (
-                        capture.ty.clone(),
-                        sources
-                            .get(&capture.binding_id)
-                            .cloned()
-                            .unwrap_or_else(IndirectCallCandidates::unknown),
-                    )
-                }))
-        {
-            let ty = self.subst.resolve(&ty);
+        for (ty, candidates) in held {
             if ty.contains_generator() && !matches!(ty, Ty::Generator { .. }) {
                 self.generator_frame_sources
                     .entry(body.clone())
@@ -293,7 +294,7 @@ impl Checker {
             if !seen.insert(capture.binding_id) {
                 continue;
             }
-            capture.ty = self.subst.resolve(&capture.ty);
+            capture.ty = self.intern_associated_schema_type(&capture.ty);
             capture.value_candidates = previous
                 .sources
                 .get(&capture.binding_id)

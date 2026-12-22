@@ -550,6 +550,7 @@ impl Checker {
             methods,
             associated_types,
             type_params,
+            bounds: ParamBounds::default(),
         }
     }
 
@@ -569,6 +570,9 @@ impl Checker {
             id.where_clause.as_ref(),
             &mut Vec::new(),
         );
+        if let Some(implementation) = self.source_impl_declaration(span) {
+            self.impl_bounds.insert(implementation, impl_bounds.clone());
+        }
         let pushed_impl_bounds = !impl_bounds.is_empty();
         if pushed_impl_bounds {
             self.current_type_param_bounds.push(impl_bounds);
@@ -683,13 +687,15 @@ impl Checker {
                 "required associated type declared here".to_string(),
             );
         }
-        let trait_args: Vec<Ty> = id
+        let trait_args: Vec<Spanned<Ty>> = id
             .trait_bound
             .as_ref()
             .into_iter()
             .flat_map(|bound| bound.type_args.iter().flatten())
-            .map(|arg| self.resolve_type_expr(arg))
+            .map(|arg| (self.resolve_type_expr(arg), arg.1.clone()))
             .collect();
+        self.check_trait_argument_bounds(trait_id, target_name, &trait_args);
+        let trait_args: Vec<Ty> = trait_args.into_iter().map(|(ty, _)| ty).collect();
         self.check_assoc_type_bounds(&associated_types, trait_id, target_name, &trait_args);
     }
 
@@ -754,6 +760,89 @@ impl Checker {
         }
     }
 
+    /// What a trait's `Self` and type parameters mean in the impl being
+    /// entered, whose trait arguments are `trait_args`.
+    fn impl_bound_substitutions(
+        &self,
+        trait_id: crate::DefId,
+        trait_args: &[Ty],
+    ) -> HashMap<crate::ParamHead, Ty> {
+        let mut substitutions: HashMap<_, _> = self
+            .trait_info(trait_id)
+            .into_iter()
+            .flat_map(|info| info.type_params.iter().copied())
+            .zip(trait_args.iter().cloned())
+            .collect();
+        if let Some(target) = self.current_impl_target() {
+            substitutions.insert(crate::ParamHead::receiver(trait_id), target);
+        }
+        substitutions
+    }
+
+    /// A bound the trait declares, at the impl's own types.
+    fn instantiate_impl_bound(
+        &self,
+        bound: &TraitRef,
+        substitutions: &HashMap<crate::ParamHead, Ty>,
+    ) -> TraitRef {
+        let instantiate =
+            |ty: &Ty| self.normalize_for_use(&ty.substitute_type_params_parallel(substitutions));
+        TraitRef {
+            trait_id: bound.trait_id,
+            args: bound.args.iter().map(instantiate).collect(),
+            assoc: bound
+                .assoc
+                .iter()
+                .map(|(name, ty)| (*name, instantiate(ty)))
+                .collect(),
+        }
+    }
+
+    /// Enforce the bounds a trait declares on its own type parameters
+    /// (`trait K<T: Display>`) on an impl's trait arguments. The trait's
+    /// default bodies rely on them.
+    fn check_trait_argument_bounds(
+        &mut self,
+        trait_id: crate::DefId,
+        target_name: &str,
+        trait_args: &[Spanned<Ty>],
+    ) {
+        let Some((parameters, declared)) = self
+            .trait_info(trait_id)
+            .map(|info| (info.type_params.clone(), info.bounds.clone()))
+        else {
+            return;
+        };
+        let arguments: Vec<_> = trait_args.iter().map(|(ty, _)| ty.clone()).collect();
+        let substitutions = self.impl_bound_substitutions(trait_id, &arguments);
+        let trait_display = self.defs.display(trait_id).to_string();
+        for (parameter, (argument, span)) in parameters.iter().zip(trait_args) {
+            if argument.contains_error() {
+                continue;
+            }
+            for bound in declared.of(parameter.id) {
+                let bound = self.instantiate_impl_bound(bound, &substitutions);
+                if self.type_satisfies_bound(argument, &bound)
+                    && self.bound_associated_types_agree(argument, &bound)
+                {
+                    continue;
+                }
+                let bound_display = self.trait_ref_display(&bound);
+                self.report_error(
+                    TypeErrorKind::BoundsNotSatisfied,
+                    span,
+                    format!(
+                        "type parameter `{}` of trait `{trait_display}` in impl for \
+                         `{target_name}` is bound by trait `{bound_display}` but `{}` does not \
+                         implement `{bound_display}`",
+                        parameter.spelling,
+                        argument.user_facing(),
+                    ),
+                );
+            }
+        }
+    }
+
     /// Enforce trait-side bounds on each impl-side associated-type binding.
     ///
     /// For `trait Foo { type Out: Display; }` and `impl Foo for X { type Out = Y; }`,
@@ -766,15 +855,7 @@ impl Checker {
         target_name: &str,
         trait_args: &[Ty],
     ) {
-        let mut substitutions: HashMap<_, _> = self
-            .trait_info(trait_id)
-            .into_iter()
-            .flat_map(|info| info.type_params.iter().copied())
-            .zip(trait_args.iter().cloned())
-            .collect();
-        if let Some(target) = self.current_impl_target() {
-            substitutions.insert(crate::ParamHead::receiver(trait_id), target);
-        }
+        let substitutions = self.impl_bound_substitutions(trait_id, trait_args);
         let trait_display = self.defs.display(trait_id).to_string();
         for assoc in associated_types {
             if assoc.bounds.is_empty() {
@@ -797,26 +878,7 @@ impl Checker {
                 continue;
             }
             for bound in &assoc.bounds {
-                let mut bound = bound.clone();
-                bound.args = bound
-                    .args
-                    .iter()
-                    .map(|ty| {
-                        self.normalize_for_use(&ty.substitute_type_params_parallel(&substitutions))
-                    })
-                    .collect();
-                bound.assoc = bound
-                    .assoc
-                    .iter()
-                    .map(|(name, ty)| {
-                        (
-                            *name,
-                            self.normalize_for_use(
-                                &ty.substitute_type_params_parallel(&substitutions),
-                            ),
-                        )
-                    })
-                    .collect();
+                let bound = self.instantiate_impl_bound(bound, &substitutions);
                 if self.type_satisfies_bound(&resolved, &bound)
                     && self.bound_associated_types_agree(&resolved, &bound)
                 {
@@ -884,8 +946,8 @@ impl Checker {
         Some(ty)
     }
 
-    /// Record trait `trait_id`'s super-traits, resolved where `td` declares
-    /// them.
+    /// Record trait `trait_id`'s super-traits and the bounds on its type
+    /// parameters and associated types, resolved where `td` declares them.
     pub(in crate::check) fn register_trait_supers(
         &mut self,
         trait_id: crate::DefId,
@@ -895,6 +957,8 @@ impl Checker {
         // members have identities, so `Self.Item` in super-trait arguments
         // (`trait Sub: Super<Item = Self.Item>`) and associated bounds refers
         // to this declaration rather than an enclosing impl.
+        let parameter_bounds =
+            self.collect_type_param_bounds(td.type_params.as_ref(), None, &mut Vec::new());
         let scope = self.enter_primary_sig_scope(&[(td.type_params.as_ref(), None)]);
         let previous = self.current_trait_for_self_projection.replace(trait_id);
         let previous_self_type = self.current_self_type.take();
@@ -936,6 +1000,7 @@ impl Checker {
         self.current_self_type = previous_self_type;
         self.exit_primary_sig_scope(scope);
         if let Some(info) = self.trait_defs.get_mut(&trait_id) {
+            info.bounds = parameter_bounds;
             for associated in &mut info.associated_types {
                 if let Some((_, bounds)) =
                     resolved.iter().find(|(name, _)| name == &associated.name)

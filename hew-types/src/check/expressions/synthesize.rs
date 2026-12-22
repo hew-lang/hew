@@ -2170,6 +2170,11 @@ impl Checker {
                 "Call and Outcome cannot be stored in another value".to_string(),
             );
         }
+        // Value facts are keyed by binder, so a projection takes its binder
+        // when a value first has it.
+        if ty.contains_assoc_type() {
+            self.intern_associated_schema_type(ty);
+        }
         let key = SpanKey::in_module(span, self.current_module_idx);
         self.expr_type_source_modules
             .insert(key.clone(), self.current_module.clone());

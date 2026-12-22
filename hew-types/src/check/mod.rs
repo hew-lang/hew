@@ -777,6 +777,7 @@ impl Checker {
             fn_sigs: self.fn_sigs.clone(),
             impl_method_declaration_ids: self.impl_method_declaration_ids.clone(),
             impl_method_binders: self.impl_method_binders.clone(),
+            impl_bounds: self.impl_bounds.clone(),
             associated_schema_parameters: self.associated_schema_parameters.clone(),
             structural_witnesses: self.structural_witnesses.clone(),
             active_trait_proofs: self.active_trait_proofs.clone(),
@@ -3288,6 +3289,7 @@ impl Checker {
             reported_unknown_bounds: self.reported_unknown_bounds.clone(),
             trait_impl_method_names: self.trait_impl_method_names.clone(),
             impl_method_binders: self.impl_method_binders.clone(),
+            impl_bounds: self.impl_bounds.clone(),
             primitive_trait_impls: self.primitive_trait_impls.clone(),
             supervisor_children: self.supervisor_children.clone(),
             supervisor_child_slots: self.supervisor_child_slots.clone(),
@@ -3543,17 +3545,10 @@ impl Checker {
         // Build the actor protocol descriptor side-table BEFORE body checking.
         //
         // Calls and coercions consume the checked handler protocol during body checking.
-        self.actor_protocol_descriptors = build_actor_protocol_descriptors(
-            program,
-            &self.defs,
-            FnSigView::new(
-                &self.defs,
-                &self.fn_sigs,
-                &self.impl_method_declaration_ids,
-                &self.dispatch,
-            ),
-            |ty| self.normalize_for_use(ty),
-        );
+        self.actor_protocol_descriptors =
+            build_actor_protocol_descriptors(program, &self.defs, self.sigs(), |ty| {
+                self.normalize_for_use(ty)
+            });
         self.register_actor_intercept_types(program);
     }
 
@@ -4423,7 +4418,6 @@ impl Checker {
             callable_receiver_outputs: std::mem::take(&mut self.callable_receiver_outputs),
             trait_method_ids: std::mem::take(&mut self.trait_method_ids),
             trait_defaults,
-            impl_method_declaration_ids: std::mem::take(&mut self.impl_method_declaration_ids),
             consuming_methods: std::mem::take(&mut self.consuming_methods),
             root_value_bindings: std::mem::take(&mut self.root_value_bindings),
             handle_bearing_structs: std::mem::take(&mut self.handle_bearing_structs),

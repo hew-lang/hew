@@ -1049,17 +1049,10 @@ impl Checker {
             MarkerTrait::Eq => crate::ValueCapability::Eq,
             _ => return self.registry.implements_marker(ty, marker),
         };
-        if let Ty::Named {
-            head: crate::TypeHead::Param(param),
-            args,
-        } = ty
-        {
-            if args.is_empty() {
-                return self.param_carries_marker(param.id, marker);
-            }
+        if let Some(available) = self.abstract_type_carries_marker(ty, marker) {
+            return available;
         }
-        let ty = self.subst.resolve(ty).materialize_literal_defaults();
-        let Ok(resolved) = crate::ResolvedTy::from_ty(&ty) else {
+        let Some(resolved) = self.resolved_value_type(ty) else {
             return false;
         };
         crate::TypeFactService::new(self.type_fact_context_with_selection(), BTreeMap::new())
@@ -1170,15 +1163,15 @@ impl Checker {
         &self,
         ty: &Ty,
     ) -> Result<(ValueClass, CloneKind), ClassError> {
-        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
-        // The enclosing item's own parameters render as abstract parameters
-        // rather than as user nominals, so an in-scope `T` reaches the class
-        // rule as the parameter it is and refuses with `TypeParam` instead of
-        // as a declaration nobody wrote.
+        // The enclosing item's own parameters and their associated types
+        // render as abstract parameters rather than as user nominals, so an
+        // in-scope `T` reaches the class rule as the parameter it is and
+        // refuses with `TypeParam` instead of as a declaration nobody wrote.
         let rendered =
-            ResolvedTy::from_ty(&resolved).map_err(|_| ClassError::UnknownDeclaration {
-                name: resolved.user_facing().to_string(),
-            })?;
+            self.resolved_value_type(ty)
+                .ok_or_else(|| ClassError::UnknownDeclaration {
+                    name: self.subst.resolve(ty).user_facing().to_string(),
+                })?;
         crate::value_class::classify_ty(
             &rendered,
             &crate::value_class::ClassContext::new(&self.class_declarations()),
@@ -1329,15 +1322,11 @@ impl Checker {
     /// A parameter without a `Clone` bound therefore iterates by borrow at
     /// every instantiation; copy-requiring APIs report the missing bound.
     fn clone_proven_element(&self, ty: &Ty) -> bool {
+        if let Some(proven) = self.abstract_type_carries_marker(ty, MarkerTrait::Clone) {
+            return proven;
+        }
         match ty {
-            Ty::Named { head, args } => {
-                if let crate::TypeHead::Param(param) = head {
-                    if !self.param_carries_marker(param.id, MarkerTrait::Clone) {
-                        return false;
-                    }
-                }
-                args.iter().all(|arg| self.clone_proven_element(arg))
-            }
+            Ty::Named { args, .. } => args.iter().all(|arg| self.clone_proven_element(arg)),
             Ty::Tuple(items) => items.iter().all(|item| self.clone_proven_element(item)),
             Ty::Array(elem, _) | Ty::Slice(elem) => self.clone_proven_element(elem),
             _ => true,
@@ -2809,6 +2798,7 @@ mod tests {
                 methods: vec![],
                 associated_types: vec![],
                 type_params: vec![],
+                bounds: ParamBounds::default(),
             },
         );
 

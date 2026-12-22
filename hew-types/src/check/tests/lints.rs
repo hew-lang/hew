@@ -476,7 +476,7 @@ fn unbound_where_clause_assoc_projection_remains_type_error() {
     );
 
     assert!(
-        errors.iter().any(|error| error.message.contains("I::Item")),
+        errors.iter().any(|error| error.message.contains("I.Item")),
         "unbound I::Item must remain unresolved/fail-closed; got {errors:?}"
     );
 }
@@ -4160,9 +4160,7 @@ fn duplicate_stdlib_import_with_same_resolved_source_does_not_reregister_items()
     );
     assert!(output.type_def_at_path("Bencher").is_none());
     assert!(
-        output
-            .impl_method_declaration_ids
-            .contains_key("std.bench.Bencher::iter"),
+        output.sigs().contains("std.bench.Bencher::iter"),
         "stdlib Hew items should still register qualified methods"
     );
     assert!(

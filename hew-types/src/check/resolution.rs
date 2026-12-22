@@ -2224,6 +2224,23 @@ impl Checker {
                     expanding,
                 )
             }
+            // A binder minted for a projection is the same type as the
+            // projection, which is the form every comparison uses.
+            Ty::Named {
+                head: crate::TypeHead::Param(parameter),
+                ..
+            } => self
+                .associated_schema_parameters
+                .projection_for_id(parameter.id)
+                .map_or_else(
+                    || ty.clone(),
+                    |((base, trait_id, associated), args)| {
+                        let base = self.project_assoc_types_inner(&Ty::param(base), expanding);
+                        self.project_associated_type_inner(
+                            &base, trait_id, args, associated, expanding,
+                        )
+                    },
+                ),
             _ => ty.map_children(&mut |child| self.project_assoc_types_inner(child, expanding)),
         }
     }

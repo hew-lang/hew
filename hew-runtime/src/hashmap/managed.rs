@@ -182,6 +182,7 @@ unsafe fn projection_plan(
             .checked_mul(capacity as u64)
             .ok_or(HEAP_EXCEEDED)?;
         let mut inputs = Vec::new();
+        crate::observe::record_collection_traversal(map.cap);
         for index in 0..map.cap {
             if let Some((key, value)) = map.managed_slot(index) {
                 if keys {

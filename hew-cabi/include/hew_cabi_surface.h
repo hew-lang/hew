@@ -6664,7 +6664,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1373] = {
      "\"fn hew_string_replace( *const HewString, *const HewString, *const "
      "HewString, ) -> *mut HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_RETAINED, "hew_string_drop"},
     {"hew_string_slice_codepoints",
      "{\"native\": \"fn hew_string_slice_codepoints( *const HewString, i64, "
      "i64, ) -> *mut HewString\", \"wasm32-wasip1\": \"fn "
@@ -6727,7 +6727,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1373] = {
      "HewString\", \"wasm32-wasip1\": \"fn hew_string_trim( *const HewString) "
      "-> *mut HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_RETAINED, "hew_string_drop"},
     {"hew_supervisor_child_get",
      "{\"native\": \"fn hew_supervisor_child_get( *mut HewSupervisor, u32, ) "
      "-> ChildLookupResult\", \"wasm32-wasip1\": \"fn "
@@ -7373,13 +7373,14 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1373] = {
      "{\"native\": \"fn hew_vec_clone( *const HewVec) -> *mut HewVec\", "
      "\"wasm32-wasip1\": \"fn hew_vec_clone( *const HewVec) -> *mut HewVec\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_vec_free"},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_RETAINED, "hew_vec_free"},
     {"hew_vec_clone_owned",
      "{\"native\": \"fn hew_vec_clone_owned( *const HewVec) -> *mut HewVec\", "
      "\"wasm32-wasip1\": \"fn hew_vec_clone_owned( *const HewVec) -> *mut "
      "HewVec\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_vec_free_owned"},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_RETAINED,
+     "hew_vec_free_owned"},
     {"hew_vec_contains_str",
      "{\"native\": \"fn hew_vec_contains_str( *const HewVec, *const HewString) "
      "-> i32\", \"wasm32-wasip1\": \"fn hew_vec_contains_str( *const HewVec, "
@@ -7435,7 +7436,7 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1373] = {
      "*mut HewString\", \"wasm32-wasip1\": \"fn hew_vec_join_str( *mut HewVec, "
      "*const HewString, ) -> *mut HewString\"}",
      "native,wasm32-wasip1", "stable", "not-applicable",
-     "no-in-signature-extent", HEW_CABI_OWNERSHIP_FRESH, "hew_string_drop"},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_RETAINED, "hew_string_drop"},
     {"hew_vec_len",
      "{\"native\": \"fn hew_vec_len( *mut HewVec) -> i64\", \"wasm32-wasip1\": "
      "\"fn hew_vec_len( *mut HewVec) -> i64\"}",

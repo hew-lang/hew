@@ -133,8 +133,13 @@ fn push_guide_entry(out: &mut String, command: &Command, parents: &[&str], share
     for arg in visible_args(command).filter(|arg| arg.is_positional()) {
         let _ = write!(out, " {}", positional_usage(arg));
     }
-    if !subcommands.is_empty() {
-        out.push_str(" <COMMAND>");
+    // Mutually exclusive subcommands have their own usage lines below.
+    if !subcommands.is_empty() && !command.is_args_conflicts_with_subcommands_set() {
+        out.push_str(if command.is_subcommand_required_set() {
+            " <COMMAND>"
+        } else {
+            " [COMMAND]"
+        });
     }
     out.push('`');
     if let Some(about) = command.get_about() {
@@ -339,6 +344,14 @@ mod tests {
             every_command(sub, path, out);
             path.pop();
         }
+    }
+
+    #[test]
+    fn guide_separates_debug_modes_and_marks_optional_commands() {
+        let text = guide(&crate::help::hew_command());
+        assert!(text.contains("`hew debug <INPUT> [PROGRAM_ARGS]...`"));
+        assert!(text.contains("`hew debug attach <PID>`"));
+        assert!(text.contains("`hew agent [COMMAND]`"));
     }
 
     #[test]

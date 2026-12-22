@@ -146,11 +146,11 @@ pub fn check_source_for_diagnostics(
     let outcome = finish_checked_program(label, target, checked, hew_compile::CheckSet::Check);
 
     let json_guard = RenderStateGuard::enter(args::OutputFormat::Json, false);
-    let exit_code = render_check_outcome(&outcome, false, |_| {});
+    let exit_code = render_check_outcome(&outcome, label, |_| {});
     let json = json_guard.finish_json();
 
     let text_guard = RenderStateGuard::enter(args::OutputFormat::Text, true);
-    let text_exit_code = render_check_outcome(&outcome, true, |_| {});
+    let text_exit_code = render_check_outcome(&outcome, label, |_| {});
     debug_assert_eq!(exit_code, text_exit_code);
     let text = text_guard.finish_text();
 
@@ -558,14 +558,20 @@ fn finish_checked_program(
 /// passes `hew check` uses, returning the resulting exit code.
 fn render_check_outcome(
     outcome: &CheckOutcome,
-    emit_text_fallback: bool,
+    input: &str,
     on_frontend_ok: impl FnOnce(&hew_compile::CheckOutput),
 ) -> i32 {
     match outcome {
         CheckOutcome::FrontendFailed(failure) => {
             let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
-            if emit_text_fallback && failure.diagnostics.is_empty() {
-                diagnostic::emit_plain_diagnostic_line(&failure.message);
+            if failure.diagnostics.is_empty() {
+                if diagnostic_json::json_output_active() {
+                    let mut message = diagnostic_json::message_diagnostic(&failure.message);
+                    input.clone_into(&mut message.file);
+                    diagnostic_json::push_json_diagnostic(message);
+                } else {
+                    diagnostic::emit_plain_diagnostic_line(&failure.message);
+                }
             }
             channel.unwrap_or(DiagChannel::User).exit_code()
         }
@@ -1327,7 +1333,7 @@ fn emit_obj_only(
 
 fn cmd_build(a: &args::BuildArgs) {
     if a.watch {
-        watch::rerun_on_change(a.input.as_deref());
+        watch::rerun_on_change(a.input.as_deref(), false);
         return;
     }
     diagnostic_json::set_output_format(a.format);
@@ -1928,7 +1934,7 @@ fn create_run_temp_artifact(
 
 fn cmd_run(a: &args::RunArgs) {
     if a.watch {
-        watch::rerun_on_change(a.input.as_deref());
+        watch::rerun_on_change(a.input.as_deref(), true);
         return;
     }
     // `--format=json` governs compile-time diagnostics. On a compile failure the
@@ -2019,6 +2025,10 @@ fn cmd_run(a: &args::RunArgs) {
 /// the compile finished ends the run here. Either way the build directory is
 /// removed before this process exits.
 fn write_run_deps(a: &args::RunArgs, artifact: CompiledTempExecutable) -> CompiledTempExecutable {
+    if std::env::var_os(watch::RUN_MARKER).is_some_and(|path| !Path::new(&path).exists()) {
+        drop(artifact);
+        std::process::exit(0);
+    }
     if let Some(end) = process::take_pending_interrupt() {
         drop(artifact);
         process::exit_as_program(end);
@@ -2176,7 +2186,7 @@ fn check_manifest(root: &Path) -> Result<(), i32> {
 
 fn cmd_check(a: &args::CheckArgs) {
     if a.watch {
-        watch::rerun_on_change(a.input.as_deref());
+        watch::rerun_on_change(a.input.as_deref(), false);
         return;
     }
     diagnostic_json::set_output_format(a.format);
@@ -2338,7 +2348,7 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
         hew_compile::CheckSet::Check
     };
     let outcome = finish_checked_program(&input, frontend_options.target.clone(), checked, checks);
-    let exit_code = render_check_outcome(&outcome, !json, |result| {
+    let exit_code = render_check_outcome(&outcome, &input, |result| {
         // Stack hints and explain-cow are human-only diagnostic surfaces; suppress
         // them under JSON so stdout carries only the structured JSON payload.
         if !json && a.show_stack_hints {

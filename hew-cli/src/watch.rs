@@ -59,10 +59,11 @@ fn without_watch(arguments: impl IntoIterator<Item = OsString>) -> Vec<OsString>
 /// every change to a `.hew` file under `input` (a file's directory, or the
 /// current directory). A program still running from `hew run` is stopped
 /// before the next run starts.
-pub fn rerun_on_change(input: Option<&Path>) {
+pub fn rerun_on_change(input: Option<&Path>, runs_program: bool) {
     let root = match input {
         Some(path) if path.is_file() => path
             .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
         Some(path) => path.to_path_buf(),
         None => PathBuf::from("."),
@@ -86,38 +87,86 @@ pub fn rerun_on_change(input: Option<&Path>) {
         });
 
     let palette = watch_palette();
-    let mut child = spawn_child(&arguments);
+    let _interrupts = crate::process::BuildInterrupts::arm();
+    let mut child = spawn_child(&arguments, runs_program);
     emit_watch_ready(&palette);
-    while let Ok(event) = rx.recv() {
-        let Some(changed) = relevant_change(&event, false) else {
-            continue;
-        };
-        while rx.recv_timeout(SETTLE).is_ok() {}
-        emit_changed_file(&changed.display().to_string(), &palette);
-        if let Some(mut running) = child.take() {
-            let _ = running.kill();
-            let _ = running.wait();
+    let mut changed = None;
+    loop {
+        if let Some(end) = crate::process::take_pending_interrupt() {
+            stop_child(child);
+            crate::process::exit_as_program(end);
         }
-        child = spawn_child(&arguments);
-        emit_watch_ready(&palette);
+        match rx.recv_timeout(SETTLE) {
+            Ok(event) => {
+                if changed.is_none() {
+                    changed = relevant_change(&event, false);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Reap completed runs and release their markers even if the
+                // next edit never arrives.
+                if child
+                    .as_mut()
+                    .is_some_and(|running| matches!(running.runner.try_wait(), Ok(Some(_))))
+                {
+                    child = None;
+                }
+                if let Some(path) = changed.take() {
+                    emit_changed_file(&path.display().to_string(), &palette);
+                    stop_child(child);
+                    child = spawn_child(&arguments, runs_program);
+                    emit_watch_ready(&palette);
+                }
+            }
+        }
+    }
+    stop_child(child);
+}
+
+// A private marker leaves stdin available to interactive programs. Removing
+// it asks the runner to reap its own program and drop its build directory,
+// including on platforms without parent-death signals.
+pub(crate) const RUN_MARKER: &str = "HEW_INTERNAL_WATCH_RUN";
+
+struct WatchedChild {
+    runner: Child,
+    marker: Option<tempfile::TempPath>,
+}
+
+fn stop_child(child: Option<WatchedChild>) {
+    let Some(WatchedChild { mut runner, marker }) = child else {
+        return;
+    };
+    let stop = match marker {
+        Some(path) => path.close(),
+        None => runner.kill(),
+    };
+    if let Err(error) = stop.and_then(|()| runner.wait()) {
+        eprintln!("Error: cannot stop watched command: {error}");
+        std::process::exit(1);
     }
 }
 
-fn spawn_child(arguments: &[OsString]) -> Option<Child> {
-    let executable = std::env::current_exe().unwrap_or_else(|error| {
-        eprintln!("Error: cannot locate hew to rerun: {error}");
-        std::process::exit(1);
-    });
-    match std::process::Command::new(executable)
-        .args(arguments)
-        .spawn()
-    {
-        Ok(child) => Some(child),
-        Err(error) => {
-            eprintln!("Error: cannot rerun: {error}");
+fn spawn_child(arguments: &[OsString], runs_program: bool) -> Option<WatchedChild> {
+    let spawn = || -> std::io::Result<WatchedChild> {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command.args(arguments);
+        let marker = if runs_program {
+            let marker = tempfile::NamedTempFile::new()?.into_temp_path();
+            command.env(RUN_MARKER, &marker);
+            Some(marker)
+        } else {
             None
-        }
-    }
+        };
+        Ok(WatchedChild {
+            runner: command.spawn()?,
+            marker,
+        })
+    };
+    spawn()
+        .map_err(|error| eprintln!("Error: cannot rerun: {error}"))
+        .ok()
 }
 
 /// The changed Hew source an event reports, ignoring build output and VCS

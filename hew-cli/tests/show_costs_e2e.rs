@@ -1451,3 +1451,36 @@ fn show_costs_distinguishes_retains_detaches_adapters_and_stream_reads() {
     assert_eq!(text.matches("wait —").count(), 2, "{text}");
     assert!(text.contains("wait — stream recv"), "{text}");
 }
+
+#[test]
+fn missing_source_reports_a_json_error_with_and_without_costs() {
+    let dir = support::tempdir();
+    for extra in [None, Some("--show-costs")] {
+        let output = Command::new(hew_binary())
+            .current_dir(dir.path())
+            .args(["check", "--format", "json", "missing.hew"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{}",
+            describe_output(&output)
+        );
+        let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let diagnostics = if extra.is_some() {
+            assert_eq!(payload["events"], serde_json::json!([]));
+            &payload["diagnostics"]
+        } else {
+            &payload
+        };
+        assert_eq!(diagnostics.as_array().map(Vec::len), Some(1));
+        assert_eq!(diagnostics[0]["severity"], "error");
+        assert_eq!(diagnostics[0]["file"], "missing.hew");
+        assert!(diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot read"));
+    }
+}

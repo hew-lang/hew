@@ -1505,3 +1505,33 @@ fn filter_with_no_matching_tests_reports_empty_selection() {
     assert!(String::from_utf8_lossy(&output.stderr)
         .contains("No tests matched the requested selection."));
 }
+
+#[test]
+fn empty_rerun_emits_one_json_summary() {
+    let dir = support::tempdir();
+    write_file(dir.path(), ".hew/test-runs/last.json", "[]");
+    for from_env in [false, true] {
+        let mut command = Command::new(hew_binary());
+        command
+            .current_dir(dir.path())
+            .args(["test", "--rerun-failed"]);
+        if from_env {
+            command.env("HEW_FORMAT", "json");
+        } else {
+            command.env_remove("HEW_FORMAT").args(["--format", "json"]);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            support::describe_output(&output)
+        );
+        let summary: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            summary,
+            serde_json::json!({
+                "event": "run_finished", "passed": 0, "failed": 0, "ignored": 0
+            })
+        );
+    }
+}

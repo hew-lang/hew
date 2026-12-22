@@ -129,7 +129,10 @@ fn output_test_list(
     }
 }
 
-fn requested_test_paths(args: &crate::args::TestArgs) -> (Vec<String>, Vec<Option<String>>) {
+fn requested_test_paths(
+    args: &crate::args::TestArgs,
+    format: output::OutputFormat,
+) -> (Vec<String>, Vec<Option<String>>) {
     let paths = if args.rerun_failed {
         let path = Path::new(".hew/test-runs/last.json");
         let bytes = std::fs::read(path).unwrap_or_else(|error| {
@@ -141,7 +144,16 @@ fn requested_test_paths(args: &crate::args::TestArgs) -> (Vec<String>, Vec<Optio
             std::process::exit(1);
         });
         if failures.is_empty() {
-            println!("No failed tests to rerun.");
+            if format == output::OutputFormat::Text {
+                println!("No failed tests to rerun.");
+            } else {
+                output::output_results(
+                    &runner::TestSummary::default(),
+                    false,
+                    format,
+                    Path::new("."),
+                );
+            }
             std::process::exit(0);
         }
         failures.into_iter().map(PathBuf::from).collect()
@@ -216,7 +228,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
             std::process::exit(1);
         });
     }
-    let (paths, selected_names) = requested_test_paths(args);
+    let (paths, selected_names) = requested_test_paths(args, format);
     for path in &paths {
         if let Err(error) = crate::generate::prepare(Some(Path::new(path))) {
             eprintln!("Error: {error}");

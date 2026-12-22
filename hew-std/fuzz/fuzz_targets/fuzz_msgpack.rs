@@ -1,9 +1,9 @@
 //! `std.encoding.msgpack`: MessagePack to JSON and back.
 //!
 //! Properties: decoding never panics, whatever declared lengths and nesting
-//! say; the depth pre-scan refuses nothing that `rmp_serde` reads within the
-//! nesting limit and admits nothing `rmp_serde` refuses (both read exactly
-//! one document); a decoded document
+//! say; within the nesting limit the pre-scan refuses only documents holding a
+//! non-finite float, which JSON cannot represent, and it admits nothing
+//! `rmp_serde` refuses (both read exactly one document); a decoded document
 //! re-encodes and decodes to the same JSON.
 #![no_main]
 
@@ -12,6 +12,8 @@ use std::ffi::{c_char, CStr, CString};
 use hew_cabi::cabi::free_cstring;
 use hew_std::msgpack::{hew_msgpack_free, hew_msgpack_from_json, hew_msgpack_to_json};
 use libfuzzer_sys::fuzz_target;
+use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 /// Decode through the C ABI; `None` when the codec refuses the input.
 fn to_json(data: &[u8]) -> Option<String> {
@@ -46,11 +48,60 @@ fn from_json(text: &str) -> Option<Vec<u8>> {
 /// `rmp_serde` read as the codec reads: one whole document, no trailing
 /// bytes (`from_slice` alone ignores them).
 fn reference(data: &[u8]) -> Option<serde_json::Value> {
-    use serde::Deserialize;
     let mut cursor = std::io::Cursor::new(data);
     let mut de = rmp_serde::Deserializer::new(&mut cursor);
     let value = serde_json::Value::deserialize(&mut de).ok()?;
     (usize::try_from(cursor.position()).ok()? == data.len()).then_some(value)
+}
+
+/// Whether a document holds a NaN or an infinity at any depth. Read apart
+/// from `reference`, whose JSON value turns one into null and drops the
+/// earlier of two entries with the same key.
+struct NonFinite(bool);
+
+impl<'de> Deserialize<'de> for NonFinite {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Scan;
+        impl<'de> Visitor<'de> for Scan {
+            type Value = NonFinite;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a value JSON can hold")
+            }
+            fn visit_unit<E>(self) -> Result<NonFinite, E> {
+                Ok(NonFinite(false))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<NonFinite, E> {
+                Ok(NonFinite(false))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<NonFinite, E> {
+                Ok(NonFinite(false))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<NonFinite, E> {
+                Ok(NonFinite(false))
+            }
+            fn visit_f64<E>(self, value: f64) -> Result<NonFinite, E> {
+                Ok(NonFinite(!value.is_finite()))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<NonFinite, E> {
+                Ok(NonFinite(false))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<NonFinite, A::Error> {
+                let mut found = false;
+                while let Some(NonFinite(item)) = seq.next_element()? {
+                    found |= item;
+                }
+                Ok(NonFinite(found))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<NonFinite, A::Error> {
+                let mut found = false;
+                while let Some((NonFinite(key), NonFinite(value))) = map.next_entry()? {
+                    found |= key | value;
+                }
+                Ok(NonFinite(found))
+            }
+        }
+        de.deserialize_any(Scan)
+    }
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -62,11 +113,13 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(&ours, reference, "decoders disagree");
         }
         (Some(ours), None) => panic!("decoded what rmp_serde refuses: {ours}"),
-        // A refusal the reference accepts must be the documented depth limit.
+        // A refusal the reference accepts must be a documented one.
         (None, Some(_)) => {
             let error = support_last_error();
             assert!(
-                error.contains("maximum nesting depth"),
+                error.contains("maximum nesting depth")
+                    || (error.contains("non-finite float")
+                        && rmp_serde::from_slice(data).is_ok_and(|NonFinite(found)| found)),
                 "refused a document rmp_serde reads: {error}"
             );
             return;

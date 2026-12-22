@@ -592,6 +592,7 @@ impl BodyScan<'_> {
                 target,
                 fields,
                 base,
+                ..
             } => {
                 self.expr(&target.0);
                 for (_, value) in fields {

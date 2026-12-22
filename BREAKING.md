@@ -316,6 +316,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   malformed HTTP header names. Pass a valid field name such as
   `"Content-Type"`. Only a valid name absent from the message returns
   `None`.
+- `regex.new` returns `RegexError.InvalidPattern` for a pattern whose groups
+  and repetitions together could make one search need more than 256 MiB of
+  memory. Use non-capturing groups `(?:...)` where the text is not read, or
+  lower the repetition counts. Regex literals are not affected.
 - `msgpack.to_json` returns `MsgpackError.UnsupportedValue` for NaN and
   positive or negative infinity. Encode finite numbers or choose an explicit
   JSON representation for non-finite values before conversion.

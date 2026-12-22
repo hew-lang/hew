@@ -274,6 +274,7 @@ fn collect_calls_in_expr_inner(spanned: &(Expr, Span), calls: &mut Vec<CallSite>
             target,
             fields,
             base,
+            ..
         } => {
             collect_calls_in_expr(target, calls);
             for (_, value) in fields {

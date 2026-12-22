@@ -806,6 +806,7 @@ fn walk_expr_inner<V: NodeVisitor>(expr: &Expr, span: &Span, visitor: &mut V) {
             target,
             fields,
             base,
+            ..
         } => {
             walk_expr(&target.0, &target.1, visitor);
             for (_, value) in fields {

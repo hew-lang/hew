@@ -5368,6 +5368,7 @@ impl Checker {
                 target,
                 fields,
                 base,
+                ..
             } => {
                 self.classify_escapes_in_expr(&target.0, &target.1, in_fork, AnonContext::Other);
                 for (_, (e, s)) in fields {

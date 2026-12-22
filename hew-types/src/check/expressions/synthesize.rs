@@ -299,6 +299,7 @@ impl Checker {
                 target,
                 fields,
                 base,
+                ..
             } => self.check_record_init_suffix(target, fields, base.as_deref(), span),
             Expr::QualifiedAssoc(path) => self.synthesize_qualified_assoc(path, span),
 

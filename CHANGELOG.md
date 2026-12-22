@@ -38,6 +38,15 @@
 
 ### Fixed
 
+- `regex.new` refuses a pattern whose groups and repetitions together would
+  let one search use more than 256 MiB of memory. A 1 KB pattern could
+  previously take over 1.6 GB on its first match.
+- `hew fmt` no longer breaks or rewrites these programs: a record base that
+  starts with a dot (`{ .. .Default }`) keeps its space, shorthand fields in
+  a record literal after a general expression stay shorthand, an empty
+  supervisor clause (`supervisor App() { }`) is kept, and a `///` comment
+  inside a function body no longer moves past an operator, method call or
+  list item.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A completion call to a local actor makes at most 2 heap allocations end
@@ -85,6 +94,8 @@
 
 ### Changed (breaking)
 
+- `regex.new` returns `RegexError.InvalidPattern` for a pattern whose searches
+  could need more than 256 MiB of memory.
 - Reserve `with`, `MetaKey`, `TraceContext`, `TraceId` and `SpanId`.
   Experimental `with (TENANT: id) { store.read() }` attaches metadata to
   lexical actor calls. Parentheses around the bindings are required.

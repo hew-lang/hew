@@ -376,6 +376,7 @@ fn expr_contains_macro_syntax_inner(expression: &Expr) -> bool {
             target,
             fields,
             base,
+            ..
         } => {
             expr_contains_macro_syntax(target)
                 || fields

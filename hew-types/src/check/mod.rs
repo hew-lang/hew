@@ -3895,6 +3895,7 @@ impl Checker {
         self.trait_selection = Some(std::sync::Arc::new(std::sync::Mutex::new(
             self.trait_selection_checker(),
         )));
+        self.inherit_default_callable_formals();
         let callable_argument_flows = self.finish_callable_argument_flows();
         self.solve_callback_arguments(&callable_argument_flows);
         self.classify_closure_escapes(program);

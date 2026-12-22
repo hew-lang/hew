@@ -903,6 +903,49 @@ impl Checker {
             .insert(body, (EffectBody::Declaration(slot), substitutions));
     }
 
+    /// Materialized trait defaults share their source slot's checked body, so
+    /// their formal parameter identities and return provenance mirror the slot.
+    pub(super) fn inherit_default_callable_formals(&mut self) {
+        let mappings: Vec<(EffectBody, EffectBody)> = self
+            .effect_graph
+            .defaults
+            .iter()
+            .map(|(declaration, (slot, _))| (declaration.clone(), slot.clone()))
+            .collect();
+        for (declaration, slot) in mappings {
+            if let Some(formals) = self.callable_formals.get(&slot).cloned() {
+                self.callable_formals
+                    .entry(declaration.clone())
+                    .or_insert(formals);
+            }
+            if let Some(returns) = self.callable_return_candidates.get(&slot).cloned() {
+                self.callable_return_candidates
+                    .entry(declaration.clone())
+                    .or_insert(returns);
+            }
+            if let Some(outputs) = self.callable_receiver_outputs.get(&slot).cloned() {
+                self.callable_receiver_outputs
+                    .entry(declaration.clone())
+                    .or_insert(outputs);
+            }
+            if let (EffectBody::Declaration(decl_id), EffectBody::Declaration(slot_id)) =
+                (&declaration, &slot)
+            {
+                if let Some(member) = self
+                    .callback_lifetimes
+                    .iterator_members
+                    .get(slot_id)
+                    .copied()
+                {
+                    self.callback_lifetimes
+                        .iterator_members
+                        .entry(*decl_id)
+                        .or_insert(member);
+                }
+            }
+        }
+    }
+
     pub(super) fn require_function_contract(
         &mut self,
         fd: &hew_parser::ast::FnDecl,

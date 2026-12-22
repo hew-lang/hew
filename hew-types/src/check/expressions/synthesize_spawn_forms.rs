@@ -600,6 +600,7 @@ impl Checker {
         let mut fall_through = ownership_entry.clone();
         let mut arm_exits = Vec::with_capacity(arms.len());
         let mut waiting = Vec::new();
+        let held = self.enter_generator_cursor(&scrutinee.1);
         for arm in arms {
             self.env.push_scope();
             self.env.restore_ownership(&fall_through);
@@ -669,6 +670,7 @@ impl Checker {
             );
             self.pop_scope_with_cleanup();
         }
+        self.exit_generator_cursor_if(held);
         self.join_branch_ownership(&ownership_entry, &arm_exits, span);
         // Exhaustiveness check for enums/Option/Result
         self.check_exhaustiveness(scrutinee_ty, arms, span);

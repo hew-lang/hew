@@ -137,6 +137,39 @@ impl Checker {
         }
     }
 
+    pub(super) fn exit_generator_cursor_if(&mut self, entered: bool) {
+        if entered {
+            self.exit_generator_cursor();
+        }
+    }
+
+    pub(super) fn generator_cursor_depth(&self) -> usize {
+        self.generator_frame
+            .as_ref()
+            .map_or(0, |scan| scan.cursors.len())
+    }
+
+    pub(super) fn truncate_generator_cursors(&mut self, depth: usize) {
+        if let Some(scan) = &mut self.generator_frame {
+            scan.cursors.truncate(depth);
+        }
+    }
+
+    pub(super) fn split_generator_cursors(
+        &mut self,
+        depth: usize,
+    ) -> Vec<(Ty, IndirectCallCandidates)> {
+        self.generator_frame
+            .as_mut()
+            .map_or_else(Vec::new, |scan| scan.cursors.split_off(depth))
+    }
+
+    pub(super) fn restore_generator_cursors(&mut self, saved: Vec<(Ty, IndirectCallCandidates)>) {
+        if let Some(scan) = &mut self.generator_frame {
+            scan.cursors.extend(saved);
+        }
+    }
+
     pub(super) fn begin_generator_captures(&mut self) -> GeneratorCaptureScope {
         let sources = self
             .env

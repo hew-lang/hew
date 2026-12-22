@@ -262,3 +262,59 @@ fn trait_dispatch_instantiates_generator_frame_obligations() {
         "{errors:?}"
     );
 }
+
+#[test]
+fn generator_send_tracks_match_and_if_let_wildcard_scrutinees() {
+    let prelude = r"
+        fn require_send<T: Send>(consume x: T) {}
+        #[resource] type Local { r: Rc<i64>; }
+        impl Local { fn close(consume self) {} }
+        type P { r: Rc<i64>; n: i64; }
+        fn mk() -> Local { Local { r: Rc.new(1) } }
+        fn mk_opt() -> Option<Rc<i64>> { .Some(Rc.new(1)) }
+    ";
+    for (body, rejects) in [
+        // Wildcard in match arm keeps the scrutinee alive across yield.
+        ("match (mk(), 5) { (_, n) => { yield n; } }", true),
+        // Match in expression position has the same scrutinee lifetime.
+        (
+            "let v = match (mk(), 5) { (_, n) => { yield n; n } }; let _ = v;",
+            true,
+        ),
+        // Wildcard in if-let keeps the scrutinee alive across yield.
+        ("if let .Some(_) = mk_opt() { yield 1; }", true),
+        // Expression-position if-let with else holds scrutinee in then, not else.
+        (
+            "let v = if let .Some(_) = mk_opt() { yield 1; 1 } else { 2 }; let _ = v;",
+            true,
+        ),
+        (
+            "let v = if let .Some(_) = mk_opt() { 1 } else { yield 1; 2 }; let _ = v;",
+            false,
+        ),
+        // While-let keeps scrutinee alive across yield in the loop body.
+        ("while let .Some(_) = mk_opt() { yield 1; break; }", true),
+        // Completed match releases scrutinee before a subsequent yield.
+        (
+            "match mk_opt() { .Some(_) => {}, .None => {} } yield 1;",
+            false,
+        ),
+        // Let destructuring drops discarded fields before yield.
+        ("let (_, n) = (mk(), 5); yield n;", false),
+        (
+            "let P { n, .. } = P { r: Rc.new(1), n: 2 }; yield n;",
+            false,
+        ),
+    ] {
+        let source = format!("{prelude} fn main() {{ require_send(gen {{ {body} }}); }}");
+        let errors = check_source(&source).errors;
+        assert_eq!(errors.len(), usize::from(rejects), "{body}: {errors:?}");
+        if rejects {
+            assert_eq!(
+                errors[0].kind,
+                crate::error::TypeErrorKind::InvalidSend,
+                "{body}: {errors:?}"
+            );
+        }
+    }
+}

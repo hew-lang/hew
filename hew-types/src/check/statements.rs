@@ -1283,7 +1283,7 @@ impl Checker {
                     let [(then_ty, then_exit), (else_ty, else_exit)] = self.check_two_way_join(
                         &entry,
                         BranchBody::Block(then_block),
-                        false,
+                        None,
                         else_body,
                         expected,
                     );
@@ -1304,12 +1304,13 @@ impl Checker {
                 body,
                 else_body,
             } => {
+                let cursors = self.generator_cursor_depth();
                 let entry = self.check_condition(conditions, span);
                 if let Some(else_expr) = else_body {
                     let [(then_ty, then_exit), (else_ty, else_exit)] = self.check_two_way_join(
                         &entry,
                         BranchBody::Block(body),
-                        true,
+                        Some(cursors),
                         BranchBody::Expr(else_expr),
                         expected,
                     );
@@ -1321,6 +1322,7 @@ impl Checker {
                         ownership: self.env.ownership_snapshot(),
                         diverges: Self::arm_skips_join(&then_ty),
                     };
+                    self.truncate_generator_cursors(cursors);
                     self.pop_scope_with_cleanup();
                     self.join_fall_through(&entry, then_exit, span);
                     Ty::Unit
@@ -2244,12 +2246,14 @@ impl Checker {
                 body,
                 else_body,
             } => {
+                let cursors = self.generator_cursor_depth();
                 let entry = self.check_condition(conditions, span);
                 let then_ty = self.check_block(body, None);
                 let then_exit = BranchArmExit {
                     ownership: self.env.ownership_snapshot(),
                     diverges: Self::arm_skips_join(&then_ty),
                 };
+                self.truncate_generator_cursors(cursors);
                 self.pop_scope_with_cleanup();
                 if let Some(else_expr) = else_body {
                     self.env.restore_ownership(&entry);
@@ -2409,6 +2413,7 @@ impl Checker {
                 );
                 // The loop leaves where the condition fails, before its
                 // pattern takes the scrutinee.
+                let cursors = self.generator_cursor_depth();
                 let failure = self.check_condition(conditions, span);
                 let success = self.env.ownership_snapshot();
                 self.env.restore_ownership(&failure);
@@ -2424,6 +2429,7 @@ impl Checker {
                 if label.is_some() {
                     self.loop_labels.pop();
                 }
+                self.truncate_generator_cursors(cursors);
                 self.pop_scope_with_cleanup();
             }
             Stmt::Break { label } => {
@@ -2480,6 +2486,7 @@ impl Checker {
         let ownership_entry = self.env.ownership_snapshot();
         let mut fall_through = ownership_entry.clone();
         let mut arm_exits = Vec::with_capacity(arms.len());
+        let held = self.enter_generator_cursor(&scrutinee.1);
         for arm in arms {
             self.env.push_scope();
             self.env.restore_ownership(&fall_through);
@@ -2521,6 +2528,9 @@ impl Checker {
                 diverges: guard_diverges || Self::arm_skips_join(&arm_ty),
             });
             self.pop_scope_with_cleanup();
+        }
+        if held {
+            self.exit_generator_cursor();
         }
         self.join_branch_ownership(&ownership_entry, &arm_exits, span);
 

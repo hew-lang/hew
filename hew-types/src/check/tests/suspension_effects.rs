@@ -2107,3 +2107,94 @@ fn retired_naming_calls_use_ordinary_name_resolution() {
         );
     }
 }
+
+#[test]
+fn trait_default_with_transparent_callback_is_accepted_for_dyn_and_nowait() {
+    for source in [
+        r"
+            trait Shape {
+                fn area(self) -> i64;
+                fn scaled(self, by: fn(i64) -> i64) -> i64 { by(self.area()) }
+            }
+            type Sq { s: i64; }
+            impl Shape for Sq { fn area(self) -> i64 { self.s * self.s } }
+            fn show(s: dyn Shape) { println(s.area()); }
+            fn main() { show(Sq { s: 3 }); }
+        ",
+        r"
+            trait K { fn each(self, f: fn(i64)) { f(1); } }
+            type S {}
+            impl K for S {}
+            fn main() { let d: dyn K = S {}; d.each(|x| println(x)); }
+        ",
+        r"
+            trait K { fn each(self, f: fn(i64)) { f(1); } }
+            type S {}
+            impl K for S {}
+            #[nowait] fn q() { S {}.each(|x| println(x)); }
+            fn main() { q(); }
+        ",
+    ] {
+        let output = check_source(source);
+        assert!(output.errors.is_empty(), "{source}: {:?}", output.errors);
+    }
+}
+
+#[test]
+fn trait_default_suspension_witness_names_waiting_call() {
+    let direct_sleep = r"
+        trait K { fn slow(self) { sleep(1ms); } }
+        type S {}
+        impl K for S {}
+        fn main() { let d: dyn K = S {}; d.slow(); }
+    ";
+    let output = check_source(direct_sleep);
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    assert!(
+        output.errors[0].message.contains("E_DYN_SLOT_SUSPENDS")
+            && output.errors[0].message.contains("sleep")
+            && !output.errors[0].message.contains("the trait default"),
+        "{:?}",
+        output.errors
+    );
+
+    let via_slot_method = r"
+        trait Shape {
+            fn area(self) -> i64;
+            fn scaled(self, by: fn(i64) -> i64) -> i64 { by(self.area()) }
+        }
+        type SlowSq { s: i64; }
+        impl Shape for SlowSq {
+            fn area(self) -> i64 { sleep(1ms); self.s * self.s }
+        }
+        fn show(s: dyn Shape) { println(s.area()); }
+        fn main() { show(SlowSq { s: 3 }); }
+    ";
+    let output = check_source(via_slot_method);
+    assert!(
+        output
+            .errors
+            .iter()
+            .any(|error| error.message.contains("E_DYN_SLOT_SUSPENDS")
+                && error.message.contains("scaled")
+                && error.message.contains("area")
+                && !error.message.contains("the trait default")),
+        "{:?}",
+        output.errors
+    );
+
+    let nowait_waiting_callback = r"
+        trait K { fn each(self, f: fn(i64)) { f(1); } }
+        type S {}
+        impl K for S {}
+        #[nowait] fn q() { S {}.each(|_| { sleep(1ms); }); }
+        fn main() { q(); }
+    ";
+    let output = check_source(nowait_waiting_callback);
+    assert_eq!(output.errors.len(), 1, "{:?}", output.errors);
+    assert!(
+        output.errors[0].message.contains("each"),
+        "{:?}",
+        output.errors
+    );
+}

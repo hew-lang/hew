@@ -241,7 +241,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   `Stream<Result<Y, ActorError<E>>>`. Match each item as `Ok(y)`. A declared
   failure gives one final `Err(.Failed(e))` and a producer crash one final
   `Err(.Trapped(info))`, then the end. `ActorError.split()` separates a
-  declared failure from the other actor errors.
+  declared failure from the other actor errors. Because a `receive gen fn`
+  yielding `bytes` now returns `Stream<Result<bytes, ActorError<E>>>` rather
+  than `Stream<bytes>`, `.lines()`, `.chunks(n)` and direct
+  `stream.forward(from, to)` no longer apply to it: iterate over the stream
+  and handle each `Result` directly (forwarding unwrapped chunks to a `Sink`
+  in a `for` loop and finishing it), or pipe the unwrapped chunks into a
+  `Stream<bytes>` adapter before calling `.lines()`, `.chunks(n)` or
+  `stream.forward`.
 - `race [..]` and `race {..}` are refused with `E_RACE_REMOVED`, and
   `race` stays reserved. For the first completion, write
   `select { v from a() => v, v from b() => v }`. For the first success, call
@@ -295,8 +302,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   `dns.resolve_timed(host, d)` and `dns.lookup_host_timed(host, d)` with
   `dns.resolve(host, timeout: d)` and `dns.lookup_host(host, timeout: d)`.
 - A call to an `#[offload]` extern declared to return `T` now yields
-  `Result<T, OffloadError>`. Match `OffloadError.TimedOut` and
-  `OffloadError.Failed` or propagate with `?`.
+  `Result<T, OffloadError>`. `OffloadError` is `#[open]`: match
+  `OffloadError.TimedOut`, `OffloadError.Failed` and a wildcard `_` arm, or
+  propagate with `?`.
 - Handle `ProcessError.TimedOut(d)` as a new outcome of `Child.wait()`
   without assuming the child was reaped. Files report `IoError.TimedOut`,
   atomic replacement distinguishes `NotCommitted` before work starts from

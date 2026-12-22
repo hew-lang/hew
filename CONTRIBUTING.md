@@ -143,7 +143,13 @@ does not leave references to cached split-DWARF files. Ordinary development
 builds retain their smaller line-table-only profile. Narrow the selection with
 `DEBUGGER_TEST_ARGS='-E test(debugger_names_suspended_actor_handler_frame_at_runtime_boundary)'`.
 
-`make preflight` runs the lint graph and the same Make-owned test groups as Linux CI; it is the standard manual gate before opening a PR.
+`make preflight` runs the lint graph, `wasm-host-test` and the same Make-owned
+test groups as Linux CI; it is the standard manual gate before opening a PR.
+Real-browser side-module execution (`make wasm-host-browser-test`, which CI
+runs on Chromium and WebKit in its `wasm-host` job) is opt-in locally because
+Playwright browsers are not installed by `scripts/dev-setup.sh` — install them
+with `npx --prefix hew-wasm-host playwright install --with-deps chromium webkit`
+before running that target.
 
 ### E2E test workflow
 

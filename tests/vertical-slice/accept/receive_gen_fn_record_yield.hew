@@ -14,7 +14,8 @@ actor Shaper {
 
 fn main() {
     let s = spawn Shaper;
-    for p in s.points() {
+    for item_result in s.points() {
+        let p = item_result.expect("actor stream item");
         println(f"{p.x},{p.y}");
     }
 }

@@ -2286,6 +2286,7 @@ impl Checker {
                     self.record_arm_resolution(&pattern.0, &pattern.1, &scrutinee_ty);
                     self.record_pattern_value_sources(pattern, &scrutinee_ty, expr);
                     self.record_pattern_discard_cleanups(pattern, &scrutinee_ty, expr, loan);
+                    self.enter_generator_pattern_discards(pattern, &scrutinee_ty, expr, loan);
                     self.record_refutable_pattern_mismatch_cleanups(
                         pattern,
                         &scrutinee_ty,

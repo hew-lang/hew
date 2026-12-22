@@ -8,7 +8,7 @@ or filesystem. The typed wire codecs and YAML values live in
 | Target               | Input                                    | Properties beyond "never panics"                                           |
 | -------------------- | ---------------------------------------- | -------------------------------------------------------------------------- |
 | `fuzz_value_formats` | JSON, YAML or TOML text                  | stringify then parse gives an equal value                                  |
-| `fuzz_msgpack`       | MessagePack bytes                        | agrees with `rmp_serde`; only the depth limit refuses more; round trip     |
+| `fuzz_msgpack`       | MessagePack bytes                        | agrees with `rmp_serde` but for depth and non-finite floats; round trip     |
 | `fuzz_protobuf`      | protobuf wire bytes                      | getters safe on every field; encoding is a fixed point                     |
 | `fuzz_xml`           | XML text                                 | navigation safe; printed text parses back and prints identically           |
 | `fuzz_compress`      | gzip, deflate or zlib                    | output never exceeds the caller's limit; agrees with `flate2`; round trip  |

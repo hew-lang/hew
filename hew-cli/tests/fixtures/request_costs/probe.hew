@@ -1,0 +1,54 @@
+//! Prints one `WINDOW` line of runtime counter deltas per measured window.
+//!
+//! The counters need the hot observe tier, so run a workload by hand with
+//! `HEW_OBSERVE=1 HEW_WORKERS=1 hew run <workload>.hew`.
+import std.observe;
+
+pub type Counts {
+    allocations: i64;
+    frees: i64;
+    string_bytes: i64;
+    slots: i64;
+    retains: i64;
+    detaches: i64;
+    element_bytes: i64;
+}
+
+fn read(name: string) -> i64 {
+    observe.read(name).expect("run with HEW_OBSERVE=1")
+}
+
+fn counts() -> Counts {
+    Counts {
+        allocations: read("heap.allocations_total"),
+        frees: read("heap.frees_total"),
+        string_bytes: read("string.copied_bytes_total"),
+        slots: read("collection.traversed_slots_total"),
+        retains: read("collection.retains_total"),
+        detaches: read("collection.detaches_total"),
+        element_bytes: read("collection.copied_bytes_total"),
+    }
+}
+
+fn window(label: string, rounds: i64, round: fn[suspends]() -> i64) {
+    var checksum = 0;
+    let before = counts();
+    for _ in 0..rounds {
+        checksum += round();
+    }
+    let after = counts();
+    println(f"WINDOW {label} rounds={rounds} allocations={after.allocations - before.allocations} frees={after.frees - before.frees} string_bytes={after.string_bytes - before.string_bytes} slots={after.slots - before.slots} retains={after.retains - before.retains} detaches={after.detaches - before.detaches} element_bytes={after.element_bytes - before.element_bytes} checksum={checksum}");
+}
+
+/// Warm one-time state, then print five pairs of short and long windows. The
+/// difference within a pair is the cost of the extra rounds alone. Call it
+/// from an actor turn: on one worker that fixes the order of every other turn.
+pub fn sample(label: string, round: fn[suspends]() -> i64) {
+    for _ in 0..8 {
+        let _ = round();
+    }
+    for _ in 0..5 {
+        window(label, 8, round);
+        window(label, 72, round);
+    }
+}

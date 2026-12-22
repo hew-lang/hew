@@ -23,7 +23,8 @@ actor Producer {
 fn main() {
     let producer = spawn Producer;
     var count = 0;
-    for text in producer.items("owned item") {
+    for item_result in producer.items("owned item") {
+        let text = item_result.expect("actor stream item");
         assert(text == "owned item");
         count = count + 1;
     }

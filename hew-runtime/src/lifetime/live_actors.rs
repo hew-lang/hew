@@ -1440,7 +1440,7 @@ pub(crate) fn wake_capacity_waits() {
                 .cast::<crate::mailbox::HewMailbox>()
                 .as_ref()
         } {
-            mailbox.capacity_readiness().notify();
+            mailbox.wake_all_capacity_waiters();
         }
     }
 }

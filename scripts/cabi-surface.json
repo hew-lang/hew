@@ -20310,8 +20310,8 @@
           "borrow"
         ],
         "release_symbol": "hew_string_drop",
-        "result": "fresh",
-        "result_retention": "transferred"
+        "result": "retained",
+        "result_retention": "shared-refcount"
       },
       "signature": {
         "native": "fn hew_string_replace( *const HewString, *const HewString, *const HewString, ) -> *mut HewString",
@@ -20529,8 +20529,8 @@
           "borrow"
         ],
         "release_symbol": "hew_string_drop",
-        "result": "fresh",
-        "result_retention": "transferred"
+        "result": "retained",
+        "result_retention": "shared-refcount"
       },
       "signature": {
         "native": "fn hew_string_trim( *const HewString) -> *mut HewString",
@@ -22651,8 +22651,8 @@
           "borrow"
         ],
         "release_symbol": "hew_vec_free",
-        "result": "fresh",
-        "result_retention": "transferred"
+        "result": "retained",
+        "result_retention": "shared-refcount"
       },
       "signature": {
         "native": "fn hew_vec_clone( *const HewVec) -> *mut HewVec",
@@ -22674,7 +22674,8 @@
           "borrow"
         ],
         "release_symbol": "hew_vec_free_owned",
-        "result": "fresh"
+        "result": "retained",
+        "result_retention": "shared-refcount"
       },
       "signature": {
         "native": "fn hew_vec_clone_owned( *const HewVec) -> *mut HewVec",
@@ -22849,7 +22850,8 @@
           "borrow"
         ],
         "release_symbol": "hew_string_drop",
-        "result": "fresh"
+        "result": "retained",
+        "result_retention": "shared-refcount"
       },
       "signature": {
         "native": "fn hew_vec_join_str( *mut HewVec, *const HewString, ) -> *mut HewString",

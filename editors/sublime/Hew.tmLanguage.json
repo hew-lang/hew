@@ -886,7 +886,7 @@
         {
           "comment": "Contextual identifiers (special meaning in specific contexts)",
           "name": "variable.language.contextual.hew",
-          "match": "\\b(always|backoff|block|clone|coalesce|completion|drop_new|drop_old|emit|emits|fail|fails|fallback|intensity|mailbox|nowait|overflow|parallel|reenter|repeated|send|suspends|wired_to|within)\\b"
+          "match": "\\b(always|backoff|block|clone|coalesce|completion|drop_new|drop_old|emit|emits|fail|fails|fallback|intensity|mailbox|overflow|parallel|reenter|repeated|suspends|wired_to|within)\\b"
         },
         {
           "comment": "Identifier (catch-all for variables, parameters, fields)",

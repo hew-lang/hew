@@ -16,7 +16,8 @@ fn main() {
     let producer = spawn Producer;
     // A plain `for` waits per item and runs the producer to completion.
     var seen = 0;
-    for item in producer.ticks(3) {
+    for item_result in producer.ticks(3) {
+        let item = item_result.expect("actor stream item");
         println(item);
         seen = seen + 1;
     }
@@ -24,7 +25,8 @@ fn main() {
 
     // Leaving early ends the producer turn without stranding the pipe.
     var partial = 0;
-    for item in producer.ticks(100) {
+    for item_result in producer.ticks(100) {
+        let item = item_result.expect("actor stream item");
         println(item);
         partial = partial + 1;
         if partial >= 2 {

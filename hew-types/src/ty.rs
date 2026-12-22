@@ -59,7 +59,7 @@ fn builtin_named_type_from_builtin(builtin: Option<BuiltinType>) -> Option<Built
             | BuiltinType::SendError
             | BuiltinType::NodeError
             | BuiltinType::LookupError
-            | BuiltinType::RegisterError
+            | BuiltinType::PublishError
             | BuiltinType::LinkError
             | BuiltinType::MonitorRef
             | BuiltinType::Iterator

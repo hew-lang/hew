@@ -1619,6 +1619,7 @@ unsafe fn collect_layout_field(
     require_clone(&layout, "map projection");
     // SAFETY: the descriptor was validated by the map constructor and is copied by the vector.
     let mut result = unsafe { crate::vec::hew_vec_new_with_elem_layout(&raw const layout) };
+    crate::observe::record_collection_traversal(map.cap);
     for index in 0..map.cap {
         // SAFETY: the state byte is inside the live map allocation.
         if unsafe { *slot_state(map.entries, index, map.stride) } != OCCUPIED {
@@ -1710,6 +1711,7 @@ pub unsafe extern "C" fn hew_hashmap_entries_layout(
     let scratch_layout = std::alloc::Layout::from_size_align(pair.size.max(1), pair.align)
         .unwrap_or_else(|_| abort_layout_clone("hew_hashmap_entries_layout: invalid pair layout"));
 
+    crate::observe::record_collection_traversal(map.cap);
     for idx in 0..map.cap {
         // SAFETY: idx < map.cap, so this addresses a slot inside the live
         // entries allocation at the map's own stride.

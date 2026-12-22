@@ -1,6 +1,6 @@
 # E_SUPERVISOR_SET_TEMPLATE
 
-A children set needs its key template and `count:` together.
+A children set with a key template needs a `count:` clause.
 
 The keys in braces supply each initial member. The `count:` clause outside
 the braces states how many members to start.
@@ -22,7 +22,7 @@ fn main() {}
 
 ## How to fix
 
-Add a count. Use `{} count: 4` when the actor needs no keys.
+Add a count. For a worker without keys, write `children workers: Worker count: 4;`.
 To start empty, omit both the template and the count.
 
 ```hew

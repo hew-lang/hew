@@ -140,11 +140,23 @@ def test_manifest_projects_real_classification_and_ownership() -> None:
     ]
     assert not unclassified, f"unexpected unclassified-stdlib rows: {unclassified[:5]}"
     by_symbol = {row["symbol"]: row for row in document["functions"]}
-    trim_ownership = by_symbol["hew_string_trim"]["ownership"]
-    assert isinstance(trim_ownership, dict), trim_ownership
-    assert trim_ownership["result"] == "fresh", trim_ownership
-    assert trim_ownership["release_symbol"] == "hew_string_drop", trim_ownership
-    assert trim_ownership["result_retention"] == "transferred", trim_ownership
+    for symbol, release in [
+        ("hew_string_trim", "hew_string_drop"),
+        ("hew_string_replace", "hew_string_drop"),
+        ("hew_vec_join_str", "hew_string_drop"),
+        ("hew_vec_clone", "hew_vec_free"),
+        ("hew_vec_clone_owned", "hew_vec_free_owned"),
+    ]:
+        ownership = by_symbol[symbol]["ownership"]
+        assert isinstance(ownership, dict), (symbol, ownership)
+        assert ownership["result"] == "retained", (symbol, ownership)
+        assert ownership["release_symbol"] == release, (symbol, ownership)
+        assert ownership["result_retention"] == "shared-refcount", (symbol, ownership)
+    lower_ownership = by_symbol["hew_string_to_lowercase"]["ownership"]
+    assert isinstance(lower_ownership, dict), lower_ownership
+    assert lower_ownership["result"] == "fresh", lower_ownership
+    assert lower_ownership["release_symbol"] == "hew_string_drop", lower_ownership
+    assert lower_ownership["result_retention"] == "transferred", lower_ownership
     for name, params in [
         ("append", ["consume", "borrow"]),
         ("push", ["consume", "borrow"]),

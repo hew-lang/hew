@@ -773,6 +773,66 @@ fn grouping_parentheses_and_empty_argument_lists_are_kept() {
     );
 }
 
+#[test]
+fn an_empty_supervisor_config_clause_is_kept() {
+    for source in [
+        "supervisor App() {\n}\n",
+        "supervisor App {\n}\n",
+        "pub supervisor App<T: Send>() {\n}\n",
+    ] {
+        assert_eq!(format_source(source, &parse(source).program), source);
+    }
+    assert_faithful("supervisor App(/* none */) {}\n");
+}
+
+#[test]
+fn a_record_base_starting_with_a_dot_keeps_its_spread_apart() {
+    for source in [
+        "const X: C = P { .. .Default, a: 1 };\n",
+        "const X: C = P { a, .. .Default };\n",
+        "const X: C = P { a: 1, /* rest */ .. .Default };\n",
+        "const X: C = P { .. /* rest */ .Default };\n",
+    ] {
+        assert_faithful(source);
+    }
+}
+
+#[test]
+fn shorthand_fields_of_a_record_suffix_stay_shorthand() {
+    let source = "const X: C = f()?<> { a, b: b };\n";
+    assert_faithful(source);
+    assert_eq!(format_source(source, &parse(source).program), source);
+}
+
+#[test]
+fn doc_comments_beside_list_items_keep_their_place() {
+    for source in [
+        "const X: C = {\n    a { ///\n    h }\n};\n",
+        "const X: C = {\n    a { h ///\n    }\n};\n",
+        "const X: C = {\n    a { h, ///\n    k }\n};\n",
+"fn f() {\n    g(\n        /// one\n        a,\n        b, /// two\n    );\n    let v = [\n        /// three\n        a,\n    ];\n}\n",
+    ] {
+        assert_faithful(source);
+    }
+}
+
+#[test]
+fn doc_comments_before_operators_keep_their_place() {
+    for body in [
+        "a /// d\n+ b",
+        "a // c\n/// d\n+ b",
+        "a\n/// d\n// c\n+ b",
+        "a? // c\n/// d\n/ b",
+        "a\n/// d\n.g()",
+        "a // c\n/// d\n.g()",
+        "a\n/// d\n.b",
+        "a // c\n/// d\nas i64",
+        "if a { b }\n/// d\nelse { c }",
+    ] {
+        assert_faithful(&format!("fn f() -> i64 {{\n{body}\n}}\n"));
+    }
+}
+
 // ── Negative controls ────────────────────────────────────────────────────
 
 const ACTOR: &str = "actor W {\n    var n: i64;\n\n    // starts it\n    #[on(start)]\n    fn started() {}\n\n    receive fn boom() {}\n}\n";

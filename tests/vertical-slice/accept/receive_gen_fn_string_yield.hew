@@ -16,7 +16,8 @@ actor Namer {
 
 fn main() {
     let n = spawn Namer;
-    for v in n.names() {
+    for item_result in n.names() {
+        let v = item_result.expect("actor stream item");
         println(f"len={v.len()} val={v}");
     }
 }

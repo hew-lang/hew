@@ -507,10 +507,14 @@ length checks and authenticated decoding rules.
 ## 7. Registry and names
 
 `Node.publish(name, actor: A, visibility: ...) -> Result<Publication<A>,
-RegisterError>` binds a name to a local actor handle, its type and its service
+PublishError>` binds a name to a local actor handle, its type and its service
 contract, with or without a running node. The visibility is local (this
-process only), cluster (every admitted member) or a peer filter (only the
-members it admits). Only cluster visibility announces a direct or stable-role
+process only), cluster (every admitted member) or a peer filter
+(`Visibility.Filter(fn[nowait, send](PeerInfo) -> bool)`), admitting only the
+members for which the predicate returns `true`. `PeerInfo` carries
+`id: NodeId` (the requesting peer's authenticated node identity) and
+`region: string` (the peer's admitted region, or `""` when admission metadata
+is absent). Only cluster visibility announces a direct or stable-role
 `Location` in the authenticated registry, including for names published
 before startup. A filtered name stays private until lookup admission.
 There is no separate registration verb.
@@ -549,8 +553,16 @@ completes shutdown.
 
 Names are discovery aliases, not identity:
 
-- publishing the same name for the same live actor is idempotent;
-- repointing a name changes future lookup results only;
+- each `Node.publish` returns an independent `Publication<A>` lease;
+- publishing the same name for the same live actor, type and non-filtered
+  visibility (`Local` or `Cluster`) appends an independent lease and selects
+  the newest entry for subsequent lookups; closing one duplicate lease revokes
+  only grants issued through that lease and leaves the name available while
+  another lease remains open;
+- publishing the same name with a different actor, a different visibility or a
+  filter predicate replaces the active binding for future lookups (earlier
+  leases remain live until closed or the actor ends, and closing them still
+  revokes grants issued through them);
 - a `Location` observed in the registry is metadata and grants nothing;
 - direct actor death makes its direct location stale;
 - role worker replacement preserves the role location and existing live grants;

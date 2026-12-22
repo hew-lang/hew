@@ -2262,10 +2262,11 @@ impl Checker {
         span: &Span,
         result: Ty,
     ) -> Ty {
+        let key = SpanKey::in_module(span, self.current_module_idx);
+        self.note_generator_value(&result, &key);
         if let Expr::Binary { first, steps } = expr {
             return self.publish_binary_value(first, steps, result);
         }
-        let key = SpanKey::in_module(span, self.current_module_idx);
         self.expr_type_source_modules
             .entry(key.clone())
             .or_insert_with(|| self.current_module.clone());

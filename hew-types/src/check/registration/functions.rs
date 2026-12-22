@@ -640,6 +640,12 @@ impl Checker {
                                     default_body,
                                     self.trait_method_ids_of(trait_id, m.name.name.as_str()),
                                 ) {
+                                    self.record_default_effect(
+                                        declaration,
+                                        slot,
+                                        &target,
+                                        trait_ref,
+                                    );
                                     self.record_trait_method_body(
                                         &target,
                                         trait_ref,
@@ -2064,16 +2070,9 @@ impl Checker {
         }
         let return_type = if rf.is_generator {
             self.receive_generator_methods.insert(handler);
-            // Only a declared edge crosses the actor boundary. An explicit
-            // Result yield stays ordinary data, including its error payload.
-            let item = if fails {
-                self.failing_generators
-                    .insert(SpanKey::in_module(&rf.span, self.current_module_idx));
-                self.completion_call_type(handler, &declared_return_type)
-            } else {
-                declared_return_type
-            };
-            Ty::stream(item)
+            // Delivery and producer faults are possible even without a
+            // declared failure. An explicit Result yield stays nested data.
+            Ty::stream(self.completion_call_type(handler, &declared_return_type))
         } else {
             declared_return_type
         };

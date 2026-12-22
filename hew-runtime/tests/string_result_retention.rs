@@ -237,3 +237,200 @@ fn string_updates_consume_one_owner_and_ranges_copy_their_input() {
         hew_string_drop(source);
     }
 }
+
+#[test]
+fn string_trim_and_replace_cover_both_retained_and_fresh_results() {
+    use hew_runtime::string::{hew_string_replace, hew_string_trim};
+
+    // Retained path: unchanged exact strings share storage and bump refcount,
+    // remaining valid in both release orders.
+    for drop_input_first in [true, false] {
+        // SAFETY: inputs are live exact-capacity managed strings released symmetrically.
+        unsafe {
+            let input = string_from_str("steady");
+            assert_eq!(string_owner_count(input), 1);
+
+            let trimmed = hew_string_trim(input);
+            assert_eq!(trimmed, input, "unchanged trim must retain input storage");
+            assert_eq!(string_owner_count(input), 2);
+
+            let absent = string_from_str("z");
+            let replacement = string_from_str("x");
+            let replaced = hew_string_replace(input, absent, replacement);
+            assert_eq!(
+                replaced, input,
+                "no-match replace must retain input storage"
+            );
+            assert_eq!(string_owner_count(input), 3);
+
+            hew_string_drop(absent);
+            hew_string_drop(replacement);
+
+            if drop_input_first {
+                hew_string_drop(input);
+                assert_eq!(string_owner_count(trimmed), 2);
+                assert_eq!(string_as_str(trimmed), "steady");
+                hew_string_drop(trimmed);
+                assert_eq!(string_owner_count(replaced), 1);
+                assert_eq!(string_as_str(replaced), "steady");
+                hew_string_drop(replaced);
+            } else {
+                hew_string_drop(trimmed);
+                hew_string_drop(replaced);
+                assert_eq!(string_owner_count(input), 1);
+                assert_eq!(string_as_str(input), "steady");
+                hew_string_drop(input);
+            }
+        }
+    }
+
+    // Fresh path: modified outputs allocate distinct sole-owned storage (rc == 1).
+    // SAFETY: each handle is live and released once.
+    unsafe {
+        let padded = string_from_str("  steady  ");
+        let trimmed = hew_string_trim(padded);
+        assert_ne!(
+            trimmed, padded,
+            "trimmed result must allocate fresh storage"
+        );
+        assert_eq!(string_owner_count(padded), 1);
+        assert_eq!(string_owner_count(trimmed), 1);
+        assert_eq!(string_as_str(trimmed), "steady");
+        hew_string_drop(padded);
+        hew_string_drop(trimmed);
+
+        let source = string_from_str("a-b-a");
+        let old = string_from_str("a");
+        let new = string_from_str("c");
+        let replaced = hew_string_replace(source, old, new);
+        assert_ne!(
+            replaced, source,
+            "changed replace must allocate fresh storage"
+        );
+        assert_eq!(string_owner_count(source), 1);
+        assert_eq!(string_owner_count(replaced), 1);
+        assert_eq!(string_as_str(replaced), "c-b-c");
+        hew_string_drop(source);
+        hew_string_drop(old);
+        hew_string_drop(new);
+        hew_string_drop(replaced);
+    }
+}
+
+#[test]
+fn vec_join_str_covers_both_retained_singleton_and_fresh_multi_element_results() {
+    use hew_runtime::string::hew_vec_join_str;
+    use hew_runtime::vec::{hew_vec_free, hew_vec_new_str, hew_vec_push_str};
+
+    // Retained singleton path: joining a single exact string retains that
+    // element and stays valid regardless of whether the vector or joined
+    // string drops first.
+    for free_vec_first in [true, false] {
+        // SAFETY: vector and strings are live managed handles released symmetrically.
+        unsafe {
+            let mut vec = hew_vec_new_str();
+            let elem = string_from_str("solo");
+            let sep = string_from_str(",");
+            hew_vec_push_str(&raw mut vec, elem);
+            hew_string_drop(elem);
+            assert_eq!(string_owner_count(elem), 1);
+
+            let joined = hew_vec_join_str(vec, sep);
+            assert_eq!(
+                joined, elem,
+                "singleton exact join must retain its sole element"
+            );
+            assert_eq!(string_owner_count(joined), 2);
+            hew_string_drop(sep);
+
+            if free_vec_first {
+                hew_vec_free(vec);
+                assert_eq!(string_owner_count(joined), 1);
+                assert_eq!(string_as_str(joined), "solo");
+                hew_string_drop(joined);
+            } else {
+                hew_string_drop(joined);
+                assert_eq!(string_owner_count(elem), 1);
+                assert_eq!(string_as_str(elem), "solo");
+                hew_vec_free(vec);
+            }
+        }
+    }
+
+    // Fresh multi-element path: joining multiple elements allocates a new
+    // sole-owned string (rc == 1) distinct from every element.
+    // SAFETY: vector and strings are live managed handles released symmetrically.
+    unsafe {
+        let mut vec = hew_vec_new_str();
+        let first = string_from_str("alpha");
+        let second = string_from_str("beta");
+        let sep = string_from_str("-");
+        hew_vec_push_str(&raw mut vec, first);
+        hew_vec_push_str(&raw mut vec, second);
+        let joined = hew_vec_join_str(vec, sep);
+        assert_ne!(joined, first);
+        assert_ne!(joined, second);
+        assert_eq!(string_owner_count(joined), 1);
+        assert_eq!(string_as_str(joined), "alpha-beta");
+        hew_string_drop(first);
+        hew_string_drop(second);
+        hew_string_drop(sep);
+        hew_vec_free(vec);
+        hew_string_drop(joined);
+    }
+}
+
+#[test]
+fn vec_clone_and_clone_owned_retain_shared_backing_and_detach_on_write() {
+    use hew_runtime::vec::{
+        hew_vec_clone, hew_vec_clone_owned, hew_vec_free, hew_vec_free_owned, hew_vec_get_i64,
+        hew_vec_len, hew_vec_new_i64, hew_vec_push_i64,
+    };
+
+    for free_original_first in [true, false] {
+        // SAFETY: each vector handle is owned and released symmetrically.
+        unsafe {
+            let mut original = hew_vec_new_i64();
+            hew_vec_push_i64(&raw mut original, 10);
+            hew_vec_push_i64(&raw mut original, 20);
+            assert_eq!((*original).owners.load(Ordering::Acquire), 1);
+
+            let shared = hew_vec_clone(original);
+            assert_eq!(shared, original, "hew_vec_clone must retain shared backing");
+            assert_eq!((*original).owners.load(Ordering::Acquire), 2);
+
+            let owned_alias = hew_vec_clone_owned(original);
+            assert_eq!(
+                owned_alias, original,
+                "hew_vec_clone_owned must retain shared backing"
+            );
+            assert_eq!((*original).owners.load(Ordering::Acquire), 3);
+
+            // Mutating one alias detaches into a freshly allocated sole-owned backing.
+            let mut detached = owned_alias;
+            hew_vec_push_i64(&raw mut detached, 30);
+            assert_ne!(
+                detached, original,
+                "writing a shared clone must detach into fresh storage"
+            );
+            assert_eq!((*detached).owners.load(Ordering::Acquire), 1);
+            assert_eq!((*original).owners.load(Ordering::Acquire), 2);
+            assert_eq!(hew_vec_len(detached), 3);
+            assert_eq!(hew_vec_get_i64(detached, 2), 30);
+            assert_eq!(hew_vec_len(original), 2);
+            hew_vec_free_owned(detached);
+
+            if free_original_first {
+                hew_vec_free(original);
+                assert_eq!((*shared).owners.load(Ordering::Acquire), 1);
+                assert_eq!(hew_vec_get_i64(shared, 1), 20);
+                hew_vec_free(shared);
+            } else {
+                hew_vec_free(shared);
+                assert_eq!((*original).owners.load(Ordering::Acquire), 1);
+                assert_eq!(hew_vec_get_i64(original, 1), 20);
+                hew_vec_free(original);
+            }
+        }
+    }
+}

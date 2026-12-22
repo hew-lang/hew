@@ -80,7 +80,8 @@ fn main() {
     let qualified = spawn Checks;
     println(f"{qualified.qualified(true).is_ok()} {qualified.qualified(false).is_ok()}");
     let streams = spawn Checks;
-    for name in streams.names() {
+    for item_result in streams.names() {
+        let name = item_result.expect("actor stream item");
         println(name);
     }
     println(f"{Point { x: 1, y: 2 }} {math.abs(-3)} {math.max(1.5, 2.5)}");

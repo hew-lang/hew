@@ -7,6 +7,8 @@ use std::ptr;
 #[path = "timer_index.rs"]
 mod index;
 pub(crate) use index::Index;
+#[cfg(all(kani, hew_protocol_host))]
+pub(crate) use index::RadixIndex;
 #[cfg(test)]
 pub(crate) use index::ENTRY_VISITS;
 

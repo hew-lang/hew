@@ -361,7 +361,6 @@ type TurnWait =
   | { kind: "reply" | "stream" | "io" | "task" };
 
 interface ActorStream {
-  refused?: boolean;
   reader: WaitOwner;
   target?: ActorInstance;
   reading: boolean;
@@ -3264,7 +3263,7 @@ class ExecutorV1 {
               message: toJsonValue(message!),
               reason: toJsonValue(reason!),
             });
-            if (!act.context.reply)
+            if (!act.context.reply && !act.context.actor?.stream)
               this.trace.writeStderr(
                 `WARN actor.delivery_refused actor=${act.context.actor?.identity ?? 0n} handler=${asString(handler!)} reason=${JSON.stringify(asString(reason!))}\n`,
                 null,
@@ -4923,14 +4922,7 @@ class ExecutorV1 {
           (value, fault, released) => {
             cancelDeadline?.();
             releaseEnvelope = released ?? (() => {});
-            if (producer?.refused)
-              wake(UNIT, {
-                kind: "panic",
-                actorSendFailed: true,
-                message: "actor stream admission is closed",
-              });
-            else if (fault !== null)
-              wake(UNIT, { kind: "panic", message: fault });
+            if (fault !== null) wake(UNIT, { kind: "panic", message: fault });
             else wake(option(value));
           },
         );
@@ -7538,12 +7530,12 @@ class ExecutorV1 {
         const delivery = this.captureDelivery(act.context, args[2]);
         const [target, payload] = args;
         const fields = fieldsOf(payload!);
+        const sink = fields.at(-1)!;
         const resultShape = this.prepareStreamResult(
-          fields.at(-1)!,
+          sink,
           operation.actor,
           operation.message,
         );
-        const sink = fields.at(-1)!;
         const stream: ActorStream = {
           reader: this.waitOwner(act.context),
           reading: false,
@@ -7559,9 +7551,8 @@ class ExecutorV1 {
           reason: string,
           refusal: "Dead" | "Full" | "NodeNotRunning",
         ) => {
-          stream.refused = !this.pipes.awaitsStreamResult(sink);
           this.pipes.submitted(sink);
-          if (!stream.refused && resultShape !== undefined)
+          if (this.pipes.awaitsStreamResult(sink))
             this.pipes.finishStreamResult(
               sink,
               this.streamResult(resultShape, refusal),
@@ -8847,19 +8838,20 @@ class ExecutorV1 {
     sink: VmValue,
     actor: number,
     message: number,
-  ): number | undefined {
+  ): number {
     const handler = this.pkg.actors
       ?.find((row) => row.id === actor)
       ?.handlers.find((row) => row.message_id === message);
-    if (!handler?.fallible) return undefined;
-    const shape = handler.result_shape!;
+    if (!handler?.streams || handler.result_shape == null)
+      throw new Error("actor stream lacks its result shape");
+    const result = handler.result_shape;
     this.pipes.prepareStreamResult(
       sink,
-      this.streamResult(shape, "Dead"),
-      this.streamResult(shape, "TimedOut"),
-      runtimeTag(this.pkg.variants[shape]!, "ResultErr"),
+      this.streamResult(result, "Dead"),
+      this.streamResult(result, "TimedOut"),
+      runtimeTag(this.pkg.variants[result]!, "ResultErr"),
     );
-    return shape;
+    return result;
   }
 
   private finishStreamResult(
@@ -8868,15 +8860,17 @@ class ExecutorV1 {
     fault?: Fault,
   ): void {
     let item: VmValue | undefined;
-    if (handler?.fallible && fault) {
+    if (handler?.streams && fault) {
       const reason =
         fault.kind === "trap" &&
         fault.trap === "actor_refused" &&
         !fault.secondary?.length
           ? "Refused"
-          : fault.kind === "panic" && fault.cancelled
-            ? "Dead"
-            : "Trapped";
+          : fault.kind === "panic" && fault.deadline
+            ? "TimedOut"
+            : fault.kind === "panic" && fault.cancelled
+              ? "Dead"
+              : "Trapped";
       const stream = this.actorStreams.get(this.pipes.identity(sink));
       const reader = stream?.reader;
       const budget = reader && "layout" in reader ? reader.budget : undefined;

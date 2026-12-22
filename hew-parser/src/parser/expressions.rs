@@ -199,6 +199,7 @@ impl Parser<'_> {
                         Expr::RecordInitSuffix {
                             target: crate::chain::Chain::new(generic),
                             fields,
+                            field_labels,
                             base,
                         },
                         expr_start..end,
@@ -209,6 +210,7 @@ impl Parser<'_> {
                 Expr::RecordInitSuffix {
                     target: crate::chain::Chain::new(other),
                     fields,
+                    field_labels,
                     base,
                 },
                 expr_start..end,

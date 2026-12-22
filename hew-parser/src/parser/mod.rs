@@ -1195,7 +1195,7 @@ impl ParseDiagnosticKind {
                 "`spawn` arguments used parentheses; write `spawn A { k: v }` with braces."
             }
             Self::SupervisorPoolRetired => "The `pool` declaration and `simple_one_for_one` strategy are retired. Use `children` under an ordinary restart strategy.",
-            Self::SupervisorSetTemplate => "A `children` declaration requires a key template and `count:` together, or neither.",
+            Self::SupervisorSetTemplate => "A `children` key template requires a `count:` clause.",
             Self::LegacyChildArgs => {
                 "Supervisor `child` arguments used parentheses; write `child c: A { k: v }` with braces."
             }

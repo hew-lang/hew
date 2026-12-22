@@ -740,3 +740,29 @@ fn blocking_on_cannot_share_a_live_owner_with_another_task() {
         output.errors
     );
 }
+
+#[test]
+fn offload_values_require_a_suspending_slot_and_return_the_pool_result() {
+    let source = r#"
+        extern "C" { #[offload] fn lookup() -> i64; }
+        fn read() -> Result<i64, OffloadError> {
+            let f: fn[suspends]() -> Result<i64, OffloadError> = unsafe { lookup };
+            f()
+        }
+        fn main() {}
+    "#;
+    let errors = check_source(source).errors;
+    assert!(errors.is_empty(), "{errors:?}");
+    for invalid in [
+        source.replace("[suspends]", ""),
+        source.replace("Result<i64, OffloadError>", "i64"),
+    ] {
+        assert!(!check_source(&invalid).errors.is_empty(), "{invalid}");
+    }
+    let inferred = source.replace(": fn[suspends]() -> Result<i64, OffloadError>", "");
+    for body in [source, &inferred] {
+        let errors = check_source(&body.replace("fn read", "#[nowait] fn read")).errors;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].message.contains("#[nowait]"), "{errors:?}");
+    }
+}

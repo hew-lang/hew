@@ -141,6 +141,19 @@ change.
 | A completion call to a local actor (an ask), end to end | at most 2 heap allocations |
 | Memory held by a turn parked at a wait | at most 8 KB |
 
+These budgets are measured differentially so fixed process startup costs do not
+obscure per-operation work:
+
+- **Warmed local ask:** measured as the median allocation-count delta across
+  repeated warmed batches of local asks (after warmup, subtracting baseline
+  loop allocations), covering scalar, unit, record, text and metadata-decorated
+  request shapes.
+- **Runtime-owned parked-turn memory:** measured as the delta between a
+  low-scale and a high-scale batch of parked turns over runtime-owned live heap
+  bytes (and, on Linux, process anonymous resident pages via
+  `/proc/self/smaps_rollup` `Anonymous:`, which accounts for resident fiber
+  stacks and heap pages while excluding clean file-backed code pages).
+
 **Cost model (normative).** Each operation below has a fixed cost, stated in
 terms of `N`, the number of elements in the collection the operation touches.
 A cost that does not mention `N` does not grow with it. The costs follow from
@@ -1099,8 +1112,10 @@ implicitly carry it forward.
 `proceed()` invokes the next interceptor and then the handler. The returned
 outcome lends `response: Option<A.Response>`: `Some` contains the exact
 handler variant and its result; `None` means a layer refused the delivery.
-A unit or stream-start handler has a variant without a payload. A `fails E`
-handler carries its complete `Result<R, E>`. `failed()` reports that handler's
+A stream start has a variant without a payload, even with `fails E`.
+Its items and terminal error travel through the stream. An ordinary
+`fails E` handler carries its complete `Result<R, E>`. A unit handler
+without a failure edge has no payload. `failed()` reports that handler's
 declared failure, while `refused()` reports an interceptor refusal. An
 ordinary `Result`-valued handler does not count as a declared failure.
 
@@ -1117,8 +1132,8 @@ A refused completion call returns `Err(ActorError.Refused)` without crashing
 the actor. Its `outcome()` is `CallOutcome.Ran`: the refusing interceptor and
 any outer layers ran, so their effects may have happened (§2.1.1). Mailbox acceptance remains an admission result; a later refusal
 emits an `actor.delivery_refused` event and warning containing the reason.
-A refused stream start faults the reader when it reads instead of returning
-clean end-of-stream, and leaves the producer actor alive. A panic before or
+A refused stream start delivers one `Err(ActorError.Refused)` followed by
+end-of-stream and leaves the producer actor alive. A panic before or
 after `proceed()` follows ordinary actor fault and supervision rules.
 
 **Where a trap struck.** Once any interceptor has run, the call's `outcome()`
@@ -1833,8 +1848,9 @@ future ones. On the wire, an open `#[wire]` enum decodes a tag it does not know
 into a built-in unknown-variant value that a wildcard or binding matches
 (§7.3.1.3). A closed enum refuses an unknown tag.
 
-The standard library's open enums are `TrapKind`, `CrashKind`, `ActorError`,
-`SendError`, `LookupError`, `NodeError`, `IoError` and the transport error
+The standard library's open enums include `TrapKind`, `CrashKind`,
+`ActorError`, `SendError`, `OffloadError`, `StartError<A>`, `LookupError`,
+`RegisterError`, `LinkError`, `NodeError`, `IoError` and the transport error
 enums. Its closed enums include `DownReason`, `CrashAction`, `LinkPartition`
 and `CallOutcome`: they are the lifecycle model, and a new variant there is a
 change to the model that every match must see.
@@ -3036,14 +3052,20 @@ trait MulBy<N> { fn mul_by(self, n: N) -> Self; }
 trait DivBy<N> { fn div_by(self, n: N) -> Self; }
 ```
 
-- **Closed set.** These are the only operators a user type may give a
-  meaning. Bitwise operators, shifts, `&&`, `||`, `??`, ranges, `is` and the
-  wrapping operators stay built in, and no declaration changes an operator's
-  precedence (§12.2).
+- **Closed set.** These are the only arithmetic operators a user type may give
+  a meaning (comparison and indexing dispatch through `Eq`, `PartialOrd`, `Ord`
+  and `Index`). Bitwise operators, shifts, `&&`, `||`, `??`, ranges, `is` and
+  the wrapping operators stay built in, and no declaration changes an
+  operator's precedence (§12.2).
 - **Same type in and out.** Each binary trait takes and returns `Self`. The
   one exception is scaling: `impl MulBy<N> for T` gives `x * n` and `n * x`,
   and `impl DivBy<N> for T` gives `x / n`, where `N` is a built-in integer or
-  float type and the result is `T`.
+  float type and the result is `T`. When scaling by an unsuffixed numeric
+  literal in either operand position, the checker prefers the literal's default
+  width (`i64` for integers, `f64` for floats) if the receiver implements the
+  trait for that width; otherwise, if exactly one applicable `MulBy<N>` or
+  `DivBy<N>` implementation matches the literal's integer or float kind, that
+  width is selected, and multiple matching widths are refused as ambiguous.
 - **Nominal opt-in.** A type gains an operator only through an explicit
   `impl Add for T` (and likewise for the others). A method named `add` with a
   matching signature does not satisfy the trait structurally and never grants
@@ -4320,7 +4342,7 @@ when the elements are drained with `into_iter()`. Because a plain trait object
 has no clone path, it cannot use a copying `iter()` snapshot. Borrowed reads and
 plain iteration follow the clone-free element contract (§3.8.1); `into_iter()`
 provides owning extraction. An enum of concrete variants, such as
-`enum Shape { Circle(Circle), Square(Square), }`, is an alternative when the
+`enum Shape { Circle(Circle); Square(Square); }`, is an alternative when the
 program needs an exhaustive set of concrete cases.
 
 **Owned and shared trait objects (normative).** Plain `dyn Trait` is an owned
@@ -5987,10 +6009,12 @@ The following are automatically available in every Hew module (see
 // Built-in & prelude types (constructors via contextual `.Some`/`.None`, `.Ok`/`.Err`)
 Option, Result, Never
 string, bytes, Vec, HashMap, HashSet, Rc, Weak, Range
-Task, Generator, Stream, Sink
+Task, Generator, Stream, Sink, Children, StartKeys, StartError
 NodeId, ActorId, Location, NodeConfig, SourceLocation
-ActorError, SendFailure, SendError, Delivery, OnFull, Mailbox, MailboxError
-LinkError, NodeError, LookupError, RegisterError, ScopeFailure
+PeerInfo, Visibility, Publication, PublishError, OffloadError
+MetaKey, TraceContext, TraceId, SpanId
+ActorError, SendFailure, SendError, Delivery, CallOutcome, OnFull, Mailbox, MailboxError
+LinkError, NodeError, LookupError, ScopeFailure
 MachineStepError, MachineStepInfo
 CrashInfo, CrashAction, CrashNotification, CrashKind, DeliveryStage, DownTarget
 LinkPartition, MonitorId, DownReason, DownNotification, MonitorRef
@@ -6001,13 +6025,14 @@ Send
 Debug, Display, Error, From, Index
 Iterator, IntoIterator
 Eq, PartialOrd, Ord, Hash, Machine
+Add, Sub, Neg, Mul, Div, Rem, MulBy, DivBy
 
 // Functions
 print, println, to_string
 panic, assert, abandon
-sleep, sleep_until, exit, shutdown
+sleep, sleep_until, deadline_remaining, exit, shutdown
 stop, terminate, stopped, restarted
-link, unlink, monitor, mailbox, policy
+link, unlink, monitor, mailbox, policy, shed
 ```
 
 #### 3.10.7 Typed Handles
@@ -6064,7 +6089,15 @@ fn greet(line: string) -> string {
 
 Capture names must be valid Hew field names. Only the object's name enters
 scope, so a group name never shadows or collides with another binding.
-Capture strings can be returned or passed to other functions.
+A pattern with zero named groups still accepts `as m`, binding an empty
+match record with no fields. Each `as m` arm synthesizes a private anonymous
+record type for that arm: its capture fields (`string` or `Option<string>`)
+can be returned or passed to other functions, while the whole match record has
+no public nominal type name outside the arm. In an OR-pattern of regex
+alternatives (`re"..." as m | re"..." as m`), every alternative must bind the
+same match name and produce the same set of named capture fields with matching
+field types (`string` vs `Option<string>`), regardless of group order or
+unnamed groups in each alternative.
 
 `regex.Pattern` is a `#[resource]`-annotated type with RAII handles (§3.7.8):
 `close()` releases early, and the implicit scope-exit drop covers the rest.
@@ -6717,11 +6750,16 @@ callable parameter waits only when the argument passed for it waits. The
 compiler infers this at each call site: `apply(x, |v| v + 1)` does not wait,
 and `apply(x, |v| cache.get(v).expect("cache"))` does, because its argument
 asks an actor. A plain `fn(...) -> T` parameter accepts either argument.
-Writing `fn[suspends](...) -> T` on a parameter is optional and states that
-waiting arguments are expected; it does not make the call wait when the
-argument does not. When the body stores the parameter in a non-waiting slot,
-returns it as one or forks it, that use constrains the argument, and a waiting
-argument is refused.
+For direct calls, writing `fn[suspends](...) -> T` on a parameter is optional
+and states that waiting arguments are expected; it does not make the call wait
+when the argument does not, nor does it turn a transparent parameter into a
+stored slot. When the body stores a callable parameter in a non-waiting slot,
+returns it as one or forks it directly (`fork f()` or `fork { f() }`), that
+use constrains the parameter against waiting arguments, and a waiting argument
+is refused. A callable held in a `fn[send, suspends](...) -> T` stored slot
+(such as the `Vec<fn[send, suspends]() -> Result<T, E>>` passed to `first_ok`
+in §3.8.6) keeps its stored waiting contract and may be forked directly or
+passed into a forked helper function.
 
 ```hew,ignore
 fn retry<T>(times: i64, attempt: fn() -> Option<T>) -> Option<T> {
@@ -6735,7 +6773,10 @@ impl Hash for Key {
     fn hash(self) -> u64 {
         // The argument does not wait, so neither does this call, and a
         // runtime-called hook may make it.
-        retry(1, || .Some(self.id)).unwrap_or(0)
+        match retry(1, || .Some(self.id)) {
+            .Some(id) => id,
+            .None => 0,
+        }
     }
 }
 ```
@@ -6750,13 +6791,14 @@ reverse is rejected.
 **Code that must not wait.** Two forms state that code never waits:
 
 - `#[nowait]` on a function declaration: the body and everything it calls,
-  callbacks included, never wait. A call to it never waits, and an argument
-  that waits is refused.
+  callbacks included, never wait. A waiting callback is refused. On a
+  `receive fn` or `receive gen fn` this constrains the handler body.
+  The caller can still wait for delivery, completion or a stream item.
 - `fn[nowait](...) -> T` on a parameter: that callback may not wait, even
   when the function that takes it waits elsewhere.
 
 A deferred body (§4.5), a runtime-called hook (§3.6), a resource's `close`
-(§3.7.8) and an interceptor (§2.1.4) never wait either. Each constraint is
+(§3.7.8) and an interceptor outside `call.proceed()` (§2.1.4) never wait either. Each constraint is
 checked in both directions: a waiting call inside code that must not wait, and
 a waiting argument passed where no wait is allowed. The error is reported at
 the call where the constraint originated, the waiting call or the argument
@@ -7001,7 +7043,8 @@ process-wide timeout setter.
   argument ends at the earlier of that timeout and the ambient deadline. A
   per-call timeout can never extend the budget the caller was given.
 - **`deadline_remaining()`** returns `Option<duration>`: the time left before
-  the ambient deadline, or `None` when no deadline is in force. A package that
+  the ambient deadline, `Some(0ns)` once an active deadline has elapsed, or
+  `None` when no deadline is in force. A package that
   wraps a blocking C library reads it to pass the budget on, as a statement
   timeout or a socket option.
 - **The caller's deadline is data to the callee.** A completion call carries
@@ -7423,7 +7466,7 @@ cleanup columns; the difference is which side initiates the teardown.
 
 | Form                       | Winning bind / type             | Winning error or trap at the source                                                                                                                                                                                       | Loser cleanup (a different arm won)                                                                                                                                                                       | Outer-cancellation cleanup (enclosing scope cancelled, `select` still pending)                                                                              |
 | -------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `<id> from <actor>.<method>(<args>)` | `id: Result<R, ActorError<E, Req>>` for a reply type `R` | `ActorError` per HEW-DIST-SPEC §6 — `Partition`, `Timeout`, or `Dead` as observed by the caller. Traps in the callee are isolated by the mailbox boundary and do not propagate through the ask. | If the envelope has **not yet been dispatched**, withdraw it from the target actor's mailbox by correlation id — no `OrphanedAsk` is observed on either side. If it **has been dispatched**, the reply sink is tombstoned; a late reply arriving at the tombstoned sink is classified as `OrphanedAsk` and discarded silently (no caller-visible failure). | Same as loser cleanup: withdraw-or-tombstone by correlation id, late reply classified as `OrphanedAsk` and discarded.                                       |
+| `<id> from <actor>.<method>(<args>)` | `id: Result<R, ActorError<E, Req>>` for a reply type `R` | `ActorError` per HEW-DIST-SPEC §6 — including `TimedOut`, `Partition`, `Dead`, `Refused`, `Full`, `Rejected`, `Failed(E)` and `Trapped(CrashInfo)` as observed by the caller. A callee trap is delivered as `Err(ActorError.Trapped(info))` rather than crashing the caller directly. | If the envelope has **not yet been dispatched**, withdraw it from the target actor's mailbox by correlation id — no `OrphanedAsk` is observed on either side. If it **has been dispatched**, the reply sink is tombstoned; a late reply arriving at the tombstoned sink is classified as `OrphanedAsk` and discarded silently (no caller-visible failure). | Same as loser cleanup: withdraw-or-tombstone by correlation id, late reply classified as `OrphanedAsk` and discarded.                                       |
 | `<id> from <rx>.recv()`    | `id: Option<T>` for `Stream<T>`, or `Result<Option<bytes>, fs.IoError>` for `net.Connection` | `None` (or `Ok(None)`) is a normal winning value indicating end of data; `Some(value)` (or `Ok(Some(bytes))`) carries the received item. Transport read failures deliver a typed `fs.IoError` (§6.4.4, §6.4.7); a faulted ordinary pipe traps the winner exactly as a plain `recv` would (§6.4.4). | Pending receive or socket readiness watch is withdrawn without consuming bytes or clearing pending errors; the stream or connection binding remains usable in the enclosing scope. | Same as loser cleanup: pending receive or readiness watch withdrawn, binding remains usable for the cancellation handler. |
 | `<id> from <task>`         | `id: T` for `Task<T>`             | The task's own outcome, exactly as `await` would deliver it.                                                                                                                                                | The handle is not consumed: the losing task keeps running and its handle stays owned by the enclosing scope, which must still join it. Its registration is disarmed, never cancelled.                     | The registration is disarmed; the task takes the enclosing scope's ordinary cancellation.                                                                  |
 | `<id> from <call>` | The call's ordinary return type | A selected fault propagates as an ordinary call fault. | The select-local invocation is cancelled and drained before entering the winning arm. | The invocation is cancelled and drained before releasing its inputs. |
@@ -7517,7 +7560,7 @@ accepts nothing when it loses.
 
 **Semantics:**
 
-1. **Exhaustive arm set.** Each arm's source must be one of the four
+1. **Exhaustive arm set.** Each arm's source must be one of the five
    forms above. Anything else is `SelectArmInvalid` at parse or type-
    check time.
 2. **First-completion wins.** The first arm whose source completes (or
@@ -7544,7 +7587,8 @@ select {
     p1 from act.call(x)      => r1,         where p1: Result<B, ActorError<E, Req>>, r1: T
     p2 from rx.recv()        => r2,         where rx: Stream<D>, r2: T
     p3 from job              => r3,         where job: Task<C>, p3: C, r3: T
-    after d                  => r4,         where d: Duration, r4: T
+    p4 from f(x)             => r4,         where f(x): U, p4: U, r4: T
+    after d                  => r5,         where d: duration, r5: T
 } : T
 ```
 
@@ -7706,7 +7750,8 @@ A `gen { ... }` block has no edge either: a `?` on a `Result` or a
 `return error` in it is `E_NO_FAILURE_EDGE`, and a failing sequence is written
 as a `gen fn ... fails E`. Across an actor boundary,
 `receive gen fn f() -> Y fails E` produces a
-`Stream<Result<Y, ActorError<E>>>`. Each yield produces `.Ok(y)`. A declared
+`Stream<Result<Y, ActorError<E>>>`. Omitting `fails E` sets `E` to `Never`.
+Each yield produces `.Ok(y)`. A declared
 failure produces `.Err(.Failed(e))` and a producer crash produces
 `.Err(.Trapped(info))`. Either ends the stream after that item (§6.4.4).
 The actor that crashed remains subject to supervision (§5.7).
@@ -7720,13 +7765,13 @@ actor Export {
     }
 }
 
-fn copy(source: Export, out: Sink<Row>) -> Result<i64, ActorError<DbError>> {
+fn copy(source: Export, out: Sink<Row>) -> i64 fails ActorError<DbError> {
     var n = 0;
     for item in source.rows("orders") {   // item: Result<Row, ActorError<DbError>>
         out.send(item?).expect("sink");
         n += 1;
     }
-    .Ok(n)
+    n
 }
 ```
 
@@ -7932,7 +7977,8 @@ fn main() {
 - `children <name>: <ActorType> { <key>: <expr>, ... } count: <N>;` — a
   children set that starts `N` members with the supervisor. The braces hold
   the key template each of those members is spawned with, exactly as for
-  `child`. This is how a fixed pool of identical workers is declared.
+  `child`. When no keys are needed, write
+  `children workers: Worker count: 4;`.
 - Per-child suffix clauses, accepted in any order:
   - `restart: permanent | transient | temporary` (optional, default
     `permanent` for a `child` and `temporary` for a `children` set). This is
@@ -7959,9 +8005,9 @@ fn main() {
     still sets no limit and the compiler warns; `stop: none()` calls it.
     The order in which children stop is given by §5.9.4.
   - `count: <N>` — the number of members a `children` set starts with its
-    supervisor. Accepted only on a `children` set with a key template, and
-    required there; it has no default, because a guessed size is a guess
-    about capacity. Rejected on a `child` declaration.
+    supervisor. A key template requires a count. Without a template, each
+    initial member must be constructible from defaults and wiring alone.
+    A `child` declaration cannot take a count.
   - `max: <N>` (optional, `children` sets only) — the most members the set
     holds at once. A start beyond it is refused with `StartError.Full`.
     Without the clause the set has no count limit; the supervisor's memory
@@ -8054,7 +8100,9 @@ Then:
 
 - `permanent`: always restart
 - `temporary`: never restart
-- `transient`: restart after `Terminated` or `Crashed`, but not `Stopped`
+- `transient`: restart after `Crashed`. A named child also restarts after
+  `Terminated`. Explicit `terminate(member)` retires a set member permanently
+  (§5.1). Neither restarts after `Stopped`.
 
 The restart kind reads the end that was requested, not the end that happened.
 A `transient` child asked to stop is not restarted when its hook finishes,
@@ -9658,21 +9706,21 @@ stopped. The held-open report names it and a second signal ends the program.
 In the run below, `main` spawns a `#[background]` actor `Cache`, a
 supervisor `First`, a supervisor `App` with the children `a`, `holder` and
 `c`, and an unsupervised actor `loose`, then calls `stop(app); stopped(app);
-println("main after stop")`. `holder` owns a `#[resource]` whose close waits
-on a stream nothing feeds:
+println("main after stop")`. `holder` has `stop: none` and an `#[on(stop)]`
+hook that waits on a stream nothing feeds:
 
 ```text
-stdout: c stop / holder stop / lease close begins / a stop / loose stop / first stop
+stdout: c stop / holder stop begins / a stop / loose stop / first stop
 stderr: hew: program cannot finish: 1 actor waits on work that cannot arrive
         hew:   main: suspended
         hew:   Holder#N: waiting on a stream
 exit 1; one report; "main after stop" is never printed
 ```
 
-`c` and `holder` stop in reverse start order and the close stalls. The first
-step cancels `main`, the second and third leave `holder` behind, and `a` still
-stops. The program's end then cancels `Cache` quietly, stops `loose`, and then
-`First`.
+`c` and `holder` stop in reverse start order and `holder`'s stop hook stalls.
+The first step cancels `main`, the second cuts `holder`'s hook (and leaves it
+behind if teardown cannot proceed), and `a` still stops. The program's end then
+cancels `Cache` quietly, stops `loose`, and then `First`.
 
 ---
 
@@ -9783,10 +9831,18 @@ from the declaration.
 `.Reject` is the one sender policy. It tightens: a sender that may not wait
 is told at once that there is no room, and keeps its request. No sender
 policy turns a declared refusal into waiting, and no sender policy discards:
-a sender that wants a full mailbox to count as success uses the standard
-library's `shed` helper, which maps a `Rejected` result whose reason is
-`SendError.Full` to `Ok(Delivery.Discarded)` and passes every other failure,
-`Dead` included, through unchanged.
+a sender that wants a full mailbox to count as success uses the prelude's
+`shed` helper:
+
+```hew,ignore
+pub fn shed<Req>(consume outcome: Result<Delivery, ActorError<Never, Req>>)
+    -> Result<Delivery, ActorError<Never, Req>>
+```
+
+`shed` consumes `outcome`. When `outcome` is `Err(ActorError.Rejected(failure))`
+with `failure.reason == SendError.Full`, `shed` disposes of the rejected
+request payload and returns `Ok(Delivery.Discarded)`. Every other outcome,
+including `Dead` and any other rejected request, passes through unchanged.
 
 ```hew,ignore
 shed(mailbox(gauge, on_full: .Reject).set(reading))?;
@@ -9849,13 +9905,13 @@ One pipe family carries data between actors, sockets and files.
 types name an in-memory pipe, an open file, a split socket and the output
 of a `receive gen fn`. There is no separate channel type.
 
-**Items (normative).** An item is a primitive, a `string`, `bytes`, an
-opaque resource such as `net.Connection`, or a value record, enum or tuple
-whose members are items. Builtin containers, pipe halves, actor references
-and function values are not items: `Sink<Vec<T>>` and `Stream<Sink<T>>` are
-refused at check time. A resource item moves: a successful send gives it to
-the pipe, the receiver owns each one it receives, and a stream that closes
-or is released with items still queued closes those resources with it. A
+**Items (normative).** A pipe carries any value type whose layout the compiler
+can describe: primitives, `string`, `bytes`, collections (`Vec`, `HashMap`,
+`HashSet`), opaque resources such as `net.Connection`, pipe halves, actor
+handles, function values, machines, and value records, enums and tuples. A
+resource or single-owner item moves: a successful send gives it to the pipe,
+the receiver owns each one it receives, and a stream that closes or is
+released with items still queued closes or drops those items with it. A
 listener's `incoming()` stream yields each accepted `Connection` the same
 way and buffers none (§6.4.5). A half is itself a
 handle. It moves between actors as a message payload or a state field,
@@ -9971,7 +10027,7 @@ On these transports, `lines()` yields `Result<string, fs.IoError>` and
 `chunks(n)` yields `Result<bytes, fs.IoError>`. Only clean EOF flushes
 a partial line or chunk. Collecting the lines returns `string fails fs.IoError`.
 
-A stream from a failing actor handler reports errors in the same domain as
+Every actor stream reports errors in the same domain as
 a completion call. Its final `Err` carries `ActorError<E>`. The producer's
 declared error is `.Failed(e)` and its crash is `.Trapped(info)`. A crash
 leaves earlier items available and the reader continues through the error
@@ -10188,12 +10244,13 @@ running kills and reaps it.
 
 #### 6.4.8 Actor streams
 
-`receive gen fn f() -> Y` produces a `Stream<Y>`. Adding `fails E` makes
-each item a `Result<Y, ActorError<E>>` (§6.4.4). Writing `Result` as the
-yield type without `fails` sends ordinary data, so yielding an `Err` that
-way does not end the stream.
+`receive gen fn f() -> Y` produces a `Stream<Result<Y, ActorError<Never>>>`.
+Adding `fails E` changes the error type to `ActorError<E>` (§6.4.4).
+Each yield delivers `Ok(y)`. When `Y` is itself a `Result`, yielding
+`Err(e)` delivers `Ok(Err(e))` and the producer can continue.
+An outer `Err` ends the stream after that item.
 
-`ActorError<E, Req>.split(self) -> Result<E, ActorError<Never, Req>>`
+`ActorError<E, Req>.split(consume self) -> Result<E, ActorError<Never, Req>>`
 returns `.Ok(e)` for `.Failed(e)`. Every other variant and its payload,
 including a rejected request, pass through in `.Err`.
 
@@ -11190,14 +11247,22 @@ let publication = Node.publish("counter", counter, visibility: .Cluster)?;
 publication.close();
 ```
 
-`Node.publish(name, actor: A, visibility: ...)` returns a `Publication<A>`
-resource. The visibility says who may look the name up: this process only
-(local), every admitted member of the cluster, or the members a peer filter
-admits. Publishing works whether or not a node has started; a name published
-before `Node.start` becomes visible to the cluster when the node starts. It
-fails with `RegisterError.InvalidName` for an empty name or one holding a NUL,
-and `RegisterError.Dead` for an actor that has ended. There is no separate
-registration verb.
+`Node.publish(name, actor: A, visibility: ...) -> Result<Publication<A>, PublishError>`
+returns a `Publication<A>` resource on success. The visibility says who may
+look the name up: this process only (local), every admitted member of the
+cluster, or the members a peer filter admits. Publishing works whether or not
+a node has started; a name published before `Node.start` becomes visible to
+the cluster when the node starts. It fails with `PublishError.InvalidName` for
+an empty name or one holding a NUL, and `PublishError.Dead` for an actor that
+has ended. There is no separate registration verb.
+
+Each `Node.publish` call returns an independent lease. Publishing the same
+name again for the same live actor, type and non-filtered visibility (`.Local`
+or `.Cluster`) keeps both independent leases and selects the newest entry for
+future lookups; closing one duplicate lease leaves the name available while
+another lease stays open. Publishing the same name with a different actor, a
+different visibility or `.Filter(...)` replaces the active binding for future
+lookups while existing leases remain live until closed or the actor ends.
 
 `Node.lookup<A>(name) -> Result<A, LookupError>` is the one lookup. It returns
 an ordinary actor value of type `A`, whether the publication is on this node
@@ -11209,7 +11274,10 @@ chose. The registry records `A`'s contract beside the name; a lookup whose
 Instantiations of one generic actor are different types. `A` must be an actor
 type or an interface.
 
-`Visibility.Filter` takes a `fn[nowait, send](PeerInfo) -> bool` predicate.
+`Visibility.Filter` takes a `fn[nowait, send](PeerInfo) -> bool` predicate,
+where `PeerInfo { id: NodeId; region: string; }` carries the requesting peer's
+authenticated node identity and admitted region (`""` when admission metadata
+is absent).
 It runs once per lookup on a bounded admission worker on the publishing
 node. It cannot wait or declare a failure, and every capture must be
 `Send`. Do any waiting before publishing and capture the result.
@@ -11503,10 +11571,16 @@ fn main() {
 
 ### Keywords
 
-The keyword set is closed. A word in the reserved list below may not be used
-as an identifier; every other word may. `docs/syntax-data.json` is exported
-from the lexer and is the machine-readable form of this table — the
-downstream highlighters generate from it, not from this section.
+The keyword set is closed. A word in the table below is tokenized as a keyword
+by the lexer: core language keywords may not be used as identifiers, while
+domain-specific keywords (`after`, `init`, `child`, `restart`, `strategy`,
+`permanent`, `transient`, `temporary`, `one_for_one`, `one_for_all`,
+`rest_for_one`, `optional`, `deprecated`, `reserved`, `state`, `event`, `on`,
+`when`, `entry` and `exit`) are accepted in ordinary identifier positions
+where unambiguous. Every other word may be used freely as an identifier.
+`docs/syntax-data.json` is exported from the compiler and is the
+machine-readable form of the active keyword table — downstream highlighters
+generate from it, not from this section.
 
 | Group | Keywords |
 | --- | --- |
@@ -11911,7 +11985,8 @@ No bare numeric literal acquires a time unit from its expected type.
 
 Duration arithmetic operators and accessor methods are fully implemented.
 Duration literals compile to `i64` nanosecond values;
-arithmetic results are also `duration`.
+arithmetic results are `duration`, except `duration / duration`, which yields
+an `i64` ratio.
 
 ```
 duration + duration → duration
@@ -12307,7 +12382,7 @@ refuses the name it does not know rather than dropping it.
 | `#[on(abandon)]` | inherent `impl` method of a `#[linear]` type | The type's abandonment action, `fn name(consume self)`, run on implicit release (§3.7.8.2). |
 | `#[every(<duration>)]` | actor `receive fn` | Periodic receive handler (§2.1.2). |
 | `#[intercept]` | actor or supervisor method | Typed receive interceptor (§2.1.4). |
-| `#[nowait]` | `fn` or `gen fn` declaration | The function, and everything it calls including callbacks, never waits (§4.0, §4.12). Takes no arguments. |
+| `#[nowait]` | `fn` or `gen fn` declaration, including receive handlers | The function, and everything it calls including callbacks, never waits (§4.0, §4.12). Takes no arguments. |
 | `#[confined]` | actor declaration, free function | Rejects transitive ambient authority acquisition and opaque raw escapes; supplied-service operations remain permitted (§4.7.1). |
 | `#[max_heap(N)]` | actor declaration | Actor-owned managed-payload budget in bytes; excess faults with `HeapExceeded` (§2.2). |
 | `#[background]` | actor declaration | The actor's turns, waits and timers are not work; it is cancelled quietly when the program is done (§5.9.1). Takes no arguments. |
@@ -12823,7 +12898,7 @@ part; test that part with a guard instead.
 ## Appendix A. Implementation status
 
 This specification states the rules of edition 2026. The current compiler and
-runtime, as of release 0.14.0, do not yet enforce every one of them. Each row below names a
+runtime, as of release 0.15.0, do not yet enforce every one of them. Each row below names a
 rule, the section that states it, and what the current toolchain does instead.
 A row is removed when the toolchain enforces its rule.
 

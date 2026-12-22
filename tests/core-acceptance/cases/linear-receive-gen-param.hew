@@ -24,7 +24,8 @@ actor Source {
 
 fn main() {
     let s = spawn Source;
-    for x in s.items(Txn { id: 1 }) {
+    for item_result in s.items(Txn { id: 1 }) {
+        let x = item_result.expect("actor stream item");
         println(f"{x}");
         break;
     }

@@ -1,0 +1,165 @@
+//! Query an in-process fake with the shape of the SQL database clients: one
+//! actor owns the connection and answers parameterized statements with rows of
+//! text cells, which the caller reads into its own records.
+import std.encoding.utf8;
+
+import "probe.hew";
+
+enum Param {
+    Int(i64);
+    Text(string);
+}
+
+enum CellValue {
+    Null;
+    Text(bytes);
+}
+
+type Row {
+    values: Vec<CellValue>;
+}
+
+type QueryResult {
+    columns: Vec<string>;
+    rows: Vec<Row>;
+}
+
+#[open]
+enum DbError {
+    Statement(string);
+}
+
+impl Display for DbError {
+    fn fmt(self) -> string {
+        match self {
+            .Statement(sql) => f"unsupported statement: {sql}",
+        }
+    }
+}
+
+impl Error for DbError {}
+
+const BY_ID: string = "SELECT id, name, team FROM people WHERE id = $1";
+const BY_TEAM: string = "SELECT id, name, team FROM people WHERE team = $1";
+const RENAME: string = "UPDATE people SET name = $1 WHERE id = $2";
+
+fn wire_text(param: Param) -> bytes {
+    match param {
+        .Int(value) => f"{value}".to_bytes(),
+        .Text(value) => value.to_bytes(),
+    }
+}
+
+fn cell_is(cell: CellValue, wanted: bytes) -> bool {
+    match cell {
+        .Text(value) => value == wanted,
+        .Null => false,
+    }
+}
+
+actor Conn {
+    let columns: Vec<string>;
+    var people: Vec<Row>;
+
+    receive fn query_params(sql: string, params: Vec<Param>) -> QueryResult fails DbError {
+        let column = if sql == BY_ID {
+            0
+        } else if sql == BY_TEAM {
+            2
+        } else {
+            return error .Statement(sql);
+        };
+        let wanted = wire_text(params[0]);
+        var rows: Vec<Row> = Vec.new();
+        for row in people {
+            if cell_is(row.values[column], wanted) {
+                rows.push(row);
+            }
+        }
+        QueryResult { columns: columns, rows: rows }
+    }
+
+    receive fn execute_params(sql: string, params: Vec<Param>) -> i64 fails DbError {
+        if sql != RENAME {
+            return error .Statement(sql);
+        }
+        let name = wire_text(params[0]);
+        let id = wire_text(params[1]);
+        var changed = 0;
+        for i in 0..people.len() {
+            if cell_is(people[i].values[0], id) {
+                people[i].values[1] = .Text(name);
+                changed += 1;
+            }
+        }
+        changed
+    }
+}
+
+type Person {
+    id: i64;
+    name: string;
+    team: Option<string>;
+}
+
+fn text_cell(row: Row, column: i64) -> Option<string> {
+    match row.values[column] {
+        .Text(value) => .Some(utf8.decode(value).expect("UTF-8 text")),
+        .Null => .None,
+    }
+}
+
+fn read_people(result: QueryResult) -> Vec<Person> {
+    var people: Vec<Person> = Vec.new();
+    for row in result.rows {
+        people.push(Person {
+            id: text_cell(row, 0).expect("id is not null").to_int().expect("a decimal id"),
+            name: text_cell(row, 1).expect("name is not null"),
+            team: text_cell(row, 2),
+        });
+    }
+    people
+}
+
+fn seed() -> Vec<Row> {
+    var rows: Vec<Row> = Vec.new();
+    for id in 100..132 {
+        let team: CellValue = match id % 4 {
+            0 => .Text("harvest".to_bytes()),
+            1 => .Text("freight".to_bytes()),
+            2 => .Text("dispatch".to_bytes()),
+            _ => .Null,
+        };
+        rows.push(Row { values: [.Text(f"{id}".to_bytes()), .Text(f"Operator {id}".to_bytes()), team] });
+    }
+    rows
+}
+
+fn checksum(people: Vec<Person>) -> i64 {
+    var total = 0;
+    for person in people {
+        total += person.id + person.name.len() + (person.team ?? "").len();
+    }
+    total
+}
+
+actor Driver {
+    receive fn run() {
+        let conn = spawn Conn { columns: ["id", "name", "team"], people: seed() };
+        // Four statements per round: two point reads, an eight-row read and
+        // an update.
+        sample("query_loop", || {
+            var total = 0;
+            total += checksum(read_people(conn.query_params(BY_ID, [.Int(107)]).expect("rows")));
+            total += checksum(read_people(conn.query_params(BY_TEAM, [.Text("freight")]).expect("rows")));
+            total += conn.execute_params(RENAME, [.Text("Operator Lee"), .Int(113)]).expect("a count");
+            total += checksum(read_people(conn.query_params(BY_ID, [.Int(113)]).expect("rows")));
+            total
+        });
+    }
+}
+
+fn main() {
+    let driver = spawn Driver;
+    driver.run().expect("driver finishes");
+}

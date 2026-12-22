@@ -1,0 +1,86 @@
+//! Parse an order, reprice it and serialize an invoice: once through typed
+//! `json.decode`/`json.encode`, once through the dynamic `json.Value` tree.
+import std.encoding.json;
+
+import "probe.hew";
+
+#[wire]
+type Line {
+    sku: string @1;
+    quantity: i64 @2;
+    cents: i64 @3;
+}
+
+#[wire]
+type Order {
+    id: i64 @1;
+    customer: string @2;
+    lines: Vec<Line> @3;
+}
+
+#[wire]
+type Invoice {
+    order: i64 @1;
+    bill_to: string @2;
+    lines: Vec<Line> @3;
+    total_cents: i64 @4;
+}
+
+const ORDER: string = "{\"id\":1042,\"customer\":\"Prairie Hardware Ltd.\",\"lines\":[{\"sku\":\"BOLT-M8-50\",\"quantity\":200,\"cents\":35},{\"sku\":\"NUT-M8-ZINC\",\"quantity\":200,\"cents\":12},{\"sku\":\"WASHER-M8\",\"quantity\":400,\"cents\":4},{\"sku\":\"DRILL-BIT-8MM\",\"quantity\":2,\"cents\":1899}]}";
+
+fn discounted(quantity: i64, cents: i64) -> i64 {
+    if quantity >= 100 { cents * 9 / 10 } else { cents }
+}
+
+fn typed_invoice(body: string) -> string {
+    let order = json.decode<Order>(body).expect("order decodes");
+    var lines: Vec<Line> = Vec.new();
+    var total = 0;
+    for line in order.lines {
+        let cents = discounted(line.quantity, line.cents);
+        total += line.quantity * cents;
+        lines.push(Line { sku: line.sku, quantity: line.quantity, cents: cents });
+    }
+    json.encode(Invoice { order: order.id, bill_to: order.customer, lines: lines, total_cents: total })
+}
+
+fn field(value: json.Value, key: string) -> json.Value {
+    value.get_field(key).expect("an object").expect("a present field")
+}
+
+fn dynamic_invoice(body: string) -> string {
+    let order = json.parse(body).expect("order parses");
+    let source = field(order, "lines");
+    var lines = json.array();
+    var total = 0;
+    for i in 0..source.array_len().expect("an array") {
+        let line = source.array_get(i).expect("an array").expect("a present line");
+        let quantity = field(line, "quantity").get_int().expect("an integer");
+        let cents = discounted(quantity, field(line, "cents").get_int().expect("an integer"));
+        total += quantity * cents;
+        var priced = json.object();
+        priced.set("sku", field(line, "sku")).expect("an object");
+        priced.set("quantity", json.from_int(quantity)).expect("an object");
+        priced.set("cents", json.from_int(cents)).expect("an object");
+        lines.push(priced).expect("an array");
+    }
+    var invoice = json.object();
+    invoice.set("order", field(order, "id")).expect("an object");
+    invoice.set("bill_to", field(order, "customer")).expect("an object");
+    invoice.set("lines", lines).expect("an object");
+    invoice.set("total_cents", json.from_int(total)).expect("an object");
+    invoice.stringify().expect("invoice serializes")
+}
+
+actor Driver {
+    receive fn run() {
+        // One request per round.
+        sample("json_typed", || typed_invoice(ORDER).len());
+        sample("json_dynamic", || dynamic_invoice(ORDER).len());
+    }
+}
+
+fn main() {
+    let driver = spawn Driver;
+    driver.run().expect("driver finishes");
+}

@@ -2779,8 +2779,9 @@ configuration.
 ### Starting supervised members
 
 Declare a `children` set to start actors under a supervisor as work arrives.
-A set starts empty. To start several members at construction, give it both
-a key template and a count. Use `{}` for a template with no keys.
+A set starts empty unless you give it a count. Write
+`children workers: Worker count: 4;` to start four workers without keys.
+Supply a key template before the count when the workers need keys.
 
 ```hew
 actor Job {
@@ -6285,6 +6286,36 @@ another actor can crash the waiting turn with `CrashKind.WaitCycle`. A call
 from `main`, even through a task it awaits, returns `Err(.Trapped(info))`
 with that kind. Closing early cancels the producer and keeps its changes.
 
+Even a producer without a `fails` clause can crash or be unavailable.
+Its stream carries `Result<Y, ActorError<Never>>`. Handle each item as
+you would a reply to an actor call.
+
+```hew
+actor Counter {
+    #[nowait]
+    receive gen fn numbers() -> i64 {
+        yield 7;
+    }
+}
+
+fn main() {
+    let counter = spawn Counter;
+    let numbers: Stream<Result<i64, ActorError<Never>>> = counter.numbers();
+    for item in numbers {
+        match item {
+            .Ok(number) => println(number),
+            .Err(error) => println(error),
+        }
+    }
+    stop(counter);
+    stopped(counter);
+}
+```
+
+`#[nowait]` checks the handler body. Reading the stream can still wait.
+If the producer yields a `Result` as data, its errors arrive as
+`Ok(Err(e))` and the next item can still arrive.
+
 A handler declared `receive gen fn rows() -> Row fails DbError` gives you
 `Stream<Result<Row, ActorError<DbError>>>`. Each row arrives in `Ok`.
 After the last successful row, a declared failure arrives as
@@ -6934,7 +6965,8 @@ fn main() {
 Choose `.Cluster` to admit every authenticated cluster member. Use a
 predicate such as `.Filter(|peer| peer.region == "eu")` to restrict access.
 The publisher runs the predicate at lookup. Its type is
-`fn[nowait, send](PeerInfo) -> bool`. Every capture must be `Send`, and
+`fn[nowait, send](PeerInfo) -> bool`, where `PeerInfo` has fields
+`id: NodeId` and `region: string` (`""` when admission metadata is absent). Every capture must be `Send`, and
 the predicate cannot wait or declare a failure. Do any waiting
 before publishing and capture the result. If a predicate traps or exceeds
 its budget, the lookup receives `LookupError.NotFound`. The publisher records
@@ -6952,8 +6984,8 @@ once the provider signals that the publication is ready.
 
 Publishing works before `Node.start`. The node advertises existing cluster
 publications when it starts. Empty names and names containing NUL return
-`RegisterError.InvalidName`. Publishing an actor that has ended returns
-`RegisterError.Dead`. Use an actor or interface as the type argument to
+`PublishError.InvalidName`. Publishing an actor that has ended returns
+`PublishError.Dead`. Use an actor or interface as the type argument to
 `Node.lookup<A>(name)`. If you publish a local `Counter` that implements
 `Reader`, callers can look it up as either `Counter` or `Reader`. A
 `Reader` handle exposes only the interface methods. Different
@@ -6962,9 +6994,13 @@ specializations of a generic actor are different types.
 Keep the publication in scope while clients need access. Closing it or
 leaving its scope revokes the handles it granted. Later calls through those
 handles return `ActorError.Dead`. The original actor and independent grants
-stay usable. Publishing a replacement changes future lookups while existing
-handles keep addressing their original actor until their publication closes
-or the actor ends. An actor that ends withdraws its names.
+stay usable. Publishing the same name again for the same actor and non-filtered
+visibility (`.Local` or `.Cluster`) keeps independent leases and selects the
+newest entry, so closing one duplicate lease leaves the name available until
+the last lease closes. Publishing a replacement actor, a different visibility
+or a `.Filter(...)` predicate changes future lookups while existing handles
+keep addressing their original actor until their publication closes or the
+actor ends. An actor that ends withdraws its names.
 
 Remote monitors deliver one typed notification through `#[on(down)]`. A
 monitor lasts as long as its `MonitorRef`, so keep the reference for as long

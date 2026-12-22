@@ -367,6 +367,7 @@ fn ast_expr_has_break_inner(expr: &Expr, query: BreakQuery, depth: usize) -> boo
             target,
             fields,
             base,
+            ..
         } => {
             ast_expr_has_break(&target.0, query, depth)
                 || fields

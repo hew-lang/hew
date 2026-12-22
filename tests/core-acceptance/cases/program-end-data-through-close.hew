@@ -14,7 +14,12 @@ fn main() {
     let source = spawn Source { input: input };
     let chunks = source.chunks();
     let (sink, result): (Sink<bytes>, Stream<bytes>) = stream.pipe(1).expect("output");
-    fork stream.forward(chunks, sink);
+    fork {
+        for chunk in chunks {
+            sink.send(chunk.expect("chunk")).expect("forward");
+        }
+        sink.close();
+    };
     out.send(b"one\nca\xc3").expect("prefix");
     let lines = result.lines();
     assert(lines.recv().expect("first line") == "one");

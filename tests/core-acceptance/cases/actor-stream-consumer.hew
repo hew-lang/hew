@@ -16,7 +16,8 @@ actor Consumer {
     var drained: i64 = 0;
     receive fn drain(source: Source, count: i64, limit: i64) -> i64 {
         var seen = 0;
-        for item in source.items(count) {
+        for item_result in source.items(count) {
+            let item = item_result.expect("actor stream item");
             println(item);
             seen = seen + 1;
             if seen >= limit {

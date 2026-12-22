@@ -1081,14 +1081,14 @@ fn for_receive_generator_int_stream_typechecks() {
         fn main() {
             let c = spawn Counter;
             for val in c.count_up() {
-                println(val);
+                if let .Ok(value) = val { println(value); }
             }
         }
         ",
     );
     assert!(
         output.errors.is_empty(),
-        "for over receive gen Stream<i64> should typecheck cleanly, got: {:#?}",
+        "for over an actor result stream should typecheck cleanly, got: {:#?}",
         output.errors
     );
 }

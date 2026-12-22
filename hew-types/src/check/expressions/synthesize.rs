@@ -299,6 +299,7 @@ impl Checker {
                 target,
                 fields,
                 base,
+                ..
             } => self.check_record_init_suffix(target, fields, base.as_deref(), span),
             Expr::QualifiedAssoc(path) => self.synthesize_qualified_assoc(path, span),
 
@@ -380,7 +381,7 @@ impl Checker {
                     let [(then_ty, then_exit), (else_ty, else_exit)] = self.check_two_way_join(
                         &entry,
                         BranchBody::Expr(then_block),
-                        false,
+                        None,
                         BranchBody::Expr(eb),
                         None,
                     );
@@ -1335,12 +1336,13 @@ impl Checker {
         else_body: Option<&Spanned<Expr>>,
         span: &Span,
     ) -> Ty {
+        let cursors = self.generator_cursor_depth();
         let entry = self.check_condition(conditions, span);
         if let Some(else_expr) = else_body {
             let [(then_ty, then_exit), (else_ty, else_exit)] = self.check_two_way_join(
                 &entry,
                 BranchBody::Block(body),
-                true,
+                Some(cursors),
                 BranchBody::Expr(else_expr),
                 None,
             );
@@ -1352,6 +1354,7 @@ impl Checker {
                 ownership: self.env.ownership_snapshot(),
                 diverges: Self::arm_skips_join(&then_ty),
             };
+            self.truncate_generator_cursors(cursors);
             self.pop_scope_with_cleanup();
             self.join_fall_through(&entry, then_exit, span);
             Ty::Unit
@@ -2171,7 +2174,6 @@ impl Checker {
         self.expr_type_source_modules
             .insert(key.clone(), self.current_module.clone());
         self.record_expression_owner(&key);
-        self.note_generator_value(ty, &key);
         self.expr_types.insert(key, ty.clone());
         if matches!(
             ty,

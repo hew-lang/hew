@@ -9,6 +9,11 @@ use super::{Checker, SpanKey, VariantDef};
 use crate::env::{Binding, BindingOrigin, InitState};
 use crate::{BuiltinType, ParamHead, Ty};
 
+enum PatternDiscardSink<'a> {
+    Cleanup,
+    GeneratorCursors(&'a mut Vec<(Ty, super::IndirectCallCandidates)>),
+}
+
 #[derive(Debug, Clone)]
 pub struct CleanupValue {
     ty: Ty,
@@ -226,6 +231,46 @@ impl Checker {
         );
     }
 
+    fn emit_pattern_discard(
+        &mut self,
+        sink: &mut PatternDiscardSink<'_>,
+        ty: &Ty,
+        candidates: super::IndirectCallCandidates,
+        span: &Span,
+    ) {
+        match sink {
+            PatternDiscardSink::Cleanup => self.record_temporary_cleanup(ty, candidates, span),
+            PatternDiscardSink::GeneratorCursors(out) => out.push((ty.clone(), candidates)),
+        }
+    }
+
+    /// Record only the scrutinee parts a pattern leaves unbound (`_`, `..`,
+    /// or omitted variant payloads) as held across any `yield` in the arm.
+    /// Bound parts are tracked through `self.env` so moving/consuming them
+    /// before a `yield` clears them.
+    pub(super) fn enter_generator_pattern_discards(
+        &mut self,
+        pattern: &Spanned<Pattern>,
+        ty: &Ty,
+        source: &Spanned<Expr>,
+        loan: bool,
+    ) {
+        if loan || self.generator_frame.is_none() {
+            return;
+        }
+        let candidates = self.callable_candidates_for_expr(&source.0, &source.1);
+        let mut discards = Vec::new();
+        self.record_pattern_discard_cleanups_inner(
+            pattern,
+            ty,
+            &candidates,
+            Some(source),
+            &source.1,
+            &mut PatternDiscardSink::GeneratorCursors(&mut discards),
+        );
+        self.push_generator_cursors(discards);
+    }
+
     /// Record implicit releases for parts of an owned temporary that a pattern
     /// discards (wildcards, omitted record fields, or payload-ignoring variant
     /// patterns) instead of binding them to a local variable.
@@ -246,6 +291,7 @@ impl Checker {
             &candidates,
             Some(source),
             &source.1,
+            &mut PatternDiscardSink::Cleanup,
         );
     }
 
@@ -266,6 +312,7 @@ impl Checker {
             candidates.unwrap_or(&super::IndirectCallCandidates::unknown()),
             None,
             span,
+            &mut PatternDiscardSink::Cleanup,
         );
     }
 
@@ -276,6 +323,7 @@ impl Checker {
         owner: Option<crate::NominalId>,
         candidates: Option<&super::IndirectCallCandidates>,
         span: &Span,
+        sink: &mut PatternDiscardSink<'_>,
     ) {
         let key = SpanKey::in_module(pattern_span, self.current_module_idx);
         let Some(plan) = self.pending_pattern_plans.get(&key).cloned() else {
@@ -291,7 +339,7 @@ impl Checker {
             };
             match &field.sub {
                 super::types::PlanSub::Wildcard => {
-                    self.record_temporary_cleanup(&field.ty, field_candidates, span);
+                    self.emit_pattern_discard(sink, &field.ty, field_candidates, span);
                 }
                 super::types::PlanSub::Nested(_) => {
                     if let Some(sub_pat) = fields
@@ -305,6 +353,7 @@ impl Checker {
                             &field_candidates,
                             None,
                             span,
+                            sink,
                         );
                     }
                 }
@@ -318,13 +367,16 @@ impl Checker {
         payload_tys: Option<&[Ty]>,
         sub_patterns: &[Spanned<Pattern>],
         span: &Span,
+        sink: &mut PatternDiscardSink<'_>,
     ) {
         let Some(payload_tys) = payload_tys else {
             return;
         };
         let unknown = super::IndirectCallCandidates::unknown();
         for (sub_pat, payload_ty) in sub_patterns.iter().zip(payload_tys.iter()) {
-            self.record_pattern_discard_cleanups_inner(sub_pat, payload_ty, &unknown, None, span);
+            self.record_pattern_discard_cleanups_inner(
+                sub_pat, payload_ty, &unknown, None, span, sink,
+            );
         }
     }
 
@@ -335,6 +387,7 @@ impl Checker {
         candidates: &super::IndirectCallCandidates,
         source: Option<&Spanned<Expr>>,
         span: &Span,
+        sink: &mut PatternDiscardSink<'_>,
     ) {
         let source_elems = source.and_then(|(expr, _)| match expr {
             Expr::Tuple(elems) => Some(elems.as_slice()),
@@ -353,10 +406,15 @@ impl Checker {
                 &elem_candidates,
                 elem_source,
                 elem_span,
+                sink,
             );
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared variant pattern discard traversal for cleanup and generator Send"
+    )]
     fn record_variant_pattern_discard_cleanups(
         &mut self,
         pattern_span: &Span,
@@ -365,10 +423,18 @@ impl Checker {
         payload: Option<&NominalPatternPayload>,
         resolved: &Ty,
         span: &Span,
+        sink: &mut PatternDiscardSink<'_>,
     ) {
         match payload {
             Some(NominalPatternPayload::Record { fields, .. }) => {
-                self.record_record_pattern_discard_cleanups(pattern_span, fields, None, None, span);
+                self.record_record_pattern_discard_cleanups(
+                    pattern_span,
+                    fields,
+                    None,
+                    None,
+                    span,
+                    sink,
+                );
             }
             Some(NominalPatternPayload::Tuple(sub_patterns)) => {
                 let payload_tys = match path {
@@ -381,10 +447,11 @@ impl Checker {
                     payload_tys.as_deref(),
                     sub_patterns,
                     span,
+                    sink,
                 );
             }
             None => {
-                self.record_discarded_variant_payload_cleanups(variant_name, resolved, span);
+                self.record_discarded_variant_payload_cleanups(variant_name, resolved, span, sink);
             }
         }
     }
@@ -396,6 +463,7 @@ impl Checker {
         candidates: &super::IndirectCallCandidates,
         source: Option<&Spanned<Expr>>,
         span: &Span,
+        sink: &mut PatternDiscardSink<'_>,
     ) {
         let resolved = self.normalize_for_use(ty);
         if matches!(resolved, Ty::Var(_) | Ty::Error) {
@@ -410,11 +478,12 @@ impl Checker {
                         candidates,
                         source,
                         span,
+                        sink,
                     );
                 }
             }
             Pattern::Wildcard => {
-                self.record_temporary_cleanup(&resolved, candidates.clone(), span);
+                self.emit_pattern_discard(sink, &resolved, candidates.clone(), span);
             }
             Pattern::Tuple(sub_patterns) => {
                 if let Ty::Tuple(elem_tys) = &resolved {
@@ -424,6 +493,7 @@ impl Checker {
                         candidates,
                         source,
                         span,
+                        sink,
                     );
                 }
             }
@@ -442,6 +512,7 @@ impl Checker {
                     owner,
                     Some(candidates),
                     span,
+                    sink,
                 );
             }
             Pattern::ContextVariant(context) => self.record_variant_pattern_discard_cleanups(
@@ -451,6 +522,7 @@ impl Checker {
                 context.payload.as_ref(),
                 &resolved,
                 span,
+                sink,
             ),
             Pattern::NominalPath { path, payload } => {
                 if let Some(leaf) = path.segments.last() {
@@ -461,6 +533,7 @@ impl Checker {
                         payload.as_ref(),
                         &resolved,
                         span,
+                        sink,
                     );
                 }
             }
@@ -469,7 +542,12 @@ impl Checker {
                     .resolve_variant_match(name.name.as_str(), &resolved)
                     .is_some() =>
             {
-                self.record_discarded_variant_payload_cleanups(name.name.as_str(), &resolved, span);
+                self.record_discarded_variant_payload_cleanups(
+                    name.name.as_str(),
+                    &resolved,
+                    span,
+                    sink,
+                );
             }
             _ => {}
         }
@@ -480,11 +558,13 @@ impl Checker {
         variant_name: &str,
         scrutinee_ty: &Ty,
         span: &Span,
+        sink: &mut PatternDiscardSink<'_>,
     ) {
         let short_name = variant_name.rsplit("::").next().unwrap_or(variant_name);
         if let Some(inner) = scrutinee_ty.as_option() {
             if short_name == "Some" {
-                self.record_temporary_cleanup(
+                self.emit_pattern_discard(
+                    sink,
                     inner,
                     super::IndirectCallCandidates::unknown(),
                     span,
@@ -494,12 +574,14 @@ impl Checker {
         }
         if let Some((ok_ty, err_ty)) = scrutinee_ty.as_result() {
             match short_name {
-                "Ok" => self.record_temporary_cleanup(
+                "Ok" => self.emit_pattern_discard(
+                    sink,
                     ok_ty,
                     super::IndirectCallCandidates::unknown(),
                     span,
                 ),
-                "Err" => self.record_temporary_cleanup(
+                "Err" => self.emit_pattern_discard(
+                    sink,
                     err_ty,
                     super::IndirectCallCandidates::unknown(),
                     span,
@@ -531,7 +613,8 @@ impl Checker {
                     } else {
                         raw_ty.substitute_type_params_parallel(&subst_map)
                     };
-                    self.record_temporary_cleanup(
+                    self.emit_pattern_discard(
+                        sink,
                         &concrete,
                         super::IndirectCallCandidates::unknown(),
                         span,
@@ -592,7 +675,12 @@ impl Checker {
                 let variants: Vec<String> = td.variants.keys().cloned().collect();
                 for name in variants {
                     if !matched_variants.contains(name.as_str()) {
-                        self.record_discarded_variant_payload_cleanups(&name, &resolved, &source.1);
+                        self.record_discarded_variant_payload_cleanups(
+                            &name,
+                            &resolved,
+                            &source.1,
+                            &mut PatternDiscardSink::Cleanup,
+                        );
                     }
                 }
                 return;

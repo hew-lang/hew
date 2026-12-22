@@ -106,7 +106,8 @@ fn main() {
     println(counter.writes().expect("writes"));
     println(counter.owned().expect("owned"));
     println(counter.concurrent().expect("concurrent"));
-    for value in counter.stream() {
+    for item_result in counter.stream() {
+        let value = item_result.expect("actor stream item");
         println(value);
     }
     stop(counter);

@@ -176,5 +176,139 @@ fn collection_observe_series_report_exact_totals_and_gate_on_hot_tier() {
         hew_hashmap_free_layout(map_alias);
     }
 
+    assert_sparse_map_projection_traversal();
     set_hot_tier_enabled(false);
+}
+
+fn build_sparse_i64_map() -> *mut hew_runtime::hashmap::HewLayoutHashMap {
+    use hew_runtime::hashmap::hew_hashmap_remove_layout;
+
+    // SAFETY: map and keys remain live for the insert/remove sequence.
+    unsafe {
+        let mut map = hew_hashmap_new_with_layout(
+            &raw const hew_layout_key_i64,
+            &raw const hew_layout_val_i64,
+        );
+        // Grow table capacity well beyond a single occupied entry, then delete
+        // all but one entry so vacancies and tombstones dominate the table.
+        for i in 0..40_i64 {
+            let val = i * 3;
+            assert!(map_status::success(|out, fault| {
+                hew_hashmap_insert_clone_layout(
+                    &raw mut map,
+                    (&raw const i).cast(),
+                    (&raw const val).cast(),
+                    out,
+                    fault,
+                )
+            }));
+        }
+        for i in 1..40_i64 {
+            assert!(map_status::success(|out, fault| {
+                hew_hashmap_remove_layout(&raw mut map, (&raw const i).cast(), out, fault)
+            }));
+        }
+        map
+    }
+}
+
+fn assert_sparse_map_projection_traversal() {
+    use hew_cabi::managed::{HewManagedValueDescriptor, HEAP_EXCEEDED};
+    use hew_cabi::value::HewValueLayout;
+    use hew_runtime::hashmap::{
+        hew_hashmap_entries_layout, hew_hashmap_keys_layout, hew_hashmap_keys_layout_checked,
+        hew_hashmap_values_layout, hew_hashmap_values_layout_checked,
+    };
+    use hew_runtime::owned_value_budget::{
+        visit::hew_managed_visit_vector, with_value_owner, ValueOwner,
+    };
+
+    static VECTOR_MANAGED: HewManagedValueDescriptor = HewManagedValueDescriptor {
+        slot_bytes: 8,
+        visit: Some(hew_managed_visit_vector),
+    };
+    static PAIR_MANAGED: HewManagedValueDescriptor = HewManagedValueDescriptor {
+        slot_bytes: 16,
+        visit: None,
+    };
+
+    let vector_layout = HewValueLayout {
+        managed: &raw const VECTOR_MANAGED,
+        ..hew_layout_val_i64
+    };
+    let pair_layout = HewValueLayout {
+        size: 16,
+        align: 8,
+        managed: &raw const PAIR_MANAGED,
+        ..hew_layout_val_i64
+    };
+
+    let map = build_sparse_i64_map();
+    // SAFETY: all handles and layouts remain live and are freed symmetrically
+    // inside this isolated test process.
+    unsafe {
+        let cap = (*map).cap as u64;
+        assert_eq!((*map).len, 1);
+        assert!(
+            cap >= 64,
+            "sparse map must have grown capacity ({cap}) with vacancies and tombstones"
+        );
+
+        let measure = |f: &dyn Fn() -> *mut hew_cabi::vec::HewVec| -> u64 {
+            let before = read_u64("collection.traversed_slots_total").unwrap();
+            let vec = f();
+            let after = read_u64("collection.traversed_slots_total").unwrap();
+            if !vec.is_null() {
+                hew_vec_free_owned(vec);
+            }
+            after - before
+        };
+
+        assert_eq!(measure(&|| hew_hashmap_keys_layout(map)), cap);
+        assert_eq!(measure(&|| hew_hashmap_values_layout(map)), cap);
+        assert_eq!(
+            measure(&|| hew_hashmap_entries_layout(map, &raw const pair_layout, 8)),
+            cap
+        );
+
+        // Managed checked projection scans the table once during planning and
+        // once during materialization when budget permits.
+        let ample = ValueOwner::new(Some(64 * 1024));
+        with_value_owner(&Some(ample), || {
+            let delta = measure(&|| {
+                let mut status = -1;
+                let checked =
+                    hew_hashmap_keys_layout_checked(map, &raw const vector_layout, &raw mut status);
+                assert_eq!(status, 0);
+                checked
+            });
+            assert_eq!(
+                delta,
+                2 * cap,
+                "managed projection must record both planning and projection scans"
+            );
+        });
+
+        // Budget refusal still records the slots examined during planning.
+        let exhausted = ValueOwner::new(Some(0));
+        with_value_owner(&Some(exhausted), || {
+            let delta = measure(&|| {
+                let mut status = 0;
+                let refused = hew_hashmap_values_layout_checked(
+                    map,
+                    &raw const vector_layout,
+                    &raw mut status,
+                );
+                assert!(refused.is_null());
+                assert_eq!(status, HEAP_EXCEEDED);
+                refused
+            });
+            assert_eq!(
+                delta, cap,
+                "refused managed projection must still record planning scan"
+            );
+        });
+
+        hew_hashmap_free_layout(map);
+    }
 }

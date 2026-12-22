@@ -1,0 +1,113 @@
+//! Match a request against a route table and build the response text.
+import std.net.http.router;
+
+import "probe.hew";
+
+enum Endpoint {
+    Health;
+    ListUsers;
+    GetUser;
+    UserOrders;
+    CreateOrder;
+    Search;
+}
+
+type Request {
+    method: string;
+    target: string;
+}
+
+type Response {
+    status: i64;
+    reason: string;
+    headers: Vec<(string, string)>;
+    body: string;
+}
+
+fn respond(status: i64, reason: string, body: string) -> Response {
+    var headers: Vec<(string, string)> = Vec.new();
+    headers.push(("Content-Type", "application/json"));
+    headers.push(("Content-Length", f"{body.len()}"));
+    Response { status: status, reason: reason, headers: headers, body: body }
+}
+
+fn dispatch(routes: router.Router<Endpoint>, request: Request) -> Response {
+    let matched = routes.resolve(request.method, request.target) handle error {
+        return match error {
+            .NotFound => respond(404, "Not Found", "{\"error\":\"not found\"}"),
+            .MethodNotAllowed(methods) => {
+                var response = respond(405, "Method Not Allowed", "{\"error\":\"method\"}");
+                response.headers.push(("Allow", methods.join(", ")));
+                response
+            }
+            _ => respond(400, "Bad Request", "{\"error\":\"bad request\"}"),
+        };
+    };
+    match matched.value {
+        .Health => respond(200, "OK", "{\"status\":\"ok\"}"),
+        .ListUsers => respond(200, "OK", "{\"users\":[1,2,3]}"),
+        .GetUser => {
+            let id = matched.param_i64("id") handle error {
+                return respond(400, "Bad Request", f"\{\"error\":\"{error}\"\}");
+            };
+            respond(200, "OK", f"\{\"id\":{id}\}")
+        }
+        .UserOrders => {
+            let id = matched.param("id").expect("the pattern names id");
+            let order = matched.param("order").expect("the pattern names order");
+            respond(200, "OK", f"\{\"user\":\"{id}\",\"order\":\"{order}\"\}")
+        }
+        .CreateOrder => respond(201, "Created", "{\"created\":true}"),
+        .Search => respond(200, "OK", "{\"results\":[]}"),
+    }
+}
+
+fn render(response: Response) -> string {
+    var text = f"HTTP/1.1 {response.status} {response.reason}\r\n";
+    for (name, value) in response.headers {
+        text += f"{name}: {value}\r\n";
+    }
+    text += "\r\n";
+    text += response.body;
+    text
+}
+
+fn route_table() -> router.Router<Endpoint> {
+    var routes: router.Router<Endpoint> = router.new();
+    routes.add("GET", "/health", .Health).expect("a valid route");
+    routes.add("GET", "/api/v1/users", .ListUsers).expect("a valid route");
+    routes.add("GET", "/api/v1/users/{id}", .GetUser).expect("a valid route");
+    routes.add("GET", "/api/v1/users/{id}/orders/{order}", .UserOrders).expect("a valid route");
+    routes.add("POST", "/api/v1/orders", .CreateOrder).expect("a valid route");
+    routes.add("GET", "/api/v1/search", .Search).expect("a valid route");
+    routes
+}
+
+actor Driver {
+    receive fn run() {
+        let routes = route_table();
+        let requests = [
+            Request { method: "GET", target: "/health" },
+            Request { method: "GET", target: "/api/v1/users" },
+            Request { method: "GET", target: "/api/v1/users/42?view=full" },
+            Request { method: "GET", target: "/api/v1/users/42/orders/A%2D1007" },
+            Request { method: "POST", target: "/api/v1/orders" },
+            Request { method: "GET", target: "/api/v1/search?q=colour&page=2" },
+            Request { method: "GET", target: "/api/v1/missing" },
+            Request { method: "DELETE", target: "/api/v1/users/42" },
+        ];
+        // Eight requests per round.
+        sample("http_routing", || {
+            var bytes = 0;
+            for request in requests {
+                bytes += render(dispatch(routes, request)).len();
+            }
+            bytes
+        });
+    }
+}
+
+fn main() {
+    let driver = spawn Driver;
+    driver.run().expect("driver finishes");
+}

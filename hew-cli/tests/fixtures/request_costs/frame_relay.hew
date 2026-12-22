@@ -1,0 +1,127 @@
+//! Relay publish frames in the shape of a WebSocket fan-out service: a session
+//! asks the router, and the router sends one-way to each subscriber's outbox.
+import std.encoding.json;
+
+import "probe.hew";
+
+#[wire]
+type Command {
+    action: string @1;
+    channel: string @2;
+    data: string @3;
+}
+
+#[wire]
+type Publication {
+    kind: string @1;
+    sequence: i64 @2;
+    channel: string @3;
+    data: string @4;
+}
+
+#[wire]
+type Receipt {
+    kind: string @1;
+    sequence: i64 @2;
+    deliveries: i64 @3;
+}
+
+actor Outbox {
+    var queued: Vec<string> = [];
+
+    receive fn enqueue(payload: string) {
+        queued.push(payload);
+    }
+
+    receive fn drain() -> Vec<string> {
+        let pending = queued;
+        queued = [];
+        pending
+    }
+}
+
+type Subscription {
+    channel: string;
+    outbox: Outbox;
+}
+
+actor Router {
+    let subscriptions: Vec<Subscription>;
+    var sequence: i64 = 0;
+
+    receive fn publish(channel_name: string, payload: string) -> Receipt {
+        // A fixed-width sequence keeps every frame the same length.
+        sequence = (sequence + 1) % 9;
+        let message = json.encode(Publication { kind: "message", sequence: sequence, channel: channel_name, data: payload });
+        var deliveries = 0;
+        for subscription in subscriptions {
+            if subscription.channel == channel_name {
+                match mailbox(subscription.outbox).enqueue(message) {
+                    .Ok(.Accepted) => {
+                        deliveries += 1;
+                    }
+                    _ => panic("an outbox refused a frame"),
+                }
+            }
+        }
+        Receipt { kind: "receipt", sequence: sequence, deliveries: deliveries }
+    }
+}
+
+actor Session {
+    let router: Router;
+
+    receive fn frame(text: string) -> string {
+        let command = json.decode<Command>(text).expect("a valid frame");
+        if command.action != "publish" || command.channel.is_empty() || command.data.len() > 4096 {
+            panic("the corpus sends only valid publish frames");
+        }
+        let receipt = router.publish(command.channel, command.data).expect("router replies");
+        json.encode(receipt)
+    }
+}
+
+fn frame(channel_name: string, data: string) -> string {
+    json.encode(Command { action: "publish", channel: channel_name, data: data })
+}
+
+actor Driver {
+    receive fn run() {
+        let first = spawn Outbox;
+        let second = spawn Outbox;
+        let router = spawn Router {
+            subscriptions: [
+                Subscription { channel: "prices", outbox: first },
+                Subscription { channel: "prices", outbox: second },
+                Subscription { channel: "alerts", outbox: second },
+            ],
+        };
+        let session = spawn Session { router: router };
+        let frames = [
+            frame("prices", "wheat 301.25 canola 642.10 barley 288.00"),
+            frame("alerts", "line one\nline two"),
+            frame("prices", "wheat 301.50 canola 641.90 barley 288.25"),
+            frame("prices", "wheat 301.75 canola 641.40 barley 288.75"),
+        ];
+        // Four frames and seven deliveries per round. Draining each outbox
+        // leaves no send queued across a window's edge.
+        sample("frame_relay", || {
+            var bytes = 0;
+            for text in frames {
+                bytes += session.frame(text).expect("session replies").len();
+            }
+            for payload in first.drain().expect("outbox replies") {
+                bytes += payload.len();
+            }
+            for payload in second.drain().expect("outbox replies") {
+                bytes += payload.len();
+            }
+            bytes
+        });
+    }
+}
+
+fn main() {
+    let driver = spawn Driver;
+    driver.run().expect("driver finishes");
+}

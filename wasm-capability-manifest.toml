@@ -475,7 +475,7 @@ generate_functions = [
   "std.net.Listener.accept",
   "std.net.Listener.incoming",
   "std.net.Connection.recv",
-  "std.net.Connection.write",
+  "std.net.Connection.send",
   "std.net.broadcast_except",
 ]
 generate_endpoints = [
@@ -497,7 +497,7 @@ deterministic_functions = [
   "std.net.Listener.accept",
   "std.net.Listener.incoming",
   "std.net.Connection.recv",
-  "std.net.Connection.write",
+  "std.net.Connection.send",
   "std.net.broadcast_except",
 ]
 deterministic_endpoints = [

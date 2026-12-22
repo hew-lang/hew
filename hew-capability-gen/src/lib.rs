@@ -1025,6 +1025,24 @@ mod tests {
     }
 
     #[test]
+    fn tcp_policies_classify_the_current_connection_methods() {
+        let policy = Manifest::parse(POLICY).expect("current policy");
+        let tcp = policy
+            .features
+            .iter()
+            .find(|f| f.id == "tcp-networking")
+            .unwrap();
+        for functions in [&tcp.generate_functions, &tcp.deterministic_functions] {
+            let methods: Vec<_> = functions
+                .iter()
+                .filter_map(|name| name.strip_prefix("std.net.Connection."))
+                .collect();
+            assert!(methods.contains(&"send"));
+            assert!(!methods.contains(&"write"));
+        }
+    }
+
+    #[test]
     fn native_handle_receivers_are_qualified_and_unique() {
         for (receiver, reason) in [
             ("Child", "invalid"),

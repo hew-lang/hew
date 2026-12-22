@@ -130,7 +130,7 @@ impl Builder<'_, '_> {
 impl Builder<'_, '_> {
     /// These scalar operations share the runtime's monotonic clock and the
     /// installed invocation. No hidden argument crosses the source ABI.
-    fn deadline_call(
+    pub(super) fn deadline_call(
         &mut self,
         symbol: &str,
         input: Option<(ValueId, ResolvedTy)>,

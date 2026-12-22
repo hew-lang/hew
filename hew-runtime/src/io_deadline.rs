@@ -67,6 +67,22 @@ fn replace_io_cap(next: impl FnOnce(RequestDeadline) -> RequestDeadline) -> i64 
     -1
 }
 
+/// Prepare a timed socket arm without narrowing any other arm's budget.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub extern "C" fn hew_io_deadline_capture(duration_ns: i64) -> i64 {
+    RequestDeadline::io_cap()
+        .earlier(RequestDeadline::after(duration_ns))
+        .raw()
+}
+
+/// Install the winning arm's original expiry, including time spent selecting.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub extern "C" fn hew_io_deadline_enter_at(expiry_ns: i64) -> i64 {
+    replace_io_cap(|previous| previous.earlier(RequestDeadline::from_raw(expiry_ns)))
+}
+
 /// Capture one absolute expiry before setup and save its enclosing cap.
 #[no_mangle]
 pub extern "C" fn hew_io_deadline_enter(duration_ns: i64) -> i64 {

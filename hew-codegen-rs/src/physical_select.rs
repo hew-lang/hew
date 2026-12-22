@@ -64,7 +64,27 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             };
             let symbol = match source {
                 PhysicalSelectSource::Task(_) => "hew_checked_task_select_add_task",
-                PhysicalSelectSource::ConnectionReceive(_) => {
+                PhysicalSelectSource::ConnectionReceive(_, Some(deadline)) => {
+                    let add = get_or_declare_external(
+                        self.llvm,
+                        "hew_checked_task_select_add_connection_until",
+                        self.ctx.void_type().fn_type(
+                            &[
+                                pointer.into(),
+                                self.ctx.i32_type().into(),
+                                self.ctx.i64_type().into(),
+                            ],
+                            false,
+                        ),
+                    )?;
+                    let handle = self.load(handle, "select.source")?;
+                    let deadline = self.load(*deadline, "select.deadline")?;
+                    self.builder
+                        .build_call(add, &[operation.into(), handle.into(), deadline.into()], "")
+                        .llvm_ctx("register a timed socket receive")?;
+                    continue;
+                }
+                PhysicalSelectSource::ConnectionReceive(_, None) => {
                     "hew_checked_task_select_add_connection"
                 }
                 PhysicalSelectSource::StreamNext(_) => "hew_checked_task_select_add_stream",

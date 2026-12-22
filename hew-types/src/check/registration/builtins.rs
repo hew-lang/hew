@@ -257,7 +257,9 @@ impl Checker {
         // Private operation identities have no source binding.
         for operation in [
             "hew_deadline_remaining",
+            "hew_io_deadline_capture",
             "hew_io_deadline_enter",
+            "hew_io_deadline_enter_at",
             "hew_io_deadline_leave",
         ] {
             self.defs.builtin_callable(operation);

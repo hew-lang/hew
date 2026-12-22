@@ -25,6 +25,7 @@ enum SelectSource {
     /// The receiver is evaluated once and held through the winning call.
     Connection {
         receiver: ValueId,
+        deadline: Option<ValueId>,
         loans: Vec<ValueId>,
     },
     /// A borrowed pipe stream the winning arm receives from. `output` is
@@ -119,16 +120,41 @@ impl Builder<'_, '_> {
                     let hew_hir::HirExprKind::Call { args, .. } = &call.kind else {
                         return Err("connection receive lacks its checked direct call".into());
                     };
-                    let [receiver] = args.as_slice() else {
-                        return Err("connection receive requires one receiver".into());
+                    let (receiver, timeout) = match args.as_slice() {
+                        [receiver] => (receiver, None),
+                        [receiver, duration]
+                            if self.service.module.io_timeouts.contains(&call.site) =>
+                        {
+                            (receiver, Some(duration))
+                        }
+                        _ => {
+                            return Err(
+                                "connection receive requires a receiver and optional timeout"
+                                    .into(),
+                            )
+                        }
                     };
                     let floor = loans.len();
                     let operand = self.lower_borrowed_read(receiver, &mut loans)?;
                     self.argument_receiver_loans
                         .extend_from_slice(&loans[floor..]);
+                    // Evaluate the timeout once, before later arms. A copied absolute
+                    // deadline immediately follows its borrowed connection.
+                    let deadline = if let Some(duration) = timeout {
+                        let duration =
+                            self.lower_read_operand(duration, "socket receive timeout")?;
+                        self.deadline_call(
+                            "hew_io_deadline_capture",
+                            Some((duration.value, ResolvedTy::Duration)),
+                            ResolvedTy::I64,
+                        )?
+                    } else {
+                        None
+                    };
                     sources.push((
                         arm_index,
                         SelectSource::Connection {
+                            deadline,
                             receiver: operand.value,
                             loans: loans[floor..].to_vec(),
                         },
@@ -137,6 +163,12 @@ impl Builder<'_, '_> {
                         operand,
                         decision: BoundaryDecision::Borrow,
                     });
+                    if let Some(value) = deadline {
+                        inputs.push(BoundaryOperand {
+                            operand: Operand { value },
+                            decision: BoundaryDecision::Copy,
+                        });
+                    }
                 }
                 HirSelectArmKind::StreamNext { stream } => {
                     // The selection observes readiness only: the winning arm
@@ -375,7 +407,11 @@ impl Builder<'_, '_> {
                         };
                         (self.lower_task_await_value(value, output)?, output.clone())
                     }
-                    SelectSource::Connection { receiver, loans } => {
+                    SelectSource::Connection {
+                        receiver,
+                        loans,
+                        deadline,
+                    } => {
                         let HirSelectArmKind::ConnectionReceive { call } = &arm.kind else {
                             return Err("connection receive lost its checked call".into());
                         };
@@ -384,7 +420,7 @@ impl Builder<'_, '_> {
                             true,
                             None,
                             &mut Vec::new(),
-                            Some((*receiver, loans)),
+                            Some((*receiver, loans, *deadline)),
                         )?;
                         (result, self.ty(&call.ty))
                     }

@@ -6774,20 +6774,22 @@ fn verify_terminator_shape(
                         && matches!(result, crate::CallResult::Value(value)
                             if value.ty == ResolvedTy::I64 && value.own == crate::OwnKind::None)
                         && tasks.is_some_and(|tasks| {
-                            (*has_timeout || !tasks.is_empty())
-                                && tasks.iter().all(|input| {
-                                    // A source is borrowed and is either a
-                                    // checked task or a pipe read half; the
-                                    // selection observes, never consumes.
-                                    input.decision == crate::BoundaryDecision::Borrow
-                                        && types.get(&input.operand.value).is_some_and(|ty| {
-                                            matches!(ty, ResolvedTy::Task(_))
-                                                || crate::stream_element(ty).is_some()
-                                                || hew_types::runtime_call::IoHandleKind::Connection
-                                                    .matches(ty)
-                                                || ty.is_builtin(hew_types::BuiltinType::ActorCall)
-                                        })
-                                })
+                            let mut inputs = tasks.iter().peekable();
+                            while let Some(input) = inputs.next() {
+                                let Some(ty) = types.get(&input.operand.value) else { return false };
+                                if input.decision != crate::BoundaryDecision::Borrow {
+                                    return false;
+                                }
+                                if hew_types::runtime_call::IoHandleKind::Connection.matches(ty) {
+                                    inputs.next_if(|cap| cap.decision == crate::BoundaryDecision::Copy
+                                        && types.get(&cap.operand.value) == Some(&ResolvedTy::I64));
+                                } else if !matches!(ty, ResolvedTy::Task(_))
+                                    && crate::stream_element(ty).is_none()
+                                    && !ty.is_builtin(hew_types::BuiltinType::ActorCall) {
+                                    return false;
+                                }
+                            }
+                            *has_timeout || !tasks.is_empty()
                         })
                 }
                 _ => false,

@@ -1,7 +1,7 @@
 //! Raw typed Pipe slot images. Content channels keep their existing byte
 //! envelopes; a typed Pipe never serializes strings or bytes on actor handoff.
 
-use super::actor_result::{ActorResult, ReadDeadline, Terminal};
+use super::actor_result::{ActorResult, Terminal, WaitDeadline};
 use super::{ChannelCore, NativeRegistration};
 use crate::owned_value_budget::{current_owner, transfer, ManagedStorage, ValueOwner};
 use crate::wake::OwnedWaker;
@@ -633,7 +633,7 @@ pub(crate) struct TypedRead {
     watch: Option<Box<WatchRead>>,
     terminal: Option<Terminal>,
     pipe_wait: Option<crate::actor_native::wait_graph::join::Hold>,
-    deadline: ReadDeadline,
+    deadline: WaitDeadline,
     pub(crate) wait: super::actor::ReadWait,
 }
 impl TypedRead {
@@ -649,7 +649,7 @@ impl TypedRead {
             watch: None,
             terminal: None,
             pipe_wait: None,
-            deadline: ReadDeadline::default(),
+            deadline: WaitDeadline::default(),
             wait: super::actor::ReadWait::new(std::ptr::null()),
         })
     }
@@ -1303,7 +1303,7 @@ mod tests {
         // SAFETY: the plain layout uses a static descriptor and no callbacks.
         let core = unsafe { ChannelCore::new_typed(1, layout(false)) };
         let observer = waker();
-        let mut deadline = ReadDeadline::default();
+        let mut deadline = WaitDeadline::default();
         let _context = crate::execution_context::TestExecutionContext::install(
             crate::execution_context::HewExecutionContext {
                 request_deadline: crate::request_deadline::RequestDeadline::from_raw(0),

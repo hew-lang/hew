@@ -5,6 +5,79 @@ mod support;
 use std::{fs, process::Command};
 use support::{assert_success, bounded_hew_command, run_bounded_command, tempdir};
 
+#[test]
+fn timed_socket_select_borrows_the_connection_and_copies_one_absolute_deadline() {
+    use hew_compile::{run_source_frontend, FrontendOptions, Session};
+    use hew_sir::{BoundaryDecision, SemTerminator, SuspendKind};
+
+    let options = FrontendOptions {
+        module_search_paths: Some(vec![support::repo_root().to_path_buf()]),
+        ..FrontendOptions::default()
+    };
+    let state = run_source_frontend(
+        r"
+        import std.net;
+        pub fn probe(socket: net.Connection) {
+            select {
+                _ from socket.recv(timeout: 1s) => {}
+                after 2s => {}
+            };
+        }
+        ",
+        "socket.hew",
+        &options,
+    );
+    assert!(state.stopped.is_none(), "{:?}", state.diagnostics);
+    let facts = state.typecheck_result.unwrap().tco.unwrap();
+    let lowered = Session::from_frontend_options(&options)
+        .lower_program(&state.program, &facts)
+        .unwrap()
+        .into_semantics();
+    let mut calls = Vec::new();
+    let mut selections = Vec::new();
+    for block in lowered
+        .module
+        .functions
+        .iter()
+        .flat_map(|function| &function.blocks)
+    {
+        match &block.terminator {
+            SemTerminator::ExternCall { signature, .. }
+                if signature.symbol.starts_with("hew_io_deadline_") =>
+            {
+                calls.push(signature.symbol.as_str());
+            }
+            SemTerminator::Suspend {
+                kind:
+                    SuspendKind::Select {
+                        has_timeout: true, ..
+                    },
+                inputs,
+                ..
+            } => {
+                selections.push(
+                    inputs
+                        .iter()
+                        .map(|input| input.decision)
+                        .collect::<Vec<_>>(),
+                );
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        selections,
+        [[
+            BoundaryDecision::Borrow,
+            BoundaryDecision::Copy,
+            BoundaryDecision::Copy
+        ]]
+    );
+    for symbol in ["hew_io_deadline_capture", "hew_io_deadline_enter_at"] {
+        assert_eq!(calls.iter().filter(|&&call| call == symbol).count(), 1);
+    }
+}
+
 #[cfg(unix)]
 mod tcp {
     use std::io::{Read, Write};

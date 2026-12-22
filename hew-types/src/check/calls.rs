@@ -4122,7 +4122,7 @@ impl Checker {
                 args,
             } = operand
             {
-                if args.is_empty()
+                if (args.is_empty() || self.io_timeouts.contains(&key))
                     && method.0.name.as_str() == "recv"
                     && self.callee_value_type(receiver).is_some_and(|ty| {
                         self.subst.resolve(&ty).head()

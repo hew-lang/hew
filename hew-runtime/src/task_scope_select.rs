@@ -56,7 +56,8 @@ enum SelectSource {
         watch_key: Option<i32>,
         /// True for the sole arm that owns and frees `readable`.
         owns_readable: bool,
-        deadline: crate::channel_core::actor_result::ReadDeadline,
+        deadline: crate::channel_core::actor_result::WaitDeadline,
+        cap: crate::request_deadline::RequestDeadline,
         /// The actors a pending generator waits on. `None` when a source
         /// outside the graph can make the stream ready.
         waits_on: Option<Vec<ActorIncarnation>>,
@@ -236,7 +237,13 @@ pub unsafe extern "C" fn hew_checked_task_select_add_stream(
             .get_or_insert_with(|| "invalid stream receive".into());
         return;
     };
-    selection.add_read(Some(stream), readable, watch_key, owns_readable);
+    selection.add_read(
+        Some(stream),
+        readable,
+        watch_key,
+        owns_readable,
+        crate::request_deadline::RequestDeadline::default(),
+    );
 }
 
 /// Watch the borrowed TCP handle without starting a receive. The winning
@@ -250,17 +257,33 @@ pub unsafe extern "C" fn hew_checked_task_select_add_connection(
     selection: *mut HewCheckedTaskSelect,
     connection: i32,
 ) {
+    // SAFETY: the caller retains the connection and observation.
+    unsafe { hew_checked_task_select_add_connection_until(selection, connection, -1) };
+}
+
+/// Share the non-consuming socket watch, keeping each arm's expiry independent.
+///
+/// # Safety
+/// The selection, waker and connection remain live until detach.
+#[cfg(not(target_arch = "wasm32"))]
+#[no_mangle]
+pub unsafe extern "C" fn hew_checked_task_select_add_connection_until(
+    selection: *mut HewCheckedTaskSelect,
+    connection: i32,
+    expiry_ns: i64,
+) {
+    let cap = crate::request_deadline::RequestDeadline::from_raw(expiry_ns);
     // SAFETY: the caller retains the exclusive observation.
     let Some(selection) = (unsafe { selection.as_mut() }) else {
         return;
     };
     if let Some(existing) = selection.find_watch(connection) {
-        selection.add_read(None, existing, Some(connection), false);
+        selection.add_read(None, existing, Some(connection), false, cap);
         return;
     }
     // SAFETY: the connection and waker outlive this non-consuming watch.
     let readable = unsafe { crate::async_io::start_readiness_watch(connection, selection.waker) };
-    selection.add_read(None, readable, Some(connection), true);
+    selection.add_read(None, readable, Some(connection), true, cap);
 }
 
 impl HewCheckedTaskSelect {
@@ -281,6 +304,7 @@ impl HewCheckedTaskSelect {
         readable: *const HewAsyncIo,
         watch_key: Option<i32>,
         owns_readable: bool,
+        cap: crate::request_deadline::RequestDeadline,
     ) {
         self.sources.push(SelectSource::Read {
             stream,
@@ -290,7 +314,8 @@ impl HewCheckedTaskSelect {
             readable,
             watch_key,
             owns_readable,
-            deadline: crate::channel_core::actor_result::ReadDeadline::default(),
+            deadline: crate::channel_core::actor_result::WaitDeadline::default(),
+            cap,
             waits_on: None,
         });
     }
@@ -488,6 +513,7 @@ impl HewCheckedTaskSelect {
                     waker,
                     readable,
                     deadline,
+                    cap,
                     waits_on,
                     ..
                 } => {
@@ -504,7 +530,7 @@ impl HewCheckedTaskSelect {
                                 core.poll_recv_ready(waker) != 0
                             }
                             None if stream.as_deref().is_none_or(HewStream::is_transport)
-                                && deadline.observe(waker) =>
+                                && deadline.observe_until(waker, *cap) =>
                             {
                                 true
                             }

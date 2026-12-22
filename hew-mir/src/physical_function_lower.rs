@@ -999,25 +999,32 @@ impl FunctionLowerer<'_> {
                         "selection lacks its source index result",
                     ));
                 };
-                let sources = self
+                let mut sources = Vec::new();
+                let mut operands = self
                     .argument_transfers(tasks)?
                     .into_iter()
                     .zip(tasks)
-                    .map(|(transfer, input)| {
-                        let ty = &self.storage[self.value(input.operand.value)?.0 as usize].ty;
-                        // The operand's own type says which substrate this arm
-                        // observes; the selection has no other authority.
-                        if ty.is_builtin(hew_types::BuiltinType::Stream) {
-                            Ok(PhysicalSelectSource::StreamNext(transfer))
-                        } else if hew_types::runtime_call::IoHandleKind::Connection.matches(ty) {
-                            Ok(PhysicalSelectSource::ConnectionReceive(transfer))
-                        } else if ty.is_builtin(hew_types::BuiltinType::ActorCall) {
-                            Ok(PhysicalSelectSource::ActorCall(transfer))
-                        } else {
-                            Ok(PhysicalSelectSource::Task(transfer))
-                        }
-                    })
-                    .collect::<Result<Vec<_>, PhysicalError>>()?;
+                    .peekable();
+                while let Some((transfer, input)) = operands.next() {
+                    let ty = &self.storage[self.value(input.operand.value)?.0 as usize].ty;
+                    sources.push(if ty.is_builtin(hew_types::BuiltinType::Stream) {
+                        PhysicalSelectSource::StreamNext(transfer)
+                    } else if hew_types::runtime_call::IoHandleKind::Connection.matches(ty) {
+                        // The verified copy following a socket is its absolute expiry,
+                        // never a separate source in the selection index.
+                        let deadline = operands
+                            .next_if(|(_, operand)| {
+                                operand.decision == hew_sir::BoundaryDecision::Copy
+                            })
+                            .map(|(_, operand)| self.value(operand.operand.value))
+                            .transpose()?;
+                        PhysicalSelectSource::ConnectionReceive(transfer, deadline)
+                    } else if ty.is_builtin(hew_types::BuiltinType::ActorCall) {
+                        PhysicalSelectSource::ActorCall(transfer)
+                    } else {
+                        PhysicalSelectSource::Task(transfer)
+                    });
+                }
                 Ok(PhysicalTerminator::TaskSelect {
                     order: *order,
                     sources,

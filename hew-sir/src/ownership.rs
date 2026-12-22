@@ -557,7 +557,9 @@ pub enum SuspendKind {
         park: bool,
     },
     CallClosure,
-    /// Borrowed task observations, followed by an optional copied duration.
+    /// Each borrowed source has one index. A timed connection also carries
+    /// a copied absolute expiry immediately after the handle. An optional
+    /// final duration belongs to the separate `after` arm.
     Select {
         has_timeout: bool,
         order: crate::TaskSelectionOrder,

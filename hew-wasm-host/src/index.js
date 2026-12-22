@@ -266,6 +266,7 @@ export async function run(options) {
 
 let nextRunId = 1;
 const terminatedWorkers = new WeakSet();
+const pendingRuns = new WeakMap();
 
 export function runInWorker(worker, options, sinks = {}) {
   const replayable = options.live !== true;
@@ -281,6 +282,8 @@ export function runInWorker(worker, options, sinks = {}) {
     return { result: Promise.reject(error), cancel: () => {} };
   }
 
+  const pending = pendingRuns.get(worker) ?? new Set();
+  pendingRuns.set(worker, pending);
   const runId = nextRunId++;
   const isNode = typeof worker.on === "function";
   const listeners = [];
@@ -295,6 +298,7 @@ export function runInWorker(worker, options, sinks = {}) {
     }
   };
   const cleanup = () => {
+    pending.delete(cancelled);
     clearTimeout(timer);
     for (const off of listeners) off();
     listeners.length = 0;
@@ -313,11 +317,12 @@ export function runInWorker(worker, options, sinks = {}) {
   });
   const kill = () => {
     terminatedWorkers.add(worker);
+    // Browser workers have no exit event. Settle even runs that have
+    // not received their startup acknowledgement yet.
+    for (const cancel of pending) cancel();
     worker.terminate();
   };
-  const stop = (status) => {
-    if (settled) return;
-    kill();
+  const finish = (status) => {
     settle({
       status,
       exitCode: null,
@@ -326,13 +331,21 @@ export function runInWorker(worker, options, sinks = {}) {
       replayable,
     });
   };
+  const cancelled = () => finish("cancelled");
+  pending.add(cancelled);
+  const stop = (status) => {
+    if (settled) return;
+    finish(status);
+    kill();
+  };
   const deliver = (sink, bytes) => {
     if (!sink) return;
     try {
       sink(bytes);
     } catch (error) {
-      kill();
+      if (settled) return;
       settle(error instanceof Error ? error : new Error(String(error)), true);
+      kill();
     }
   };
   const { timeLimitMs } = options;

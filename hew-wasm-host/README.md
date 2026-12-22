@@ -15,15 +15,28 @@ once; each program then loads in milliseconds. Both modules carry a
 `hew.runtime` identity, and the host refuses a program built against a
 different runtime.
 
+For a browser using native modules, serve the package’s `src/` directory
+at `/hew-host/` and add this import map before the example’s module script.
+
+```html
+<script type="importmap">
+  {
+    "imports": {
+      "@hew-lang/wasm-host": "/hew-host/index.js",
+      "@hew-lang/wasm-host/worker": "/hew-host/worker.js"
+    }
+  }
+</script>
+```
+
 ```js
 import { runInWorker } from "@hew-lang/wasm-host";
 
 const runtime = await WebAssembly.compileStreaming(fetch("/hew_runtime.wasm"));
 const program = await WebAssembly.compileStreaming(fetch("/main.wasm"));
-const worker = new Worker(
-  new URL("@hew-lang/wasm-host/worker", import.meta.url),
-  { type: "module" },
-);
+const worker = new Worker(import.meta.resolve("@hew-lang/wasm-host/worker"), {
+  type: "module",
+});
 const { result, cancel } = runInWorker(
   worker,
   {
@@ -53,7 +66,9 @@ What a program sees:
   repeats exactly. Pass `live: true` to draw real host entropy from Web Crypto
   (`crypto.getRandomValues`) and mark the result `replayable: false`.
 - **Budgets**: `timeLimitMs` stops the program at its next WASI host call; on a
-  worker, the worker is terminated if no call comes. `maxOutputBytes` limits
+  worker, the worker is terminated if no call comes. Cancelling a run or
+  terminating its worker for a budget or output error cancels all other
+  runs queued on that worker. `maxOutputBytes` limits
   stdout plus stderr.
 
 Browsers give wasm about 1 MB of native stack, so very deep recursion traps

@@ -347,6 +347,138 @@ fn core_timer_removal_and_collection_have_one_payload_owner() {
     assert!(head.is_null(), "protocol: terminal timer stayed linked");
 }
 
+#[cfg(feature = "timer")]
+#[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
+#[kani::proof]
+#[kani::unwind(3)]
+fn core_timer_index_radix_three_keys_branching() {
+    use crate::timer_kernel::RadixIndex;
+    // Three distinct 3-bit keys exhaust every multi-level radix topology (split
+    // above an existing branch, descend below it, collapse at root or depth 2,
+    // and drop a populated branch). Universal symbolic queries check every live
+    // and absent key in one descent.
+    let b0: u8 = kani::any();
+    let b1: u8 = kani::any();
+    let b2: u8 = kani::any();
+    let q_before: u8 = kani::any();
+    let q_after: u8 = kani::any();
+    kani::assume(b0 < 8 && b1 < 8 && b2 < 8 && q_before < 8 && q_after < 8);
+    kani::assume(b0 != b1 && b1 != b2 && b0 != b2);
+    let k0 = usize::from(b0);
+    let k1 = usize::from(b1);
+    let k2 = usize::from(b2);
+
+    let mut index = RadixIndex::new();
+    index.insert(k0, 1u8);
+    index.insert(k1, 2u8);
+    index.insert(k2, 3u8);
+    let expected_before = if q_before == b0 {
+        Some(&1)
+    } else if q_before == b1 {
+        Some(&2)
+    } else if q_before == b2 {
+        Some(&3)
+    } else {
+        None
+    };
+    assert_eq!(
+        index.get(usize::from(q_before)),
+        expected_before,
+        "protocol: radix lookup disagreed with inserted entries"
+    );
+
+    let keys = [k0, k1, k2];
+    let vals = [1u8, 2u8, 3u8];
+    let target: usize = kani::any();
+    kani::assume(target < 3);
+    assert_eq!(
+        index.remove(keys[target]),
+        Some(vals[target]),
+        "protocol: radix remove returned wrong value"
+    );
+    let expected_after = if usize::from(q_after) == keys[target] {
+        None
+    } else if q_after == b0 {
+        Some(&1)
+    } else if q_after == b1 {
+        Some(&2)
+    } else if q_after == b2 {
+        Some(&3)
+    } else {
+        None
+    };
+    assert_eq!(
+        index.get(usize::from(q_after)),
+        expected_after,
+        "protocol: radix removal lost a sibling or left the removed key"
+    );
+    // Dropping `index` with two entries left verifies non-empty branch Drop.
+}
+
+#[cfg(feature = "timer")]
+#[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
+#[kani::proof]
+#[kani::unwind(3)]
+fn core_timer_index_radix_two_keys_full_width() {
+    use crate::timer_kernel::RadixIndex;
+    let k0: usize = kani::any();
+    let k1: usize = kani::any();
+    let missing: usize = kani::any();
+    kani::assume(k0 != k1 && missing != k0 && missing != k1);
+
+    let mut index = RadixIndex::new();
+    index.insert(k0, 1u8);
+    index.insert(k1, 2u8);
+    assert_eq!(
+        index.get(k0),
+        Some(&1),
+        "protocol: radix lost first full-width key"
+    );
+    assert_eq!(
+        index.get(k1),
+        Some(&2),
+        "protocol: radix lost second full-width key"
+    );
+    assert_eq!(
+        index.get(missing),
+        None,
+        "protocol: radix matched an absent full-width key"
+    );
+
+    let remove_first: bool = kani::any();
+    let (removed_key, removed_val, kept_key, kept_val) = if remove_first {
+        (k0, 1u8, k1, 2u8)
+    } else {
+        (k1, 2u8, k0, 1u8)
+    };
+    assert_eq!(
+        index.remove(missing),
+        None,
+        "protocol: radix removed an absent key"
+    );
+    assert_eq!(
+        index.remove(removed_key),
+        Some(removed_val),
+        "protocol: radix removed wrong value"
+    );
+    assert_eq!(
+        index.remove(removed_key),
+        None,
+        "protocol: radix removed the same key twice"
+    );
+    assert_eq!(
+        index.get(kept_key),
+        Some(&kept_val),
+        "protocol: radix removal lost surviving sibling"
+    );
+    assert_eq!(
+        index.remove(kept_key),
+        Some(kept_val),
+        "protocol: radix failed to drain surviving key"
+    );
+    assert!(index.is_empty(), "protocol: drained radix is not empty");
+}
+
 fn unexpected_panic(_: std::fmt::Arguments<'_>) -> ! {
     assert!(false, "protocol: unexpected runtime panic");
     kani::assume(false);

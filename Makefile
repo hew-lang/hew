@@ -400,8 +400,6 @@ endif
 # process signal, setup error, or malformed report. Release gates use the same
 # nextest invocation through `test-strict`, but require an all-pass exit.
 NEXTEST_WORKSPACE_FILTER ?=
-NEXTEST_PARTITION ?=
-NEXTEST_PARTITION_MODE ?= hash
 NEXTEST_WORKSPACE_EXCLUDE ?=
 NEXTEST_WORKSPACE_SELECTION_ARGS := --workspace --exclude hew-cabi $(foreach package,$(NEXTEST_WORKSPACE_EXCLUDE),--exclude $(package)) --profile ci
 # Reuse the test executables after CI installs the shared compiler and SDK.
@@ -425,14 +423,6 @@ NEXTEST_WORKSPACE_ARGS += --filterset '$(NEXTEST_WORKSPACE_FILTER)'
 NEXTEST_RATCHET_INVENTORY_ARGS = --full-inventory "$(NEXTEST_FULL_INVENTORY)" --selected-inventory "$(NEXTEST_SELECTED_INVENTORY)"
 NEXTEST_PREPARE_FULL_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --message-format json > "$(NEXTEST_FULL_INVENTORY)"
 NEXTEST_PREPARE_SELECTED_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset '$(NEXTEST_WORKSPACE_FILTER)' --message-format json > "$(NEXTEST_SELECTED_INVENTORY)"
-endif
-ifneq ($(strip $(NEXTEST_PARTITION)),)
-# Partitioned PR jobs still pass the full and selected inventories to the
-# ratchet, so expected tests in the other partition are not treated as lost.
-NEXTEST_WORKSPACE_ARGS += --partition '$(NEXTEST_PARTITION_MODE):$(NEXTEST_PARTITION)'
-NEXTEST_RATCHET_INVENTORY_ARGS = --full-inventory "$(NEXTEST_FULL_INVENTORY)" --selected-inventory "$(NEXTEST_SELECTED_INVENTORY)"
-NEXTEST_PREPARE_FULL_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --message-format json > "$(NEXTEST_FULL_INVENTORY)"
-NEXTEST_PREPARE_SELECTED_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) $(if $(NEXTEST_WORKSPACE_FILTER),--filterset '$(NEXTEST_WORKSPACE_FILTER)') --partition '$(NEXTEST_PARTITION_MODE):$(NEXTEST_PARTITION)' --message-format json > "$(NEXTEST_SELECTED_INVENTORY)"
 endif
 # nextest keeps its store under the workspace's `target/nextest`, not under
 # `CARGO_TARGET_DIR`, so an out-of-tree build still reports here.
@@ -1422,7 +1412,7 @@ nextest-binaries:
 test-weighted:
 	@set -e; \
 		$(TEST_RUN_ENV) cargo nextest list --profile ci --binaries-metadata "$(NEXTEST_BINARIES)" --message-format json > "$(NEXTEST_FULL_INVENTORY)"; \
-		filter="$$($(PYTHON) scripts/ci-shards.py nextest "$(NEXTEST_SHARD)" "$(NEXTEST_FULL_INVENTORY)")"; \
+		filter="$$($(PYTHON) scripts/ci-shards.py nextest "$(NEXTEST_SHARD)" "$(NEXTEST_FULL_INVENTORY)" --shards "$(NEXTEST_SHARDS)")"; \
 		$(MAKE) -o test-artifacts test NEXTEST_USE_BINARIES=1 NEXTEST_WORKSPACE_FILTER="$$filter"
 
 # Build the combined runtime+stdlib static lib, the native runtime staticlib,
@@ -1892,6 +1882,7 @@ test-build-harness:
 	$(PYTHON) scripts/tests/test_cargo_output_dir.py
 	$(PYTHON) scripts/tests/test_check_stage_dest.py
 	$(PYTHON) scripts/tests/test_compiled_hew_shards.py
+	$(PYTHON) scripts/tests/test_ci_shards.py
 	$(PYTHON) scripts/tests/test_stdlib_user_build_clean.py
 	$(PYTHON) scripts/tests/test_release_qualification.py
 	$(PYTHON) scripts/tests/test_release_notes_body.py

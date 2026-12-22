@@ -35,7 +35,7 @@ def unit(binary, test):
 
 def workload(key):
     # Spread each class before adding the next: a change to compiler speed
-    # or prebuilt modules should affect all four legs about equally.
+    # or prebuilt modules should affect all legs about equally.
     if key.startswith(LSP + " ") or key == "hew-compile::diagnostic_determinism":
         return 0  # nextest reserves all test threads
     if key.startswith(WASI + " "):
@@ -78,6 +78,7 @@ def refresh(files, timings):
                     totals[unit(binary, test)] += float(seconds)
         for key, seconds in totals.items():
             samples[key].append(seconds)
+        acceptance_seconds = 0
         for job in json.loads(path.read_text())["jobs"]:
             match = re.match(
                 r"(Core acceptance and integrations|Workspace nextest) \((\d+)/",
@@ -97,14 +98,16 @@ def refresh(files, timings):
                     ("Run core acceptance", "Run workspace", "Run .", "Run actions/")
                 )
             )
-            samples[f"{group} {match[2]}"].append(extra)
+            if extra:
+                samples[f"{group} {match[2]}"].append(extra)
             if group == "acceptance":
                 step = next(
                     s
                     for s in job["steps"]
                     if s["name"] == "Run core acceptance partition"
                 )
-                samples["acceptance partition"].append(duration(step))
+                acceptance_seconds += duration(step)
+        samples["acceptance total"].append(acceptance_seconds)
     weights = {key: round(median(values), 2) for key, values in samples.items()}
     # Keep individual weights only for unusually costly acceptance cases.
     # The other cases use the measured median for their kind.
@@ -176,7 +179,8 @@ def acceptance(rows, weights, loads):
                 else profile.removeprefix("kind=")
             )
             costs[case] = weights.get(f"case {case}", weights[f"kind {kind}"])
-    scale = weights["acceptance partition"] * len(loads) / sum(costs.values())
+    # Additional runners divide the measured work, they do not add cases.
+    scale = weights["acceptance total"] / sum(costs.values())
     return balance({key: seconds * scale for key, seconds in costs.items()}, loads)
 
 
@@ -190,24 +194,26 @@ def main():
         cmd = commands.add_parser(name)
         cmd.add_argument("shard", type=int)
         cmd.add_argument("inventory", type=Path)
+        cmd.add_argument("--shards", type=int, required=True)
     args = parser.parse_args()
     if args.command == "refresh":
         refresh(args.jobs, args.timings)
         return
     weights = json.loads(WEIGHTS.read_text())
+    first = 1 if args.command == "nextest" else 0
+    index = args.shard - first
+    if not 0 <= index < args.shards:
+        parser.error(f"invalid {args.command} shard {args.shard} of {args.shards}")
+    # Only integrations measured on a leg reserve time. The workflow matrix
+    # defines the live shard count even if the recorded run used another size.
+    loads = [weights.get(f"{args.command} {i + first}", 0) for i in range(args.shards)]
     if args.command == "nextest":
-        loads = [weights[f"nextest {i}"] for i in range(1, 5)]
         assignment = nextest(json.loads(args.inventory.read_text()), weights, loads)
-        print(filterset(assignment, args.shard - 1))
+        print(filterset(assignment, index))
     else:
-        loads = [weights[f"acceptance {i}"] for i in range(4)]
         assignment = acceptance(args.inventory.read_text(), weights, loads)
         print(
-            " ".join(
-                f"--case {key}"
-                for key, index in assignment.items()
-                if index == args.shard
-            )
+            " ".join(f"--case {key}" for key, leg in assignment.items() if leg == index)
         )
 
 

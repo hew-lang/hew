@@ -428,11 +428,15 @@ fn assert_trimmed_rust_package(root: &Path) {
         "CARGO_TARGET_{}_RUSTFLAGS",
         identity.host.to_uppercase().replace('-', "_")
     );
+    // The direct and staged builds must write the archive we inspect, even
+    // when the outer workspace sets a common Cargo target directory.
+    let target = root.join("native/target");
     let build = |args: &[&str], env: &[(&str, &str)]| {
         let mut command = Command::new(hew_binary());
         command
             .current_dir(root)
             .args(args)
+            .env("CARGO_TARGET_DIR", &target)
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("CARGO_BUILD_RUSTFLAGS")
@@ -449,13 +453,6 @@ fn assert_trimmed_rust_package(root: &Path) {
         !stderr(&output).contains(root.to_str().unwrap()),
         "trimmed Cargo output"
     );
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| root.join("native/target"), PathBuf::from);
-    let target = if target.is_absolute() {
-        target
-    } else {
-        root.join("native").join(target)
-    };
     let artifact = target
         .join(&identity.host)
         .join("release-lib")
@@ -468,7 +465,7 @@ fn assert_trimmed_rust_package(root: &Path) {
         let archive = std::fs::read(&artifact).unwrap();
         let prefix = root.to_str().unwrap().as_bytes();
         assert!(
-            !archive.windows(prefix.len()).any(|bytes| bytes == prefix),
+            memchr::memmem::find(&archive, prefix).is_none(),
             "native Rust dependency retains checkout path"
         );
     };

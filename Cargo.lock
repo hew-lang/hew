@@ -1915,6 +1915,7 @@ dependencies = [
  "hew-wasm",
  "ipnet",
  "libc",
+ "memchr",
  "notify",
  "object 0.40.0",
  "proptest",

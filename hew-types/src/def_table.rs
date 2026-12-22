@@ -346,6 +346,12 @@ impl TypeParamId {
         }
     }
 
+    /// Whether this is a trait's implicit `Self`.
+    #[must_use]
+    pub const fn is_receiver(self) -> bool {
+        self.index == u16::MAX
+    }
+
     /// The source declaration binding this parameter, when a source item binds it.
     #[must_use]
     pub const fn declaration_owner(self) -> Option<DefId> {

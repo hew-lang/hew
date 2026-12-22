@@ -773,7 +773,11 @@ impl Checker {
         types: &[Ty],
         rewrite: impl FnOnce(Vec<ResolvedTy>) -> MethodCallRewrite,
     ) -> bool {
-        let types: Vec<Ty> = types.iter().map(|ty| self.subst.resolve(ty)).collect();
+        // A rewrite carries resolved types, so a projection takes its binder now.
+        let types: Vec<Ty> = types
+            .iter()
+            .map(|ty| self.intern_associated_schema_type(ty))
+            .collect();
         let Ok(resolved) = types
             .iter()
             .map(|ty| ResolvedTy::from_ty(&ty.materialize_literal_defaults()))

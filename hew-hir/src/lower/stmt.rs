@@ -216,8 +216,8 @@ impl LowerCtx<'_> {
                 };
                 let mut planned_fields = Vec::with_capacity(plan.fields.len());
                 for field in plan.fields {
-                    let field_ty = match ResolvedTy::from_ty(&field.ty) {
-                        Ok(ty) => self.restore_type_declaration_facts(ty),
+                    let field_ty = match self.checked_fact_type(&field.ty) {
+                        Ok(ty) => ty,
                         Err(err) => {
                             let _ = self.lower_expr(value_expr, IntentKind::Consume);
                             self.diagnostics.push(HirDiagnostic::new(

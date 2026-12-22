@@ -1,0 +1,76 @@
+// A trait default runs with the meanings its own impl gives it: the trait's
+// method, the receiver's type arguments, `Self` and its associated types.
+trait A {
+    fn go(self) -> string;
+    fn a(self) -> string {
+        self.go()
+    }
+}
+
+trait B {
+    fn go(self) -> string;
+    fn b(self) -> string {
+        self.go()
+    }
+}
+
+impl A for i64 {
+    fn go(self) -> string {
+        "A"
+    }
+}
+
+impl B for i64 {
+    fn go(self) -> string {
+        "B"
+    }
+}
+
+trait Run {
+    fn run(self) -> string;
+    fn both(self) -> string {
+        self.run() + self.run()
+    }
+}
+
+type W<T> {
+    v: T;
+}
+
+impl<T> Run for W<T> {
+    fn run(self) -> string {
+        "r"
+    }
+}
+
+trait Source {
+    type Item;
+    fn get(self) -> Self.Item;
+    fn first(self) -> Self.Item {
+        self.get()
+    }
+}
+
+impl Source for i64 {
+    type Item = string;
+    fn get(self) -> string {
+        f"s{self}"
+    }
+}
+
+trait Same {
+    fn same(self, o: Self) -> bool {
+        self == o
+    }
+}
+
+impl Same for i64 {}
+
+fn main() {
+    let n: i64 = 4;
+    println(n.a() + n.b());
+    println(W { v: 1 }.both() + W { v: "s" }.both());
+    println(n.first());
+    println(n.same(4));
+    println(n.same(5));
+}

@@ -1,0 +1,167 @@
+// `Self.Item` in a trait default is the item type each impl binds.
+trait Named {
+    fn name(self) -> string;
+}
+
+impl Named for i64 {
+    fn name(self) -> string {
+        f"i{self}"
+    }
+}
+
+impl Named for string {
+    fn name(self) -> string {
+        "s" + self
+    }
+}
+
+type Holder<T> {
+    inner: T;
+    tag: i64;
+}
+
+fn same<T>(consume t: T) -> T {
+    t
+}
+
+trait Source {
+    type Item: Named;
+    fn make() -> Self;
+    fn get(self) -> Self.Item;
+    fn again(self) -> Self.Item {
+        let item: Self.Item = self.get();
+        item
+    }
+    fn maybe(self) -> Option<Self.Item> {
+        .Some(self.get())
+    }
+    fn list(self) -> Vec<Self.Item> {
+        [self.get(), self.get()]
+    }
+    fn pass(self, other: Self.Item) -> Self.Item {
+        same(other)
+    }
+    fn hold(self) -> Holder<Self.Item> {
+        Holder { inner: self.get(), tag: 4 }
+    }
+    fn unpack(self) -> Self.Item {
+        let Holder { inner, tag } = self.hold();
+        println(tag);
+        inner
+    }
+    fn paired(self) -> string {
+        match self.pair() {
+            .Some((item, n)) => f"{item.name()}/{n}",
+            .None => "none",
+        }
+    }
+    fn pair(self) -> Option<(Self.Item, i64)> {
+        .Some((self.get(), 9))
+    }
+    fn names(self) -> string {
+        var out = "";
+        for item in self.list() {
+            out = out + item.name();
+        }
+        let mapped = self.list().map(|item| item.name());
+        out + mapped[1]
+    }
+    fn fresh(self) -> Self.Item {
+        let other = Self.make();
+        other.get()
+    }
+}
+
+type Count {
+    n: i64;
+}
+
+impl Source for Count {
+    type Item = i64;
+    fn make() -> Count {
+        Count { n: 77 }
+    }
+    fn get(self) -> i64 {
+        self.n
+    }
+}
+
+type Word {
+}
+
+impl Source for Word {
+    type Item = string;
+    fn make() -> Word {
+        Word {}
+    }
+    fn get(self) -> string {
+        "word"
+    }
+}
+
+trait Cell {
+    type Item;
+    fn open(self) -> Self.Item;
+}
+
+// The projection belongs to a supertrait, and the impl is generic.
+trait Peek: Cell {
+    fn peek(self) -> Self.Item {
+        self.open()
+    }
+}
+
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Clone> Cell for Wrap<T> {
+    type Item = T;
+    fn open(self) -> T {
+        self.v.clone()
+    }
+}
+
+impl<T: Clone> Peek for Wrap<T> {}
+
+fn via<X: Source>(x: X) -> X.Item {
+    x.again()
+}
+
+fn erased(x: dyn Source2<Item = i64>) -> i64 {
+    x.second()
+}
+
+trait Source2 {
+    type Item;
+    fn first(self) -> Self.Item;
+    fn second(self) -> Self.Item {
+        self.first()
+    }
+}
+
+impl<T: Clone> Source2 for Wrap<T> {
+    type Item = T;
+    fn first(self) -> T {
+        self.v.clone()
+    }
+}
+
+fn main() {
+    let count = Count { n: 5 };
+    println(count.again());
+    println(count.maybe() ?? -1);
+    println(count.list().len());
+    println(count.pass(8));
+    println(count.unpack());
+    println(count.paired());
+    println(count.names());
+    println(count.fresh());
+    println(Word {}.again());
+    println(Word {}.names());
+    println(via(Count { n: 6 }));
+    println(via(Word {}));
+    println(Wrap { v: 7 }.peek());
+    println(Wrap { v: "p" }.peek());
+    println(erased(Wrap { v: 3 }));
+}

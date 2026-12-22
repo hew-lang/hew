@@ -240,13 +240,11 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    static DROPS: AtomicUsize = AtomicUsize::new(0);
-
-    struct Counted(#[allow(dead_code, reason = "gives the record a non-zero size")] u64);
+    struct Counted(Arc<AtomicUsize>);
 
     impl Drop for Counted {
         fn drop(&mut self) {
-            DROPS.fetch_add(1, Ordering::SeqCst);
+            self.0.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -258,38 +256,34 @@ mod tests {
 
     #[test]
     fn a_retired_box_block_is_reused_and_each_value_drops_once() {
-        let before = DROPS.load(Ordering::SeqCst);
-        let first = boxed(&BOXES, Counted(1));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let first = boxed(&BOXES, Counted(Arc::clone(&drops)));
         // SAFETY: `first` is the unique box just made.
         unsafe { free_boxed(&BOXES, first) };
-        assert_eq!(DROPS.load(Ordering::SeqCst), before + 1);
-        let second = boxed(&BOXES, Counted(2));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        let second = boxed(&BOXES, Counted(Arc::clone(&drops)));
         assert_eq!(first, second, "the retired block is reused");
         // An ordinary box release frees a recycled block correctly.
         // SAFETY: `second` is a unique `Box<Counted>` allocation.
         drop(unsafe { Box::from_raw(second) });
-        assert_eq!(DROPS.load(Ordering::SeqCst), before + 2);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
     }
 
     #[test]
     fn a_shared_arc_is_released_normally_and_a_unique_one_is_reused() {
-        let before = DROPS.load(Ordering::SeqCst);
-        let first = arc(&ARCS, Counted(1));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let first = arc(&ARCS, Counted(Arc::clone(&drops)));
         let address = Arc::as_ptr(&first);
         let other = Arc::clone(&first);
         release_arc(&ARCS, first);
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            before,
-            "a shared value stays live"
-        );
+        assert_eq!(drops.load(Ordering::SeqCst), 0, "a shared value stays live");
         release_arc(&ARCS, other);
-        assert_eq!(DROPS.load(Ordering::SeqCst), before + 1);
-        let reused = arc(&ARCS, Counted(2));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        let reused = arc(&ARCS, Counted(Arc::clone(&drops)));
         assert_eq!(Arc::as_ptr(&reused), address, "the retired block is reused");
         let weak = Arc::downgrade(&reused);
         release_arc(&ARCS, reused);
-        assert_eq!(DROPS.load(Ordering::SeqCst), before + 2);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
         assert!(weak.upgrade().is_none());
     }
 

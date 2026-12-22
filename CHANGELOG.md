@@ -98,7 +98,9 @@
   (`E_INTERCEPT_WAIT`). Inside an interceptor, a one-way `.Reject`
   submission reports acceptance or returns the unaccepted request at once.
 - `CrashInfo.stage` records where a delivery trapped, across suspension and
-  remote replies. The `failure-diagnostic` wire payload moves to version 2.
+  remote replies. The outer distributed wire protocol moves from version 14
+  to version 15 and the `failure-diagnostic` wire payload moves from
+  version 1 to version 2.
 - `Connection.recv() -> Option<bytes> fails fs.IoError` distinguishes clean
   EOF from transport failure. File, socket and child output streams and their
   chunks yield `Result<bytes, fs.IoError>`, lines yield
@@ -110,10 +112,12 @@
   `IoError.TimedOut`. The runtime adds a fifth bytes-layout parameter to
   `hew_stream_read_start_native` and exports `hew_stream_try_read_native`.
 - `Node.publish(name, actor, visibility: ...)` replaces `Node.register` and
-  `Node.unregister`, returning a `Publication<A>` with `.Local`, `.Cluster`
-  or `.Filter(fn[nowait, send](PeerInfo) -> bool)` visibility. `Node.lookup<A>`
+  `Node.unregister`, returning `Result<Publication<A>, PublishError>` (renaming
+  `RegisterError` to `PublishError`) with `.Local`, `.Cluster` or
+  `.Filter(fn[nowait, send](PeerInfo) -> bool)` visibility. `Node.lookup<A>`
   replaces `whereis<A>`, untyped `Node.lookup` and `std.net.service.acquire<A>`
-  to return a callable handle after visibility and contract checks. Closing a
+  to return a callable handle after visibility and contract checks, adding
+  `LookupError.AtCapacity` when no remote grant slot is free. Closing a
   publication revokes its handles while preserving earlier leases on repointed
   names; explicit per-session `peer.export` grants remain available.
 - Standard-library I/O inherits the earliest scope or incoming request
@@ -183,10 +187,12 @@
 - `os.cwd()` and `os.hostname()` return `Result<string, fs.IoError>`.
   `os.home_dir()` returns `Option<string>`. Update matches on
   `ProcessError`, `EnvError` and `PathError` for the new failure causes.
-- All four DNS lookups return a `Result` with `net.NetError`, which adds
-  `Closed` and `Message`. HTTP request and response `headers()` calls
-  can fail. `HttpError` distinguishes connection, timeout and protocol
-  failures. `SmtpError` distinguishes transient and permanent replies.
+- `dns.resolve` and `dns.lookup_host` return a `Result` with `net.NetError`
+  (which adds `Closed` and `Message`) and accept an optional `timeout:`
+  argument; `resolve_timed` and `lookup_host_timed` are removed. HTTP
+  request and response `headers()` calls can fail. `HttpError` distinguishes
+  connection, timeout and protocol failures. `SmtpError` distinguishes
+  transient and permanent replies.
 - `CompressError` and `MsgpackError` distinguish invalid inputs from
   codec failures. CSV syntax errors carry a row and column. `UrlError`
   includes the reason a URL could not be parsed or resolved.
@@ -225,10 +231,11 @@
   programs never call, including the raw actor, mailbox, supervisor,
   cluster, timer-wheel and tracing APIs. See
   [the migration guide](BREAKING.md#unreleased).
-- The runtime stops exporting the typed vector entry points, one family
-  per element type, that compiled Hew never calls. C callers use the
-  layout-described `hew_vec_*_owned` entry points. See
-  [the migration guide](BREAKING.md#unreleased).
+- The runtime removes most per-element typed vector entry points that
+  compiled Hew never calls, retaining `hew_vec_push_{i32,i64,f64}`,
+  `hew_vec_push_layout`, `hew_vec_get_i64`, the string helpers and the
+  layout-described `hew_vec_*_owned` entry points (with mutators taking
+  `*mut *mut HewVec`). See [the migration guide](BREAKING.md#unreleased).
 
 - `#[every]` keeps at most one queued tick on its original phase, and
   pending ticks no longer hold a program open. Under the deterministic
@@ -262,10 +269,22 @@
 
 - Writes through a `var` binding's fields, vector elements and map entries
   happen in place when the storage is unique, including rows that own
-  resources, and detach only shared levels. Compound writes evaluate each
-  index once and may call helpers that read actor state.
-- Rust consumers of the compiler's map operations must handle
-  `IndexBorrow` for a compound write that borrows a map entry.
+  resources, and detach only shared levels. `HashMap.update` now takes a
+  consuming callback `fn(consume V) -> V`; if the callback faults after
+  taking the value, the key is absent on recovery. Compound writes evaluate
+  each index once and may call helpers that read actor state.
+- User `#[opaque]` handles and values containing them now move on
+  assignment and no longer satisfy `Copy`, `Clone`, `Send` or `Sync`.
+- User-defined `impl Clone` now runs at every copy site — explicit
+  `.clone()`, copies of aggregates holding the type, and shared
+  `dyn (Trait + Clone)` detaches — so side effects in `clone` bodies are
+  observable where they were previously skipped.
+- Rust consumers of compiler and runtime crates must update exhaustive
+  matches and struct literals for new variants across `TypeErrorKind`,
+  `SupervisorErrorKind`, `ParseErrorKind`, `ActorDecl`, `ChildClause`,
+  `ActorDeliveryCall`, `SendPolicy`, `BuiltinType`, SIR/MIR enums and
+  `HotCounterSnapshot`'s nine new fields. See
+  [the migration guide](BREAKING.md#unreleased).
 - A plain `fn(...)` parameter is transparent: a call waits only when the
   callback passed to it waits, so one higher-order function serves waiting
   and non-waiting callers. `fn[nowait]`, `#[nowait]` and `fn[send]` state

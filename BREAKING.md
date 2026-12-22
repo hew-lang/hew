@@ -94,11 +94,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   remove `IndexOutOfRange` and replace `GlobFailed` with `InvalidPattern`,
   `Io` or `Unsupported`.
 - **Networking.** Add `Closed(detail)` and `Message(detail)` to matches
-  on `std.net.NetError`. In `std.net.dns`, `resolve` and `resolve_timed`
-  return `Result<Vec<string>, net.NetError>`. `lookup_host` and
-  `lookup_host_timed` return `Result<string, net.NetError>`. Handle
-  `TimedOut` on a deadline and `AddressNotAvailable` on a missing host.
-  The timed calls no longer signal failure with an empty value.
+  on `std.net.NetError`. In `std.net.dns`, `resolve` returns
+  `Result<Vec<string>, net.NetError>` and `lookup_host` returns
+  `Result<string, net.NetError>`, both accepting an optional `timeout:`
+  argument (replacing the removed `resolve_timed` and `lookup_host_timed`
+  wrappers). Handle `TimedOut` on a deadline and `AddressNotAvailable` on
+  a missing host.
 - **HTTP and SMTP.** Handle or propagate `net.NetError` from
   `Request.headers()` and `HttpError` from `Response.headers()`.
   In `std.net.http.client.HttpError`, replace `Request`, `Body` and `Header`
@@ -282,11 +283,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   restart counts and set sizes, and `duration` for restart windows.
 - Replace `Node.register` and `Node.unregister` with
   `let publication = Node.publish(name, actor, visibility: .Cluster)?` and
-  `publication.close()`. Keep the publication alive for as long as clients
-  need their handles. `Visibility.Filter` requires a
-  `fn[nowait, send](PeerInfo) -> bool` predicate. Replace `whereis<A>`,
-  untyped `Node.lookup` and `std.net.service.acquire<A>` with
-  `Node.lookup<A>(name)` for an actor or interface, or use
+  `publication.close()`. `RegisterError` is renamed to `PublishError`
+  (`PublishError.InvalidName`, `PublishError.Dead`), so `Node.publish`
+  returns `Result<Publication<A>, PublishError>`. Keep the publication
+  alive for as long as clients need their handles. `Visibility.Filter`
+  requires a `fn[nowait, send](PeerInfo) -> bool` predicate. Replace
+  `whereis<A>`, untyped `Node.lookup` and `std.net.service.acquire<A>`
+  with `Node.lookup<A>(name)` for an actor or interface, or use
   `cluster.snapshot()` and `cluster.wait_registered(name)` for location
   metadata. Handle `LookupError.AtCapacity` on remote lookups.
 - Replace `client.set_timeout(d)` with a per-operation `timeout:` argument
@@ -493,14 +496,55 @@ Old spellings and layouts quoted below are history, not current guidance.
 - **Compiler integrations** should remove `returns_receiver_identity`
   from `FnSig` and `MethodCallRewrite` and
   `method_call_preserves_receiver_identity` from `TypeCheckOutput`.
-  Handle `DivisionByZero`, `ShiftOverflow`, `InvalidDuration`,
-  `InvalidStdlibArgument` and `UnknownAttribute` in `TypeErrorKind`, and
-  `InvalidStdlibLiteral` and `DeadErrorHandler` in `LintId`.
+  Update exhaustive matches and constructors across compiler crates:
+  - `hew_types::TypeErrorKind` adds `DivisionByZero`, `ShiftOverflow`,
+    `InvalidDuration`, `InvalidStdlibArgument`, `MailboxBound`,
+    `ActorContextRequired`, `SenderAdmission`, `WireServiceContract`,
+    `InterceptWait`, `TraceContext`, `MetaKey`, `MetaDuplicate`,
+    `MetaSchema`, `LambdaActorSend`, `ResourceCloseSuspends`,
+    `ResourceTraitClose`, `RuntimeHookSuspends`, `VariadicArgument` and
+    `UnknownAttribute`.
+  - `hew_types::SupervisorErrorKind` replaces `PoolCountMissing`,
+    `PoolCountType`, `PoolCountNonPositive`, `PoolOfSupervisors` and
+    `StrategyPoolMismatch` with `SetAffineKey`, `SetSizeType`,
+    `SetSizeRange` and `SetOfSupervisors`.
+  - `hew_types::LintId` adds `InvalidStdlibLiteral`, `DeadErrorHandler`
+    and `RepeatedDetach`.
+  - `hew_types::BuiltinType` retires `SupervisorPool`, renames
+    `RegisterError` to `PublishError`, and adds `Children` and `StartKeys`.
+  - `hew_types::actor_delivery` adds `MailboxLimits`, `Trace` and
+    `Meta(MetaKey)` to `ActorDeliveryCall`; replaces `Wait` and
+    `DropNewest` with `Declared` in `SendPolicy`; replaces `WaitSend` and
+    `DropNewestSend` with `DeclaredSend` and adds `StartError`, `TraceId`,
+    `SpanId`, `TraceContext` and `MetaKey` in `KnownDecl`.
+  - `hew_parser::ParseErrorKind` replaces `LegacyRaceBraces` with
+    `RaceRemoved` and adds `SupervisorPoolRetired`,
+    `SupervisorSetTemplate` and `MetadataParentheses`.
+  - `hew_parser::ast::ActorDecl` replaces `mailbox_capacity` and
+    `overflow_policy` with `mailbox: Option<MailboxDecl>`, and
+    `ChildClause` adds `Max`.
+  - `hew_sir::actor::ActorOperation` replaces `SupervisorPoolView` with
+    `SupervisorReplay`, `SupervisorStart`, `RetryStart` and
+    `SupervisorChildren` and adds `MailboxLimits`.
+  - `hew_sir::model::CallableInstance` replaces `SupervisorPoolCount`
+    with `SupervisorMember`, `SupervisorIntensity` and `SupervisorSize`
+    and adds `DirectBody`; `SemVariantKind` adds `UnknownWire`;
+    `RuntimeVariantRole` adds `OffloadTimedOut`, `OffloadFailed`,
+    `StartErrorFull`, `StartErrorStopping`, `StartErrorFaulted`,
+    `IoErrorNotFound`, `IoErrorPermissionDenied`, `IoErrorAlreadyExists`,
+    `IoErrorTimedOut`, `IoErrorCancelled`, `IoErrorUnsupported`,
+    `IoErrorMessage` and `ActorErrorFull`.
+  - `hew_mir::physical_types`: `PhysicalVectorOp` adds `IsUnique`,
+    `OpenSlot` and `RefillSlot`; `PhysicalMapOp` adds `IndexBorrow`,
+    `CursorNext`, `OpenSlot`, `TryOpenSlot` and `RefillSlot`;
+    `PhysicalSetOp` adds `CursorNext`; `CloneAction` replaces
+    `PoolRetain` with `ChildrenRetain` and adds `User` and
+    `TraitObjectRetain`; `DestroyAction` replaces `PoolRelease` with
+    `ChildrenRelease` and adds `EndHandle`, `SharedTraitObject` and
+    `StartKeysRelease`; `PhysicalSelectSource` adds `ConnectionReceive`.
 - **Browser hosts** supplying a custom `UnicodeBridge` must implement
   `stringToUpper`, `stringToLower` and `stringTrim` alongside the character
   operations. The matching WebAssembly package supplies all three.
-- **Rust crates using Hew's libraries:** `hew_types::TypeErrorKind` has a
-  new `VariadicArgument` variant (`E_VARIADIC_ARGUMENT`).
 - **C embedders** should rebuild against the current headers. These
   removals affect direct runtime calls.
   - Move shared state from `hew_arc_*`, `hew_weak_drop_arc` and
@@ -555,23 +599,38 @@ Old spellings and layouts quoted below are history, not current guidance.
   (`HewActorPool`, `PoolStrategy` and `hew_pool_*`) has been removed. Use a
   supervisor or track worker actors in Hew instead.
 
-- **C embedders and `extern "rt"` declarations:** the typed vector entry
-  points are gone. The runtime no longer exports, and `hew-cabi` no longer
-  declares, the per-element families (`hew_vec_push_i32`, `_get_f64`,
-  `_set_bool`, `_pop_ptr`, `_remove_at_u8` and the rest for each scalar),
-  the `_layout` and `_generic` families, the typed `sort`, `reverse`,
-  `contains`, `remove`, `slice_range` and `new_*` constructors other than
-  `hew_vec_new`, `_new_str`, `_new_i64` and `_new_f64`, and
-  `hew_vec_append`, `_get_clone`, `_take_owned`, `_truncate`,
-  `_is_empty`, `_contains_owned`, `_contains_thunk`, `_equals_thunk`,
-  `_remove_at_str`, `_slice_range_str`, `_slice_range_bytesize` and the
-  `HewVecEqThunk` type. Compiled Hew
-  never called them. Create a vector with `hew_vec_new_with_elem_layout`
-  and a `HewValueLayout` for the element, then use `hew_vec_push_owned`,
-  `_get_owned`, `_set_owned`, `_pop_owned`, `_remove_at_owned`,
-  `_slice_range_owned`, `_clone_owned` and `hew_vec_truncate_release` with
-  `hew_release_sync`. Vectors of strings keep `hew_vec_push_str`, `_get_str`,
-  `_set_str`, `_pop_str` and `_contains_str`.
+- **C embedders and `extern "rt"` declarations:** most per-element typed
+  vector entry points are removed. The runtime no longer exports, and
+  `hew-cabi` no longer declares:
+  - scalar constructors other than `hew_vec_new`, `hew_vec_new_i64`,
+    `hew_vec_new_f64` and `hew_vec_new_str`;
+  - scalar `push_*` helpers other than `hew_vec_push_i32`,
+    `hew_vec_push_i64` and `hew_vec_push_f64`;
+  - scalar `get_*` helpers other than `hew_vec_get_i64`;
+  - all scalar `set_*` and `pop_*` variants;
+  - the `_generic` family and the `_layout` family other than
+    `hew_vec_new_with_layout` and `hew_vec_push_layout`;
+  - typed `sort`, `reverse`, `contains` (other than `hew_vec_contains_str`),
+    `remove`, `slice_range` (other than `hew_vec_slice_range_owned`), and
+    `hew_vec_append`, `_get_clone`, `_take_owned`, `_truncate`,
+    `_is_empty`, `_contains_owned`, `_contains_thunk`, `_equals_thunk`,
+    `_remove_at_str`, `_slice_range_str`, `_slice_range_bytesize` and the
+    `HewVecEqThunk` type.
+
+  Retained exports include `hew_vec_new`, `_new_i64`, `_new_f64`,
+  `_new_str`, `_new_with_elem_size`, `_new_with_layout`,
+  `_new_with_elem_layout`, `hew_vec_push_i32`, `_push_i64`, `_push_f64`,
+  `_push_layout`, `hew_vec_get_i64`, the string helpers (`hew_vec_push_str`,
+  `_get_str`, `_set_str`, `_pop_str`, `_contains_str`, `_join_str`), the
+  owned-layout helpers (`hew_vec_push_owned`, `_push_owned_move`,
+  `_get_owned`, `_set_owned`, `_set_owned_move`, `_pop_owned`,
+  `_remove_at_owned`, `_slice_range_owned`, `_clone_owned`, `_free_owned`)
+  and general helpers (`hew_vec_len`, `_clear`, `_free`, `_clone`,
+  `_swap`, `_is_unique`, `_make_unique`). Mutating entry points now take
+  `*mut *mut HewVec` (the address of the owned handle). To shorten a
+  vector, pop elements with `hew_vec_pop_owned`, slice with
+  `hew_vec_slice_range_owned` or clear with `hew_vec_clear`.
+
 - **Rust crates using Hew's libraries:** `hew_types::RuntimeCallFamily`
   keeps only `VecNew` of its vector variants, and `hew_types::VecGetElem`
   and `VecSliceElem` are gone.
@@ -604,14 +663,18 @@ Old spellings and layouts quoted below are history, not current guidance.
   so native layouts of open wire enums changed; rebuild services and clients
   together.
 
-- Compiler API: SIR `CallableInstance` gains `DirectBody`, `LintId` gains
-  `RepeatedDetach`, and `HotCounterSnapshot` gains
-  `string_copied_bytes_total` (hot counter `string.copied_bytes_total`).
-  Exhaustive matches and struct literals must handle them.
+- **Rust callers of `hew-runtime`:** `hew_runtime::observe::HotCounterSnapshot`
+  gains nine public fields (`collection_retains_total`,
+  `collection_detaches_total`, `string_copied_bytes_total`,
+  `dyn_copied_bytes_total`, `dyn_detaches_total`, `dyn_retains_total`,
+  `collection_copied_elements_total`, `collection_copied_bytes_total` and
+  `collection_traversed_slots_total`). Struct literals and exhaustive
+  destructuring must handle all nine fields.
 - `hew_actor_submit_native*` signatures changed; rebuild native clients and
-  regenerate sandbox packages. Wire version 15 gives tag 2 to declared
-  submission, keeps tag 3 for rejection and retires tag 4; older peers are
-  refused during the handshake, so upgrade communicating nodes together.
+  regenerate sandbox packages. The outer distributed wire protocol moves
+  from version 14 to version 15: tag 2 becomes declared submission, tag 3
+  stays rejection and tag 4 is retired. Older peers are refused during the
+  handshake, so upgrade communicating nodes together.
 - Shared trait objects carry a count beside the payload, and dynamic calls
   carry the receiver's access mode. Rebuild code that uses them against the
   matching runtime and sandbox VM.
@@ -626,9 +689,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 - The C export `hew_checked_task_race` and the sandbox opcode `task.race`
   are removed. Rebuild callers and sandbox packages.
 - The `failure-diagnostic` wire payload moves from version 1 to version 2
-  to carry the delivery stage (the outer envelope remains wire version 15).
-  Upgrade communicating peers together, rebuild native and WASI programs
-  and regenerate sandbox bytecode.
+  to carry the delivery stage, alongside the outer wire-protocol bump from
+  version 14 to version 15. Upgrade communicating peers together, rebuild
+  native and WASI programs and regenerate sandbox bytecode.
 - The fifth parameter of `hew_stream_read_start_native` is the inner bytes
   layout witness (`*const HewValueLayout`, null for other item types).
   Nonblocking reads use the new `hew_stream_try_read_native` export. Native

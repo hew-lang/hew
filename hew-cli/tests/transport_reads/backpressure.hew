@@ -1,0 +1,91 @@
+import std.net;
+import std.net.http.server as http;
+
+fn fill(consume output: Sink<bytes>) {
+    let _ = output.send("x".repeat(16 * 1024 * 1024).to_bytes());
+}
+
+actor Writer {
+    let output: Sink<bytes>;
+
+    receive fn write() {
+        match output.send(b"last") {
+            .Err(SendError.WriteTimedOut(n)) => assert(n == 0),
+            _ => panic("waiting writer must time out before admission"),
+        }
+        println("expired");
+    }
+
+    receive fn ping() {}
+}
+
+actor Responder {
+    let body: Sink<string>;
+
+    receive fn write() {
+        let chunk = "x".repeat(128 * 1024);
+        loop {
+            match body.send(chunk) {
+                .Ok(()) => {}
+                .Err(SendError.WriteTimedOut(n)) => {
+                    assert(n == 0);
+                    println("response expired");
+                    return;
+                }
+                .Err(other) => panic(f"unexpected response error {other}"),
+            }
+        }
+    }
+
+    receive fn ping() {}
+}
+
+fn check_response() {
+    let server = http.listen("127.0.0.1:0").expect("listen");
+    let client = net.connect(f"127.0.0.1:{server.port()}").expect("connect");
+    client.send(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+    let request = server.accept().expect("accept");
+    let body = request.respond_stream(200, "text/plain").expect("respond");
+    let responder = spawn Responder { body: body };
+    scope within 200ms {
+        let _ = responder.write();
+    } handle failure {
+        match failure {
+            .Deadline { .. } => {}
+            .Fault { message } => panic(message),
+        }
+    };
+    responder.ping().expect("response producer finished");
+    client.close();
+    stop(responder);
+    stopped(responder);
+    server.close();
+}
+
+fn main() {
+    check_response();
+    let listener = net.listen("127.0.0.1:0").expect("listen");
+    let connection = net.connect(f"127.0.0.1:{listener.local_port()}").expect("connect");
+    let peer = listener.accept().expect("accept");
+    let (input, output) = connection.split();
+    let writer = spawn Writer { output: output.clone() };
+    scope {
+        let first = fork fill(output);
+        // A byte from the large write proves the other endpoint holds the gate.
+        assert(peer.recv().expect("receive").is_some());
+        scope within 100ms {
+            let _ = writer.write();
+        } handle failure {
+            match failure {
+                .Deadline { .. } => {}
+                .Fault { message } => panic(message),
+            }
+        };
+        writer.ping().expect("expired handler finished");
+        peer.close();
+        let _ = await first;
+    };
+    stop(writer);
+    stopped(writer);
+    input.close();
+}

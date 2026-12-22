@@ -383,6 +383,11 @@ fn spawn_child(
         static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         #[cfg(target_os = "macos")]
         let _spawn_guard = SPAWN_LOCK.lock_or_recover();
+        // Setup, flushing and the spawn lock can all consume the remaining budget.
+        if crate::request_deadline::RequestDeadline::io_cap().expired() {
+            crate::file_io::set_file_io_error(context, &std::io::ErrorKind::TimedOut.into());
+            return std::ptr::null_mut();
+        }
         command.spawn()
     };
     match spawned {

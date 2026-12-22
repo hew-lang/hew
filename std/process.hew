@@ -416,6 +416,7 @@ fn stdio_mode(stdio: Stdio) -> i32 {
 const IO_ERROR_KIND_NOT_FOUND: i64 = 1;
 
 const IO_ERROR_KIND_PERMISSION_DENIED: i64 = 2;
+const IO_ERROR_KIND_TIMED_OUT: i64 = 4;
 
 fn last_process_error(default_message: string) -> ProcessError {
     unsafe {
@@ -431,6 +432,8 @@ fn last_process_error(default_message: string) -> ProcessError {
             ProcessError.NotFound(detail)
         } else if kind == IO_ERROR_KIND_PERMISSION_DENIED {
             ProcessError.PermissionDenied(detail)
+        } else if kind == IO_ERROR_KIND_TIMED_OUT {
+            ProcessError.TimedOut(0ns)
         } else {
             ProcessError.LaunchFailed(detail)
         }

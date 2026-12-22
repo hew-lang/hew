@@ -363,3 +363,38 @@ fn a_deadline_is_a_value_but_a_pipe_producer_crash_still_faults() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn ambient_expiry_prevents_process_launch_and_bounds_cloned_socket_writes() {
+    support::require_codegen();
+    let dir = tempdir();
+    for (source, expected) in [
+        (
+            include_str!("transport_reads/expired_process.hew"),
+            "refused\n",
+        ),
+        (
+            include_str!("transport_reads/backpressure.hew"),
+            "response expired\nexpired\n",
+        ),
+    ] {
+        fs::write(dir.path().join("handler.hew"), source).unwrap();
+        for opt in ["0", "2"] {
+            let build = bounded_hew_command(
+                ["build", "handler.hew", "--opt-level", opt, "-o", "handler"],
+                dir.path(),
+                "build deadline handler",
+            );
+            assert_success(&build, "build deadline handler");
+            let mut command = Command::new(dir.path().join("handler"));
+            command
+                .current_dir(dir.path())
+                .env("HEW_DETERMINISTIC", "schedule=fifo");
+            let output = run_bounded_command(command, "deadline handler");
+            assert_success(&output, "deadline handler");
+            assert_eq!(output.stdout, expected.as_bytes());
+            assert!(!dir.path().join("marker").exists());
+        }
+    }
+}

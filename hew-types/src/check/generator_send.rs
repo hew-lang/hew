@@ -143,6 +143,12 @@ impl Checker {
         }
     }
 
+    pub(super) fn push_generator_cursors(&mut self, cursors: Vec<(Ty, IndirectCallCandidates)>) {
+        if let Some(scan) = &mut self.generator_frame {
+            scan.cursors.extend(cursors);
+        }
+    }
+
     pub(super) fn generator_cursor_depth(&self) -> usize {
         self.generator_frame
             .as_ref()

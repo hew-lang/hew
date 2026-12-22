@@ -2279,7 +2279,6 @@ impl Checker {
                     let place = self.expr_place(&expr.0);
                     let loan = self.reads_affine_loan(&expr.0, &expr.1);
                     self.record_scrutinee_take(expr, &scrutinee_ty, loan);
-                    self.enter_generator_cursor(&expr.1);
                     failures.push(self.env.ownership_snapshot());
                     self.bind_scrutinee_pattern(pattern, &scrutinee_ty, false, place, loan);
                     // Record the pattern resolution so HIR lowering consumes the
@@ -2287,6 +2286,7 @@ impl Checker {
                     self.record_arm_resolution(&pattern.0, &pattern.1, &scrutinee_ty);
                     self.record_pattern_value_sources(pattern, &scrutinee_ty, expr);
                     self.record_pattern_discard_cleanups(pattern, &scrutinee_ty, expr, loan);
+                    self.enter_generator_pattern_discards(pattern, &scrutinee_ty, expr, loan);
                     self.record_refutable_pattern_mismatch_cleanups(
                         pattern,
                         &scrutinee_ty,

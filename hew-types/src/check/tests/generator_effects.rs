@@ -270,20 +270,31 @@ fn generator_send_tracks_match_and_if_let_wildcard_scrutinees() {
         #[resource] type Local { r: Rc<i64>; }
         impl Local { fn close(consume self) {} }
         type P { r: Rc<i64>; n: i64; }
+        fn eat(consume r: Local) -> i64 { r.r.get() }
         fn mk() -> Local { Local { r: Rc.new(1) } }
+        fn mk_opt_res(n: i64) -> Option<Local> {
+            if n > 0 { .Some(Local { r: Rc.new(n) }) } else { .None }
+        }
         fn mk_opt() -> Option<Rc<i64>> { .Some(Rc.new(1)) }
     ";
     for (body, rejects) in [
-        // Wildcard in match arm keeps the scrutinee alive across yield.
+        // Wildcard in match arm keeps the unbound scrutinee part alive across yield.
         ("match (mk(), 5) { (_, n) => { yield n; } }", true),
         // Match in expression position has the same scrutinee lifetime.
         (
             "let v = match (mk(), 5) { (_, n) => { yield n; n } }; let _ = v;",
             true,
         ),
-        // Wildcard in if-let keeps the scrutinee alive across yield.
+        // Taken place with wildcard in match keeps the unbound part alive across yield.
+        ("let p = (mk(), 5); match p { (_, n) => { yield n; } }", true),
+        // Record wildcard (`..`) in match keeps unbound fields alive across yield.
+        (
+            "match (P { r: Rc.new(1), n: 2 }) { P { n, .. } => { yield n; } }",
+            true,
+        ),
+        // Wildcard in if-let keeps the unbound payload alive across yield.
         ("if let .Some(_) = mk_opt() { yield 1; }", true),
-        // Expression-position if-let with else holds scrutinee in then, not else.
+        // Expression-position if-let with else holds unbound payload in then, not else.
         (
             "let v = if let .Some(_) = mk_opt() { yield 1; 1 } else { 2 }; let _ = v;",
             true,
@@ -292,8 +303,35 @@ fn generator_send_tracks_match_and_if_let_wildcard_scrutinees() {
             "let v = if let .Some(_) = mk_opt() { 1 } else { yield 1; 2 }; let _ = v;",
             false,
         ),
-        // While-let keeps scrutinee alive across yield in the loop body.
+        // While-let wildcard keeps unbound payload alive across yield.
         ("while let .Some(_) = mk_opt() { yield 1; break; }", true),
+        // Bound payload consumed before yield is accepted across match, if-let, while-let and place scrutinees.
+        (
+            "match mk_opt_res(3) { .Some(r) => { let n = eat(r); yield n; } .None => {} }",
+            false,
+        ),
+        (
+            "if let .Some(r) = mk_opt_res(3) { let n = eat(r); yield n; }",
+            false,
+        ),
+        (
+            "var i = 2; while let .Some(r) = mk_opt_res(i) { let n = eat(r); yield n; i -= 1; }",
+            false,
+        ),
+        (
+            "let o = mk_opt_res(3); match o { .Some(r) => { let n = eat(r); yield n; } .None => {} } yield 1;",
+            false,
+        ),
+        // Payload-free .None arm holds nothing across yield.
+        (
+            "match mk_opt_res(0) { .Some(r) => { let _ = eat(r); } .None => { yield 5; } }",
+            false,
+        ),
+        // Bound payload NOT consumed before yield is still rejected via live-binding tracking.
+        (
+            "match mk_opt_res(3) { .Some(r) => { yield 1; let _ = eat(r); } .None => {} }",
+            true,
+        ),
         // Completed match releases scrutinee before a subsequent yield.
         (
             "match mk_opt() { .Some(_) => {}, .None => {} } yield 1;",

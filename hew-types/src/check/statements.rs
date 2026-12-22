@@ -2486,7 +2486,6 @@ impl Checker {
         let ownership_entry = self.env.ownership_snapshot();
         let mut fall_through = ownership_entry.clone();
         let mut arm_exits = Vec::with_capacity(arms.len());
-        let held = self.enter_generator_cursor(&scrutinee.1);
         for arm in arms {
             self.env.push_scope();
             self.env.restore_ownership(&fall_through);
@@ -2511,7 +2510,9 @@ impl Checker {
                 let pattern_entry = fall_through.clone();
                 let selected_pattern = self.env.ownership_snapshot();
                 self.env.restore_ownership(&fall_through);
+                let guard_held = self.enter_generator_cursor(&scrutinee.1);
                 let guard_ty = self.check_against(guard, gs, &Ty::Bool);
+                self.exit_generator_cursor_if(guard_held);
                 guard_diverges = Self::arm_skips_join(&guard_ty);
                 if guard_diverges {
                     self.env.restore_ownership(&fall_through);
@@ -2522,15 +2523,20 @@ impl Checker {
                 }
             }
 
+            let cursors = self.generator_cursor_depth();
+            self.enter_generator_pattern_discards(
+                &arm.pattern,
+                scrutinee_ty,
+                scrutinee,
+                scrutinee_loan,
+            );
             let arm_ty = self.synthesize(&arm.body.0, &arm.body.1);
+            self.truncate_generator_cursors(cursors);
             arm_exits.push(BranchArmExit {
                 ownership: self.env.ownership_snapshot(),
                 diverges: guard_diverges || Self::arm_skips_join(&arm_ty),
             });
             self.pop_scope_with_cleanup();
-        }
-        if held {
-            self.exit_generator_cursor();
         }
         self.join_branch_ownership(&ownership_entry, &arm_exits, span);
 

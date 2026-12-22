@@ -89,7 +89,7 @@ jobs:
         uses: ./.github/actions/setup-llvm
 
       - name: Install ShellCheck
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: shellcheck@${{ env.SHELLCHECK_VERSION }}
 
@@ -149,7 +149,7 @@ jobs:
           exit "$status"
 
       - name: Install ShellCheck
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: shellcheck@${{ env.SHELLCHECK_VERSION }}
 

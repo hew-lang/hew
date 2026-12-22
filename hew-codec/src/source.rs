@@ -1,10 +1,12 @@
 //! The decode half of the event ABI.
 
+use core::fmt::{self, Write as _};
+
 use base64::Engine as _;
 
 use crate::formats::parse;
 use crate::table::{Member, Table};
-use crate::value::{duplicate_key, Value};
+use crate::value::{duplicate_key, Label, Value};
 use crate::{DecodeError, Format};
 
 /// Hands a parsed document to a decode walk one pull at a time, tracking the
@@ -22,10 +24,29 @@ pub struct Source<'t> {
     reject_unknown_fields: bool,
     stack: Vec<Frame<'t>>,
     staged: Option<Value>,
-    path: Vec<String>,
-    /// The most recently staged sequence element or map key, rendered, for
+    path: Vec<Segment<'t>>,
+    /// The most recently staged sequence element or map key, for
     /// [`Source::duplicate`].
-    last: String,
+    last: Label,
+}
+
+/// One step of the path. Only an error renders it, so a clean decode never
+/// formats a path.
+#[derive(Debug)]
+enum Segment<'t> {
+    Member(&'t str),
+    Index(usize),
+    Key(Label),
+}
+
+impl fmt::Display for Segment<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Member(name) => write!(formatter, ".{name}"),
+            Self::Index(index) => write!(formatter, "[{index}]"),
+            Self::Key(label) => write!(formatter, "[{label}]"),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -53,7 +74,7 @@ enum Frame<'t> {
 #[derive(Debug)]
 enum MapState {
     Idle,
-    Key { value: Value, segment: String },
+    Key { value: Value, label: Label },
     Value,
 }
 
@@ -104,7 +125,7 @@ impl<'t> Source<'t> {
             stack: Vec::new(),
             staged: Some(value),
             path: Vec::new(),
-            last: String::new(),
+            last: Label::Kind(""),
         }
     }
 
@@ -120,7 +141,11 @@ impl<'t> Source<'t> {
     /// `.Variant`; empty at the root.
     #[must_use]
     pub fn path(&self) -> String {
-        self.path.concat()
+        let mut path = String::new();
+        for segment in &self.path {
+            write!(path, "{segment}").expect("writing to a string cannot fail");
+        }
+        path
     }
 
     fn take(&mut self) -> Value {
@@ -151,10 +176,10 @@ impl<'t> Source<'t> {
                 }
             }
             Some(Frame::Map { state, .. }) => match core::mem::replace(state, MapState::Idle) {
-                MapState::Key { value, segment } => {
+                MapState::Key { value, label } => {
                     *state = MapState::Value;
                     self.staged = Some(value);
-                    self.path.push(segment);
+                    self.path.push(Segment::Key(label));
                 }
                 MapState::Value => {
                     self.path.pop();
@@ -396,8 +421,8 @@ impl<'t> Source<'t> {
             panic!("hew-codec: `seq_next` outside a sequence or before its element was read");
         };
         if let Some(item) = items.next() {
-            self.last = item.render_key();
-            let segment = format!("[{index}]");
+            self.last = Label::new(&item);
+            let segment = Segment::Index(*index);
             *index += 1;
             *open = true;
             self.staged = Some(item);
@@ -431,7 +456,7 @@ impl<'t> Source<'t> {
                             }
                         }
                         other => {
-                            self.path.push(format!("[{index}]"));
+                            self.path.push(Segment::Index(index));
                             return Err(self.mismatch("[key, value] pair", &other));
                         }
                     }
@@ -475,9 +500,9 @@ impl<'t> Source<'t> {
             panic!("hew-codec: `map_next` outside a map or before its entry was read");
         };
         if let Some((key, value)) = entries.next() {
-            self.last = key.render_key();
-            let segment = format!("[{}]", self.last);
-            *state = MapState::Key { value, segment };
+            let label = Label::new(&key);
+            self.last = label.clone();
+            *state = MapState::Key { value, label };
             self.staged = Some(key);
             Ok(true)
         } else {
@@ -493,7 +518,7 @@ impl<'t> Source<'t> {
     pub fn duplicate(&self) -> DecodeError {
         DecodeError::Duplicate {
             path: self.path(),
-            key: self.last.clone(),
+            key: self.last.to_string(),
         }
     }
 
@@ -560,7 +585,7 @@ impl<'t> Source<'t> {
             return Ok(None);
         };
         *next += 1;
-        let segment = format!(".{}", member.key());
+        let segment = Segment::Member(member.key());
         let value = match values[index].take() {
             Some(value) => value,
             None if member.has(Member::ACCEPT_ABSENT) || member.has(Member::SKIP) => Value::Null,
@@ -614,7 +639,7 @@ impl<'t> Source<'t> {
                     None => key,
                 };
                 self.staged = Some(Value::Bytes(crate::formats::write(Format::Cbor, &unknown)));
-                self.path.push(".<unknown>".into());
+                self.path.push(Segment::Member("<unknown>"));
                 self.stack.push(Frame::Variant { payload: true });
                 return Ok(table.members().len());
             }
@@ -629,7 +654,7 @@ impl<'t> Source<'t> {
         let member = &table.members()[index];
         match (member.has(Member::PAYLOAD), payload) {
             (true, Some(payload)) => {
-                self.path.push(format!(".{}", member.key()));
+                self.path.push(Segment::Member(member.key()));
                 self.staged = Some(payload);
                 self.stack.push(Frame::Variant { payload: true });
             }

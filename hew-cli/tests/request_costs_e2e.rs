@@ -267,7 +267,7 @@ fn json_transform_stays_within_its_budget() {
                 "json_typed",
                 268,
                 RoundBudget {
-                    allocations: [116, 116],
+                    allocations: [63, 63],
                     string_bytes: 0,
                     slots: 0,
                     retains: 1,
@@ -333,7 +333,7 @@ fn frame_relay_stays_within_its_budget() {
             "frame_relay",
             862,
             RoundBudget {
-                allocations: [231, 227],
+                allocations: [195, 191],
                 string_bytes: 0,
                 slots: 0,
                 retains: 7,

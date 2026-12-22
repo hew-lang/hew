@@ -192,7 +192,7 @@ impl LowerCtx<'_> {
                 .and_then(|arguments| {
                     arguments
                         .iter()
-                        .map(ResolvedTy::from_ty)
+                        .map(|argument| self.checked_fact_type(argument))
                         .collect::<Result<Vec<_>, _>>()
                         .ok()
                 })

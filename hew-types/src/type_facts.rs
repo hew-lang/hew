@@ -664,6 +664,54 @@ impl TypeFactContext {
             .collect()
     }
 
+    /// What a trait default's binders mean in the body one impl materializes:
+    /// the receiver, the trait's parameters, and the associated types both
+    /// project to.
+    ///
+    /// # Errors
+    /// Refuses a body without checked binder metadata or a resolved binding.
+    pub fn default_body_bindings(
+        &self,
+        body: crate::DefId,
+        trait_id: crate::DefId,
+        trait_params: &[crate::ParamHead],
+        receiver: &ResolvedTy,
+    ) -> Result<Vec<(crate::ParamHead, ResolvedTy)>, String> {
+        let implemented = self
+            .method_binders
+            .get(&body)
+            .and_then(|binders| binders.implemented_trait.as_ref())
+            .ok_or_else(|| {
+                format!(
+                    "trait default `{}` has no checked implementation",
+                    self.defs.path(body)
+                )
+            })?;
+        let mut parameters = vec![crate::ParamHead::receiver(trait_id)];
+        parameters.extend_from_slice(trait_params);
+        let mut arguments = vec![receiver.clone()];
+        for argument in &implemented.args {
+            arguments.push(ResolvedTy::from_ty(argument).map_err(|error| error.to_string())?);
+        }
+        if arguments.len() != parameters.len() {
+            return Err(format!(
+                "`{}` takes {} type argument(s), its implementation supplies {}",
+                self.defs.path(trait_id),
+                trait_params.len(),
+                implemented.args.len()
+            ));
+        }
+        self.associated_types
+            .binders(&parameters)
+            .into_iter()
+            .map(|parameter| {
+                self.instantiate_member(&ResolvedTy::param(parameter), &parameters, &arguments)
+                    .map(|ty| (parameter, ty))
+                    .map_err(|error| error.to_string())
+            })
+            .collect()
+    }
+
     pub(crate) fn impl_method_arguments(
         &self,
         method: crate::DefId,

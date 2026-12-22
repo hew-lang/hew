@@ -71,6 +71,12 @@
   supervisor clause (`supervisor App() { }`) is kept, and a `///` comment
   inside a function body no longer moves past an operator, method call or
   list item.
+- Trait default methods compile and dispatch correctly for every impl. A
+  default that calls a sibling method works on a generic or specialized
+  receiver, and runs its own trait's method when another trait gives the type
+  one of the same name; it previously ran whichever impl came last. Defaults
+  can use `Self.Item` in signatures, annotations and bodies, along with its
+  declared bounds, and the trait's own type parameters.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A completion call to a local actor makes at most 2 heap allocations end

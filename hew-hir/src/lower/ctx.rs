@@ -41,7 +41,7 @@ impl<'checked> LowerCtx<'checked> {
                 .normalized_program
                 .as_ref()
                 .map(|normalized| normalized.source_origins.as_ref()),
-            default_receivers: Vec::new(),
+            default_bindings: DefaultBindings::default(),
             ids,
             checked_sites: HashMap::new(),
             binding_scopes: Vec::new(),
@@ -65,7 +65,6 @@ impl<'checked> LowerCtx<'checked> {
             // manufacture a second canonical-string namespace here.
             fn_sigs: &tc_output.fn_sigs,
             direct_call_targets: &tc_output.direct_call_targets,
-            impl_method_declaration_ids: &tc_output.impl_method_declaration_ids,
             imported_impl_body_facts: &tc_output.imported_impl_body_facts,
             impl_method_symbol_collisions: impl_method_symbol_collisions(
                 &tc_output.defs,
@@ -276,20 +275,48 @@ impl<'checked> LowerCtx<'checked> {
         None
     }
 
-    /// Materialize a trait default using its declaration-owned receiver binder.
-    pub(super) fn with_default_receiver<T>(
+    /// Materialize a trait default with every binder its trait declares bound
+    /// for this impl. Returns `None` after a diagnostic when the checker
+    /// published no bindings for the body.
+    pub(super) fn with_default_bindings<T>(
         &mut self,
-        trait_id: hew_types::DefId,
+        default: &hew_types::ResolvedTraitDefault,
+        body: hew_types::DefId,
         receiver: &ResolvedTy,
-        f: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        self.default_receivers.push(DefaultReceiver {
-            parameter: hew_types::ParamHead::receiver(trait_id),
-            resolved: receiver.clone(),
-            checker: receiver.to_ty(),
-        });
+        f: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        let bindings = match self.display_facts.context().default_body_bindings(
+            body,
+            default.trait_id,
+            &default.trait_params,
+            receiver,
+        ) {
+            Ok(bindings) => bindings,
+            Err(reason) => {
+                self.diagnostics.push(HirDiagnostic::new(
+                    HirDiagnosticKind::CheckerBoundaryViolation {
+                        name: self.defs.path(body).to_string(),
+                        reason,
+                    },
+                    default.method.span.clone(),
+                    "cannot materialize a trait default without its impl's checked bindings",
+                ));
+                return None;
+            }
+        };
+        let checker = bindings
+            .iter()
+            .map(|(parameter, resolved)| (*parameter, resolved.to_ty()))
+            .collect();
+        let (parameters, resolved) = bindings.into_iter().unzip();
+        let bindings = DefaultBindings {
+            parameters,
+            resolved,
+            checker,
+        };
+        let previous = std::mem::replace(&mut self.default_bindings, bindings);
         let result = f(self);
-        self.default_receivers.pop();
+        self.default_bindings = previous;
         result
     }
 
@@ -310,7 +337,7 @@ impl<'checked> LowerCtx<'checked> {
         self.checked_resolved_type(&self.mk_key(span))
     }
 
-    /// Apply only the active declaration-owned receiver binders to a queried row.
+    /// Apply only the active trait-default binders to a queried row.
     /// Ordinary bodies borrow the checker facts without copying their type spines.
     pub(super) fn checked_expr_type(&self, key: &SpanKey) -> Option<Cow<'checked, Ty>> {
         let mut ty = Cow::Borrowed(self.expr_types.get(key)?);
@@ -318,14 +345,14 @@ impl<'checked> LowerCtx<'checked> {
             let (yields, returns) = ty.as_generator()?;
             ty = Cow::Owned(Ty::generator(yields.clone(), returns.clone()));
         }
-        for receiver in &self.default_receivers {
-            ty = Cow::Owned(ty.substitute_type_param(receiver.parameter, &receiver.checker));
+        if !self.default_bindings.parameters.is_empty() {
+            ty = Cow::Owned(ty.substitute_type_params_parallel(&self.default_bindings.checker));
         }
         Some(ty)
     }
 
     pub(super) fn checked_resolved_type(&self, key: &SpanKey) -> Option<Cow<'checked, ResolvedTy>> {
-        let ty = self.bind_receiver(self.resolved_expr_types.get(key)?);
+        let ty = self.bind_default_type(self.resolved_expr_types.get(key)?);
         if self.generator_views.contains(key) {
             let (yields, returns) = ty.generator_parts()?;
             return Some(Cow::Owned(ResolvedTy::named_builtin(
@@ -342,18 +369,66 @@ impl<'checked> LowerCtx<'checked> {
     ) -> Option<Cow<'checked, ResolvedTy>> {
         self.resolved_annotation_types
             .get(key)
-            .map(|ty| self.bind_receiver(ty))
+            .map(|ty| self.bind_default_type(ty))
     }
 
-    fn bind_receiver(&self, ty: &'checked ResolvedTy) -> Cow<'checked, ResolvedTy> {
-        let mut ty = Cow::Borrowed(ty);
-        for receiver in &self.default_receivers {
-            ty = Cow::Owned(ty.substitute_type_params(
-                &[receiver.parameter],
-                std::slice::from_ref(&receiver.resolved),
-            ));
+    /// Bind the active trait default's binders in a checked type.
+    pub(super) fn bind_default_type<'ty>(&self, ty: &'ty ResolvedTy) -> Cow<'ty, ResolvedTy> {
+        let DefaultBindings {
+            parameters,
+            resolved,
+            ..
+        } = &self.default_bindings;
+        if parameters.is_empty() {
+            Cow::Borrowed(ty)
+        } else {
+            Cow::Owned(ty.substitute_type_params(parameters, resolved))
         }
-        ty
+    }
+
+    pub(super) fn bind_default_types(&self, types: &[ResolvedTy]) -> Vec<ResolvedTy> {
+        types
+            .iter()
+            .map(|ty| self.bind_default_type(ty).into_owned())
+            .collect()
+    }
+
+    /// The checker's rewrite for a method call, its embedded types bound for
+    /// the active trait default.
+    pub(super) fn checked_method_rewrite(&self, key: &SpanKey) -> Option<MethodCallRewrite> {
+        let mut rewrite = self.method_call_rewrites.get(key)?.clone();
+        let bind = |ty: &mut ResolvedTy| *ty = self.bind_default_type(ty).into_owned();
+        match &mut rewrite {
+            MethodCallRewrite::RcIntrinsic { payload_ty: ty, .. }
+            | MethodCallRewrite::GeneratorNext { yield_ty: ty }
+            | MethodCallRewrite::RecordFnFieldCall { field_ty: ty }
+            | MethodCallRewrite::Codec { value_ty: ty, .. } => bind(ty),
+            MethodCallRewrite::BuiltinVecHigherOrder {
+                elem_ty, out_ty, ..
+            } => {
+                bind(elem_ty);
+                bind(out_ty);
+            }
+            MethodCallRewrite::RewriteToFunction { .. }
+            | MethodCallRewrite::RewriteModuleQualifiedToFunction { .. }
+            | MethodCallRewrite::GenericMathIntrinsic { .. }
+            | MethodCallRewrite::VecFrom
+            | MethodCallRewrite::RecordCloneInplace { .. }
+            | MethodCallRewrite::CopyCloneNoop
+            | MethodCallRewrite::BinderStaticCall(_)
+            | MethodCallRewrite::StaticTraitDispatch { .. } => {}
+        }
+        Some(rewrite)
+    }
+
+    /// Convert a type from a checker side table that a body reads at a use
+    /// site, binding the active trait default's binders.
+    pub(super) fn checked_fact_type(
+        &self,
+        ty: &Ty,
+    ) -> Result<ResolvedTy, hew_types::BoundaryError> {
+        let ty = ResolvedTy::from_ty(ty)?;
+        Ok(self.restore_type_declaration_facts(self.bind_default_type(&ty).into_owned()))
     }
 
     /// Read the checker's move-only ownership facts for a user resource argument.

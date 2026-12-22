@@ -578,12 +578,13 @@ fn machine_event_surface_type(machine: &str) -> String {
     format!("{machine}.Event")
 }
 
-/// A declaration-owned receiver and its checker/HIR representations.
-#[derive(Debug)]
-struct DefaultReceiver {
-    parameter: hew_types::ParamHead,
-    resolved: ResolvedTy,
-    checker: Ty,
+/// The binders of the trait default being materialized, bound for its impl.
+/// Empty outside a trait default.
+#[derive(Debug, Default)]
+struct DefaultBindings {
+    parameters: Vec<hew_types::ParamHead>,
+    resolved: Vec<ResolvedTy>,
+    checker: HashMap<hew_types::ParamHead, Ty>,
 }
 
 /// Lazy adapter over the checker's immutable [`hew_types::TypeFactContext`].
@@ -640,8 +641,7 @@ impl<'checked> LazyDisplayFacts<'checked> {
 struct LowerCtx<'checked> {
     /// Authored origins for machine/desugaring-generated spans, if any.
     source_origins: Option<&'checked hew_types::check::SourceSpanOrigins>,
-    /// Receiver binders active while materializing trait default bodies.
-    default_receivers: Vec<DefaultReceiver>,
+    default_bindings: DefaultBindings,
     compile_time_values: &'checked HashMap<SpanKey, hew_types::compile_time::ConstantValue>,
     typed_constants: &'checked HashMap<hew_types::DefId, hew_types::compile_time::TypedConstant>,
     metadata_snapshot: Option<BindingId>,
@@ -691,17 +691,12 @@ struct LowerCtx<'checked> {
     /// Missing facts lower as an explicit unsupported target; HIR never
     /// guesses from the callee spelling.
     direct_call_targets: &'checked HashMap<SpanKey, CallTarget>,
-    /// Checker-owned impl-method declaration identities.  Keys are linker
-    /// presentation strings retained only to locate the already-allocated ID;
-    /// HIR never constructs an ID from a method spelling.
-    impl_method_declaration_ids: &'checked HashMap<String, hew_types::DefId>,
     imported_impl_body_facts:
         &'checked HashMap<hew_types::DefId, hew_types::check::ImportedImplBodyFact>,
     /// Checker declarations whose legacy physical method spelling collides.
     impl_method_symbol_collisions: HashSet<hew_types::DefId>,
     consuming_methods: &'checked HashSet<hew_types::DefId>,
-    /// The symbol each emitted impl body actually got. Separate from
-    /// `impl_method_declaration_ids`, which keeps aliases for skipped methods.
+    /// The symbol each emitted impl body actually got.
     impl_method_body_symbols: HashMap<hew_types::DefId, String>,
     /// Exact pre-lowering proof for impl bodies scheduled to emit.  Unlike
     /// `fn_registry`, this excludes imported methods rejected by the shared

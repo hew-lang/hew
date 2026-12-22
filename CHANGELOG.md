@@ -38,6 +38,11 @@
 
 ### Fixed
 
+- The browser and mobile sandbox stops a program once it has allocated
+  512 MiB for strings and collections, with `allocation budget exhausted`.
+  A program that kept doubling a string could take several gigabytes and
+  bring down the page or app. `allocationBudget` changes the limit.
+
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A completion call to a local actor makes at most 2 heap allocations end

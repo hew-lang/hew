@@ -1,3 +1,4 @@
+import { chargeAllocation } from "../allocation.js";
 import {
   DIRECTORY_OPERATIONS,
   requiresRoot,
@@ -69,6 +70,11 @@ export class ShimFault extends Error {
     super(message);
     this.name = "ShimFault";
   }
+}
+
+function repeated(value: string, count: number): string {
+  chargeAllocation(value.length * count);
+  return value.repeat(count);
 }
 
 function checkedWrite(host: ShimHost, value: string, stderr: boolean): VmValue {
@@ -901,7 +907,7 @@ const UNIT_FAMILIES = {
     return str(original.split(pattern).join(replacement));
   },
   StringRepeat: (_host, args) =>
-    str(text(args, 0).repeat(Math.max(0, index(args, 1)))),
+    str(repeated(text(args, 0), Math.max(0, index(args, 1)))),
   StringGetRange: (host, args, shape) => {
     if (!shape)
       throw new TypeError("string range get requires its Option shape");

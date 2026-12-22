@@ -1,3 +1,4 @@
+import { chargeAllocation, ELEMENT_BYTES, SLOT_BYTES } from "./allocation.js";
 import type { CompiledRegex, JsonValue } from "./types.js";
 import { IndexedString, stringValue } from "./strings.js";
 import { cloneEncoding } from "./v1/encoding-storage.js";
@@ -286,6 +287,7 @@ export function cloneItems(
   copy: (index: number) => VmValue,
   result: VmValue[] = [],
 ): VmValue[] {
+  chargeAllocation(count * ELEMENT_BYTES);
   const start = result.length;
   try {
     for (let index = 0; index < count; index++) result.push(copy(index));
@@ -450,6 +452,7 @@ export function bytesValue(bytes: ArrayLike<number>): VmVector {
 }
 
 export function byteVectorValue(items: VmValue[]): VmVector {
+  chargeAllocation(items.length * SLOT_BYTES);
   return {
     kind: "vector",
     elementType: "u8",
@@ -518,6 +521,8 @@ export function mutableVector(
     (storage.bytes && capacity > 0xffffffff)
   )
     throw new Error("vector capacity overflow");
+  if (capacity > storage.capacity)
+    chargeAllocation((capacity - storage.capacity) * SLOT_BYTES);
   const changed = detached || capacity !== storage.capacity;
   if (changed || appended?.length)
     value.prepareMutation?.(capacity, detached, appended);

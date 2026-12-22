@@ -99,6 +99,27 @@ fn forked_parameter_invocation_constrains_both_spellings() {
 }
 
 #[test]
+fn stored_suspending_callable_can_be_forked_directly_and_via_helper() {
+    for form in [
+        "for call in calls.into_iter() { let t = fork call(); total += await t; }",
+        "for call in calls.into_iter() { let t = fork run(call); total += await t; }",
+    ] {
+        let source = format!(
+            "fn run(consume call: fn[send, suspends]() -> i64) -> i64 {{ call() }} \
+             fn helper(consume calls: Vec<fn[send, suspends]() -> i64>) -> i64 {{ var total = 0; {form} total }} \
+             fn work() -> i64 {{ sleep(1ms); 1 }} \
+             fn main() {{ let xs: Vec<fn[send, suspends]() -> i64> = [work]; println(helper(xs)); }}"
+        );
+        let output = check_source(&source);
+        assert!(
+            output.errors.is_empty(),
+            "stored fn[send, suspends] callables should be forkable ({form}): {:?}",
+            output.errors
+        );
+    }
+}
+
+#[test]
 fn higher_order_storage_bounds_the_implementation_and_keeps_arguments_transparent() {
     let source = r"
         fn invoke(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }

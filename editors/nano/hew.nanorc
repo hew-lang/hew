@@ -73,8 +73,8 @@ color red "\<(simple_one_for_one|race)\>"
 
 # Contextual words
 color green "\<(always|backoff|clone|coalesce|completion|emit|emits|fails|fallback|intensity)\>"
-color green "\<(mailbox|nowait|overflow|parallel|reenter|send|suspends|wired_to|within|block)\>"
-color green "\<(drop_new|drop_old|fail|repeated)\>"
+color green "\<(mailbox|overflow|parallel|reenter|suspends|wired_to|within|block|drop_new|drop_old)\>"
+color green "\<(fail|repeated)\>"
 
 # Types — primitives
 color brightblue "\<(i8|i16|i32|i64|u8|u16|u32|u64|isize|usize)\>"

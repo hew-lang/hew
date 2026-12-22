@@ -537,23 +537,23 @@ impl Error for LookupError {}
 
 /// Error returned when `Node.publish` cannot bind a name.
 #[open]
-pub enum RegisterError {
+pub enum PublishError {
     /// The name is empty or contains a NUL character.
     InvalidName;
     /// The actor has ended, so the name would answer nothing.
     Dead;
 }
 
-impl Display for RegisterError {
+impl Display for PublishError {
     fn fmt(self) -> string {
         match self {
-            RegisterError.InvalidName => "InvalidName: an actor name must be non-empty and contain no NUL",
-            RegisterError.Dead => "Dead: the actor has ended",
+            PublishError.InvalidName => "InvalidName: an actor name must be non-empty and contain no NUL",
+            PublishError.Dead => "Dead: the actor has ended",
         }
     }
 }
 
-impl Error for RegisterError {}
+impl Error for PublishError {}
 
 /// Identity and region of the admitted peer requesting a publication.
 pub type PeerInfo {

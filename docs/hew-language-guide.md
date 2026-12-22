@@ -6965,7 +6965,8 @@ fn main() {
 Choose `.Cluster` to admit every authenticated cluster member. Use a
 predicate such as `.Filter(|peer| peer.region == "eu")` to restrict access.
 The publisher runs the predicate at lookup. Its type is
-`fn[nowait, send](PeerInfo) -> bool`. Every capture must be `Send`, and
+`fn[nowait, send](PeerInfo) -> bool`, where `PeerInfo` has fields
+`id: NodeId` and `region: string` (`""` when admission metadata is absent). Every capture must be `Send`, and
 the predicate cannot wait or declare a failure. Do any waiting
 before publishing and capture the result. If a predicate traps or exceeds
 its budget, the lookup receives `LookupError.NotFound`. The publisher records
@@ -6983,8 +6984,8 @@ once the provider signals that the publication is ready.
 
 Publishing works before `Node.start`. The node advertises existing cluster
 publications when it starts. Empty names and names containing NUL return
-`RegisterError.InvalidName`. Publishing an actor that has ended returns
-`RegisterError.Dead`. Use an actor or interface as the type argument to
+`PublishError.InvalidName`. Publishing an actor that has ended returns
+`PublishError.Dead`. Use an actor or interface as the type argument to
 `Node.lookup<A>(name)`. If you publish a local `Counter` that implements
 `Reader`, callers can look it up as either `Counter` or `Reader`. A
 `Reader` handle exposes only the interface methods. Different
@@ -6993,9 +6994,13 @@ specializations of a generic actor are different types.
 Keep the publication in scope while clients need access. Closing it or
 leaving its scope revokes the handles it granted. Later calls through those
 handles return `ActorError.Dead`. The original actor and independent grants
-stay usable. Publishing a replacement changes future lookups while existing
-handles keep addressing their original actor until their publication closes
-or the actor ends. An actor that ends withdraws its names.
+stay usable. Publishing the same name again for the same actor and non-filtered
+visibility (`.Local` or `.Cluster`) keeps independent leases and selects the
+newest entry, so closing one duplicate lease leaves the name available until
+the last lease closes. Publishing a replacement actor, a different visibility
+or a `.Filter(...)` predicate changes future lookups while existing handles
+keep addressing their original actor until their publication closes or the
+actor ends. An actor that ends withdraws its names.
 
 Remote monitors deliver one typed notification through `#[on(down)]`. A
 monitor lasts as long as its `MonitorRef`, so keep the reference for as long

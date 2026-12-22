@@ -69,9 +69,9 @@ fn node_publish_rejects_location() {
     );
 }
 
-/// `Node::publish` reports a refused registration as a typed error.
+/// `Node::publish` reports a refused publication as a typed error.
 #[test]
-fn node_publish_returns_a_register_result() {
+fn node_publish_returns_a_publish_result() {
     let output = common::typecheck(
         r#"actor Worker {
     let n: i32;
@@ -80,14 +80,14 @@ fn node_publish_returns_a_register_result() {
 
 fn main() {
     let pid = spawn Worker { n: 0 };
-    let registered: Result<Publication<Worker>, RegisterError> = Node.publish("worker", pid, visibility: .Local);
+    let registered: Result<Publication<Worker>, PublishError> = Node.publish("worker", pid, visibility: .Local);
     registered.expect("worker").close();
 }
 "#,
     );
     assert!(
         output.errors.is_empty(),
-        "Node::publish should return Result<Publication<Worker>, RegisterError>; got: {:#?}",
+        "Node::publish should return Result<Publication<Worker>, PublishError>; got: {:#?}",
         output.errors
     );
 }

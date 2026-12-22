@@ -4219,3 +4219,12 @@ fn main() {
     assert_eq!(rejection["category"], "native_only", "{rejection}");
     assert_eq!(rejection["capability"], "hew_dns_resolve", "{rejection}");
 }
+
+#[test]
+fn first_ok_carries_vector_actor_and_callable_payloads() {
+    let trace = execute(include_str!(
+        "../../tests/core-acceptance/cases/first-ok-payloads.hew"
+    ));
+    assert_eq!(stdout(&trace), "vec:ALPHA,BETA\nactor:42\ncallable:42\n");
+    assert_eq!(exit_code(&trace), 0);
+}

@@ -241,7 +241,7 @@ pub(crate) fn builtin_named_kind(kind: BuiltinType) -> Option<BuiltinNamedType> 
         | BuiltinType::SendError
         | BuiltinType::NodeError
         | BuiltinType::LookupError
-        | BuiltinType::RegisterError
+        | BuiltinType::PublishError
         | BuiltinType::LinkError
         | BuiltinType::MonitorRef
         | BuiltinType::Iterator

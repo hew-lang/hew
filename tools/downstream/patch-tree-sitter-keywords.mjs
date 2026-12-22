@@ -14,7 +14,7 @@
  * Supported categories:
  *   primitive_types, wire_attributes, overflow_kinds,
  *   restart_permanence, supervisor_strategies, duration_suffixes,
- *   assignment_operators, boolean_literals
+ *   assignment_operators, boolean_literals, callable_qualifiers
  *
  * Usage: node tools/downstream/patch-tree-sitter-keywords.mjs [GRAMMAR_PATH]
  *
@@ -66,6 +66,7 @@ const categoryKeywords = {
   duration_suffixes: model.durationSuffixes,
   assignment_operators: model.operators.assignment,
   boolean_literals: model.logical,
+  callable_qualifiers: model.callableQualifiers,
 };
 
 // -- Patch logic -----------------------------------------------------------

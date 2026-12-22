@@ -2739,7 +2739,7 @@ fn main() {}"#,
                 | BuiltinType::CrashKind
                 | BuiltinType::SendError
                 | BuiltinType::LookupError
-                | BuiltinType::RegisterError
+                | BuiltinType::PublishError
                 | BuiltinType::LinkError
                 | BuiltinType::I8
                 | BuiltinType::I16

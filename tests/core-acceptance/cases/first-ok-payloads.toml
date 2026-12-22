@@ -1,0 +1,11 @@
+[[case]]
+id = "first-ok-payloads"
+intent = "std.concurrency.first_ok carries vector, actor-handle and sendable callable results across its internal pipe without losing ownership or identity."
+source = "cases/first-ok-payloads.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "vec:ALPHA,BETA\nactor:42\ncallable:42\n"
+exit = 0

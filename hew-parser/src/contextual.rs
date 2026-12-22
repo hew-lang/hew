@@ -115,13 +115,13 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
         word: "drop_new",
         callable_qualifier: false,
         position: ContextualPosition::Constant,
-        description: "Overflow policy: discard incoming work and return MessageLost",
+        description: "Overflow policy: discard incoming submission and report Delivery.Discarded",
     },
     ContextualWord {
         word: "drop_old",
         callable_qualifier: false,
         position: ContextualPosition::Constant,
-        description: "Overflow policy: evict queued work and return MessageLost",
+        description: "Overflow policy: evict oldest non-obligated queued submission and accept the new one",
     },
     ContextualWord {
         word: "emit",
@@ -246,7 +246,7 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
     ContextualWord {
         word: "nowait",
         callable_qualifier: true,
-        position: ContextualPosition::Anywhere,
+        position: ContextualPosition::Structural,
         description: "Non-waiting callable qualifier inside a written function type.",
     },
     ContextualWord {
@@ -294,7 +294,7 @@ pub const CONTEXTUAL_WORDS: &[ContextualWord] = &[
     ContextualWord {
         word: "send",
         callable_qualifier: true,
-        position: ContextualPosition::Anywhere,
+        position: ContextualPosition::Structural,
         description: "Sendable callable qualifier inside a written function type.",
     },
     ContextualWord {

@@ -23,7 +23,11 @@ const counters = [
   "actors.turns_total",
   "heap.allocated_total",
   "heap.freed_total",
+  "collection.retains_total",
   "collection.detaches_total",
+  "collection.copied_elements_total",
+  "collection.copied_bytes_total",
+  "collection.traversed_slots_total",
   "string.copied_bytes_total",
 ];
 const gauges = [
@@ -40,7 +44,11 @@ const gauges = [
 export class RuntimeObservation {
   readonly hot: boolean;
   private turns = 0n;
+  private retains = 0n;
   private detaches = 0n;
+  private copiedElements = 0n;
+  private copiedBytes = 0n;
+  private traversedSlots = 0n;
   private stringBytes = 0n;
   private readonly counts = new WeakMap<Mailbox, Map<Loss, bigint>>();
   private readonly retired = new Map<Mailbox["layout"], bigint>();
@@ -66,8 +74,20 @@ export class RuntimeObservation {
     if (this.hot) this.stringBytes += BigInt(bytes);
   }
 
-  collectionDetached(): void {
-    if (this.hot) this.detaches++;
+  collectionRetained(): void {
+    if (this.hot) this.retains++;
+  }
+
+  collectionTraversed(slots: number): void {
+    if (this.hot) this.traversedSlots += BigInt(slots);
+  }
+
+  collectionDetached(elements = 0, width = 0n, slots = elements): void {
+    if (!this.hot) return;
+    this.detaches++;
+    this.copiedElements += BigInt(elements);
+    this.copiedBytes += BigInt(elements) * width;
+    this.collectionTraversed(slots);
   }
 
   record(actor: Mailbox, loss: Loss, count = 1): void {
@@ -100,7 +120,13 @@ export class RuntimeObservation {
     if (this.hot) {
       if (name === "actors.turns_total") return this.turns;
       if (name === "string.copied_bytes_total") return this.stringBytes;
+      if (name === "collection.retains_total") return this.retains;
       if (name === "collection.detaches_total") return this.detaches;
+      if (name === "collection.copied_elements_total")
+        return this.copiedElements;
+      if (name === "collection.copied_bytes_total") return this.copiedBytes;
+      if (name === "collection.traversed_slots_total")
+        return this.traversedSlots;
       if (name === "heap.allocated_total") return this.measure().allocated;
       if (name === "heap.freed_total") return this.measure().freed;
     }

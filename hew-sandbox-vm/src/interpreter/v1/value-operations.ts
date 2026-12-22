@@ -329,6 +329,13 @@ function publishTable(
       throw error;
     }
     old.owners--;
+    result.observation = old.observation;
+    result.observation?.counters.collectionDetached(
+      result.entries.size,
+      result.observation.width,
+      // A shared clear stages a fresh empty table without scanning slots.
+      staged === old || staged.entries.size > 0 ? result.capacity : 0,
+    );
     staged = result;
   }
   if (detached) {
@@ -340,7 +347,7 @@ function publishTable(
     old.tombstones = staged.tombstones;
   }
   receiver.storage.retained = undefined;
-  if (old !== staged) receiver.storageChanged?.(detached);
+  if (old !== staged) receiver.storageChanged?.();
   return receiver.storage;
 }
 
@@ -601,6 +608,7 @@ export function* collectionOperation(
     for (const { slot, key, value } of occupiedSlots(
       table,
       Number(position.value),
+      table.observation?.counters,
     )) {
       const next = integer(
         BigInt(position.value < 0n ? slot - table.capacity - 1 : slot + 1),

@@ -1,0 +1,21 @@
+fn update(initial: i64, values: Vec<i64>, index: i64, expected: i64, remaining: i64, fails_here: bool) {
+    let original_len = values.len();
+    var a = [initial];
+    var b = [values];
+    let failed = scope {
+        a[0] += b[index].pop();
+        false
+    } handle _ { true };
+    assert(failed == fails_here);
+    assert(a[0] == expected);
+    assert(b[0].len() == remaining);
+    assert(values.len() == original_len);
+}
+
+fn main() {
+    update(10, [2], 0, 12, 0, false);
+    update(10, [], 0, 10, 0, true);
+    update(10, [2], 1, 10, 1, true);
+    update(9223372036854775807, [1], 0, 9223372036854775807, 0, true);
+    println("nested updates verified");
+}

@@ -1,0 +1,11 @@
+[[case]]
+id = "indexed-nested-compound"
+intent = "An indexed pop inside compound addition restores both collections on bounds and empty faults and preserves the pop on overflow."
+source = "cases/indexed-nested-compound.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "nested updates verified\n"
+exit = 0

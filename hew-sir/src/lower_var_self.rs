@@ -255,7 +255,12 @@ impl Builder<'_, '_> {
         // path holds, outlive the call; they are not call temporaries.
         match &seat {
             ReceiverSeat::Opened(owner) => outside.extend(owner.siblings()),
-            ReceiverSeat::Element(writeback) => outside.extend(writeback.held()),
+            ReceiverSeat::Element(writeback) => {
+                outside.extend(writeback.held());
+                if staged {
+                    outside.insert(self.slot_recovery.last().expect("staged element").0);
+                }
+            }
             _ => {}
         }
         let value = if owns_receiver {
@@ -332,7 +337,11 @@ impl Builder<'_, '_> {
         let shape = self.service.require_aggregate_shape(&dual_return_ty)?;
         let fields =
             self.emit_destructure_value(result, &dual_return_ty, shape, provenance.clone())?;
-        let staged_original = self.slot_recovery.take();
+        let staged_original = if staged && matches!(seat, ReceiverSeat::Element(_)) {
+            self.slot_recovery.pop()
+        } else {
+            None
+        };
         self.publish_receiver(seat, fields[1].id, provenance)?;
         if let Some((original, _)) = staged_original {
             if self.owned_live.contains_key(&original) {
@@ -428,7 +437,7 @@ impl Builder<'_, '_> {
                 self.acquire_indexed_receiver(path, arguments, loans, provenance)?;
             if staged {
                 // Machine transitions alone keep their old value on failure.
-                self.slot_recovery = Some((value, writeback.clone()));
+                self.slot_recovery.push((value, writeback.clone()));
                 let copy = self.emit_typed(
                     provenance.clone(),
                     receiver_ty,

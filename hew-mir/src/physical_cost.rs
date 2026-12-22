@@ -197,6 +197,7 @@ pub(crate) fn project_cost_report(
     let glue = build_glue(module, inventory)?;
     let names = display_names(module);
     let waiting = waiting_callables(checked);
+    let adapters = borrowing_adapters(module);
 
     let mut report = PhysicalCostReport::default();
 
@@ -211,7 +212,8 @@ pub(crate) fn project_cost_report(
             .map(|entry| entry.text.clone())
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| function.name.clone());
-        let artificial = display.is_some_and(|entry| entry.artificial)
+        let artificial = adapters.contains(&function.callable)
+            || display.is_some_and(|entry| entry.artificial)
             || is_artificial_callable(module, function.callable);
         let generic_args = callable_generic_args(module, function.callable);
 
@@ -1338,14 +1340,6 @@ impl FunctionCostCtx<'_> {
                             format!("{name} submission (may wait for mailbox room)"),
                         )
                     }
-                    ActorOperation::StreamStart { actor, message, .. } => {
-                        let target = actor_handler_display(self.module, *actor, *message);
-                        (
-                            CostAction::ActorStreamStart,
-                            Some(target.clone()),
-                            format!("{target} stream start"),
-                        )
-                    }
                     ActorOperation::AwaitStopped(..) => {
                         (CostAction::ActorLifecycleWait, None, "await stopped".into())
                     }
@@ -1790,11 +1784,14 @@ impl FunctionCostCtx<'_> {
             | RuntimeCallFamily::BytesPush
             | RuntimeCallFamily::BytesSet
             | RuntimeCallFamily::BytesPop
-            | RuntimeCallFamily::BytesClear
             | RuntimeCallFamily::BytesAppend
             | RuntimeCallFamily::StringAppend
             | RuntimeCallFamily::StringPush
-            | RuntimeCallFamily::StringClear
+            | RuntimeCallFamily::StringAppendLiteral
+            | RuntimeCallFamily::StringAppendI64
+            | RuntimeCallFamily::StringAppendU64
+            | RuntimeCallFamily::StringAppendF64
+            | RuntimeCallFamily::StringAppendBool
             | RuntimeCallFamily::HashMapInsertLayout
             | RuntimeCallFamily::HashMapRemoveLayout
             | RuntimeCallFamily::HashMapClearLayout
@@ -2493,6 +2490,19 @@ fn is_all_leaves_absent(
         .is_some_and(|&state| state == LeafContents::Absent)
 }
 
+// Taking a function value leaves a borrowing adapter at the declared
+// entry. The direct body contains the authored operations.
+fn borrowing_adapters(module: &SemModule) -> BTreeSet<CallableId> {
+    module
+        .callables
+        .iter()
+        .filter_map(|callable| match callable.instance {
+            CallableInstance::DirectBody { entry } => Some(entry),
+            _ => None,
+        })
+        .collect()
+}
+
 fn is_artificial_callable(module: &SemModule, id: CallableId) -> bool {
     let Some(callable) = module.callable(id) else {
         return true;
@@ -2500,7 +2510,6 @@ fn is_artificial_callable(module: &SemModule, id: CallableId) -> bool {
     matches!(
         callable.instance,
         CallableInstance::EntryAdapter
-            | CallableInstance::DirectBody { .. }
             | CallableInstance::ActorInterceptEntry { .. }
             | CallableInstance::ActorSupervisorIntercept { .. }
             | CallableInstance::ActorConstruction { .. }
@@ -2517,13 +2526,15 @@ fn callable_generic_args(module: &SemModule, id: CallableId) -> Vec<String> {
     let Some(callable) = module.callable(id) else {
         return Vec::new();
     };
-    match &callable.instance {
-        CallableInstance::Generic(key) => key
-            .type_args
-            .iter()
-            .map(|ty| ty.user_facing().to_string())
-            .collect(),
-        CallableInstance::ActorMember { type_args } => type_args
+    let source = match callable.instance {
+        CallableInstance::DirectBody { entry } => module.callable(entry),
+        _ => Some(callable),
+    };
+    match source.map(|header| &header.instance) {
+        Some(
+            CallableInstance::Generic(hew_sir::SirInstanceKey { type_args, .. })
+            | CallableInstance::ActorMember { type_args },
+        ) => type_args
             .iter()
             .map(|ty| ty.user_facing().to_string())
             .collect(),
@@ -2579,5 +2590,41 @@ fn resource_close_name(
         ResourceRelease::Generator => "Generator.close".into(),
         ResourceRelease::Stream => "Stream.close".into(),
         ResourceRelease::Sink => "Sink.close".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cost_projection_preserves_direct_body_sites_and_real_stream_waits() {
+        let module = super::super::tests::lower_source(include_str!(
+            "../../hew-cli/tests/fixtures/show_costs_collections.hew"
+        ));
+        let (direct, entry) = module
+            .callables
+            .iter()
+            .find_map(|c| match c.instance {
+                CallableInstance::DirectBody { entry } => Some((c.id, entry)),
+                _ => None,
+            })
+            .expect("taking keep<string> needs a borrowing adapter");
+        let plan = super::super::PhysicalPlan::new(hew_sir::check_module(&module).unwrap());
+        let events = plan.cost_report().unwrap().events;
+        assert!(events.iter().any(|e| e.callable == direct
+            && !e.generated
+            && e.generic_args == ["string"]
+            && e.action == CostAction::Retain));
+        assert!(events
+            .iter()
+            .filter(|e| e.callable == entry)
+            .all(|e| e.generated));
+        let waits: Vec<_> = events
+            .iter()
+            .filter(|e| e.category == CostCategory::Wait)
+            .map(|e| &e.action)
+            .collect();
+        assert_eq!(waits, [&CostAction::StreamSend, &CostAction::StreamRecv]);
     }
 }

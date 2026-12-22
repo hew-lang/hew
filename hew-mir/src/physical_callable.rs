@@ -619,12 +619,12 @@ impl FunctionLowerer<'_> {
     pub(super) fn lower_dyn_call(
         &self,
         call: &SemTerminator,
+        nonwaiting_application: bool,
     ) -> Result<PhysicalTerminator, PhysicalError> {
         let SemTerminator::DynCall {
             receiver,
             slot,
             method,
-            effect,
             signature,
             args,
             result,
@@ -637,8 +637,7 @@ impl FunctionLowerer<'_> {
         };
         let (receiver, access) = self.dyn_receiver(receiver)?;
         Ok(PhysicalTerminator::DynCall {
-            nonwaiting_application: *effect == hew_types::check::SlotEffect::Plain
-                && signature.has_transparent_callback(),
+            nonwaiting_application,
             is_resumable: self.resumable_methods.contains(method),
             receiver,
             access,
@@ -1063,6 +1062,7 @@ mod carrier_proptests {
             structural_glue: Vec::new(),
             releases: ReleaseEffects::default(),
             type_facts: BTreeMap::new(),
+            nonwaiting: BTreeMap::new(),
             callables: Vec::new(),
             functions: Vec::new(),
             entry_callable: None,

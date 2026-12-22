@@ -1864,6 +1864,22 @@ impl Builder<'_, '_> {
                     return Err("prelowered argument differs from its parameter type".into());
                 }
                 if expected.passing == SemParamPassing::Consume {
+                    // An inferred owning operator can take a chain prefix,
+                    // but a displaced slot still needs its owner on failure.
+                    let value = if self
+                        .slot_recovery
+                        .last()
+                        .is_some_and(|(leaf, _)| *leaf == value)
+                    {
+                        self.emit(
+                            arg,
+                            SemOpKind::CopyValue {
+                                source: Operand { value },
+                            },
+                        )?
+                    } else {
+                        value
+                    };
                     Operand {
                         value: self.transfer_consuming_value(arg, value)?,
                     }

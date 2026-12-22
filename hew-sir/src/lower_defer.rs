@@ -920,7 +920,7 @@ impl Builder<'_, '_> {
 
     fn lower_fault_exit(&mut self) -> Result<(), SirLoweringError> {
         let saved = self.control_state();
-        if let Some((leaf, writeback)) = self.slot_recovery.take() {
+        while let Some((leaf, writeback)) = self.slot_recovery.pop() {
             self.recover_indexed_path(writeback, leaf)?;
         }
         self.drain = super::Drain::FaultPending;

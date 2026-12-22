@@ -127,6 +127,18 @@ impl Builder<'_, '_> {
         }
     }
 
+    fn with_slot_recovery<T>(
+        &mut self,
+        leaf: ValueId,
+        writeback: &Writeback,
+        lower: impl FnOnce(&mut Self) -> Result<T, SirLoweringError>,
+    ) -> Result<T, SirLoweringError> {
+        self.slot_recovery.push((leaf, writeback.clone()));
+        let result = lower(self);
+        self.slot_recovery.pop();
+        result
+    }
+
     pub(super) fn acquire_indexed_path(
         &mut self,
         path: WritablePath,
@@ -154,9 +166,9 @@ impl Builder<'_, '_> {
         for step in path.steps {
             // A failing open has not extracted anything. Refill just its
             // ancestors with the input receiver that the failure preserves.
-            self.slot_recovery = Some((container, writeback.clone()));
-            let (leaf, frame) = self.open_index(step, container, provenance)?;
-            self.slot_recovery = None;
+            let (leaf, frame) = self.with_slot_recovery(container, &writeback, |builder| {
+                builder.open_index(step, container, provenance)
+            })?;
             writeback.frames.push(frame);
             container = leaf;
         }
@@ -251,21 +263,24 @@ impl Builder<'_, '_> {
                 args.push((2, key));
             }
             args.push((args.len(), updated));
-            if frame.refill == RuntimeCallFamily::BytesSet {
-                self.slot_recovery = Some((frame.container, writeback.clone()));
-            }
-            replacement = self
-                .lower_runtime_operation_with(
-                    &frame.operation,
-                    frame.refill,
-                    (&[], &[]),
-                    false,
-                    &args,
-                )?
-                .ok_or(SirLoweringError::from(
-                    "refill did not return the updated receiver",
-                ))?;
-            self.slot_recovery = None;
+            let refill = |builder: &mut Self| {
+                builder
+                    .lower_runtime_operation_with(
+                        &frame.operation,
+                        frame.refill,
+                        (&[], &[]),
+                        false,
+                        &args,
+                    )?
+                    .ok_or(SirLoweringError::from(
+                        "refill did not return the updated receiver",
+                    ))
+            };
+            replacement = if frame.refill == RuntimeCallFamily::BytesSet {
+                self.with_slot_recovery(frame.container, &writeback, refill)?
+            } else {
+                refill(self)?
+            };
         }
         self.publish_writable(writeback.root, replacement, provenance)
     }
@@ -381,9 +396,9 @@ impl Builder<'_, '_> {
         let ty = self.ty(&target.ty);
         let (displaced, writeback, replacement) = if Self::independent_operand(value, root, seat) {
             let (old, writeback) = self.acquire_indexed_path(path, &provenance)?;
-            self.slot_recovery = Some((old, writeback.clone()));
-            let replacement = self.compound_result(target, operator, old, value)?;
-            self.slot_recovery = None;
+            let replacement = self.with_slot_recovery(old, &writeback, |builder| {
+                builder.compound_result(target, operator, old, value)
+            })?;
             (old, writeback, replacement)
         } else {
             self.service.require_type_facts(&ty)?;
@@ -397,19 +412,19 @@ impl Builder<'_, '_> {
                 // A copyable operand can be snapshotted even if the RHS
                 // replaces its entire collection or removes the entry.
                 let (old, writeback) = self.acquire_indexed_path(path.clone(), &provenance)?;
-                self.slot_recovery = Some((old, writeback.clone()));
                 let left = if self.owned_live.contains_key(&old) {
-                    self.emit_typed(
-                        provenance.clone(),
-                        &ty,
-                        SemOpKind::CopyValue {
-                            source: Operand { value: old },
-                        },
-                    )?
+                    self.with_slot_recovery(old, &writeback, |builder| {
+                        builder.emit_typed(
+                            provenance.clone(),
+                            &ty,
+                            SemOpKind::CopyValue {
+                                source: Operand { value: old },
+                            },
+                        )
+                    })?
                 } else {
                     old
                 };
-                self.slot_recovery = None;
                 self.recover_indexed_path(writeback, old)?;
                 left
             };
@@ -435,8 +450,8 @@ impl Builder<'_, '_> {
     ) -> Result<ValueId, SirLoweringError> {
         let ty = self.ty(&target.ty);
         let replacement = if let Some(dispatch) = operator.dispatch {
-            // The operator borrows the displaced owner. Keep it for fault
-            // recovery and release it only after publishing the replacement.
+            // The displaced owner stays available for fault recovery even
+            // when inference gives the operator an owning parameter.
             self.lower_arithmetic_call(target, dispatch, target, Some(left), value, &[])?
         } else {
             let lhs = Operand { value: left };

@@ -852,3 +852,80 @@ fn dependent_document_refresh_updates_cached_cost_report() {
         report.events
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn cost_inlays_show_authored_detaches_retains_and_only_real_stream_waits() {
+    use tower_lsp_server::ls_types::{
+        DidChangeConfigurationParams, DidOpenTextDocumentParams, InitializeParams, InlayHintLabel,
+        InlayHintParams, TextDocumentIdentifier, TextDocumentItem,
+    };
+
+    let source = include_str!("../../../../hew-cli/tests/fixtures/show_costs_collections.hew");
+    let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
+    let server = service.inner();
+    server
+        .initialize(InitializeParams::default())
+        .await
+        .unwrap();
+    server
+        .did_change_configuration(DidChangeConfigurationParams {
+            settings: serde_json::json!({ "hew": { "inlayHints": { "costs": true } } }),
+        })
+        .await;
+    let uri = Url::parse("untitled:collections.hew").unwrap();
+    server
+        .did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "hew".into(),
+                version: 1,
+                text: source.into(),
+            },
+        })
+        .await;
+    let hints = server
+        .inlay_hint(InlayHintParams {
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            text_document: TextDocumentIdentifier { uri },
+            range: Range::new(Position::new(0, 0), Position::new(100, 0)),
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let labels: Vec<_> = hints
+        .iter()
+        .filter_map(|hint| match &hint.label {
+            InlayHintLabel::String(label) => Some((hint.position.line, label.as_str())),
+            InlayHintLabel::LabelParts(_) => None,
+        })
+        .collect();
+    let line = |needle: &str| {
+        u32::try_from(source.lines().position(|s| s.contains(needle)).unwrap()).unwrap()
+    };
+    for (statement, label) in [
+        ("let original", "[copy label: retain string]"),
+        ("label +=", "[copy label: possible detach on shared string]"),
+        ("let copied", "[copy words: retain Vec<string>]"),
+        (
+            "next[0] +=",
+            "[copy next: possible detach on shared [string; 1]]",
+        ),
+        ("reader.recv", "[wait: stream recv]"),
+    ] {
+        assert!(labels.contains(&(line(statement), label)), "{labels:?}");
+    }
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|(_, s)| s.starts_with("[wait:"))
+            .count(),
+        2,
+        "{labels:?}"
+    );
+    assert!(
+        !labels
+            .iter()
+            .any(|(row, s)| *row == line("data.clear") && s.starts_with("[copy")),
+        "{labels:?}"
+    );
+}

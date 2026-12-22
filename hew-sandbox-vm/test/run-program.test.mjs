@@ -2839,3 +2839,26 @@ fn main() {
   assert.equal(trace.result, "ok");
   assert.equal(trace.final_state.stdout.join(""), "expired\n7\n");
 });
+
+test("observing a shared Vec write reports the copied payload", async () => {
+  const source = `
+import std.observe;
+fn main() {
+    var items: Vec<i64> = Vec.new();
+    items.push(1);
+    items.push(2);
+    let snapshot = items;
+    items.push(3);
+    assert(snapshot.len() == 2 && items.len() == 3);
+    assert(observe.read("collection.retains_total").expect("retains") > 0);
+    println(observe.read("collection.copied_elements_total").expect("elements"));
+    println(observe.read("collection.copied_bytes_total").expect("bytes"));
+    println(observe.read("collection.traversed_slots_total").expect("slots"));
+}
+`;
+  const result = await runProgram(source, "", undefined, {
+    env: { HEW_OBSERVE: "hot" },
+  });
+  assert.equal(result.status, "ok", JSON.stringify(result));
+  assert.equal(result.stdout, "2\n16\n2\n");
+});

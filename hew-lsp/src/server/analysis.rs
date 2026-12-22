@@ -1898,8 +1898,8 @@ pub(super) mod tests {
         let sig = surface_sighelp(&doc, source, "ln.accept");
         assert!(
             sig.iter()
-                .any(|s| s.contains("accept()") && s.contains("Connection")),
-            "signature help should label accept() -> Connection, got: {sig:?}",
+                .any(|s| s.contains("accept(timeout: duration)") && s.contains("Connection")),
+            "signature help should include the accept deadline and connection type, got: {sig:?}",
         );
         let completions = surface_completions(&doc, source, "ln.accept");
         for expected in ["accept", "close"] {

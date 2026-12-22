@@ -1,5 +1,6 @@
 //! Signature help analysis: determine the active function call and parameter at a cursor position.
 
+use hew_types::check::scope::Resolution;
 use hew_types::check::FnSig;
 use hew_types::TypeCheckOutput;
 
@@ -155,13 +156,29 @@ pub fn build_signature_help(
 fn find_call_sig(context: &CallContext, tc: &TypeCheckOutput) -> Option<FnSig> {
     let (start, end) = (context.callee_start, context.callee_end);
     let resolved = crate::identity::resolved_callee(tc, start, end);
-    resolved
+    let mut sig = resolved
         .and_then(|resolution| crate::identity::declaration_signature(tc, resolution))
         .cloned()
         .or_else(|| find_receiver_method_sig(context, tc))
         .or_else(|| {
             crate::identity::lexical_signature(tc, resolved, &context.callee, start).cloned()
-        })
+        })?;
+    // Like the checker, append the operation option only at the call site.
+    let offload = match resolved {
+        Some(Resolution::Def(id) | Resolution::Member(id)) => {
+            tc.extern_contracts.is_offload(tc.defs.callable(id))
+        }
+        _ => false,
+    };
+    if (sig.io_timeout || offload) && !sig.param_names.iter().any(|name| name == "timeout") {
+        sig.param_names.push("timeout".into());
+        sig.params
+            .push(hew_parser::ast::CallableParameter::borrowed(
+                hew_types::Ty::Duration,
+            ));
+        sig.param_defaults.push(None);
+    }
+    Some(sig)
 }
 
 enum OpenDelimiter {
@@ -767,6 +784,37 @@ mod tests {
             .iter()
             .map(|param| &signature.label[param.label_start as usize..param.label_end as usize])
             .collect()
+    }
+
+    #[test]
+    fn implicit_timeout_is_offered_once_and_selects_the_duration_parameter() {
+        let source = "read(path: \"file\", timeout: 1s)";
+        let mut tc = make_tc_with_fn("read", vec!["path"], vec![Ty::String], Ty::Unit);
+        let offset = source.find("timeout").unwrap();
+        assert!(named_argument_completions(source, &tc, offset).is_empty());
+        tc.fn_sigs.values_mut().next().unwrap().io_timeout = true;
+        let items = named_argument_completions(source, &tc, offset);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].insert_text.as_deref(), Some("timeout: "));
+        let help = build_signature_help(source, &tc, offset + 9).unwrap();
+        assert_eq!(
+            parameter_labels(&help),
+            ["path: string", "timeout: duration"]
+        );
+        assert_eq!(help.active_parameter, Some(1));
+        let supplied = "read(timeout: 1s, ";
+        assert!(!named_argument_completions(supplied, &tc, supplied.len())
+            .iter()
+            .any(|item| item.label == "timeout:"));
+    }
+
+    #[test]
+    fn offloaded_extern_offers_timeout_at_the_call_site() {
+        let source = r#"extern "C" { #[offload] fn slow(n: i64) -> i64; }
+            fn main() { unsafe { let _ = slow(1, timeout: 1s); } }"#;
+        let tc = check(source);
+        let help = build_signature_help(source, &tc, source.find("timeout").unwrap()).unwrap();
+        assert_eq!(parameter_labels(&help), ["n: i64", "timeout: duration"]);
     }
 
     #[test]

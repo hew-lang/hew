@@ -50,7 +50,10 @@ export class ManagedLayouts {
   private seen?: WeakMap<object, bigint>;
   private allocated = 0n;
 
-  enableCounters(): void {
+  private counters?: import("./observe.js").RuntimeObservation;
+
+  enableCounters(counters?: import("./observe.js").RuntimeObservation): void {
+    this.counters = counters;
     this.seen = new WeakMap();
   }
 
@@ -452,6 +455,16 @@ export class ManagedLayouts {
           if (value.kind !== "vector")
             throw new Error("managed sequence has no backing");
           const storage = value.storage ?? vectorStorage(value);
+          if (
+            this.counters &&
+            !storage.bytes &&
+            !storage.observation &&
+            row.kind === "vector"
+          )
+            storage.observation = {
+              counters: this.counters,
+              width: this.width(row.element),
+            };
           if (storage.capacity)
             allocation(storage, this.width(row.element, storage.capacity), () =>
               slots(storage, [row.element], () => {
@@ -487,6 +500,11 @@ export class ManagedLayouts {
           const key = row.kind === "map" ? row.key : row.element;
           const slot =
             this.width(key) + (row.kind === "map" ? this.width(row.value) : 0n);
+          if (this.counters && !value.storage.observation)
+            value.storage.observation = {
+              counters: this.counters,
+              width: slot,
+            };
           if (capacity)
             allocation(value.storage, checked(slot * BigInt(capacity)), () =>
               slots(

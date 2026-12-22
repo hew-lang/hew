@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { RuntimeObservation } from "../dist/interpreter/v1/observe.js";
 import { resolveRuntime } from "../dist/interpreter/v1/shims.js";
 import { collectionOperation } from "../dist/interpreter/v1/value-operations.js";
 import { INITIAL_CAPACITY } from "../dist/interpreter/v1/hash-policy.generated.js";
@@ -644,4 +645,45 @@ test("map extraction waits for the probe and refill makes no callbacks", () => {
   // owns only the original key and the now vacant table.
   assert.deepEqual(releaseMap(map), []);
   assert.deepEqual(releaseVector(value), [int(2)]);
+});
+
+test("hot observation counts actual retains, copies and cursor visits", () => {
+  const layouts = new ManagedLayouts([
+    { id: 0, slot_bytes: "8", kind: "scalar" },
+    { id: 1, slot_bytes: "8", kind: "vector", element: 0 },
+    { id: 2, slot_bytes: "8", kind: "map", key: 0, value: 0 },
+  ]);
+  const observe = (setting) =>
+    new RuntimeObservation(
+      setting,
+      { queueDepth: 0, runnableActors: () => 0 },
+      () => layouts.measure([]),
+      new Map(),
+    );
+  const hot = observe("hot");
+  const cold = observe("0");
+  layouts.enableCounters(hot);
+  const list = vector([int(1), int(2)]);
+  layouts.produced({ value: list, type: 1 });
+  const map = collection("Map", "New", []);
+  collection("Map", "Insert", [map, int(0), int(1)]);
+  layouts.produced({ value: map, type: 2 });
+  mutableVector(cloneValue(list));
+  collection("Map", "Insert", [cloneValue(map), int(1), int(2)]);
+  const cursor = collection("Map", "CursorNext", [map, int(0)]);
+  collection("Map", "CursorNext", [map, cursor.payload[0].fields[0]]);
+  for (const [key, expected] of Object.entries({
+    retains_total: 2n,
+    detaches_total: 2n,
+    copied_elements_total: 3n,
+    copied_bytes_total: 32n,
+    traversed_slots_total: 2n + 2n * BigInt(map.storage.capacity),
+  })) {
+    const name = "collection." + key;
+    assert.equal(hot.read(name), expected, name);
+    assert.ok(hot.series().split("\n").includes(name));
+    assert.ok(hot.scrape().includes(`\ncollection_${key} ${expected}\n`));
+    assert.equal(cold.read(name), -1n);
+    assert.ok(!cold.scrape().includes("collection_" + key));
+  }
 });

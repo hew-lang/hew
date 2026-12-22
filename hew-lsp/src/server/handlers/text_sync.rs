@@ -224,7 +224,7 @@ pub(crate) async fn did_open(server: &HewLanguageServer, params: DidOpenTextDocu
     record_open_text(server, &document.uri, &document.text, document.version);
     let _analysis = server.analysis_jobs.lock().await;
     server.suspend_context_source(&document.uri);
-    server.reanalyze(&document.uri, &document.text);
+    server.reanalyze(&document.uri, &document.text, false);
 }
 
 pub(crate) async fn did_change(server: &HewLanguageServer, params: DidChangeTextDocumentParams) {
@@ -235,7 +235,7 @@ pub(crate) async fn did_change(server: &HewLanguageServer, params: DidChangeText
             existing.cost_report = None;
         }
         let _analysis = server.analysis_jobs.lock().await;
-        server.reanalyze(&document.uri, &change.text);
+        server.reanalyze(&document.uri, &change.text, false);
     }
 }
 
@@ -247,11 +247,7 @@ pub(crate) async fn did_change_configuration(
         server
             .cost_inlay_hints
             .store(enabled, std::sync::atomic::Ordering::Relaxed);
-        let refresh = server
-            .inlay_hint_refresh_supported
-            .read()
-            .is_ok_and(|supported| *supported);
-        if refresh {
+        if server.supports_inlay_refresh() {
             let _ = server.client.inlay_hint_refresh().await;
         }
     }
@@ -310,6 +306,10 @@ pub(crate) async fn did_close(server: &HewLanguageServer, params: DidCloseTextDo
                 &server.extra_pkg_paths,
             )
         };
+    let refresh_hints = server.supports_inlay_refresh()
+        && published
+            .iter()
+            .any(|(uri, _)| server.documents.contains_key(uri));
     for (updated_uri, diagnostics) in
         super::super::with_test_diagnostics(published, &server.test_diagnostics)
     {
@@ -319,7 +319,11 @@ pub(crate) async fn did_close(server: &HewLanguageServer, params: DidCloseTextDo
             .await;
     }
     drop(analysis);
-    server.refresh_pull_diagnostics().await;
+    tokio::join!(server.refresh_pull_diagnostics(), async {
+        if refresh_hints {
+            let _ = server.client.inlay_hint_refresh().await;
+        }
+    });
 }
 
 #[cfg(test)]

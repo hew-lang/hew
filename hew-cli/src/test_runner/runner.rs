@@ -159,7 +159,7 @@ pub struct TestResult {
 }
 
 /// Summary of a full test run.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct TestSummary {
     /// Individual test results.
     pub results: Vec<TestResult>,

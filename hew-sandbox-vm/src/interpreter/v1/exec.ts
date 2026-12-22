@@ -1137,7 +1137,7 @@ class ExecutorV1 {
         payload,
       }),
     };
-    if (this.host.observe.hot) this.managed.enableCounters();
+    if (this.host.observe.hot) this.managed.enableCounters(this.host.observe);
     // `entry` is present: admission refused the package otherwise.
     this.root = {
       id: "actor:root",
@@ -1508,9 +1508,8 @@ class ExecutorV1 {
         value.kind === "string" ||
         value.kind === "map"
       )
-        value.storageChanged = (detached = false) => {
+        value.storageChanged = () => {
           this.managed.produced({ value, type });
-          if (detached) this.host.observe.collectionDetached();
         };
     }
     if (

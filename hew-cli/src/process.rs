@@ -450,6 +450,22 @@ impl BoundedChild {
         }
     }
 
+    /// Watch replacement must also stop a program that handles or ignores
+    /// termination signals. Keep the runner alive to remove its own build.
+    #[cfg(any(unix, windows))]
+    fn watch_replacement(
+        &mut self,
+        marker: Option<&Path>,
+    ) -> Result<Option<ChildWaitOutcome>, String> {
+        if marker.is_some_and(|path| !path.exists()) {
+            self.terminate_process_group()?;
+            // Child caches the status after the group cleanup reaps it.
+            let status = self.child.wait().map_err(|error| error.to_string())?;
+            return Ok(Some(ChildWaitOutcome::Exited(status)));
+        }
+        Ok(None)
+    }
+
     /// Wait for an interactive run as the program itself would end, however
     /// long its shutdown takes. Every request is passed on and the program
     /// decides what it means, as it would without a runner: a Hew program
@@ -472,7 +488,11 @@ impl BoundedChild {
         let pid = self.child.id().cast_signed();
         let isolated = self.isolated_group;
         let mut stopping = false;
+        let marker = std::env::var_os(crate::watch::RUN_MARKER).map(std::path::PathBuf::from);
         loop {
+            if let Some(end) = self.watch_replacement(marker.as_deref())? {
+                return Ok(end);
+            }
             let requests = signals.take();
             pass_on(requests, pid, isolated)?;
             stopping |= requests.termination().is_some();
@@ -520,7 +540,11 @@ impl BoundedChild {
         timeout: Option<Duration>,
     ) -> Result<ChildWaitOutcome, String> {
         let started = Instant::now();
+        let marker = std::env::var_os(crate::watch::RUN_MARKER).map(std::path::PathBuf::from);
         loop {
+            if let Some(end) = self.watch_replacement(marker.as_deref())? {
+                return Ok(end);
+            }
             // The program has these events too; they are not pending for the
             // runner.
             CONSOLE_INTERRUPTS.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -878,6 +902,7 @@ fn run_interactive(
     inherit_group: bool,
     report: Option<Duration>,
 ) -> Result<ChildWaitOutcome, String> {
+    command.env_remove(crate::watch::RUN_MARKER);
     #[cfg(unix)]
     {
         // Only a terminal's foreground group hears the terminal itself; any

@@ -290,7 +290,7 @@ test('live: true reads host wall clock, draws chunked Web Crypto CSPRNG, and mar
   assert.equal(g1.call('clock_time_get', 99, 0n, 0), 28);
   assert.equal(g1.call('clock_res_get', 99, 0), 28);
 
-  // Realtime poll_oneoff absolute timer under live: true advances clock to its deadline.
+  // A live absolute timer fires virtually without changing the host clock.
   g1.call('clock_time_get', 0, 0n, 0);
   const rtBefore = g1.view.getBigUint64(0, true);
   const targetRt = rtBefore + 60_000_000_000n;
@@ -304,7 +304,7 @@ test('live: true reads host wall clock, draws chunked Web Crypto CSPRNG, and mar
   assert.equal(g1.view.getUint32(0, true), 1);
   assert.equal(g1.view.getBigUint64(4096, true), 77n);
   g1.call('clock_time_get', 0, 0n, 0);
-  assert.ok(g1.view.getBigUint64(0, true) >= targetRt, 'live CLOCK_REALTIME reaches absolute timer deadline');
+  assert.ok(g1.view.getBigUint64(0, true) <= BigInt(Date.now()) * 1_000_000n);
 
   // Two fresh live runs get distinct entropy, and >65536 bytes chunks cleanly.
   assert.equal(g1.call('random_get', 0, 70_000), 0);
@@ -804,4 +804,38 @@ test('what a page downloads stays within 10 KB brotli', async () => {
   const { brotliCompressSync } = await import('node:zlib');
   const sources = ['index.js', 'wasi.js', 'worker.js'].map((f) => readFileSync(new URL(`../src/${f}`, import.meta.url)));
   assert.ok(brotliCompressSync(Buffer.concat(sources)).length <= 10 * 1024);
+});
+
+test('a virtual monotonic sleep leaves the live wall clock on host time', () => {
+  const g = guest({ live: true });
+  const sub = 2048;
+  const minute = 60_000_000_000n;
+  g.view.setUint32(sub + 16, 1, true); // CLOCK_MONOTONIC
+  g.view.setBigUint64(sub + 24, minute, true);
+  assert.equal(g.call('poll_oneoff', sub, 4096, 1, 0), 0);
+  assert.equal(g.view.getUint32(0, true), 1);
+  assert.equal(g.call('clock_time_get', 1, 0n, 0), 0);
+  assert.ok(g.view.getBigUint64(0, true) >= minute);
+  const before = BigInt(Date.now());
+  assert.equal(g.call('clock_time_get', 0, 0n, 0), 0);
+  const wall = g.view.getBigUint64(0, true) / 1_000_000n;
+  assert.ok(before <= wall && wall <= BigInt(Date.now()));
+});
+
+test('cancelling a shared browser worker settles every run before startup', { timeout: 2000 }, async () => {
+  let terminations = 0;
+  class BrowserWorker extends EventTarget {
+    postMessage() {}
+    terminate() { terminations++; }
+  }
+  const worker = new BrowserWorker();
+  const first = runInWorker(worker, {});
+  const queued = runInWorker(worker, { live: true, timeLimitMs: 1 });
+  first.cancel();
+  const results = await Promise.all([first.result, queued.result]);
+  assert.deepEqual(results.map(r => r.status), ['cancelled', 'cancelled']);
+  assert.deepEqual(results.map(r => r.replayable), [true, false]);
+  queued.cancel();
+  assert.equal(terminations, 1);
+  await assert.rejects(runInWorker(worker, {}).result, /terminated/);
 });

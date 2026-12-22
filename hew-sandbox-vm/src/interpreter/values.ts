@@ -39,6 +39,10 @@ export interface RcCell {
 /** Only immutable child payloads can be cached. The unique writer
  * invalidates the summary before publishing new slots. */
 export interface CollectionStorage {
+  observation?: {
+    counters: import("./v1/observe.js").RuntimeObservation;
+    width: bigint;
+  };
   owners: number;
   capacity: number;
   retained?: ReadonlyMap<object, bigint>;
@@ -64,7 +68,7 @@ export interface VmVector {
   /** Byte-slice offset into the complete shared byte buffer. */
   offset?: number;
   closed?: boolean;
-  storageChanged?: (detached: boolean) => void;
+  storageChanged?: () => void;
   prepareMutation?: (
     capacity: number,
     detached: boolean,
@@ -83,16 +87,21 @@ export interface VmMap {
   kind: "map";
   storage: MapStorage;
   closed?: boolean;
-  storageChanged?: (detached: boolean) => void;
+  storageChanged?: () => void;
   prepareMutation?: (staged: MapStorage, copiedKey?: VmValue) => void;
 }
 
 /** Scan in native slot order, without sorting on each insertion. */
-export function* occupiedSlots(storage: MapStorage, start = 0) {
+export function* occupiedSlots(
+  storage: MapStorage,
+  start = 0,
+  counters?: import("./v1/observe.js").RuntimeObservation,
+) {
   const reverse = start < 0;
   const first = reverse ? storage.capacity + start : start;
   const step = reverse ? -1 : 1;
   for (let slot = first; slot >= 0 && slot < storage.capacity; slot += step) {
+    counters?.collectionTraversed(1);
     const entry = storage.entries.get(slot);
     if (entry) yield { slot, ...entry };
   }
@@ -388,6 +397,7 @@ export function cloneValue(value: VmValue): VmValue {
     case "map":
       if (value.closed) throw new Error("cannot copy a released map");
       retain(value.storage);
+      value.storage.observation?.counters.collectionRetained();
       return { kind: "map", storage: value.storage };
   }
 }
@@ -457,6 +467,7 @@ export function byteVectorValue(items: VmValue[]): VmVector {
 function cloneVector(value: VmVector): VmVector {
   const storage = vectorStorage(value);
   retain(storage);
+  storage.observation?.counters.collectionRetained();
   return {
     kind: "vector",
     elementType: value.elementType,
@@ -515,7 +526,9 @@ export function mutableVector(
       cloneValue(vectorElement(value, i)!),
     );
     storage.owners--;
-    storage = { bytes: storage.bytes, items, capacity, owners: 1 };
+    const { observation } = storage;
+    observation?.counters.collectionDetached(items.length, observation.width);
+    storage = { bytes: storage.bytes, items, capacity, owners: 1, observation };
     value.storage = storage;
     value.items = items;
     value.offset = 0;
@@ -534,7 +547,7 @@ export function mutableVector(
     value.offset = 0;
   }
   storage.retained = undefined;
-  if (changed) value.storageChanged?.(detached && !storage.bytes);
+  if (changed) value.storageChanged?.();
   return value;
 }
 
@@ -589,8 +602,16 @@ export function clearVector(value: VmVector): VmValue[] {
   if (storage.owners === 1) return mutableVector(value).items.splice(0);
   storage.owners--;
   value.items = [];
-  value.storage = { items: value.items, bytes: false, capacity: 0, owners: 1 };
-  value.storageChanged?.(true);
+  const { observation } = storage;
+  observation?.counters.collectionDetached();
+  value.storage = {
+    items: value.items,
+    bytes: false,
+    capacity: 0,
+    owners: 1,
+    observation,
+  };
+  value.storageChanged?.();
   return [];
 }
 

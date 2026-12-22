@@ -668,6 +668,21 @@ fn main() {
         "second wait must use UTF-16 column after emoji"
     );
 
+    // Adjacent requests must agree on which one owns the boundary hint.
+    let first = wait_hints[0].position;
+    for start in [Position::new(first.line, 0), first] {
+        let hints = server
+            .inlay_hint(InlayHintParams {
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                range: Range::new(start, first),
+            })
+            .await
+            .unwrap()
+            .unwrap_or_default();
+        assert!(hints.iter().all(|hint| hint.position != first));
+    }
+
     // Range filtering: request only up to the first wait.
     let narrow_hints = server
         .inlay_hint(InlayHintParams {

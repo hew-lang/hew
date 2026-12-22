@@ -373,3 +373,41 @@ fn an_interrupt_during_the_compile_removes_the_build() {
     );
     assert_eq!(fixture.leftovers(), Vec::<String>::new());
 }
+
+#[cfg(unix)]
+#[test]
+fn watch_reaps_each_program_and_removes_its_build_before_restarting() {
+    require_codegen();
+    let fixture = Fixture::new();
+    let source = fixture.source("report.hew", REPORT_PID_AND_WAIT);
+    let mut watcher = fixture
+        .hew_run(&source, &["--watch"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start watch");
+    let mut lines = BufReader::new(watcher.stdout.take().unwrap()).lines();
+    let mut next_pid = || lines.next().unwrap().unwrap().parse::<i32>().unwrap();
+    let mut pid = next_pid();
+    for version in 1..=2 {
+        let before = fixture.leftovers();
+        fixture.source(
+            "report.hew",
+            &format!("{REPORT_PID_AND_WAIT}// edit {version}\n"),
+        );
+        let replacement = next_pid();
+        assert!(exited(pid), "program {pid} outlived its replacement");
+        let after = fixture.leftovers();
+        assert_eq!(after.len(), 1);
+        assert!(
+            !before.contains(&after[0]),
+            "old build survived replacement"
+        );
+        pid = replacement;
+    }
+    // SAFETY: this test still owns the unreaped watcher.
+    let sent = unsafe { libc::kill(watcher.id().cast_signed(), libc::SIGTERM) };
+    assert_eq!(sent, 0);
+    watcher.wait().unwrap();
+    assert!(exited(pid));
+    assert!(fixture.leftovers().is_empty());
+}

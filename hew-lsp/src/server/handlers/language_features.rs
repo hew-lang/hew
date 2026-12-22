@@ -486,7 +486,7 @@ fn position_in_range(position: Position, range: tower_lsp_server::ls_types::Rang
     (position.line > range.start.line
         || (position.line == range.start.line && position.character >= range.start.character))
         && (position.line < range.end.line
-            || (position.line == range.end.line && position.character <= range.end.character))
+            || (position.line == range.end.line && position.character < range.end.character))
 }
 
 fn matching_cost_events(

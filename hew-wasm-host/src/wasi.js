@@ -230,9 +230,8 @@ export function createWasi(options = {}) {
 
   let monotonicNs = 0n;
   let realtimeNs = EPOCH_NS;
-  let liveOffsetNs = 0n;
   const currentRealtime = () =>
-    live ? BigInt(Date.now()) * 1_000_000n + liveOffsetNs : realtimeNs;
+    live ? BigInt(Date.now()) * 1_000_000n : realtimeNs;
   const readClock = (id) => {
     if (id === CLOCK_REALTIME) {
       if (live) return currentRealtime();
@@ -773,8 +772,7 @@ export function createWasi(options = {}) {
       }
       if (!anyReady && minDelta !== null) {
         monotonicNs += minDelta;
-        if (live) liveOffsetNs += minDelta;
-        else realtimeNs += minDelta;
+        if (!live) realtimeNs += minDelta;
       }
 
       let emitted = 0;
@@ -783,7 +781,10 @@ export function createWasi(options = {}) {
         let err = OK;
         let avail = 0n;
         if (s.type === SUB_CLOCK) {
-          ready = peekClock(s.clockId) >= s.at;
+          // A virtual wait satisfies the earliest timer even when the
+          // live wall clock has barely moved.
+          ready =
+            (!anyReady && s.delta === minDelta) || peekClock(s.clockId) >= s.at;
         } else {
           ({ ready, err, avail } = fdState(s));
         }

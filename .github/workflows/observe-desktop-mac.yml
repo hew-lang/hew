@@ -1,0 +1,127 @@
+name: Sign Hew Observe for Mac
+
+# hew-lang/hew-app-observe builds the Hew Observe desktop app but holds no Apple
+# credentials, so this signs and notarizes its build with the ones that release.yml
+# uses. The app comes from the draft release observe-desktop-v<version>-unsigned, and
+# only the exact file whose SHA-256 is given is signed. The disk image stays a
+# workflow artifact until someone has started the app from it.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: App version, such as 0.1.5
+        required: true
+      sha256:
+        description: SHA-256 of the unsigned zip
+        required: true
+
+permissions: {}
+
+jobs:
+  sign:
+    name: Sign and notarize
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: write # read the draft release
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Fetch the unsigned app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$SHA256" =~ ^[0-9a-f]{64}$ ]]
+          zip="hew-observe_${VERSION}_macos_unsigned.zip"
+          gh release download "observe-desktop-v${VERSION}-unsigned" --pattern "$zip"
+          echo "$SHA256  $zip" | shasum -a 256 -c -
+          ditto -x -k "$zip" app
+          info="app/Hew Observe.app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$info")" = sh.hew.observe
+          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "$VERSION"
+
+      - name: Import the Developer ID
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/sign.keychain-db"
+          password=$(uuidgen)
+          base64 --decode <<< "$APPLE_CERTIFICATE_P12" > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -t 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$keychain" |
+            awk '/Developer ID Application/ { print $2; exit }')
+          test -n "$identity"
+          echo "IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - name: Sign, notarize and pack
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          key="$RUNNER_TEMP/notary.p8"
+          base64 --decode <<< "$APPLE_API_KEY_P8" > "$key"
+          notarize() {
+            local result
+            result=$(xcrun notarytool submit "$1" --key "$key" --key-id "$APPLE_API_KEY_ID" \
+              --issuer "$APPLE_API_ISSUER_ID" --wait --output-format json)
+            echo "$result"
+            if [ "$(jq -r .status <<< "$result")" != Accepted ]; then
+              xcrun notarytool log "$(jq -r .id <<< "$result")" --key "$key" \
+                --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID"
+              return 1
+            fi
+          }
+
+          app="app/Hew Observe.app"
+          codesign --force --options runtime --timestamp --sign "$IDENTITY" \
+            --entitlements app/Entitlements.plist "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/app.zip"
+          notarize "$RUNNER_TEMP/app.zip"
+          xcrun stapler staple "$app"
+
+          mkdir disk out
+          ditto "$app" "disk/Hew Observe.app"
+          ln -s /Applications disk/Applications
+          image="out/hew-observe_${VERSION}_macos_universal.dmg"
+          hdiutil create -volname "Hew Observe" -srcfolder disk -format UDZO "$image"
+          codesign --timestamp --sign "$IDENTITY" "$image"
+          notarize "$image"
+          xcrun stapler staple "$image"
+          rm "$key"
+
+      - name: Check it as a downloaded app
+        run: |
+          image="out/hew-observe_${VERSION}_macos_universal.dmg"
+          xcrun stapler validate "$image"
+          spctl --assess --type open --context context:primary-signature -vv "$image"
+          hdiutil attach "$image" -nobrowse -mountpoint "$RUNNER_TEMP/image"
+          app="$RUNNER_TEMP/image/Hew Observe.app"
+          spctl --assess --type execute -vv "$app"
+          xcrun stapler validate "$app"
+          codesign -d --entitlements - "$app"
+          lipo "$app/Contents/MacOS/"* -verify_arch arm64 x86_64
+          hdiutil detach "$RUNNER_TEMP/image"
+          (cd out && shasum -a 256 -- *.dmg | tee "hew-observe_${VERSION}_macos_universal.dmg.sha256")
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hew-observe-mac
+          path: out/
+          if-no-files-found: error
+
+      - name: Remove the keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/sign.keychain-db" || true

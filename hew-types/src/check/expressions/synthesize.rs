@@ -1887,7 +1887,7 @@ impl Checker {
             };
         }
 
-        let resolved_obj = self.subst.resolve(&obj_ty);
+        let resolved_obj = self.normalize_for_use(&obj_ty);
         if resolved_obj.named_builtin() == Some(BuiltinType::Children) {
             self.report_error(
                 TypeErrorKind::InvalidOperation,

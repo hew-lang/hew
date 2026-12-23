@@ -359,6 +359,33 @@ impl Checker {
         );
     }
 
+    /// The impl method an implicit call on a concrete receiver runs, with its
+    /// applied signature and impl arguments.
+    fn checked_for_implementation(
+        &mut self,
+        receiver: &Ty,
+        required_trait: crate::DefId,
+        method: &str,
+    ) -> Option<(crate::DefId, crate::FnSig, Vec<Ty>)> {
+        if Self::canonical_primitive_or_builtin_key(receiver).is_some() {
+            let (declaring, signature, arguments) = self
+                .select_primitive_trait_method(receiver, method, Some(required_trait))
+                .ok()??;
+            if declaring != required_trait {
+                return None;
+            }
+            let declaration = signature.impl_method.as_ref()?.declaration;
+            return Some((declaration, signature, arguments));
+        }
+        let super::dispatch_table::MethodSelection::Unique(_, declaration, Some(arguments)) =
+            self.select_trait_method_by_name(receiver, required_trait, method)
+        else {
+            return None;
+        };
+        let signature = self.selected_dot_method_sig(receiver, declaration, Some(&arguments))?;
+        Some((declaration, signature, arguments))
+    }
+
     /// Select an implicit receiver call through the same bound/impl selectors
     /// ordinary method calls use, without manufacturing an AST call site.
     fn checked_for_method(
@@ -395,6 +422,7 @@ impl Checker {
                     &selected,
                 );
                 let (declaring_trait, method) = self.trait_method_ids_of(*declaring, method)?;
+                self.record_trait_dispatch_site(&receiver, bound, method, &[], span);
                 (
                     signature,
                     CallTarget::StaticTraitMethod {
@@ -421,28 +449,8 @@ impl Checker {
                 )
             } else {
                 let (declaration, signature, arguments) =
-                    if Self::canonical_primitive_or_builtin_key(&receiver).is_some() {
-                        let (declaring, signature, arguments) = self
-                            .select_primitive_trait_method(&receiver, method, Some(required_trait))
-                            .ok()??;
-                        if declaring != required_trait {
-                            return None;
-                        }
-                        let declaration = signature.impl_method.as_ref()?.declaration;
-                        (declaration, signature, arguments)
-                    } else {
-                        let super::dispatch_table::MethodSelection::Unique(
-                            _,
-                            declaration,
-                            Some(arguments),
-                        ) = self.select_trait_method_by_name(&receiver, required_trait, method)
-                        else {
-                            return None;
-                        };
-                        let signature =
-                            self.selected_dot_method_sig(&receiver, declaration, Some(&arguments))?;
-                        (declaration, signature, arguments)
-                    };
+                    self.checked_for_implementation(&receiver, required_trait, method)?;
+                self.record_selected_implementation(declaration, arguments.iter().cloned(), span);
                 impl_args = arguments;
                 (
                     signature,

@@ -4381,6 +4381,9 @@ A default method may use what its trait declares of an abstract type: the
 bounds on the trait's own parameters (`trait Holder<K: Clone>`), on an
 associated type (`type Item: Display`) and on `Self` through supertraits. An
 impl whose trait arguments do not meet the parameter bounds is refused.
+Equality needs no declared bound in a default, as in any generic body: each
+impl that inherits a default using `==` or `!=` on an abstract type must supply
+a type with `Eq`, and is refused otherwise.
 
 #### 3.8.3 Trait Bounds
 

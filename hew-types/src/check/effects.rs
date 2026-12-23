@@ -503,6 +503,18 @@ impl Checker {
             SpanKey::in_module(span, self.current_module_idx),
             ty.clone(),
         );
+        self.record_display_site(ty, span);
+    }
+
+    /// Record the `Display.fmt` that rendering a `ty` calls without naming it.
+    pub(super) fn record_display_site(&mut self, ty: &Ty, span: &Span) {
+        let slot = self
+            .lang_trait(crate::LangItem::Display)
+            .and_then(|display| self.trait_method_ids_of(display, "fmt"));
+        if let Some((display, fmt)) = slot {
+            let bound = super::TraitRef::bare(display);
+            self.record_trait_dispatch_site(ty, &bound, fmt, &[], span);
+        }
     }
 
     pub(super) fn record_constructed_effect_body(&mut self, body: &EffectBody) {

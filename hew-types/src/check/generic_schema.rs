@@ -90,19 +90,6 @@ impl AssociatedTypeSchemas {
                     base
                 };
                 let trait_args = substitute_projection_arguments(args, bindings);
-                if let Ty::Named {
-                    head: crate::TypeHead::Param(parameter),
-                    args,
-                } = base
-                {
-                    if args.is_empty() {
-                        if let Some(binder) =
-                            self.binder_for((*parameter, trait_id, associated), &trait_args)
-                        {
-                            return Ty::param(binder);
-                        }
-                    }
-                }
                 Ty::AssocType {
                     base: Box::new(base.clone()),
                     trait_id,
@@ -125,13 +112,18 @@ impl AssociatedTypeSchemas {
         else {
             return projected;
         };
+        let associated = Symbol::intern(assoc_name);
         let Some(binding) = self.implementation(
             base,
             *trait_id,
             (!trait_args.is_empty()).then_some(trait_args),
-            Symbol::intern(assoc_name),
+            associated,
         ) else {
-            return projected;
+            // An impl row can project the impl's own parameter, as in
+            // `type Item = W.Item`, which its body names by a binder.
+            return Checker::bare_param(base)
+                .and_then(|base| self.binder_for((base, *trait_id, associated), trait_args))
+                .map_or(projected, Ty::param);
         };
         if !expanding.insert(projected.clone()) {
             return projected;
@@ -283,7 +275,61 @@ impl Checker {
         }
     }
 
+    /// Mint every binder a generic body needs for the projections it names,
+    /// passes to a callee or inherits through a trait default.
     pub(super) fn prepare_associated_schema_parameters(&mut self) {
+        loop {
+            self.prepare_written_associated_schema_parameters();
+            self.prepare_call_associated_schema_parameters();
+            let projections = self.default_body_projections();
+            if projections.is_empty() {
+                break;
+            }
+            self.intern_associated_schema_projections(projections);
+        }
+    }
+
+    /// The projections of an impl's own parameters that its inherited defaults
+    /// need and that have no binder yet.
+    fn default_body_projections(&self) -> CollectedProjections {
+        let mut projections = CollectedProjections::new();
+        let mut bodies: Vec<_> = self
+            .impl_method_binders
+            .iter()
+            .filter(|(body, _)| self.defs.kind(**body) == crate::DeclarationKind::DefaultImplMethod)
+            .collect();
+        bodies.sort_by_key(|(body, _)| **body);
+        for (_, binders) in bodies {
+            let Some(implemented) = &binders.implemented_trait else {
+                continue;
+            };
+            let Some(info) = self.trait_info(implemented.trait_id) else {
+                continue;
+            };
+            let mut parameters = vec![crate::ParamHead::receiver(implemented.trait_id)];
+            parameters.extend(&info.type_params);
+            let Some(arguments) = std::iter::once(&binders.receiver)
+                .chain(&implemented.args)
+                .map(|ty| super::ResolvedTy::from_ty(ty).ok())
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            let schemas = &self.associated_schema_parameters;
+            for binder in schemas.binders(&parameters) {
+                let bound = schemas.instantiate_member(
+                    &Ty::param(binder),
+                    &parameters,
+                    &arguments,
+                    &self.defs,
+                );
+                self.collect_associated_schema_projections(&bound, &mut projections);
+            }
+        }
+        projections
+    }
+
+    fn prepare_written_associated_schema_parameters(&mut self) {
         // Interning a projection exposes the projections of it, so repeat until
         // a pass finds none.
         loop {
@@ -313,7 +359,6 @@ impl Checker {
             }
             self.intern_associated_schema_projections(projections);
         }
-        self.prepare_call_associated_schema_parameters();
     }
 
     fn prepare_call_associated_schema_parameters(&mut self) {

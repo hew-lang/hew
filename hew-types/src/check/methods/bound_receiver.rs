@@ -97,7 +97,7 @@ impl Checker {
                 .cloned()
                 .collect();
             let Some((applied_sig, selected)) = self.apply_call_over_bounds(
-                self_ty,
+                &self_ty,
                 (name, "bounds"),
                 (declaring_id, trait_sig.clone(), &selected_bounds),
                 (method, &declaring_trait),

@@ -153,6 +153,22 @@ Old spellings and layouts quoted below are history, not current guidance.
   `encode` and `decode` cannot suspend (`E_RUNTIME_HOOK_SUSPENDS`). Fetch
   the data the hook needs before hashing, comparing, formatting, cloning or
   framing.
+- An impl's trait arguments must meet the bounds the trait declares on its
+  parameters: `impl Holder<Plain> for i64` is refused with `E_TRAIT_BOUND`
+  when the trait is `Holder<T: Named>` and `Plain` is not `Named`. Implement
+  the bound for the argument type or remove it from the trait.
+- An impl that inherits a default comparing `Self`, a trait parameter or an
+  associated type with `==` or `!=` must supply a type with `Eq`
+  (`E_NOT_COMPARABLE`). An impl for concrete types is checked where it is
+  written, even when nothing calls the default, and a generic impl at the
+  calls that reach it. Implement `Eq` for the type, or override the default
+  in the impl.
+- A trait default declared `consume self` takes its receiver, so a default that
+  only borrows `self` cannot call it on a type with no copy operation, such as
+  a `#[resource]` (`E_OWN_CONSUME_BORROWED`):
+  `fn both(self) -> i64 { self.rel() + self.rel() }` was accepted when `rel`
+  was such a default. Declare the calling default `consume self` and call it
+  once, or make the called default borrow with `self`.
 - Named regex groups no longer introduce locals. Bind one match object
   with `as` and read groups as its fields: change
   `re"^(?P<x>a*)$" => x` to `re"^(?P<x>a*)$" as m => m.x`, in guards as
@@ -334,6 +350,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- A resource passed to a `consume self` trait default closes when the default
+  returns. It used to close when the caller's binding went out of scope, after
+  the statements that follow the call. Move work that needs the resource open
+  before the call or into the default.
 - The browser and mobile sandbox ends a run with `budget_exhausted` and
   `allocation budget exhausted` once the program has allocated 512 MiB for
   strings, collections and output. The count includes memory the program has

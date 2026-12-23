@@ -98,3 +98,12 @@ leak:hew_runtime::supervisor::tests::make_heap_template
 # WHEN obsolete: if Loom stops using generator or generator releases its root
 # context when the owning OS thread exits, remove this suppression.
 leak:generator::rt::ContextStack>::init_root
+
+# ── Loom reply-slot control (test-only) ───────────────────────────────────
+# This control expects Loom to panic on one modelled thread. Loom 0.7.2 then
+# never unwinds the other threads' coroutine stacks, so the 40 bytes holding
+# the model's closure stay unreachable. Match the control alone, so the models
+# that must pass stay visible to LeakSanitizer.
+# WHEN obsolete: if Loom releases its threads when a model panics, remove this
+# suppression.
+leak:slot_loom_models::emptying_an_unpublished_slot_races_its_sender

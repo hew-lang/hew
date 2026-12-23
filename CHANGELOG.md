@@ -107,6 +107,8 @@
   compiler.
 - `for` accepts an iterator adaptor whose item is its inner iterator's
   (`type Item = I.Item;`).
+- A method that waits, called on a literal as in `21.run()`, is refused in a
+  `#[nowait]` function. It was accepted.
 - A completion call to a local actor makes at most 2 heap allocations end
   to end, as §1.3 of the specification requires: none for a scalar or unit
   reply, and one for a reply wider than 16 bytes or one that owns heap

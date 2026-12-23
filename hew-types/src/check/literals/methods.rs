@@ -633,7 +633,7 @@ impl Checker {
                 type_args,
             } => self.dispatch_typed_method(
                 &call.receiver,
-                receiver,
+                receiver.clone(),
                 &call.name,
                 name_span.as_ref(),
                 type_args.as_deref(),
@@ -642,6 +642,15 @@ impl Checker {
                 &mut false,
             ),
         };
+        // The body recorded this call's effect before its target was known.
+        if self.selected_callable_target(span).is_some() {
+            self.record_invocation_effect(
+                span,
+                Some(receiver),
+                None,
+                format!("{}(...)", call.name),
+            );
+        }
         self.env = env;
         self.call_result_expectations.pop();
         self.literal_inference.methods.checked.clear();

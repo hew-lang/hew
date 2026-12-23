@@ -154,8 +154,9 @@ pub struct HewReplyChannel {
 // SAFETY: every owner releases the channel through its atomic reference count,
 // and the raw pointers it holds are not tied to the creating thread.
 unsafe impl Send for HewReplyChannel {}
-// SAFETY: `ReplySlot` orders its own accesses as its module describes. The request, layout and code fields are written only
-// before the channel is shared. Every other field is an atomic or a lock.
+// SAFETY: `ReplySlot` orders its own accesses as its module describes. The
+// request, layout and code fields are written only before the channel is
+// shared. Every other field is an atomic or a lock.
 unsafe impl Sync for HewReplyChannel {}
 
 impl HewReplyChannel {

@@ -160,11 +160,18 @@ pub(crate) unsafe fn visit_managed_reply(
         }
         // A transfer gate pins publication across this entire graph walk.
         // Ordinary account visits occur before admission or after a frozen walk.
-        let status = if channel.ready.load(Ordering::Acquire) && !channel.value.is_null() {
+        let value = if channel.reply.is_ready() {
+            channel.reply.value()
+        } else {
+            ptr::null_mut()
+        };
+        let status = if value.is_null() {
+            0
+        } else {
             match channel.native_layout.as_ref() {
                 Some(layout) => match slot_bytes(layout) {
-                    Ok(bytes) => match storage(visitor, channel.value, bytes) {
-                        DESCEND => visit_value(layout, channel.value, visitor),
+                    Ok(bytes) => match storage(visitor, value, bytes) {
+                        DESCEND => visit_value(layout, value, visitor),
                         SKIP_DESCENDANTS => 0,
                         failure => failure,
                     },
@@ -172,8 +179,6 @@ pub(crate) unsafe fn visit_managed_reply(
                 },
                 None => UNDESCRIBED,
             }
-        } else {
-            0
         };
         drop(owner);
         if matches!(
@@ -275,15 +280,7 @@ pub unsafe extern "C" fn hew_reply_channel_poll_native(
     }
     // SAFETY: readiness published the matching payload; this is the only take.
     unsafe {
-        if (*channel).value_is_inline {
-            (*channel).value_is_inline = false;
-            if expected_size != 0 {
-                ptr::copy_nonoverlapping(
-                    (*channel).inline_value.as_ptr(),
-                    output.cast::<u8>(),
-                    expected_size,
-                );
-            }
+        if (*channel).reply.take_inline(output, expected_size) {
             return AskError::None as i32;
         }
         let value = take_ready_reply(channel, None);
@@ -362,9 +359,7 @@ pub unsafe extern "C" fn hew_reply_channel_status_native(
         if failure != HEW_REPLY_FAIL_NONE {
             return AskError::SendFailed as i32;
         }
-        if (*channel).value_size != expected_size
-            || (expected_size != 0 && (*channel).value.is_null() && !(*channel).value_is_inline)
-        {
+        if !(*channel).reply.holds(expected_size) {
             return AskError::PayloadSizeMismatch as i32;
         }
         AskError::None as i32
@@ -401,7 +396,7 @@ unsafe fn fail_native_request(channel: *mut HewReplyChannel, failure: i32) {
         return;
     };
     let mut guard = channel_ref.native.lock();
-    if channel_ref.ready.load(Ordering::Acquire)
+    if channel_ref.reply.is_ready()
         || channel_ref.fail_reason.load(Ordering::Acquire) != HEW_REPLY_FAIL_NONE
     {
         return;
@@ -500,7 +495,9 @@ pub unsafe extern "C-unwind" fn hew_actor_ask_submit_native(
 }
 
 /// Cancel observation and detach an already deposited reply for consuming cleanup.
-/// Publication and detachment use one lock, so late replies stay with their producer.
+/// Checked publication shares this lock, so a late checked reply stays with its
+/// producer. A plain sender deposits without the lock: until it publishes, the
+/// slot is still its own, and the final release destroys what it leaves.
 /// # Safety
 /// The channel is null or retained by its unique receiving operation.
 pub(crate) unsafe fn cancel_take_release(channel: *mut HewReplyChannel) -> *mut HewReleaseCursor {
@@ -512,9 +509,7 @@ pub(crate) unsafe fn cancel_take_release(channel: *mut HewReplyChannel) -> *mut 
         let mut guard = (*channel).native.lock();
         (*channel).cancelled.store(true, Ordering::Release);
         let waker = guard.waker.take();
-        (*channel).value_is_inline = false;
-        let value = std::mem::replace(&mut (*channel).value, ptr::null_mut());
-        let size = (*channel).value_size;
+        let (value, size) = (*channel).reply.abandon();
         let start = (*channel).native_reply_release;
         let value_owner =
             std::mem::take(&mut guard.payload_owned).then(|| guard.value_owner.clone());
@@ -617,6 +612,51 @@ mod tests {
             let count = Box::from_raw(value.0);
             value.0 = ptr::null_mut();
             count.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Abandoning a call must not touch a reply its sender is still depositing.
+    /// Whichever side loses, the reply is destroyed exactly once.
+    #[test]
+    fn abandoned_receiver_races_late_publication() {
+        const ITERS: usize = if cfg!(miri) { 8 } else { 500 };
+        let _runtime = crate::runtime_test_guard();
+        for _ in 0..ITERS {
+            for deposits_value in [true, false] {
+                let (_ready, waker) = Readiness::new();
+                let drops = Arc::new(AtomicUsize::new(0));
+                // SAFETY: the receiver and the sender thread each own one
+                // channel reference; `drop_reply` matches the reply type.
+                unsafe {
+                    let channel = hew_reply_channel_new_native(
+                        waker.descriptor(),
+                        Some(drop_reply),
+                        None,
+                        ptr::null(),
+                    );
+                    hew_reply_channel_retain(channel);
+                    let address = channel.expose_provenance();
+                    let sent = drops.clone();
+                    let sender = std::thread::spawn(move || {
+                        let channel = ptr::with_exposed_provenance_mut::<HewReplyChannel>(address);
+                        if deposits_value {
+                            let mut value = reply(&sent);
+                            let _ = hew_reply(
+                                channel,
+                                (&raw mut value).cast(),
+                                std::mem::size_of::<Reply>(),
+                            );
+                        } else {
+                            crate::reply_channel::hew_reply_channel_publish_cancelled(channel);
+                        }
+                    });
+                    crate::reply_channel::withdraw_native_request(channel);
+                    assert!(cancel_take_release(channel).is_null());
+                    hew_reply_channel_free(channel);
+                    sender.join().unwrap();
+                }
+                assert_eq!(drops.load(Ordering::SeqCst), usize::from(deposits_value));
+            }
         }
     }
 

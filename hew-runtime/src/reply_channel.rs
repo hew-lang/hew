@@ -19,8 +19,41 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, AtomicUsize
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+/// The primitives the reply slot is built from; the Loom models compile the
+/// same slot against Loom's.
+mod sync {
+    pub(super) use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Loom's closure-based view of an `UnsafeCell`.
+    pub(super) struct UnsafeCell<T>(std::cell::UnsafeCell<T>);
+
+    impl<T> UnsafeCell<T> {
+        #[inline]
+        pub(super) const fn new(value: T) -> Self {
+            Self(std::cell::UnsafeCell::new(value))
+        }
+
+        #[inline]
+        pub(super) fn with<R>(&self, f: impl FnOnce(*const T) -> R) -> R {
+            f(self.0.get())
+        }
+
+        #[inline]
+        pub(super) fn with_mut<R>(&self, f: impl FnOnce(*mut T) -> R) -> R {
+            f(self.0.get())
+        }
+    }
+}
+
 #[path = "reply_channel_native.rs"]
 pub mod native;
+#[path = "reply_channel_slot.rs"]
+mod slot;
+// Miri cannot run Loom's stack switching.
+#[cfg(all(test, not(miri), not(target_arch = "wasm32")))]
+#[path = "reply_channel_slot_loom.rs"]
+mod slot_loom_models;
+use slot::ReplySlot;
 
 // ── Reply channel ───────────────────────────────────────────────────────
 
@@ -55,22 +88,14 @@ pub type HewReplyDropFn = unsafe extern "C" fn(*mut c_void);
 pub struct HewReplyChannel {
     /// Manual reference count shared by the waiting side and the in-flight reply.
     refs: AtomicUsize,
-    /// Set to `true` once the reply value has been deposited.
-    ready: AtomicBool,
     /// Set to `true` if the waiter has cancelled.
     pub(crate) cancelled: AtomicBool,
     /// Set to `true` by [`hew_reply_channel_retire_orphaned_ask_sender_ref`]
     /// so the waiter can distinguish a mailbox-teardown null from a
     /// legitimate null reply deposited by the handler.
     pub(crate) orphaned: AtomicBool,
-    /// Reply payload (from [`hew_reply`]'s sized-block allocation, owned by the waiter).
-    value: *mut c_void,
-    /// Inline buffer for small plain scalar replies (avoids per-reply malloc/free).
-    inline_value: [u8; 16],
-    /// True when the reply payload is stored in `inline_value` instead of `value`.
-    value_is_inline: bool,
-    /// Size of `value` in bytes.
-    value_size: usize,
+    /// The reply and the flag that publishes it to the receiver.
+    reply: ReplySlot,
     /// Optional typed destructor for the reply payload (`R`'s embedded heap),
     /// run on the delivered-but-never-consumed leg in
     /// [`hew_reply_channel_free`] before `value` is `buf_free`d. `None` (the
@@ -126,11 +151,12 @@ pub struct HewReplyChannel {
     native_code: Option<crate::code_owner::CodeRoot>,
 }
 
-// SAFETY: `HewReplyChannel` is designed for cross-thread use. The atomic
-// `ready` flag provides the release/acquire barrier between writer and
-// reader. Raw pointers are only accessed after the barrier.
+// SAFETY: every owner releases the channel through its atomic reference count,
+// and the raw pointers it holds are not tied to the creating thread.
 unsafe impl Send for HewReplyChannel {}
-// SAFETY: Concurrent access is synchronized through atomics + condvar.
+// SAFETY: `ReplySlot` orders its own accesses as its module describes. The
+// request, layout and code fields are written only before the channel is
+// shared. Every other field is an atomic or a lock.
 unsafe impl Sync for HewReplyChannel {}
 
 impl HewReplyChannel {
@@ -155,7 +181,7 @@ impl HewReplyChannel {
 impl std::fmt::Debug for HewReplyChannel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HewReplyChannel")
-            .field("ready", &self.ready)
+            .field("ready", &self.reply.is_ready())
             .field("cancelled", &self.cancelled)
             .finish_non_exhaustive()
     }
@@ -176,13 +202,9 @@ pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
         &CHANNELS,
         HewReplyChannel {
             refs: AtomicUsize::new(1),
-            ready: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             orphaned: AtomicBool::new(false),
-            value: ptr::null_mut(),
-            inline_value: [0; 16],
-            value_is_inline: false,
-            value_size: 0,
+            reply: ReplySlot::new(),
             reply_drop_fn: Mutex::new(None),
             native_reply_release: None,
             allocation_failed: AtomicBool::new(false),
@@ -219,13 +241,9 @@ fn new_native_channel(
         &CHANNELS,
         HewReplyChannel {
             refs: AtomicUsize::new(1),
-            ready: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             orphaned: AtomicBool::new(false),
-            value: ptr::null_mut(),
-            inline_value: [0; 16],
-            value_is_inline: false,
-            value_size: 0,
+            reply: ReplySlot::new(),
             reply_drop_fn: Mutex::new(drop_reply),
             native_reply_release,
             allocation_failed: AtomicBool::new(false),
@@ -361,8 +379,7 @@ pub unsafe extern "C" fn hew_reply_channel_set_parked_waiter(
 ///
 /// `ch` must be a live reply channel pointer.
 unsafe fn retain_await_cancel(ch: *const HewReplyChannel) -> *mut HewAwaitCancel {
-    // SAFETY: caller guarantees `ch` is live; projecting directly to `lock`
-    // and `await_cancel` avoids retagging unrelated non-atomic payload fields.
+    // SAFETY: caller guarantees `ch` is live.
     unsafe {
         let _guard = (*ch).lock.lock_or_recover();
         let reg = (*ch).await_cancel.load(Ordering::Acquire);
@@ -387,8 +404,7 @@ pub unsafe extern "C" fn hew_reply_channel_set_await_cancel(
     if ch.is_null() {
         return;
     }
-    // SAFETY: caller holds a live channel pointer; direct field projections
-    // avoid whole-struct retags across concurrent `value` initialization.
+    // SAFETY: caller holds a live channel pointer.
     let old = unsafe {
         let _guard = (*ch).lock.lock_or_recover();
         if !reg.is_null() {
@@ -532,13 +548,11 @@ unsafe fn publish_reply_from_sender_ref(
     // SAFETY: caller guarantees `ch` is valid, not cancelled, and single-writer.
     unsafe {
         debug_assert!(
-            !(*ch).ready.load(Ordering::Acquire),
+            !(*ch).reply.is_ready(),
             "reply channel published more than once"
         );
-        (*ch).value = value;
-        (*ch).value_size = value_size;
-        // Release barrier ensures value writes are visible to the waiter.
-        (*ch).ready.store(true, Ordering::Release);
+        (*ch).reply.deposit(value, value_size);
+        (*ch).reply.publish();
         // Exactly one waker: the reply only owns the wake if it WINS the
         // completion arbiter. When a deadline registration is attached,
         // `hew_await_cancel_complete` returns 1 iff this reply won the one-shot
@@ -608,11 +622,10 @@ unsafe fn publish_reply_from_sender_ref(
 unsafe fn take_ready_reply(ch: *mut HewReplyChannel, out_size: Option<*mut usize>) -> *mut c_void {
     // SAFETY: caller guarantees `ch` is a ready, live reply channel.
     unsafe {
-        let result = (*ch).value;
+        let (result, size) = (*ch).reply.take();
         if let Some(out_size) = out_size {
-            *out_size = (*ch).value_size;
+            *out_size = size;
         }
-        (*ch).value = ptr::null_mut();
         if result.is_null() && (*ch).allocation_failed.swap(false, Ordering::AcqRel) {
             crate::set_last_error("hew_reply: allocation failed while copying reply payload");
         }
@@ -775,7 +788,7 @@ pub(crate) unsafe fn hew_reply_channel_retire_orphaned_ask_sender_ref(ch: *mut H
         }
 
         debug_assert!(
-            (*ch).value.is_null() && (*ch).value_size == 0,
+            (*ch).reply.value().is_null() && (*ch).reply.holds(0),
             "orphaned ask teardown must not overwrite an existing reply"
         );
         // Mark the channel as orphaned before publishing the null sentinel so
@@ -967,13 +980,13 @@ pub unsafe extern "C" fn hew_reply_wait(ch: *mut HewReplyChannel) -> *mut c_void
     // SAFETY: Caller guarantees `ch` is valid and single-reader.
     unsafe {
         // Fast path: check atomic flag without locking.
-        if (*ch).ready.load(Ordering::Acquire) {
+        if (*ch).reply.is_ready() {
             return take_ready_reply(ch, None);
         }
 
         // Slow path: wait on condvar.
         let mut guard = (*ch).lock.lock_or_recover();
-        while !(*ch).ready.load(Ordering::Acquire) {
+        while !(*ch).reply.is_ready() {
             guard = (*ch).cond.wait_or_recover(guard);
         }
         let result = take_ready_reply(ch, None);
@@ -1004,13 +1017,13 @@ pub(crate) unsafe fn hew_reply_wait_with_size(
     // SAFETY: Caller guarantees `ch` is valid and single-reader.
     unsafe {
         // Fast path: check atomic flag without locking.
-        if (*ch).ready.load(Ordering::Acquire) {
+        if (*ch).reply.is_ready() {
             return take_ready_reply(ch, Some(out_size));
         }
 
         // Slow path: wait on condvar.
         let mut guard = (*ch).lock.lock_or_recover();
-        while !(*ch).ready.load(Ordering::Acquire) {
+        while !(*ch).reply.is_ready() {
             guard = (*ch).cond.wait_or_recover(guard);
         }
         let result = take_ready_reply(ch, Some(out_size));
@@ -1037,7 +1050,7 @@ pub unsafe extern "C" fn hew_reply_wait_timeout(
     // SAFETY: Caller guarantees `ch` is valid and single-reader.
     unsafe {
         // Fast path.
-        if (*ch).ready.load(Ordering::Acquire) {
+        if (*ch).reply.is_ready() {
             return take_ready_reply(ch, None);
         }
 
@@ -1045,14 +1058,14 @@ pub unsafe extern "C" fn hew_reply_wait_timeout(
             Instant::now() + Duration::from_millis(u64::try_from(timeout_ms.max(0)).unwrap_or(0));
         let mut guard = (*ch).lock.lock_or_recover();
 
-        while !(*ch).ready.load(Ordering::Acquire) {
+        while !(*ch).reply.is_ready() {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return ptr::null_mut();
             }
             let (new_guard, wait_result) = (*ch).cond.wait_timeout_or_recover(guard, remaining);
             guard = new_guard;
-            if wait_result.timed_out() && !(*ch).ready.load(Ordering::Acquire) {
+            if wait_result.timed_out() && !(*ch).reply.is_ready() {
                 return ptr::null_mut();
             }
         }
@@ -1084,7 +1097,8 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_free(ch: *mut HewReplyChannel)
         if prev != 1 {
             return;
         }
-        if !(*ch).value.is_null() {
+        let value = (*ch).reply.value();
+        if !value.is_null() {
             // A non-null `value` at the final release is the
             // delivered-but-never-consumed leg — `take_ready_reply` nulls
             // `value` on consume, so reaching here with it set means no waiter
@@ -1097,8 +1111,8 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_free(ch: *mut HewReplyChannel)
             // here: the destructor runs exactly once. A null slot (a bit-copy
             // `R` with no embedded heap) keeps the prior behaviour — the buffer
             // free alone suffices.
-            native::drop_reply_value(ch, (*ch).value);
-            crate::mem::buf_free((*ch).value); // ALLOCATOR-PAIRING: GlobalAlloc
+            native::drop_reply_value(ch, value);
+            crate::mem::buf_free(value); // ALLOCATOR-PAIRING: GlobalAlloc
         }
         let await_cancel = (*ch).await_cancel.load(Ordering::Acquire);
         if !await_cancel.is_null() {
@@ -1201,7 +1215,7 @@ pub unsafe extern "C" fn hew_reply_channel_await_status(ch: *mut HewReplyChannel
     }
     // SAFETY: caller holds a live channel reference.
     unsafe {
-        if (*ch).ready.load(Ordering::Acquire) {
+        if (*ch).reply.is_ready() {
             AwaitCancelStatus::Completed as i32
         } else if (*ch).cancelled.load(Ordering::Acquire) {
             AwaitCancelStatus::Cancelled as i32
@@ -1227,7 +1241,7 @@ pub(crate) unsafe fn hew_reply_channel_is_ready(ch: *mut HewReplyChannel) -> boo
         return false;
     }
     // SAFETY: caller holds a reference that keeps `ch` alive.
-    unsafe { (*ch).ready.load(Ordering::Acquire) }
+    unsafe { (*ch).reply.is_ready() }
 }
 
 /// Return `1` if the channel was marked orphaned by mailbox teardown
@@ -1291,7 +1305,7 @@ pub unsafe extern "C" fn hew_select_first(
                 continue;
             }
             // SAFETY: ch is valid per caller contract.
-            if unsafe { (*ch).ready.load(Ordering::Acquire) } {
+            if unsafe { (*ch).reply.is_ready() } {
                 #[expect(clippy::cast_possible_truncation, reason = "index fits in i32")]
                 return i as i32;
             }
@@ -1340,7 +1354,7 @@ pub unsafe extern "C" fn hew_select_ready_index(
             continue;
         }
         // SAFETY: ch is valid per caller contract.
-        if unsafe { (*ch).ready.load(Ordering::Acquire) } {
+        if unsafe { (*ch).reply.is_ready() } {
             #[expect(clippy::cast_possible_truncation, reason = "index fits in i32")]
             return i as i32;
         }
@@ -1371,7 +1385,7 @@ pub(crate) unsafe fn hew_reply_channel_is_ready_for_test(ch: *mut HewReplyChanne
 
     // SAFETY: test callers pass a valid channel pointer and only read the
     // atomic readiness flag; no ownership changes occur here.
-    unsafe { (*ch).ready.load(Ordering::Acquire) }
+    unsafe { (*ch).reply.is_ready() }
 }
 
 #[cfg(test)]
@@ -1826,7 +1840,7 @@ mod tests {
             );
 
             assert_eq!((*ch).refs.load(Ordering::Acquire), 1);
-            assert!((*ch).ready.load(Ordering::Acquire));
+            assert!((*ch).reply.is_ready());
 
             hew_reply_channel_cancel(ch);
 

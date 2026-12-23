@@ -1,0 +1,113 @@
+// Two distinct wire values can be one key to a type's own Eq. The error names
+// that key or element, not the last value read inside it.
+import std.encoding.cbor;
+
+import std.encoding.json;
+
+import std.encoding.msgpack;
+
+import std.encoding.toml;
+
+import std.encoding.wire;
+
+import std.encoding.yaml;
+
+#[wire]
+enum Level {
+    Low @1;
+    Basic @2;
+    High @3;
+}
+
+impl Hash for Level {
+    fn hash(self) -> i64 {
+        0
+    }
+}
+
+// Low and Basic are the same level.
+impl Eq for Level {
+    fn eq(self, other: Level) -> bool {
+        match self {
+            .High => match other {
+                .High => true,
+                _ => false,
+            },
+            _ => match other {
+                .High => false,
+                _ => true,
+            },
+        }
+    }
+}
+
+#[wire]
+type Team {
+    id: i64 @1;
+    members: Vec<string> @2;
+}
+
+impl Hash for Team {
+    fn hash(self) -> i64 {
+        self.id
+    }
+}
+
+impl Eq for Team {
+    fn eq(self, other: Team) -> bool {
+        self.id == other.id
+    }
+}
+
+#[wire]
+type Grants {
+    levels: HashMap<Level, Vec<string>> @1;
+}
+
+#[wire]
+type TextGrants {
+    levels: Vec<(string, Vec<string>)> @1;
+}
+
+#[wire]
+type BinaryGrants {
+    levels: HashMap<i64, Vec<string>> @1;
+}
+
+#[wire]
+type Roster {
+    teams: HashSet<Team> @1;
+}
+
+#[wire]
+type RosterList {
+    teams: Vec<Team> @1;
+}
+
+fn report<T>(format: string, result: Result<T, wire.DecodeError>) {
+    match result {
+        .Ok(_) => println(f"{format}: accepted"),
+        .Err(error) => println(f"{format}: {error}"),
+    }
+}
+
+fn main() {
+    let text = TextGrants { levels: [("Low", ["read"]), ("Basic", ["read", "write"])] };
+    report("json map", json.decode<Grants>(json.encode(text)));
+    report("yaml map", yaml.decode<Grants>(yaml.encode(text)));
+    report("toml map", toml.decode<Grants>(toml.encode(text)));
+    var levels: HashMap<i64, Vec<string>> = HashMap.new();
+    levels.insert(1, ["read"]);
+    levels.insert(2, ["read", "write"]);
+    let binary = BinaryGrants { levels: levels };
+    report("cbor map", cbor.decode<Grants>(cbor.encode(binary)));
+    report("msgpack map", msgpack.decode<Grants>(msgpack.encode(binary)));
+    let roster = RosterList { teams: [Team { id: 7, members: ["ana"] }, Team { id: 7, members: ["ben", "cy"] }] };
+    report("json set", json.decode<Roster>(json.encode(roster)));
+    report("yaml set", yaml.decode<Roster>(yaml.encode(roster)));
+    report("toml set", toml.decode<Roster>(toml.encode(roster)));
+    report("cbor set", cbor.decode<Roster>(cbor.encode(roster)));
+    report("msgpack set", msgpack.decode<Roster>(msgpack.encode(roster)));
+    let distinct = TextGrants { levels: [("Low", ["read"]), ("High", ["write"])] };
+    report("distinct keys", json.decode<Grants>(json.encode(distinct)));
+}

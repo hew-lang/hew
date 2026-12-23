@@ -193,7 +193,7 @@ fn pair_form_paths_render_each_key_kind() {
 }
 
 #[test]
-fn a_walk_duplicate_names_the_most_recently_staged_element_or_key() {
+fn a_walk_duplicate_names_its_own_element_or_key() {
     // The walk asks after reading the element, when the path is its container's.
     let mut source = json(r#"{"lines":["x\n",3,true,null,[4,"in"]]}"#);
     source.record_begin(Table::new(&ORDER, false)).unwrap();
@@ -220,7 +220,7 @@ fn a_walk_duplicate_names_the_most_recently_staged_element_or_key() {
     assert!(!source.seq_next().unwrap());
     assert_eq!(
         source.duplicate().to_string(),
-        r#"Duplicate: .lines: "in" repeats"#
+        "Duplicate: .lines: sequence repeats"
     );
 
     let mut source = json(r#"{"k\t":0}"#);
@@ -236,6 +236,45 @@ fn a_walk_duplicate_names_the_most_recently_staged_element_or_key() {
         source.duplicate().to_string(),
         r#"Duplicate: "k\t" repeats"#
     );
+}
+
+#[test]
+fn a_walk_duplicate_ignores_what_its_value_held() {
+    // {"k": [1, {"in": ["deep"]}]}, as each format spells it.
+    let documents: [(Format, &[u8]); 5] = [
+        (Format::Json, br#"{"k":[1,{"in":["deep"]}]}"#),
+        (Format::Yaml, b"k: [1, {in: [deep]}]"),
+        (Format::Toml, br#"k = [1, {in = ["deep"]}]"#),
+        (Format::Cbor, b"\xa1\x61k\x82\x01\xa1\x62in\x81\x64deep"),
+        (Format::Msgpack, b"\x81\xa1k\x92\x01\x81\xa2in\x91\xa4deep"),
+    ];
+    for (format, input) in documents {
+        let mut source = Source::new(format, input).unwrap();
+        let named = |source: &Source<'_>| source.duplicate().to_string();
+        source.map_begin(true).unwrap();
+        source.map_next().unwrap();
+        source.read_str().unwrap();
+        source.set_begin().unwrap();
+        source.seq_next().unwrap();
+        source.read_i64(0, 9).unwrap();
+        source.seq_next().unwrap();
+        source.map_begin(true).unwrap();
+        source.map_next().unwrap();
+        source.read_str().unwrap();
+        source.set_begin().unwrap();
+        source.seq_next().unwrap();
+        source.read_str().unwrap();
+        assert_eq!(
+            named(&source),
+            r#"Duplicate: ["k"][1]["in"]: "deep" repeats"#
+        );
+        assert!(!source.seq_next().unwrap());
+        assert_eq!(named(&source), r#"Duplicate: ["k"][1]: "in" repeats"#);
+        assert!(!source.map_next().unwrap());
+        assert_eq!(named(&source), r#"Duplicate: ["k"]: map repeats"#);
+        assert!(!source.seq_next().unwrap());
+        assert_eq!(named(&source), r#"Duplicate: "k" repeats"#, "{format:?}");
+    }
 }
 
 #[test]

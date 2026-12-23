@@ -1,0 +1,11 @@
+[[case]]
+id = "wire-duplicate-names-key"
+intent = "When distinct wire values are one key to a type's own Eq, the decode error names the repeated map key or set element, not the last value nested inside it, in JSON, YAML, TOML, CBOR and MessagePack."
+source = "cases/wire-duplicate-names-key.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "json map: Duplicate: .levels: \"Basic\" repeats\nyaml map: Duplicate: .levels: \"Basic\" repeats\ntoml map: Duplicate: .levels: \"Basic\" repeats\ncbor map: Duplicate: .levels: 2 repeats\nmsgpack map: Duplicate: .levels: 2 repeats\njson set: Duplicate: .teams: map repeats\nyaml set: Duplicate: .teams: map repeats\ntoml set: Duplicate: .teams: map repeats\ncbor set: Duplicate: .teams: map repeats\nmsgpack set: Duplicate: .teams: map repeats\ndistinct keys: accepted\n"
+exit = 0

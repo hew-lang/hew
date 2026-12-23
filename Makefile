@@ -1811,8 +1811,10 @@ tsan: ## Test: the nightly Rust runtime TSan command
 # MIRIFLAGS:
 #   -Zmiri-disable-isolation       — timer/clock/random reads need host time/entropy.
 #
-# The filters select module test names.
+# The filters select module test names. MIRI_JOBS is the number of interpreter
+# processes, of about 1.5 GB each.
 MIRI_TOOLCHAIN ?= nightly
+MIRI_JOBS ?= $(shell echo $$(( ($$(getconf _NPROCESSORS_ONLN) + 1) / 2 )))
 MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vecdeque:: vec:: cont:: mailbox:: reply_channel:: await_cancel:: read_slot:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics:: timer_wheel::entry::index:: \
 	profiler::actor_registry::tests:: profiler::allocator::tests::zeroed_growth_shrink_and_same_size_reallocation_keep_accounting_balanced \
 	actor_native::wait_graph::tests:: runtime::tests::test_runtime_waits_for_scheduler_readers_before_drop \
@@ -1823,11 +1825,7 @@ MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vecdeque:: vec:: cont:: mailbox:
 miri: ## Test: the curated Rust runtime Miri allowlist
 	CARGO_TARGET_DIR=$(RUNTIME_MIRI_TARGET_DIR) \
 	MIRIFLAGS="-Zmiri-disable-isolation" \
-	cargo +$(MIRI_TOOLCHAIN) miri test \
-		-p hew-runtime \
-		--no-default-features \
-		--lib \
-		-- $(MIRI_ALLOWLIST)
+	scripts/miri-tests.sh $(MIRI_TOOLCHAIN) $(MIRI_JOBS) $(MIRI_ALLOWLIST)
 
 # ── Lint ────────────────────────────────────────────────────────────────────
 

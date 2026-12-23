@@ -349,6 +349,33 @@ impl Checker {
         if self.place_read_transfers_ownership(ty) || self.close_receiver_handle_transfer(expr) {
             self.mark_expr_moved(expr, span);
         }
+        self.consume_captured_operand(expr, ty);
+    }
+
+    /// Record that this closure body gives up the capture `expr` names, when
+    /// taking a `ty` out of it leaves nothing behind.
+    pub(super) fn consume_captured_operand(&mut self, expr: &Expr, ty: &Ty) {
+        if let Some((root, _)) = self.expr_place(expr) {
+            self.consume_capture(root, ty);
+        }
+    }
+
+    /// The one check for a closure body that gives up a capture. Every form
+    /// that takes a `ty` out of a place asks it: a transferred operand, a
+    /// pattern, a recovery, a spawn key and a record update.
+    ///
+    /// An unbounded generic owner has no copy to leave in its capture, so the
+    /// closure gives it up whatever the instance. SIR decides per instance
+    /// whether the body's later uses are legal.
+    pub(super) fn consume_capture(&mut self, root: hew_parser::ast::Ident, ty: &Ty) {
+        let ty = self.subst.resolve(ty);
+        if self.is_current_closure_capture(root)
+            && (self.place_read_transfers_ownership(&ty)
+                || (ty.has_type_parameters()
+                    && self.capture_snapshot_support(&ty) == SnapshotSupport::Unavailable))
+        {
+            self.env.mark_capture_consumed(root);
+        }
     }
 
     /// Aliases of affine loans keep the original owner in the binding flow.
@@ -426,9 +453,22 @@ impl Checker {
         if place.is_some() && self.borrows_variant_place(ty) {
             self.mark_arm_reads(&pattern.0, &pattern.1, ScrutineeRead::Borrow);
         }
-        let borrowed_place = place
+        // A tuple, record or whole binder takes the value out of a capture,
+        // whose fields are not places of the body. An enum is lent.
+        let taken_capture = place
             .as_ref()
-            .is_some_and(|(root, path)| !self.owns_scrutinee_place(*root, path));
+            .map(|(root, _)| *root)
+            .filter(|root| self.is_current_closure_capture(*root))
+            .filter(|_| !self.is_variant_ty(ty) && !self.is_machine_ty(ty));
+        if let Some(root) =
+            taken_capture.filter(|_| !matches!(pattern.0, hew_parser::ast::Pattern::Wildcard))
+        {
+            self.consume_capture(root, ty);
+        }
+        let borrowed_place = taken_capture.is_none()
+            && place
+                .as_ref()
+                .is_some_and(|(root, path)| !self.owns_scrutinee_place(*root, path));
         let before: std::collections::HashSet<_> = if loan || borrowed_place {
             self.env
                 .current_scope_bindings()
@@ -484,6 +524,7 @@ impl Checker {
         {
             return;
         }
+        self.consume_capture(root, &ty);
         if !self.owns_scrutinee_place(root, &path) {
             return;
         }
@@ -1036,9 +1077,13 @@ impl Checker {
             // A Clone bound promises a clone operation. An affine handle may
             // implement Clone via retain, which is insufficient for an
             // independent snapshot. Check the concrete class at each use.
+            // A machine holds only data, so a `Machine` bound promises a copy.
             Err(ClassError::TypeParam { .. })
                 if self.type_has_marker(ty, MarkerTrait::Clone)
-                    || self.type_has_marker(ty, MarkerTrait::Copy) =>
+                    || self.type_has_marker(ty, MarkerTrait::Copy)
+                    || self.active_bounds_for_type(ty).iter().any(|bound| {
+                        self.lang_trait(crate::LangItem::Machine) == Some(bound.trait_id)
+                    }) =>
             {
                 SnapshotSupport::CheckInstance
             }
@@ -1103,7 +1148,11 @@ impl Checker {
                 }
             }
             CallableCallMode::Once => {
-                self.record_typed_value_transfer(&callee.0, &callee.1, &normalized);
+                if capabilities.clone {
+                    self.record_typed_value_transfer(&callee.0, &callee.1, &normalized);
+                } else {
+                    self.mark_expr_moved(&callee.0, &callee.1);
+                }
             }
         }
     }

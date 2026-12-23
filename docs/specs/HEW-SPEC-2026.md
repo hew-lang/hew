@@ -4644,7 +4644,10 @@ is rejected with a diagnostic that removes it.
 ownership. It does not itself require mutation or
 call-once invocation. A capture without an independent snapshot operation
 requires `move`. Consuming a captured owner during invocation, including
-returning it or transferring it into another value, requires call-once.
+returning it, destructuring it or transferring it into another value, requires
+call-once. A generic value has a snapshot operation only through a `Clone`,
+`Copy` or `Machine` bound. Consuming one without such a bound requires call-once
+whatever type it is instantiated with.
 
 Callable parameters carry the same ownership contract as named function
 parameters. `fn(T) -> U` borrows its argument; `fn(consume T) -> U` receives an

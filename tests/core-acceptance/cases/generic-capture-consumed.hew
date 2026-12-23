@@ -1,0 +1,122 @@
+// A closure that gives up a captured generic owner is call-once. One call
+// closes the resource exactly once; a bounded or merely read capture still
+// allows any number of calls.
+
+import std.concurrency.lifecycle.{Lifecycle};
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+type Pair<T> {
+    value: T;
+    count: i64;
+}
+
+fn drop_inside<T>(consume value: T) -> i64 {
+    let run = move || {
+        let _owned = value;
+        println("inside");
+        1
+    };
+    run()
+}
+
+fn hand_back<T>(consume value: T) -> T {
+    let run: fn[once]() -> T = move || value;
+    run()
+}
+
+fn nested<T>(consume value: T) -> i64 {
+    let outer = move || {
+        let inner = move || {
+            let _owned = value;
+            2
+        };
+        inner()
+    };
+    outer()
+}
+
+fn one_branch<T>(consume value: T, take: bool) -> i64 {
+    let run = move || {
+        if take {
+            let _owned = value;
+            println("taken");
+        }
+        3
+    };
+    run()
+}
+
+fn field<T>(consume pair: Pair<T>) -> i64 {
+    let run = move || {
+        let _owned = pair.value;
+        pair.count
+    };
+    run()
+}
+
+fn count<T>(consume values: Vec<T>) -> i64 {
+    let run = move || values.len();
+    run() + run()
+}
+
+fn copies<T: Clone>(consume value: T) -> i64 {
+    let run = move || {
+        let _owned = value;
+        4
+    };
+    run() + run()
+}
+
+fn copied_machine<M: Machine>(consume value: M) -> i64 {
+    let run = move || {
+        let _copied = value;
+        6
+    };
+    run() + run()
+}
+
+trait Source {
+    type Item;
+    fn get(self) -> Self.Item;
+}
+
+fn consume_item<S: Source>(source: S) -> i64 {
+    let item = source.get();
+    let run = move || {
+        let _owned = item;
+        5
+    };
+    run()
+}
+
+impl Source for i64 {
+    type Item = Lock;
+    fn get(self) -> Lock {
+        Lock { n: self }
+    }
+}
+
+fn main() {
+    println(drop_inside(Lock { n: 1 }));
+    println(drop_inside("text"));
+    println(hand_back(Lock { n: 2 }).n);
+    println(nested(Lock { n: 3 }));
+    println(one_branch(Lock { n: 4 }, true));
+    println(one_branch(Lock { n: 5 }, false));
+    println(field(Pair { value: Lock { n: 6 }, count: 60 }));
+    println(count([Lock { n: 7 }, Lock { n: 8 }]));
+    println(copies("text"));
+    let created: Lifecycle<i64> = .Created;
+    println(copied_machine(created));
+    println(consume_item(9));
+}

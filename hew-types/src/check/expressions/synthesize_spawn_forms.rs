@@ -1840,6 +1840,15 @@ impl Checker {
                         format!("functional-update base must be of type `{expected}`, found `{base_ty}`"),
                     );
                 }
+                for (field, declared) in &td.fields {
+                    if !fields
+                        .iter()
+                        .any(|(written, _)| written.name.as_str() == field)
+                    {
+                        let inherited = declared.substitute_type_params_parallel(&type_arg_map);
+                        self.consume_captured_operand(base_expr, &inherited);
+                    }
+                }
             } else {
                 // No base: all fields must be explicitly provided.
                 let provided: HashSet<&str> = fields.iter().map(|(n, _)| n.name.as_str()).collect();

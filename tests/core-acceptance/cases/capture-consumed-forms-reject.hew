@@ -1,0 +1,178 @@
+// A second call of a closure that gave up its captured owner is refused at the
+// call, whichever form took the owner.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+type Holder<T> {
+    value: T;
+}
+
+type Tagged<T> {
+    value: T;
+    count: i64;
+}
+
+actor Keeper {
+    var lock: Lock;
+
+    receive fn number() -> i64 {
+        lock.n
+    }
+}
+
+actor Shelf<T: Send> {
+    let item: T;
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+fn give<T>(consume value: T) -> i64 {
+    1
+}
+
+fn tuple_let(consume value: (Lock, Lock)) -> i64 {
+    let run = move || {
+        let (a, b) = value;
+        give(a) + give(b)
+    };
+    run() + run()
+}
+
+fn record_let(consume value: Holder<Lock>) -> i64 {
+    let run = move || {
+        let Holder { value: inner } = value;
+        give(inner)
+    };
+    run() + run()
+}
+
+fn tuple_match(consume value: (Lock, Lock)) -> i64 {
+    let run = move || {
+        match value {
+            (a, b) => give(a) + give(b),
+        }
+    };
+    run() + run()
+}
+
+fn binder_match(consume value: Lock) -> i64 {
+    let run = move || {
+        match value {
+            whole => give(whole),
+        }
+    };
+    run() + run()
+}
+
+fn recovery(consume value: Option<Lock>) -> i64 {
+    let run = move || {
+        let inner = value ?? return 3;
+        give(inner)
+    };
+    run() + run()
+}
+
+fn record_update(consume value: Tagged<Lock>) -> i64 {
+    let run = move || {
+        give(Tagged { ..value, count: 5 })
+    };
+    run() + run()
+}
+
+fn spawn_key(consume value: Lock) -> i64 {
+    let run = move || {
+        let _keeper = spawn Keeper { lock: value };
+        1
+    };
+    run() + run()
+}
+
+fn generic_tuple_let<T>(consume value: (T, T)) -> i64 {
+    let run = move || {
+        let (a, b) = value;
+        give(a) + give(b)
+    };
+    run() + run()
+}
+
+fn generic_record_let<T>(consume value: Holder<T>) -> i64 {
+    let run = move || {
+        let Holder { value: inner } = value;
+        give(inner)
+    };
+    run() + run()
+}
+
+fn generic_tuple_match<T>(consume value: (T, T)) -> i64 {
+    let run = move || {
+        match value {
+            (a, b) => give(a) + give(b),
+        }
+    };
+    run() + run()
+}
+
+fn generic_binder_match<T>(consume value: T) -> i64 {
+    let run = move || {
+        match value {
+            whole => give(whole),
+        }
+    };
+    run() + run()
+}
+
+fn generic_recovery<T>(consume value: Option<T>) -> i64 {
+    let run = move || {
+        let inner = value ?? return 3;
+        give(inner)
+    };
+    run() + run()
+}
+
+fn generic_record_update<T>(consume value: Tagged<T>) -> i64 {
+    let run = move || {
+        give(Tagged { ..value, count: 5 })
+    };
+    run() + run()
+}
+
+fn propagation(consume value: Option<Lock>) -> i64 {
+    let run = move || -> Option<i64> {
+        let lock = value?;
+        .Some(give(lock))
+    };
+    (run() ?? 0) + (run() ?? 0)
+}
+
+fn nested_variant(consume value: (Option<Lock>, i64)) -> i64 {
+    let run = move || {
+        match value {
+            (.Some(lock), number) => lock.n + number,
+            (.None, number) => number,
+        }
+    };
+    run() + run()
+}
+
+fn generic_spawn<T: Send>(consume value: T) -> i64 {
+    let run = move || {
+        let _shelf = spawn Shelf { item: value };
+        1
+    };
+    run() + run()
+}
+
+fn main() {
+    println(binder_match(Lock { n: 1 }));
+}

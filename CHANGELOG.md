@@ -127,6 +127,12 @@
 
 ### Changed (breaking)
 
+- A closure that takes a captured resource, or a captured value of an
+  unbounded generic type, out of its capture is call-once and closes a
+  captured resource exactly once, whichever form takes it. Destructuring,
+  matching, recovering, spawning with or updating such a capture previously
+  failed inside the compiler. Bound a generic parameter with `T: Clone` to
+  call the closure again.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

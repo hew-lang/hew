@@ -1,0 +1,11 @@
+[[case]]
+id = "generic-capture-consumed"
+intent = "A closure that consumes a captured generic owner runs once and closes the resource exactly once"
+source = "cases/generic-capture-consumed.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "inside\nunlock 1\n1\ninside\n1\n2\nunlock 2\nunlock 3\n2\ntaken\nunlock 4\n3\nunlock 5\n3\nunlock 6\n60\nunlock 7\nunlock 8\n4\n8\n12\nunlock 9\n5\n"
+exit = 0

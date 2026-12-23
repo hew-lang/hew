@@ -581,6 +581,7 @@ impl Checker {
                 let ty = self.synthesize(&inner.0, &inner.1);
                 self.record_receiver_output(self.env.has_pending_defers());
                 let ty = self.subst.resolve(&ty);
+                self.consume_captured_operand(&inner.0, &ty);
                 if ty.as_option().is_some() || ty.as_result().is_some() {
                     self.check_propagating_actor_exit(span, ty.as_result().is_some());
                 }
@@ -1218,6 +1219,7 @@ impl Checker {
             SpanKey::in_module(span, self.current_module_idx),
             recovery_kind,
         );
+        self.consume_captured_operand(&operand.0, &container);
         let entry = self.env.ownership_snapshot();
         self.env.push_scope();
         if let Some((Some(name), binding_span)) = error {

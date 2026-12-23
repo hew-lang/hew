@@ -1,0 +1,22 @@
+[[case]]
+id = "generic-capture-consumed-reject"
+intent = "A closure that consumes an unbounded generic capture is call-once before any instantiation"
+source = "cases/generic-capture-consumed-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 10
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 10
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TYPE_MISMATCH"
+line = 14
+column = 26

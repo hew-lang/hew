@@ -151,6 +151,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   `encode` and `decode` cannot suspend (`E_RUNTIME_HOOK_SUSPENDS`). Fetch
   the data the hook needs before hashing, comparing, formatting, cloning or
   framing.
+- A `move` closure that takes a captured value out of its capture is
+  call-once when the value has no copy to leave behind: a resource, or a value
+  of an unbounded generic type for every type the function is used with. This
+  holds for every form that takes the value, such as a destructuring `let`, a
+  `match` binder, `??`, a `spawn` field and a record update. A second call is
+  `E_OWN_USE_AFTER_MOVE`, and the closure no longer fits a plain `fn() -> T`
+  (`E_TYPE_MISMATCH`). Call it once and write the type as `fn[once]() -> T`,
+  or bound a generic parameter with `T: Clone`.
 - Named regex groups no longer introduce locals. Bind one match object
   with `as` and read groups as its fields: change
   `re"^(?P<x>a*)$" => x` to `re"^(?P<x>a*)$" as m => m.x`, in guards as

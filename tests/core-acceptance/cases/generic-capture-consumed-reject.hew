@@ -1,0 +1,20 @@
+// Consuming a captured owner with no copy operation makes the closure
+// call-once, for an unbounded generic as for a resource. The refusal does not
+// wait for an instantiation.
+
+fn twice<T>(consume value: T) -> i64 {
+    let run = move || {
+        let _owned = value;
+        1
+    };
+    run() + run()
+}
+
+fn repeated<T>(consume value: T) -> T {
+    let run: fn() -> T = move || value;
+    run()
+}
+
+fn main() {
+    println(twice("text"));
+}

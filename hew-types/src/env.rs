@@ -1656,6 +1656,18 @@ impl TypeEnv {
         false
     }
 
+    /// Record that a closure body gives up the binding it captured.
+    pub(crate) fn mark_capture_consumed(&mut self, name: hew_parser::ast::Ident) {
+        if let Some(binding) = self
+            .scopes
+            .iter_mut()
+            .rev()
+            .find_map(|scope| scope.get_mut(&name))
+        {
+            binding.capture_consumption = crate::ClosureCaptureConsumption::Consumed;
+        }
+    }
+
     /// Mark a binding as moved by its stable [`TypeBindingId`].
     pub(crate) fn mark_moved_by_id(&mut self, id: TypeBindingId, span: Span) -> bool {
         for scope in self.scopes.iter_mut().rev() {

@@ -3871,6 +3871,7 @@ impl Checker {
                     (k, resolved)
                 })
                 .collect();
+        self.report_unsettled_call_type_args(&resolved_call_type_args);
         self.complete_associated_schema_arguments(&mut resolved_call_type_args);
 
         // Same boundary resolution for record-init type args.
@@ -4239,6 +4240,16 @@ impl Checker {
                     for arguments in [&mut call.trait_args, &mut call.impl_args] {
                         for ty in arguments {
                             *ty = self.finalize_type_for_handoff(ty);
+                        }
+                    }
+                    if let crate::CallTarget::ImplMethod(declaration) = call.target {
+                        if let Some(expanded) =
+                            self.expand_associated_schema_arguments(declaration, &call.impl_args)
+                        {
+                            call.impl_args = expanded
+                                .iter()
+                                .map(|ty| self.finalize_type_for_handoff(ty))
+                                .collect();
                         }
                     }
                 };

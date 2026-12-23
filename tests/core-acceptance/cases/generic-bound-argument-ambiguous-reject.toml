@@ -1,0 +1,17 @@
+[[case]]
+id = "generic-bound-argument-ambiguous-reject"
+intent = "A call that leaves a type parameter open has to name it"
+source = "cases/generic-bound-argument-ambiguous-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TYPE_ANNOTATION_NEEDED"
+line = 30
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TYPE_ANNOTATION_NEEDED"
+line = 31
+column = 13

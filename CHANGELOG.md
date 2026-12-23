@@ -98,6 +98,15 @@
   `type Item = W.Item` does.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
+- A `dyn Trait` call passes ownership to a `consume` parameter instead of
+  failing inside the compiler.
+- A generic call infers a type parameter that appears only as a trait
+  argument of another parameter's bound, as `K` in
+  `fn read<K, X: Keyed<K>>(x: X)`. A call that leaves a type parameter open
+  is refused with `E_TYPE_ANNOTATION_NEEDED` instead of failing inside the
+  compiler.
+- `for` accepts an iterator adaptor whose item is its inner iterator's
+  (`type Item = I.Item;`).
 - A completion call to a local actor makes at most 2 heap allocations end
   to end, as §1.3 of the specification requires: none for a scalar or unit
   reply, and one for a reply wider than 16 bytes or one that owns heap
@@ -166,6 +175,12 @@
 - Interceptors may wait only through `call.proceed()`
   (`E_INTERCEPT_WAIT`). Inside an interceptor, a one-way `.Reject`
   submission reports acceptance or returns the unaccepted request at once.
+- A type satisfies a trait without an `impl` only when it declares every
+  method, defaults included, with the trait's receiver. Declaring just the
+  required methods used to be accepted and failed inside the compiler when a
+  default was called. A `self` method standing in for a `consume self` one
+  closed its resource late, and failed inside the compiler through `dyn`.
+  Write `impl Trait for Type` to inherit the defaults.
 - `CrashInfo.stage` records where a delivery trapped, across suspension and
   remote replies. The outer distributed wire protocol moves from version 14
   to version 15 and the `failure-diagnostic` wire payload moves from

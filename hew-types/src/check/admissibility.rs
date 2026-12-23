@@ -829,6 +829,48 @@ impl Checker {
         }
     }
 
+    /// Refuse a generic call that leaves one of its callee's type parameters
+    /// open: neither the arguments, the result nor a bound says what it is, so
+    /// the call has to name it. A program that already failed is not judged,
+    /// since an earlier error can be what left the parameter open.
+    pub(super) fn report_unsettled_call_type_args(
+        &mut self,
+        call_type_args: &HashMap<SpanKey, Vec<Ty>>,
+    ) {
+        if !self.errors.is_empty() {
+            return;
+        }
+        let mut open: Vec<_> = call_type_args
+            .iter()
+            .filter(|(site, _)| self.expr_types.contains_key(site))
+            .filter_map(|(site, arguments)| {
+                let index = arguments.iter().position(Ty::has_inference_var)?;
+                let declaration = self.selected_callable_declaration_at(site)?;
+                let signature = self.fn_sigs.get(&declaration)?;
+                let parameter = signature.type_params.get(index)?.spelling;
+                (!self.defs.is_builtin_callable(declaration))
+                    .then(|| (site.clone(), parameter, declaration))
+            })
+            .collect();
+        open.sort_by_key(|(site, ..)| (site.module_idx, site.start, site.end));
+        for (site, parameter, declaration) in open {
+            let mut error = TypeError::new(
+                TypeErrorKind::InferenceFailed,
+                Span {
+                    start: site.start,
+                    end: site.end,
+                },
+                format!(
+                    "cannot infer type parameter `{parameter}` of `{}`; name the type arguments \
+                     on the call",
+                    self.defs.display(declaration)
+                ),
+            );
+            error.source_module = self.expr_type_source_modules.get(&site).cloned().flatten();
+            self.errors.push(error);
+        }
+    }
+
     /// Validates `call_type_args` at the checker output boundary.
     ///
     /// Two conditions trigger removal:

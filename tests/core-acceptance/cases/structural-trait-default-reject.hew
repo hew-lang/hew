@@ -1,0 +1,46 @@
+// A type satisfies a trait without an `impl` only by declaring every method
+// the trait declares. A default is inherited through an `impl`.
+
+trait Shape {
+    fn area(self) -> i64;
+    fn double(self) -> i64 {
+        self.area() * 2
+    }
+}
+
+trait Solid: Shape {
+    fn volume(self) -> i64;
+}
+
+type Square {
+    side: i64;
+}
+
+impl Square {
+    fn area(self) -> i64 {
+        self.side * self.side
+    }
+    fn volume(self) -> i64 {
+        0
+    }
+}
+
+fn calls_default<S: Shape>(shape: S) -> i64 {
+    shape.double()
+}
+
+fn calls_required<S: Shape>(shape: S) -> i64 {
+    shape.area()
+}
+
+fn inherited<S: Solid>(shape: S) -> i64 {
+    shape.volume()
+}
+
+fn main() {
+    println(calls_default(Square { side: 2 }));
+    println(calls_required(Square { side: 3 }));
+    println(inherited(Square { side: 4 }));
+    let object: dyn Shape = Square { side: 5 };
+    println(object.area());
+}

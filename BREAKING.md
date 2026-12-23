@@ -209,6 +209,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   into an actor at `spawn`. Use a transferred handle through its actor.
   Compiler consumers matching ownership enums must handle
   `ValueClass::AffineHandle` and `DestroyAction::EndHandle`.
+- A type satisfies a trait without an `impl` only when it declares every
+  method the trait declares, defaults included, and takes the receiver of
+  each the way the trait does (`self`, `var self` or `consume self`).
+  Anything less is `E_TRAIT_BOUND`, or `E_TYPE_MISMATCH` when converting to
+  `dyn Trait`. Write `impl Trait for Type`, which also inherits the trait's
+  defaults.
 - `nowait` is a callable qualifier and `#[nowait]` a declaration attribute.
   A `#[nowait]` function, a `fn[nowait]` parameter and an interceptor body
   outside its delegation must finish without waiting; move waiting work out

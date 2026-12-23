@@ -12,6 +12,8 @@ struct MatchedTraitImpl {
     declared: crate::DefId,
     methods: HashMap<ImplMethodSlot, crate::DefId>,
     arguments: Vec<Ty>,
+    /// The arguments the impl supplies to the queried trait.
+    trait_args: Vec<Ty>,
     /// The impl's self type and the inference variables standing for its
     /// parameters, used to bind `arguments` to an open-literal receiver.
     target: Ty,
@@ -934,6 +936,22 @@ impl Checker {
             })
     }
 
+    /// Every impl for `key` of a trait that provides `required`, with the
+    /// trait it implements.
+    fn impls_providing(
+        &self,
+        key: &ResolvedTy,
+        required: crate::DefId,
+    ) -> Vec<(crate::DefId, TraitImplArgs)> {
+        self.trait_impls
+            .iter()
+            .filter(|((implemented, declared), _)| {
+                implemented == key && self.bound_provides(*declared, required)
+            })
+            .flat_map(|((_, declared), rows)| rows.iter().cloned().map(move |row| (*declared, row)))
+            .collect()
+    }
+
     fn prove_trait_impl_ref(
         &mut self,
         receiver: &Ty,
@@ -948,16 +966,8 @@ impl Checker {
         let Some(key) = Self::impl_self_key(receiver) else {
             return Vec::new();
         };
-        let rows: Vec<_> = self
-            .trait_impls
-            .iter()
-            .filter(|((implemented, declared), _)| {
-                *implemented == key && self.bound_provides(*declared, bound.trait_id)
-            })
-            .flat_map(|((_, declared), rows)| rows.iter().cloned().map(move |row| (*declared, row)))
-            .collect();
         let mut matches = Vec::new();
-        for (declared, row) in rows {
+        for (declared, row) in self.impls_providing(&key, bound.trait_id) {
             let substitutions: HashMap<_, _> = row
                 .params
                 .iter()
@@ -1019,6 +1029,11 @@ impl Checker {
                         declared,
                         methods: row.methods.clone(),
                         arguments,
+                        trait_args: candidate
+                            .args
+                            .iter()
+                            .map(|argument| self.normalize_preserving_aliases(argument))
+                            .collect(),
                         target: target.clone(),
                         parameters: row
                             .params
@@ -1042,6 +1057,50 @@ impl Checker {
             }
         }
         matches
+    }
+
+    /// Every way `receiver` supplies the arguments of `bound`'s trait that
+    /// agrees with the arguments already known.
+    pub(super) fn applied_bound_arguments(
+        &mut self,
+        receiver: &Ty,
+        bound: &TraitRef,
+    ) -> Vec<Vec<Ty>> {
+        let receiver = self.normalize_preserving_aliases(receiver);
+        let carried = match &receiver {
+            Ty::TraitObject { traits } => traits
+                .iter()
+                .filter_map(TraitRef::from_object_bound)
+                .collect(),
+            _ => self.active_bounds_for_type(&receiver),
+        };
+        let mut found = Vec::new();
+        for carried in carried {
+            for applied in self.applied_trait_closure(&carried, Some(&receiver)) {
+                if applied.trait_id != bound.trait_id {
+                    continue;
+                }
+                let snapshot = self.subst.snapshot();
+                if self.bound_arguments_agree(&applied, bound) {
+                    found.push(applied.args);
+                }
+                self.subst.restore(snapshot);
+            }
+        }
+        if found.is_empty() {
+            found.extend(
+                self.matched_trait_impls(&receiver, bound, ImplProof::All)
+                    .into_iter()
+                    .map(|matched| matched.trait_args),
+            );
+        }
+        let mut distinct: Vec<Vec<Ty>> = Vec::new();
+        for arguments in found {
+            if !distinct.contains(&arguments) {
+                distinct.push(arguments);
+            }
+        }
+        distinct
     }
 
     /// Select body candidates from the same rows that prove conformance.

@@ -27,10 +27,17 @@ pub(super) struct DynLayoutSlot {
     pub effect: super::SlotEffect,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StructuralMethodStatus {
-    Required,
-    Provided,
+/// How a method takes its receiver, as the program writes it.
+fn receiver_mode(signature: &FnSig) -> &'static str {
+    if signature.associated {
+        "no receiver"
+    } else if signature.consumes_receiver {
+        "consume self"
+    } else if signature.requires_mutable_receiver {
+        "var self"
+    } else {
+        "self"
+    }
 }
 
 fn collect_send_operands(
@@ -536,6 +543,7 @@ impl Checker {
             // unifying it into the still-unbound binding target resolves `A` so
             // the call's resolved type args become fully concrete and the
             // monomorphization registry can mint a key for it.
+            self.pin_bound_only_trait_arguments(&param_bounds, &resolved_arg);
             self.pin_projection_only_assoc_bindings(&param_bounds, &resolved_arg);
             // A literal's type can still settle on a narrower width, so its
             // bounds are decided with it.
@@ -576,6 +584,7 @@ impl Checker {
             let module_idx = std::mem::replace(&mut self.current_module_idx, entry.module_idx);
             let source_module = std::mem::replace(&mut self.current_module, entry.source_module);
             self.current_type_param_bounds.push(entry.scope_bounds);
+            self.pin_bound_only_trait_arguments(&entry.bounds, &resolved_arg);
             self.report_unsatisfied_type_param_bounds(
                 entry.type_param,
                 &entry.bounds,
@@ -783,6 +792,31 @@ impl Checker {
         })
     }
 
+    /// Resolve a type param that a call reaches only through another param's
+    /// bound (`fn g<K, X: Keyed<K>>(x: X)`). `X` is known here, so the one
+    /// application of `Keyed` it has says what `K` is. Several applications
+    /// leave `K` open, and the call then has to name it.
+    fn pin_bound_only_trait_arguments(&mut self, bounds: &[TraitRef], resolved_arg: &Ty) {
+        for bound in bounds {
+            if !bound
+                .args
+                .iter()
+                .any(|argument| self.subst.resolve(argument).has_inference_var())
+            {
+                continue;
+            }
+            let applications = self.applied_bound_arguments(resolved_arg, bound);
+            let [arguments] = applications.as_slice() else {
+                continue;
+            };
+            for (expected, actual) in bound.args.iter().zip(arguments) {
+                if !actual.has_inference_var() {
+                    let _ = self.try_unify_with_owner_identity(expected, actual);
+                }
+            }
+        }
+    }
+
     /// Resolve a type param that is reachable only through another param's
     /// associated-type binding (`where I: Iterator<Item = A>`).
     ///
@@ -898,8 +932,7 @@ impl Checker {
                 ty.user_facing()
             )];
         }
-        let concrete_ty = Ty::named_head(*head, Vec::new());
-        let type_name = concrete_ty.user_facing().to_string();
+        let type_name = Ty::named_head(*head, Vec::new()).user_facing().to_string();
         let Some(trait_info) = self.trait_info(trait_id).cloned() else {
             return vec![];
         };
@@ -924,36 +957,58 @@ impl Checker {
             )];
         }
 
-        // Collect required methods; also catches unsupported shapes deep in the super-trait chain.
-        let Some(required) = self.collect_structural_required_methods(trait_id, &mut Vec::new())
-        else {
+        // Also catches unsupported shapes deep in the super-trait chain.
+        let Some(methods) = self.collect_structural_methods(trait_id) else {
             return vec![format!(
                 "trait `{trait_display}` requires an explicit `impl` declaration \
                  (a super-trait declares associated types or generic methods)"
             )];
         };
 
-        // A trait with no required methods (all defaults or empty) still needs an explicit impl.
-        if required.is_empty() {
+        if !self.trait_has_required_method(trait_id) {
             return vec![format!(
                 "trait `{trait_display}` has no required methods — add an explicit \
                  `impl {trait_display} for {type_name}` declaration"
             )];
         }
 
-        let receiver = crate::ParamHead::receiver(trait_id);
+        let applied = self.applied_trait_closure(bound, Some(ty));
         let mut missing: Vec<String> = Vec::new();
+        let mut impls: Vec<String> = Vec::new();
 
-        for method_name in &required {
-            let Some(trait_sig) = self.lookup_trait_method(trait_id, method_name) else {
-                continue;
-            };
-
-            let Some(type_sig) = self.structural_receiver_signature(&concrete_ty, method_name)
+        for method_name in &methods {
+            let Some((declaring, trait_sig)) =
+                self.lookup_trait_method_with_origin(trait_id, method_name)
             else {
-                missing.push(format!("`{method_name}`"));
                 continue;
             };
+            let substitutions = applied
+                .iter()
+                .find(|item| item.trait_id == declaring)
+                .map(|item| self.applied_trait_substitutions(item, ty))
+                .unwrap_or_default();
+
+            let Some(type_sig) = self.structural_receiver_signature(ty, method_name) else {
+                missing.push(format!("`{method_name}`"));
+                let defaulted = self.trait_info(declaring).is_some_and(|info| {
+                    info.methods.iter().any(|method| {
+                        method.name.name.as_str() == method_name && method.body.is_some()
+                    })
+                });
+                let inherit = format!("`impl {} for {type_name}`", self.defs.display(declaring));
+                if defaulted && !impls.contains(&inherit) {
+                    impls.push(inherit);
+                }
+                continue;
+            };
+
+            let (required, declared) = (receiver_mode(&trait_sig), receiver_mode(&type_sig));
+            if required != declared {
+                return vec![format!(
+                    "`{type_name}.{method_name}` takes `{declared}` but trait `{trait_display}` \
+                     requires `{required}`",
+                )];
+            }
 
             // Arity mismatch — return on first found.
             if trait_sig.params.len() != type_sig.params.len() {
@@ -968,7 +1023,7 @@ impl Checker {
             // Return-type mismatch.
             let expected_ret = trait_sig
                 .return_type
-                .substitute_type_param(receiver, &concrete_ty);
+                .substitute_type_params_parallel(&substitutions);
             if expected_ret != type_sig.return_type {
                 return vec![format!(
                     "`{type_name}.{method_name}` returns `{}` but trait `{trait_display}` \
@@ -986,7 +1041,19 @@ impl Checker {
                 .enumerate()
             {
                 let expected =
-                    trait_param.map(|ty| ty.substitute_type_param(receiver, &concrete_ty));
+                    trait_param.map(|ty| ty.substitute_type_params_parallel(&substitutions));
+                if expected.ty == type_param.ty && expected != *type_param {
+                    let [declared, required] =
+                        [type_param, &expected].map(|parameter| match parameter.ownership {
+                            crate::ParameterOwnership::Consume => "consumes",
+                            crate::ParameterOwnership::Borrow => "borrows",
+                        });
+                    return vec![format!(
+                        "`{type_name}.{method_name}` {declared} parameter {} but trait \
+                         `{trait_display}` {required} it",
+                        i + 1,
+                    )];
+                }
                 if expected != *type_param {
                     return vec![format!(
                         "`{type_name}.{method_name}` parameter {} has type `{}` but \
@@ -1001,114 +1068,92 @@ impl Checker {
 
         if !missing.is_empty() {
             let list = missing.join(", ");
-            return vec![format!(
+            let mut suggestion = format!(
                 "`{type_name}` is missing method(s) required by trait `{trait_display}`: {list}"
-            )];
+            );
+            if !impls.is_empty() {
+                suggestion.push_str("; a default is inherited only through ");
+                suggestion.push_str(&impls.join(" and "));
+            }
+            return vec![suggestion];
         }
 
         vec![]
     }
 
-    /// Collect all required (non-default, non-generic-method) method names from
-    /// `trait_id` and its effective super-trait surface.
+    /// The name of every method `trait_id` and its super-traits declare, which
+    /// is what a type declares to satisfy the trait without an `impl`. A
+    /// default counts: only an `impl` inherits its body.
     ///
     /// Returns `None` if any trait in the chain has associated types or generic
     /// methods, which disqualifies the whole structural check.
-    ///
-    /// A child trait declaration shadows inherited methods of the same name,
-    /// including when the child provides a default implementation. In that case
-    /// the inherited requirement is satisfied by the child trait itself and is
-    /// not re-required from the concrete type. Sibling super-trait branches are
-    /// merged by method name, so a default-providing branch covers that method
-    /// for the combined surface.
-    pub(super) fn collect_structural_required_methods(
-        &self,
-        trait_id: crate::DefId,
-        visited: &mut Vec<crate::DefId>,
-    ) -> Option<Vec<String>> {
-        let surface = self.collect_structural_method_surface(trait_id, visited)?;
-        Some(
-            surface
-                .into_iter()
-                .filter_map(|(name, status)| {
-                    (status == StructuralMethodStatus::Required).then_some(name)
-                })
-                .collect(),
-        )
-    }
-
-    fn collect_structural_method_surface(
-        &self,
-        trait_id: crate::DefId,
-        visited: &mut Vec<crate::DefId>,
-    ) -> Option<HashMap<String, StructuralMethodStatus>> {
-        if visited.contains(&trait_id) {
-            return Some(HashMap::new());
-        }
-        visited.push(trait_id);
-
-        let trait_info = self.trait_info(trait_id)?.clone();
-
-        // Associated types require an explicit impl alias scope.
-        if !trait_info.associated_types.is_empty() {
-            return None;
-        }
-        // Generic methods would need per-call substitution.
-        if trait_info
-            .methods
-            .iter()
-            .any(|m| m.type_params.as_ref().is_some_and(|tp| !tp.is_empty()))
-        {
-            return None;
-        }
-
-        let mut surface = HashMap::new();
-        let mut declared_here = HashSet::new();
-        for method in &trait_info.methods {
-            declared_here.insert(method.name.to_string());
-            let status = if method.body.is_none() {
-                StructuralMethodStatus::Required
-            } else {
-                StructuralMethodStatus::Provided
-            };
-            surface.insert(method.name.to_string(), status);
-        }
-
-        // Each super-trait branch gets its own visited path so sibling
-        // super-traits can still observe the same ancestor. Their effective
-        // surfaces are merged back together here so sibling shadowing/default
-        // coverage is preserved at the parent trait.
-        for super_trait in self.trait_supers(trait_id) {
-            let mut super_visited = visited.clone();
-            let super_surface =
-                self.collect_structural_method_surface(super_trait, &mut super_visited)?;
-            for (method_name, status) in super_surface {
-                if declared_here.contains(&method_name) {
-                    continue;
-                }
-                match surface.entry(method_name) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(status);
-                    }
-                    Entry::Occupied(mut entry) => {
-                        if *entry.get() == StructuralMethodStatus::Required
-                            && status == StructuralMethodStatus::Provided
-                        {
-                            entry.insert(StructuralMethodStatus::Provided);
-                        }
-                    }
+    fn collect_structural_methods(&self, trait_id: crate::DefId) -> Option<Vec<String>> {
+        let mut pending = vec![trait_id];
+        let mut visited = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        while let Some(current) = pending.pop() {
+            if visited.contains(&current) {
+                continue;
+            }
+            visited.push(current);
+            let info = self.trait_info(current)?;
+            // Associated types require an explicit impl alias scope, and
+            // generic methods would need per-call substitution.
+            if !info.associated_types.is_empty()
+                || info
+                    .methods
+                    .iter()
+                    .any(|m| m.type_params.as_ref().is_some_and(|tp| !tp.is_empty()))
+            {
+                return None;
+            }
+            for method in &info.methods {
+                let name = method.name.to_string();
+                if !names.contains(&name) {
+                    names.push(name);
                 }
             }
+            pending.extend(self.trait_supers(current));
         }
+        Some(names)
+    }
 
-        Some(surface)
+    /// Whether a type can satisfy `trait_id` without an `impl` at all. A trait
+    /// with no required method of its own - a marker over its super-traits such
+    /// as `trait Error: Display {}`, or one whose methods all carry defaults -
+    /// says nothing a type's own methods could show.
+    fn trait_has_required_method(&self, trait_id: crate::DefId) -> bool {
+        self.trait_info(trait_id)
+            .is_some_and(|info| info.methods.iter().any(|method| method.body.is_none()))
+    }
+
+    /// What the binders of `applied`'s trait mean for `receiver`: `Self` and
+    /// the trait's parameters.
+    fn applied_trait_substitutions(
+        &self,
+        applied: &TraitRef,
+        receiver: &Ty,
+    ) -> HashMap<crate::ParamHead, Ty> {
+        let mut substitutions = HashMap::from([(
+            crate::ParamHead::receiver(applied.trait_id),
+            receiver.clone(),
+        )]);
+        if let Some(info) = self.trait_info(applied.trait_id) {
+            substitutions.extend(
+                info.type_params
+                    .iter()
+                    .copied()
+                    .zip(applied.args.iter().cloned()),
+            );
+        }
+        substitutions
     }
 
     /// Structural-bounds check for compositional interfaces.
     ///
-    /// Returns `true` when **all** required (non-default) methods of the trait **and
-    /// its super-trait chain** are present on the concrete type with compatible
-    /// signatures. Across the whole chain:
+    /// Returns `true` when **all** methods of the trait **and its super-trait
+    /// chain**, defaults included, are present on the concrete type with
+    /// compatible signatures. Across the whole chain:
     ///
     /// * **Associated-type guard** — traits that declare associated types (anywhere in
     ///   the super-trait chain) are not handled structurally; an explicit `impl` alias
@@ -1144,37 +1189,20 @@ impl Checker {
         }) {
             return false;
         }
-        // A trait that declares no methods of its own - `trait Error: Display {}`
-        // - is a marker over its super-traits. Having the super-trait's methods
-        // says nothing about the marker, so it still needs an explicit impl.
-        // The empty-surface guard below sees the whole chain and would not
-        // catch this.
-        if self
-            .trait_info(trait_id)
-            .is_none_or(|info| info.methods.is_empty())
-        {
+        if !self.trait_has_required_method(trait_id) {
             return false;
         }
 
-        // Collect required methods across the full super-trait chain.
         // Returns None if any unsupported shape appears anywhere in the chain.
-        let Some(required) = self.collect_structural_required_methods(trait_id, &mut Vec::new())
-        else {
+        let Some(methods) = self.collect_structural_methods(trait_id) else {
             return false;
         };
-
-        // Conservative: a trait with no required methods (all default or zero methods,
-        // even after walking the super-trait chain) is not considered structurally
-        // satisfied — an explicit impl is still needed.
-        if required.is_empty() {
-            return false;
-        }
 
         // The concrete type, used for Self substitution in trait signatures.
         let concrete_ty = ty.clone();
 
         let mut fillers = Vec::new();
-        for method_name in &required {
+        for method_name in &methods {
             // Resolve the trait method's expected signature.
             // lookup_trait_method strips the receiver and walks super-traits.
             let Some((declaring, trait_sig)) =
@@ -1194,22 +1222,19 @@ impl Checker {
                 return false;
             }
 
+            // A caller through the trait gives up, lends or updates the
+            // receiver as the trait says.
+            if receiver_mode(&trait_sig) != receiver_mode(&type_sig) {
+                return false;
+            }
+
             // Arity check: non-receiver param counts must match.
             if trait_sig.params.len() != type_sig.params.len() {
                 return false;
             }
 
             for applied in applied.iter().filter(|bound| bound.trait_id == declaring) {
-                let mut substitutions =
-                    HashMap::from([(crate::ParamHead::receiver(declaring), concrete_ty.clone())]);
-                if let Some(info) = self.trait_info(declaring) {
-                    substitutions.extend(
-                        info.type_params
-                            .iter()
-                            .copied()
-                            .zip(applied.args.iter().cloned()),
-                    );
-                }
+                let substitutions = self.applied_trait_substitutions(applied, &concrete_ty);
                 // Return-type check (Self → concrete type in trait side).
                 let expected_ret = trait_sig
                     .return_type

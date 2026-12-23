@@ -36,10 +36,11 @@ both collections.
 
 The publisher's `filter_events` lists the latest 64 filter failures in order.
 Each event gives the publication `name`, the requesting `peer` as a display
-string and the `reason`: `"trap"`, `"budget"`, or `"queue_full"` when too many
-lookups were already waiting. A full queue adds one event for each publication
-until the queue has emptied. A failure wakes watchers. A predicate that simply
-returns false adds no event.
+string and the `reason`: `"trap"`, `"budget"`, `"queue_full"` when too many
+lookups were already waiting, or `"no_worker"` when no thread could start to
+run the filter. The last two add one event for each publication, until the
+queue has emptied or a worker runs again. A failure wakes watchers. A
+predicate that simply returns false adds no event.
 
 `watch()` subscribes before taking `initial`. A racing mutation therefore
 appears in the initial snapshot or leaves readiness queued, possibly both.

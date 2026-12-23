@@ -494,9 +494,8 @@ mod tests {
         ptr::null_mut()
     }
 
-    fn evaluate(invoke: HewCallableInvoke) -> (bool, Vec<&'static str>) {
-        let _runtime = crate::runtime_test_guard();
-        let descriptor = Box::leak(Box::new(HewCallableDescriptor {
+    const fn coroutine(invoke: HewCallableInvoke) -> HewCallableDescriptor {
+        HewCallableDescriptor {
             environment: &HewValueLayout {
                 size: 0,
                 align: 1,
@@ -512,7 +511,13 @@ mod tests {
             invoke_borrow_sync: None,
             invoke_once_sync: None,
             specializations: ptr::null(),
-        }));
+        }
+    }
+    const BOUNDED: &HewCallableDescriptor = &coroutine(poll_loop::<true>);
+    const ENDLESS: &HewCallableDescriptor = &coroutine(poll_loop::<false>);
+
+    fn evaluate(descriptor: &'static HewCallableDescriptor) -> (bool, Vec<&'static str>) {
+        let _runtime = crate::runtime_test_guard();
         let filter = Filter(HewCallableValue {
             environment: ptr::null_mut(),
             descriptor,
@@ -543,11 +548,11 @@ mod tests {
     /// and every lookup was denied as a trap.
     #[test]
     fn a_predicate_compiled_as_a_coroutine_runs_to_its_verdict() {
-        assert_eq!(evaluate(poll_loop::<true>), (true, vec![]));
+        assert_eq!(evaluate(BOUNDED), (true, vec![]));
     }
 
     #[test]
     fn a_coroutine_predicate_that_never_returns_ends_at_its_budget() {
-        assert_eq!(evaluate(poll_loop::<false>), (false, vec!["budget"]));
+        assert_eq!(evaluate(ENDLESS), (false, vec!["budget"]));
     }
 }

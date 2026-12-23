@@ -11293,12 +11293,14 @@ is blocked or it is waiting behind other lookups. The publisher queues up to
 `LookupError.NotFound`. After a trap or an overrun, it abandons the result,
 records a local publication-filter event and continues serving requests. A
 full queue records one event for each publication it denies, and no more for
-that publication until the queue has emptied.
+that publication until the queue has emptied. The publisher also denies a
+lookup when it cannot start a thread to run the predicate. It records one
+such event for each publication until a worker runs again.
 `std.net.cluster.watch()` signals the change. The publisher's
 `cluster.snapshot().filter_events` holds the latest 64 events in order.
 Each `PublicationFilterEvent` carries the publication `name`, the requesting
-`peer` in `NodeId.display()` form and a `reason` of `"trap"`, `"budget"` or
-`"queue_full"`.
+`peer` in `NodeId.display()` form and a `reason` of `"trap"`, `"budget"`,
+`"queue_full"` or `"no_worker"`.
 
 The node reads these deployment settings once at startup.
 

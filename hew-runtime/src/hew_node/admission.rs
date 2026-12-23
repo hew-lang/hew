@@ -126,17 +126,84 @@ struct Work {
 #[derive(Default)]
 struct State {
     queue: VecDeque<Work>,
-    /// Publications whose denial by a full queue is already recorded. It clears
+    /// Publications and reasons whose refusal is already recorded. It clears
     /// once the queue empties: a flood holds the queue at its limit, where every
     /// lookup a worker takes lets one more in and denies the next.
-    refused: HashSet<String>,
+    refused: HashSet<(String, &'static str)>,
     workers: usize,
-    /// Undecided lookups in arrival order. Workers remove their own.
+    /// Undecided lookups in arrival order, waiting or running. Whatever decides
+    /// a lookup removes it here, and from the queue.
     watched: VecDeque<Arc<Decision>>,
     watching: bool,
     closed: bool,
     /// Wall-clock time a lookup may stay undecided.
     limit: Duration,
+    #[cfg(test)]
+    fail_watchdog: bool,
+}
+
+/// Lookups that will not run, or whose verdict no longer matters. Their
+/// completions and closures may take other locks, so settle and drop them
+/// after releasing the state.
+struct Taken {
+    decisions: VecDeque<Arc<Decision>>,
+    _work: VecDeque<Work>,
+}
+
+impl Taken {
+    fn deny(self, failure: Option<&'static str>) {
+        for decision in &self.decisions {
+            decision.settle(false, failure);
+        }
+    }
+}
+
+impl State {
+    /// Take the undecided lookups that match, freeing their queue slots. A
+    /// match may only change from false to true, before another call to `take`.
+    fn take(&mut self, matches: impl Fn(&Decision) -> bool) -> Taken {
+        let (decisions, watched) = std::mem::take(&mut self.watched)
+            .into_iter()
+            .partition(|decision| matches(decision));
+        self.watched = watched;
+        let (work, queue): (VecDeque<_>, _) = std::mem::take(&mut self.queue)
+            .into_iter()
+            .partition(|work| matches(&work.decision));
+        self.queue = queue;
+        if !work.is_empty() {
+            self.record_drained();
+        }
+        Taken {
+            decisions,
+            _work: work,
+        }
+    }
+
+    fn record_drained(&mut self) {
+        if self.queue.is_empty() {
+            self.refused.clear();
+        }
+    }
+
+    /// The reason to record for a refusal, once for each publication.
+    fn refusal(&mut self, name: &str, reason: &'static str) -> Option<&'static str> {
+        self.refused.insert((name.into(), reason)).then_some(reason)
+    }
+
+    fn start_watchdog(&mut self, shared: &Arc<Shared>) -> bool {
+        #[cfg(test)]
+        if self.fail_watchdog {
+            return false;
+        }
+        if !self.watching {
+            let watcher = Arc::clone(shared);
+            self.watching = std::thread::Builder::new()
+                .name("hew-filter-watch".into())
+                .spawn(move || watcher.watch())
+                .is_ok();
+        }
+        self.watching
+    }
 }
 
 struct Shared {
@@ -153,9 +220,7 @@ impl Shared {
         if work.is_none() {
             state.workers -= 1;
         }
-        if state.queue.is_empty() {
-            state.refused.clear();
-        }
+        state.record_drained();
         work
     }
 
@@ -183,6 +248,31 @@ impl Shared {
         self.forget(&decision);
     }
 
+    /// A worker could not start. Any other worker drains the queue; without one
+    /// every waiting lookup is denied.
+    fn worker_failed(&self) {
+        let mut state = self.state.lock_or_recover();
+        state.workers -= 1;
+        if state.workers > 0 {
+            return;
+        }
+        // Only a worker that empties the queue ends the outage, so keep the
+        // record of refusals that `take` would clear.
+        let waiting = std::mem::take(&mut state.queue);
+        state.watched.clear();
+        let denied: Vec<_> = waiting
+            .into_iter()
+            .map(|work| {
+                let failure = state.refusal(&work.decision.name, "no_worker");
+                (work, failure)
+            })
+            .collect();
+        drop(state);
+        for (work, failure) in denied {
+            work.decision.settle(false, failure);
+        }
+    }
+
     fn forget(&self, decision: &Arc<Decision>) {
         self.state
             .lock_or_recover()
@@ -200,13 +290,13 @@ impl Shared {
                 state = self.changed.wait_or_recover(state);
                 continue;
             };
-            let left = state.limit.saturating_sub(next.arrived.elapsed());
+            let now = Instant::now();
+            let limit = state.limit;
+            let left = limit.saturating_sub(now.duration_since(next.arrived));
             if left.is_zero() {
-                let expired = state.watched.pop_front();
+                let expired = state.take(|held| now.duration_since(held.arrived) >= limit);
                 drop(state);
-                if let Some(decision) = expired {
-                    decision.settle(false, Some("budget"));
-                }
+                expired.deny(Some("budget"));
                 state = self.state.lock_or_recover();
             } else {
                 state = self.changed.wait_timeout_or_recover(state, left).0;
@@ -236,8 +326,7 @@ impl Default for Pool {
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        self.0.state.lock_or_recover().closed = true;
-        self.0.changed.notify_all();
+        self.close();
     }
 }
 
@@ -259,18 +348,23 @@ impl Pool {
     /// removal waits for, and a blocked predicate must not delay it. Callers
     /// set the connection's `removed` flag first.
     pub(super) fn withdraw(&self) {
-        let removed: Vec<_> = self
+        let removed = self
             .0
             .state
             .lock_or_recover()
-            .watched
-            .iter()
-            .filter(|decision| decision.removed.load(Ordering::Acquire))
-            .cloned()
-            .collect();
-        for decision in removed {
-            decision.settle(false, None);
-        }
+            .take(|decision| decision.removed.load(Ordering::Acquire));
+        removed.deny(None);
+    }
+
+    /// Deny every lookup, local ones included, and refuse later ones. A
+    /// stopping node must not wait for a blocked predicate.
+    pub(super) fn close(&self) {
+        let mut state = self.0.state.lock_or_recover();
+        state.closed = true;
+        let undecided = state.take(|_| true);
+        drop(state);
+        self.0.changed.notify_all();
+        undecided.deny(None);
     }
 
     pub(super) fn submit(
@@ -282,35 +376,7 @@ impl Pool {
         run: Predicate,
         complete: Complete,
     ) {
-        let Some(pool) = crate::blocking_pool::shared_blocking_pool_opt() else {
-            return complete(false);
-        };
         let shared = &self.0;
-        let mut state = shared.state.lock_or_recover();
-        if !state.watching {
-            let watcher = Arc::clone(shared);
-            state.watching = std::thread::Builder::new()
-                .name("hew-filter-watch".into())
-                .spawn(move || watcher.watch())
-                .is_ok();
-        }
-        // Without a watchdog a blocked predicate would hold its lookup forever.
-        // Neither denial reveals whether this requester would pass.
-        if !state.watching {
-            drop(state);
-            return complete(false);
-        }
-        if state.queue.len() >= QUEUE_LIMIT {
-            let first = !state.refused.contains(&name);
-            if first {
-                state.refused.insert(name.clone());
-            }
-            drop(state);
-            if first {
-                observer.filter_failed(name, peer, "queue_full");
-            }
-            return complete(false);
-        }
         let decision = Arc::new(Decision {
             complete: Mutex::new(Some(complete)),
             arrived: Instant::now(),
@@ -319,21 +385,35 @@ impl Pool {
             peer,
             name,
         });
+        let mut state = shared.state.lock_or_recover();
+        // `withdraw` and `close` see every lookup queued before they lock.
+        if state.closed || decision.removed.load(Ordering::Acquire) {
+            drop(state);
+            return decision.settle(false, None);
+        }
+        // Without a watchdog a blocked predicate would hold its lookup forever.
+        // No refusal reveals whether this requester would pass.
+        let pool = crate::blocking_pool::shared_blocking_pool_opt();
+        let refused = if pool.is_none() || !state.start_watchdog(shared) {
+            Some("no_worker")
+        } else if state.queue.len() >= QUEUE_LIMIT {
+            Some("queue_full")
+        } else {
+            None
+        };
+        let (Some(pool), None) = (pool, refused) else {
+            let failure = refused.and_then(|reason| state.refusal(&decision.name, reason));
+            drop(state);
+            return decision.settle(false, failure);
+        };
         if state.watched.is_empty() {
             shared.changed.notify_all();
         }
         state.watched.push_back(Arc::clone(&decision));
-        state.queue.push_back(Work {
-            decision: Arc::clone(&decision),
-            run,
-        });
+        state.queue.push_back(Work { decision, run });
         let grow = state.workers < WORKERS;
         state.workers += usize::from(grow);
         drop(state);
-        // A removal that ran before this lookup was watched could not see it.
-        if decision.removed.load(Ordering::Acquire) {
-            decision.settle(false, None);
-        }
         if !grow {
             return;
         }
@@ -344,11 +424,7 @@ impl Pool {
         {
             // SAFETY: a refused submission leaves the reference with this call.
             drop(unsafe { Arc::from_raw(job) });
-            // No worker can start, so deny what this one would have run.
-            while let Some(work) = shared.next() {
-                work.decision.settle(false, None);
-                shared.forget(&work.decision);
-            }
+            shared.worker_failed();
         }
     }
 }
@@ -590,6 +666,112 @@ mod tests {
             }
         }
         assert_eq!(fixture.events().len(), 4);
+    }
+
+    /// Occupy every worker, then fill the queue, on one connection. Dropping
+    /// the sender unblocks the workers.
+    fn fill(
+        fixture: &Fixture,
+        removed: &Arc<AtomicBool>,
+    ) -> (mpsc::Sender<()>, Vec<mpsc::Receiver<bool>>) {
+        let (release, blocked) = mpsc::channel::<()>();
+        let blocked = Arc::new(Mutex::new(blocked));
+        let (entered, running) = mpsc::channel();
+        let submit = || {
+            let blocked = Arc::clone(&blocked);
+            let entered = entered.clone();
+            fixture.submit(removed, move |begin| {
+                let _ = entered.send(());
+                let _ = blocked.lock_or_recover().recv();
+                begin().then_some(true)
+            })
+        };
+        let mut verdicts: Vec<_> = (0..WORKERS).map(|_| submit()).collect();
+        for _ in 0..WORKERS {
+            running.recv().unwrap();
+        }
+        verdicts.extend((0..QUEUE_LIMIT).map(|_| submit()));
+        (release, verdicts)
+    }
+
+    /// The workers stay blocked while the queue empties and fills again.
+    /// Counterfactual: settled lookups kept their slots, so the next was denied.
+    fn assert_queue_is_free(fixture: &Fixture, release: mpsc::Sender<()>) {
+        let prior = fixture.events();
+        let waiting: Vec<_> = (0..QUEUE_LIMIT)
+            .map(|_| fixture.submit(&Arc::default(), |begin| begin().then_some(true)))
+            .collect();
+        assert_eq!(fixture.events(), prior);
+        // Emptying the queue also ended the last run of refusals.
+        assert!(!fixture.admit(|_| Some(true)));
+        assert_eq!(fixture.events()[prior.len().min(63)..], ["queue_full"]);
+        drop(release);
+        for verdict in waiting {
+            assert!(verdict.recv().unwrap());
+        }
+    }
+
+    #[test]
+    fn withdrawn_lookups_free_the_queue() {
+        let fixture = Fixture::new();
+        let removed = Arc::default();
+        let (release, verdicts) = fill(&fixture, &removed);
+        assert!(!fixture.admit(|_| Some(true)));
+        assert_eq!(fixture.events(), ["queue_full"]);
+        removed.store(true, Ordering::Release);
+        fixture.pool.withdraw();
+        for verdict in verdicts {
+            assert!(!verdict.recv().unwrap());
+        }
+        assert_queue_is_free(&fixture, release);
+    }
+
+    #[test]
+    fn expired_lookups_free_the_queue() {
+        let fixture = Fixture::new();
+        let (release, verdicts) = fill(&fixture, &Arc::default());
+        assert!(!fixture.admit(|_| Some(true)));
+        fixture.pass_limit();
+        for verdict in verdicts {
+            assert!(!verdict.recv().unwrap());
+        }
+        fixture.pool.0.state.lock_or_recover().limit = LIMIT;
+        assert_queue_is_free(&fixture, release);
+    }
+
+    /// Without a watchdog or a worker nothing can run a predicate. Each
+    /// publication records that once until a worker serves the queue again.
+    #[test]
+    fn a_lookup_no_thread_can_serve_is_denied_as_no_worker() {
+        let fixture = Fixture::new();
+        let pool = crate::blocking_pool::shared_blocking_pool_opt().unwrap();
+        // SAFETY: the fixture's runtime owns the pool.
+        let fail = |fail| unsafe { &*pool }.fail_thread_starts_for_test(fail);
+        let admit = || fixture.admit(|begin| begin().then_some(true));
+        fail(true);
+        assert!(!admit());
+        assert!(!admit());
+        assert_eq!(fixture.events(), ["no_worker"]);
+        fail(false);
+        assert!(admit());
+        fixture.pool.0.state.lock_or_recover().fail_watchdog = true;
+        assert!(!admit());
+        assert!(!admit());
+        assert_eq!(fixture.events(), ["no_worker", "no_worker"]);
+    }
+
+    /// Closing the pool settles running and queued lookups at once.
+    #[test]
+    fn a_closed_pool_denies_every_lookup() {
+        let fixture = Fixture::new();
+        let (release, verdicts) = fill(&fixture, &Arc::default());
+        fixture.pool.close();
+        for verdict in verdicts {
+            assert!(!verdict.recv().unwrap());
+        }
+        assert!(!fixture.admit(|begin| begin().then_some(true)));
+        assert_eq!(fixture.events(), [""; 0]);
+        drop(release);
     }
 
     /// Removing a connection waits for its lookups' claims, so it settles them

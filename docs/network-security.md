@@ -138,10 +138,11 @@ A Unix socket, loopback address or gateway never grants additional trust.
   before startup to adjust it. A lookup still undecided 30 seconds beyond the
   budget is denied. At most 256 lookups wait for a worker, and more are
   denied. Check `cluster.snapshot().filter_events` for traps (`"trap"`),
-  overruns (`"budget"`) and a full queue (`"queue_full"`, recorded once for
-  each publication until the queue has emptied). `HEW_NODE_GRANT_LIMIT` caps
-  each recipient across connections (default 64, maximum 255 of the node's
-  256 grants).
+  overruns (`"budget"`), a full queue (`"queue_full"`) and a thread that could
+  not start (`"no_worker"`). The last two are recorded once for each
+  publication, until the queue has emptied or a worker runs again.
+  `HEW_NODE_GRANT_LIMIT` caps each recipient across connections (default 64,
+  maximum 255 of the node's 256 grants).
 - **Enrolled peers are partly trusted.** Members take part in membership
   (SWIM), name gossip and authorized actor calls. Every frame they send is
   decoded with bounded, checked readers that reject unknown, duplicate,

@@ -1154,6 +1154,51 @@ fn a_blocked_filter_does_not_delay_connection_teardown() {
     }
 }
 
+/// Stopping a node settles its own lookups, running and queued, while their
+/// predicate is still blocked. Counterfactual: they had no connection to
+/// withdraw them, so they waited for the limit.
+#[test]
+fn a_blocked_filter_does_not_outlast_its_node() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(697, 698);
+    let held = publish_held(&pair);
+    // SAFETY: the running manager borrows its node's live registry.
+    let observer = unsafe { &*pair.issuer_manager().registry }.observer();
+    FILTER.arm(true);
+    let release = ReleaseGate(Arc::clone(&FILTER));
+    let (_, waker) = crate::wake::blocking::Readiness::new();
+    let name = hew_cabi::string::string_from_str("held");
+    // SAFETY: the name and waker are live for each call.
+    let lookups: Vec<_> = (0..12)
+        .map(|_| unsafe {
+            lookup::hew_node_lookup_new(name, 1, ptr::null(), 0, -1, waker.descriptor())
+        })
+        .collect();
+    assert!(FILTER.wait_until_entered());
+    // SAFETY: this test owns the live issuer, which is the current node.
+    assert_eq!(unsafe { hew_node_stop(pair.issuer.as_ptr()) }, 0);
+    for call in lookups {
+        let mut handle = 0_usize;
+        // SAFETY: this test owns the call and the output is writable.
+        unsafe {
+            assert_eq!(super::super::remote_call::hew_remote_call_poll(call), 0);
+            assert_eq!(
+                super::super::remote_call::hew_remote_call_take(call, (&raw mut handle).cast()),
+                AskError::StaleRef as i32
+            );
+            super::super::remote_call::hew_remote_call_free(call);
+        }
+    }
+    assert!(observer.filter_reasons_for_test().is_empty());
+    drop(release);
+    // SAFETY: the test owns this lease and name.
+    unsafe {
+        hew_cabi::string::string_release(name);
+        names::hew_publication_close(held);
+    }
+    pair.stop();
+}
+
 #[test]
 fn one_recipient_cannot_consume_the_node_grant_pool() {
     let _guard = crate::runtime_test_guard();

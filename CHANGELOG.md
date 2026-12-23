@@ -38,6 +38,9 @@
 
 ### Fixed
 
+- A decode error for a repeated map key or set element names that key or
+  element. When a type's own `Eq` made two distinct keys equal, it could
+  name the last value nested inside the entry instead.
 - `regex.new` refuses a pattern whose groups and repetitions together would
   let one search use more than 256 MiB of memory. A 1 KB pattern could
   previously take over 1.6 GB on its first match.
@@ -95,10 +98,10 @@
 ### Changed (breaking)
 
 - The browser and mobile sandbox stops a program once it has allocated
-  512 MiB for strings, collections and output, with `allocation budget
-  exhausted`. A program that kept doubling a string could take several
-  gigabytes and bring down the page or app. The `allocationBudget` run
-  option changes the limit.
+  512 MiB for strings, collections and output, with
+  `allocation budget exhausted`. A program that kept doubling a string could
+  take several gigabytes and bring down the page or app. The
+  `allocationBudget` run option changes the limit.
 
 - `regex.new` returns `RegexError.InvalidPattern` for a pattern whose searches
   could need more than 256 MiB of memory.

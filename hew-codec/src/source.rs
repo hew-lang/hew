@@ -25,9 +25,6 @@ pub struct Source<'t> {
     stack: Vec<Frame<'t>>,
     staged: Option<Value>,
     path: Vec<Segment<'t>>,
-    /// The most recently staged sequence element or map key, for
-    /// [`Source::duplicate`].
-    last: Label,
 }
 
 /// One step of the path. Only an error renders it, so a clean decode never
@@ -55,10 +52,14 @@ enum Frame<'t> {
         items: std::vec::IntoIter<Value>,
         index: usize,
         open: bool,
+        /// The element last staged, for [`Source::duplicate`].
+        label: Label,
     },
     Map {
         entries: std::vec::IntoIter<(Value, Value)>,
         state: MapState,
+        /// The key last staged, for its value's path and [`Source::duplicate`].
+        label: Label,
     },
     Record {
         table: Table<'t>,
@@ -74,7 +75,7 @@ enum Frame<'t> {
 #[derive(Debug)]
 enum MapState {
     Idle,
-    Key { value: Value, label: Label },
+    Key(Value),
     Value,
 }
 
@@ -125,7 +126,6 @@ impl<'t> Source<'t> {
             stack: Vec::new(),
             staged: Some(value),
             path: Vec::new(),
-            last: Label::Kind(""),
         }
     }
 
@@ -175,17 +175,19 @@ impl<'t> Source<'t> {
                     self.path.pop();
                 }
             }
-            Some(Frame::Map { state, .. }) => match core::mem::replace(state, MapState::Idle) {
-                MapState::Key { value, label } => {
-                    *state = MapState::Value;
-                    self.staged = Some(value);
-                    self.path.push(Segment::Key(label));
+            Some(Frame::Map { state, label, .. }) => {
+                match core::mem::replace(state, MapState::Idle) {
+                    MapState::Key(value) => {
+                        *state = MapState::Value;
+                        self.staged = Some(value);
+                        self.path.push(Segment::Key(label.clone()));
+                    }
+                    MapState::Value => {
+                        self.path.pop();
+                    }
+                    MapState::Idle => panic!("hew-codec: a map value read without `map_next`"),
                 }
-                MapState::Value => {
-                    self.path.pop();
-                }
-                MapState::Idle => panic!("hew-codec: a map value read without `map_next`"),
-            },
+            }
             Some(Frame::Variant { .. }) | None => {}
         }
     }
@@ -360,6 +362,7 @@ impl<'t> Source<'t> {
             items: items.into_iter(),
             index: 0,
             open: false,
+            label: Label::Kind(""),
         });
         len
     }
@@ -416,12 +419,13 @@ impl<'t> Source<'t> {
             items,
             index,
             open: open @ false,
+            label,
         }) = self.stack.last_mut()
         else {
             panic!("hew-codec: `seq_next` outside a sequence or before its element was read");
         };
         if let Some(item) = items.next() {
-            self.last = Label::new(&item);
+            *label = Label::new(&item);
             let segment = Segment::Index(*index);
             *index += 1;
             *open = true;
@@ -482,6 +486,7 @@ impl<'t> Source<'t> {
         self.stack.push(Frame::Map {
             entries: entries.into_iter(),
             state: MapState::Idle,
+            label: Label::Kind(""),
         });
         Ok(len)
     }
@@ -495,14 +500,14 @@ impl<'t> Source<'t> {
         let Some(Frame::Map {
             entries,
             state: state @ MapState::Idle,
+            label,
         }) = self.stack.last_mut()
         else {
             panic!("hew-codec: `map_next` outside a map or before its entry was read");
         };
         if let Some((key, value)) = entries.next() {
-            let label = Label::new(&key);
-            self.last = label.clone();
-            *state = MapState::Key { value, label };
+            *label = Label::new(&key);
+            *state = MapState::Key(value);
             self.staged = Some(key);
             Ok(true)
         } else {
@@ -513,12 +518,23 @@ impl<'t> Source<'t> {
     }
 
     /// A walk found the element or key it just read already present in the
-    /// collection it is building (equal under the type's own `Eq`).
+    /// collection it is building (equal under the type's own `Eq`). Names the
+    /// innermost open collection's own element or key, whatever was read
+    /// inside it.
     #[must_use]
     pub fn duplicate(&self) -> DecodeError {
+        let label = self
+            .stack
+            .iter()
+            .rev()
+            .find_map(|frame| match frame {
+                Frame::Seq { label, .. } | Frame::Map { label, .. } => Some(label),
+                Frame::Record { .. } | Frame::Variant { .. } => None,
+            })
+            .expect("hew-codec: `duplicate` outside a collection");
         DecodeError::Duplicate {
             path: self.path(),
-            key: self.last.to_string(),
+            key: label.to_string(),
         }
     }
 

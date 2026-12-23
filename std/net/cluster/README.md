@@ -34,10 +34,12 @@ quorum or a guarantee of peer liveness. Membership and names are read from their
 canonical owners; the snapshot does not promise an atomic transaction across
 both collections.
 
-The publisher's `filter_events` lists the latest 64 failed filter evaluations
-in order. Each event gives the publication `name`, the requesting `peer` as a
-display string and the `reason` (`"trap"` or `"budget"`). A failure wakes
-watchers. A predicate that simply returns false adds no event.
+The publisher's `filter_events` lists the latest 64 filter failures in order.
+Each event gives the publication `name`, the requesting `peer` as a display
+string and the `reason`: `"trap"`, `"budget"`, or `"queue_full"` when too many
+lookups were already waiting. A full queue adds one event for each publication
+until the queue has emptied. A failure wakes watchers. A predicate that simply
+returns false adds no event.
 
 `watch()` subscribes before taking `initial`. A racing mutation therefore
 appears in the initial snapshot or leaves readiness queued, possibly both.

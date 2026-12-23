@@ -11,7 +11,7 @@ use super::observation::NodeObservation;
 use crate::node_identity::NodeId;
 use crate::util::{CondvarExt, MutexExt};
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -126,6 +126,10 @@ struct Work {
 #[derive(Default)]
 struct State {
     queue: VecDeque<Work>,
+    /// Publications whose denial by a full queue is already recorded. It clears
+    /// once the queue empties: a flood holds the queue at its limit, where every
+    /// lookup a worker takes lets one more in and denies the next.
+    refused: HashSet<String>,
     workers: usize,
     /// Undecided lookups in arrival order. Workers remove their own.
     watched: VecDeque<Arc<Decision>>,
@@ -148,6 +152,9 @@ impl Shared {
         let work = state.queue.pop_front();
         if work.is_none() {
             state.workers -= 1;
+        }
+        if state.queue.is_empty() {
+            state.refused.clear();
         }
         work
     }
@@ -289,8 +296,19 @@ impl Pool {
         }
         // Without a watchdog a blocked predicate would hold its lookup forever.
         // Neither denial reveals whether this requester would pass.
-        if !state.watching || state.queue.len() >= QUEUE_LIMIT {
+        if !state.watching {
             drop(state);
+            return complete(false);
+        }
+        if state.queue.len() >= QUEUE_LIMIT {
+            let first = !state.refused.contains(&name);
+            if first {
+                state.refused.insert(name.clone());
+            }
+            drop(state);
+            if first {
+                observer.filter_failed(name, peer, "queue_full");
+            }
             return complete(false);
         }
         let decision = Arc::new(Decision {
@@ -364,11 +382,20 @@ mod tests {
             removed: &Arc<AtomicBool>,
             run: impl FnOnce(&dyn Fn() -> bool) -> Option<bool> + Send + 'static,
         ) -> mpsc::Receiver<bool> {
+            self.submit_to("filtered", removed, run)
+        }
+
+        fn submit_to(
+            &self,
+            name: &str,
+            removed: &Arc<AtomicBool>,
+            run: impl FnOnce(&dyn Fn() -> bool) -> Option<bool> + Send + 'static,
+        ) -> mpsc::Receiver<bool> {
             let (sender, verdict) = mpsc::channel();
             self.pool.submit(
                 Arc::clone(&self.observer),
                 NodeId::from_bytes([7; 16]),
-                "filtered".into(),
+                name.into(),
                 Arc::clone(removed),
                 Box::new(run),
                 Box::new(move |admitted| {
@@ -521,6 +548,48 @@ mod tests {
             assert!(verdict.recv().unwrap());
         }
         assert_eq!(fixture.events(), [""; 0]);
+    }
+
+    /// A flood on one publication leaves one event, however many lookups it
+    /// denies, until the queue empties.
+    #[test]
+    fn a_full_queue_records_one_event_for_each_publication() {
+        let fixture = Fixture::new();
+        for round in 1..=2 {
+            let (release, tokens) = mpsc::channel::<()>();
+            let tokens = Arc::new(Mutex::new(tokens));
+            let (entered, running) = mpsc::channel();
+            let submit = |name| {
+                let tokens = Arc::clone(&tokens);
+                let entered = entered.clone();
+                fixture.submit_to(name, &Arc::default(), move |begin| {
+                    let _ = entered.send(());
+                    let _ = tokens.lock_or_recover().recv();
+                    begin().then_some(true)
+                })
+            };
+            let mut admitted: Vec<_> = (0..WORKERS).map(|_| submit("filtered")).collect();
+            for _ in 0..WORKERS {
+                running.recv().unwrap();
+            }
+            admitted.extend((0..QUEUE_LIMIT).map(|_| submit("filtered")));
+            for _ in 0..100 {
+                assert!(!submit("filtered").recv().unwrap());
+            }
+            assert!(!submit("other").recv().unwrap());
+            // A worker takes one lookup and another replaces it, so the queue
+            // is full again without having emptied.
+            release.send(()).unwrap();
+            running.recv().unwrap();
+            admitted.push(submit("filtered"));
+            assert!(!submit("filtered").recv().unwrap());
+            assert_eq!(fixture.events(), vec!["queue_full"; 2 * round]);
+            drop(release);
+            for verdict in admitted {
+                assert!(verdict.recv().unwrap());
+            }
+        }
+        assert_eq!(fixture.events().len(), 4);
     }
 
     /// Removing a connection waits for its lookups' claims, so it settles them

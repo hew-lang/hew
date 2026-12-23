@@ -11291,11 +11291,14 @@ after it reaches the publisher is denied as an overrun, whether its predicate
 is blocked or it is waiting behind other lookups. The publisher queues up to
 256 lookups for its admission workers and denies more with
 `LookupError.NotFound`. After a trap or an overrun, it abandons the result,
-records a local publication-filter event and continues serving requests.
+records a local publication-filter event and continues serving requests. A
+full queue records one event for each publication it denies, and no more for
+that publication until the queue has emptied.
 `std.net.cluster.watch()` signals the change. The publisher's
 `cluster.snapshot().filter_events` holds the latest 64 events in order.
 Each `PublicationFilterEvent` carries the publication `name`, the requesting
-`peer` in `NodeId.display()` form and a `reason` of `"trap"` or `"budget"`.
+`peer` in `NodeId.display()` form and a `reason` of `"trap"`, `"budget"` or
+`"queue_full"`.
 
 The node reads these deployment settings once at startup.
 

@@ -136,10 +136,12 @@ A Unix socket, loopback address or gateway never grants additional trust.
 - **Bound lookup work.** The publisher runs predicates on workers with a
   budget of 50 ms of CPU time by default. Set `HEW_NODE_FILTER_BUDGET_MS`
   before startup to adjust it. A lookup still undecided 30 seconds beyond the
-  budget is denied, and at most 256 lookups wait for a worker. Check
-  `cluster.snapshot().filter_events` for traps and
-  overruns. `HEW_NODE_GRANT_LIMIT` caps each recipient across connections
-  (default 64, maximum 255 of the node's 256 grants).
+  budget is denied. At most 256 lookups wait for a worker, and more are
+  denied. Check `cluster.snapshot().filter_events` for traps (`"trap"`),
+  overruns (`"budget"`) and a full queue (`"queue_full"`, recorded once for
+  each publication until the queue has emptied). `HEW_NODE_GRANT_LIMIT` caps
+  each recipient across connections (default 64, maximum 255 of the node's
+  256 grants).
 - **Enrolled peers are partly trusted.** Members take part in membership
   (SWIM), name gossip and authorized actor calls. Every frame they send is
   decoded with bounded, checked readers that reject unknown, duplicate,

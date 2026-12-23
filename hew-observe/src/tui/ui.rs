@@ -13,6 +13,7 @@ use super::theme;
 use super::view::{App, Cursor, Listed, RowKey, Sort, Tab};
 use crate::engine::client::{ActorIdentity, ConnectionStatus, CrashEntry, TraceEvent};
 use crate::engine::events::{trace_event_matches_actor, trace_event_meta};
+use crate::engine::map::{Durations, Flow, Path, Step};
 use crate::engine::program::{End, Program, Stream};
 use crate::engine::session::Snapshot;
 use crate::engine::system::{actor_name, Actor, Node, Phase, System};
@@ -271,8 +272,9 @@ fn key_line(app: &App) -> Line<'static> {
             ("s", "sort"),
             ("/", "filter"),
         ],
+        Tab::Map => vec![("⏎", "open")],
         Tab::Waits => vec![("⏎", "open"), ("e", "events")],
-        Tab::Events => vec![("⏎", "open"), ("g", "group"), ("e", "all actors")],
+        Tab::Events => vec![("⏎", "open"), ("e", "all actors")],
         Tab::Node | Tab::Output => vec![],
     };
     if !app.filter_active {
@@ -294,8 +296,8 @@ fn draw_view(f: &mut Frame, app: &mut App, area: Rect) {
     let width = usize::from(area.width);
     let (head, rows) = match app.tab {
         Tab::Actors => actors_view(app, width),
+        Tab::Map => map_view(app, width),
         Tab::Waits => waits_view(app, width),
-        Tab::Events if app.grouped => edges_view(app, width),
         Tab::Events => events_view(app, width),
         Tab::Node => node_view(app.shown(), width),
         Tab::Output => output_view(app),
@@ -890,6 +892,247 @@ fn event_text(event: &TraceEvent) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Map
+// ---------------------------------------------------------------------------
+
+/// Actor types below the senders that reach them, with what each path
+/// carries and how full the receivers' mailboxes are.
+fn map_view(app: &App, width: usize) -> (Line<'static>, Vec<Row>) {
+    let map = &app.shown().map;
+    let steps = map.tree();
+    let longest = steps
+        .iter()
+        .map(|step| match step {
+            Step::Source(end) => end.name().chars().count(),
+            Step::Path { index, more, .. } => {
+                more.len() * 2 + receiver_label(app, &map.paths[*index]).chars().count() + 2
+            }
+        })
+        .max()
+        .unwrap_or(0);
+    let columns = map_columns(width, longest.max(12));
+    let rows = steps
+        .into_iter()
+        .map(|step| match step {
+            Step::Source(end) => Row {
+                line: Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(end.name().to_owned(), theme::muted_style()),
+                ]),
+                key: RowKey::Source(end),
+                open: Vec::new(),
+            },
+            Step::Path { index, more, again } => {
+                path_row(app, &columns, &map.paths[index], &more, again)
+            }
+        })
+        .collect();
+    (header(&columns, ""), rows)
+}
+
+fn map_columns(width: usize, longest: usize) -> Vec<Column> {
+    use Align::{Left, Right};
+    let mut columns = vec![
+        ("TO", 0, Left),
+        ("HANDLER", 14, Left),
+        ("MSG/S", 7, Right),
+        ("TOTAL", 7, Right),
+        ("NOW", 4, Right),
+        ("FAILED", 6, Right),
+        ("WAIT p50", 8, Right),
+        ("p99 ", 7, Right),
+        ("TURN p50", 8, Right),
+        ("p99", 7, Right),
+        ("QUEUE", 11, Right),
+    ];
+    let left = |columns: &[(&str, usize, Align)]| {
+        let used: usize = columns.iter().map(|(_, width, _)| width + GAP.len()).sum();
+        width.saturating_sub(used + 2)
+    };
+    for title in ["TOTAL", "NOW", "WAIT p50", "TURN p50", "FAILED", "HANDLER"] {
+        if left(&columns) >= longest.min(28) {
+            break;
+        }
+        columns.retain(|(other, _, _)| *other != title);
+    }
+    // Without its median beside it, a percentile names what it measures.
+    for (alone, beside, title) in [
+        ("p99 ", "WAIT p50", "WAIT99"),
+        ("p99", "TURN p50", "TURN99"),
+    ] {
+        if !columns.iter().any(|(other, _, _)| *other == beside) {
+            for column in &mut columns {
+                if column.0 == alone {
+                    column.0 = title;
+                }
+            }
+        }
+    }
+    columns[0].1 = left(&columns).min(longest).max(12);
+    columns
+        .into_iter()
+        .map(|(title, width, align)| Column {
+            title,
+            width,
+            align,
+        })
+        .collect()
+}
+
+/// The live actors of a type.
+fn of_type<'a>(app: &'a App, name: &'a str) -> impl Iterator<Item = &'a Actor> {
+    let actors = &app.shown().system.actors;
+    actors
+        .iter()
+        .filter(move |actor| !actor.is_gone() && actor.info.actor_type == name)
+}
+
+/// `Worker ×8`.
+fn receiver_label(app: &App, path: &Path) -> String {
+    match of_type(app, &path.to).count() {
+        0 | 1 => path.to.clone(),
+        many => format!("{} ×{many}", path.to),
+    }
+}
+
+fn path_row(app: &App, columns: &[Column], path: &Path, more: &[bool], again: bool) -> Row {
+    let key = RowKey::Path(path.from.clone(), path.to.clone());
+    let (last, above) = more.split_last().unwrap_or((&false, &[]));
+    let mut lead: String = above
+        .iter()
+        .map(|more| if *more { "│ " } else { "  " })
+        .collect();
+    lead.push_str(if *last { "├ " } else { "└ " });
+    let mark = if again { " ↑" } else { "" };
+    let label = format!("{lead}{}{mark}", receiver_label(app, path));
+    let cells = columns
+        .iter()
+        .map(|column| match column.title {
+            "TO" => (label.clone(), Style::default()),
+            "HANDLER" => (handlers_cell(path), Style::default()),
+            "QUEUE" => fullest_cell(app, &path.to),
+            title => flow_cell(&path.flow, title),
+        })
+        .collect();
+    let open = if app.expanded.contains(&key) {
+        path_details(path)
+    } else {
+        Vec::new()
+    };
+    Row {
+        line: row(marker(app, &key), columns, cells),
+        key,
+        open,
+    }
+}
+
+fn handlers_cell(path: &Path) -> String {
+    let first = path.handlers.first().map_or("", |(name, _)| name.as_str());
+    match path.handlers.len() {
+        0 | 1 => first.to_owned(),
+        many => format!(
+            "{} +{}",
+            fit(first, first.len().min(10), Align::Left),
+            many - 1
+        ),
+    }
+}
+
+fn flow_cell(flow: &Flow, title: &str) -> (String, Style) {
+    let plain = Style::default();
+    let or_none = |value: Option<u64>| value.map_or_else(|| "–".to_owned(), duration);
+    // Durations of the whole run stand back behind those of the last seconds.
+    let timed = if flow.recent || flow.rate.is_none() {
+        plain
+    } else {
+        theme::dim_style()
+    };
+    match title {
+        "MSG/S" => (flow.rate.map_or_else(|| "–".to_owned(), rate), plain),
+        "TOTAL" => (count(flow.started), plain),
+        "NOW" if flow.in_progress() > 0 => (count(flow.in_progress()), plain),
+        "FAILED" if flow.failed > 0 => {
+            (count(flow.failed), Style::default().fg(theme::STATE_ERROR))
+        }
+        "WAIT p50" => (or_none(flow.queued.percentile(50)), timed),
+        "p99 " | "WAIT99" => (or_none(flow.queued.percentile(99)), timed),
+        "TURN p50" => (or_none(flow.handling.percentile(50)), timed),
+        "p99" | "TURN99" => (or_none(flow.handling.percentile(99)), timed),
+        _ => (String::new(), plain),
+    }
+}
+
+/// The fullest mailbox among the actors of a type, against its room.
+fn fullest_cell(app: &App, name: &str) -> (String, Style) {
+    let fullest = of_type(app, name).max_by(|left, right| {
+        let fill = |actor: &Actor| {
+            let room = u128::from(actor.capacity().unwrap_or(u64::MAX).max(1));
+            (u128::from(actor.queued()) << 32) / room
+        };
+        fill(left)
+            .cmp(&fill(right))
+            .then(left.queued().cmp(&right.queued()))
+    });
+    let Some(actor) = fullest else {
+        return ("–".to_owned(), Style::default());
+    };
+    let room = actor.capacity().map_or_else(|| "∞".to_owned(), count);
+    (
+        format!("{}/{room}", count(actor.queued())),
+        queue_style(actor),
+    )
+}
+
+/// Each handler of a path: what it carried, then both of its distributions.
+fn path_details(path: &Path) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for (name, flow) in &path.handlers {
+        let mut spans = vec![dim("      "), Span::raw(name.clone())];
+        let mut number = |label: &str, value: String, colour: Color| {
+            spans.push(dim(format!("  {label} ")));
+            spans.push(coloured(value, colour));
+        };
+        let plain = theme::TEXT_PRIMARY;
+        if let Some(per_second) = flow.rate {
+            number("msg/s", rate(per_second), plain);
+        }
+        number("started", count(flow.started), plain);
+        number("in progress", count(flow.in_progress()), plain);
+        if flow.failed > 0 {
+            number("failed", count(flow.failed), theme::STATE_ERROR);
+        }
+        lines.push(Line::from(spans));
+        for (label, durations) in [("  queued", &flow.queued), ("  handling", &flow.handling)] {
+            if durations.count() > 0 {
+                lines.push(detail(label, distribution(durations)));
+            }
+        }
+    }
+    lines
+}
+
+/// `p50 3.2µs  p90 7.1µs  p99 95µs  max 2.1ms  ▁▅█▂▁`, a bar for each power
+/// of two.
+fn distribution(durations: &Durations) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let values = [
+        ("p50", durations.percentile(50)),
+        ("p90", durations.percentile(90)),
+        ("p99", durations.percentile(99)),
+        ("max", durations.max_ns()),
+    ];
+    for (label, value) in values {
+        spans.push(dim(format!("{label} ")));
+        let value = value.map_or_else(|| "–".to_owned(), duration);
+        spans.push(Span::raw(fit(&value, 8, Align::Left)));
+    }
+    let shape = durations.shape();
+    let width = shape.len();
+    spans.push(coloured(spark(shape.into_iter(), width), theme::ACCENT));
+    spans
+}
+
+// ---------------------------------------------------------------------------
 // Waits
 // ---------------------------------------------------------------------------
 
@@ -1174,69 +1417,6 @@ fn event_fields(event: &ObservedTraceEvent) -> Vec<Line<'static>> {
     lines
 }
 
-/// Message counts by sender, receiver and handler over the kept events.
-fn edges_view(app: &App, width: usize) -> (Line<'static>, Vec<Row>) {
-    use Align::{Left, Right};
-    let log = &app.shown().trace;
-    let end = (width.saturating_sub(2 + 10 + 13 + 10 + 14 + 6) / 3).clamp(12, 30);
-    let columns = [
-        ("FROM", end, Left),
-        ("TO", end, Left),
-        ("HANDLER", end, Left),
-        ("COUNT", 8, Right),
-        ("SHARE", 11, Left),
-        ("AGO", 8, Right),
-    ]
-    .map(|(title, width, align)| Column {
-        title,
-        width,
-        align,
-    });
-    let latest = log
-        .events
-        .last()
-        .map_or(0, |event| event.correlated_unix_ns);
-    let edges = log.edges();
-    let most = edges.first().map_or(1, |edge| edge.count.max(1));
-    let plain = Style::default();
-    let id = |actor: &Option<ActorIdentity>| actor.as_ref().map(|actor| actor.actor_id);
-    let selected = |end: &Option<ActorIdentity>| {
-        app.events_of
-            .as_ref()
-            .is_none_or(|key| id(end) == Some(key.actor_id))
-    };
-    let rows = edges
-        .iter()
-        .filter(|edge| selected(&edge.from) || selected(&edge.to))
-        .map(|edge| {
-            let name = |end: &Option<ActorIdentity>, other: &str| {
-                end.as_ref().map_or_else(|| other.to_owned(), actor_name)
-            };
-            let bar = usize::try_from(edge.count * 10 / most).unwrap_or(10);
-            let handler = edge.handler.rsplit('.').next().unwrap_or("").to_owned();
-            let cells = vec![
-                (name(&edge.from, "outside"), plain),
-                (name(&edge.to, "–"), plain),
-                (handler, plain),
-                (count(edge.count), plain),
-                ("█".repeat(bar.max(1)), Style::default().fg(theme::ACCENT)),
-                (
-                    duration(latest.saturating_sub(edge.last_unix_ns)),
-                    theme::dim_style(),
-                ),
-            ];
-            Row {
-                key: RowKey::Edge(id(&edge.from), id(&edge.to), edge.handler.clone()),
-                line: row("", &columns, cells),
-                open: Vec::new(),
-            }
-        })
-        .collect();
-    let mut head = header(&columns, "");
-    head.push_span(dim(format!(" over {}", duration(log.span_ns()))));
-    (head, rows)
-}
-
 // ---------------------------------------------------------------------------
 // Node
 // ---------------------------------------------------------------------------
@@ -1385,13 +1565,12 @@ fn draw_waiting(f: &mut Frame, area: Rect) {
 }
 
 fn draw_help(f: &mut Frame, area: Rect) {
-    const KEYS: [(&str, &str); 14] = [
-        ("1-5  tab", "view"),
+    const KEYS: [(&str, &str); 15] = [
+        ("1-6  tab", "view"),
         ("↑ ↓  j k", "row"),
         ("PgUp PgDn", "page"),
         ("⏎  → ←", "open, close"),
         ("e", "events of this actor, or of all"),
-        ("g", "group messages by sender and handler"),
         ("s", "sort"),
         ("/", "filter"),
         ("space", "freeze"),
@@ -1400,6 +1579,8 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("?", "keys"),
         ("q", "quit"),
         ("FOR", "time on this message"),
+        ("WAIT", "from send to turn"),
+        ("TURN", "from turn to its end"),
     ];
     let [_, side] = Layout::horizontal([Constraint::Min(0), Constraint::Length(50)]).areas(area);
     let height = u16::try_from(KEYS.len())
@@ -1425,6 +1606,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::map::Sender;
     use crate::engine::session::Session;
     use crate::tui::demo;
     use ratatui::backend::TestBackend;
@@ -1492,16 +1674,36 @@ mod tests {
     }
 
     #[test]
-    fn grouped_events_count_messages_by_edge() {
+    fn the_map_hangs_each_receiver_below_its_sender() {
         let mut app = App::new(demo::session());
-        app.open(Tab::Events);
-        app.grouped = true;
-        let screen = render(&mut app, 120, 30);
-        let edge = line(&screen, "charge");
-        assert!(
-            edge.contains("Orders#1") && edge.contains("Payments#12"),
-            "{edge}"
-        );
+        app.open(Tab::Map);
+        let screen = render(&mut app, 140, 30);
+        let at = |part: &str| screen.iter().position(|line| line.contains(part));
+        assert!(at("main") < at("└ Web"));
+        assert!(at("└ Web") < at("  └ Orders"));
+        let mailer = line(&screen, "Mailer");
+        for part in ["send", "10", "506/1024"] {
+            assert!(mailer.contains(part), "{part}: {mailer}");
+        }
+    }
+
+    #[test]
+    fn an_open_path_shows_each_handler_and_its_percentiles() {
+        let mut app = App::new(demo::session());
+        app.open(Tab::Map);
+        app.expanded.insert(RowKey::Path(
+            Sender::Actor("Orders".to_owned()),
+            "Payments".to_owned(),
+        ));
+        let screen = render(&mut app, 140, 40);
+        let charge = screen
+            .iter()
+            .position(|line| line.contains("charge") && line.contains("started"))
+            .expect("the handler's line");
+        for (offset, part) in [(1, "queued"), (2, "handling")] {
+            let line = &screen[charge + offset];
+            assert!(line.contains(part) && line.contains("p99"), "{line}");
+        }
     }
 
     #[test]

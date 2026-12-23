@@ -306,12 +306,40 @@ export interface CrashEntry {
   [key: string]: unknown;
 }
 
+export interface DurationBucket {
+  up_to_ns: bigint;
+  count: bigint;
+  [key: string]: unknown;
+}
+
+export interface Durations {
+  total_ns: bigint;
+  max_ns: bigint;
+  buckets: DurationBucket[];
+  [key: string]: unknown;
+}
+
+export interface MessageEdge {
+  from_kind: string;
+  from_type?: string | null;
+  to_type: string;
+  handler?: string | null;
+  msg_type: number;
+  started: bigint;
+  handled: bigint;
+  failed: bigint;
+  queued: Durations;
+  handling: Durations;
+  [key: string]: unknown;
+}
+
 export interface Recording {
   uptime_ns: bigint;
   metrics: Metrics;
   actors: ActorInfo[];
   supervisors: SupervisorRow[];
   crashes: CrashEntry[];
+  edges: MessageEdge[];
   traces: TraceBatch[];
   members: ClusterMember[];
   connections: ConnectionInfo[];
@@ -692,6 +720,42 @@ export function decodeCrashEntry(value: unknown): CrashEntry {
   return output;
 }
 
+export function decodeDurationBucket(value: unknown): DurationBucket {
+  const input = asRecord(value);
+  const output = { ...input,
+    up_to_ns: asBoundedBigInt(input.up_to_ns, 0n, 18446744073709551615n),
+    count: asBoundedBigInt(input.count, 0n, 18446744073709551615n),
+  } as DurationBucket;
+  return output;
+}
+
+export function decodeDurations(value: unknown): Durations {
+  const input = asRecord(value);
+  const output = { ...input,
+    total_ns: asBoundedBigInt(input.total_ns, 0n, 18446744073709551615n),
+    max_ns: asBoundedBigInt(input.max_ns, 0n, 18446744073709551615n),
+    buckets: asArray(input.buckets).map((item) => decodeDurationBucket(item)),
+  } as Durations;
+  return output;
+}
+
+export function decodeMessageEdge(value: unknown): MessageEdge {
+  const input = asRecord(value);
+  const output = { ...input,
+    from_kind: asString(input.from_kind),
+    from_type: input.from_type === undefined ? null : (input.from_type === null ? null : asString(input.from_type)),
+    to_type: asString(input.to_type),
+    handler: input.handler === undefined ? null : (input.handler === null ? null : asString(input.handler)),
+    msg_type: asBoundedNumber(input.msg_type, -2147483648, 2147483647),
+    started: asBoundedBigInt(input.started, 0n, 18446744073709551615n),
+    handled: asBoundedBigInt(input.handled, 0n, 18446744073709551615n),
+    failed: asBoundedBigInt(input.failed, 0n, 18446744073709551615n),
+    queued: decodeDurations(input.queued),
+    handling: decodeDurations(input.handling),
+  } as MessageEdge;
+  return output;
+}
+
 export function decodeRecording(value: unknown): Recording {
   const input = asRecord(value);
   const output = { ...input,
@@ -700,6 +764,7 @@ export function decodeRecording(value: unknown): Recording {
     actors: asArray(input.actors).map((item) => decodeActorInfo(item)),
     supervisors: asArray(input.supervisors).map((item) => decodeSupervisorRow(item)),
     crashes: asArray(input.crashes).map((item) => decodeCrashEntry(item)),
+    edges: asArray(input.edges).map((item) => decodeMessageEdge(item)),
     traces: asArray(input.traces).map((item) => decodeTraceBatch(item)),
     members: asArray(input.members).map((item) => decodeClusterMember(item)),
     connections: asArray(input.connections).map((item) => decodeConnectionInfo(item)),
@@ -778,4 +843,10 @@ export function decodeCrashesEnvelope(text: string): ObserveEnvelope<CrashEntry[
   const input = asRecord(JSON.parse(text));
   if (input.schema_version !== OBSERVE_SCHEMA_VERSION) throw new TypeError(`unsupported Hew Observe schema version ${String(input.schema_version)}`);
   return { ...input, schema_version: OBSERVE_SCHEMA_VERSION, data: asArray(input.data).map((item) => decodeCrashEntry(item)) } as ObserveEnvelope<CrashEntry[]>;
+}
+
+export function decodeEdgesEnvelope(text: string): ObserveEnvelope<MessageEdge[]> {
+  const input = asRecord(JSON.parse(text));
+  if (input.schema_version !== OBSERVE_SCHEMA_VERSION) throw new TypeError(`unsupported Hew Observe schema version ${String(input.schema_version)}`);
+  return { ...input, schema_version: OBSERVE_SCHEMA_VERSION, data: asArray(input.data).map((item) => decodeMessageEdge(item)) } as ObserveEnvelope<MessageEdge[]>;
 }

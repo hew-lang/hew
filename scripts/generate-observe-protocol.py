@@ -71,6 +71,7 @@ def load_spec() -> dict:
         "/api/traces",
         "/api/supervisors",
         "/api/crashes",
+        "/api/edges",
     }
     expected_paths = expected_json_paths | {
         "/",
@@ -1093,6 +1094,7 @@ def ts_output(spec: dict) -> str:
         "TraceStreamMismatch": ("TraceStreamMismatch", False),
         "Supervisors": ("SupervisorRow", True),
         "Crashes": ("CrashEntry", True),
+        "Edges": ("MessageEdge", True),
     }
     for endpoint, (model, is_array) in envelope_payloads.items():
         data_type = f"{model}[]" if is_array else model

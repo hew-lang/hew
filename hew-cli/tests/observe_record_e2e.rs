@@ -5,7 +5,7 @@ mod support;
 
 use std::process::Command;
 
-use hew_observe_protocol::{decode_envelope, ActorInfo, Recording};
+use hew_observe_protocol::{decode_envelope, ActorInfo, MessageEdge, Recording};
 use support::{describe_output, hew_command, require_codegen, tempdir};
 
 /// Build `source`, run it to its end and read its recording.
@@ -121,4 +121,63 @@ fn main() {
     assert_eq!(activity(db).wait.as_deref(), Some("sleep"));
     assert_eq!(activity(api).wait.as_deref(), Some("reply"));
     assert_eq!(activity(api).waiting_for[0].actor_id, db.id);
+}
+
+#[test]
+fn messages_are_counted_by_sender_receiver_and_handler() {
+    let (_, recording) = record(
+        r#"
+actor Db {
+    receive fn query(n: i64) -> i64 {
+        if n == 3 { sleep(20ms); }
+        n + 1
+    }
+    receive fn fail(items: Vec<i64>) -> i64 { items[9] }
+}
+
+actor Web {
+    let db: Db;
+    receive fn get(n: i64) -> i64 { db.query(n).expect("db") }
+    receive fn stick() { sleep(1h); }
+}
+
+fn main() {
+    let db = spawn Db;
+    let web = spawn Web { db: db };
+    for n in 0..5 { let _ = web.get(n); }
+    let _ = db.fail([1]);
+    let _ = mailbox(web).stick();
+    sleep(100ms);
+    shutdown(within: 1ms);
+}
+"#,
+    );
+    let edge = |from: Option<&str>, handler: &str| {
+        recording
+            .edges
+            .iter()
+            .find(|edge| {
+                edge.from_type.as_deref() == from && edge.handler.as_deref() == Some(handler)
+            })
+            .unwrap_or_else(|| panic!("no {from:?} to {handler} in {:?}", recording.edges))
+    };
+    let counts = |edge: &MessageEdge| (edge.started, edge.handled, edge.failed);
+
+    let query = edge(Some("Web"), "Db.query");
+    assert_eq!(counts(query), (5, 5, 0));
+    // The turn that slept counts once, from its start past its resume.
+    assert!(query.handling.max_ns >= 20_000_000, "{query:?}");
+    let timed: u64 = query
+        .handling
+        .buckets
+        .iter()
+        .map(|bucket| bucket.count)
+        .sum();
+    assert_eq!(timed, 5);
+
+    let get = edge(None, "Web.get");
+    assert_eq!((get.from_kind.as_str(), counts(get)), ("task", (5, 5, 0)));
+    assert!(get.handling.max_ns >= query.handling.max_ns);
+    assert_eq!(counts(edge(None, "Db.fail")), (1, 0, 1));
+    assert_eq!(counts(edge(None, "Web.stick")), (1, 0, 0));
 }

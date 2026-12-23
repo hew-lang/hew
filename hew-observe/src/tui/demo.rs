@@ -1,11 +1,15 @@
 //! A fixed state that shows every kind of row, for `--demo` and the tests.
 
-use hew_observe_protocol::{ActorOrigin, MailboxStats, SupervisorDetails, TraceSubject};
+use hew_observe_protocol::{
+    ActorOrigin, DurationBucket, Durations, MailboxStats, MessageEdge, SupervisorDetails,
+    TraceSubject,
+};
 
 use crate::engine::client::{
     ActorActivity, ActorIdentity, ActorInfo, ClusterMember, CrashEntry, Metrics, SupervisorRow,
     TraceBatch, TraceContinuity, TraceEvent, TracePage,
 };
+use crate::engine::map::{MapHistory, SystemMap};
 use crate::engine::session::{Session, Snapshot};
 use crate::engine::system::System;
 use crate::engine::trace::TraceLog;
@@ -238,6 +242,75 @@ fn events() -> Vec<TraceEvent> {
     events
 }
 
+/// Mostly near `usual_ns`, with one in twenty eight times as long.
+fn durations(messages: u64, usual_ns: u64) -> Durations {
+    let bucket = |up_to_ns, count| DurationBucket { up_to_ns, count };
+    let slow = messages / 20;
+    Durations {
+        total_ns: (messages - slow) * usual_ns + slow * usual_ns * 8,
+        max_ns: usual_ns * 8,
+        buckets: vec![
+            bucket(usual_ns / 2, messages / 4),
+            bucket(usual_ns, messages - messages / 4 - slow),
+            bucket(usual_ns * 8, slow),
+        ],
+    }
+}
+
+fn edges(tick: u64) -> Vec<MessageEdge> {
+    let paths = [
+        (None, "Web", "checkout", 1_265, 15, 9_000, 1_100_000),
+        (Some("Web"), "Orders", "place", 1_270, 15, 14_000, 900_000),
+        (
+            Some("Orders"),
+            "Inventory",
+            "reserve",
+            1_268,
+            15,
+            3_000,
+            15_000,
+        ),
+        (Some("Orders"), "Payments", "charge", 640, 15, 4_000, 6_500),
+        (
+            Some("Orders"),
+            "Mailer",
+            "send",
+            762,
+            10,
+            4_800_000_000,
+            95_000_000,
+        ),
+        (Some("Ledger"), "Audit", "check", 87, 0, 2_000, 52_000),
+        (Some("Audit"), "Ledger", "post", 88, 0, 2_000, 40_000),
+    ];
+    paths
+        .into_iter()
+        .map(|(from, to, handler, base, each, queued_ns, handling_ns)| {
+            let handled = base + tick * each;
+            let crashed = if to == "Payments" { 2 } else { 0 };
+            MessageEdge {
+                from_kind: from.map_or("task", |_| "actor").to_owned(),
+                from_type: from.map(str::to_owned),
+                to_type: to.to_owned(),
+                handler: Some(format!("{to}.{handler}")),
+                msg_type: 1,
+                started: handled + crashed + u64::from(to != "Inventory"),
+                handled,
+                failed: crashed,
+                queued: durations(handled, queued_ns),
+                handling: durations(handled, handling_ns),
+            }
+        })
+        .collect()
+}
+
+fn map() -> SystemMap {
+    let mut history = MapHistory::default();
+    (0..6).fold(SystemMap::default(), |_, tick| {
+        history.read(std::time::Duration::from_secs(tick), &edges(tick))
+    })
+}
+
 pub fn session() -> Session {
     let mut system = System::default();
     for tick in 0..6 {
@@ -273,6 +346,7 @@ pub fn session() -> Session {
             },
             uptime_ns: 85 * SECOND,
             system,
+            map: map(),
             trace,
             members: vec![member(2, "alive", 210), member(3, "suspect", 4_900)],
             message_rate: Some(64.0),

@@ -413,6 +413,10 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
         std::process::abort();
     }
 
+    // A cancelled turn also ends in `Ready`, once it has unwound.
+    let cancelled = !invocation.is_null()
+        // SAFETY: activation ownership keeps the parked invocation live here.
+        && unsafe { crate::coro_state::hew_coro_state_is_cancelled(invocation.cast()) } != 0;
     crate::observe::record_coroutine_resume();
     // SAFETY: the parked handle is the executor-owned frame; `resume_park`
     // enforces FG2/FG4 internally (refuses a null slot or non-Parked tag).
@@ -501,6 +505,7 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
             unsafe { settle_pending_resume(actor) };
         }
         Some(crate::cont::ResumePoll::Ready) | None => {
+            a.turn().edge.end(poll.is_some() && !cancelled);
             // SAFETY: the tag is `Done` (Ready) or already terminal (None);
             // destroy_parked refuses a second teardown.
             let _ = unsafe { crate::coro_exec::destroy_parked(a) };
@@ -518,6 +523,7 @@ struct DispatchTurn<'a>(&'a HewActor);
 impl Drop for DispatchTurn<'_> {
     fn drop(&mut self) {
         if !crate::coro_exec::has_live_parked_cont(self.0) {
+            self.0.turn().edge.end(false);
             self.0.turn().set_dispatch(DispatchKind::Idle);
         }
     }
@@ -817,6 +823,17 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     a.dispatch.map_or(0, |dispatch| dispatch as usize),
                     msg_ref.msg_type,
                 );
+                if let DispatchTarget::User(receiver) = dispatch {
+                    // SAFETY: this worker owns the live envelope.
+                    let sent = unsafe { (*msg_ref.envelope).sent };
+                    a.turn().edge.begin(
+                        sent,
+                        msg_ref.caller,
+                        receiver as usize,
+                        msg_ref.msg_type,
+                        began_ns,
+                    );
+                }
                 if crate::deterministic::check_crash_fault(a.id) {
                     crate::observe::observe_dispatch_abandon(observe_dispatch_ticket);
                     // SAFETY: `actor` is valid — we hold it via CAS.
@@ -1178,6 +1195,9 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                     }
                 }
 
+                if suspend_handle.is_null() {
+                    a.turn().edge.end(true);
+                }
                 crate::tracing::hew_trace_end(a.id, msg_type);
                 let restored_context = crate::execution_context::set_current_context(prev_context);
                 debug_assert_eq!(restored_context, ec_ptr);

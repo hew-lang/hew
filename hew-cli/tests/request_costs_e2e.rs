@@ -287,9 +287,9 @@ fn json_transform_stays_within_its_budget() {
                 "json_dynamic",
                 268,
                 RoundBudget {
-                    allocations: [330, 330],
+                    allocations: [173, 173],
                     string_bytes: 0,
-                    string_retains: 1,
+                    string_retains: 0,
                     slots: 0,
                     retains: 0,
                     detaches: 0,
@@ -300,7 +300,7 @@ fn json_transform_stays_within_its_budget() {
     assert_sites(
         "json_transform",
         &SiteBudget {
-            copies: 13,
+            copies: 4,
             detaches: 18,
         },
     );
@@ -319,7 +319,7 @@ fn http_routing_stays_within_its_budget() {
                 // Includes the formatted appends the counter covers since #4307:
                 // the f-string segments, and the text they move when they grow it.
                 string_bytes: 2030,
-                string_retains: 249,
+                string_retains: 247,
                 slots: 0,
                 retains: 92,
                 detaches: 0,
@@ -329,7 +329,7 @@ fn http_routing_stays_within_its_budget() {
     assert_sites(
         "http_routing",
         &SiteBudget {
-            copies: 39,
+            copies: 35,
             detaches: 41,
         },
     );
@@ -356,7 +356,7 @@ fn frame_relay_stays_within_its_budget() {
     assert_sites(
         "frame_relay",
         &SiteBudget {
-            copies: 28,
+            copies: 19,
             detaches: 16,
         },
     );
@@ -373,7 +373,7 @@ fn query_loop_stays_within_its_budget() {
             RoundBudget {
                 allocations: [84, 84],
                 string_bytes: 0,
-                string_retains: 29,
+                string_retains: 9,
                 slots: 0,
                 retains: 147,
                 detaches: 0,
@@ -383,7 +383,7 @@ fn query_loop_stays_within_its_budget() {
     assert_sites(
         "query_loop",
         &SiteBudget {
-            copies: 26,
+            copies: 19,
             detaches: 20,
         },
     );

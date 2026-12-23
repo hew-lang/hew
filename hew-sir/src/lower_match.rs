@@ -243,10 +243,21 @@ impl Builder<'_, '_> {
         let scrutinee_loan_floor = self.scope_loans.len();
         // An enum the checker borrows is read through a loan of its place;
         // each arm path ends the loan, so an arm may take the place.
+        // Generic code borrows because its type arguments may have no copy. An
+        // instantiation that can copy reads the whole value, as concrete code
+        // does, so the last read moves the payload an arm keeps.
         let mut place_loans = Vec::new();
-        let (scrutinee, place) = if scrutinee_expr.intent == hew_hir::IntentKind::Borrow
-            && matches!(shape, MatchShape::Variant { .. })
-        {
+        let borrows_place = scrutinee_expr.intent == hew_hir::IntentKind::Borrow
+            && matches!(shape, MatchShape::Variant { .. });
+        let reads_whole = borrows_place
+            && source_arms.iter().any(|arm| arm.takes_scrutinee)
+            && !self.has_no_copy(&scrutinee_ty);
+        let (scrutinee, place) = if reads_whole {
+            let mut read = scrutinee_expr.clone();
+            read.intent = hew_hir::IntentKind::Read;
+            let value = lower_initial_value_transfer(self, &read, "match scrutinee", shape.read())?;
+            (Some(value), None)
+        } else if borrows_place {
             let (value, place) =
                 self.borrow_scrutinee_place(scrutinee_expr, &scrutinee_ty, &mut place_loans)?;
             (Some(value), place)

@@ -1,0 +1,14 @@
+[[case]]
+id = "generic-match-moves-payload"
+intent = "A generic match moves the payload it keeps out of a dead value, at the cost of the same concrete match, and leaves a value still in use whole."
+source = "cases/generic-match-moves-payload.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.env]
+HEW_OBSERVE = "hot"
+
+[case.expected]
+stdout = "concrete 1, generic 1\n7;2; 8;2;\n4; 5;\n40; 4;\n1;\n2;\n9;\n2;\n3;\n9;\nheld\nshelf 60; 6;\n1;\n2;\n3;\n3\n"
+exit = 0

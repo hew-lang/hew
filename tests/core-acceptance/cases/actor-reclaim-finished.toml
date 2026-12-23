@@ -1,12 +1,10 @@
 [[case]]
 id = "actor-reclaim-finished"
-intent = "200000 actors that answer once and stop leave less than one machine word apiece of live heap behind after a warm-up."
+intent = "Actors that answer once and stop leave no per-actor residue on the live heap: once each worker's caches are full, a round of 2000 leaves less than half a machine word apiece."
 source = "cases/actor-reclaim-finished.hew"
 suites = ["acceptance"]
 timeout_seconds = 120
 engines = ["threads", "driver", "wasi", "vm"]
-# Exercise every spawn, reply and stop in both phases of churn.
-vm_step_budget = 20_000_000
 workers = [1, 2]
 deterministic = "schedule=fifo"
 

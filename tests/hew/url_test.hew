@@ -1,5 +1,7 @@
 //! Tests for the std::net::url percent-encoding helpers.
 
+import std.encoding.utf8;
+
 import std.net.url;
 
 import std.string;
@@ -142,4 +144,72 @@ fn test_parse_and_resolve_surface_error_reasons() {
         _ => panic("expected UrlError.Resolve with parse reason"),
     }
     base_url.close();
+}
+
+fn reference_nibble(b: u8) -> i64 {
+    match "0123456789abcdef".find(f"{(b as i64).try_to_char().expect("a byte is a scalar")}".to_lower()) {
+        .Some(value) => value,
+        .None => -1,
+    }
+}
+
+/// Decode one byte at a time, whatever the input, and render the outcome.
+fn reference_decode(text: string, form: bool) -> string {
+    let data = text.to_bytes();
+    var out: bytes = bytes.new();
+    var i = 0;
+    while i < data.len() {
+        if data[i] == 37 {
+            if i + 2 >= data.len() || reference_nibble(data[i + 1]) < 0 || reference_nibble(data[i + 2]) < 0 {
+                return f"malformed percent escape at byte {i}";
+            }
+            out.push((reference_nibble(data[i + 1]) * 16 + reference_nibble(data[i + 2])) as u8);
+            i += 3;
+        } else {
+            out.push(if form && data[i] == 43 { 32 as u8 } else { data[i] });
+            i += 1;
+        }
+    }
+    match utf8.decode(out) {
+        .Ok(decoded) => "ok:" + decoded,
+        .Err(error) => f"decoded URL component: {error}",
+    }
+}
+
+fn rendered(result: Result<string, url.DecodeError>) -> string {
+    match result {
+        .Ok(decoded) => "ok:" + decoded,
+        .Err(error) => f"{error}",
+    }
+}
+
+fn rendered_query(text: string) -> string {
+    match url.decode_query("k=" + text) {
+        .Ok(pairs) => "ok:" + pairs[0].1,
+        .Err(error) => f"{error}",
+    }
+}
+
+#[test]
+fn test_decode_matches_a_byte_by_byte_reference() {
+    // Every string of up to five symbols: plain text, NUL, `+`, valid and
+    // truncated escapes, bad digits, and escapes that form broken UTF-8.
+    let nul = f"{(0).try_to_char().expect("valid Unicode scalar")}";
+    let symbols = ["a", "+", "%", "2", "F", "z", "é", nul];
+    var texts = [""];
+    for _ in 0..5 {
+        var longer: Vec<string> = [];
+        for text in texts {
+            for symbol in symbols {
+                let next = text + symbol;
+                assert(rendered(url.decode(next)) == reference_decode(next, false));
+                assert(rendered_query(next) == reference_decode(next, true));
+                longer.push(next);
+            }
+        }
+        texts = longer;
+    }
+    assert(texts.len() == 32768);
+    assert(rendered(url.decode("")) == "ok:");
+    assert(rendered_query("") == "ok:");
 }

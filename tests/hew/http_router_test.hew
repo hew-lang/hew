@@ -1,0 +1,49 @@
+//! Tests for std::net::http::router request-path checks.
+
+import std.net.http.router;
+
+fn outcome(routes: router.Router<string>, target: string) -> string {
+    match routes.resolve("GET", target) {
+        .Ok(found) => "ok:" + found.param("value").expect("the captured parameter"),
+        .Err(error) => f"{error}",
+    }
+}
+
+fn hex(byte: i64) -> string {
+    let digits = "0123456789ABCDEF";
+    digits[byte / 16 .. byte / 16 + 1] + digits[byte % 16 .. byte % 16 + 1]
+}
+
+#[test]
+fn test_resolve_refuses_exactly_the_ascii_control_characters() {
+    var routes: router.Router<string> = router.new();
+    routes.add("GET", "/{value}", "").expect("a parameter route");
+    for code in 0..384 {
+        let text = f"{(code).try_to_char().expect("valid Unicode scalar")}";
+        let control = code < 32 || code == 127;
+        // `/`, `?`, `#`, `%` and space have their own meaning in a raw path.
+        if !"/?#% ".contains(text) {
+            for target in ["/" + text, "/a" + text, "/é" + text + "z"] {
+                let expected = if control {
+                    "invalid request path: unescaped whitespace or control character"
+                } else {
+                    "ok:" + target[1..target.len()]
+                };
+                assert(outcome(routes, target) == expected);
+            }
+        }
+        if code < 128 {
+            let expected = if control { "invalid request path: decoded control character" } else { "ok:é" + text + "z" };
+            assert(outcome(routes, "/é%" + hex(code) + "z") == expected);
+        }
+    }
+}
+
+#[test]
+fn test_add_refuses_control_characters_in_a_pattern() {
+    var routes: router.Router<string> = router.new();
+    for pattern in ["/a\tb", "/a%09b", "/%7F"] {
+        assert(routes.add("GET", pattern, "").is_err());
+    }
+    routes.add("GET", "/caf%C3%A9", "").expect("no control character");
+}

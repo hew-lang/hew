@@ -1,52 +1,29 @@
 // A wait cycle names its members by their place in spawn order, however many
 // actors came and went before them.
 //
-// The ask that closes the cycle reports it, starting the path at its own
-// actor. Callee's ask usually closes it, but on several workers Callee can
-// pend before Caller's ask does, and then Caller's ask closes it. Either way
-// the program prints the path from Callee, so the line it prints depends only
-// on the numbering.
+// Consumer reads one item of Producer's stream, which leaves Producer's turn
+// held until Consumer closes it, and then calls Producer. Producer has no call
+// of its own that could close the cycle, so Consumer's call does on every
+// schedule, and the path starts at Consumer.
 
 actor Filler {
     receive fn ping() {}
 }
 
-actor Caller {
-    receive fn go(callee: Callee) -> string {
-        match callee.back(self) {
-            .Ok(_) => "answered",
-            .Err(.Trapped(info)) => info.message,
-            .Err(_) => "another failure",
-        }
+actor Producer {
+    receive gen fn values() -> i64 {
+        yield 7;
     }
 
     receive fn ping() {}
 }
 
-actor Callee {
-    receive fn back(caller: Caller) {
-        // Reached only when Caller's ask reported the cycle and Caller is gone.
-        match caller.ping() {
-            .Ok(_) => {},
-            .Err(_) => {},
-        }
-    }
-}
-
-// Restate a two-member cycle reported by Caller as Callee reports it. Any
-// other shape is returned unchanged.
-fn from_callee(message: string) -> string {
-    let prefix = "local actor wait cycle at ask: ";
-    match message.strip_prefix(prefix) {
-        .Some(path) => {
-            let members = path.split(" -> ");
-            if members.len() == 3 {
-                f"{prefix}{members[1]} -> {members[0]} -> {members[1]}"
-            } else {
-                message
-            }
-        }
-        .None => message,
+actor Consumer {
+    receive fn run(producer: Producer) {
+        let values = producer.values();
+        assert(values.recv().expect("first").expect("item") == 7);
+        producer.ping().expect("the producer cannot answer while its turn is held");
+        values.close();
     }
 }
 
@@ -57,11 +34,10 @@ fn main() {
         stop(filler);
         stopped(filler);
     }
-    let caller = spawn Caller;
-    let callee = spawn Callee;
-    match caller.go(callee) {
-        .Ok(message) => println(message),
-        .Err(.Trapped(info)) => println(from_callee(info.message)),
-        .Err(_) => println("another failure"),
+    let producer = spawn Producer;
+    let consumer = spawn Consumer;
+    match consumer.run(producer) {
+        .Err(.Trapped(info)) => println(info.message),
+        _ => println("no cycle"),
     }
 }

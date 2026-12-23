@@ -1,7 +1,13 @@
 # Tool versions and ABI for structural linting. The grammar revision and
-# archive digest live in downstream/tree-sitter.lock.
+# archive digest live in downstream/tree-sitter.lock. CI on x86-64 Linux
+# installs the release binaries with these SHA-256 digests; other hosts build
+# the same versions with Cargo.
 AST_GREP_CARGO_PACKAGE=ast-grep
 AST_GREP_VERSION=0.45.0
+# app-x86_64-unknown-linux-gnu.zip
+AST_GREP_SHA256_LINUX_X64=78931ae35ebac33d9a72b3aecea3e3d62d6e5b0b718ac8bbedfbe69d68421e41
 TREE_SITTER_CLI_CARGO_PACKAGE=tree-sitter-cli
 TREE_SITTER_CLI_VERSION=0.26.5
+# tree-sitter-linux-x64.gz
+TREE_SITTER_CLI_SHA256_LINUX_X64=d38d9a22ef398489e1eb291b2dea41467487020fe8280c2311dbbad9ba663a34
 TREE_SITTER_HEW_LANGUAGE_ABI=15

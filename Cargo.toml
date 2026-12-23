@@ -113,6 +113,11 @@ panic = "unwind"
 debug = "line-tables-only"
 split-debuginfo = "unpacked"
 
+# hew-cli's build script links the compiler. Cargo reuses the crates it builds
+# for the CLI only if both copies have the same settings.
+[profile.dev.build-override]
+debug = "line-tables-only"
+
 # The live host uses Cranelift for every cold component. Optimize that
 # compiler in development so preparation does not dominate job deadlines.
 # Keep debug checks in the host and the generated guest configuration intact.

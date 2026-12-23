@@ -1,33 +1,38 @@
 name: Setup pinned ast-grep
 description: >
   Provision the pinned ast-grep binary and the Hew tree-sitter grammar into
-  .ast-grep/, the way setup-llvm and the wasmtime install provision their
-  toolchains: cache the built tree, then run the idempotent bootstrap, which
-  re-verifies the pinned version and archive checksum even on a cache hit.
-  Jobs that run gates reading .ast-grep/tool/bin/ast-grep (the opaque-resource
-  lifecycle evidence) use this instead of making the install a make-time
-  prerequisite of a test target.
+  .ast-grep/. The release binaries come from tools/ast-grep.lock's digests;
+  the bootstrap then checks their versions, builds the grammar and installs
+  nothing else. Jobs that run gates reading .ast-grep/tool/bin/ast-grep use
+  this instead of making the install a prerequisite of a test target.
 
 runs:
   using: composite
   steps:
-    # Keyed on every input the build consumes: the tool versions and ABI,
-    # the shared grammar revision and archive digest, and
-    # the two scripts that assemble the tree. The
-    # compiled grammar is a native shared object, so the runner OS and arch
-    # are part of the key. A miss costs the cargo installs; a hit costs the
-    # verification only.
-    - name: Cache pinned ast-grep toolchain
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: .ast-grep
-        key: ast-grep-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ast-grep.lock', 'tools/downstream/tree-sitter.lock', 'scripts/ast-grep-lint.sh', 'scripts/build-ast-grep-lang.sh') }}
+    # Building both tools with Cargo takes over three minutes. The bootstrap
+    # falls back to that where no release binary is pinned.
+    - name: Download pinned ast-grep and tree-sitter
+      if: runner.os == 'Linux' && runner.arch == 'X64'
+      shell: bash
+      run: |
+        set -euo pipefail
+        source tools/ast-grep.lock
+        fetch() {
+          .github/scripts/retry-download.sh \
+            curl --fail --location --silent --show-error --output "$RUNNER_TEMP/$3" "$1"
+          echo "$2  $RUNNER_TEMP/$3" | sha256sum --check
+        }
+        mkdir -p .ast-grep/tool/bin .ast-grep/tree-sitter-tool/bin
+        fetch "https://github.com/ast-grep/ast-grep/releases/download/$AST_GREP_VERSION/app-x86_64-unknown-linux-gnu.zip" \
+          "$AST_GREP_SHA256_LINUX_X64" ast-grep.zip
+        unzip -q -o "$RUNNER_TEMP/ast-grep.zip" ast-grep -d .ast-grep/tool/bin
+        fetch "https://github.com/tree-sitter/tree-sitter/releases/download/v$TREE_SITTER_CLI_VERSION/tree-sitter-linux-x64.gz" \
+          "$TREE_SITTER_CLI_SHA256_LINUX_X64" tree-sitter.gz
+        gunzip -c "$RUNNER_TEMP/tree-sitter.gz" > .ast-grep/tree-sitter-tool/bin/tree-sitter
+        chmod +x .ast-grep/tool/bin/ast-grep .ast-grep/tree-sitter-tool/bin/tree-sitter
 
-    # Fail-closed by construction: the bootstrap re-checks the installed
-    # binary's --version against tools/ast-grep.lock and the cached grammar
-    # archive's SHA-256 on every invocation, so a corrupted or stale cache is
-    # rebuilt rather than trusted. --install-only stops before the
-    # scan, which stays owned by the lint job's `make structural-lint`.
+    # Checks both versions and the grammar archive's SHA-256. --install-only
+    # stops before the scan, which the lint job's `make structural-lint` owns.
     - name: Bootstrap pinned ast-grep toolchain
       shell: bash
       run: make structural-lint-bootstrap-install

@@ -6,11 +6,12 @@ pub(crate) use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU64, 
 pub(crate) use std::sync::atomic::fence;
 pub(crate) use std::sync::{Condvar, Mutex, MutexGuard};
 // Records rebuilt for every request take this lock. A std mutex on Apple
-// targets boxes its pthread mutex on first lock, one allocation per record;
-// this one keeps its state inline. It does not poison. The verification
-// host supplies its own over the mutex it instruments.
+// targets boxes its pthread mutex on first lock, one allocation per record,
+// and a std condvar does the same; these keep their state inline. The mutex
+// does not poison. The verification host supplies its own over the mutex it
+// instruments.
 #[cfg(not(hew_protocol_host))]
-pub(crate) use parking_lot::Mutex as InlineMutex;
+pub(crate) use parking_lot::{Condvar as InlineCondvar, Mutex as InlineMutex};
 
 // Periodic cancellation relies on a total order across its two flags.
 pub(crate) use std::sync::atomic::AtomicBool as SeqCstFlag;

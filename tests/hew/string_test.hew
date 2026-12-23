@@ -332,3 +332,132 @@ fn test_trim_start_and_trim_end() {
     assert(heap.trim_start() == "alpha beta  ");
     assert(heap.trim_end() == "  alpha beta");
 }
+
+/// The `to_int` rules restated over one-character slices, rendered: a
+/// character that is not a digit is refused before the digit's own overflow is
+/// considered, and an overflow is reported before any later character is read.
+fn reference_to_int(text: string) -> string {
+    let invalid = f"invalid number literal: `{text}`";
+    let negative = text.starts_with("-");
+    let start = if negative || text.starts_with("+") { 1 } else { 0 };
+    if text.len() <= start {
+        return invalid;
+    }
+    let limit = if negative { "9223372036854775808" } else { "9223372036854775807" };
+    var digits = "";
+    for i in start..text.len() {
+        let digit = text[i .. i + 1];
+        if !"0123456789".contains(digit) {
+            return invalid;
+        }
+        // Without leading zeros, equal-length decimal text orders as numbers.
+        digits = if digits == "0" { digit } else { digits + digit };
+        if digits.len() > limit.len() || digits.len() == limit.len() && digits > limit {
+            return f"integer literal outside the i64 range: `{text}`";
+        }
+    }
+    if negative && digits != "0" { "-" + digits } else { digits }
+}
+
+fn rendered_to_int(text: string) -> string {
+    match text.to_int() {
+        .Ok(value) => f"{value}",
+        .Err(error) => f"{error}",
+    }
+}
+
+fn assert_to_int_matches(text: string) {
+    let expected = reference_to_int(text);
+    let actual = rendered_to_int(text);
+    if actual != expected {
+        panic(f"`{text}`: expected {expected}, got {actual}");
+    }
+}
+
+#[test]
+fn test_to_int_reports_the_first_problem_and_the_whole_text() {
+    for text in [" 1", "1 ", "\t1", "1\n", " ", "+-5", "--5", "-+5", "1_000", "1.0", "0x10", "1e3", "٣", "３", "1٣", "é", "-é", "🙂", "a", "/", ":"] {
+        assert_int_result_err(text.to_int(), f"invalid number literal: `{text}`");
+    }
+    let nul = f"{(0).try_to_char().expect("valid Unicode scalar")}";
+    for text in [nul, "1" + nul, "999999999999999999x"] {
+        assert_int_result_err(text.to_int(), f"invalid number literal: `{text}`");
+    }
+    for text in ["9999999999999999999x", "9223372036854775808é", "-99999999999999999999 ", "+9223372036854775808"] {
+        assert_int_result_err(text.to_int(), f"integer literal outside the i64 range: `{text}`");
+    }
+    assert_int_result_eq("-0".to_int(), 0);
+    assert_int_result_eq("+0".to_int(), 0);
+    assert_int_result_eq("+9223372036854775807".to_int(), 9223372036854775807);
+    assert_int_result_eq("0000000000000000000000000000042".to_int(), 42);
+    assert_int_result_string_eq("-00000009223372036854775808".to_int(), "-9223372036854775808");
+}
+
+#[test]
+fn test_to_int_matches_its_rules_on_short_text() {
+    // Every string of up to four symbols.
+    var texts = [""];
+    assert_to_int_matches("");
+    for _ in 0..4 {
+        var longer: Vec<string> = [];
+        for text in texts {
+            for symbol in ["0", "1", "9", "+", "-", " ", "x", "é"] {
+                let next = text + symbol;
+                assert_to_int_matches(next);
+                longer.push(next);
+            }
+        }
+        texts = longer;
+    }
+    assert(texts.len() == 4096);
+}
+
+#[test]
+fn test_to_int_matches_its_rules_near_the_i64_bounds() {
+    // Both bounds, their neighbours and one digit either side, with every
+    // digit replaced and a stray character inserted at every position.
+    for sign in ["", "+", "-"] {
+        for digits in ["922337203685477579", "922337203685477580", "922337203685477581", "9223372036854775799", "9223372036854775806", "9223372036854775807", "9223372036854775808", "9223372036854775809", "9223372036854775810", "9223372036854775817", "9999999999999999999", "10000000000000000000", "92233720368547758070", "18446744073709551616"] {
+            let text = sign + digits;
+            assert_to_int_matches(text);
+            assert_to_int_matches(sign + "000" + digits);
+            for i in sign.len()..text.len() {
+                for digit in ["0", "7", "8", "9"] {
+                    assert_to_int_matches(text[0..i] + digit + text[i + 1 .. text.len()]);
+                }
+            }
+            for i in 0..=text.len() {
+                for stray in ["x", " ", "-", "é", "5"] {
+                    assert_to_int_matches(text[0..i] + stray + text[i..text.len()]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_to_int_matches_its_rules_on_random_digits() {
+    // A fixed-seed generator, so a failure repeats.
+    var state = 20260515;
+    for _ in 0..4000 {
+        var text = "";
+        state = (state * 1103515245 + 12345) % 2147483648;
+        let length = 1 + state / 65536 % 22;
+        for _ in 0..length {
+            state = (state * 1103515245 + 12345) % 2147483648;
+            text = text + f"{state / 65536 % 10}";
+        }
+        assert_to_int_matches(text);
+        assert_to_int_matches("-" + text);
+    }
+}
+
+#[test]
+fn test_to_float_refuses_malformed_and_non_ascii_text() {
+    for text in ["", " 1", "1 ", "+", "-", ".", "e5", "1e", "1e+", "1e5e5", "1..2", "1.2.3", "٣", "1é", "é1", "1e٣", "--1", "1e--1", "1x", "nan"] {
+        assert_float_result_err(text.to_float(), f"invalid number literal: `{text}`");
+    }
+    assert_float_result_eq("+1.5E+2".to_float(), 150.0);
+    assert_float_result_eq("-0.25e-1".to_float(), -0.025);
+    assert_float_result_eq("5.".to_float(), 5.0);
+}

@@ -353,10 +353,10 @@ fn core_timer_removal_and_collection_have_one_payload_owner() {
 #[kani::unwind(3)]
 fn core_timer_index_radix_three_keys_branching() {
     use crate::timer_kernel::RadixIndex;
-    // Three distinct 3-bit keys exhaust every multi-level radix topology (split
-    // above an existing branch, descend below it, collapse at root or depth 2,
-    // and drop a populated branch). Universal symbolic queries check every live
-    // and absent key in one descent.
+    // Every order of three distinct keys below eight, removing any one of them:
+    // a split above an existing branch, a descent below it, and a collapse at
+    // the root or beneath it. One symbolic query checks every live and absent
+    // key below eight.
     let b0: u8 = kani::any();
     let b1: u8 = kani::any();
     let b2: u8 = kani::any();
@@ -412,7 +412,7 @@ fn core_timer_index_radix_three_keys_branching() {
         expected_after,
         "protocol: radix removal lost a sibling or left the removed key"
     );
-    // Dropping `index` with two entries left verifies non-empty branch Drop.
+    // Dropping `index` frees the one branch its two entries share.
 }
 
 #[cfg(feature = "timer")]
@@ -477,6 +477,163 @@ fn core_timer_index_radix_two_keys_full_width() {
         "protocol: radix failed to drain surviving key"
     );
     assert!(index.is_empty(), "protocol: drained radix is not empty");
+}
+
+/// Three keys of any width: every depth and spacing of two branches, with the
+/// second key's removal collapsing whichever branch holds it.
+#[cfg(feature = "timer")]
+#[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
+#[kani::proof]
+#[kani::unwind(4)]
+fn core_timer_index_radix_three_keys_full_width() {
+    use crate::timer_kernel::RadixIndex;
+    let k: [usize; 3] = kani::any();
+    let query: usize = kani::any();
+    kani::assume(k[0] != k[1] && k[0] != k[2] && k[1] != k[2]);
+    let mut index = RadixIndex::new();
+    index.insert(k[0], 1u8);
+    index.insert(k[1], 2);
+    index.insert(k[2], 3);
+    let holds = |key: usize| {
+        if key == k[0] {
+            Some(1)
+        } else if key == k[1] {
+            Some(2)
+        } else if key == k[2] {
+            Some(3)
+        } else {
+            None
+        }
+    };
+    assert_eq!(
+        index.get(query).copied(),
+        holds(query),
+        "protocol: radix lookup disagreed with three full-width entries"
+    );
+    assert_eq!(
+        index.remove(k[1]),
+        Some(2),
+        "protocol: radix removed the wrong full-width entry"
+    );
+    assert_eq!(
+        index.get(query).copied(),
+        holds(query).filter(|_| query != k[1]),
+        "protocol: full-width removal lost a sibling or left the removed key"
+    );
+    kani::cover!(
+        k[0] ^ k[1] == 1 && (k[0] ^ k[2]) >> (usize::BITS - 1) == 1,
+        "timer cover: branches at the lowest and highest bits"
+    );
+}
+
+/// Registering a live key again panics, for any key and either position in a
+/// tree of one or two entries. `should_panic` alone accepts one panicking path,
+/// so a return from the second insert fails as the null read it leads to.
+#[cfg(feature = "timer")]
+#[kani::proof]
+#[kani::should_panic]
+#[kani::unwind(3)]
+fn core_timer_index_radix_duplicate_key_panics() {
+    use crate::timer_kernel::RadixIndex;
+    let k0: usize = kani::any();
+    let k1: usize = kani::any();
+    let mut index = RadixIndex::new();
+    index.insert(k0, 1u8);
+    let mut twin = k0;
+    if kani::any() {
+        kani::assume(k0 != k1);
+        index.insert(k1, 2);
+        if kani::any() {
+            twin = k1;
+        }
+    }
+    index.insert(twin, 3);
+    unsafe { std::ptr::null::<u8>().read_volatile() };
+}
+
+#[cfg(feature = "timer")]
+fn three_bit_key() -> usize {
+    let key: u8 = kani::any();
+    kani::assume(key < 8);
+    usize::from(key)
+}
+
+/// Four live keys reach what three cannot: an insert that descends past two
+/// branches, and a Drop with a branch under both children of the root.
+#[cfg(feature = "timer")]
+#[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
+#[kani::proof]
+#[kani::unwind(5)]
+fn core_timer_index_radix_four_keys_nested_drop() {
+    use crate::timer_kernel::RadixIndex;
+    let k = [
+        three_bit_key(),
+        three_bit_key(),
+        three_bit_key(),
+        three_bit_key(),
+    ];
+    kani::assume(k[0] != k[1] && k[0] != k[2] && k[0] != k[3]);
+    kani::assume(k[1] != k[2] && k[1] != k[3] && k[2] != k[3]);
+    let query = three_bit_key();
+    let mut index = RadixIndex::new();
+    index.insert(k[0], 1u8);
+    index.insert(k[1], 2);
+    index.insert(k[2], 3);
+    index.insert(k[3], 4);
+    let expected = if query == k[0] {
+        Some(1)
+    } else if query == k[1] {
+        Some(2)
+    } else if query == k[2] {
+        Some(3)
+    } else if query == k[3] {
+        Some(4)
+    } else {
+        None
+    };
+    assert_eq!(
+        index.get(query).copied(),
+        expected,
+        "protocol: radix lookup disagreed with four inserted entries"
+    );
+    assert_eq!(
+        index.get_mut(query).copied(),
+        expected,
+        "protocol: radix mutable lookup disagreed with lookup"
+    );
+    kani::cover!(
+        k[0] == 0 && k[1] == 1 && k[2] == 4 && k[3] == 5,
+        "timer cover: branch under both children"
+    );
+    kani::cover!(
+        k[0] == 0 && k[1] == 4 && k[2] == 1 && k[3] == 2,
+        "timer cover: split between two branches"
+    );
+}
+
+#[cfg(feature = "timer")]
+#[kani::stub(core::panicking::panic_fmt, unexpected_panic)]
+#[kani::proof]
+#[kani::unwind(8)]
+fn core_timer_index_radix_visits_each_entry_in_key_order() {
+    use crate::timer_kernel::RadixIndex;
+    let k = [three_bit_key(), three_bit_key(), three_bit_key()];
+    kani::assume(k[0] != k[1] && k[0] != k[2] && k[1] != k[2]);
+    let mut index = RadixIndex::new();
+    index.insert(k[0], 1u8);
+    index.insert(k[1], 2);
+    index.insert(k[2], 3);
+    let mut visits = 0u8;
+    let mut last = None;
+    index.visit(&mut |key, value| {
+        assert!(
+            key == k[usize::from(*value) - 1] && last.is_none_or(|last| last < key),
+            "protocol: radix visit repeated, reordered or mislabelled an entry"
+        );
+        last = Some(key);
+        visits += 1;
+    });
+    assert_eq!(visits, 3, "protocol: radix visit lost an entry");
 }
 
 fn unexpected_panic(_: std::fmt::Arguments<'_>) -> ! {

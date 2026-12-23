@@ -15,10 +15,11 @@ needs no proof tools. No verification code runs in Hew.
 
 ## Core contracts
 
-Kani compiles the production files directly, including private timer-wheel
-state through a proof-only child module. Semaphore conservation is checked
-with Loom. Supervisor, read-slot, and managed-budget contracts combine Kani
-and Loom. A feature with no verified harness, an unreached cover property,
+Kani compiles the production files, including private timer-wheel state through
+a proof-only child module. It replaces one production type, the timer index,
+with a [stand-in](#timer-index) in the wheel and entry proofs. Semaphore
+conservation is checked with Loom. Supervisor, read-slot, and managed-budget
+contracts combine Kani and Loom. A feature with no verified harness, an unreached cover property,
 an unsupported reachable operation, a timeout and a solver failure each fail
 the target.
 
@@ -39,16 +40,45 @@ the target.
 | General heap realloc ownership | Allocation, reallocation and release ask the allocator for exactly each valid layout; an invalid one is refused without a request, and an unpaired free or an allocator without memory aborts; realloc preserves the prefix and transfers the exact owner; invalid growth leaves the old owner intact; shrink-to-empty frees; grow-from-null allocates; free/realloc use the original size/alignment | Kani: every native-word size/alignment a C ABI allocation, reallocation (old and new) or release is given, a null or a held block, and an allocator with or without memory; actual C ABI lifecycle with an eight-byte original block, every new size 0–16 and MAX, at alignments 1, 2, 4, and 8. An allocator monitor forces relocation, checks exact layout pairing, preserves bytes, and records release |
 
 The production kernels are `waker_target.rs`, `cancel_state.rs`,
-`await_state.rs` and `timer_entry.rs`. The full production `timer_wheel.rs`
-also participates directly. The managed ledger moved intact from `owned_value_budget.rs` to
-`owned_value_budget/account.rs`; actor/context adapters retain the original
+`await_state.rs` and `timer_entry.rs`. Kani checks the registration entry points
+of `timer_wheel.rs`; Loom runs the whole wheel. The managed ledger moved intact
+from `owned_value_budget.rs` to `owned_value_budget/account.rs`; actor/context adapters retain the original
 public API. `SupervisorControl` uses `lifetime/pin_state.rs` for the original
 admission/closure atomics. Read slots use the original `BytesTriple` type,
-shared through `bytes_value.rs`. These are not
-parallel implementations maintained for the verifier.
+shared through `bytes_value.rs`. None of these is a copy kept for the verifier.
 
 The module extractions introduce no extra runtime locks, atomics, or
 allocations.
+
+## Timer index
+
+The wheel finds a live timer by its entry's address in `RadixIndex`, the
+compressed binary radix tree in
+[`timer_index.rs`](../../hew-runtime/src/timer_index.rs). In the Kani builds of
+this host, the wheel and entry proofs use a second type instead: `Index`, a flat
+table of four slots, whose tree-free lookups keep those proofs solvable. It
+follows the tree's contract but visits entries in slot order, not key order, and
+panics on a fifth. No proof relates the two types: the wheel and entry
+proofs establish nothing about the tree, and depend on it behaving as the table
+does. Loom and the runtime's own tests run the wheel over `RadixIndex`.
+
+Separate harnesses check `RadixIndex` itself, with byte values:
+
+| Harness (`core_timer_index_radix_*`) | Keys                          | Checked property                                                                                                                                     |
+| ------------------------------------ | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `two_keys_full_width`                | Two, any 64-bit values        | Both are found and any other key is not; removing either keeps the other; removing both empties the tree                                             |
+| `three_keys_full_width`              | Three, any 64-bit values      | Any key finds its own entry or none, before and after the second key's removal                                                                       |
+| `duplicate_key_panics`               | One or two, any 64-bit values | Inserting a live key again always panics                                                                                                             |
+| `three_keys_branching`               | Three below eight             | Any key below eight finds its own entry or none, before and after the removal of any one of the three                                                |
+| `four_keys_nested_drop`              | Four below eight              | `get` and `get_mut` find each key's own entry or none; dropping the tree frees every branch once, including a tree with branches under both children |
+| `visits_each_entry_in_key_order`     | Three below eight             | A visit yields each entry once, in key order                                                                                                         |
+
+Every order of insertion is covered. The run checks for leaked memory, so each
+harness that returns also establishes that its tree freed its branches. Trees of
+five or more entries, trees of four whose keys differ above the third bit, and
+values with destructors are not proved; the unit tests in `timer_index.rs`
+exercise them, up to a tree with a branch at every bit, against an ordered map
+and under Miri and AddressSanitizer.
 
 ## Root and host frame ownership
 
@@ -242,9 +272,16 @@ generated code performs itself are outside both.
 
 | Check                                                    | Checked property                                                                                                                                                                                                                | Quantification and bounds                                                                                                                                                                                  |
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Kani harnesses, [`vector.rs`](src/vector.rs)             | Reads, writes, growth, truncation and copy-on-write keep element sequences and owners; buffer extents and growth never wrap                                                                                                     | Up to six elements of arbitrary value on 64-bit words; arbitrary capacity, element width and alignment for the extents                                                                                     |
+| Kani harnesses, [`vector.rs`](src/vector.rs)             | Reads, writes, growth, truncation and copy-on-write keep element sequences and owners; buffer extents and growth never wrap                                                                                                     | Up to six elements of arbitrary value on 64-bit words; every signed 64-bit truncation length on one owned element; arbitrary capacity, element width and alignment for the extents                         |
 | Index bounds, [`vector_bounds.rs`](src/vector_bounds.rs) | A signed 64-bit index or range is accepted exactly when it lies in the vector, and unchanged                                                                                                                                    | Every index, range and length, with the length as a 32- and a 64-bit word                                                                                                                                  |
 | Histories, [`vector_width`](examples/vector_width.rs)    | Both vectors hold exactly their model's elements in order; each resource has one reference per element that holds it; every block is freed once with the layout it was allocated with; an index outside the vector does nothing | Executed, not proved, on 64-bit and on 32-bit (WASI) words: every three operations on two vectors that begin as copies, from lengths 0, 1, 3 and 4, over the 11 element kinds below; seven outside indices |
+
+The copy-on-write, append and interior-input harnesses allocate vector headers
+from four typed statics instead of the allocator. Each serves one allocation. A
+fresh one holds arbitrary values, so a field left unset is an arbitrary value; a
+freed one is overwritten and must stay as it was left. The descriptor's ownership
+kind is plain and its owner and callback pointers are null in both, so a
+constructor that failed to set one of those would not be noticed.
 
 The histories drive the descriptor-backed operations used by compiled Hew.
 The two vectors begin as separate owners of the same backing. The model
@@ -337,14 +374,15 @@ Other model names are `cancellation_delivery`, `sleep_teardown`, `semaphore`,
 
 The mutation runner (`check_mutations.py`) applies each named implementation
 defect to a temporary copy of the runtime source, runs the harness that
-covers it and requires a named counterexample. It runs every selected defect,
-`--jobs` at a time with a copy of the source each and the proofs that need
-gigabytes only as memory holds them, and then lists each one that survived; a
-rejection is evidence only where `run.py` passes the same harness on the
-unmodified source.
-Kani witnesses require a named contract or recognized memory-safety violation
-and concrete playback. Tool errors do
-not count as counterexamples. Mutated files exist only in a temporary tree.
+covers it and requires a counterexample. It runs every selected defect,
+`--jobs` at a time with a copy of the source each, and then lists each one it
+did not reject. A proof that reaches its time limit is reported as timed out,
+which fails the run and is neither a rejection nor a survival. A rejection is
+evidence only where `run.py` passes the same harness on the unmodified source.
+Kani witnesses require a failed named contract or a recognized memory-safety
+violation; the runner does not ask for the concrete values, whose trace costs
+several times the proof. Tool errors do not count as counterexamples. Mutated
+files exist only in a temporary tree.
 
 Refactors should preserve these contracts. Intentional policy/state changes
 need review of the assertions and bounds; mutation-site changes require an

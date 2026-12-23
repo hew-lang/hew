@@ -60,16 +60,69 @@ const fn const_header() -> HewVec {
 
 // Separate typed static headers keep distinct `HewVec` instances in disjoint
 // CBMC objects with typed fields instead of untyped `u8[]` byte arrays.
-// Each slot tracks liveness so double-free, unknown free, and header leaks fail.
+// Each slot tracks liveness so double-free, unknown free, and header leaks fail,
+// and serves one allocation, so a stale handle never finds a newer header.
 static HEADER_0: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header()));
 static HEADER_1: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header()));
 static HEADER_2: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header()));
 static HEADER_3: HeaderSlot = HeaderSlot(std::cell::UnsafeCell::new(const_header()));
 
-struct HeaderLive(std::cell::UnsafeCell<[bool; 4]>);
-unsafe impl Sync for HeaderLive {}
-static HEADER_LIVE: HeaderLive = HeaderLive(std::cell::UnsafeCell::new([false; 4]));
+struct HeaderFlags(std::cell::UnsafeCell<[bool; 4]>);
+unsafe impl Sync for HeaderFlags {}
+static HEADER_LIVE: HeaderFlags = HeaderFlags(std::cell::UnsafeCell::new([false; 4]));
+static HEADER_USED: HeaderFlags = HeaderFlags(std::cell::UnsafeCell::new([false; 4]));
 
+const POISON: usize = usize::MAX;
+/// Overwrite every header field but the descriptor's owners and thunks, which
+/// stay null: `word` fills identities and widths, `extent` what bounds a loop.
+unsafe fn fill(header: *mut HewVec, word: usize, extent: usize, string: bool) {
+    header.write(HewVec {
+        data: ptr::without_provenance_mut(word),
+        len: extent,
+        front: word,
+        cap: extent,
+        elem_size: word,
+        elem_kind: if string {
+            ElemKind::String
+        } else {
+            ElemKind::Plain
+        },
+        layout: ptr::without_provenance(word),
+        layout_storage: HewValueLayout {
+            code_owner: ptr::null(),
+            managed: ptr::null(),
+            release_start: None,
+            size: word,
+            align: word,
+            ownership_kind: HewTypeOwnershipKind::Plain,
+            clone_fn: None,
+            drop_fn: None,
+        },
+        owners: AtomicUsize::new(extent),
+    });
+}
+/// A fresh header holds arbitrary values, as an allocator leaves it.
+unsafe fn fresh(header: *mut HewVec) -> *mut c_void {
+    fill(header, kani::any(), kani::any(), kani::any());
+    header.cast()
+}
+/// A freed header holds values no live vector does.
+unsafe fn poison(header: *mut HewVec) {
+    fill(header, POISON, POISON, true);
+}
+unsafe fn intact(header: *mut HewVec, used: bool) -> bool {
+    !used
+        || ((*header).data.addr() == POISON
+            && (*header).len == POISON
+            && (*header).front == POISON
+            && (*header).cap == POISON
+            && (*header).elem_size == POISON
+            && (*header).elem_kind == ElemKind::String
+            && (*header).layout.addr() == POISON
+            && (*header).layout_storage.size == POISON
+            && (*header).layout_storage.align == POISON
+            && (*header).owners.load(Ordering::Relaxed) == POISON)
+}
 fn typed_buf_try_alloc(size: usize) -> *mut c_void {
     assert_eq!(
         size,
@@ -78,18 +131,23 @@ fn typed_buf_try_alloc(size: usize) -> *mut c_void {
     );
     unsafe {
         let live = &mut *HEADER_LIVE.0.get();
-        if !live[0] {
+        let used = &mut *HEADER_USED.0.get();
+        if !used[0] {
             live[0] = true;
-            HEADER_0.0.get().cast()
-        } else if !live[1] {
+            used[0] = true;
+            fresh(HEADER_0.0.get())
+        } else if !used[1] {
             live[1] = true;
-            HEADER_1.0.get().cast()
-        } else if !live[2] {
+            used[1] = true;
+            fresh(HEADER_1.0.get())
+        } else if !used[2] {
             live[2] = true;
-            HEADER_2.0.get().cast()
-        } else if !live[3] {
+            used[2] = true;
+            fresh(HEADER_2.0.get())
+        } else if !used[3] {
             live[3] = true;
-            HEADER_3.0.get().cast()
+            used[3] = true;
+            fresh(HEADER_3.0.get())
         } else {
             assert!(false, "vector: header pool exhausted");
             ptr::null_mut()
@@ -104,15 +162,19 @@ unsafe fn typed_buf_free(ptr: *mut c_void) {
     if ptr == HEADER_0.0.get().cast() {
         assert!(live[0], "vector: double free of header");
         live[0] = false;
+        poison(HEADER_0.0.get());
     } else if ptr == HEADER_1.0.get().cast() {
         assert!(live[1], "vector: double free of header");
         live[1] = false;
+        poison(HEADER_1.0.get());
     } else if ptr == HEADER_2.0.get().cast() {
         assert!(live[2], "vector: double free of header");
         live[2] = false;
+        poison(HEADER_2.0.get());
     } else if ptr == HEADER_3.0.get().cast() {
         assert!(live[3], "vector: double free of header");
         live[3] = false;
+        poison(HEADER_3.0.get());
     } else {
         assert!(false, "vector: freed unknown header pointer");
     }
@@ -123,6 +185,14 @@ fn assert_no_leaked_headers() {
         assert!(
             !live[0] && !live[1] && !live[2] && !live[3],
             "vector: leaked HewVec header"
+        );
+        let used = &*HEADER_USED.0.get();
+        assert!(
+            intact(HEADER_0.0.get(), used[0])
+                && intact(HEADER_1.0.get(), used[1])
+                && intact(HEADER_2.0.get(), used[2])
+                && intact(HEADER_3.0.get(), used[3]),
+            "vector: wrote a freed HewVec header"
         );
     }
 }
@@ -319,6 +389,31 @@ fn vector_capacity_covers_request_without_wrapping() {
         usize::try_from(expected).ok(),
         "vector: growth wrapped, rejected a representable capacity, or lost the request"
     );
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_header_starts_with_every_field_set() {
+    unsafe {
+        let vector = hew_vec_new_with_elem_layout(&plain_layout());
+        let header = &*vector;
+        assert!(
+            header.data.is_null()
+                && header.len == 0
+                && header.front == 0
+                && header.cap == 0
+                && header.elem_size == 4
+                && header.elem_kind == ElemKind::Plain
+                && header.layout == ptr::addr_of!(header.layout_storage)
+                && header.layout_storage.size == 4
+                && header.layout_storage.align == 4
+                && header.owners.load(Ordering::Relaxed) == 1,
+            "vector: constructor left a header field as the allocator had it"
+        );
+        hew_vec_free_owned(vector);
+        assert_no_leaked_headers();
+    }
 }
 
 #[kani::proof]
@@ -571,6 +666,31 @@ fn vector_interior_inputs_set_survives_shared_detach() {
     check_interior_set(true);
 }
 
+/// The second write lands in spare capacity, including the pushed slot.
+#[kani::proof]
+#[kani::unwind(7)]
+#[kani::use_stub_set(cow_checks)]
+fn vector_interior_inputs_set_survives_after_growth() {
+    let values: [i32; 4] = kani::any();
+    let i: usize = kani::any();
+    let j: usize = kani::any();
+    kani::assume(i < 4 && j < 5);
+    unsafe {
+        let mut vector = hew_vec_new_with_elem_layout(&plain_layout());
+        seed(&mut *vector, &values);
+        let source = hew_vec_get_owned(vector, i as i64);
+        hew_vec_push_owned(&mut vector, source);
+        let mut expected = [values[0], values[1], values[2], values[3], values[i]];
+        let source = hew_vec_get_owned(vector, i as i64);
+        hew_vec_set_owned(&mut vector, j as i64, source);
+        expected[j] = values[i];
+        same(&mut *vector, &expected);
+        hew_vec_free_owned(vector);
+        assert_no_leaked_headers();
+    }
+    kani::cover!(j == 4, "vector cover: overwrote the pushed element");
+}
+
 fn check_append(same_header: bool, shared: bool) {
     let a: [i32; 3] = kani::any();
     let b: [i32; 3] = kani::any();
@@ -719,12 +839,43 @@ fn element_layout() -> HewValueLayout {
     }
 }
 
+// Together the next two harnesses take every signed 64-bit length: for a
+// one-element vector, only exactly zero removes its owner.
 #[kani::proof]
 #[kani::unwind(7)]
 #[kani::use_stub_set(normal_checks)]
-fn vector_truncate_checks_entire_abi_domain_before_releasing() {
+fn vector_truncate_to_zero_releases_the_owner() {
+    let mut counts = Counts::default();
+    unsafe {
+        let input = Element {
+            resource: Box::into_raw(Box::new(Resource {
+                refs: 1,
+                counts: &raw mut counts,
+            })),
+            scalar: kani::any(),
+        };
+        let mut vector = header(element_layout());
+        vector.layout = ptr::addr_of!(vector.layout_storage);
+        hew_vec_push_owned_move(&mut &raw mut vector, (&raw const input).cast());
+        release_walker::hew_release_sync(hew_vec_truncate_release(&mut &raw mut vector, 0));
+        assert_eq!(vector.len, 0, "vector: truncate kept a removed element");
+        assert_eq!(
+            counts.drops, 1,
+            "vector: truncate dropped wrong owner count"
+        );
+        assert_eq!(counts.freed, 1, "vector: truncate leaked removed owner");
+        assert_eq!(counts.clones, 0, "vector: truncate cloned an owner");
+        release_buffer(&vector);
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(7)]
+#[kani::use_stub_set(normal_checks)]
+fn vector_truncate_to_any_other_length_changes_nothing() {
     let new_len: i64 = kani::any();
     let scalar: u64 = kani::any();
+    kani::assume(new_len != 0);
     let mut counts = Counts::default();
     unsafe {
         let input = Element {
@@ -737,52 +888,38 @@ fn vector_truncate_checks_entire_abi_domain_before_releasing() {
         let mut vector = header(element_layout());
         vector.layout = ptr::addr_of!(vector.layout_storage);
         hew_vec_push_owned_move(&mut &raw mut vector, (&raw const input).cast());
-        release_walker::hew_release_sync(hew_vec_truncate_release(&mut &raw mut vector, new_len));
-        // For a one-element vector, only exactly zero removes its owner.
-        let removed = usize::from(new_len == 0);
+        assert!(
+            hew_vec_truncate_release(&mut &raw mut vector, new_len).is_null(),
+            "vector: no-op truncate detached an owner"
+        );
+        assert_eq!(vector.len, 1, "vector: truncate narrowed ABI length");
+        let stored = &*hew_vec_get_owned(&vector, 0).cast::<Element>();
         assert_eq!(
-            vector.len,
-            1 - removed,
-            "vector: truncate narrowed ABI length"
+            stored.resource, input.resource,
+            "vector: no-op truncate changed owner"
         );
         assert_eq!(
-            counts.drops, removed,
-            "vector: truncate dropped wrong owner count"
+            stored.scalar, scalar,
+            "vector: no-op truncate changed payload"
         );
         assert_eq!(
-            counts.freed, removed,
-            "vector: truncate leaked removed owner"
+            (*input.resource).refs,
+            1,
+            "vector: no-op truncate changed reference count"
         );
-        assert_eq!(counts.clones, 0, "vector: truncate cloned an owner");
-        if new_len != 0 {
-            let stored = &*hew_vec_get_owned(&vector, 0).cast::<Element>();
-            assert_eq!(
-                stored.resource, input.resource,
-                "vector: no-op truncate changed owner"
-            );
-            assert_eq!(
-                stored.scalar, scalar,
-                "vector: no-op truncate changed payload"
-            );
-            assert_eq!(
-                (*input.resource).refs,
-                1,
-                "vector: no-op truncate changed reference count"
-            );
-        }
-        hew_vec_clear(&mut &raw mut vector);
+        assert_eq!(counts.clones, 0, "vector: no-op truncate cloned an owner");
+        assert_eq!(counts.drops, 0, "vector: no-op truncate dropped an owner");
+        drop_element(vector.data.cast());
         release_buffer(&vector);
-        assert_eq!(counts.freed, 1, "vector: truncate leaked retained owner");
-        kani::cover!(new_len == 0, "vector cover: truncate removes owner");
-        kani::cover!(
-            new_len == -4_294_967_296,
-            "vector cover: negative truncate wrap witness"
-        );
-        kani::cover!(
-            new_len == 4_294_967_296,
-            "vector cover: positive truncate wrap witness"
-        );
     }
+    kani::cover!(
+        new_len == -4_294_967_296,
+        "vector cover: negative truncate wrap witness"
+    );
+    kani::cover!(
+        new_len == 4_294_967_296,
+        "vector cover: positive truncate wrap witness"
+    );
 }
 
 #[kani::proof]

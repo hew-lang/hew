@@ -20,7 +20,7 @@ pub enum Lane {
     Corpus,
     /// Documentation examples.
     Docs,
-    /// WASI side modules under Node, Chromium and WebKit.
+    /// WASI side modules under Node and in browsers.
     WasmHost,
     /// Pooled stacks under `ASan`.
     Asan,
@@ -92,7 +92,15 @@ use Lane::{
 };
 
 /// The frontend decides which programs compile and what they mean.
-const FRONTEND: &[Lane] = &[Acceptance, Suites, Corpus, Docs, WasmHost, Playground];
+const FRONTEND: &[Lane] = &[
+    Acceptance,
+    Suites,
+    Corpus,
+    Docs,
+    WasmHost,
+    Playground,
+    SandboxParity,
+];
 /// Code generation and the runtime decide how a compiled program behaves.
 const BACKEND: &[Lane] = &[
     Acceptance,
@@ -101,6 +109,7 @@ const BACKEND: &[Lane] = &[
     WasmHost,
     Asan,
     Arm64,
+    SandboxParity,
     RuntimeChecks,
 ];
 /// Crates linked into both the compiler and compiled programs.
@@ -113,6 +122,7 @@ const SHARED: &[Lane] = &[
     Asan,
     Arm64,
     Playground,
+    SandboxParity,
     RuntimeChecks,
 ];
 /// Crates whose tests read the shared Hew sources.
@@ -149,8 +159,8 @@ const RULES: &[Rule] = &[
     rule("hew-runtime/", BACKEND, Tests::Owner),
     rule("hew-std/fuzz/", &[], Tests::None),
     rule("hew-std/", BACKEND, Tests::Owner),
-    rule("hew-lib/", BACKEND, Tests::Owner),
-    rule("hew-native/", BACKEND, Tests::Filter("rdeps(hew-lib)")),
+    rule("hew-lib/", BACKEND, Tests::Filter("rdeps(hew-cli)")),
+    rule("hew-native/", BACKEND, Tests::Filter("rdeps(hew-cli)")),
     rule("std/", FRONTEND, SOURCE_READERS),
     rule("hew-cabi/", SHARED, Tests::Owner),
     rule("hew-codec/fuzz/", &[], Tests::None),
@@ -320,7 +330,7 @@ impl Plan {
         }
         let Some(rule) = RULES.iter().find(|rule| path.starts_with(rule.prefix)) else {
             // Prose outside docs/ is checked by the lint job.
-            if !Path::new(path).extension().is_some_and(|ext| ext == "md") {
+            if Path::new(path).extension().is_none_or(|ext| ext != "md") {
                 self.unknown.push(path.to_owned());
             }
             return;
@@ -402,6 +412,8 @@ impl fmt::Display for Plan {
         }
         let nextest = self.nextest();
         let test_programs = nextest.is_some() || self.runs(WasmHost);
+        let browser_package = self.runs(Playground) || self.runs(SandboxParity);
+        writeln!(f, "browser_package={browser_package}")?;
         let compiler = test_programs || self.lanes.iter().any(|lane| lane.needs_compiler());
         writeln!(f, "test_programs={test_programs}")?;
         writeln!(f, "compiler={compiler}")?;
@@ -423,7 +435,7 @@ mod tests {
     fn a_compiler_change_runs_the_programs_and_its_dependents() {
         let plan = Plan::for_paths(["hew-sir/src/lower.rs"]);
         assert!(plan.runs(Lane::Acceptance) && plan.runs(Lane::Suites));
-        assert!(!plan.runs(Lane::SandboxParity) && !plan.is_full());
+        assert!(!plan.runs(Lane::Arm64) && !plan.is_full());
         assert!(plan.nextest().unwrap().contains("rdeps(hew-sir)"));
     }
 

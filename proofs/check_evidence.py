@@ -32,6 +32,7 @@ def main():
             "hew-cabi/src/value.rs": "pub struct Layout;\n",
             "proofs/coverage.py": "# reporting code\n",
             "proofs/check_evidence.py": "# controls\n",
+            "proofs/anchors.py": "# mutation anchors\n",
             "proofs/coverage.json": "[]\n",
             "proofs/runtime_protocols/src/checks.rs": "fn proof() {}\n",
             "proofs/runtime_protocols/Cargo.lock": "version = 4\n",
@@ -59,6 +60,7 @@ def main():
             "hew-cabi/src/value.rs",
             "proofs/runtime_protocols/src/checks.rs",
             "proofs/runtime_protocols/Cargo.lock",
+            "proofs/anchors.py",
             "hew-runtime/Cargo.toml",
             "Makefile",
             "rust-toolchain.toml",
@@ -110,8 +112,10 @@ def main():
             assert coverage.evidence("tla")["status"] == "stale", relative
             path.write_text(originals[relative])
             assert coverage.evidence("tla")["status"] == "passed", relative
+        mutated = len(changed) + len(llvm_inputs) + len(tla_inputs)
         print(
-            "Evidence controls passed: missing/failed/stale results stay distinct; nineteen runtime/compiler/model input mutations invalidate old green evidence."
+            "Evidence controls passed: missing/failed/stale results stay distinct; "
+            f"{mutated} runtime/compiler/model input mutations invalidate old green evidence."
         )
 
 

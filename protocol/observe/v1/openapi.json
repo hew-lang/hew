@@ -656,6 +656,57 @@
               { "$ref": "#/components/schemas/MailboxStats" },
               { "type": "null" }
             ]
+          },
+          "activity": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ActorActivity" },
+              { "type": "null" }
+            ],
+            "description": "What the actor's turn is doing now. Null between turns, and from producers that do not report it."
+          }
+        }
+      },
+      "ActorActivity": {
+        "type": "object",
+        "x-hew-model": true,
+        "additionalProperties": true,
+        "required": ["kind", "waiting_for"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "x-known-values": ["running", "runnable", "waiting", "stopping"]
+          },
+          "handler": {
+            "type": ["string", "null"],
+            "description": "The handler the turn runs, as Type.handler. Null when its message has no registered handler."
+          },
+          "wait": {
+            "type": ["string", "null"],
+            "x-known-values": ["reply", "stream", "io", "task", "sleep"],
+            "description": "What a waiting turn waits on. Null when the turn is not waiting or its wait has no name."
+          },
+          "wakes_in_ns": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/UInt64Decimal" },
+              { "type": "null" }
+            ],
+            "x-unit": "ns",
+            "x-clock": "duration",
+            "description": "The time a sleep has left."
+          },
+          "elapsed_ns": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/UInt64Decimal" },
+              { "type": "null" }
+            ],
+            "x-unit": "ns",
+            "x-clock": "duration",
+            "description": "The time since the turn began its message, waits included. Null when the producer does not time turns."
+          },
+          "waiting_for": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ActorIdentity" },
+            "description": "The live actors whose reply, end or mailbox room the turn and its tasks wait for."
           }
         }
       },

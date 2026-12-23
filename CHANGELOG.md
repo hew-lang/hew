@@ -35,9 +35,14 @@
   `collection.copied_bytes_total` and `collection.traversed_slots_total`, and
   a deterministic `N` versus `4N` end-to-end suite checks the normative
   cost-model guarantees.
+- `/api/actors` reports each actor's `activity`: the handler its turn runs,
+  what a waiting turn waits on and for which actors, how long a sleep has
+  left, and how long the turn has taken.
 
 ### Fixed
 
+- `/api/actors` gives the state of an actor that waits inside a handler as
+  `suspended`; it said `running` for a sleep or a call in progress.
 - `--trim-paths` and `hew pkg native build` no longer leave local
   directories in a `[native]` Rust crate's library. A `CARGO_TARGET_DIR`
   outside the package, or named through a link or Windows short name, was

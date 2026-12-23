@@ -78,6 +78,17 @@ export interface ActorInfo {
   mbox_hwm: bigint;
   origin?: ActorOrigin | null;
   mailbox?: MailboxStats | null;
+  activity?: ActorActivity | null;
+  [key: string]: unknown;
+}
+
+export interface ActorActivity {
+  kind: string;
+  handler?: string | null;
+  wait?: string | null;
+  wakes_in_ns?: bigint | null;
+  elapsed_ns?: bigint | null;
+  waiting_for: ActorIdentity[];
   [key: string]: unknown;
 }
 
@@ -370,7 +381,21 @@ export function decodeActorInfo(value: unknown): ActorInfo {
     mbox_hwm: asBoundedBigInt(input.mbox_hwm, -9223372036854775808n, 9223372036854775807n),
     origin: input.origin === undefined ? null : (input.origin === null ? null : decodeActorOrigin(input.origin)),
     mailbox: input.mailbox === undefined ? null : (input.mailbox === null ? null : decodeMailboxStats(input.mailbox)),
+    activity: input.activity === undefined ? null : (input.activity === null ? null : decodeActorActivity(input.activity)),
   } as ActorInfo;
+  return output;
+}
+
+export function decodeActorActivity(value: unknown): ActorActivity {
+  const input = asRecord(value);
+  const output = { ...input,
+    kind: asString(input.kind),
+    handler: input.handler === undefined ? null : (input.handler === null ? null : asString(input.handler)),
+    wait: input.wait === undefined ? null : (input.wait === null ? null : asString(input.wait)),
+    wakes_in_ns: input.wakes_in_ns === undefined ? null : (input.wakes_in_ns === null ? null : asBoundedBigInt(input.wakes_in_ns, 0n, 18446744073709551615n)),
+    elapsed_ns: input.elapsed_ns === undefined ? null : (input.elapsed_ns === null ? null : asBoundedBigInt(input.elapsed_ns, 0n, 18446744073709551615n)),
+    waiting_for: asArray(input.waiting_for).map((item) => decodeActorIdentity(item)),
+  } as ActorActivity;
   return output;
 }
 

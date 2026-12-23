@@ -251,6 +251,24 @@ pub struct ActorInfo {
     pub origin: Option<ActorOrigin>,
     #[serde(default)]
     pub mailbox: Option<MailboxStats>,
+    #[serde(default)]
+    pub activity: Option<ActorActivity>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActorActivity {
+    pub kind: String,
+    #[serde(default)]
+    pub handler: Option<String>,
+    #[serde(default)]
+    pub wait: Option<String>,
+    #[serde(default)]
+    #[serde(with = "optional_uint64_decimal")]
+    pub wakes_in_ns: Option<u64>,
+    #[serde(default)]
+    #[serde(with = "optional_uint64_decimal")]
+    pub elapsed_ns: Option<u64>,
+    pub waiting_for: Vec<ActorIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

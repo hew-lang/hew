@@ -1825,6 +1825,42 @@ fn describe(actor: &crate::actor::HewActor, running: Option<&[RunningTurn]>) -> 
     if actor.is_background() {
         return None;
     }
+    let activity = turn_activity(actor, running, suspended_turn_holds_work);
+    let queued = queued_messages(actor);
+    let timer_pending =
+        crate::timer_periodic::has_pending_one_shot_for(std::ptr::from_ref(actor).cast_mut());
+    if activity.is_none() && queued <= 0 && !timer_pending {
+        return None;
+    }
+    let dispatch = actor.dispatch.map_or(0, |dispatch| dispatch as usize);
+    let type_name = crate::actor_names::type_name(dispatch);
+    let handler = activity
+        .as_ref()
+        .and_then(|activity| turn_handler(actor, activity, running.unwrap_or_default()));
+    // The registry holds `Type.handler`; the line already names the type.
+    let handler = handler.map(|name| {
+        name.strip_prefix(&type_name)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .map_or_else(|| name.clone(), str::to_owned)
+    });
+    Some(ActorWork {
+        id: actor.id,
+        type_name,
+        handler,
+        running: matches!(activity, Some(Activity::Running(_))),
+        activity,
+        queued: queued.max(0),
+        timer_pending,
+    })
+}
+
+/// What `actor`'s turn is doing, if it has one. A suspended turn counts only
+/// where `counts_wait` holds.
+pub(crate) fn turn_activity(
+    actor: &crate::actor::HewActor,
+    running: Option<&[RunningTurn]>,
+    counts_wait: impl Fn(&crate::actor::HewActor) -> bool,
+) -> Option<Activity> {
     // Reports describe handler work. The foreground drain (no worker
     // snapshot) still accounts for the activation until its worker leaves.
     // Read the dispatch first: its reset follows the exit from Running.
@@ -1850,8 +1886,8 @@ fn describe(actor: &crate::actor::HewActor, running: Option<&[RunningTurn]>) -> 
     // the report names as its pending restart.
     let suspended = (state == HewActorState::Suspended as i32
         || (waiting && actor.native.is_some()))
-        && suspended_turn_holds_work(actor);
-    let activity = if is_running {
+        && counts_wait(actor);
+    if is_running {
         Some(Activity::Running(turn.map(|turn| turn.place.clone())))
     } else if state == HewActorState::Runnable as i32 || yielded {
         Some(Activity::Runnable)
@@ -1863,38 +1899,27 @@ fn describe(actor: &crate::actor::HewActor, running: Option<&[RunningTurn]>) -> 
         Some(Activity::Stopping)
     } else {
         None
-    };
-    let queued = queued_messages(actor);
-    let timer_pending =
-        crate::timer_periodic::has_pending_one_shot_for(std::ptr::from_ref(actor).cast_mut());
-    if activity.is_none() && queued <= 0 && !timer_pending {
-        return None;
     }
-    let dispatch = actor.dispatch.map_or(0, |dispatch| dispatch as usize);
-    let type_name = crate::actor_names::type_name(dispatch);
-    let handler = if suspended {
-        actor
-            .native
-            .as_ref()
-            .and_then(|native| crate::actor_names::handler_name(dispatch, native.turn.message()))
-    } else {
-        turn.and_then(|turn| turn.handler.clone())
-    };
-    // The registry holds `Type.handler`; the line already names the type.
-    let handler = handler.map(|name| {
-        name.strip_prefix(&type_name)
-            .and_then(|rest| rest.strip_prefix('.'))
-            .map_or_else(|| name.clone(), str::to_owned)
-    });
-    Some(ActorWork {
-        id: actor.id,
-        type_name,
-        handler,
-        activity,
-        running: is_running,
-        queued: queued.max(0),
-        timer_pending,
-    })
+}
+
+/// The `Type.handler` that the turn doing `activity` runs.
+pub(crate) fn turn_handler(
+    actor: &crate::actor::HewActor,
+    activity: &Activity,
+    running: &[RunningTurn],
+) -> Option<String> {
+    match activity {
+        Activity::Suspended(_) => {
+            let dispatch = actor.dispatch.map_or(0, |dispatch| dispatch as usize);
+            let native = actor.native.as_ref()?;
+            crate::actor_names::handler_name(dispatch, native.turn.message())
+        }
+        Activity::Running(_) => running
+            .iter()
+            .find(|turn| turn.actor_id == actor.id)
+            .and_then(|turn| turn.handler.clone()),
+        Activity::Runnable | Activity::Stopping => None,
+    }
 }
 
 fn queued_messages(actor: &crate::actor::HewActor) -> i64 {

@@ -370,7 +370,7 @@ The key endpoints for observe users are:
 | Endpoint | Format | Use for |
 | --- | --- | --- |
 | `GET /api/observe/scrape` | plain text | Full observe registry in scrape format, including hot counters and labelled actor attribution. |
-| `GET /api/actors` | JSON envelope | Per-actor rows: `id`, `pid`, `actor_type`, `state`, `msgs`, `time_ns`, `mbox_depth`, `mbox_hwm`. |
+| `GET /api/actors` | JSON envelope | Per-actor rows: `id`, `pid`, `actor_type`, `state`, `msgs`, `time_ns`, `mbox_depth`, `mbox_hwm`, `activity`. |
 | `GET /api/metrics` | JSON envelope | Current profiler metrics: timestamp, task/message counters, active workers, allocator stats, and TCP counters. |
 | `GET /api/metrics/history` | JSON envelope | Five-minute, one-sample-per-second profiler ring buffer with abbreviated keys. |
 | `GET /api/memory` | JSON envelope | Current allocator stats. |
@@ -382,6 +382,17 @@ The key endpoints for observe users are:
 | `GET /api/crashes` | JSON envelope | Recent actor crash records and resolved trap kinds. |
 | `GET /debug/pprof/heap` | gzip protobuf | pprof-compatible heap profile. |
 | `GET /debug/pprof/profile` | text | Flat profile text. |
+
+While an actor has a turn, its `activity` says what the turn is doing:
+
+| Field | Value |
+| --- | --- |
+| `kind` | `running`, `runnable`, `waiting` or `stopping` |
+| `handler` | The `Type.handler` of a running or waiting turn |
+| `wait` | `reply`, `stream`, `io`, `task` or `sleep` |
+| `wakes_in_ns` | Time left in a sleep |
+| `elapsed_ns` | Time since the turn began its message, waits included |
+| `waiting_for` | Identities of the actors the turn and its tasks wait for |
 
 JSON endpoints are wrapped as:
 

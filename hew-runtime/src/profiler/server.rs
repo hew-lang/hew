@@ -437,6 +437,7 @@ pub(crate) fn actors_json(actors: &[crate::profiler::actor_registry::ActorSnapsh
                     identity,
                 }),
             mailbox: actor.mailbox.clone(),
+            activity: actor.activity.clone(),
         })
         .collect();
     serde_json::to_string(&actors).expect("actor snapshot is JSON serializable")
@@ -802,6 +803,7 @@ mod tests {
             mailbox_hwm: 0,
             identity: None,
             mailbox: None,
+            activity: None,
         }
     }
 

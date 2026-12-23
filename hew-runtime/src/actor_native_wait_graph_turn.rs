@@ -7,7 +7,9 @@
 //! the slot, this file compiles against Loom's primitives for the models.
 
 use super::slot::{PendingNode, WaitSlot};
-use super::sync::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Mutex, MutexGuard, Ordering};
+use super::sync::{
+    AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Mutex, MutexGuard, Ordering,
+};
 use super::{OwnedWaker, TaskRoot};
 use crate::lifetime::live_actors::ActorIncarnation;
 use rustc_hash::FxHashSet;
@@ -62,6 +64,9 @@ pub(crate) enum DispatchKind {
 #[derive(Debug, Default)]
 pub(crate) struct ActorTurn {
     dispatch: AtomicU8,
+    /// When the turn began its message, on the runtime clock; zero while
+    /// nothing reads turn times.
+    began_ns: AtomicU64,
     pub(crate) handler: WaitSlot,
     /// While the reader holds an item, a new handler cannot start even
     /// if the current stream producer finishes computing.
@@ -202,6 +207,43 @@ impl TaskWait {
 impl ActorTurn {
     pub(crate) fn set_dispatch(&self, kind: DispatchKind) {
         self.dispatch.store(kind as u8, Ordering::Release);
+    }
+
+    pub(crate) fn set_began_ns(&self, began_ns: u64) {
+        self.began_ns.store(began_ns, Ordering::Relaxed);
+    }
+
+    /// When the message in progress began, if one is and turns are timed.
+    pub(crate) fn began_ns(&self) -> Option<u64> {
+        if !matches!(
+            self.dispatch(),
+            DispatchKind::Ordinary | DispatchKind::Periodic
+        ) {
+            return None;
+        }
+        Some(self.began_ns.load(Ordering::Relaxed)).filter(|began| *began != 0)
+    }
+
+    /// The actors that the turn's handler and tasks wait for, each once.
+    /// Unlike the stuck-turn walk, this reads each wait on its own: some of
+    /// them may end meanwhile.
+    pub(crate) fn waiting_for(&self) -> Vec<ActorIncarnation> {
+        let tasks = self
+            .tasks()
+            .map(|tasks| lock(&tasks.members).tasks.clone())
+            .unwrap_or_default();
+        let slots = [&self.stream_release, &self.handler]
+            .into_iter()
+            .chain(tasks.iter().map(|task| &task.slot));
+        let mut targets = Vec::new();
+        for node in slots.filter_map(WaitSlot::snapshot_if_pending) {
+            for target in (0..).map_while(|index| node.target(index)) {
+                if !targets.contains(&target) {
+                    targets.push(target);
+                }
+            }
+        }
+        targets
     }
 
     pub(crate) fn dispatch(&self) -> DispatchKind {

@@ -368,14 +368,15 @@ export function runInWorker(worker, options, sinks = {}) {
       settle(err, true);
     }
   });
-  add("error", (error) =>
-    settle(
-      error instanceof Error
-        ? error
-        : new Error(String(error?.message ?? error)),
-      true,
-    ),
-  );
+  add("error", (error) => {
+    if (error instanceof Error) return settle(error, true);
+    // A browser reports a worker script that fails to load with a plain Event,
+    // which carries no message.
+    const message = isNode
+      ? String(error?.message ?? error)
+      : error.message || "the Hew worker could not load";
+    settle(new Error(message), true);
+  });
   if (isNode) {
     add("exit", (code) => {
       terminatedWorkers.add(worker);

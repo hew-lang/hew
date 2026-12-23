@@ -44,6 +44,10 @@ const server = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>hew host</title>');
     return;
   }
+  if (req.url === '/throws.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript' }).end("throw new Error('worker start-up failed');");
+    return;
+  }
   try {
     const body = readFileSync(path);
     res.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream' }).end(body);
@@ -111,6 +115,17 @@ const results = await page.evaluate(async (cases) => {
   return out;
 }, payload);
 
+// `/src/missing.js` is a 404; `/throws.js` loads and then throws.
+const workerErrors = await page.evaluate(async () => {
+  const { runInWorker } = await import('/src/index.js');
+  const errorFrom = (script) =>
+    runInWorker(new Worker(script, { type: 'module' }), {}).result.then(
+      () => 'no error',
+      (error) => error.message,
+    );
+  return { missing: await errorFrom('/src/missing.js'), throws: await errorFrom('/throws.js') };
+});
+
 await browser.close();
 server.close();
 
@@ -120,6 +135,10 @@ const stackLimited = new Set(
     .filter((line) => line && !line.startsWith('#')),
 );
 let failed = 0;
+if (workerErrors.missing !== 'the Hew worker could not load' || !workerErrors.throws.includes('worker start-up failed')) {
+  failed++;
+  console.log(`worker errors: ${JSON.stringify(workerErrors)}`);
+}
 const limitedButPassed = [];
 for (const [index, r] of results.entries()) {
   const want = cases[index];

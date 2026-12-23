@@ -16,8 +16,10 @@ needs no proof tools. No verification code runs in Hew.
 ## Core contracts
 
 Kani compiles the production files, including private timer-wheel state through
-a proof-only child module. It replaces one production type, the timer index,
-with a [stand-in](#timer-index) in the wheel and entry proofs. Semaphore
+a proof-only child module. It replaces two pieces of production code: the
+timer index with a [stand-in](#timer-index) in the wheel and entry proofs, and
+the recycling caches in `recycle.rs` with direct allocation in the read-slot
+proofs. Semaphore
 conservation is checked with Loom. Supervisor, read-slot, and managed-budget
 contracts combine Kani and Loom. A feature with no verified harness, an unreached cover property,
 an unsupported reachable operation, a timeout and a solver failure each fail

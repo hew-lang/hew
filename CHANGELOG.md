@@ -53,6 +53,9 @@
 
 - `/api/actors` gives the state of an actor that waits inside a handler as
   `suspended`; it said `running` for a sleep or a call in progress.
+- A call to a local actor from `main` or a task stays within the budget of
+  two heap allocations. It made about four, and the number depended on
+  whether the reply was ready when the caller first looked for it.
 - `--trim-paths` and `hew pkg native build` no longer leave local
   directories in a `[native]` Rust crate's library. A `CARGO_TARGET_DIR`
   outside the package, or named through a link or Windows short name, was

@@ -187,6 +187,39 @@ impl std::fmt::Debug for HewReplyChannel {
     }
 }
 
+// ── Storage ─────────────────────────────────────────────────────────────
+
+const CHANNEL_STORAGE: std::alloc::Layout = std::alloc::Layout::new::<HewReplyChannel>();
+
+/// Released reply channels each thread keeps for reuse.
+const CHANNEL_POOL_DEPTH: u32 = 16;
+
+/// A caller and its answering worker each hold a channel, and whichever
+/// finishes last releases it.
+static CHANNEL_DEPOT: crate::util::Depot = crate::util::Depot::new();
+
+thread_local! {
+    static CHANNELS: crate::util::TlsPool = const {
+        crate::util::TlsPool::sharing(CHANNEL_STORAGE, CHANNEL_POOL_DEPTH, &CHANNEL_DEPOT)
+    };
+}
+
+/// Move `channel` into its own storage, released by [`hew_reply_channel_free`].
+#[expect(
+    clippy::cast_ptr_alignment,
+    reason = "CHANNEL_STORAGE allocates blocks aligned for HewReplyChannel"
+)]
+fn store_channel(channel: HewReplyChannel) -> *mut HewReplyChannel {
+    let raw =
+        crate::util::alloc_block(&CHANNELS, |pool| pool, CHANNEL_STORAGE).cast::<HewReplyChannel>();
+    if raw.is_null() {
+        std::alloc::handle_alloc_error(CHANNEL_STORAGE);
+    }
+    // SAFETY: `raw` is an exclusively owned, aligned `CHANNEL_STORAGE` block.
+    unsafe { raw.write(channel) };
+    raw
+}
+
 // ── Constructors ────────────────────────────────────────────────────────
 
 /// Create a new reply channel.
@@ -198,32 +231,29 @@ impl std::fmt::Debug for HewReplyChannel {
 pub extern "C" fn hew_reply_channel_new() -> *mut HewReplyChannel {
     #[cfg(test)]
     ACTIVE_CHANNELS.fetch_add(1, Ordering::Relaxed);
-    crate::recycle::boxed(
-        &CHANNELS,
-        HewReplyChannel {
-            refs: AtomicUsize::new(1),
-            cancelled: AtomicBool::new(false),
-            orphaned: AtomicBool::new(false),
-            reply: ReplySlot::new(),
-            reply_drop_fn: Mutex::new(None),
-            native_reply_release: None,
-            allocation_failed: AtomicBool::new(false),
-            fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
-            failure: Mutex::new(None),
-            caller_actor_id: AtomicU64::new(0),
-            caller_token: AtomicUsize::new(0),
-            lock: Mutex::new(()),
-            cond: Condvar::new(),
-            await_cancel: AtomicPtr::new(ptr::null_mut()),
-            has_native_waker: AtomicBool::new(false),
-            payload_owned: AtomicBool::new(false),
-            native: crate::runtime_sync::InlineMutex::new(native::NativeReplyOwner::default()),
-            inline_dispatch: std::sync::atomic::AtomicU8::new(1),
-            native_request: None,
-            native_layout: ptr::null(),
-            native_code: None,
-        },
-    )
+    store_channel(HewReplyChannel {
+        refs: AtomicUsize::new(1),
+        cancelled: AtomicBool::new(false),
+        orphaned: AtomicBool::new(false),
+        reply: ReplySlot::new(),
+        reply_drop_fn: Mutex::new(None),
+        native_reply_release: None,
+        allocation_failed: AtomicBool::new(false),
+        fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
+        failure: Mutex::new(None),
+        caller_actor_id: AtomicU64::new(0),
+        caller_token: AtomicUsize::new(0),
+        lock: Mutex::new(()),
+        cond: Condvar::new(),
+        await_cancel: AtomicPtr::new(ptr::null_mut()),
+        has_native_waker: AtomicBool::new(false),
+        payload_owned: AtomicBool::new(false),
+        native: crate::runtime_sync::InlineMutex::new(native::NativeReplyOwner::default()),
+        inline_dispatch: std::sync::atomic::AtomicU8::new(1),
+        native_request: None,
+        native_layout: ptr::null(),
+        native_code: None,
+    })
 }
 
 /// Construct a native reply channel with its initial owner state populated
@@ -237,32 +267,29 @@ fn new_native_channel(
 ) -> *mut HewReplyChannel {
     #[cfg(test)]
     ACTIVE_CHANNELS.fetch_add(1, Ordering::Relaxed);
-    crate::recycle::boxed(
-        &CHANNELS,
-        HewReplyChannel {
-            refs: AtomicUsize::new(1),
-            cancelled: AtomicBool::new(false),
-            orphaned: AtomicBool::new(false),
-            reply: ReplySlot::new(),
-            reply_drop_fn: Mutex::new(drop_reply),
-            native_reply_release,
-            allocation_failed: AtomicBool::new(false),
-            fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
-            failure: Mutex::new(None),
-            caller_actor_id: AtomicU64::new(0),
-            caller_token: AtomicUsize::new(0),
-            lock: Mutex::new(()),
-            cond: Condvar::new(),
-            await_cancel: AtomicPtr::new(ptr::null_mut()),
-            has_native_waker: AtomicBool::new(true),
-            payload_owned: AtomicBool::new(false),
-            native: crate::runtime_sync::InlineMutex::new(native_owner),
-            inline_dispatch: std::sync::atomic::AtomicU8::new(1),
-            native_request: None,
-            native_layout,
-            native_code,
-        },
-    )
+    store_channel(HewReplyChannel {
+        refs: AtomicUsize::new(1),
+        cancelled: AtomicBool::new(false),
+        orphaned: AtomicBool::new(false),
+        reply: ReplySlot::new(),
+        reply_drop_fn: Mutex::new(drop_reply),
+        native_reply_release,
+        allocation_failed: AtomicBool::new(false),
+        fail_reason: AtomicI32::new(crate::internal::types::HEW_REPLY_FAIL_NONE),
+        failure: Mutex::new(None),
+        caller_actor_id: AtomicU64::new(0),
+        caller_token: AtomicUsize::new(0),
+        lock: Mutex::new(()),
+        cond: Condvar::new(),
+        await_cancel: AtomicPtr::new(ptr::null_mut()),
+        has_native_waker: AtomicBool::new(true),
+        payload_owned: AtomicBool::new(false),
+        native: crate::runtime_sync::InlineMutex::new(native_owner),
+        inline_dispatch: std::sync::atomic::AtomicU8::new(1),
+        native_request: None,
+        native_layout,
+        native_code,
+    })
 }
 
 /// Construct the complete immutable request state before publishing either owner.
@@ -312,20 +339,23 @@ pub(crate) unsafe fn native_request_dispatched(channel: *const HewReplyChannel) 
 }
 
 /// Withdraw before dispatch, leaving an already running handler alone.
+/// Returns whether this call withdrew the request.
 /// # Safety
 /// The optional channel is retained throughout this call.
-pub(crate) unsafe fn withdraw_native_request(channel: *mut HewReplyChannel) {
+pub(crate) unsafe fn withdraw_native_request(channel: *mut HewReplyChannel) -> bool {
     // SAFETY: the caller retains the optional reply owner during this borrow.
     let Some(channel) = (unsafe { channel.as_ref() }) else {
-        return;
+        return false;
     };
-    if let Some(state) = channel.native_request.as_ref() {
-        state.withdraw();
-    } else {
-        let _ = channel
-            .inline_dispatch
-            .compare_exchange(1, 3, Ordering::AcqRel, Ordering::Acquire);
-    }
+    channel.native_request.as_ref().map_or_else(
+        || {
+            channel
+                .inline_dispatch
+                .compare_exchange(1, 3, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        },
+        |state| state.try_withdraw(),
+    )
 }
 
 /// Retain the canonical request state for its envelope before publication.
@@ -1120,14 +1150,9 @@ pub unsafe extern "C-unwind" fn hew_reply_channel_free(ch: *mut HewReplyChannel)
         }
         #[cfg(test)]
         ACTIVE_CHANNELS.fetch_sub(1, Ordering::Relaxed);
-        crate::recycle::free_boxed(&CHANNELS, ch);
+        ptr::drop_in_place(ch);
+        crate::util::free_block(&CHANNELS, |pool| pool, ch.cast(), CHANNEL_STORAGE);
     }
-}
-
-thread_local! {
-    /// Retired reply-channel blocks, reused by the next channel on this thread.
-    static CHANNELS: crate::recycle::BoxCache<HewReplyChannel> =
-        const { crate::recycle::BoxCache::new() };
 }
 
 /// Mark a reply channel as abandoned.

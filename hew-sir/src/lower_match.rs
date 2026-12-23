@@ -208,6 +208,50 @@ impl Builder<'_, '_> {
         Ok((value, place))
     }
 
+    /// Generic code borrows the enum it matches because its type arguments may
+    /// have no copy. An instantiation that can copy reads the whole value, as
+    /// concrete code does, so the last read moves the payload an arm keeps.
+    fn read_generic_scrutinee(
+        &mut self,
+        scrutinee: &HirExpr,
+        read: OwnedBindingUse,
+    ) -> Result<ValueId, SirLoweringError> {
+        let mut whole = scrutinee.clone();
+        whole.intent = hew_hir::IntentKind::Read;
+        lower_initial_value_transfer(self, &whole, "match scrutinee", read)
+    }
+
+    /// A predicate-only match over a borrowed aggregate never transfers a
+    /// payload, so it keeps the caller's owner intact while testing its fields.
+    fn only_tests_borrowed_aggregate(
+        &self,
+        scrutinee: &HirExpr,
+        shape: &MatchShape,
+        source_arms: &[HirMatchArm],
+    ) -> Result<bool, SirLoweringError> {
+        let only_tests = matches!(shape, MatchShape::Aggregate { .. })
+            && source_arms.iter().all(|arm| {
+                arm.bindings.is_empty()
+                    && arm.payload_variant_predicates.is_empty()
+                    && !matches!(arm.predicate, HirMatchArmPredicate::Binding { .. })
+            });
+        if !only_tests {
+            return Ok(false);
+        }
+        let HirExprKind::BindingRef {
+            resolved: ResolvedRef::Binding(binding),
+            ..
+        } = &scrutinee.kind
+        else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.binding_target(*binding)?,
+            BindingTarget::Value(value)
+                if self.value_own_kind(value) == Some(OwnKind::Guaranteed)
+        ))
+    }
+
     pub(super) fn lower_match_control(
         &mut self,
         whole: &HirExpr,
@@ -216,25 +260,8 @@ impl Builder<'_, '_> {
     ) -> Result<Option<ValueId>, SirLoweringError> {
         let scrutinee_ty = self.ty(&scrutinee_expr.ty);
         let shape = self.resolve_match_shape(scrutinee_expr, &scrutinee_ty, source_arms)?;
-        // A predicate-only match over a borrowed aggregate never transfers a
-        // payload. Keep the caller's owner intact while testing its fields.
-        let borrowed_predicate_only = matches!(&shape, MatchShape::Aggregate { .. })
-            && source_arms.iter().all(|arm| {
-                arm.bindings.is_empty()
-                    && arm.payload_variant_predicates.is_empty()
-                    && !matches!(arm.predicate, HirMatchArmPredicate::Binding { .. })
-            })
-            && match &scrutinee_expr.kind {
-                HirExprKind::BindingRef {
-                    resolved: ResolvedRef::Binding(binding),
-                    ..
-                } => matches!(
-                    self.binding_target(*binding)?,
-                    BindingTarget::Value(value)
-                        if self.value_own_kind(value) == Some(OwnKind::Guaranteed)
-                ),
-                _ => false,
-            };
+        let borrowed_predicate_only =
+            self.only_tests_borrowed_aggregate(scrutinee_expr, &shape, source_arms)?;
 
         // A scrutinee that is itself a borrowed read holds a loan on the
         // collection it read. The match is what reads that loan, so it is the
@@ -243,20 +270,17 @@ impl Builder<'_, '_> {
         let scrutinee_loan_floor = self.scope_loans.len();
         // An enum the checker borrows is read through a loan of its place;
         // each arm path ends the loan, so an arm may take the place.
-        // Generic code borrows because its type arguments may have no copy. An
-        // instantiation that can copy reads the whole value, as concrete code
-        // does, so the last read moves the payload an arm keeps.
         let mut place_loans = Vec::new();
         let borrows_place = scrutinee_expr.intent == hew_hir::IntentKind::Borrow
             && matches!(shape, MatchShape::Variant { .. });
-        let reads_whole = borrows_place
+        let (scrutinee, place) = if borrows_place
             && source_arms.iter().any(|arm| arm.takes_scrutinee)
-            && !self.has_no_copy(&scrutinee_ty);
-        let (scrutinee, place) = if reads_whole {
-            let mut read = scrutinee_expr.clone();
-            read.intent = hew_hir::IntentKind::Read;
-            let value = lower_initial_value_transfer(self, &read, "match scrutinee", shape.read())?;
-            (Some(value), None)
+            && !self.has_no_copy(&scrutinee_ty)
+        {
+            (
+                Some(self.read_generic_scrutinee(scrutinee_expr, shape.read())?),
+                None,
+            )
         } else if borrows_place {
             let (value, place) =
                 self.borrow_scrutinee_place(scrutinee_expr, &scrutinee_ty, &mut place_loans)?;

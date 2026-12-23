@@ -19,7 +19,13 @@ fn graph() -> (
     BTreeMap<String, BTreeSet<String>>,
 ) {
     let output = Command::new(env!("CARGO"))
-        .args(["tree", "--locked", "--edges", "normal,build"])
+        .args([
+            "tree",
+            "--color=never",
+            "--locked",
+            "--edges",
+            "normal,build",
+        ])
         .args(["--prefix", "depth", "--format", " {p}|{f}"])
         .args(["-p", "hew-runtime", "-p", "hew-lib", "-p", "hew-cli"])
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))

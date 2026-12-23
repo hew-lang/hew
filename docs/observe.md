@@ -268,10 +268,10 @@ not a discarded message. System-lane signals and unpublished blocked senders
 are excluded. The actor API also reports capacity, policy and the mailbox
 loss counters beside depth and the high-water mark.
 
-The Supervisors tab supports read-only drill-down. Select a declared role to
-inspect its current incarnation, strategy, lifetime restart count and mailbox;
-press Enter in the TUI to focus that actor's events. The desktop app also
-offers **View supervisor decisions** for the role's owning supervisor.
+`hew observe` lists actors under their supervisors. Press Enter on a row for
+its mailbox, restarts, waits, crashes and latest events, and `e` for all of its
+events. The desktop app also offers **View supervisor decisions** for the
+role's owning supervisor.
 Selection uses producer and incarnation identities, not display labels.
 Older v1 producers remain readable and explicitly show unavailable details.
 The additive HTTP `runtime_series` list uses the same `std.observe` catalogue
@@ -455,8 +455,13 @@ hew observe --addr https://profiler.example.com
 TCP endpoints use the system proxy settings. Set `NO_PROXY` to bypass the proxy for a particular host. HTTPS verifies the certificate of the profiler or its reverse proxy against the platform trust store.
 
 Repeat `--pid` (or use comma-separated PIDs) to watch several processes in one
-observer. Use `[` and `]` to switch the active process in the per-process views;
-the messages and timeline views include events from all selected processes.
+observer, and `[` and `]` to switch between them.
+
+The observer has four views: `1` actors in their supervision tree, `2` waits
+(cycles first, then who waits for whom), `3` trace events (`g` groups them by
+sender, receiver and handler), and `4` cluster state and every runtime series.
+`Enter` opens a row in place and `?` lists the keys. The last state stays on
+screen after the program ends.
 
 `hew observe` is included in the `hew` CLI.
 

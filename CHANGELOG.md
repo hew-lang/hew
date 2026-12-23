@@ -38,6 +38,11 @@
 - `/api/actors` reports each actor's `activity`: the handler its turn runs,
   what a waiting turn waits on and for which actors, how long a sleep has
   left, and how long the turn has taken.
+- `hew observe` shows what each actor is doing: its handler, how long the
+  turn has taken, what it waits for and which actors wait behind it. Rows
+  open in place, wait cycles come first in the Waits view, and the last state
+  stays after the program ends. Four views (Actors, Waits, Events, Node)
+  replace the seven tabs.
 
 ### Fixed
 

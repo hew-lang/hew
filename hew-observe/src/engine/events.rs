@@ -1,6 +1,6 @@
 //! Trace event metadata shared by hew-observe views.
 
-use crate::client::{ActorIdentity, TraceEvent};
+use super::client::{ActorIdentity, TraceEvent};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceActorKey {
@@ -40,10 +40,12 @@ pub struct TraceEventMeta {
 }
 
 impl TraceEventMeta {
+    #[must_use]
     pub const fn is_actionable(self) -> bool {
         self.actionable
     }
 
+    #[must_use]
     pub fn swimlane_label(self, msg_type: i32, handler_name: Option<&str>) -> String {
         match self.name {
             "send" => handler_name.map_or_else(
@@ -371,6 +373,7 @@ pub const UNKNOWN_TRACE_EVENT_META: TraceEventMeta = TraceEventMeta {
     actionable: false,
 };
 
+#[must_use]
 pub fn trace_event_meta(event_type: &str) -> TraceEventMeta {
     CURRENT_TRACE_EVENT_METADATA
         .iter()
@@ -384,6 +387,7 @@ pub fn trace_event_meta(event_type: &str) -> TraceEventMeta {
 /// Send events prefer their real source. Other events prefer their explicit
 /// subject. Unknown attribution remains unknown instead of being synthesized
 /// from timing or message type.
+#[must_use]
 pub fn trace_event_primary_actor(event: &TraceEvent) -> Option<&ActorIdentity> {
     if event.event_type == "send" {
         event
@@ -400,6 +404,7 @@ pub fn trace_event_primary_actor(event: &TraceEvent) -> Option<&ActorIdentity> {
     }
 }
 
+#[must_use]
 pub fn trace_event_actor_key(
     producer_instance_id: &str,
     event: &TraceEvent,
@@ -411,6 +416,7 @@ pub fn trace_event_actor_key(
     })
 }
 
+#[must_use]
 pub fn trace_event_matches_actor(
     producer_instance_id: &str,
     event: &TraceEvent,
@@ -437,6 +443,7 @@ pub fn trace_event_matches_actor(
 
 /// Stable display lane label. Remote attribution stays explicitly unknown;
 /// the current transport does not expose a durable remote identity here.
+#[must_use]
 pub fn trace_event_lane_label(
     endpoint: &str,
     producer_instance_id: &str,
@@ -460,7 +467,7 @@ mod tests {
         let producer = "00000000000000000000000000000001";
         let actor_id = 42;
         let event = TraceEvent {
-            subject: Some(crate::client::TraceSubject {
+            subject: Some(crate::engine::client::TraceSubject {
                 kind: "actor".to_owned(),
                 id: actor_id,
                 actor: Some(ActorIdentity {
@@ -484,7 +491,7 @@ mod tests {
         ));
 
         let conflicting_serial = TraceEvent {
-            subject: Some(crate::client::TraceSubject {
+            subject: Some(crate::engine::client::TraceSubject {
                 kind: "actor".to_owned(),
                 id: actor_id,
                 actor: Some(ActorIdentity {

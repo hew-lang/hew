@@ -2,15 +2,11 @@
 //!
 //! Connects to a running Hew program's profiler HTTP endpoint
 //! (enabled via `HEW_PPROF=:port` or `HEW_PPROF=auto`) and displays
-//! live metrics, actor lists, supervision trees, and crash logs.
+//! its actors, waits, messages and crashes. [`engine`] reads and joins that
+//! state without a terminal.
 
-mod app;
-mod client;
-#[cfg(unix)]
-mod discovery;
-mod events;
-mod theme;
-mod ui;
+pub mod engine;
+mod tui;
 
 use std::fmt;
 use std::io;
@@ -19,15 +15,18 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use app::{App, Tab};
-use client::ClientError;
-use crossterm::event::{self, Event, KeyCode, KeyModifiers};
+use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use crossterm::ExecutableCommand as _;
+use engine::client::ClientError;
+#[cfg(unix)]
+use engine::discovery;
+use engine::session::Session;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use tui::{keys, ui, view::App};
 
 /// TUI actor observer for Hew — inspect actors, messages, and crashes in real time.
 #[derive(clap::Args, Debug)]
@@ -124,10 +123,10 @@ impl fmt::Display for ConnectError {
 
 impl std::error::Error for ConnectError {}
 
-/// Resolve which profiler(s) to connect to, returning the App.
-fn connect(cli: &Options) -> Result<App, ConnectError> {
+/// Resolve which profiler(s) to connect to, returning the session.
+fn connect(cli: &Options) -> Result<Session, ConnectError> {
     if cli.demo {
-        return Ok(App::new_demo());
+        return Ok(tui::demo::session());
     }
 
     // Explicit --addr: TCP mode (backward compatible).
@@ -138,7 +137,7 @@ fn connect(cli: &Options) -> Result<App, ConnectError> {
                 addrs.push(n.clone());
             }
         }
-        return App::new_tcp(&addrs).map_err(ConnectError::ClientInit);
+        return Session::tcp(&addrs).map_err(ConnectError::ClientInit);
     }
 
     // Unix socket discovery (--pid, auto-discover).
@@ -160,7 +159,7 @@ fn connect(cli: &Options) -> Result<App, ConnectError> {
             "note: automatic discovery is not available on this platform — \
              use --addr host:port to specify the profiler address (falling back to localhost:6060)"
         );
-        App::new_tcp(&["localhost:6060".to_owned()]).map_err(ConnectError::ClientInit)
+        Session::tcp(&["localhost:6060".to_owned()]).map_err(ConnectError::ClientInit)
     }
 }
 
@@ -170,7 +169,7 @@ fn connect_with<FindByPid, ScanProfilers>(
     find_by_pid: FindByPid,
     scan_profilers: ScanProfilers,
     now_secs: u64,
-) -> Result<App, ConnectError>
+) -> Result<Session, ConnectError>
 where
     FindByPid: FnMut(u32) -> Option<discovery::DiscoveredProfiler>,
     ScanProfilers: FnOnce() -> Vec<discovery::DiscoveredProfiler>,
@@ -189,7 +188,7 @@ where
         }
         if profilers.len() == 1 {
             let profiler = &profilers[0];
-            return Ok(App::new_unix(&profiler.socket_path, &profiler.program));
+            return Ok(Session::unix(&profiler.socket_path, &profiler.program));
         }
         let targets = profilers
             .into_iter()
@@ -198,7 +197,7 @@ where
                 (profiler.socket_path, label)
             })
             .collect::<Vec<_>>();
-        return Ok(App::new_unix_multi(&targets));
+        return Ok(Session::unix_multi(&targets));
     }
 
     let profilers = scan_profilers();
@@ -206,11 +205,11 @@ where
         0 => {
             // No profilers yet — start in waiting mode, re-discover will
             // pick one up when it appears.
-            Ok(App::new_waiting())
+            Ok(Session::waiting())
         }
         1 => {
             let profiler = &profilers[0];
-            Ok(App::new_discovered(
+            Ok(Session::discovered(
                 &profiler.socket_path,
                 &profiler.program,
             ))
@@ -267,53 +266,29 @@ fn list_profilers() {
     }
 }
 
-fn run_app(cli: &Options, mut app: App) -> Result<(), Box<dyn std::error::Error>> {
-    let backend = CrosstermBackend::new(io::stdout());
-    let mut terminal = Terminal::new(backend)?;
+fn run_app(cli: &Options, session: Session) -> Result<(), Box<dyn std::error::Error>> {
+    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let refresh = Duration::from_millis(cli.refresh_ms);
-    let mut last_refresh = Instant::now()
-        .checked_sub(refresh)
-        .unwrap_or_else(Instant::now);
-
+    let mut app = App::new(session);
+    let mut next_read = Instant::now();
     loop {
-        // Periodic data fetch
-        if last_refresh.elapsed() >= refresh {
-            app.refresh();
-            app.clamp_selections();
-            last_refresh = Instant::now();
+        if Instant::now() >= next_read {
+            app.session.refresh();
+            next_read = Instant::now() + refresh;
         }
-
         terminal.draw(|f| ui::draw(f, &mut app))?;
-
-        // Poll for events with a short timeout so we can refresh
-        if event::poll(Duration::from_millis(50))? {
+        if !event::poll(next_read.saturating_duration_since(Instant::now()))? {
+            continue;
+        }
+        // Take a burst of input, such as a held key, before drawing again.
+        while event::poll(Duration::ZERO)? {
             if let Event::Key(key) = event::read()? {
-                if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-                    break;
-                }
-                match key.code {
-                    KeyCode::Char('q') if !app.filter_active => break,
-                    KeyCode::Tab => app.next_tab(),
-                    KeyCode::BackTab => app.prev_tab(),
-                    KeyCode::Char('r') if !app.filter_active => {
-                        app.refresh();
-                        app.clamp_selections();
-                        last_refresh = Instant::now();
-                    }
-                    KeyCode::Char('?') if !app.filter_active => {
-                        app.show_help = !app.show_help;
-                    }
-                    _ => {
-                        if handle_tab_keys(&mut app, key.code) {
-                            last_refresh = Instant::now();
-                        }
-                    }
+                if key.kind != KeyEventKind::Release && !keys::handle(&mut app, key) {
+                    return Ok(());
                 }
             }
         }
     }
-
-    Ok(())
 }
 
 /// Run the actor observer, or list discovered processes without a terminal.
@@ -329,7 +304,7 @@ pub fn run(cli: &Options) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let app = connect(cli)?;
+    let session = connect(cli)?;
     if !std::io::stdout().is_terminal() {
         return Err(io::Error::other(
             "hew observe requires a terminal (stdout is not a TTY); \
@@ -341,7 +316,7 @@ pub fn run(cli: &Options) -> Result<(), Box<dyn std::error::Error>> {
     enable_raw_mode()?;
     let _terminal = TerminalSession;
     io::stdout().execute(EnterAlternateScreen)?;
-    run_app(cli, app)
+    run_app(cli, session)
 }
 
 /// Restore the terminal on both successful exit and I/O failure.
@@ -352,78 +327,6 @@ impl Drop for TerminalSession {
         let _ = disable_raw_mode();
         let _ = io::stdout().execute(LeaveAlternateScreen);
     }
-}
-
-fn handle_tab_keys(app: &mut App, key: KeyCode) -> bool {
-    if app.filter_active {
-        match key {
-            KeyCode::Esc => {
-                app.filter_active = false;
-                app.filter_text.clear();
-                app.clamp_selections();
-            }
-            KeyCode::Enter => app.filter_active = false,
-            KeyCode::Backspace => {
-                app.filter_text.pop();
-                app.clamp_selections();
-            }
-            KeyCode::Char(c) => {
-                app.filter_text.push(c);
-                app.clamp_selections();
-            }
-            _ => {}
-        }
-        return false;
-    }
-
-    match key {
-        KeyCode::Char('[') => return app.switch_active_node_prev(),
-        KeyCode::Char(']') => return app.switch_active_node_next(),
-        _ => {}
-    }
-
-    match app.active_tab {
-        Tab::Actors => match key {
-            KeyCode::Up => app.actor_list_prev(),
-            KeyCode::Down => app.actor_list_next(),
-            KeyCode::Char('s') => app.cycle_sort(),
-            KeyCode::Char('/') => {
-                app.filter_active = true;
-            }
-            _ => {}
-        },
-        Tab::Supervisors => match key {
-            KeyCode::Up => app.tree_prev(),
-            KeyCode::Down => app.tree_next(),
-            KeyCode::Enter => app.supervisor_show_events(),
-            _ => {}
-        },
-        Tab::Crashes => match key {
-            KeyCode::Up => app.crash_list_prev(),
-            KeyCode::Down => app.crash_list_next(),
-            _ => {}
-        },
-        Tab::Messages => match key {
-            KeyCode::Up => app.messages_scroll_up(),
-            KeyCode::Down => app.messages_scroll_down(),
-            KeyCode::Char('p' | ' ') => app.messages_toggle_pause(),
-            KeyCode::Char('f') => app.messages_filter_selected(),
-            KeyCode::Char('c') => app.messages_clear_filter(),
-            _ => {}
-        },
-        Tab::Timeline => match key {
-            KeyCode::Left => app.timeline_scroll_left(),
-            KeyCode::Right => app.timeline_scroll_right(),
-            KeyCode::Char('+') => app.timeline_zoom_in(),
-            KeyCode::Char('-') => app.timeline_zoom_out(),
-            KeyCode::Char('p' | ' ') => app.timeline_toggle_pause(),
-            KeyCode::Char('n') => app.timeline_snap_to_now(),
-            _ => {}
-        },
-        Tab::Overview | Tab::Cluster => {}
-    }
-
-    false
 }
 
 #[cfg(test)]
@@ -486,7 +389,7 @@ mod tests {
     #[test]
     fn multiple_pids_connect_in_requested_order_and_deduplicate() {
         let mut looked_up = Vec::new();
-        let app = connect_with(
+        let session = connect_with(
             &cli(&[202, 101, 202]),
             |pid| {
                 looked_up.push(pid);
@@ -498,10 +401,9 @@ mod tests {
         .expect("multiple PIDs should connect");
 
         assert_eq!(looked_up, vec![202, 101]);
-        assert!(app.is_multi_node());
-        assert_eq!(app.configured_node_count(), 2);
-        assert_eq!(app.active_node_label(), "worker (PID 202)");
-        assert_eq!(app.configured_target_label(), "worker (PID 202) +1 more");
+        assert!(session.is_multi_node());
+        assert_eq!(session.configured_nodes(), 2);
+        assert_eq!(session.active_node(), "worker (PID 202)");
     }
 
     #[cfg(unix)]
@@ -559,9 +461,9 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn no_profilers_returns_waiting_app() {
+    fn no_profilers_returns_waiting_session() {
         // Zero discovered profilers → observer starts in waiting mode.
-        let app = connect_with(
+        let session = connect_with(
             &cli(&[]),
             |_| panic!("unexpected pid lookup"),
             Vec::new,
@@ -570,7 +472,7 @@ mod tests {
         .expect("zero profilers should not fail — waiting mode");
 
         assert!(
-            app.is_waiting(),
+            session.is_waiting(),
             "should be in waiting mode when no profilers found"
         );
     }
@@ -578,7 +480,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn single_profiler_auto_connects() {
-        let app = connect_with(
+        let session = connect_with(
             &cli(&[]),
             |_| panic!("unexpected pid lookup"),
             || vec![profiler(55, "myapp", 900)],
@@ -587,14 +489,14 @@ mod tests {
         .expect("single profiler should auto-connect");
 
         assert!(
-            !app.is_waiting(),
+            !session.is_waiting(),
             "should not be in waiting mode with one profiler"
         );
     }
 
     #[test]
     fn explicit_addr_deduplicates_multi_node_targets() {
-        let app = connect(&Options {
+        let session = connect(&Options {
             addr: Some("alpha:6060".to_owned()),
             pid: Vec::new(),
             list: false,
@@ -609,9 +511,8 @@ mod tests {
         })
         .expect("explicit --addr should connect");
 
-        assert!(app.is_multi_node());
-        assert_eq!(app.configured_node_count(), 3);
-        assert_eq!(app.configured_target_label(), "alpha:6060 +2 more");
-        assert_eq!(app.active_node_label(), "alpha:6060");
+        assert!(session.is_multi_node());
+        assert_eq!(session.configured_nodes(), 3);
+        assert_eq!(session.active_node(), "alpha:6060");
     }
 }

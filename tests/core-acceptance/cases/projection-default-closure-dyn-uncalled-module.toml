@@ -1,0 +1,10 @@
+[[case]]
+id = "projection-default-closure-dyn-uncalled-module"
+intent = "An associated type in position default-closure works through a dyn receiver, with the trait's default uncalled and its traits in another module"
+source = "cases/projection-default-closure-dyn-uncalled-module.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "i7\ni4\n"
+exit = 0

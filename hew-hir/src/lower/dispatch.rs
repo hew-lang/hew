@@ -911,10 +911,25 @@ impl LowerCtx<'_> {
                     let anchor_site = self.ids.site();
                     let value =
                         self.subsumed_value(anchor_site, expr_span, IntentKind::Read, authored);
-                    let dispatch_ty = self
+                    let dispatch_ty = match self
                         .interpolation_display_types
                         .get(&self.mk_key(expr_span))
-                        .and_then(|ty| self.checked_fact_type(ty).ok());
+                        .map(|ty| self.checked_fact_type(ty))
+                        .transpose()
+                    {
+                        Ok(dispatch_ty) => dispatch_ty,
+                        Err(error) => {
+                            self.diagnostics.push(HirDiagnostic::new(
+                                HirDiagnosticKind::CheckerBoundaryViolation {
+                                    name: "interpolation".to_string(),
+                                    reason: error.to_string(),
+                                },
+                                expr_span.clone(),
+                                "the type this interpolation displays is not settled",
+                            ));
+                            None
+                        }
+                    };
                     let segment = if let Some(dispatch_ty) = dispatch_ty {
                         if segments.is_empty() {
                             HirInterpolationSegment::Append {

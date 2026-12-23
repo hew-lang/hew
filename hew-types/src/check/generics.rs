@@ -455,31 +455,14 @@ impl Checker {
             if param_bounds.is_empty() {
                 continue;
             }
-            let argument_of = |parameter| {
-                type_params
+            let type_arg = (type_args.len() >= type_params.len()).then(|| {
+                let substitutions = type_params
                     .iter()
-                    .position(|known| *known == parameter)
-                    .and_then(|index| type_args.get(index))
-            };
-            let type_arg = if let Some(((base, trait_id, associated), args)) = self
-                .associated_schema_parameters
-                .projection_for_id(param.id)
-            {
-                argument_of(base).map(|argument| {
-                    let substitutions = type_params
-                        .iter()
-                        .copied()
-                        .zip(type_args.iter().cloned())
-                        .collect();
-                    let args = super::generic_schema::substitute_projection_arguments(
-                        args,
-                        &substitutions,
-                    );
-                    self.project_associated_type(argument, trait_id, &args, associated)
-                })
-            } else {
-                argument_of(param).cloned()
-            };
+                    .copied()
+                    .zip(type_args.iter().cloned())
+                    .collect();
+                self.instantiate_schema_type(&Ty::param(param), &substitutions)
+            });
             let Some(type_arg) = type_arg else {
                 continue;
             };

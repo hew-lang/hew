@@ -1,0 +1,10 @@
+[[case]]
+id = "projection-bound-dyn-called-module"
+intent = "An associated type in position bound works through a dyn receiver, with the trait's default called and its traits in another module"
+source = "cases/projection-bound-dyn-called-module.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "(i7)\n(i4)\n"
+exit = 0

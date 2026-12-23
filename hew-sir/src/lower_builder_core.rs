@@ -565,10 +565,16 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         let detail = self
             .value_ty(source)
             .and_then(|ty| self.borrowed_binding_remedy(binding, source, &ty, None));
+        let within = self
+            .service
+            .checked_facts
+            .context()
+            .inherited_default(self.function.declaration)
+            .map_or_else(String::new, |default| format!(" in {default}"));
         SirLoweringError::Ownership {
             kind: SirOwnershipError::ConsumeBorrowed,
             message: format!(
-                "`{name}` is borrowed here; a value with no copy operation transfers only from an owning binding"
+                "`{name}` is borrowed here{within}; a value with no copy operation transfers only from an owning binding"
             ),
             span: None,
             detail,
@@ -626,10 +632,14 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             .iter()
             .find(|param| param.id == binding)
             .map_or(ty, |param| &param.ty);
-        let mut help = vec![format!(
-            "declare the parameter `consume {name}: {}` {moved}",
-            declared_ty.user_facing()
-        )];
+        let mut help = vec![if name == "self" {
+            format!("declare the receiver `consume self` {moved}")
+        } else {
+            format!(
+                "declare the parameter `consume {name}: {}` {moved}",
+                declared_ty.user_facing()
+            )
+        }];
         if let ResolvedTy::TypeParam { .. } = declared_ty {
             help.push(format!(
                 "or bound the declaration `{}: Clone` {copied}",

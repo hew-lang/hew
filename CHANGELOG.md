@@ -86,6 +86,16 @@
   `E_NOT_COMPARABLE` at the call, not with an internal compiler error.
 - Interpolating a generic value, as in `f"{self}"` inside `impl<T: Display>`,
   no longer fails with an internal checker error.
+- An associated type means the same thing wherever it is written: as an impl's
+  own associated type, as a trait argument (`impl<W: Source> Keyed<W.Item> for
+Pass<W>`), in a bound, in a signature or in a default. A default or impl that
+  calls a method of an associated type can fill a `dyn` slot and run in a
+  `#[nowait]` function when that method does not wait.
+- A closure in a trait default or a generic impl can compare, copy or render a
+  captured value when the type each call supplies allows it.
+- A generic function that recurses on its argument's associated type is refused
+  with `E_LIMIT_SPECIALIZATION`. An uncalled one failed inside the compiler, and
+  one with two associated types never finished compiling.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A completion call to a local actor makes at most 2 heap allocations end

@@ -1,0 +1,16 @@
+pub trait Named {
+    fn name(self) -> string;
+}
+
+pub trait Source {
+    type Item: Named;
+    fn get(self) -> Self.Item;
+}
+
+pub trait Mapped {
+    type Out: Named;
+    fn out(self) -> Self.Out;
+    fn label(self) -> string {
+        f"<{self.out().name()}>"
+    }
+}

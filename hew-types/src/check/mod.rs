@@ -3278,6 +3278,7 @@ impl Checker {
             type_aliases: self.type_aliases.clone(),
             dispatch: self.dispatch.clone(),
             checking_declaration: self.checking_declaration.clone(),
+            enclosing_bodies: self.enclosing_bodies.clone(),
             trait_defs: self.trait_defs.clone(),
             trait_super: self.trait_super.clone(),
             trait_impls: self.trait_impls.clone(),

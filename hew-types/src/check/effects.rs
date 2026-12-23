@@ -1527,10 +1527,8 @@ impl Checker {
         else {
             return HashMap::new();
         };
-        let Ty::Named { args, .. } = self
-            .subst
-            .resolve(receiver)
-            .substitute_type_params_parallel(enclosing)
+        let Ty::Named { args, .. } =
+            self.instantiate_schema_type(&self.subst.resolve(receiver), enclosing)
         else {
             return HashMap::new();
         };
@@ -1577,11 +1575,13 @@ impl Checker {
                 .copied()
                 .filter(|parameter| complete || !substitutions.contains_key(parameter))
                 .collect();
-            substitutions.extend(parameters.into_iter().zip(arguments.iter().map(|ty| {
-                self.subst
-                    .resolve(ty)
-                    .substitute_type_params_parallel(enclosing)
-            })));
+            substitutions.extend(
+                parameters.into_iter().zip(
+                    arguments
+                        .iter()
+                        .map(|ty| self.instantiate_schema_type(&self.subst.resolve(ty), enclosing)),
+                ),
+            );
         }
         // A checked `for` can call `next` on an associated cursor such as
         // `I.IntoIter`. Its binder belongs to the same generic declaration;

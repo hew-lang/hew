@@ -675,6 +675,24 @@ impl<'a> EffectSolver<'a> {
         }
     }
 
+    /// Whether an instance's actual for `parameter` contains its ancestor's. A
+    /// projection's binder grows when the type it projects from does: `T.L.R`
+    /// follows `T.R` once `T` has become `T.L`.
+    fn argument_grew(&self, parameter: crate::ParamHead, old: &Ty, new: &Ty) -> bool {
+        let mut old = self.checker.project_assoc_types(old);
+        let mut new = self.checker.project_assoc_types(new);
+        let schemas = &self.checker.associated_schema_parameters;
+        for _ in 0..schemas.projection_depth(parameter) {
+            let (Ty::AssocType { base: older, .. }, Ty::AssocType { base: newer, .. }) =
+                (&old, &new)
+            else {
+                break;
+            };
+            (old, new) = (older.as_ref().clone(), newer.as_ref().clone());
+        }
+        contains_type(&new, &old)
+    }
+
     fn intern(&mut self, instance: Instance) -> usize {
         self.intern_dependency(instance, None)
     }
@@ -742,7 +760,7 @@ impl<'a> EffectSolver<'a> {
                 && previous.arguments != instance.arguments
                 && previous.arguments.iter().zip(&instance.arguments).all(
                     |((old_parameter, old), (parameter, ty))| {
-                        old_parameter == parameter && contains_type(ty, old)
+                        old_parameter == parameter && self.argument_grew(*parameter, old, ty)
                     },
                 )
             {
@@ -1119,11 +1137,12 @@ impl<'a> EffectSolver<'a> {
         }
         if let Some((source, substitutions)) = self.graph.defaults.get(&instance.body) {
             let mut applied = actuals.clone();
-            applied.extend(
-                substitutions.iter().map(|(parameter, ty)| {
-                    (*parameter, ty.substitute_type_params_parallel(&actuals))
-                }),
-            );
+            applied.extend(substitutions.iter().map(|(parameter, ty)| {
+                (
+                    *parameter,
+                    self.checker.instantiate_schema_type(ty, &actuals),
+                )
+            }));
             let mut body = Self::instance(source, &applied, instance.unknown, instance.scope);
             body.values = instance.values;
             sink.at(None).forward_body(body);
@@ -1495,9 +1514,7 @@ impl<'a> EffectSolver<'a> {
         } = application;
         match invocation.callee.as_ref().map(|ty| {
             self.checker
-                .subst
-                .resolve(ty)
-                .substitute_type_params_parallel(actuals)
+                .instantiate_schema_type(&self.checker.subst.resolve(ty), actuals)
                 .callable_body()
                 .clone()
         }) {
@@ -1603,9 +1620,10 @@ impl<'a> EffectSolver<'a> {
                     .chain(self.checker.effect_trait_args(site).into_iter().flatten())
                     .any(|ty| {
                         self.checker
-                            .subst
-                            .resolve(ty)
-                            .substitute_type_params_parallel(application.types)
+                            .instantiate_schema_type(
+                                &self.checker.subst.resolve(ty),
+                                application.types,
+                            )
                             .has_type_parameters()
                     })
             {

@@ -3253,8 +3253,6 @@ impl TypeAliasDef {
 #[derive(Debug, Clone)]
 pub struct ResolvedTraitDefault {
     pub trait_id: crate::DefId,
-    /// The trait's own type parameters, bound by each impl's trait arguments.
-    pub trait_params: Vec<crate::ParamHead>,
     pub method_id: crate::DefId,
     pub method: TraitMethod,
     pub source_module: Option<String>,
@@ -4257,6 +4255,8 @@ pub struct Checker {
     /// The impl method whose body is being checked, so its own signature is
     /// read rather than the last one filed under its `Type::method` spelling.
     pub(super) checking_declaration: Option<crate::DefId>,
+    /// The body each closure literal is written in.
+    pub(super) enclosing_bodies: HashMap<crate::DefId, crate::DefId>,
     /// Trait declarations by declaration identity.
     pub(super) trait_defs: HashMap<crate::DefId, TraitInfo>,
     /// The direct super-traits of each trait, resolved where the trait
@@ -5131,6 +5131,7 @@ impl Checker {
             type_aliases: BTreeMap::new(),
             dispatch: super::dispatch_table::DispatchTable::default(),
             checking_declaration: None,
+            enclosing_bodies: HashMap::new(),
             trait_defs: HashMap::new(),
             trait_super: HashMap::new(),
             trait_impls: BTreeMap::new(),

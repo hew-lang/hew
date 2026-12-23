@@ -283,15 +283,9 @@ impl<'checked> LowerCtx<'checked> {
         &mut self,
         default: &hew_types::ResolvedTraitDefault,
         body: hew_types::DefId,
-        receiver: &ResolvedTy,
         f: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
-        let bindings = match self.display_facts.context().default_body_bindings(
-            body,
-            default.trait_id,
-            &default.trait_params,
-            receiver,
-        ) {
+        let bindings = match self.display_facts.context().default_body_bindings(body) {
             Ok(bindings) => bindings,
             Err(reason) => {
                 self.diagnostics.push(HirDiagnostic::new(

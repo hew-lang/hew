@@ -1298,11 +1298,14 @@ impl Checker {
         let ((base, trait_id, associated), args) = self
             .associated_schema_parameters
             .projection_for_id(subject)?;
-        let args = super::generic_schema::substitute_projection_arguments(args, substitutions);
+        let args = args
+            .iter()
+            .map(|argument| self.instantiate_schema_type(argument, substitutions))
+            .collect();
         let receiver = self.impl_bound_subject(base.id, substitutions, bounds)?;
         let selected = TraitRef {
             trait_id,
-            args: args.into_vec(),
+            args,
             assoc: Vec::new(),
         };
         let mut applications: Vec<_> = bounds

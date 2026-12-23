@@ -258,6 +258,30 @@ impl ValueMethodSelection {
     }
 }
 
+/// How a diagnostic names the default `method` and the impl that inherits it.
+pub(crate) fn inherited_default_display(
+    defs: &crate::DefTable,
+    implemented: &crate::check::TraitRef,
+    method: hew_parser::ast::Symbol,
+    receiver: &crate::Ty,
+) -> String {
+    let declaring = defs.display(implemented.trait_id);
+    let arguments: Vec<_> = implemented
+        .args
+        .iter()
+        .map(|argument| argument.user_facing().to_string())
+        .collect();
+    let arguments = if arguments.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", arguments.join(", "))
+    };
+    format!(
+        "`{declaring}.{method}` (inherited by `impl {declaring}{arguments} for {}`)",
+        receiver.user_facing()
+    )
+}
+
 /// Registration-time receiver and binder order, keyed by the selected `DefId`.
 #[derive(Debug, Clone)]
 pub(crate) struct ImplMethodBinders {
@@ -267,6 +291,9 @@ pub(crate) struct ImplMethodBinders {
     pub obligations: Vec<(crate::TypeParamId, ImplMethodObligation)>,
     pub checked_receivers: HashSet<ResolvedTy>,
     pub implemented_trait: Option<crate::check::TraitRef>,
+    /// For an inherited trait default, what each of the trait's binders means
+    /// in this impl.
+    pub default_bindings: Vec<(crate::ParamHead, crate::Ty)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -669,47 +696,47 @@ impl TypeFactContext {
     /// project to.
     ///
     /// # Errors
-    /// Refuses a body without checked binder metadata or a resolved binding.
+    /// Refuses a body without checked bindings, or a binding that is not a
+    /// settled type.
     pub fn default_body_bindings(
         &self,
         body: crate::DefId,
-        trait_id: crate::DefId,
-        trait_params: &[crate::ParamHead],
-        receiver: &ResolvedTy,
     ) -> Result<Vec<(crate::ParamHead, ResolvedTy)>, String> {
-        let implemented = self
+        let binders = self
             .method_binders
             .get(&body)
-            .and_then(|binders| binders.implemented_trait.as_ref())
+            .filter(|binders| !binders.default_bindings.is_empty())
             .ok_or_else(|| {
                 format!(
                     "trait default `{}` has no checked implementation",
                     self.defs.path(body)
                 )
             })?;
-        let mut parameters = vec![crate::ParamHead::receiver(trait_id)];
-        parameters.extend_from_slice(trait_params);
-        let mut arguments = vec![receiver.clone()];
-        for argument in &implemented.args {
-            arguments.push(ResolvedTy::from_ty(argument).map_err(|error| error.to_string())?);
-        }
-        if arguments.len() != parameters.len() {
-            return Err(format!(
-                "`{}` takes {} type argument(s), its implementation supplies {}",
-                self.defs.path(trait_id),
-                trait_params.len(),
-                implemented.args.len()
-            ));
-        }
-        self.associated_types
-            .binders(&parameters)
-            .into_iter()
-            .map(|parameter| {
-                self.instantiate_member(&ResolvedTy::param(parameter), &parameters, &arguments)
-                    .map(|ty| (parameter, ty))
-                    .map_err(|error| error.to_string())
+        binders
+            .default_bindings
+            .iter()
+            .map(|(parameter, ty)| {
+                let resolved = ResolvedTy::from_ty(ty).map_err(|error| error.to_string())?;
+                Ok((*parameter, self.restore_opacity(resolved)))
             })
             .collect()
+    }
+
+    /// Names an inherited trait default and the impl it runs for, as in
+    /// "`R.both` (inherited by `impl R for Lock`)".
+    #[must_use]
+    pub fn inherited_default(&self, body: crate::DefId) -> Option<String> {
+        if self.defs.kind(body) != crate::DeclarationKind::DefaultImplMethod {
+            return None;
+        }
+        let binders = self.method_binders.get(&body)?;
+        let implemented = binders.implemented_trait.as_ref()?;
+        Some(inherited_default_display(
+            &self.defs,
+            implemented,
+            self.defs.name(body),
+            &binders.receiver,
+        ))
     }
 
     pub(crate) fn impl_method_arguments(
@@ -768,15 +795,15 @@ impl TypeFactContext {
         let member = self
             .associated_types
             .instantiate_resolved_member(member, parameters, arguments, &self.defs)?;
-        Ok(crate::check::restore_member_opacity(
-            member,
-            &self.defs,
-            &|id| {
-                self.declarations
-                    .get(&id)
-                    .is_some_and(|declaration| declaration.is_opaque)
-            },
-        ))
+        Ok(self.restore_opacity(member))
+    }
+
+    fn restore_opacity(&self, ty: ResolvedTy) -> ResolvedTy {
+        crate::check::restore_member_opacity(ty, &self.defs, &|id| {
+            self.declarations
+                .get(&id)
+                .is_some_and(|declaration| declaration.is_opaque)
+        })
     }
 
     pub(crate) fn with_impl_method_binders(
@@ -2146,6 +2173,7 @@ mod tests {
             obligations: vec![],
             checked_receivers: HashSet::new(),
             implemented_trait: None,
+            default_bindings: Vec::new(),
         }
     }
 

@@ -1,0 +1,10 @@
+[[case]]
+id = "projection-trait-argument-concrete-uncalled-module"
+intent = "An associated type in position trait-argument works through a concrete receiver, with the trait's default uncalled and its traits in another module"
+source = "cases/projection-trait-argument-concrete-uncalled-module.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "i7\ni4\n"
+exit = 0

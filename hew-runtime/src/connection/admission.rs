@@ -837,6 +837,7 @@ pub(super) fn remove_connection(
         let _publication = publication_sync.lock_or_recover();
         publication_removed.store(true, Ordering::Release);
     }
+    mgr.service_exports.withdraw_lookups();
     // Publication may have filled in the identity after the initial lookup
     // snapshot. Refresh it only after cancellation is serialized: an earlier
     // publisher has now exposed its identity and route, while a later one must

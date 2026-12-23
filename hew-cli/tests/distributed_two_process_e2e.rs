@@ -1305,13 +1305,7 @@ fn typed_publication_checks_visibility_before_contract_and_revokes_its_grants() 
         &server_bin,
         "server",
         "publication",
-        // The budget is wall-clock time from the predicate call. A loaded
-        // host can still deschedule a call past a short budget. Only the
-        // never-returning overrun filter waits for the full budget.
-        &[
-            ("HEW_NODE_GRANT_LIMIT", "2"),
-            ("HEW_NODE_FILTER_BUDGET_MS", "1000"),
-        ],
+        &[("HEW_NODE_GRANT_LIMIT", "2")],
     );
     let reader = wait_for_server_ready(&mut server);
     let client = scene.spawn_binary(&client_bin, "client", "publication", &[]);

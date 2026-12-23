@@ -743,6 +743,17 @@ impl ServiceExports {
         }
     }
 
+    /// Settle the lookups of connections already marked removed, releasing the
+    /// claims their removal waits for.
+    pub(crate) fn withdraw_lookups(&self) {
+        self.admission.withdraw();
+    }
+
+    /// Settle every filtered lookup before the node waits for its claims.
+    pub(crate) fn close_lookups(&self) {
+        self.admission.close();
+    }
+
     pub(crate) fn close(&self) {
         let failed = {
             let mut state = self.state.lock_or_recover();

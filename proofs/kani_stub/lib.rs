@@ -2,7 +2,7 @@
 //! `check_hosts.py` type-checks harness code with plain rustc. `cargo kani`
 //! supplies the real crate and is the only thing that proves anything.
 
-pub use kani_macros::{proof, stub, stub_set, unwind, use_stub_set, Arbitrary};
+pub use kani_macros::{proof, should_panic, stub, stub_set, unwind, use_stub_set, Arbitrary};
 
 /// Types Kani has symbolic values of.
 pub trait Arbitrary {

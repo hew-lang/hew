@@ -1357,6 +1357,47 @@ MUTATIONS = [
         "core_timer_index_radix_two_keys_full_width",
     ),
     (
+        "timer_index_highest_bit",
+        "timer",
+        "timer_index.rs",
+        "let bit = 1 << (key ^ found).ilog2();",
+        "let bit = 1 << (key ^ found).ilog2().min(usize::BITS - 2);",
+        "core_timer_index_radix_three_keys_full_width",
+    ),
+    (
+        # Only odd keys are accepted twice, so the even ones still panic.
+        "timer_index_duplicate_accepted",
+        "timer",
+        "timer_index.rs",
+        '        assert_ne!(found, key, "timer address already registered");\n        let bit',
+        '        if found == key && key % 2 == 1 {\n            return;\n        }\n        assert_ne!(found, key, "timer address already registered");\n        let bit',
+        "core_timer_index_radix_duplicate_key_panics",
+    ),
+    (
+        "timer_index_visit_order",
+        "timer",
+        "timer_index.rs",
+        "pending[len] = &children[1];\n                    len += 1;\n                    cur = &children[0];",
+        "pending[len] = &children[0];\n                    len += 1;\n                    cur = &children[1];",
+        "core_timer_index_radix_visits_each_entry_in_key_order",
+    ),
+    (
+        "timer_index_middle_split",
+        "timer",
+        "timer_index.rs",
+        "        while matches!(node, Node::Branch(mask, _) if *mask > bit) {",
+        "        if matches!(node, Node::Branch(mask, _) if *mask > bit) {",
+        "core_timer_index_radix_four_keys_nested_drop",
+    ),
+    (
+        "timer_index_double_free",
+        "timer",
+        "timer_index.rs",
+        "            self.len -= 1;\n            // SAFETY: `detach`",
+        "            self.len -= 1;\n            drop(unsafe { Box::from_raw(self.branches[self.len]) });\n            // SAFETY: `detach`",
+        "core_timer_index_radix_four_keys_nested_drop",
+    ),
+    (
         "wheel_generation",
         "timer",
         "timer_wheel.rs",
@@ -1757,6 +1798,22 @@ MUTATIONS = [
         "vector_interior_inputs",
     ),
     (
+        "vector_header_lifetime",
+        "vector",
+        "vec.rs",
+        "        crate::mem::buf_free(v.cast()); // ALLOCATOR-PAIRING: GlobalAlloc",
+        "        crate::mem::buf_free(v.cast()); // ALLOCATOR-PAIRING: GlobalAlloc\n        (*v).len = 0;",
+        "vector_shared_set",
+    ),
+    (
+        "vector_header_uninitialized",
+        "vector",
+        "vec.rs",
+        "(*v).len = 0;\n        (*v).front = 0;\n        (*v).cap = 0;",
+        "(*v).len = 0;\n        (*v).cap = 0;",
+        "vector_header_starts",
+    ),
+    (
         "vector_remove",
         "vector",
         "vec.rs",
@@ -1802,7 +1859,15 @@ MUTATIONS = [
         "vec.rs",
         "checked_range(0, new_len, old_len)",
         "checked_range(0, new_len as u32 as i64, old_len)",
-        "vector_truncate_checks_entire",
+        "vector_truncate_to_any_other_length",
+    ),
+    (
+        "vector_truncate_leak",
+        "vector",
+        "vec.rs",
+        "for index in new_len..old_len {\n                    cursors.push(",
+        "for index in new_len + 1..old_len {\n                    cursors.push(",
+        "vector_truncate_to_zero",
     ),
     (
         "vector_copy",
@@ -1969,8 +2034,6 @@ STRANDED = {
     "channel_blocking_send_after_sink_closed",
     "channel_blocking_send_after_sink_fault",
 }
-# Features whose proofs need up to ten gigabytes each.
-HEAVY = {"vector", "fault_records"}
 KANI_PREFIXES = (
     "protocol",
     "wheel",
@@ -2060,18 +2123,26 @@ def check(proof, name, feature, harness):
             )
 
         return args, detected
-    args = command(proof, feature, playback=True)
+    # No concrete playback: the trace it asks the solver for costs several times
+    # the proof, in time and memory, and the failed check is the finding.
+    args = command(proof, feature)
     if harness and feature != "read_slot":
         if "--harness" in args:
             args[args.index("--harness") + 1] = harness
         else:
-            args += ["--harness", harness]
+            # Everything after `--cbmc-args` goes to the solver.
+            at = args.index("--output-format")
+            args[at:at] = ["--harness", harness]
 
     def detected(result):
         named = any(f'Failed Checks: "{p}:' in result.stdout for p in KANI_PREFIXES)
         # These witnesses free a retained object. Their expected violation is
         # Kani's built-in memory check, not a user assertion after UB.
-        freed = name in ("read_slot_lifetime", "vector_interior") and (
+        freed = name in (
+            "read_slot_lifetime",
+            "vector_interior",
+            "timer_index_double_free",
+        ) and (
             "Failed Checks: dereference failure: deallocated dynamic object"
             in result.stdout
             or (
@@ -2084,10 +2155,15 @@ def check(proof, name, feature, harness):
             name == "vector_direct_abort"
             and "Failed Checks: Function abort() was invoked" in result.stdout
         )
+        # The harness reads null once a duplicate insert returns.
+        returned = (
+            name == "timer_index_duplicate_accepted"
+            and "Failed Checks: dereference failure: pointer NULL" in result.stdout
+        )
         return (
             result.returncode == 1
-            and (named or freed or aborted)
-            and "kani::concrete_playback_run" in result.stdout
+            and "VERIFICATION:- FAILED" in result.stdout
+            and (named or freed or aborted or returned)
         )
 
     return args, detected
@@ -2112,8 +2188,12 @@ class Tree:
         )
         self.env = {**os.environ, "CARGO_TARGET_DIR": str(folder / "target")}
 
-    def survives(self, logs, name, feature, filename, before, after, harness):
-        """Why the checks accept this defect, or None where they reject it."""
+    def undetected(self, logs, name, feature, filename, before, after, harness):
+        """How the checks missed this defect, or None where they reject it.
+
+        A timeout says nothing about the defect, so it is neither a rejection,
+        even where another harness of the same run found one, nor a survival.
+        """
         source = (ROOT / "hew-runtime/src" / filename).read_text()
         args, detected = check(self.proof, name, feature, harness)
         try:
@@ -2123,12 +2203,12 @@ class Tree:
             (self.runtime / filename).write_text(source)
         log = logs / f"mutant-{name}.log"
         log.write_text(result.stdout + result.stderr)
-        if detected(result):
-            print(f"Rejected {name} with a counterexample", flush=True)
-            return None
-        timed_out = "CBMC timed out" in result.stdout
-        reason = "the proof timed out" if timed_out else "no counterexample"
-        return f"{name}: {reason}; see {log}"
+        if "CBMC timed out" in result.stdout:
+            return f"TIMED OUT {name}: a proof reached its time limit; see {log}"
+        if not detected(result):
+            return f"SURVIVED {name}: no counterexample; see {log}"
+        print(f"Rejected {name} with a counterexample", flush=True)
+        return None
 
 
 def main():
@@ -2137,7 +2217,7 @@ def main():
     parser.add_argument(
         "--feature", choices=sorted({mutation[1] for mutation in MUTATIONS})
     )
-    # Most checks keep one core busy.
+    # Most checks keep one core busy, in up to two and a half gigabytes.
     parser.add_argument(
         "--jobs", type=int, default=min(4, max(1, (os.cpu_count() or 1) // 2))
     )
@@ -2156,37 +2236,31 @@ def main():
     logs = PROOFS / "target/proof-logs"
     logs.mkdir(parents=True, exist_ok=True)
     jobs = min(selected.jobs, len(mutations))
-    # Heavy proofs run one after another in as many chains as memory holds.
-    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-    chains = max(1, min(jobs, memory // (12 << 30)))
-    heavy = [m for m in mutations if m[1] in HEAVY]
-    work = [heavy[chain::chains] for chain in range(chains)]
-    work += [[m] for m in mutations if m[1] not in HEAVY]
     with tempfile.TemporaryDirectory(prefix="hew-protocol-mutants-") as directory:
         trees = SimpleQueue()
         for number in range(jobs):
             trees.put(Tree(Path(directory) / str(number)))
 
-        def survivor(mutation):
+        def attempt(mutation):
             tree = trees.get()
             try:
-                defect = tree.survives(logs, *mutation)
+                defect = tree.undetected(logs, *mutation)
             finally:
                 trees.put(tree)
             if defect:
-                print(f"SURVIVED {defect}", flush=True)
+                print(defect, flush=True)
             return defect
 
         with ThreadPoolExecutor(jobs) as pool:
-            results = pool.map(lambda chain: [survivor(m) for m in chain], work)
-            survivors = [defect for chain in results for defect in chain if defect]
-    if survivors:
+            results = pool.map(attempt, mutations)
+            undetected = [defect for defect in results if defect]
+    if undetected:
         raise SystemExit(
             "\n".join(
                 [
-                    f"{len(survivors)} of {len(mutations)} implementation defects survived:"
+                    f"{len(undetected)} of {len(mutations)} implementation defects were not rejected:"
                 ]
-                + survivors
+                + undetected
             )
         )
     print(f"Rejected all {len(mutations)} implementation defects", flush=True)

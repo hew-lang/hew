@@ -11,6 +11,11 @@ pub fn proof(_: TokenStream, harness: TokenStream) -> TokenStream {
 }
 
 #[proc_macro_attribute]
+pub fn should_panic(_: TokenStream, harness: TokenStream) -> TokenStream {
+    harness
+}
+
+#[proc_macro_attribute]
 pub fn unwind(bound: TokenStream, harness: TokenStream) -> TokenStream {
     let check = format!("const _: u32 = {bound};");
     [harness, parse(&check)].into_iter().collect()

@@ -101,7 +101,7 @@ def command(root, feature, playback=False):
         args += ["--harness", feature + "_"]
     if playback:
         args += ["-Z", "concrete-playback", "--concrete-playback", "print"]
-    if feature in ("vector", "executor"):
+    if feature in ("vector", "executor", "timer"):
         args += ["--cbmc-args", "--memory-leak-check"]
     return args
 

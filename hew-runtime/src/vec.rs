@@ -3574,6 +3574,71 @@ mod vec_owned_tests {
     }
 
     #[test]
+    fn borrowed_inputs_survive_every_backing_state() {
+        let layout = plain_i64_layout();
+        // SAFETY: each source is an initialized element or local that outlives
+        // the immediately following call, and every handle is released once.
+        unsafe {
+            for (filled, removed) in
+                (1..=if cfg!(miri) { 5 } else { 9_i64 }).flat_map(|n| (0..n).map(move |r| (n, r)))
+            {
+                for (source, target) in
+                    (0..filled - removed).flat_map(|i| (0..=filled - removed).map(move |j| (i, j)))
+                {
+                    for (shared, outside) in
+                        [(false, false), (true, false), (false, true), (true, true)]
+                    {
+                        let mut vector = hew_vec_new_with_elem_layout(&raw const layout);
+                        for value in 0..filled {
+                            hew_vec_push_owned(&raw mut vector, (&raw const value).cast());
+                        }
+                        let mut out = 0_i64;
+                        for _ in 0..removed {
+                            hew_vec_remove_at_owned(&raw mut vector, 0, (&raw mut out).cast());
+                        }
+                        let mut expected: Vec<i64> = (removed..filled).collect();
+                        let before = expected.clone();
+                        let alias = if shared {
+                            hew_vec_clone_owned(vector)
+                        } else {
+                            ptr::null_mut()
+                        };
+                        let local = 77_i64;
+                        let (input, value) = if outside {
+                            ((&raw const local).cast(), local)
+                        } else {
+                            (
+                                hew_vec_get_owned(vector, source).cast(),
+                                expected[usize::try_from(source).unwrap()],
+                            )
+                        };
+                        // One past the last index pushes; the rest replace.
+                        if target == filled - removed {
+                            hew_vec_push_owned(&raw mut vector, input);
+                            expected.push(value);
+                        } else {
+                            hew_vec_set_owned(&raw mut vector, target, input);
+                            expected[usize::try_from(target).unwrap()] = value;
+                        }
+                        let read = |v: *const HewVec| -> Vec<i64> {
+                            (0..hew_vec_len(v.cast_mut()))
+                                .map(|i| read_i64(v, i))
+                                .collect()
+                        };
+                        assert_eq!(read(vector), expected);
+                        assert!((*vector).front + (*vector).len <= (*vector).cap);
+                        if shared {
+                            assert_eq!(read(alias), before);
+                            hew_vec_free_owned(alias);
+                        }
+                        hew_vec_free_owned(vector);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shared_plain_removal_detaches_before_changing_the_live_range() {
         let layout = plain_i64_layout();
         // SAFETY: every header owns a reference to a valid i64 buffer; only

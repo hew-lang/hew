@@ -232,17 +232,18 @@ pub unsafe extern "C" fn hew_string_concat(
 ) -> *mut HewString {
     // SAFETY: both arguments satisfy the managed-handle contract.
     let result = unsafe { hew_cabi::string::string_concat(a, b) };
-    // Retaining an existing exact/immortal operand performs no UTF-8 payload
-    // copy; charge copied bytes only when a new allocation was populated.
-    if crate::observe::observe_hot_tier_enabled()
-        && !result.is_null()
-        && result.cast_const() != a
-        && result.cast_const() != b
-    {
-        // SAFETY: the freshly allocated result is live.
-        crate::observe::record_string_copy(
-            unsafe { hew_cabi::string::string_as_bytes(result) }.len(),
-        );
+    if crate::observe::observe_hot_tier_enabled() && !result.is_null() {
+        // Joining with an empty operand can share the other one, which copies
+        // no text.
+        if result.cast_const() != a && result.cast_const() != b {
+            // SAFETY: the freshly allocated result is live.
+            crate::observe::record_string_copy(
+                unsafe { hew_cabi::string::string_as_bytes(result) }.len(),
+            );
+        // SAFETY: the shared operand is live.
+        } else if !unsafe { hew_cabi::string::string_is_immortal(result) } {
+            crate::observe::record_string_retain();
+        }
     }
     result
 }
@@ -500,7 +501,7 @@ pub unsafe extern "C" fn hew_string_trim(s: *const HewString) -> *mut HewString 
     // SAFETY: `s` is non-empty, hence a live non-null managed handle.
     if trimmed.len() == text.len() && unsafe { string_is_immortal_or_exact(s) } {
         // SAFETY: `s` is a live managed handle with immortal or exact storage.
-        return unsafe { string_retain(s) };
+        return unsafe { share_string(s) };
     }
     string_from_str(trimmed)
 }
@@ -531,7 +532,7 @@ pub unsafe extern "C" fn hew_string_replace(
         // SAFETY: `s` is non-empty, hence a live non-null managed handle.
         if unsafe { string_is_immortal_or_exact(s) } {
             // SAFETY: `s` is a live managed handle with immortal or exact storage.
-            return unsafe { string_retain(s) };
+            return unsafe { share_string(s) };
         }
         return string_from_str(text);
     }
@@ -539,7 +540,7 @@ pub unsafe extern "C" fn hew_string_replace(
         // SAFETY: `s` is non-empty, hence a live non-null managed handle.
         if unsafe { string_is_immortal_or_exact(s) } {
             // SAFETY: `s` is a live managed handle with immortal or exact storage.
-            return unsafe { string_retain(s) };
+            return unsafe { share_string(s) };
         }
         return string_from_str(text);
     };
@@ -1102,6 +1103,20 @@ pub unsafe extern "C" fn hew_string_drop_managed(s: *mut HewString) {
     unsafe { string_release(s) };
 }
 
+/// Add an owner of `s` and count it.
+///
+/// # Safety
+///
+/// `s` must be null or a live managed string handle.
+unsafe fn share_string(s: *const HewString) -> *mut HewString {
+    // SAFETY: the caller supplies a live managed handle.
+    if !s.is_null() && !unsafe { hew_cabi::string::string_is_immortal(s) } {
+        crate::observe::record_string_retain();
+    }
+    // SAFETY: as above.
+    unsafe { string_retain(s) }
+}
+
 /// Retain (share) a string. `String` is immutable-shareable, so cloning is a
 /// refcount bump that returns the same opaque handle — both owners alias one
 /// buffer (the copy-on-write win). The result must still be released with
@@ -1114,7 +1129,7 @@ pub unsafe extern "C" fn hew_string_drop_managed(s: *mut HewString) {
 #[no_mangle]
 pub unsafe extern "C" fn hew_string_clone(s: *const HewString) -> *mut HewString {
     // SAFETY: the caller borrows a live managed value; null is canonical empty.
-    unsafe { string_retain(s) }
+    unsafe { share_string(s) }
 }
 
 // ---------------------------------------------------------------------------

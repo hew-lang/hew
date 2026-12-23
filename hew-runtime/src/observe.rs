@@ -46,6 +46,7 @@ struct HeapCounters {
     collection_retains: AtomicU64,
     collection_detaches: AtomicU64,
     string_copied_bytes: AtomicU64,
+    string_retains: AtomicU64,
     dyn_copied_bytes: AtomicU64,
     dyn_detaches: AtomicU64,
     dyn_retains: AtomicU64,
@@ -64,6 +65,7 @@ impl HeapCounters {
             collection_retains: AtomicU64::new(0),
             collection_detaches: AtomicU64::new(0),
             string_copied_bytes: AtomicU64::new(0),
+            string_retains: AtomicU64::new(0),
             dyn_copied_bytes: AtomicU64::new(0),
             dyn_detaches: AtomicU64::new(0),
             dyn_retains: AtomicU64::new(0),
@@ -112,6 +114,7 @@ pub struct HotCounterSnapshot {
     pub collection_retains_total: u64,
     pub collection_detaches_total: u64,
     pub string_copied_bytes_total: u64,
+    pub string_retains_total: u64,
     pub dyn_copied_bytes_total: u64,
     pub dyn_detaches_total: u64,
     pub dyn_retains_total: u64,
@@ -220,6 +223,17 @@ pub(crate) fn record_string_copy(bytes: usize) {
     HEAP_COUNTERS[current_shard()]
         .string_copied_bytes
         .fetch_add(bytes as u64, Ordering::Relaxed);
+}
+
+/// Count string copies that share the text. Immortal literals and the empty
+/// string have no owner count to raise.
+#[inline]
+pub(crate) fn record_string_retain() {
+    if observe_hot_tier_enabled() {
+        HEAP_COUNTERS[current_shard()]
+            .string_retains
+            .fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Count erased carrier copies separately from concrete clones.
@@ -619,6 +633,7 @@ pub fn hot_counters_snapshot() -> HotCounterSnapshot {
         snapshot.collection_retains_total += counters.collection_retains.load(Ordering::Relaxed);
         snapshot.collection_detaches_total += counters.collection_detaches.load(Ordering::Relaxed);
         snapshot.string_copied_bytes_total += counters.string_copied_bytes.load(Ordering::Relaxed);
+        snapshot.string_retains_total += counters.string_retains.load(Ordering::Relaxed);
         snapshot.dyn_copied_bytes_total += counters.dyn_copied_bytes.load(Ordering::Relaxed);
         snapshot.dyn_detaches_total += counters.dyn_detaches.load(Ordering::Relaxed);
         snapshot.dyn_retains_total += counters.dyn_retains.load(Ordering::Relaxed);
@@ -802,6 +817,10 @@ fn read_hot_heap_u64(name: &str, snapshot: Option<&ScrapeSnapshot>) -> Option<u6
             || heap_counter_sum(|counters| &counters.string_copied_bytes),
             |h| h.string_copied_bytes_total,
         )),
+        "string.retains_total" => Some(hot.map_or_else(
+            || heap_counter_sum(|counters| &counters.string_retains),
+            |h| h.string_retains_total,
+        )),
         "collection.retains_total" => Some(hot.map_or_else(
             || heap_counter_sum(|counters| &counters.collection_retains),
             |h| h.collection_retains_total,
@@ -930,6 +949,7 @@ fn observe_series() -> &'static [(&'static str, &'static str, Collection)] {
         ("heap.freed_total", "counter", Collection::HotTier),
         ("heap.allocations_total", "counter", Collection::HotTier),
         ("string.copied_bytes_total", "counter", Collection::HotTier),
+        ("string.retains_total", "counter", Collection::HotTier),
         ("collection.retains_total", "counter", Collection::HotTier),
         ("collection.detaches_total", "counter", Collection::HotTier),
         (
@@ -1694,6 +1714,7 @@ mod native {
             counters.collection_retains.store(0, Ordering::Relaxed);
             counters.collection_detaches.store(0, Ordering::Relaxed);
             counters.string_copied_bytes.store(0, Ordering::Relaxed);
+            counters.string_retains.store(0, Ordering::Relaxed);
             counters.dyn_copied_bytes.store(0, Ordering::Relaxed);
             counters.dyn_detaches.store(0, Ordering::Relaxed);
             counters.dyn_retains.store(0, Ordering::Relaxed);
@@ -1782,6 +1803,7 @@ mod tests {
         set_hot_tier_enabled(false);
         assert_eq!(read_u64("heap.allocated_total"), None);
         assert_eq!(read_u64("string.copied_bytes_total"), None);
+        assert_eq!(read_u64("string.retains_total"), None);
         assert_eq!(read_u64("collection.retains_total"), None);
         assert_eq!(read_u64("collection.detaches_total"), None);
         assert_eq!(read_u64("collection.copied_elements_total"), None);
@@ -1793,6 +1815,7 @@ mod tests {
         let hot_families = [
             "heap_allocated_total",
             "string_copied_bytes_total",
+            "string_retains_total",
             "collection_retains_total",
             "collection_detaches_total",
             "collection_copied_elements_total",

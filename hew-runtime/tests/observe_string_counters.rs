@@ -1,23 +1,49 @@
-//! Isolated process test for `string.copied_bytes_total` accounting.
+//! Isolated process test for `string.copied_bytes_total` and
+//! `string.retains_total` accounting.
 //!
 //! Running in its own integration-test binary guarantees no concurrent string
 //! test mutates `HEAP_COUNTERS` while exact copied-byte totals are asserted.
 
 use core::ptr;
-use hew_cabi::string::{string_as_str, string_from_str, string_release};
+use hew_cabi::string::{string_as_str, string_from_str, string_release, HewString};
 use hew_runtime::{
     observe::{read_u64, set_hot_tier_enabled},
     owned_value_budget::{with_value_owner, ValueOwner},
     string::{
         hew_string_append, hew_string_append_bool_checked, hew_string_append_f64_checked,
         hew_string_append_i64_checked, hew_string_append_literal_checked,
-        hew_string_append_u64_checked, hew_string_concat, hew_string_drop, hew_string_push,
-        hew_string_push_checked,
+        hew_string_append_u64_checked, hew_string_clone, hew_string_concat, hew_string_drop,
+        hew_string_push, hew_string_push_checked, hew_string_trim,
     },
 };
 
 fn copied_total() -> u64 {
     read_u64("string.copied_bytes_total").expect("hot tier enabled")
+}
+
+fn retains_total() -> u64 {
+    read_u64("string.retains_total").expect("hot tier enabled")
+}
+
+/// An explicit copy and a no-op trim share the text. The empty string has no
+/// owner to count, and releasing a copy counts nothing.
+///
+/// # Safety
+///
+/// `text` must be a live managed string of exact capacity.
+unsafe fn assert_sharing_counts_retains(text: *const HewString) {
+    let before = retains_total();
+    // SAFETY: the caller lends a live string and each copy is released once.
+    unsafe {
+        assert!(hew_string_clone(ptr::null()).is_null());
+        let copy = hew_string_clone(text);
+        let trimmed = hew_string_trim(text);
+        assert_eq!((copy.cast_const(), trimmed.cast_const()), (text, text));
+        assert_eq!(retains_total() - before, 2);
+        hew_string_drop(copy);
+        hew_string_drop(trimmed);
+    }
+    assert_eq!(retains_total() - before, 2);
 }
 
 #[test]
@@ -51,6 +77,9 @@ fn string_copy_counter_excludes_retained_concat_and_counts_formatted_appends() {
 
         let r_both_empty = hew_string_concat(empty, empty);
         assert!(r_both_empty.is_null());
+        assert_eq!(retains_total(), 2, "one owner per shared operand");
+
+        assert_sharing_counts_retains(exact);
         assert_eq!(copied_total(), 0, "empty+empty concat copies 0 bytes");
 
         hew_string_drop(r_right);

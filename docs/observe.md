@@ -167,6 +167,7 @@ the scrape leaves it out.
 | `heap.allocated_total` | counter | yes | Total bytes recorded by hot-tier heap allocation probes. |
 | `heap.freed_total` | counter | yes | Total bytes recorded by hot-tier heap free probes. |
 | `string.copied_bytes_total` | counter | yes | UTF-8 bytes copied by string concatenation and append, charging the prefix on growth or detach. |
+| `string.retains_total` | counter | yes | Copies of a string that share its text. Literals and the empty string have no owner count and are not included. |
 | `collection.retains_total` | counter | yes | Collection backing retain operations. |
 | `collection.detaches_total` | counter | yes | Shared collection backings detached for a write. |
 | `collection.copied_elements_total` | counter | yes | Occupied collection elements copied into private storage during detach. |

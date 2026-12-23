@@ -1061,6 +1061,12 @@ impl Checker {
                     &receiver,
                     &trait_args,
                 ) {
+                    // The vtable builds every slot, called or not.
+                    self.record_selected_implementation(
+                        selection.declaration,
+                        selection.impl_arguments.iter().map(ResolvedTy::to_ty),
+                        span,
+                    );
                     fillers.push((slot.method, selection.declaration));
                 }
             }

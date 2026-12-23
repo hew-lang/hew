@@ -2869,6 +2869,16 @@ pub(super) enum GenericRequirementKind {
     Service(crate::runtime_call::ServiceOp),
 }
 
+/// How an application's callee names the body that runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Dispatch {
+    /// The callee is the body.
+    Direct,
+    /// The callee is a trait method. The receiver and trait arguments in the
+    /// substitution select its body once they are concrete.
+    Trait,
+}
+
 /// One generic function call site, recorded so type obligations
 /// can be discharged per instantiation.
 ///
@@ -2877,6 +2887,7 @@ pub(super) struct GenericFnInstantiationSite {
     pub(super) caller: Option<crate::DefId>,
     pub(super) caller_type_params: Vec<crate::ParamHead>,
     pub(super) callee: crate::DefId,
+    pub(super) dispatch: Dispatch,
     /// Partial, binder-keyed binding of the callee's type parameters, captured in
     /// the CALLER's terms: inside a generic caller the values may still name the
     /// caller's own parameters, which is what lets
@@ -2921,6 +2932,7 @@ pub(super) enum MethodReceiver<'a> {
 #[derive(Debug, Clone)]
 pub(super) struct GenericCallEdge {
     pub(super) callee: crate::DefId,
+    pub(super) dispatch: Dispatch,
     pub(super) substitution: HashMap<crate::ParamHead, Ty>,
 }
 

@@ -4033,6 +4033,7 @@ fn generic_structural_eq_dedup_distinguishes_equal_spans_in_different_modules() 
                 caller: None,
                 caller_type_params: Vec::new(),
                 callee: declaration,
+                dispatch: crate::check::types::Dispatch::Direct,
                 substitution: std::collections::HashMap::from([(
                     crate::ParamHead::for_test("T"),
                     ineligible.clone(),

@@ -15,7 +15,7 @@ use super::super::coerce::{cast_is_valid, common_integer_type, common_numeric_ty
 use super::super::*;
 use super::*;
 use crate::check::types::{
-    DeferredIsCheck, GenericCallEdge, GenericCallee, GenericFnInstantiationSite,
+    DeferredIsCheck, Dispatch, GenericCallEdge, GenericCallee, GenericFnInstantiationSite,
     GenericRequirement, GenericRequirementKind, GenericRequirementMemo, GenericRequirementSite,
     PendingInstantiation,
 };
@@ -28,21 +28,13 @@ type GenericDemands = HashMap<Option<crate::DefId>, Vec<GenericRequirement>>;
 type GenericEdges = HashMap<crate::DefId, Vec<GenericCallEdge>>;
 
 impl PendingInstantiation {
-    fn follow_call(&self, edge: &GenericCallEdge) -> Self {
+    fn follow(&self, instance: (crate::DefId, HashMap<crate::ParamHead, Ty>)) -> Self {
+        let (callee, substitution) = instance;
         let mut chain = self.chain.clone();
-        chain.push(edge.callee);
+        chain.push(callee);
         Self {
-            callee: edge.callee,
-            substitution: edge
-                .substitution
-                .iter()
-                .map(|(param, ty)| {
-                    (
-                        *param,
-                        ty.substitute_type_params_parallel(&self.substitution),
-                    )
-                })
-                .collect(),
+            callee,
+            substitution,
             report_span: self.report_span.clone(),
             report_module: self.report_module.clone(),
             depth: self.depth + 1,
@@ -442,6 +434,7 @@ impl Checker {
         if declared_params.is_empty() {
             return;
         }
+        let bounds = signature.bounds.clone();
         let mut substitution: HashMap<crate::ParamHead, Ty> = HashMap::new();
         if sig_type_params.len() == sig_type_args.len() {
             for (param, arg) in sig_type_params.iter().zip(sig_type_args) {
@@ -504,8 +497,18 @@ impl Checker {
             return;
         }
         // Builtin signatures have no source body in this obligation graph.
-        // Their bounds and call type arguments were handled above.
+        // Their bounds and call type arguments were handled above. One bounded
+        // by `Display` renders its argument.
         if self.defs.is_builtin_callable(declaration) {
+            let display = self.lang_trait(crate::LangItem::Display);
+            for (parameter, ty) in &substitution {
+                if bounds
+                    .of(parameter.id)
+                    .any(|bound| Some(bound.trait_id) == display)
+                {
+                    self.record_display_site(ty, span);
+                }
+            }
             return;
         }
         self.record_generic_instantiation_site(
@@ -520,6 +523,89 @@ impl Checker {
         &mut self,
         enclosing: Option<crate::DefId>,
         callee: crate::DefId,
+        substitution: HashMap<crate::ParamHead, Ty>,
+        span: &Span,
+    ) {
+        self.record_instantiation_site(enclosing, callee, Dispatch::Direct, substitution, span);
+    }
+
+    /// Record a call that reaches a trait method through `applied`, a bound on
+    /// `receiver`. The implementation is known once the receiver is concrete,
+    /// and it answers for what its own body demands.
+    pub(in crate::check) fn record_trait_dispatch_site(
+        &mut self,
+        receiver: &Ty,
+        applied: &TraitRef,
+        slot: crate::DefId,
+        method_args: &[Ty],
+        span: &Span,
+    ) {
+        let Some(declaring) = self.defs.owner(slot) else {
+            return;
+        };
+        let Some(applied) = self
+            .applied_trait_closure(applied, Some(receiver))
+            .into_iter()
+            .find(|application| application.trait_id == declaring)
+        else {
+            return;
+        };
+        let mut substitution =
+            HashMap::from([(crate::ParamHead::receiver(declaring), receiver.clone())]);
+        if let Some(info) = self.trait_info(declaring) {
+            substitution.extend(info.type_params.iter().copied().zip(applied.args));
+        }
+        if let Some(signature) = self.fn_sigs.get(&slot) {
+            substitution.extend(
+                signature
+                    .type_params
+                    .iter()
+                    .copied()
+                    .zip(method_args.iter().cloned()),
+            );
+        }
+        self.record_instantiation_site(
+            self.current_callable_declaration(),
+            slot,
+            Dispatch::Trait,
+            substitution,
+            span,
+        );
+    }
+
+    /// Record `declaration`, the body selected for a trait slot, at the
+    /// arguments its impl was selected with.
+    pub(in crate::check) fn record_selected_implementation(
+        &mut self,
+        declaration: crate::DefId,
+        impl_arguments: impl IntoIterator<Item = Ty>,
+        span: &Span,
+    ) {
+        let Some(binders) = self.impl_method_binders.get(&declaration) else {
+            return;
+        };
+        let substitution: HashMap<_, _> = binders
+            .impl_params
+            .iter()
+            .copied()
+            .zip(impl_arguments)
+            .collect();
+        if substitution.is_empty() {
+            return;
+        }
+        self.record_generic_instantiation_site(
+            self.current_callable_declaration(),
+            declaration,
+            substitution,
+            span,
+        );
+    }
+
+    pub(in crate::check) fn record_instantiation_site(
+        &mut self,
+        enclosing: Option<crate::DefId>,
+        callee: crate::DefId,
+        dispatch: Dispatch,
         substitution: HashMap<crate::ParamHead, Ty>,
         span: &Span,
     ) {
@@ -547,6 +633,7 @@ impl Checker {
                 caller: enclosing,
                 caller_type_params: enclosing_params,
                 callee,
+                dispatch,
                 substitution,
                 span: span.clone(),
                 source_module: self.current_module.clone(),
@@ -563,12 +650,9 @@ impl Checker {
         &self,
         sites: Vec<GenericFnInstantiationSite>,
         actor_callbacks: bool,
-    ) -> (
-        Vec<PendingInstantiation>,
-        HashMap<crate::DefId, Vec<GenericCallEdge>>,
-    ) {
-        let mut roots: Vec<PendingInstantiation> = Vec::new();
-        let mut edges: HashMap<crate::DefId, Vec<GenericCallEdge>> = HashMap::new();
+    ) -> (Vec<(Dispatch, PendingInstantiation)>, GenericEdges) {
+        let mut roots = Vec::new();
+        let mut edges = GenericEdges::new();
         for site in sites {
             let substitution: HashMap<crate::ParamHead, Ty> = site
                 .substitution
@@ -587,19 +671,21 @@ impl Checker {
                 if let Some(owner) = site.caller {
                     edges.entry(owner).or_default().push(GenericCallEdge {
                         callee: site.callee,
+                        dispatch: site.dispatch,
                         substitution,
                     });
                 }
                 continue;
             }
-            roots.push(PendingInstantiation {
+            let root = PendingInstantiation {
                 chain: vec![site.callee],
                 callee: site.callee,
                 substitution,
                 report_span: site.span,
                 report_module: site.source_module,
                 depth: 0,
-            });
+            };
+            roots.push((site.dispatch, root));
         }
         // A checkpoint root declares no actor; its dependencies' callback
         // edges are already settled.
@@ -617,6 +703,7 @@ impl Checker {
                     .or_default()
                     .push(GenericCallEdge {
                         callee: callback,
+                        dispatch: Dispatch::Direct,
                         substitution: actor
                             .type_params
                             .iter()
@@ -626,6 +713,65 @@ impl Checker {
             }
         }
         (roots, edges)
+    }
+
+    /// The body `edge` runs, and its actuals, in a caller instantiated with
+    /// `actuals`. `None` when a trait dispatch still has no concrete receiver.
+    fn instantiate_call_edge(
+        &self,
+        edge: &GenericCallEdge,
+        actuals: &HashMap<crate::ParamHead, Ty>,
+    ) -> Option<(crate::DefId, HashMap<crate::ParamHead, Ty>)> {
+        let substitution = edge
+            .substitution
+            .iter()
+            .map(|(parameter, ty)| (*parameter, ty.substitute_type_params_parallel(actuals)))
+            .collect();
+        self.dispatched_instance(edge.dispatch, edge.callee, substitution)
+    }
+
+    fn dispatched_instance(
+        &self,
+        dispatch: Dispatch,
+        callee: crate::DefId,
+        substitution: HashMap<crate::ParamHead, Ty>,
+    ) -> Option<(crate::DefId, HashMap<crate::ParamHead, Ty>)> {
+        if dispatch == Dispatch::Direct {
+            return Some((callee, substitution));
+        }
+        let declaring = self.defs.owner(callee)?;
+        let concrete = |parameter: &crate::ParamHead| {
+            let ty = self.project_assoc_types(substitution.get(parameter)?);
+            ResolvedTy::from_ty(&ty).ok()
+        };
+        let receiver = concrete(&crate::ParamHead::receiver(declaring))?;
+        let trait_args = self
+            .trait_info(declaring)?
+            .type_params
+            .iter()
+            .map(concrete)
+            .collect::<Option<Vec<_>>>()?;
+        let selected = self
+            .trait_selection
+            .as_ref()?
+            .lock()
+            .ok()?
+            .select_trait_method(declaring, callee, &receiver, &trait_args)?;
+        let binders = self.impl_method_binders.get(&selected.declaration)?;
+        let method_args = self
+            .fn_sigs
+            .get(&callee)
+            .into_iter()
+            .flat_map(|signature| &signature.type_params)
+            .filter_map(|parameter| substitution.get(parameter).cloned());
+        let actuals = binders
+            .impl_params
+            .iter()
+            .copied()
+            .zip(selected.impl_arguments.iter().map(ResolvedTy::to_ty))
+            .chain(binders.method_params.iter().copied().zip(method_args))
+            .collect();
+        Some((selected.declaration, actuals))
     }
 
     /// Build the diagnostic for one ineligible instantiation of a generic
@@ -963,7 +1109,7 @@ impl Checker {
         &self,
         root: &GenericInstantiation,
         requirements: &HashMap<Option<crate::DefId>, Vec<GenericRequirement>>,
-        edges: &HashMap<crate::DefId, Vec<GenericCallEdge>>,
+        edges: &GenericEdges,
         relevant: &mut HashMap<GenericInstantiation, bool>,
     ) -> bool {
         enum Visit {
@@ -1035,20 +1181,8 @@ impl Checker {
                         .get(&instance.0)
                         .into_iter()
                         .flatten()
-                        .map(|edge| {
-                            (
-                                edge.callee,
-                                edge.substitution
-                                    .iter()
-                                    .map(|(parameter, ty)| {
-                                        (
-                                            *parameter,
-                                            ty.substitute_type_params_parallel(&substitution),
-                                        )
-                                    })
-                                    .collect(),
-                            )
-                        })
+                        .filter_map(|edge| self.instantiate_call_edge(edge, &substitution))
+                        .map(|(callee, actuals)| (callee, actuals.into_iter().collect()))
                         .collect();
                     active.insert(instance.0);
                     work.push(Visit::Leave(instance, children.clone()));
@@ -1064,33 +1198,88 @@ impl Checker {
         relevant[root]
     }
 
-    /// Retain the part of the recorded call graph that can reach an obligation.
-    /// An unrelated polymorphic cycle must not become conservatively relevant
+    /// The part of the recorded call graph that can reach an obligation. An
+    /// unrelated polymorphic cycle must not become conservatively relevant
     /// merely because another module contributed a requirement. Concrete
     /// substitutions still decide relevance within the retained graph.
-    fn retain_generic_requirement_edges(
-        requirements: &HashMap<Option<crate::DefId>, Vec<GenericRequirement>>,
-        edges: &mut HashMap<crate::DefId, Vec<GenericCallEdge>>,
-    ) {
+    /// Also returns the trait methods whose implementations can reach one.
+    fn demanding_edges(
+        &self,
+        requirements: &GenericDemands,
+        edges: &GenericEdges,
+        roots: &[(Dispatch, PendingInstantiation)],
+    ) -> (GenericEdges, HashSet<crate::DefId>) {
+        // A trait dispatch can reach any method that could fill its slot.
+        let mut fillers: HashMap<&str, Vec<crate::DefId>> = HashMap::new();
+        for (declaration, signature) in &self.fn_sigs {
+            if let Some(implementation) = &signature.impl_method {
+                fillers
+                    .entry(&implementation.name)
+                    .or_default()
+                    .push(*declaration);
+            }
+        }
         let mut callers: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::new();
-        for (caller, calls) in edges.iter() {
+        let mut dispatchers: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::new();
+        for (caller, calls) in edges {
             for call in calls {
-                callers.entry(call.callee).or_default().push(*caller);
+                match call.dispatch {
+                    Dispatch::Direct => &mut callers,
+                    Dispatch::Trait => &mut dispatchers,
+                }
+                .entry(call.callee)
+                .or_default()
+                .push(*caller);
+            }
+        }
+        let mut reaching: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::new();
+        let slots: HashSet<_> = roots
+            .iter()
+            .filter(|(dispatch, _)| *dispatch == Dispatch::Trait)
+            .map(|(_, root)| root.callee)
+            .chain(dispatchers.keys().copied())
+            .collect();
+        for slot in &slots {
+            for filler in fillers
+                .get(self.defs.name(*slot).as_str())
+                .into_iter()
+                .flatten()
+            {
+                reaching.entry(*filler).or_default().push(*slot);
             }
         }
         let mut demanded: HashSet<_> = requirements.keys().filter_map(|owner| *owner).collect();
+        let mut demanded_slots = HashSet::new();
         let mut pending_owners: Vec<_> = demanded.iter().copied().collect();
         while let Some(owner) = pending_owners.pop() {
-            for caller in callers.get(&owner).into_iter().flatten() {
+            let mut reached: Vec<_> = callers.get(&owner).into_iter().flatten().collect();
+            for slot in reaching.get(&owner).into_iter().flatten() {
+                if demanded_slots.insert(*slot) {
+                    reached.extend(dispatchers.get(slot).into_iter().flatten());
+                }
+            }
+            for caller in reached {
                 if demanded.insert(*caller) {
                     pending_owners.push(*caller);
                 }
             }
         }
-        edges.retain(|caller, calls| {
-            calls.retain(|call| demanded.contains(&call.callee));
-            demanded.contains(caller)
-        });
+        let edges = edges
+            .iter()
+            .filter(|(caller, _)| demanded.contains(caller))
+            .map(|(caller, calls)| {
+                let calls = calls
+                    .iter()
+                    .filter(|call| match call.dispatch {
+                        Dispatch::Direct => demanded.contains(&call.callee),
+                        Dispatch::Trait => demanded_slots.contains(&call.callee),
+                    })
+                    .cloned()
+                    .collect();
+                (*caller, calls)
+            })
+            .collect();
+        (edges, demanded_slots)
     }
 
     /// Discharge concrete demands and the generic type obligations reachable
@@ -1167,14 +1356,23 @@ impl Checker {
         settled: Option<&GenericRequirementMemo>,
     ) -> (GenericDemands, GenericEdges) {
         let mut generic = settled.map_or_else(HashMap::new, |settled| settled.generic.clone());
-        let settled_edges = settled.map_or_else(HashMap::new, |settled| settled.edges.clone());
+        // Every edge stays in the memo: a root's impl can fill a slot that a
+        // dependency dispatches to.
+        let (roots, mut edges) =
+            self.partition_generic_instantiation_sites(sites, settled.is_none());
+        for (caller, calls) in settled.into_iter().flat_map(|settled| &settled.edges) {
+            edges
+                .entry(*caller)
+                .or_default()
+                .extend(calls.iter().cloned());
+        }
         for requirement in requirements.values_mut().flatten() {
             requirement.ty = self
                 .normalize_for_use(&requirement.ty)
                 .materialize_literal_defaults();
         }
         if requirements.is_empty() && generic.is_empty() {
-            return (generic, settled_edges);
+            return (generic, edges);
         }
 
         let mut service =
@@ -1196,17 +1394,28 @@ impl Checker {
         }
         if generic.is_empty() {
             self.errors.extend(new_errors);
-            return (generic, settled_edges);
+            return (generic, edges);
         }
-        let (roots, mut edges) =
-            self.partition_generic_instantiation_sites(sites, settled.is_none());
-        Self::retain_generic_requirement_edges(&generic, &mut edges);
-        for (caller, calls) in settled_edges {
-            edges.entry(caller).or_default().extend(calls);
+        let (demanding, demanded_slots) = self.demanding_edges(&generic, &edges, &roots);
+        let mut work = VecDeque::new();
+        for (dispatch, mut root) in roots {
+            if dispatch == Dispatch::Trait {
+                if !demanded_slots.contains(&root.callee) {
+                    continue;
+                }
+                let Some((callee, substitution)) =
+                    self.dispatched_instance(dispatch, root.callee, root.substitution)
+                else {
+                    continue;
+                };
+                root.chain = vec![callee];
+                root.callee = callee;
+                root.substitution = substitution;
+            }
+            work.push_back(root);
         }
-        let mut work: VecDeque<PendingInstantiation> = roots.into();
         work.extend(resource_roots);
-        self.walk_generic_instantiations(work, &generic, &edges, &mut service, &mut new_errors);
+        self.walk_generic_instantiations(work, &generic, &demanding, &mut service, &mut new_errors);
         self.errors.extend(new_errors);
         (generic, edges)
     }
@@ -1303,7 +1512,8 @@ impl Checker {
                     .get(&pending.callee)
                     .into_iter()
                     .flatten()
-                    .map(|edge| pending.follow_call(edge)),
+                    .filter_map(|edge| self.instantiate_call_edge(edge, &pending.substitution))
+                    .map(|instance| pending.follow(instance)),
             );
         }
     }

@@ -80,9 +80,10 @@
   default owns its receiver, so a resource closes when the default returns.
 - Bounds on associated types and on a trait's own type parameters apply
   everywhere the type is abstract: `S.Item: Clone + Ord + Hash` can be cloned,
-  compared and used as a map key in a generic function too. An impl whose
-  trait arguments do not meet the trait's parameter bounds is refused with
-  `E_TRAIT_BOUND`.
+  compared and used as a map key in a generic function too.
+- A type without `Eq` that reaches an `==` in an impl method through a trait
+  bound, `dyn`, a `for` loop or an interpolation is refused with
+  `E_NOT_COMPARABLE` at the call, not with an internal compiler error.
 - Interpolating a generic value, as in `f"{self}"` inside `impl<T: Display>`,
   no longer fails with an internal checker error.
 - Arming and cancelling a timer takes constant time however many timers
@@ -132,6 +133,15 @@
 
 ### Changed (breaking)
 
+- A trait default declared `consume self` takes its receiver. A borrowing
+  default can no longer call it on a resource or another type that cannot be
+  copied (`E_OWN_CONSUME_BORROWED`).
+- A resource passed to a `consume self` trait default closes when the default
+  returns, not when the caller's binding goes out of scope.
+- An impl whose trait arguments do not meet the bounds on the trait's
+  parameters is refused with `E_TRAIT_BOUND`. An impl that inherits a default
+  using `==` must supply a type with `Eq`, or it is refused with
+  `E_NOT_COMPARABLE`.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

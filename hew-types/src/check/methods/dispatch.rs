@@ -2991,7 +2991,7 @@ impl Checker {
         };
         let callee = self.defs.path(declaring).to_string();
         let Some((applied, chosen)) = self.apply_call_over_bounds(
-            Ty::param(param),
+            &Ty::param(param),
             (param.spelling.as_str(), "bounds"),
             (declaring, sig, &bounds),
             (method, &callee),
@@ -3073,7 +3073,7 @@ impl Checker {
         let callee = self.defs.path(from).to_string();
         let subject = receiver.user_facing().to_string();
         let Some((applied, chosen)) = self.apply_call_over_bounds(
-            receiver.clone(),
+            receiver,
             (&subject, "impls"),
             (from, sig, &bounds),
             (method, &callee),
@@ -3156,7 +3156,7 @@ impl Checker {
     /// the index of the chosen bound, or `None` once the choice is reported.
     pub(super) fn apply_call_over_bounds(
         &mut self,
-        self_ty: Ty,
+        self_ty: &Ty,
         (subject, noun): (&str, &str),
         (declaring, sig, bounds): (crate::DefId, FnSig, &[TraitRef]),
         (method, callee): (&str, &str),
@@ -3164,7 +3164,7 @@ impl Checker {
         span: &Span,
     ) -> Option<(AppliedCallSignature, usize)> {
         let (sig, trait_params, holes) =
-            self.instantiate_bound_method_signature(self_ty, declaring, sig, bounds);
+            self.instantiate_bound_method_signature(self_ty.clone(), declaring, sig, bounds);
         let applied = self.apply_instantiated_call_signature_with_assoc(
             &sig,
             None,
@@ -3182,18 +3182,31 @@ impl Checker {
                 receiver: crate::check::types::MethodReceiver::TypeArguments(&[]),
             }),
         );
-        if bounds.len() == 1 {
-            return Some((applied, 0));
+        let chosen = if bounds.len() == 1 {
+            0
+        } else {
+            // Application freshens the signature's open variables; link the
+            // holes to their applied copies, which the arguments have filled.
+            for (declared, applied) in sig.params.iter().zip(&applied.params) {
+                self.try_unify_with_owner_identity(&declared.ty, applied);
+            }
+            if trait_params.is_empty() {
+                0
+            } else {
+                self.select_bound(subject, noun, method, &holes, bounds, span)?
+            }
+        };
+        if let Some((_, slot)) = self.trait_method_ids_of(declaring, method) {
+            let method_args = if sig.type_params.is_empty() {
+                Vec::new()
+            } else {
+                self.call_type_args
+                    .get(&SpanKey::in_module(span, self.current_module_idx))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            self.record_trait_dispatch_site(self_ty, &bounds[chosen], slot, &method_args, span);
         }
-        // Application freshens the signature's open variables; link the
-        // holes to their applied copies, which the arguments have filled.
-        for (declared, applied) in sig.params.iter().zip(&applied.params) {
-            self.try_unify_with_owner_identity(&declared.ty, applied);
-        }
-        if trait_params.is_empty() {
-            return Some((applied, 0));
-        }
-        let chosen = self.select_bound(subject, noun, method, &holes, bounds, span)?;
         Some((applied, chosen))
     }
 

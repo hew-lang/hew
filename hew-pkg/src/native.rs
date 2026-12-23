@@ -788,21 +788,31 @@ fn crate_rustc_identity(
     crate_dir: &Path,
     rustc: &std::ffi::OsStr,
 ) -> Result<RustcIdentity, String> {
+    let text = rustc_output(crate_dir, rustc, &["-vV"])?;
+    RustcIdentity::parse_verbose(&text)
+        .ok_or_else(|| format!("could not parse `rustc -vV` output:\n{text}"))
+}
+
+/// What the rustc selected for a native crate directory prints for `args`.
+fn rustc_output(
+    crate_dir: &Path,
+    rustc: &std::ffi::OsStr,
+    args: &[&str],
+) -> Result<String, String> {
+    let command = format!("rustc {}", args.join(" "));
     let output = Command::new(rustc)
-        .arg("-vV")
+        .args(args)
         .current_dir(crate_dir)
         .output()
-        .map_err(|e| format!("failed to run `rustc -vV`: {e}"))?;
+        .map_err(|e| format!("failed to run `{command}`: {e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "`rustc -vV` failed: {}",
+            "`{command}` failed: {}",
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    let text = String::from_utf8(output.stdout)
-        .map_err(|e| format!("`rustc -vV` produced non-UTF-8 output: {e}"))?;
-    RustcIdentity::parse_verbose(&text)
-        .ok_or_else(|| format!("could not parse `rustc -vV` output:\n{text}"))
+    String::from_utf8(output.stdout)
+        .map_err(|e| format!("`{command}` produced non-UTF-8 output: {e}"))
 }
 
 /// Library crate types a `[native]` Rust crate may build, in the order the
@@ -827,28 +837,7 @@ pub fn check_crate_shape(root: &Path, manifest: &HewManifest) -> Result<(), Stri
         return Ok(());
     };
     let cargo_toml = crate_manifest(root, &rust)?;
-    let out = Command::new("cargo")
-        .args([
-            "metadata",
-            "--no-deps",
-            "--offline",
-            "--format-version",
-            "1",
-            "--manifest-path",
-        ])
-        .arg(&cargo_toml)
-        .current_dir(cargo_toml.parent().unwrap_or_else(|| Path::new(".")))
-        .output()
-        .map_err(|e| format!("E_INVALID_NATIVE: failed to run cargo metadata: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "E_INVALID_NATIVE: cargo metadata failed for [native] crate {}:\n{}",
-            cargo_toml.display(),
-            String::from_utf8_lossy(&out.stderr).trim_end()
-        ));
-    }
-    let metadata: serde_json::Value = serde_json::from_slice(&out.stdout)
-        .map_err(|e| format!("E_INVALID_NATIVE: invalid cargo metadata: {e}"))?;
+    let metadata = cargo_metadata(&cargo_toml)?;
     let package = metadata["packages"]
         .as_array()
         .into_iter()
@@ -878,6 +867,113 @@ pub fn check_crate_shape(root: &Path, manifest: &HewManifest) -> Result<(), Stri
             cargo_toml.display()
         ))
     }
+}
+
+/// `cargo metadata` for the workspace of `cargo_toml`, without resolving its
+/// dependencies.
+fn cargo_metadata(cargo_toml: &Path) -> Result<serde_json::Value, String> {
+    let out = Command::new("cargo")
+        .args([
+            "metadata",
+            "--no-deps",
+            "--offline",
+            "--format-version",
+            "1",
+            "--manifest-path",
+        ])
+        .arg(cargo_toml)
+        .current_dir(cargo_toml.parent().unwrap_or_else(|| Path::new(".")))
+        .output()
+        .map_err(|e| format!("E_INVALID_NATIVE: failed to run cargo metadata: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "E_INVALID_NATIVE: cargo metadata failed for [native] crate {}:\n{}",
+            cargo_toml.display(),
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        ));
+    }
+    serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("E_INVALID_NATIVE: invalid cargo metadata: {e}"))
+}
+
+/// `paths` extended to every other directory Cargo and rustc name in the
+/// objects of a native crate: a `CARGO_TARGET_DIR` outside the package or
+/// spelled through an alias, an enclosing workspace, path dependencies beside
+/// the package, registry sources, and the toolchain's own library sources.
+///
+/// Cargo's build directory reaches generated sources on every host and, on
+/// Windows, each object with debug info: `CodeView` records its file name.
+fn cargo_path_policy(
+    crate_dir: &Path,
+    cargo_toml: &Path,
+    rustc: &std::ffi::OsStr,
+    paths: &hew_compile::SourcePathPolicy,
+) -> Result<hew_compile::SourcePathPolicy, String> {
+    let mut policy = paths.clone();
+    let metadata = cargo_metadata(cargo_toml)?;
+    let directory = |metadata: &serde_json::Value, name: &str| {
+        metadata[name].as_str().map(PathBuf::from).ok_or_else(|| {
+            format!(
+                "E_INVALID_NATIVE: cargo metadata for {} has no `{name}`",
+                cargo_toml.display()
+            )
+        })
+    };
+
+    let mut visited = std::collections::BTreeSet::new();
+    let mut pending = vec![(metadata.clone(), PathBuf::from("/workspace"))];
+    while let Some((metadata, display)) = pending.pop() {
+        let workspace = directory(&metadata, "workspace_root")?;
+        // The package's own prefix already names a workspace inside it.
+        if policy.display(&workspace) == workspace {
+            policy.insert(&workspace, &display);
+        }
+        let packages = metadata["packages"].as_array().into_iter().flatten();
+        visited.extend(
+            packages
+                .clone()
+                .filter_map(|package| Path::new(package["manifest_path"].as_str()?).parent())
+                .map(Path::to_path_buf),
+        );
+        let dependencies = packages
+            .filter_map(|package| package["dependencies"].as_array())
+            .flatten()
+            .filter(|dependency| dependency["kind"] != "dev");
+        for dependency in dependencies {
+            if let (Some(name), Some(path)) =
+                (dependency["name"].as_str(), dependency["path"].as_str())
+            {
+                if visited.insert(PathBuf::from(path)) {
+                    let manifest = Path::new(path).join("Cargo.toml");
+                    pending.push((
+                        cargo_metadata(&manifest)?,
+                        Path::new("/workspace").join(name),
+                    ));
+                }
+            }
+        }
+    }
+
+    if let Some(home) = cargo_config2::cargo_home_with_cwd(crate_dir) {
+        policy.insert(&home, Path::new("/cargo"));
+    }
+    // With the `rust-src` component installed, rustc names the library by its
+    // host path; without it, by this virtual one.
+    let sysroot = rustc_output(crate_dir, rustc, &["--print", "sysroot"])?;
+    let version = rustc_output(crate_dir, rustc, &["-vV"])?;
+    if let Some(commit) = version
+        .lines()
+        .find_map(|line| line.strip_prefix("commit-hash: "))
+    {
+        policy.insert(
+            &Path::new(sysroot.trim_end()).join("lib/rustlib/src/rust"),
+            &Path::new("/rustc").join(commit),
+        );
+    }
+    for name in ["build_directory", "target_directory"] {
+        policy.insert(&directory(&metadata, name)?, Path::new("/target"));
+    }
+    Ok(policy)
 }
 
 /// The preferred linkable crate type of a Cargo target description (from
@@ -1004,7 +1100,10 @@ pub(crate) fn build_rust_crate(
         .args(["--target", target])
         .current_dir(&crate_dir)
         .stdin(std::process::Stdio::null());
+    let mut paths = std::borrow::Cow::Borrowed(paths);
     if paths.prefixes().next().is_some() {
+        paths =
+            std::borrow::Cow::Owned(cargo_path_policy(&crate_dir, &cargo_toml, &rustc, &paths)?);
         // Cargo's effective flags include environment, target and hierarchical
         // config precedence. Preserve them before adding dependency-wide remaps.
         let config = cargo_config2::Config::load_with_options(
@@ -1302,6 +1401,73 @@ cxxflags = ["-gcodeview-command-line", "-mincremental-linker-compatible"]
     #[test]
     fn rustc_identity_parse_verbose_rejects_output_missing_fields() {
         assert!(RustcIdentity::parse_verbose("binary: rustc\n").is_none());
+    }
+
+    /// Every directory Cargo names in an object has a host-independent
+    /// spelling, wherever the crate's workspace and dependencies live.
+    #[test]
+    fn cargo_paths_outside_the_package_have_stable_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.join("src")).unwrap();
+            std::fs::write(path.join("Cargo.toml"), text).unwrap();
+            std::fs::write(path.join("src/lib.rs"), "").unwrap();
+        };
+        write(
+            "repo",
+            "[workspace]\nmembers = [\"package/native\"]\n\
+             [package]\nname = \"repo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        write(
+            "repo/package/native",
+            "[package]\nname = \"bridge\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [dependencies]\nfirst = { path = \"../../../first\" }\n",
+        );
+        write(
+            "first",
+            "[workspace]\n[package]\nname = \"first\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             [dependencies]\nsecond = { path = \"../second\" }\n",
+        );
+        write(
+            "second",
+            "[workspace]\n[package]\nname = \"second\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+
+        let root = dir.path().join("repo/package");
+        let crate_dir = root.join("native");
+        let mut paths = hew_compile::SourcePathPolicy::default();
+        paths.insert(&root, Path::new("."));
+        let policy = cargo_path_policy(
+            &crate_dir,
+            &crate_dir.join("Cargo.toml"),
+            std::ffi::OsStr::new("rustc"),
+            &paths,
+        )
+        .unwrap();
+
+        let cargo_home = cargo_config2::cargo_home_with_cwd(&crate_dir).unwrap();
+        for (path, display) in [
+            (crate_dir.join("src/lib.rs"), "./native/src/lib.rs"),
+            (dir.path().join("repo/src/lib.rs"), "/workspace/src/lib.rs"),
+            (
+                dir.path().join("first/src/lib.rs"),
+                "/workspace/first/src/lib.rs",
+            ),
+            (
+                dir.path().join("second/src/lib.rs"),
+                "/workspace/second/src/lib.rs",
+            ),
+            (
+                cargo_home.join("registry/src/dep/src/lib.rs"),
+                "/cargo/registry/src/dep/src/lib.rs",
+            ),
+        ] {
+            assert_eq!(policy.display(&path), Path::new(display));
+        }
+        let metadata = cargo_metadata(&crate_dir.join("Cargo.toml")).unwrap();
+        let object = Path::new(metadata["build_directory"].as_str().unwrap()).join("deps/a.o");
+        assert_eq!(policy.display(&object), Path::new("/target/deps/a.o"));
     }
 
     #[test]

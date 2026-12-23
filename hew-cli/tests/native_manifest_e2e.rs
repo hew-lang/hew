@@ -153,9 +153,8 @@ fn trimmed_package_paths_are_stable_across_roots() {
             "fn main() { let value: i64 = true; println(value); }\n",
         );
     }
-    for root in &roots {
-        assert_trimmed_rust_package(root);
-    }
+    let archives = roots.each_ref().map(|root| trimmed_rust_archive(root));
+    assert!(archives[0] == archives[1], "native Rust archive bytes");
     for format in [&[][..], &["--format", "json"][..]] {
         let diagnostics: Vec<_> = roots
             .iter()
@@ -407,30 +406,38 @@ fn assert_remapped_debug_source(dir: &Path, roots: &[PathBuf; 2]) {
     );
 }
 
-fn assert_trimmed_rust_package(root: &Path) {
+/// Build the package's Rust crate directly and from staged source, checking
+/// that no archive names a local directory, and return the direct build's.
+fn trimmed_rust_archive(root: &Path) -> Vec<u8> {
     write(
         &root.join("hew.toml"),
-        "[package]\nname = \"acme.paths\"\nversion = \"0.1.0\"\nedition = \"2026\"\ninclude = [\"hew.toml\", \"main.hew\", \"native/Cargo.toml\", \"native/Cargo.lock\", \"native/src/**\", \"native/.cargo/**\", \"dependency/**\"]\n[native]\ncrate = \"native\"\n",
+        "[package]\nname = \"acme.paths\"\nversion = \"0.1.0\"\nedition = \"2026\"\ninclude = [\"hew.toml\", \"main.hew\", \"native/Cargo.toml\", \"native/Cargo.lock\", \"native/src/**\", \"native/.cargo/**\", \"native/dependency/**\"]\n[native]\ncrate = \"native\"\n",
     );
-    write(&root.join("native/Cargo.toml"), "[workspace]\n[package]\nname = \"rustbridge\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\ncrate-type = [\"staticlib\"]\n[dependencies]\npath_dep = { path = \"../dependency\" }\n[profile.release]\ndebug = 1\n");
+    write(&root.join("native/Cargo.toml"), "[workspace]\n[package]\nname = \"rustbridge\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\ncrate-type = [\"staticlib\"]\n[dependencies]\npath_dep = { path = \"dependency\" }\n[profile.release]\ndebug = 1\n");
     write(&root.join("native/.cargo/config.toml"), "[build]\nrustflags = [\"--cfg\", \"hew_native_trim_flags\", \"--check-cfg=cfg(hew_native_trim_flags)\"]\n");
-    write(&root.join("native/src/lib.rs"), "#![allow(unexpected_cfgs)]\n#[cfg(not(hew_native_trim_flags))]\ncompile_error!(\"native build lost Cargo flags\");\n#[no_mangle]\npub extern \"C\" fn path_probe() -> *const u8 { path_dep::source().as_ptr() }\n#[no_mangle]\npub extern \"C\" fn calc_answer(extra: i32) -> i32 { 40 + extra }\n");
+    write(&root.join("native/src/lib.rs"), "#![allow(unexpected_cfgs)]\n#[cfg(not(hew_native_trim_flags))]\ncompile_error!(\"native build lost Cargo flags\");\n#[no_mangle]\npub extern \"C\" fn path_probe() -> *const u8 { path_dep::source().as_ptr() }\n#[no_mangle]\npub extern \"C\" fn generated_probe() -> *const u8 { path_dep::generated().as_ptr() }\n#[no_mangle]\npub extern \"C\" fn library_probe(index: usize) -> usize { let mut values = Vec::new(); values.insert(index, index); values.len() }\n#[no_mangle]\npub extern \"C\" fn calc_answer(extra: i32) -> i32 { 40 + extra }\n");
     write(
-        &root.join("dependency/Cargo.toml"),
-        "[workspace]\n[package]\nname = \"path_dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        &root.join("native/dependency/Cargo.toml"),
+        "[package]\nname = \"path_dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     );
     write(
-        &root.join("dependency/src/lib.rs"),
-        "#![allow(unexpected_cfgs)]\n#[cfg(not(hew_native_trim_flags))]\ncompile_error!(\"dependency lost Cargo flags\");\n#[cfg(hew_native_wrong_flags)]\ncompile_error!(\"Cargo flag precedence changed\");\npub fn source() -> &'static str { file!() }\n",
+        &root.join("native/dependency/build.rs"),
+        "fn main() { let out = std::env::var_os(\"OUT_DIR\").unwrap(); std::fs::write(std::path::Path::new(&out).join(\"generated.rs\"), \"pub fn generated() -> &'static str { file!() }\").unwrap(); }\n",
+    );
+    write(
+        &root.join("native/dependency/src/lib.rs"),
+        "#![allow(unexpected_cfgs)]\n#[cfg(not(hew_native_trim_flags))]\ncompile_error!(\"dependency lost Cargo flags\");\n#[cfg(hew_native_wrong_flags)]\ncompile_error!(\"Cargo flag precedence changed\");\npub fn source() -> &'static str { file!() }\ninclude!(concat!(env!(\"OUT_DIR\"), \"/generated.rs\"));\n",
     );
     let identity = hew_pkg::native::embedded_rustc_identity();
     let target_flags = format!(
         "CARGO_TARGET_{}_RUSTFLAGS",
         identity.host.to_uppercase().replace('-', "_")
     );
-    // The direct and staged builds must write the archive we inspect, even
-    // when the outer workspace sets a common Cargo target directory.
-    let target = root.join("native/target");
+    // The direct and staged builds both write the archive we inspect to a
+    // directory outside the package, as a shared `CARGO_TARGET_DIR` is.
+    let mut target = root.as_os_str().to_owned();
+    target.push(" target");
+    let target = PathBuf::from(target);
     let build = |args: &[&str], env: &[(&str, &str)]| {
         let mut command = Command::new(hew_binary());
         command
@@ -461,15 +468,33 @@ fn assert_trimmed_rust_package(root: &Path) {
         } else {
             "librustbridge.a"
         });
+    // The fixture's parent directory, as named and as the system resolves it,
+    // holds the package and the target directory.
+    let parent = root.parent().unwrap();
+    let resolved = parent.canonicalize().unwrap();
+    let resolved = resolved.to_str().unwrap();
+    let sysroot = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .current_dir(root.join("native"))
+        .output()
+        .unwrap();
+    let local = [
+        parent.to_str().unwrap(),
+        resolved.strip_prefix(r"\\?\").unwrap_or(resolved),
+        stdout(&sysroot).trim_end(),
+    ]
+    .map(str::to_string);
     let assert_trimmed = || {
         let archive = std::fs::read(&artifact).unwrap();
-        let prefix = root.to_str().unwrap().as_bytes();
-        assert!(
-            memchr::memmem::find(&archive, prefix).is_none(),
-            "native Rust dependency retains checkout path"
-        );
+        for directory in &local {
+            assert!(
+                memchr::memmem::find(&archive, directory.as_bytes()).is_none(),
+                "native Rust archive retains {directory}"
+            );
+        }
+        archive
     };
-    assert_trimmed();
+    let archive = assert_trimmed();
     assert_ok(
         &build(
             &["pkg", "native", "build", "--output", "target/paths.tar.zst"],
@@ -508,6 +533,7 @@ fn assert_trimmed_rust_package(root: &Path) {
         assert_ok(&build(&build_args, &env), "preserve environment flags");
         assert_trimmed();
     }
+    archive
 }
 
 #[test]

@@ -1,0 +1,11 @@
+[[case]]
+id = "element-read-then-move"
+intent = "An element read out of a container is still whole after the container is passed on or consumed, though the read may borrow the element."
+source = "cases/element-read-then-move.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "8\n8\n10\n11\n"
+exit = 0

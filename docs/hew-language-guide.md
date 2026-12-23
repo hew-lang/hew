@@ -5265,6 +5265,11 @@ the vector is unique. If another holder still needs the slot, the cursor
 copies only the yielded value. Dropping the last holder releases the
 remaining elements.
 
+Reading an element does not always need that copy. When the body only reads
+the element and something else keeps the vector, as with `rows[i]`, a field
+of a parameter, a captured vector or actor state, the compiler lends the
+element in place. `hew check --show-costs` lists the copies that remain.
+
 Every adapter also carries the same method surface, so a chain reads fluently
 end to end instead of nesting free-function calls after the first `.filter`
 or `.map`:

@@ -595,6 +595,7 @@ impl VerifiedModule {
     /// Returns semantic diagnostics if a rewritten body fails verification.
     pub fn optimize(mut self) -> Result<Self, Vec<SirDiagnostic>> {
         crate::canonicalize_module_constant_cfg(&mut self.lowered.module)?;
+        crate::element_loans::lend_module_elements(&mut self.lowered.module);
         crate::transfer_module_dead_local_reads(&mut self.lowered.module);
         self.functions = check_module_impl(
             &self.lowered.module,
@@ -1515,6 +1516,28 @@ pub(crate) fn verify_function_with_context(
         resources,
     )
     .0
+}
+
+/// Whether one rewritten body still passes every check of its module.
+pub(crate) fn verify_body(
+    defs: &hew_types::DefTable,
+    function: &SemFunction,
+    callables: &CallableContext<'_>,
+    facts: &TypeFactTable,
+    aggregate_shapes: &[SemAggregateShape],
+    variant_shapes: &[SemVariantShape],
+    resources: &BTreeMap<ResolvedTy, crate::ResourceRelease>,
+) -> bool {
+    let (diagnostics, _) = check_function_with_context(
+        defs,
+        function,
+        Some(callables),
+        facts,
+        aggregate_shapes,
+        variant_shapes,
+        resources,
+    );
+    diagnostics.is_empty()
 }
 
 #[allow(

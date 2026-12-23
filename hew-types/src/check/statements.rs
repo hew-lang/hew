@@ -569,6 +569,32 @@ impl Checker {
                 == Some(super::types::VecIterationMode::Borrow)
     }
 
+    /// Whether the vector a loop walks stays with an owner the loop cannot
+    /// release, so a cursor would share every element instead of moving it out.
+    /// Stepping by index costs the same there, and lets an element that is only
+    /// read stay in the vector.
+    ///
+    /// A whole parameter is left to the cursor: its caller may hand over the
+    /// last use. An actor may replace its state during the loop, so its elements
+    /// must also have no owner count a program could see.
+    fn vector_outlives_loop(&self, iterable: &Expr, item: &Ty) -> bool {
+        let Some((root, path)) = self.expr_place(iterable) else {
+            return false;
+        };
+        if self
+            .current_actor_fields
+            .iter()
+            .any(|field| root.name.as_str() == field.name)
+        {
+            return self.type_is_send(item);
+        }
+        self.env.lookup_ref(root).is_some_and(|binding| {
+            !binding.is_mutable
+                && !self.owns_scrutinee_place(root, &path)
+                && (!binding.is_param() || !path.is_empty())
+        })
+    }
+
     fn check_for_iterable(&mut self, iterable: &Spanned<Expr>, span: &Span) -> Option<Ty> {
         use crate::runtime_call::{ArrayValueOp, RuntimeCallFamily, VecValueOp};
         use crate::CheckedForLoopKind as Kind;
@@ -623,6 +649,16 @@ impl Checker {
                         args[0].clone(),
                         RuntimeCallFamily::Vector(VecValueOp::Len),
                         true,
+                    )
+                }
+                Ty::Named {
+                    head: crate::TypeHead::Builtin(BuiltinType::Vec),
+                    args,
+                } if args.len() == 1 && self.vector_outlives_loop(&iterable.0, &args[0]) => {
+                    Kind::sequence(
+                        args[0].clone(),
+                        RuntimeCallFamily::Vector(VecValueOp::Len),
+                        false,
                     )
                 }
                 Ty::Named {

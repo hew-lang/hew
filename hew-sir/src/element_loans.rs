@@ -1,0 +1,924 @@
+//! Lend an indexed element instead of copying it when the body only reads it.
+//!
+//! Lowering reads `rows[i]` as an independent copy, which is right wherever
+//! the element is kept. Most reads only look inside it, so the copy is made
+//! and released around a use that a loan would serve. This pass proposes the
+//! loan: the call borrows the element, every read of the copy reads the loan,
+//! and the collection stays borrowed until the last of them.
+//!
+//! The ownership verifier decides. A proposal it refuses, such as one that
+//! would keep a collection borrowed while the body changes it, is dropped and
+//! that read stays a copy.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use hew_types::runtime_call::ArrayValueOp;
+use hew_types::{ResolvedTy, RuntimeCallFamily, RuntimeResultEffect, TypeInstanceKey, VecValueOp};
+
+use crate::ownership::TypeFactTable;
+use crate::verify::CallableContext;
+use crate::{
+    AggregateShapeRef, BindingTarget, BlockId, BoundaryDecision, CallResult, CallableId, OpId,
+    Operand, OwnKind, PlaceId, PlaceOrigin, SemAggregateShape, SemBlock, SemFunction, SemModule,
+    SemOp, SemOpKind, SemTerminator, SemVariantShape, ValueDef, ValueId,
+};
+
+/// Lend every indexed element whose copy a body only reads.
+///
+/// The module must already pass [`crate::verify_module`], and the caller
+/// verifies it again after the last pass.
+pub fn lend_module_elements(module: &mut SemModule) {
+    let SemModule {
+        defs,
+        type_facts,
+        aggregate_shapes,
+        variant_shapes,
+        resources,
+        callables,
+        closures,
+        callable_specializations,
+        actors,
+        supervisors,
+        vtables,
+        offloads,
+        release_effects,
+        clone_impls,
+        functions,
+        ..
+    } = module;
+    let context = crate::verify::callable_context(
+        defs,
+        callables,
+        closures,
+        callable_specializations,
+        actors,
+        supervisors,
+        vtables,
+        offloads,
+        release_effects,
+    );
+    let mut pass = Pass {
+        defs,
+        facts: type_facts,
+        aggregates: aggregate_shapes,
+        variants: variant_shapes,
+        resources,
+        clone_impls,
+        context: &context,
+        silent: BTreeMap::new(),
+    };
+    for function in functions {
+        pass.lend(function);
+    }
+}
+
+struct Pass<'a> {
+    defs: &'a hew_types::DefTable,
+    facts: &'a TypeFactTable,
+    aggregates: &'a [SemAggregateShape],
+    variants: &'a [SemVariantShape],
+    resources: &'a BTreeMap<ResolvedTy, crate::ResourceRelease>,
+    clone_impls: &'a BTreeMap<ResolvedTy, CallableId>,
+    context: &'a CallableContext<'a>,
+    silent: BTreeMap<ResolvedTy, bool>,
+}
+
+impl Pass<'_> {
+    fn lend(&mut self, function: &mut SemFunction) {
+        let sites: Vec<BlockId> = function
+            .blocks
+            .iter()
+            .filter(|block| self.copies_silent_element(&block.terminator))
+            .map(|block| block.id)
+            .collect();
+        if sites.is_empty() {
+            return;
+        }
+        let mut proposed = function.clone();
+        let mut candidates = sites;
+        candidates.retain(|&site| self.propose(&mut proposed, site));
+        if candidates.is_empty() {
+            return;
+        }
+        if self.verifies(&proposed) {
+            *function = proposed;
+            return;
+        }
+        for site in candidates {
+            let mut proposed = function.clone();
+            if self.propose(&mut proposed, site) && self.verifies(&proposed) {
+                *function = proposed;
+            }
+        }
+    }
+
+    fn propose(&mut self, function: &mut SemFunction, site: BlockId) -> bool {
+        let Some(proposal) = Proposal::new(function, site) else {
+            return false;
+        };
+        // Releasing a temporary collection later must not be observable.
+        if !proposal
+            .delayed_releases
+            .iter()
+            .all(|ty| self.is_silent(ty))
+        {
+            return false;
+        }
+        proposal.apply(function, self.facts);
+        true
+    }
+
+    fn verifies(&self, function: &SemFunction) -> bool {
+        crate::verify::verify_body(
+            self.defs,
+            function,
+            self.context,
+            self.facts,
+            self.aggregates,
+            self.variants,
+            self.resources,
+        )
+    }
+
+    fn copies_silent_element(&mut self, terminator: &SemTerminator) -> bool {
+        let SemTerminator::RtCall {
+            family,
+            result: CallResult::Value(result),
+            ..
+        } = terminator
+        else {
+            return false;
+        };
+        lending_family(*family).is_some()
+            && result.own == OwnKind::Owned
+            && self.is_silent(&result.ty)
+    }
+
+    /// Whether a program cannot tell how many owners a value has or when one
+    /// is released: it reaches no shared handle, resource or authored copy.
+    fn is_silent(&mut self, ty: &ResolvedTy) -> bool {
+        if let Some(&known) = self.silent.get(ty) {
+            return known;
+        }
+        // A recursive type is silent when everything else it reaches is.
+        self.silent.insert(ty.clone(), true);
+        let silent = !self.clone_impls.contains_key(ty)
+            && !crate::is_actor_reference(ty)
+            && self
+                .facts
+                .get(&TypeInstanceKey(ty.clone()))
+                .is_some_and(|row| {
+                    matches!(
+                        row.class,
+                        hew_types::ValueClass::BitCopy | hew_types::ValueClass::CowValue
+                    )
+                })
+            && crate::derived_capability_components(ty, self.aggregates, self.variants)
+                .is_ok_and(|parts| parts.iter().all(|part| self.is_silent(part)));
+        if !silent {
+            // Answers found while this one was assumed may rest on it.
+            self.silent.retain(|_, answer| !*answer);
+        }
+        self.silent.insert(ty.clone(), silent);
+        silent
+    }
+}
+
+/// The lending form of a copying element read.
+fn lending_family(family: RuntimeCallFamily) -> Option<RuntimeCallFamily> {
+    match family {
+        RuntimeCallFamily::Vector(VecValueOp::Index) => {
+            Some(RuntimeCallFamily::Vector(VecValueOp::IndexBorrow))
+        }
+        RuntimeCallFamily::Array(ArrayValueOp::Index) => {
+            Some(RuntimeCallFamily::Array(ArrayValueOp::IndexBorrow))
+        }
+        _ => None,
+    }
+}
+
+/// One field selection below a local that will read through a loan.
+struct Selection {
+    shape: AggregateShapeRef,
+    field: u32,
+    ty: ResolvedTy,
+}
+
+/// A place whose contents are, or are part of, an element to lend.
+struct LentPlace {
+    owner: ValueId,
+    path: Vec<Selection>,
+}
+
+/// What the loan holds at one point of a path.
+#[derive(Clone, PartialEq, Default)]
+struct Held {
+    /// Element values, or payloads of one, still to be released.
+    open: BTreeSet<ValueId>,
+    /// Values a switch took apart, outermost first.
+    switched: Vec<ValueId>,
+    /// Releases of the collection put off until the loan ends.
+    delayed: Vec<SemOp>,
+}
+
+/// The rewrite of one element read and everything its copy reaches.
+struct Proposal {
+    site: BlockId,
+    /// The copy, and each payload a switch takes out of it.
+    lent: BTreeSet<ValueId>,
+    places: BTreeMap<PlaceId, LentPlace>,
+    /// Blocks on a path the loan covers, with their new operations.
+    blocks: BTreeMap<BlockId, Vec<SemOp>>,
+    delayed_releases: Vec<ResolvedTy>,
+    next_value: u32,
+    next_op: u32,
+}
+
+impl Proposal {
+    fn new(function: &SemFunction, site: BlockId) -> Option<Self> {
+        let block = block_named(function, site)?;
+        let SemTerminator::RtCall {
+            family,
+            args,
+            result: CallResult::Value(result),
+            normal,
+            ..
+        } = &block.terminator
+        else {
+            return None;
+        };
+        lending_family(*family)?;
+        let collection = args.first()?.operand.value;
+        if normal.args.len() != 1 || normal.args[0].value != result.id {
+            return None;
+        }
+        let [element] = block_named(function, normal.target)?.args.as_slice() else {
+            return None;
+        };
+        if element.own != OwnKind::Owned || predecessors(function, normal.target) != 1 {
+            return None;
+        }
+
+        let (next_value, next_op) = next_identities(function);
+        let mut proposal = Self {
+            site,
+            lent: BTreeSet::from([element.value]),
+            places: BTreeMap::new(),
+            blocks: BTreeMap::new(),
+            delayed_releases: Vec::new(),
+            next_value,
+            next_op,
+        };
+        let mut pending = vec![element.value];
+        let mut looks_inside = false;
+        while let Some(value) = pending.pop() {
+            looks_inside |= proposal.admit_uses(function, value, &mut pending)?;
+        }
+        if !looks_inside {
+            return None;
+        }
+        let owners = collection_owners(function, collection);
+        proposal.cover(function, normal.target, element.value, &owners)?;
+        Some(proposal)
+    }
+
+    /// Admit every use of `value`, or refuse the proposal. Returns whether one
+    /// of them does more than copy the whole value.
+    fn admit_uses(
+        &mut self,
+        function: &SemFunction,
+        value: ValueId,
+        pending: &mut Vec<ValueId>,
+    ) -> Option<bool> {
+        let mut looks_inside = false;
+        for block in &function.blocks {
+            for op in block.operations() {
+                let mut uses = 0;
+                op.visit_operands(|_, operand| uses += usize::from(operand.value == value));
+                if uses == 0 {
+                    continue;
+                }
+                match &op.kind {
+                    SemOpKind::DestroyValue { .. } | SemOpKind::CopyValue { .. } => {}
+                    SemOpKind::AggregateProjectCopy { .. }
+                    | SemOpKind::AggregateProjectBorrow { .. }
+                    | SemOpKind::VariantIs { .. }
+                    | SemOpKind::VariantProjectCopy { .. }
+                    | SemOpKind::VariantProjectBorrow { .. } => looks_inside = true,
+                    SemOpKind::StoreInit { place, .. } => {
+                        looks_inside |= self.admit_local(function, *place, value)?;
+                    }
+                    _ => return None,
+                }
+            }
+            let mut uses = 0;
+            block
+                .terminator
+                .visit_operands(|_, operand| uses += usize::from(operand.value == value));
+            if uses == 0 {
+                continue;
+            }
+            let mut reads = 0;
+            if let Some(op) = block.terminator.materialization() {
+                op.visit_operands(|_, operand| reads += usize::from(operand.value == value));
+            }
+            block.terminator.visit_boundary_operands(|_, operand| {
+                if operand.operand.value == value && operand.decision == BoundaryDecision::Borrow {
+                    reads += 1;
+                    looks_inside = true;
+                }
+            });
+            if let SemTerminator::SwitchVariant {
+                scrutinee, arms, ..
+            } = &block.terminator
+            {
+                if scrutinee.value == value {
+                    reads += 1;
+                    looks_inside = true;
+                    for arm in arms {
+                        if predecessors(function, arm.target.target) != 1 {
+                            return None;
+                        }
+                        for payload in &block_named(function, arm.target.target)?.args {
+                            if payload.own == OwnKind::Owned && self.lent.insert(payload.value) {
+                                pending.push(payload.value);
+                            }
+                        }
+                    }
+                }
+            }
+            if reads != uses {
+                return None;
+            }
+        }
+        Some(looks_inside)
+    }
+
+    /// Admit a local that only names the element, along with its fields.
+    fn admit_local(
+        &mut self,
+        function: &SemFunction,
+        local: PlaceId,
+        owner: ValueId,
+    ) -> Option<bool> {
+        let declared: BTreeMap<_, _> = function
+            .places
+            .iter()
+            .map(|place| (place.id, place))
+            .collect();
+        let selections = |place: PlaceId| {
+            let mut path = Vec::new();
+            let mut next = place;
+            loop {
+                let step = declared.get(&next)?;
+                match step.origin {
+                    PlaceOrigin::Local => {
+                        path.reverse();
+                        return (next == local).then_some(path);
+                    }
+                    PlaceOrigin::Aggregate {
+                        base: crate::PlaceBase::Place(base),
+                        shape,
+                        field,
+                    } => {
+                        path.push(Selection {
+                            shape,
+                            field,
+                            ty: step.ty.clone(),
+                        });
+                        next = base;
+                    }
+                    _ => return None,
+                }
+            }
+        };
+        // Only a plain local can turn into a name for the loan.
+        if function
+            .places
+            .iter()
+            .any(|place| place.id == local && place.origin != PlaceOrigin::Local)
+        {
+            return None;
+        }
+        let places: BTreeMap<_, _> = function
+            .places
+            .iter()
+            .filter_map(|place| {
+                selections(place.id).map(|path| (place.id, LentPlace { owner, path }))
+            })
+            .collect();
+        let mut stores = 0;
+        let mut looks_inside = false;
+        for op in function.blocks.iter().flat_map(SemBlock::operations) {
+            let mut named = None;
+            op.kind.visit_places(|place| {
+                if places.contains_key(&place) {
+                    named = Some(place);
+                }
+            });
+            let Some(named) = named else { continue };
+            match op.kind {
+                SemOpKind::StoreInit { place, .. } if place == local => stores += 1,
+                SemOpKind::AllocPlace { .. } | SemOpKind::EndLifetime { .. } if named == local => {}
+                SemOpKind::LoadCopy { .. } => looks_inside |= named != local,
+                SemOpKind::LoadBorrow { .. } => looks_inside = true,
+                _ => return None,
+            }
+        }
+        // A checked copy of a deep field ends the loans on the way down on
+        // both of its edges, so neither may be shared.
+        let shares_edge = function.blocks.iter().any(|block| match &block.terminator {
+            SemTerminator::Materialize {
+                operation,
+                normal,
+                failure,
+            } => {
+                matches!(operation.kind, SemOpKind::LoadCopy { place }
+                    if places.get(&place).is_some_and(|place| place.path.len() > 1))
+                    && [normal, failure]
+                        .iter()
+                        .any(|edge| predecessors(function, edge.target) != 1)
+            }
+            _ => false,
+        });
+        let names_field = function.bindings.iter().any(|binding| {
+            matches!(binding.target, BindingTarget::Place(place)
+                if place != local && places.contains_key(&place))
+        });
+        if stores != 1 || shares_edge || names_field {
+            return None;
+        }
+        self.places.extend(places);
+        Some(looks_inside)
+    }
+
+    /// Follow every path from the read to where the copy was released, and
+    /// end the loan there. The collection's own release waits for it.
+    fn cover(
+        &mut self,
+        function: &SemFunction,
+        entry: BlockId,
+        element: ValueId,
+        owners: &BTreeMap<ValueId, Option<ResolvedTy>>,
+    ) -> Option<()> {
+        let mut entered: BTreeMap<BlockId, Held> = BTreeMap::new();
+        let mut pending = vec![(
+            entry,
+            Held {
+                open: BTreeSet::from([element]),
+                ..Held::default()
+            },
+        )];
+        let mut ended_copies = 0;
+        while let Some((id, mut held)) = pending.pop() {
+            if let Some(known) = entered.get(&id) {
+                if *known != held {
+                    return None;
+                }
+                continue;
+            }
+            // Coming back to the read would start a second loan inside this one.
+            if id == self.site {
+                return None;
+            }
+            entered.insert(id, held.clone());
+            let block = block_named(function, id)?;
+            let mut ops = Vec::with_capacity(block.ops.len());
+            if held.open.is_empty() {
+                self.end_loan(&mut held, &mut ops);
+                ops.extend(block.ops.iter().cloned());
+                self.blocks.insert(id, ops);
+                continue;
+            }
+            let mut rest = block.ops.iter();
+            for op in rest.by_ref() {
+                let copy = self
+                    .released_copy(op)
+                    .filter(|value| held.open.contains(value));
+                if let Some(value) = copy {
+                    ended_copies += 1;
+                    held.open.remove(&value);
+                    ops.push(self.end_borrow(value));
+                    if held.open.is_empty() {
+                        self.end_loan(&mut held, &mut ops);
+                        break;
+                    }
+                    continue;
+                }
+                if let SemOpKind::EndBorrow { borrow: owner }
+                | SemOpKind::DestroyValue { value: owner } = &op.kind
+                {
+                    if let Some(released) = owners.get(&owner.value) {
+                        if matches!(op.kind, SemOpKind::DestroyValue { .. }) {
+                            self.delayed_releases.extend(released.clone());
+                        }
+                        held.delayed.push(op.clone());
+                        continue;
+                    }
+                }
+                ops.push(op.clone());
+            }
+            let ended = held.open.is_empty();
+            ops.extend(rest.cloned());
+            self.blocks.insert(id, ops);
+            if ended {
+                continue;
+            }
+            match &block.terminator {
+                SemTerminator::SwitchVariant {
+                    scrutinee, arms, ..
+                } if held.open.contains(&scrutinee.value) => {
+                    held.open.remove(&scrutinee.value);
+                    held.switched.push(scrutinee.value);
+                    for arm in arms {
+                        let mut arm_held = held.clone();
+                        arm_held.open.extend(
+                            block_named(function, arm.target.target)?
+                                .args
+                                .iter()
+                                .map(|arg| arg.value)
+                                .filter(|value| self.lent.contains(value)),
+                        );
+                        pending.push((arm.target.target, arm_held));
+                    }
+                }
+                terminator => {
+                    let before = pending.len();
+                    terminator.visit_successors(|edge| pending.push((edge.target, held.clone())));
+                    if pending.len() == before {
+                        return None;
+                    }
+                }
+            }
+        }
+        // A release off these paths belongs to a copy this proposal misread.
+        let all_copies = function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+            .filter(|op| self.released_copy(op).is_some())
+            .count();
+        (ended_copies == all_copies).then_some(())
+    }
+
+    /// The copy an operation releases, by value or through the local holding it.
+    fn released_copy(&self, op: &SemOp) -> Option<ValueId> {
+        match op.kind {
+            SemOpKind::DestroyValue { ref value } => {
+                self.lent.contains(&value.value).then_some(value.value)
+            }
+            SemOpKind::EndLifetime { place } => self.places.get(&place).map(|place| place.owner),
+            _ => None,
+        }
+    }
+
+    fn end_loan(&mut self, held: &mut Held, ops: &mut Vec<SemOp>) {
+        while let Some(value) = held.switched.pop() {
+            ops.push(self.end_borrow(value));
+        }
+        // Each path that ends the loan releases the collection for itself.
+        for mut release in held.delayed.drain(..) {
+            release.id = self.op();
+            ops.push(release);
+        }
+    }
+
+    fn end_borrow(&mut self, value: ValueId) -> SemOp {
+        SemOp {
+            id: self.op(),
+            results: Vec::new(),
+            kind: SemOpKind::EndBorrow {
+                borrow: Operand { value },
+            },
+            provenance: crate::Provenance::Synthesized,
+        }
+    }
+
+    fn op(&mut self) -> OpId {
+        let id = OpId(self.next_op);
+        self.next_op += 1;
+        id
+    }
+
+    fn apply(mut self, function: &mut SemFunction, facts: &TypeFactTable) {
+        let blocks = std::mem::take(&mut self.blocks);
+        let entries: BTreeSet<_> = self.lent.clone();
+        for (id, ops) in blocks {
+            if let Some(block) = function.blocks.get_mut(id.0 as usize) {
+                block.ops = ops;
+            }
+        }
+        let loan = |own: &mut OwnKind, ty: &ResolvedTy| {
+            if let Ok(lent) = OwnKind::of_loan_result(ty, facts) {
+                *own = lent;
+            }
+        };
+        for block in &mut function.blocks {
+            for arg in &mut block.args {
+                if entries.contains(&arg.value) {
+                    loan(&mut arg.own, &arg.ty);
+                }
+            }
+            match &mut block.terminator {
+                SemTerminator::RtCall {
+                    family,
+                    result: CallResult::Value(result),
+                    ..
+                } if block.id == self.site => {
+                    if let Some(lending) = lending_family(*family) {
+                        *family = lending;
+                        loan(&mut result.own, &result.ty);
+                    }
+                }
+                SemTerminator::SwitchVariant {
+                    scrutinee, arms, ..
+                } if entries.contains(&scrutinee.value) => {
+                    for field in arms.iter_mut().flat_map(|arm| &mut arm.fields) {
+                        loan(&mut field.own, &field.ty);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !self.places.is_empty() {
+            self.read_locals_through_loan(function);
+        }
+    }
+
+    /// Replace the locals that named the copy with reads of the loan. Places are
+    /// addressed by index, so the unused ones stay declared.
+    fn read_locals_through_loan(&mut self, function: &mut SemFunction) {
+        // Loans on the way down to a deep field, by the loan of that field.
+        let mut steps: BTreeMap<ValueId, Vec<ValueId>> = BTreeMap::new();
+        // A loan of the whole local is the element's own loan.
+        let mut renamed: BTreeMap<ValueId, ValueId> = BTreeMap::new();
+        // Loans a checked copy leaves for its successors to end.
+        let mut inherited: Vec<(BlockId, Vec<ValueId>)> = Vec::new();
+        for block in &mut function.blocks {
+            let mut ops = Vec::with_capacity(block.ops.len());
+            for mut op in std::mem::take(&mut block.ops) {
+                match op.kind {
+                    SemOpKind::AllocPlace { place } | SemOpKind::StoreInit { place, .. }
+                        if self.places.contains_key(&place) => {}
+                    SemOpKind::LoadBorrow { place } if self.places.contains_key(&place) => {
+                        let (base, last, down) = self.descend(place, &op, &mut ops);
+                        let result = op.results[0].id;
+                        if let Some((shape, field)) = last {
+                            op.kind = SemOpKind::AggregateProjectBorrow {
+                                shape,
+                                aggregate: base,
+                                field,
+                            };
+                            ops.push(op);
+                            steps.insert(result, down);
+                        } else {
+                            renamed.insert(result, base.value);
+                        }
+                    }
+                    SemOpKind::LoadCopy { place } if self.places.contains_key(&place) => {
+                        let (base, last, down) = self.descend(place, &op, &mut ops);
+                        op.kind = copy_of(base, last);
+                        ops.push(op);
+                        for &value in down.iter().rev() {
+                            ops.push(self.end_borrow(value));
+                        }
+                    }
+                    SemOpKind::EndBorrow { ref borrow } => {
+                        let ended = borrow.value;
+                        if renamed.contains_key(&ended) {
+                            continue;
+                        }
+                        ops.push(op);
+                        for &value in steps.get(&ended).into_iter().flatten().rev() {
+                            ops.push(self.end_borrow(value));
+                        }
+                    }
+                    _ => ops.push(op),
+                }
+            }
+            if let SemTerminator::Materialize {
+                operation,
+                normal,
+                failure,
+            } = &mut block.terminator
+            {
+                if let SemOpKind::LoadCopy { place } = operation.kind {
+                    if self.places.contains_key(&place) {
+                        let (base, last, down) = self.descend(place, operation, &mut ops);
+                        operation.kind = copy_of(base, last);
+                        inherited.push((normal.target, down.clone()));
+                        inherited.push((failure.target, down));
+                    }
+                }
+            }
+            block.ops = ops;
+        }
+        for (target, down) in inherited {
+            let ends: Vec<_> = down
+                .iter()
+                .rev()
+                .map(|&value| self.end_borrow(value))
+                .collect();
+            if let Some(block) = function.blocks.get_mut(target.0 as usize) {
+                block.ops.splice(0..0, ends);
+            }
+        }
+        for block in &mut function.blocks {
+            let rename = |_, operand: &mut Operand| {
+                if let Some(&value) = renamed.get(&operand.value) {
+                    operand.value = value;
+                }
+            };
+            for op in &mut block.ops {
+                op.visit_operands_mut(rename);
+            }
+            block.terminator.visit_operands_mut(rename);
+        }
+        for binding in &mut function.bindings {
+            match binding.target {
+                BindingTarget::Place(place) => {
+                    if let Some(place) = self.places.get(&place) {
+                        binding.target = BindingTarget::Value(place.owner);
+                    }
+                }
+                BindingTarget::Value(value) => {
+                    if let Some(&value) = renamed.get(&value) {
+                        binding.target = BindingTarget::Value(value);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Borrow down to the parent of a lent place's last field.
+    fn descend(
+        &mut self,
+        place: PlaceId,
+        reader: &SemOp,
+        ops: &mut Vec<SemOp>,
+    ) -> (Operand, Option<(AggregateShapeRef, u32)>, Vec<ValueId>) {
+        let (mut next_value, mut next_op) = (self.next_value, self.next_op);
+        let lent = &self.places[&place];
+        let mut base = lent.owner;
+        let mut down = Vec::new();
+        let Some((last, parents)) = lent.path.split_last() else {
+            return (Operand { value: base }, None, down);
+        };
+        for step in parents {
+            let value = ValueId(next_value);
+            ops.push(SemOp {
+                id: OpId(next_op),
+                results: vec![ValueDef {
+                    id: value,
+                    ty: step.ty.clone(),
+                    own: OwnKind::Guaranteed,
+                }],
+                kind: SemOpKind::AggregateProjectBorrow {
+                    shape: step.shape,
+                    aggregate: Operand { value: base },
+                    field: step.field,
+                },
+                provenance: reader.provenance.clone(),
+            });
+            next_value += 1;
+            next_op += 1;
+            down.push(value);
+            base = value;
+        }
+        let last = Some((last.shape, last.field));
+        (self.next_value, self.next_op) = (next_value, next_op);
+        (Operand { value: base }, last, down)
+    }
+}
+
+fn copy_of(base: Operand, field: Option<(AggregateShapeRef, u32)>) -> SemOpKind {
+    match field {
+        Some((shape, field)) => SemOpKind::AggregateProjectCopy {
+            shape,
+            aggregate: base,
+            field,
+        },
+        None => SemOpKind::CopyValue { source: base },
+    }
+}
+
+fn block_named(function: &SemFunction, id: BlockId) -> Option<&SemBlock> {
+    function
+        .blocks
+        .get(id.0 as usize)
+        .filter(|block| block.id == id)
+}
+
+fn predecessors(function: &SemFunction, target: BlockId) -> usize {
+    let mut count = 0;
+    for block in &function.blocks {
+        block
+            .terminator
+            .visit_successors(|edge| count += usize::from(edge.target == target));
+    }
+    count
+}
+
+/// The value a collection operand is read through and every value it is
+/// borrowed from, each with its type when the body owns it.
+fn collection_owners(
+    function: &SemFunction,
+    collection: ValueId,
+) -> BTreeMap<ValueId, Option<ResolvedTy>> {
+    let mut parents = BTreeMap::new();
+    let mut owned = BTreeMap::new();
+    for block in &function.blocks {
+        for op in block.operations() {
+            for result in &op.results {
+                if let Some(crate::PlaceBase::Value(parent)) = op.kind.borrow_parent() {
+                    parents.insert(result.id, parent);
+                }
+                if result.own == OwnKind::Owned {
+                    owned.insert(result.id, result.ty.clone());
+                }
+            }
+        }
+        for arg in block.args.iter().filter(|arg| arg.own == OwnKind::Owned) {
+            owned.insert(arg.value, arg.ty.clone());
+        }
+        let mut lends = |target: BlockId, parent: ValueId| {
+            for arg in block_named(function, target)
+                .into_iter()
+                .flat_map(|block| &block.args)
+                .filter(|arg| arg.own == OwnKind::Guaranteed)
+            {
+                parents.insert(arg.value, parent);
+            }
+        };
+        match &block.terminator {
+            SemTerminator::RtCall {
+                family,
+                args,
+                normal,
+                ..
+            } if matches!(
+                family.semantic_contract().map(|contract| contract.result),
+                Some(RuntimeResultEffect::Borrowed(_))
+            ) =>
+            {
+                if let Some(parent) = args.first() {
+                    lends(normal.target, parent.operand.value);
+                }
+            }
+            SemTerminator::SwitchVariant {
+                scrutinee, arms, ..
+            } => {
+                for arm in arms {
+                    lends(arm.target.target, scrutinee.value);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut owners = BTreeMap::new();
+    let mut next = Some(collection);
+    while let Some(value) = next {
+        if owners.insert(value, owned.get(&value).cloned()).is_some() {
+            break;
+        }
+        next = parents.get(&value).copied();
+    }
+    owners
+}
+
+/// The first value and operation identities the body does not use.
+fn next_identities(function: &SemFunction) -> (u32, u32) {
+    let mut value = 0;
+    let mut op = 0;
+    for param in &function.params {
+        value = value.max(param.value.0 + 1);
+    }
+    for block in &function.blocks {
+        for arg in &block.args {
+            value = value.max(arg.value.0 + 1);
+        }
+        for operation in block.operations() {
+            op = op.max(operation.id.0 + 1);
+            for result in &operation.results {
+                value = value.max(result.id.0 + 1);
+            }
+        }
+        block
+            .terminator
+            .visit_results(|result| value = value.max(result.id.0 + 1));
+        if let SemTerminator::Call { id, .. }
+        | SemTerminator::WireCodec { id, .. }
+        | SemTerminator::RtCall { id, .. }
+        | SemTerminator::ExternCall { id, .. }
+        | SemTerminator::ActorCall { id, .. }
+        | SemTerminator::ValueCall { id, .. }
+        | SemTerminator::IndirectCall { id, .. }
+        | SemTerminator::DynCall { id, .. }
+        | SemTerminator::CheckedBinary { id, .. }
+        | SemTerminator::SwitchVariant { id, .. } = &block.terminator
+        {
+            op = op.max(id.0 + 1);
+        }
+    }
+    (value, op)
+}

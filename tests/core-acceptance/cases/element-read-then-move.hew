@@ -1,0 +1,40 @@
+// An element read from a container stays valid when the container moves on.
+
+type Item {
+    name: string;
+    n: i64;
+}
+
+type Bag {
+    items: Vec<Item>;
+}
+
+fn f(x: Item, bag: Bag) -> i64 {
+    x.name.len() + bag.items.len() + x.n
+}
+
+fn g(consume x: Item, consume bag: Bag) -> i64 {
+    let b = bag;
+    x.name.len() + b.items.len() + x.n
+}
+
+fn h(bag: Bag) -> i64 {
+    let x = bag.items[0];
+    f(x, bag)
+}
+
+fn k(consume bag: Bag) -> i64 {
+    let x = bag.items[0];
+    g(x, bag)
+}
+
+fn main() {
+    let bag = Bag { items: [Item { name: "ab".repeat(2), n: 3 }] };
+    println(h(bag));
+    let x = bag.items[0];
+    println(f(x, bag));
+    let b2 = Bag { items: [Item { name: "ab".repeat(3), n: 3 }] };
+    let y = b2.items[0];
+    println(g(y, b2));
+    println(k(Bag { items: [Item { name: "ab".repeat(3), n: 4 }] }));
+}

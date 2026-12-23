@@ -1,0 +1,151 @@
+use hew_hir::{lower_program_host_target, ResolutionCtx};
+use hew_sir::{lower_module, SemBlock, SemOpKind, SemTerminator, VerifiedModule};
+use hew_types::{module_registry::ModuleRegistry, Checker, RuntimeCallFamily, VecValueOp};
+
+const ROW: &str = "type Row { id: i64; name: string; tags: Vec<string>; }
+    fn rows() -> Vec<Row> { [Row { id: 1, name: \"a\".to_upper(), tags: [] }] }\n";
+
+/// The copying and lending element reads left in `name` after optimization.
+fn element_reads(source: &str, name: &str) -> (usize, usize) {
+    let module = optimized(source);
+    let mut reads = (0, 0);
+    for block in blocks(&module, name) {
+        if let SemTerminator::RtCall {
+            family: RuntimeCallFamily::Vector(op),
+            ..
+        } = &block.terminator
+        {
+            match op {
+                VecValueOp::Index => reads.0 += 1,
+                VecValueOp::IndexBorrow => reads.1 += 1,
+                _ => {}
+            }
+        }
+    }
+    reads
+}
+
+fn blocks<'a>(module: &'a VerifiedModule, name: &str) -> &'a [SemBlock] {
+    let suffix = format!("_{name}");
+    let functions = &module.lowered().module.functions;
+    let function = functions
+        .iter()
+        .find(|function| function.name == name || function.name.ends_with(&suffix));
+    &function.expect("lowered function").blocks
+}
+
+fn optimized(source: &str) -> VerifiedModule {
+    let parsed = hew_parser::parse(source);
+    assert!(parsed.errors.is_empty(), "{:#?}", parsed.errors);
+    let mut checker = Checker::new(ModuleRegistry::new(Vec::new()));
+    let facts = checker.check_program(&parsed.program);
+    assert!(facts.errors.is_empty(), "{:#?}", facts.errors);
+    let hir = lower_program_host_target(&parsed.program, &facts, &ResolutionCtx);
+    assert!(hir.diagnostics.is_empty(), "{:#?}", hir.diagnostics);
+    VerifiedModule::new(lower_module(&hir.module, &facts))
+        .expect("lowered module verifies")
+        .optimize()
+        .expect("optimized module verifies")
+}
+
+#[test]
+fn an_element_read_that_the_collection_outlives_is_lent() {
+    let source = format!(
+        "{ROW}
+        fn whole(rows: Vec<Row>, at: i64) -> i64 {{
+            let row = rows[at];
+            row.id + row.name.len() + row.tags.len()
+        }}
+        fn field(rows: Vec<Row>, at: i64) -> string {{ rows[at].name }}
+        fn main() {{ let all = rows(); println(whole(all, 0)); println(field(all, 0)); }}"
+    );
+    assert_eq!(element_reads(&source, "whole"), (0, 1));
+    assert_eq!(element_reads(&source, "field"), (0, 1));
+}
+
+#[test]
+fn an_element_that_leaves_or_outlives_its_collection_is_copied() {
+    let source = format!(
+        "{ROW}
+        fn returned(rows: Vec<Row>) -> Row {{ rows[0] }}
+        fn overwritten() -> i64 {{
+            var names = [\"a\".to_upper(), \"bc\".to_upper()];
+            let first = names[1];
+            names[1] = \"def\".to_upper();
+            first.len()
+        }}
+        fn main() {{ println(returned(rows()).id); println(overwritten()); }}"
+    );
+    assert_eq!(element_reads(&source, "returned"), (1, 0));
+    assert_eq!(element_reads(&source, "overwritten"), (1, 0));
+}
+
+#[test]
+fn a_refused_read_does_not_stop_the_others() {
+    let source = "fn mixed() -> i64 {
+        var names = [\"a\".to_upper(), \"bc\".to_upper()];
+        let first = names[0].len();
+        let kept = names[1];
+        names[1] = \"def\".to_upper();
+        first + kept.len()
+    }
+    fn main() { println(mixed()); }";
+    assert_eq!(element_reads(source, "mixed"), (1, 1));
+}
+
+#[test]
+fn elements_whose_owners_can_be_counted_are_copied() {
+    let source = "type Shared { count: Rc<i64>; name: string; }
+        fn read(rows: Vec<Shared>) -> i64 { let row = rows[0]; row.name.len() }
+        fn main() { println(read([Shared { count: Rc.new(1), name: \"a\".to_upper() }])); }";
+    assert_eq!(element_reads(source, "read"), (1, 0));
+}
+
+#[test]
+fn a_temporary_collection_is_released_after_the_loan() {
+    let source = "fn names() -> Vec<string> { [\"a\".to_upper()] }
+        fn read() -> i64 { names()[0].len() }
+        fn main() { println(read()); }";
+    assert_eq!(element_reads(source, "read"), (0, 1));
+    let module = optimized(source);
+    for block in blocks(&module, "read") {
+        let position =
+            |wanted: fn(&SemOpKind) -> bool| block.ops.iter().position(|op| wanted(&op.kind));
+        let loan = position(|op| matches!(op, SemOpKind::EndBorrow { .. }));
+        let owner = position(|op| matches!(op, SemOpKind::DestroyValue { .. }));
+        if let (Some(loan), Some(owner)) = (loan, owner) {
+            assert!(loan < owner, "{block:#?}");
+        }
+    }
+}
+
+#[test]
+fn a_loop_over_a_kept_vector_lends_its_elements() {
+    let source = format!(
+        "{ROW}
+        type Table {{ rows: Vec<Row>; }}
+        fn read(table: Table) -> i64 {{
+            var total = 0;
+            for row in table.rows {{ total += row.name.len(); }}
+            total
+        }}
+        fn kept(table: Table) -> Vec<Row> {{
+            var out: Vec<Row> = Vec.new();
+            for row in table.rows {{ out.push(row); }}
+            out
+        }}
+        fn whole(rows: Vec<Row>) -> i64 {{
+            var total = 0;
+            for row in rows {{ total += row.id; }}
+            total
+        }}
+        fn main() {{
+            let table = Table {{ rows: rows() }};
+            println(read(table) + kept(table).len() + whole(rows()));
+        }}"
+    );
+    assert_eq!(element_reads(&source, "read"), (0, 1));
+    assert_eq!(element_reads(&source, "kept"), (1, 0));
+    // The caller may hand the whole vector over, so this one moves elements out.
+    assert_eq!(element_reads(&source, "whole"), (0, 0));
+}

@@ -390,7 +390,7 @@ fn main() {
     let arr2 = arr;
     let nums: [i64; 3] = [1, 2, 3];
     let nums2 = nums;
-    println(arr[0]);
+    println([arr[0]].len());
     println(arr2[1]);
     println(m[\"a\"]);
     let s1 = \"x\";

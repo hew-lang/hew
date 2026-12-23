@@ -1938,8 +1938,19 @@ fn host_case(
     case: &Case,
     level: &str,
 ) -> Result<serde_json::Value> {
-    let module = out.join(format!("{}-O{level}.wasm", case.id));
-    let built = Command::new(hew)
+    let name = format!("{}-O{level}.wasm", case.id);
+    let module = out.join(&name);
+    // Node looks up modules by name. A failed rebuild must leave neither
+    // the previous result nor a partial linker output at that path.
+    if let Err(error) = fs::remove_file(&module) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("remove {}: {error}", module.display()));
+        }
+    }
+    let staging = tempfile::tempdir_in(out).map_err(|e| format!("stage {name}: {e}"))?;
+    let staged = staging.path().join(&name);
+    let mut command = Command::new(hew);
+    command
         .arg("build")
         .arg(case_source(root, case))
         .args([
@@ -1950,9 +1961,13 @@ fn host_case(
             "--link=dynamic",
             "-o",
         ])
-        .arg(&module)
-        .output()
-        .map_err(|e| format!("run {}: {e}", hew.display()))?;
+        .arg(&staged);
+    let built = hew_testutil::run_command_bounded(
+        &mut command,
+        format!("build {} O{level}", case.id),
+        hew_testutil::DEFAULT_COMPILE_TIMEOUT,
+    )
+    .map_err(|e| e.to_string())?;
     if !built.status.success() {
         return Err(format!(
             "{} O{level}: build failed\n{}",
@@ -1974,11 +1989,7 @@ fn host_case(
     for (key, value) in &case.env {
         env.insert(key.clone(), value.clone().into());
     }
-    let name = module
-        .file_name()
-        .expect("module file name")
-        .to_string_lossy();
-    let mut args = vec![serde_json::Value::from(name.as_ref())];
+    let mut args = vec![serde_json::Value::from(name.as_str())];
     args.extend(
         case.argv
             .iter()
@@ -2009,6 +2020,7 @@ fn host_case(
         }
         entry["files"] = files.into();
     }
+    fs::rename(staged, &module).map_err(|e| format!("publish {name}: {e}"))?;
     Ok(entry)
 }
 

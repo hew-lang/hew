@@ -1153,8 +1153,10 @@ fn assert_wasi_shard(shard: usize, shards: usize, level: &str, engine: WasiEngin
         // Keep the test-private path and guest argv[0] identical to a local build.
         if let (WasiEngine::Host, Some(dir)) = (engine, std::env::var_os("HEW_WASM_HOST_CASES")) {
             let module = PathBuf::from(dir).join(format!("{}-O{level}.wasm", case.id));
-            fs::copy(&module, &binary)
-                .unwrap_or_else(|error| panic!("copy {}: {error}", module.display()));
+            if let Err(error) = fs::copy(&module, &binary) {
+                failures.push(format!("{label}: copy {}: {error}", module.display()));
+                continue;
+            }
         } else {
             let mut build = support::hew_command();
             build.current_dir(repo_root()).args([

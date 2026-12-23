@@ -2,7 +2,7 @@
 
 use std::io::{ErrorKind, Read};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -834,6 +834,34 @@ impl BuildInterrupts {
 impl Drop for BuildInterrupts {
     fn drop(&mut self) {
         self.finish();
+    }
+}
+
+/// A program that `hew observe` starts and follows. Dropping it kills its
+/// process tree.
+pub(crate) struct ObservedChild(BoundedChild);
+
+impl ObservedChild {
+    /// Start `command` in its own process group, off the terminal that the
+    /// observer draws on.
+    pub(crate) fn spawn(command: &mut Command) -> Result<Self, String> {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        spawn_test_child(command, false, false).map(Self)
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.0.child.id()
+    }
+
+    pub(crate) fn take_output(&mut self) -> Option<(ChildStdout, ChildStderr)> {
+        self.0.child.stdout.take().zip(self.0.child.stderr.take())
+    }
+
+    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        self.0.child.try_wait()
     }
 }
 

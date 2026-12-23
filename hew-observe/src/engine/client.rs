@@ -16,9 +16,9 @@ use std::time::Duration;
 pub use hew_observe_protocol::OBSERVE_SCHEMA_VERSION;
 use hew_observe_protocol::{decode_envelope, DecodeError};
 pub use hew_observe_protocol::{
-    ActorIdentity, ActorInfo, ClusterMember, ConnectionInfo, CrashEntry, HistoryEntry, Metrics,
-    RouteEntry, RoutingSnapshot, SupervisorRow, TraceBatch, TraceEvent, TraceStreamMismatch,
-    TraceSubject,
+    ActorActivity, ActorIdentity, ActorInfo, ActorOrigin, ClusterMember, ConnectionInfo,
+    CrashEntry, HistoryEntry, Metrics, RouteEntry, RoutingSnapshot, SupervisorRow, TraceBatch,
+    TraceEvent, TraceStreamMismatch, TraceSubject,
 };
 
 /// Relationship between a fetched trace page and the client's previous page.
@@ -366,6 +366,10 @@ pub struct ProfilerClient {
 
 impl ProfilerClient {
     /// Create a client that connects over TCP.
+    ///
+    /// # Errors
+    ///
+    /// When `address` is not a host and port, or a client cannot be built.
     pub fn new_tcp(address: &str) -> Result<Self, ClientError> {
         let base = if address.contains("://") {
             address.to_owned()
@@ -397,6 +401,7 @@ impl ProfilerClient {
 
     /// Create a client that connects over a unix domain socket.
     #[cfg(unix)]
+    #[must_use]
     pub fn new_unix(socket_path: &Path) -> Self {
         Self {
             transport: Transport::Unix {
@@ -796,18 +801,17 @@ pub struct ClusterClient {
 }
 
 #[derive(Debug)]
-#[expect(
-    dead_code,
-    reason = "Fields used for future multi-node display features"
-)]
 pub struct NodeClient {
     pub client: ProfilerClient,
     pub addr: String,
-    pub node_id: Option<u16>,
 }
 
 impl ClusterClient {
     /// Create a cluster client from TCP addresses.
+    ///
+    /// # Errors
+    ///
+    /// When any address is refused by [`ProfilerClient::new_tcp`].
     pub fn new(addrs: &[String]) -> Result<Self, ClientError> {
         let nodes = addrs
             .iter()
@@ -815,7 +819,6 @@ impl ClusterClient {
                 Ok(NodeClient {
                     client: ProfilerClient::new_tcp(addr)?,
                     addr: addr.clone(),
-                    node_id: None,
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -824,13 +827,13 @@ impl ClusterClient {
 
     /// Create a cluster client from unix domain sockets.
     #[cfg(unix)]
+    #[must_use]
     pub fn from_unix_nodes(targets: &[(PathBuf, String)]) -> Self {
         let nodes = targets
             .iter()
             .map(|(socket_path, label)| NodeClient {
                 client: ProfilerClient::new_unix(socket_path),
                 addr: label.clone(),
-                node_id: None,
             })
             .collect();
         Self { nodes }
@@ -838,15 +841,16 @@ impl ClusterClient {
 
     /// Create a cluster client from a single unix domain socket.
     #[cfg(unix)]
+    #[must_use]
     pub fn from_unix(socket_path: &Path, label: &str) -> Self {
         let nodes = vec![NodeClient {
             client: ProfilerClient::new_unix(socket_path),
             addr: label.to_owned(),
-            node_id: None,
         }];
         Self { nodes }
     }
 
+    #[must_use]
     pub fn status(&self) -> ConnectionStatus {
         if self
             .nodes
@@ -1874,7 +1878,7 @@ mod tests {
     /// with the `event_type` field populated (wire-contract-test-presence).
     #[test]
     fn channel_event_types_deserialise_with_populated_fields() {
-        for et in crate::events::CURRENT_TRACE_EVENT_METADATA
+        for et in crate::engine::events::CURRENT_TRACE_EVENT_METADATA
             .iter()
             .filter(|meta| meta.is_actionable())
             .map(|meta| meta.name)
@@ -1902,7 +1906,7 @@ mod tests {
     /// Channel lifecycle events are actionable (visible in the trace UI).
     #[test]
     fn channel_event_types_are_actionable() {
-        for et in crate::events::CURRENT_TRACE_EVENT_METADATA
+        for et in crate::engine::events::CURRENT_TRACE_EVENT_METADATA
             .iter()
             .filter(|meta| meta.is_actionable())
             .map(|meta| meta.name)

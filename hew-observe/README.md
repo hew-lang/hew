@@ -1,74 +1,52 @@
 # hew-observe
 
-TUI dashboard for debugging Hew actor systems in real time.
+Terminal observer for running Hew programs, and the engine behind it.
 
-Connects to a running Hew program's built-in profiler endpoint and displays:
+`hew_observe::engine` reads a program's profiler endpoint and joins actors,
+supervisors, crashes, waits and trace events into one `System`. It has no
+terminal code. The terminal interface draws that state.
 
-- Live actor count and message throughput
-- Per-actor mailbox depth and processing latency
-- Actor group hierarchy and supervisor trees
-- Memory allocation stats
+## Views
 
-## Screens
+![Actors view](docs/screenshots/actors.png)
 
-The observer organizes its views into seven tabs. Switch with `Tab` / `Shift+Tab`
-or the number keys `1`–`7`.
+| Key | View | Rows | Columns |
+| --- | --- | --- | --- |
+| `1` | Actors | supervision tree, or a flat list when sorted | state, handler, time in the turn, what the turn waits for, queue and its recent history, messages/s, mean turn, crashes |
+| `2` | Waits | wait cycles, then each actor that others wait for with its waiters under it | state, handler, time in the turn, what it waits for, actors behind it |
+| `3` | Events | trace events, newest first; `g` groups them by sender, receiver and handler | time, kind, from, to, handler |
+| `4` | Node | cluster members and connections, then every runtime series | value |
 
-### 1. Overview — system health at a glance
+`Enter` opens a row in place: mailbox limits and losses, turn totals, the chain
+of waits, the actors waiting for it, crashes with their source positions, and
+its latest events.
 
-![Overview tab](docs/screenshots/observer-tab1-overview.png)
+| Key | Action |
+| --- | --- |
+| `↑` `↓` `PgUp` `PgDn` `Home` `End` | move |
+| `Enter` `→` `←` | open or close a row |
+| `e` | events of the selected actor |
+| `s` | change the sort |
+| `/` | filter actors |
+| `Space` | freeze and resume |
+| `[` `]` | previous or next process |
+| `r` | read now |
+| `?` | keys |
+| `q` | quit |
 
-Top-level counters: actor count, messages processed, mailbox pressure, memory
-use, and uptime. Start here to sanity-check that a program is alive and
-making progress.
+When the program ends, its last state stays on screen.
 
-### 2. Actors — per-actor detail
+A program that the observer started has a fifth view, `5` Output, with its
+standard output and error. The header shows its exit status, and an open crash
+shows the source around it. Quitting ends the program.
 
-![Actors tab](docs/screenshots/observer-tab2-actors.png)
+A program writes its last state to the file that `HEW_OBSERVE_RECORD` names,
+with its actors as they were before the end stopped or cancelled them:
 
-One row per actor: mailbox depth, processed-message count, and recent
-processing latency. Sort and scroll to find hot spots or stuck actors.
-
-### 3. Supervisors — supervision tree
-
-![Supervisors tab](docs/screenshots/observer-tab3-supervisors.png)
-
-Actor group hierarchy and supervisor trees. Shows restart counts and the
-parent-child relationships that define failure handling.
-Select a role to inspect its current actor incarnation and mailbox counters.
-Press Enter to focus that actor's events. These are read-only actions.
-
-### 4. Crashes — failure log
-
-![Crashes tab](docs/screenshots/observer-tab4-crashes.png)
-
-Rolling log of actor crashes with the failing actor, its supervisor's
-restart decision, and the surrounding context.
-
-### 5. Cluster — node view
-
-![Cluster tab](docs/screenshots/observer-tab5-cluster.png)
-
-Multi-node view for clustered deployments: per-node connection state,
-message flow across nodes, and distributed actor placement.
-The node metrics panel shows authenticated peers, routes, gossip, pending asks,
-membership states and registered names from the runtime's observe registry.
-
-### 6. Messages — message flow
-
-![Messages tab](docs/screenshots/observer-tab6-messages.png)
-
-Live trace events grouped by the actor identity recorded on each event. Events
-carry nullable subject, source, and destination fields; unknown attribution is
-shown as unknown rather than inferred.
-
-### 7. Timeline — temporal view
-
-![Timeline tab](docs/screenshots/observer-tab7-timeline.png)
-
-Time-ordered trace of scheduler and mailbox events within the runtime's bounded
-retention window. Each viewer advances its own cursor, so multiple viewers can
-read the same retained events independently.
+```sh
+HEW_OBSERVE_RECORD=last.json ./myapp
+hew observe last.json
+```
 
 ## Protocol contract
 
@@ -86,6 +64,10 @@ make observe-protocol-check
 ## Usage
 
 ```sh
+# Build a program, start it and follow it past its end
+hew observe myapp.hew
+hew observe myapp.hew -- --port 8080
+
 # Start your Hew program with profiling enabled (auto unix-socket discovery)
 hew run myapp.hew --profile
 
@@ -106,10 +88,8 @@ hew observe --pid 12345
 hew observe --pid 12345 --pid 23456
 ```
 
-Repeat `--pid` (or use `--pid 12345,23456`) to monitor several processes.
-The status bar shows the connected process count. Press `[` and `]` to switch
-the active process for the overview, actors, supervisors, and crashes; message
-and timeline events are collected from all selected processes.
+Repeat `--pid` (or use `--pid 12345,23456`) to watch several processes, and
+press `[` and `]` to switch between them.
 
 You can also run an already-compiled binary directly without `hew run`:
 
@@ -140,11 +120,8 @@ alive) are pruned automatically on the next scan.
 
 **No profiler discovered at startup?**
 
-The observer starts in _waiting mode_ and displays an informative splash
-screen. It rescans the discovery directory every **3 seconds** and will
-auto-connect as soon as a profiler appears — no restart required. The
-status bar shows `[WAITING]` and the connection indicator shows
-`◌ Waiting for profiler…` while scanning.
+The observer waits, scans the discovery directory every **3 seconds**, and
+connects when a profiler appears.
 
 Run `hew observe --list` to check what is currently visible.
 

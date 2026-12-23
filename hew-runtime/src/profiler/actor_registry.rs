@@ -6,6 +6,8 @@ use crate::actor::HewActor;
 use crate::internal::types::HewActorState;
 use crate::lifetime::live_actors;
 use crate::mailbox::HewMailbox;
+use crate::program_end::{self, Activity, RunningTurn};
+use crate::turn_wait::Wait;
 
 /// Count live actors currently in a specific scheduler state.
 #[must_use]
@@ -127,6 +129,76 @@ pub struct ActorSnapshot {
     pub mailbox_hwm: i64,
     pub identity: Option<hew_observe_protocol::ActorIdentity>,
     pub mailbox: Option<hew_observe_protocol::MailboxStats>,
+    pub activity: Option<hew_observe_protocol::ActorActivity>,
+}
+
+/// What `actor`'s turn is doing, for a reader that lists every actor.
+fn activity(
+    actor: &HewActor,
+    running: &[RunningTurn],
+) -> Option<hew_observe_protocol::ActorActivity> {
+    let waiting_for = || {
+        let targets = actor.turn().waiting_for();
+        targets
+            .into_iter()
+            .filter_map(live_actors::pin_incarnation)
+            .map(|pin| actor_identity(pin.actor()))
+            .collect()
+    };
+    let Some(activity) = program_end::turn_activity(actor, Some(running), |_| true) else {
+        // The turn has ended, but a reader still holds an item of its stream
+        // and no other handler can start.
+        return actor.turn().stream_release.is_pending().then(|| {
+            hew_observe_protocol::ActorActivity {
+                kind: "waiting".to_owned(),
+                handler: None,
+                wait: Some("stream".to_owned()),
+                wakes_in_ns: None,
+                elapsed_ns: None,
+                waiting_for: waiting_for(),
+            }
+        });
+    };
+    let (kind, wait) = match &activity {
+        Activity::Running(_) => ("running", None),
+        Activity::Runnable => ("runnable", None),
+        Activity::Suspended(wait) => ("waiting", *wait),
+        Activity::Stopping => ("stopping", None),
+    };
+    Some(hew_observe_protocol::ActorActivity {
+        kind: kind.to_owned(),
+        handler: program_end::turn_handler(actor, &activity, running),
+        wait: wait.map(|wait| wait.name().to_owned()),
+        wakes_in_ns: match wait {
+            Some(Wait::Sleep { left }) => Some(u64::try_from(left.as_nanos()).unwrap_or(u64::MAX)),
+            _ => None,
+        },
+        elapsed_ns: actor
+            .turn()
+            .began_ns()
+            .map(|began| crate::clock::runtime_now_ns().saturating_sub(began)),
+        waiting_for: if kind == "waiting" {
+            waiting_for()
+        } else {
+            Vec::new()
+        },
+    })
+}
+
+/// The scheduler keeps a turn that waits inside an ordinary function on its
+/// stack and calls it running; a reader needs to see that it is not.
+fn observed_state(
+    raw: i32,
+    activity: Option<&hew_observe_protocol::ActorActivity>,
+) -> &'static str {
+    if raw == HewActorState::Running as i32 {
+        match activity.map(|activity| activity.kind.as_str()) {
+            Some("waiting") => return "suspended",
+            Some("runnable") => return "runnable",
+            _ => {}
+        }
+    }
+    state_name(raw)
 }
 
 fn state_name(state_int: i32) -> &'static str {
@@ -157,6 +229,7 @@ fn state_name(state_int: i32) -> &'static str {
 #[must_use]
 pub fn snapshot_all() -> Vec<ActorSnapshot> {
     let actors = live_actors::snapshot_live_incarnations();
+    let running = crate::platform::executor::running_turns();
     let mut result = Vec::with_capacity(actors.len());
     for incarnation in actors {
         let Some(pin) = live_actors::pin_incarnation(incarnation) else {
@@ -164,6 +237,8 @@ pub fn snapshot_all() -> Vec<ActorSnapshot> {
         };
         let actor = pin.actor();
         let mb = mailbox(actor);
+        let raw_state = actor.actor_state.load(Ordering::Acquire);
+        let activity = activity(actor, &running);
         let identity = actor_identity(actor);
         let actor_type = identity
             .actor_type
@@ -173,13 +248,14 @@ pub fn snapshot_all() -> Vec<ActorSnapshot> {
         result.push(ActorSnapshot {
             id: actor.id,
             actor_type,
-            state: state_name(actor.actor_state.load(Ordering::Relaxed)),
+            state: observed_state(raw_state, activity.as_ref()),
             messages_processed: actor.prof_messages_processed.load(Ordering::Relaxed),
             processing_time_ns: actor.prof_processing_time_ns.load(Ordering::Relaxed),
             mailbox_depth: mb.map_or(0, |mb| mb.count.load(Ordering::Relaxed)),
             mailbox_hwm: mb.map_or(0, |mb| mb.high_water_mark.load(Ordering::Relaxed)),
             identity: Some(identity),
             mailbox: mb.map(HewMailbox::stats),
+            activity,
         });
     }
     result.sort_unstable_by_key(|actor| actor.id);

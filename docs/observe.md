@@ -268,10 +268,10 @@ not a discarded message. System-lane signals and unpublished blocked senders
 are excluded. The actor API also reports capacity, policy and the mailbox
 loss counters beside depth and the high-water mark.
 
-The Supervisors tab supports read-only drill-down. Select a declared role to
-inspect its current incarnation, strategy, lifetime restart count and mailbox;
-press Enter in the TUI to focus that actor's events. The desktop app also
-offers **View supervisor decisions** for the role's owning supervisor.
+`hew observe` lists actors under their supervisors. Press Enter on a row for
+its mailbox, restarts, waits, crashes and latest events, and `e` for all of its
+events. The desktop app also offers **View supervisor decisions** for the
+role's owning supervisor.
 Selection uses producer and incarnation identities, not display labels.
 Older v1 producers remain readable and explicitly show unavailable details.
 The additive HTTP `runtime_series` list uses the same `std.observe` catalogue
@@ -370,7 +370,7 @@ The key endpoints for observe users are:
 | Endpoint | Format | Use for |
 | --- | --- | --- |
 | `GET /api/observe/scrape` | plain text | Full observe registry in scrape format, including hot counters and labelled actor attribution. |
-| `GET /api/actors` | JSON envelope | Per-actor rows: `id`, `pid`, `actor_type`, `state`, `msgs`, `time_ns`, `mbox_depth`, `mbox_hwm`. |
+| `GET /api/actors` | JSON envelope | Per-actor rows: `id`, `pid`, `actor_type`, `state`, `msgs`, `time_ns`, `mbox_depth`, `mbox_hwm`, `activity`. |
 | `GET /api/metrics` | JSON envelope | Current profiler metrics: timestamp, task/message counters, active workers, allocator stats, and TCP counters. |
 | `GET /api/metrics/history` | JSON envelope | Five-minute, one-sample-per-second profiler ring buffer with abbreviated keys. |
 | `GET /api/memory` | JSON envelope | Current allocator stats. |
@@ -382,6 +382,17 @@ The key endpoints for observe users are:
 | `GET /api/crashes` | JSON envelope | Recent actor crash records and resolved trap kinds. |
 | `GET /debug/pprof/heap` | gzip protobuf | pprof-compatible heap profile. |
 | `GET /debug/pprof/profile` | text | Flat profile text. |
+
+While an actor has a turn, its `activity` says what the turn is doing:
+
+| Field | Value |
+| --- | --- |
+| `kind` | `running`, `runnable`, `waiting` or `stopping` |
+| `handler` | The `Type.handler` of a running or waiting turn |
+| `wait` | `reply`, `stream`, `io`, `task` or `sleep` |
+| `wakes_in_ns` | Time left in a sleep |
+| `elapsed_ns` | Time since the turn began its message, waits included |
+| `waiting_for` | Identities of the actors the turn and its tasks wait for |
 
 JSON endpoints are wrapped as:
 
@@ -431,9 +442,12 @@ causality or destinations from timestamp proximity. Producer overwrite and
 sampling counters describe source-side loss. Consumer storage or transport
 loss must be tracked separately by the consumer.
 
-For the terminal UI, attach to the running profiler:
+For the terminal UI, let it build and start the program, or attach to a running
+profiler:
 
 ```sh
+hew observe app.hew
+hew observe app.hew -- --port 8080
 hew observe --list
 hew observe --pid 12345
 hew observe --pid 12345 --pid 23456
@@ -444,8 +458,27 @@ hew observe --addr https://profiler.example.com
 TCP endpoints use the system proxy settings. Set `NO_PROXY` to bypass the proxy for a particular host. HTTPS verifies the certificate of the profiler or its reverse proxy against the platform trust store.
 
 Repeat `--pid` (or use comma-separated PIDs) to watch several processes in one
-observer. Use `[` and `]` to switch the active process in the per-process views;
-the messages and timeline views include events from all selected processes.
+observer, and `[` and `]` to switch between them.
+
+The observer has four views: `1` actors in their supervision tree, `2` waits
+(cycles first, then who waits for whom), `3` trace events (`g` groups them by
+sender, receiver and handler), and `4` cluster state and every runtime series.
+`Enter` opens a row in place and `?` lists the keys. The last state stays on
+screen after the program ends. A program that the observer started has its
+output in view `5`, its exit status in the header and the source around each
+crash, and quitting the observer ends it.
+
+### Recording how a program ended
+
+`HEW_OBSERVE_RECORD=<file>` makes a program write its last state to `<file>` in
+the v1 envelope: actors, supervisors, crashes, the latest 4,096 trace events,
+metrics and cluster state (`Recording` in the contract). The actors are read
+before a stop, a stall recovery or a shutdown deadline touches them, so the
+file shows what each one was waiting for. `hew observe <file>.json` opens it.
+
+A recording turns on tracing and the hot tier, as `HEW_PPROF` does, and needs
+no listener. A program that starts no actor runtime writes none, and neither
+does one that a signal kills outright. WASI programs do not support it.
 
 `hew observe` is included in the `hew` CLI.
 

@@ -264,6 +264,7 @@ const RULES: &[Rule] = &[
     rule(".github/workflows/formal-", &[], Tests::None),
     rule(".github/workflows/freebsd.yml", &[], Tests::None),
     rule(".github/workflows/nightly-", &[], Tests::None),
+    rule(".github/workflows/observe-desktop-mac.yml", &[], Tests::None),
 ];
 
 /// The tests to run for one change.

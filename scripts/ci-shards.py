@@ -11,6 +11,7 @@ logs from HEW_ACCEPTANCE_TIMINGS=1 runs covering run, check and reject.
 
 import argparse
 import json
+import math
 import re
 import sys
 import zipfile
@@ -22,6 +23,9 @@ from statistics import median
 WEIGHTS = Path(__file__).with_name("ci-shards.json")
 WASI = "hew-cli::wasi_run_e2e"
 LSP = "hew-cli::lsp_protocol"
+# Each nextest runner spends about two minutes on setup.
+SHARD_SECONDS = 480
+MAX_SHARDS = 8
 PASS = re.compile(r"PASS\s+\[\s*([\d.]+)s\] \( *\d+/\d+\) (\S+) (.+)")
 
 
@@ -134,7 +138,7 @@ def balance(costs, loads, category=lambda _: 0):
     return assignments
 
 
-def nextest(inventory, weights, loads):
+def nextest_costs(inventory, weights):
     groups = Counter()
     for binary, suite in inventory["rust-suites"].items():
         for test, case in suite["testcases"].items():
@@ -142,12 +146,20 @@ def nextest(inventory, weights, loads):
                 groups[unit(binary, test)] += 1
     # Four test threads per runner. New binaries initially get the mean
     # per-test cost. Membership never depends on recorded timings.
-    mean = sum(weights.get(key, 0) for key in groups) / groups.total()
-    costs = {
-        key: weights.get(key, mean * count) / (1 if workload(key) == 0 else 4)
+    mean = sum(weights.get(key, 0) for key in groups) / max(1, groups.total())
+    # A positive cost gives every runner a unit before any gets a second.
+    return {
+        key: max(0.01, weights.get(key, mean * count))
+        / (1 if workload(key) == 0 else 4)
         for key, count in groups.items()
     }
-    return balance(costs, loads, workload)
+
+
+def nextest_shards(costs):
+    """Shard numbers for the job matrix: enough to finish in SHARD_SECONDS."""
+    needed = math.ceil(sum(costs.values()) / SHARD_SECONDS)
+    # No runner may be left without a test.
+    return list(range(1, max(1, min(needed, MAX_SHARDS, len(costs))) + 1))
 
 
 def filterset(assignment, shard):
@@ -195,11 +207,17 @@ def main():
         cmd.add_argument("shard", type=int)
         cmd.add_argument("inventory", type=Path)
         cmd.add_argument("--shards", type=int, required=True)
+    count = commands.add_parser("nextest-shards")
+    count.add_argument("inventory", type=Path)
     args = parser.parse_args()
     if args.command == "refresh":
         refresh(args.jobs, args.timings)
         return
     weights = json.loads(WEIGHTS.read_text())
+    if args.command == "nextest-shards":
+        costs = nextest_costs(json.loads(args.inventory.read_text()), weights)
+        print(json.dumps(nextest_shards(costs)))
+        return
     first = 1 if args.command == "nextest" else 0
     index = args.shard - first
     if not 0 <= index < args.shards:
@@ -208,7 +226,8 @@ def main():
     # defines the live shard count even if the recorded run used another size.
     loads = [weights.get(f"{args.command} {i + first}", 0) for i in range(args.shards)]
     if args.command == "nextest":
-        assignment = nextest(json.loads(args.inventory.read_text()), weights, loads)
+        costs = nextest_costs(json.loads(args.inventory.read_text()), weights)
+        assignment = balance(costs, loads, workload)
         print(filterset(assignment, index))
     else:
         assignment = acceptance(args.inventory.read_text(), weights, loads)

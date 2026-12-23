@@ -74,6 +74,27 @@ class Shards(unittest.TestCase):
                     self.invoke(group, str(index), source, *size)
                 self.assertIn(f"invalid {group} shard", failure.exception.stderr)
 
+    def test_the_runner_count_follows_the_measured_work(self):
+        self.weights.write_text(json.dumps({"slow": 4000, "slower": 12000}))
+        matched = {"ignored": False, "filter-match": {"status": "matches"}}
+        skipped = dict(matched, **{"filter-match": {"status": "mismatch"}})
+        inventory = self.root / "inventory"
+        many = ["slow", "slower", *"abcdefghij"]
+        for selected, expected in (
+            ([], [1]),
+            (["new"], [1]),
+            (["slow", "slower"], [1, 2]),
+            (many, list(range(1, 9))),
+        ):
+            suites = {
+                name: {"testcases": {"test": matched if name in selected else skipped}}
+                for name in ["new", *many]
+            }
+            inventory.write_text(json.dumps({"rust-suites": suites}))
+            self.assertEqual(
+                json.loads(self.invoke("nextest-shards", inventory)), expected
+            )
+
     def test_refresh_prices_whole_cases_and_binaries(self):
         jobs = self.root / "run.json"
         step = {

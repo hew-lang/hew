@@ -2,11 +2,11 @@
 # pipeline once, retaining dev assertions, overflow checks and line tables.
 # Leave the runtime, guest profiles and Rust tests at their usual settings.
 [profile.dev.package]
-hew-lexer = { opt-level = 1 }
-hew-parser = { opt-level = 1 }
-hew-types = { opt-level = 1 }
-hew-hir = { opt-level = 1 }
-hew-sir = { opt-level = 1 }
-hew-mir = { opt-level = 1 }
-hew-compile = { opt-level = 1 }
-hew-codegen-rs = { opt-level = 1 }
+hew-lexer = { opt-level = 2 }
+hew-parser = { opt-level = 2 }
+hew-types = { opt-level = 2 }
+hew-hir = { opt-level = 2 }
+hew-sir = { opt-level = 2 }
+hew-mir = { opt-level = 2 }
+hew-compile = { opt-level = 2 }
+hew-codegen-rs = { opt-level = 2 }

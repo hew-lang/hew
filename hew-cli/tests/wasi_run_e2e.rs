@@ -1177,6 +1177,18 @@ fn assert_wasi_shard(shard: usize, shards: usize, level: &str, engine: WasiEngin
         }
         let mut run = match &runtime {
             Some(runtime) => host_command(runtime),
+            // Each case links its own copy of the runtime, so the engine
+            // compiles megabytes to run a few functions. Winch does that in
+            // about a quarter of Cranelift's time. The tests outside these
+            // shards keep the default compiler that users get.
+            None if cfg!(all(target_os = "linux", target_arch = "x86_64")) => {
+                // Winch's frames are larger, so deep recursion needs more
+                // engine stack to reach Hew's own limit first.
+                let mut command =
+                    support::wasmtime::run_command_with_stack(256 << 20).expect("WASI runner");
+                command.args(["-C", "compiler=winch"]);
+                command
+            }
             None => support::wasmtime::run_command().expect("WASI runner"),
         };
         for (key, value) in &case.env {

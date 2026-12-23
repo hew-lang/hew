@@ -10,7 +10,7 @@ Thank you for your interest in contributing to Hew! This document covers how to 
    `.devcontainer/` image has them preinstalled. [AGENTS.md](AGENTS.md) is a
    short guide to the repository and its inner loop.
 3. Build from source: `make`
-4. Run the tests: `make test`
+4. Run the tests your changes can affect: `make test-affected`
 
 See the [Building from Source](README.md#building-from-source) section of the README for detailed setup instructions.
 Makefile targets fail fast if `python3` resolves to an older interpreter; point them at
@@ -104,6 +104,7 @@ workflow or documented developer workflow calls it.
 
 | Suite             | Command                       | Scope                                                                                            | Speed  |
 | ----------------- | ----------------------------- | ------------------------------------------------------------------------------------------------ | ------ |
+| Affected tests    | `make test-affected`          | Rust tests that this branch's changes can affect                                                 | medium |
 | Rust ratchet      | `make test`                   | Rust tests compared with the known-failure set                                                   | medium |
 | Strict Rust       | `make test-strict`            | Selected Rust tests with no known-failure allowance                                              | medium |
 | Native acceptance | `make core-acceptance`        | Retained source/ABI cases with their specified outcomes at O0 and O2                             | medium |
@@ -112,7 +113,13 @@ workflow or documented developer workflow calls it.
 | Runtime (no-net)  | `make test-runtime-unit`      | `hew-runtime` unit + integration tests, without QUIC/TLS/profiler stack (~3× faster compile)     | fast   |
 | Hew test files    | `make test-hew-ratchet`       | `tests/hew/` via `hew test`, ratcheted against `tests/expected-failures.tsv` (suite `hew-suite`) | medium |
 
-Use `test-runtime-unit` for no-network runtime iteration and `test-compiler-pipeline` for compiler iteration. Run `make test` before opening a PR.
+Use `test-runtime-unit` for no-network runtime iteration and `test-compiler-pipeline` for compiler iteration. Run `make test-affected` before opening a PR.
+
+`make test-affected` and pull-request CI choose tests from the changed files
+with the rules in `hew-testutil/src/test_plan.rs`. A path without a rule runs
+everything. Every push to main runs the whole suite. To run it on a branch,
+start the CI workflow by hand there, or give its pull request the `full-ci`
+label before the next push.
 
 ### Changing Hew syntax
 
@@ -144,7 +151,7 @@ builds retain their smaller line-table-only profile. Narrow the selection with
 `DEBUGGER_TEST_ARGS='-E test(debugger_names_suspended_actor_handler_frame_at_runtime_boundary)'`.
 
 `make preflight` runs the lint graph, `wasm-host-test` and the same Make-owned
-test groups as Linux CI; it is the standard manual gate before opening a PR.
+test groups as Linux CI. Use it for changes across the compiler and runtime.
 Real-browser side-module execution (`make wasm-host-browser-test`, which CI
 runs on Chromium and WebKit in its `wasm-host` job) is opt-in locally because
 Playwright browsers are not installed by `scripts/dev-setup.sh` — install them

@@ -6976,10 +6976,11 @@ the default budget of 50 ms of CPU time. The budget covers only the CPU the
 predicate uses. Waiting for a processor on a busy host is never charged to
 it. A lookup still undecided after a further 30 seconds, such as one whose
 predicate is blocked or that waits behind it, is also denied and recorded
-with the reason `"budget"`. At most 256 lookups wait for a worker. The publisher denies more
-with the reason `"queue_full"`, and denies a lookup that it cannot start a
-thread for with `"no_worker"`. It records each of these reasons once for each
-publication, until the queue has emptied or a worker runs again.
+with the reason `"budget"`. At most 256 lookups wait for a worker. The
+publisher denies more with the reason `"queue_full"`, and denies a lookup that
+it cannot start a thread for with `"no_worker"`. It records each of these
+reasons once for each publication, until the queue has emptied or a worker
+runs again.
 
 Each recipient may hold 64 remote grants by default. Set
 `HEW_NODE_GRANT_LIMIT` before startup to change that limit (maximum 255 of

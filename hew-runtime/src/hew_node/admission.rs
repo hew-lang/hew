@@ -159,16 +159,19 @@ impl Taken {
 }
 
 impl State {
-    /// Take the undecided lookups that match, freeing their queue slots. A
-    /// match may only change from false to true, before another call to `take`.
+    /// Take the undecided lookups that match, freeing their queue slots. Every
+    /// queued lookup is also watched, so `matches` runs once for each and a
+    /// flag that flips meanwhile cannot take a lookup from one list only.
     fn take(&mut self, matches: impl Fn(&Decision) -> bool) -> Taken {
-        let (decisions, watched) = std::mem::take(&mut self.watched)
+        let (decisions, watched): (VecDeque<_>, _) = std::mem::take(&mut self.watched)
             .into_iter()
             .partition(|decision| matches(decision));
         self.watched = watched;
+        let taken: std::collections::HashSet<*const Decision> =
+            decisions.iter().map(Arc::as_ptr).collect();
         let (work, queue): (VecDeque<_>, _) = std::mem::take(&mut self.queue)
             .into_iter()
-            .partition(|work| matches(&work.decision));
+            .partition(|work| taken.contains(&Arc::as_ptr(&work.decision)));
         self.queue = queue;
         if !work.is_empty() {
             self.record_drained();
@@ -258,18 +261,17 @@ impl Shared {
         }
         // Only a worker that empties the queue ends the outage, so keep the
         // record of refusals that `take` would clear.
-        let waiting = std::mem::take(&mut state.queue);
-        state.watched.clear();
-        let denied: Vec<_> = waiting
-            .into_iter()
-            .map(|work| {
-                let failure = state.refusal(&work.decision.name, "no_worker");
-                (work, failure)
-            })
+        let refused = std::mem::take(&mut state.refused);
+        let undecided = state.take(|_| true);
+        state.refused = refused;
+        let denied: Vec<_> = undecided
+            .decisions
+            .iter()
+            .map(|decision| state.refusal(&decision.name, "no_worker"))
             .collect();
         drop(state);
-        for (work, failure) in denied {
-            work.decision.settle(false, failure);
+        for (decision, failure) in undecided.decisions.iter().zip(denied) {
+            decision.settle(false, failure);
         }
     }
 

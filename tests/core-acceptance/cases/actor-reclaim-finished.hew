@@ -1,6 +1,12 @@
-// Memory follows the actors alive at once: after a warm-up, 200000 actors
-// that each answer once and stop leave less than one machine word apiece
-// behind, so no per-actor residue survives an actor's end.
+// Memory follows the actors alive at once: actors that each answer once and
+// stop leave nothing apiece behind, so no per-actor residue survives an
+// actor's end.
+//
+// Each worker's block caches fill once, whenever a schedule first puts work on
+// that worker, and then stay full. A residue is at least one word for every
+// actor of every round. So the program runs rounds until one leaves less than
+// half a word apiece: full caches reach that on every schedule, and a residue
+// never does.
 import std.observe;
 
 actor Job {
@@ -24,23 +30,27 @@ fn churn(count: i64) {
     }
 }
 
-fn main() -> i64 {
-    // Fill the caches before measuring.
-    churn(1000);
+/// Bytes that `count` finished actors leave on the heap.
+fn residue(count: i64) -> i64 {
     let allocated_before = heap_counter("heap.allocated_total");
     let freed_before = heap_counter("heap.freed_total");
-    churn(200000);
+    churn(count);
     let allocated = heap_counter("heap.allocated_total") - allocated_before;
-    let grown = allocated - (heap_counter("heap.freed_total") - freed_before);
     // Counters that miss what the actors allocate would miss a residue too.
-    if allocated < 8 * 200000 {
-        println(f"200000 actors allocated {allocated} bytes: not measured");
-        return 1;
+    assert(allocated >= 8 * count);
+    allocated - (heap_counter("heap.freed_total") - freed_before)
+}
+
+fn main() -> i64 {
+    let count = 2000;
+    var left = 0;
+    for _ in 0..30 {
+        left = residue(count);
+        if left < 4 * count {
+            println("finished actors are reclaimed");
+            return 0;
+        }
     }
-    if grown >= 8 * 200000 {
-        println(f"200000 finished actors left {grown} bytes behind");
-        return 1;
-    }
-    println("finished actors are reclaimed");
-    0
+    println(f"every round of {count} finished actors left memory behind, the last {left} bytes");
+    1
 }

@@ -38,6 +38,12 @@
 
 ### Fixed
 
+- `--trim-paths` and `hew pkg native build` no longer leave local
+  directories in a `[native]` Rust crate's library. A `CARGO_TARGET_DIR`
+  outside the package, or named through a link or Windows short name, was
+  recorded in objects with debug info on Windows and by generated sources
+  everywhere. Registry sources kept the Cargo home, and an enclosing
+  workspace or an outside path dependency kept its checkout.
 - A decode error for a repeated map key or set element names that key or
   element. When a type's own `Eq` made two distinct keys equal, it could
   name the last value nested inside the entry instead.

@@ -8521,8 +8521,10 @@ The `panic()` builtin triggers the recoverable language-panic path for testing.
 actors' turns and the tasks they started, on a turn that waits on it can never
 finish. The turn whose wait closes such a cycle crashes with the crash kind
 `CrashKind.WaitCycle`; its message names the actors on the cycle by their
-`ActorId` (§2.1.4). Its caller receives `ActorError.Trapped` with that kind,
-and its supervisor rules on it like any other crash.
+`ActorId` (§2.1.4), following the waits from the actor that crashes. Its caller
+receives `ActorError.Trapped` with that kind, and its supervisor rules on it
+like any other crash. Actors that call each other can begin waiting in either
+order, so which of them closes the cycle can differ between runs.
 
 A timer, an independent pipe writer or I/O can wake a turn from outside
 the cycle. When the only writer is blocked joining a task that needs the

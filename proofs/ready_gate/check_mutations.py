@@ -2,10 +2,15 @@
 """Demand counterexamples for realistic scheduling regressions."""
 
 from pathlib import Path
+import argparse
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "proofs"))
+import anchors  # noqa: E402
+
 SOURCE = ROOT / "hew-runtime/src/ready_state.rs"
 PROOF = Path(__file__).with_name("ReadyGate.lean")
 HARNESS = Path(__file__).with_name("check.rs")
@@ -18,14 +23,6 @@ def survived(name, output):
     print(output)
     print(f"SURVIVED {name}", flush=True)
     survivors.append(name)
-
-
-def mutate(name, source, before, after):
-    """The defective source, or None when the defect's site is not unique."""
-    if source.count(before) == 1:
-        return source.replace(before, after, 1)
-    survived(name, f"mutation site changed; review witness: {before!r}")
-    return None
 
 
 def expect_counterexample(folder, name):
@@ -104,35 +101,44 @@ PROOF_DEFECTS = [
     ),
 ]
 
-runtime = SOURCE.read_text()
-with tempfile.TemporaryDirectory(prefix="hew-ready-gate-mutants-") as directory:
-    folder = Path(directory)
-    (folder / "expected.rs").write_text(PROOF.with_name("expected.rs").read_text())
-    (folder / "check.rs").write_text(
-        HARNESS.read_text().replace(
-            "../../hew-runtime/src/ready_state.rs", "ready_state.rs"
-        )
+
+def main():
+    anchors.parse(
+        argparse.ArgumentParser(description=__doc__),
+        [(name, SOURCE, before) for name, before, _ in RUNTIME_DEFECTS]
+        + [(name, PROOF, before) for name, before, _ in PROOF_DEFECTS],
     )
-    for name, before, after in RUNTIME_DEFECTS:
-        if source := mutate(name, runtime, before, after):
-            (folder / "ready_state.rs").write_text(source)
+    runtime = SOURCE.read_text()
+    with tempfile.TemporaryDirectory(prefix="hew-ready-gate-mutants-") as directory:
+        folder = Path(directory)
+        (folder / "expected.rs").write_text(PROOF.with_name("expected.rs").read_text())
+        (folder / "check.rs").write_text(
+            HARNESS.read_text().replace(
+                "../../hew-runtime/src/ready_state.rs", "ready_state.rs"
+            )
+        )
+        for name, before, after in RUNTIME_DEFECTS:
+            (folder / "ready_state.rs").write_text(runtime.replace(before, after, 1))
             expect_counterexample(folder, name)
 
-    # A verifier that silently drops all states must fail, rather than prove
-    # the runtime correct under an impossible input assumption.
-    (folder / "ready_state.rs").write_text(runtime)
-    (folder / "expected.rs").write_text(
-        "pub(super) const TABLE: [[u8; 6]; 16] = [[0; 6]; 16];\n"
-        "pub(super) const QUIESCENT: [bool; 16] = [false; 16];\n"
-    )
-    expect_counterexample(folder, "an oracle that silently drops every state")
+        # A verifier that silently drops all states must fail, rather than prove
+        # the runtime correct under an impossible input assumption.
+        (folder / "ready_state.rs").write_text(runtime)
+        (folder / "expected.rs").write_text(
+            "pub(super) const TABLE: [[u8; 6]; 16] = [[0; 6]; 16];\n"
+            "pub(super) const QUIESCENT: [bool; 16] = [false; 16];\n"
+        )
+        expect_counterexample(folder, "an oracle that silently drops every state")
 
-    proof = PROOF.read_text()
-    for name, before, after in PROOF_DEFECTS:
-        if source := mutate(name, proof, before, after):
+        proof = PROOF.read_text()
+        for name, before, after in PROOF_DEFECTS:
             candidate = folder / "Broken.lean"
-            candidate.write_text(source)
+            candidate.write_text(proof.replace(before, after, 1))
             expect_failed_proof(candidate, name)
 
-if survivors:
-    raise SystemExit("\n".join(["Scheduling defects survived:"] + survivors))
+    if survivors:
+        raise SystemExit("\n".join(["Scheduling defects survived:"] + survivors))
+
+
+if __name__ == "__main__":
+    main()

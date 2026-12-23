@@ -88,8 +88,9 @@ The mutation witnesses drop notifications, duplicate poll admission, admit
 frozen work, restart completed work, and empty the oracle's domain. Each must
 produce a named Kani assertion failure and a concrete counterexample. Two
 further witnesses change the Lean rules to discard notifications or admit
-frozen work; the existing theorems must reject both. Compiler or solver errors
-alone do not count as detected regressions.
+frozen work; the existing theorems must reject both. Every PR checks that each
+mutation site still occurs exactly once (`make mutation-anchors-check`).
+Compiler or solver errors alone do not count as detected regressions.
 
 ## Working with failures
 

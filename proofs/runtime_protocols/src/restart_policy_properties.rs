@@ -22,9 +22,7 @@ proptest! {
         }
         expected.sort_by_key(|role|role.identity());
         roster.sort_by_key(|(role,_)|role.identity());
-        let positions: Vec<_>=roster.into_iter().map(|(role,spent)|Declaration{
-            set:false, roles:if spent {vec![]} else {vec![role]}
-        }).collect();
+        let positions: Vec<_>=roster.into_iter().map(|role|Declaration::new(false,[role])).collect();
         prop_assert_eq!(choose_roles(&positions,strategy,failed),expected);
     }
 }

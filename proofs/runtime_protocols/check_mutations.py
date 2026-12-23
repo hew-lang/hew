@@ -13,6 +13,9 @@ import tempfile
 from run import command
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "proofs"))
+import anchors  # noqa: E402
+
 PROOFS = Path(__file__).resolve().parent
 # name, feature, source, defect, replacement, optional harness filter
 MUTATIONS = [
@@ -1204,7 +1207,7 @@ MUTATIONS = [
         "restart_window_never_expires",
         "failure_properties",
         "supervisor/restart_history.rs",
-        ".take_while(|time| within_window(now, **time, window_secs))",
+        ".take_while(|time| within_window(now, **time, window_ns))",
         ".take_while(|_| true)",
         "generated_crash_histories",
     ),
@@ -2112,8 +2115,6 @@ class Tree:
     def survives(self, logs, name, feature, filename, before, after, harness):
         """Why the checks accept this defect, or None where they reject it."""
         source = (ROOT / "hew-runtime/src" / filename).read_text()
-        if source.count(before) != 1:
-            return f"{name}: mutation site is not unique in {filename}"
         args, detected = check(self.proof, name, feature, harness)
         try:
             (self.runtime / filename).write_text(source.replace(before, after, 1))
@@ -2140,7 +2141,10 @@ def main():
     parser.add_argument(
         "--jobs", type=int, default=min(4, max(1, (os.cpu_count() or 1) // 2))
     )
-    selected = parser.parse_args()
+    selected = anchors.parse(
+        parser,
+        [(m[0], ROOT / "hew-runtime/src" / m[2], m[3]) for m in MUTATIONS],
+    )
     mutations = [
         m
         for m in MUTATIONS

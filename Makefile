@@ -130,6 +130,15 @@ prove-reactor: ## Prove: check production reactor parking, virtual-time behaviou
 	python3 proofs/runtime_protocols/check_mutations.py --feature reactor_loom || status=1; \
 	exit $$status
 
+.PHONY: mutation-anchors-check
+LINT_GATES += mutation-anchors-check
+mutation-anchors-check: ## Check: each proof mutation anchor matches its source exactly once
+	@status=0; \
+	for proof in ready_gate request_deadline runtime_protocols; do \
+		$(PYTHON) proofs/$$proof/check_mutations.py --anchors-only || status=1; \
+	done; \
+	exit $$status
+
 prove-runtime-protocols: ## Prove: verify production runtime contracts and bounded concurrent models
 	@status=0; \
 	python3 proofs/runtime_protocols/run.py || status=1; \

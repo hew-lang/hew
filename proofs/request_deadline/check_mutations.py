@@ -2,10 +2,15 @@
 """Require concrete counterexamples for broken production deadline rules."""
 
 from pathlib import Path
+import argparse
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "proofs"))
+import anchors  # noqa: E402
+
 SOURCE = ROOT / "hew-runtime/src/request_deadline.rs"
 HARNESS = Path(__file__).with_name("check.rs")
 
@@ -48,48 +53,58 @@ MUTATIONS = [
     ),
 ]
 
-survivors = []
-with tempfile.TemporaryDirectory(prefix="hew-deadline-mutants-") as directory:
-    folder = Path(directory)
-    (folder / "check.rs").write_text(
-        HARNESS.read_text().replace(
-            "../../hew-runtime/src/request_deadline.rs", "request_deadline.rs"
-        )
+
+def main():
+    anchors.parse(
+        argparse.ArgumentParser(description=__doc__),
+        [(name, SOURCE, before) for name, before, _, _ in MUTATIONS],
     )
-    source = SOURCE.read_text()
-    for name, before, after, harness in MUTATIONS:
-        if source.count(before) != 1:
-            print(f"SURVIVED {name}: mutation site changed: {before!r}", flush=True)
-            survivors.append(name)
-            continue
-        (folder / "request_deadline.rs").write_text(source.replace(before, after, 1))
-        result = subprocess.run(
-            [
-                "kani",
-                str(folder / "check.rs"),
-                "--harness",
-                harness,
-                "--output-format",
-                "terse",
-                "-Z",
-                "concrete-playback",
-                "--concrete-playback",
-                "print",
-            ],
-            text=True,
-            capture_output=True,
+    survivors = []
+    with tempfile.TemporaryDirectory(prefix="hew-deadline-mutants-") as directory:
+        folder = Path(directory)
+        (folder / "check.rs").write_text(
+            HARNESS.read_text().replace(
+                "../../hew-runtime/src/request_deadline.rs", "request_deadline.rs"
+            )
         )
-        if (
-            result.returncode != 1
-            or 'Failed Checks: "deadline:' not in result.stdout
-            or "kani::concrete_playback_run" not in result.stdout
-            or "VERIFICATION:- FAILED" not in result.stdout
-        ):
-            print(result.stdout)
-            print(result.stderr)
-            print(f"SURVIVED {name}", flush=True)
-            survivors.append(name)
-        else:
-            print(f"Kani rejected {name} with a concrete counterexample", flush=True)
-if survivors:
-    raise SystemExit("\n".join(["Deadline defects survived:"] + survivors))
+        source = SOURCE.read_text()
+        for name, before, after, harness in MUTATIONS:
+            (folder / "request_deadline.rs").write_text(
+                source.replace(before, after, 1)
+            )
+            result = subprocess.run(
+                [
+                    "kani",
+                    str(folder / "check.rs"),
+                    "--harness",
+                    harness,
+                    "--output-format",
+                    "terse",
+                    "-Z",
+                    "concrete-playback",
+                    "--concrete-playback",
+                    "print",
+                ],
+                text=True,
+                capture_output=True,
+            )
+            if (
+                result.returncode != 1
+                or 'Failed Checks: "deadline:' not in result.stdout
+                or "kani::concrete_playback_run" not in result.stdout
+                or "VERIFICATION:- FAILED" not in result.stdout
+            ):
+                print(result.stdout)
+                print(result.stderr)
+                print(f"SURVIVED {name}", flush=True)
+                survivors.append(name)
+            else:
+                print(
+                    f"Kani rejected {name} with a concrete counterexample", flush=True
+                )
+    if survivors:
+        raise SystemExit("\n".join(["Deadline defects survived:"] + survivors))
+
+
+if __name__ == "__main__":
+    main()

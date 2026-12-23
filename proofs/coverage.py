@@ -41,6 +41,7 @@ def fingerprint(suite):
             HERE / "runtime_protocols",
             HERE / "linear_cleanup",
         ]
+        paths.add(HERE / "anchors.py")
     else:
         folders += (
             list(ROOT.glob("hew-*/src"))

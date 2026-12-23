@@ -16,26 +16,17 @@ pub(super) fn strategy_roles(roster: &SupervisorRoster) -> Vec<restart_policy::D
             .declarations
             .iter()
             .map(|entry| {
-                let roles = entry
-                    .slots
-                    .iter()
-                    .filter_map(|&index| {
-                        if entry.spec.role_kind == ROLE_KIND_SUPERVISOR {
-                            let spec = roster.child_supervisor_specs[index].as_ref()?;
-                            (!spec.spent).then_some(RestartChildRole::Supervisor {
-                                index,
-                                identity: spec.identity,
-                            })
-                        } else {
-                            let spec = &roster.child_specs[index];
-                            (!spec.spent).then_some(RestartChildRole::Actor(spec.identity))
-                        }
-                    })
-                    .collect();
-                Declaration {
-                    set: entry.spec.role_kind == ROLE_KIND_SET,
-                    roles,
-                }
+                let roles = entry.slots.iter().filter_map(|&index| {
+                    if entry.spec.role_kind == ROLE_KIND_SUPERVISOR {
+                        let spec = roster.child_supervisor_specs[index].as_ref()?;
+                        let identity = spec.identity;
+                        Some((RestartChildRole::Supervisor { index, identity }, spec.spent))
+                    } else {
+                        let spec = &roster.child_specs[index];
+                        Some((RestartChildRole::Actor(spec.identity), spec.spent))
+                    }
+                });
+                Declaration::new(entry.spec.role_kind == ROLE_KIND_SET, roles)
             })
             .collect();
     }
@@ -43,8 +34,7 @@ pub(super) fn strategy_roles(roster: &SupervisorRoster) -> Vec<restart_policy::D
     let actors = roster
         .child_specs
         .iter()
-        .filter(|spec| !spec.spent)
-        .map(|spec| RestartChildRole::Actor(spec.identity));
+        .map(|spec| (RestartChildRole::Actor(spec.identity), spec.spent));
     let supervisors =
         roster
             .child_supervisor_specs
@@ -52,19 +42,15 @@ pub(super) fn strategy_roles(roster: &SupervisorRoster) -> Vec<restart_policy::D
             .enumerate()
             .filter_map(|(index, spec)| {
                 let spec = spec.as_ref()?;
-                (!spec.spent).then_some(RestartChildRole::Supervisor {
-                    index,
-                    identity: spec.identity,
-                })
+                let identity = spec.identity;
+                Some((RestartChildRole::Supervisor { index, identity }, spec.spent))
             });
+    // A spent role leaves an empty declaration, which no strategy selects from.
     let mut roles = actors.chain(supervisors).collect::<Vec<_>>();
-    roles.sort_unstable_by_key(|role| role.identity());
+    roles.sort_unstable_by_key(|(role, _)| role.identity());
     roles
         .into_iter()
-        .map(|role| Declaration {
-            set: false,
-            roles: vec![role],
-        })
+        .map(|role| Declaration::new(false, [role]))
         .collect()
 }
 

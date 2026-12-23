@@ -24,6 +24,21 @@ pub(crate) struct Declaration {
     pub(crate) roles: Vec<RestartChildRole>,
 }
 
+impl Declaration {
+    /// Take each role with whether it is spent. A spent role stays down, but
+    /// its declaration keeps its position.
+    pub(crate) fn new(
+        set: bool,
+        roles: impl IntoIterator<Item = (RestartChildRole, bool)>,
+    ) -> Self {
+        let roles = roles
+            .into_iter()
+            .filter_map(|(role, spent)| (!spent).then_some(role))
+            .collect();
+        Self { set, roles }
+    }
+}
+
 pub(crate) fn choose_roles(
     declarations: &[Declaration],
     strategy: c_int,

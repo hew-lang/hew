@@ -6,6 +6,7 @@ pub mod client;
 #[cfg(unix)]
 pub mod discovery;
 pub mod events;
+pub mod program;
 pub mod session;
 pub mod system;
 pub mod trace;

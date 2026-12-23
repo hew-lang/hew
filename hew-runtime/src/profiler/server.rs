@@ -310,7 +310,7 @@ fn serve_observe_scrape() -> Response<Full<Bytes>> {
     text_response(crate::observe::scrape_text(), "text/plain; charset=utf-8")
 }
 
-fn current_metrics_json(snap: &crate::profiler::metrics::MetricsSnapshot) -> String {
+pub(super) fn current_metrics_json(snap: &crate::profiler::metrics::MetricsSnapshot) -> String {
     let metrics = hew_observe_protocol::Metrics {
         timestamp_secs: snap.timestamp_secs,
         tasks_spawned: snap.tasks_spawned,
@@ -453,20 +453,27 @@ fn serve_actors() -> Response<Full<Bytes>> {
 
 /// `GET /api/cluster/members` — cluster membership snapshot.
 fn serve_cluster_members() -> Response<Full<Bytes>> {
-    let json = crate::hew_node::with_current_node_snapshot(|node| {
+    json_response(&cluster_members_json())
+}
+
+pub(super) fn cluster_members_json() -> String {
+    crate::hew_node::with_current_node_snapshot(|node| {
         // SAFETY: the current-node guard retains all node subsystems.
         node.and_then(|node| unsafe { node.cluster.as_ref() })
             .map_or_else(
                 || "[]".to_owned(),
                 |cluster| (crate::node_hooks::get().expect("live node").members)(cluster),
             )
-    });
-    json_response(&json)
+    })
 }
 
 /// `GET /api/connections` — connection snapshot.
 fn serve_connections() -> Response<Full<Bytes>> {
-    let json = crate::hew_node::with_current_node_snapshot(|node| {
+    json_response(&connections_json())
+}
+
+pub(super) fn connections_json() -> String {
+    crate::hew_node::with_current_node_snapshot(|node| {
         // SAFETY: the current-node guard retains all node subsystems.
         node.and_then(|node| unsafe { node.conn_mgr.as_ref() })
             .map_or_else(
@@ -475,22 +482,24 @@ fn serve_connections() -> Response<Full<Bytes>> {
                     (crate::node_hooks::get().expect("live node").connections)(connections)
                 },
             )
-    });
-    json_response(&json)
+    })
 }
 
 /// `GET /api/routing/table` — routing table snapshot.
 fn serve_routing_table() -> Response<Full<Bytes>> {
-    let json = crate::hew_node::with_current_node_snapshot(|node| {
+    json_response(&routing_table_json())
+}
+
+pub(super) fn routing_table_json() -> String {
+    crate::hew_node::with_current_node_snapshot(|node| {
         // SAFETY: the current-node guard retains all node subsystems.
         node.and_then(|node| unsafe { node.routing_table.as_ref() }).map_or_else(
             || r#"{"local_node_id":"unconfigured","local_route_slot":0,"session_incarnation":0,"routes":[]}"#.to_owned(),
             |routes| (crate::node_hooks::get().expect("live node").routes)(routes))
-    });
-    json_response(&json)
+    })
 }
 
-const MAX_TRACE_BATCH_LIMIT: usize = 256;
+pub(super) const MAX_TRACE_BATCH_LIMIT: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TraceQuery<'a> {
@@ -682,7 +691,7 @@ fn trace_event_model(record: &crate::tracing::TraceEventRecord) -> TraceEvent {
     }
 }
 
-fn trace_batch_model(snapshot: &crate::tracing::TraceSnapshot) -> TraceBatch {
+pub(super) fn trace_batch_model(snapshot: &crate::tracing::TraceSnapshot) -> TraceBatch {
     let mut events: Vec<_> = snapshot.events.iter().map(trace_event_model).collect();
     if !crate::tracing::trace_stream_is_current(snapshot.stream_id) {
         for event in &mut events {

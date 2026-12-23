@@ -69,6 +69,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
+hew-observe-protocol = { path = "../hew-observe-protocol" }
 memchr = "2"
 url = "2"
 ipnet = "2"

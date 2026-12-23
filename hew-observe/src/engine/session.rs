@@ -7,12 +7,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::time::Instant;
 
+use hew_observe_protocol::Recording;
+
 use super::client::{
     ClientError, ClusterClient, ClusterMember, ConnectionInfo, ConnectionStatus, Metrics,
     ProfilerClient, RoutingSnapshot, TracePage,
 };
 #[cfg(unix)]
 use super::discovery;
+use super::program::{Endpoint, Launch, Program};
 use super::system::System;
 use super::trace::TraceLog;
 
@@ -28,6 +31,8 @@ const DISCOVERY_SCAN_INTERVAL: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub metrics: Metrics,
+    /// To the second while the program runs.
+    pub uptime_ns: u64,
     pub system: System,
     pub trace: TraceLog,
     pub members: Vec<ClusterMember>,
@@ -53,9 +58,100 @@ pub struct Session {
     )]
     last_discovery_scan: Instant,
     last_read: Option<Instant>,
+    /// The program this session started.
+    program: Option<Program>,
 }
 
 impl Session {
+    /// Follow a program from its start past its end.
+    #[must_use]
+    pub fn launched(launch: Launch) -> Self {
+        let mut session = Self::build(None, launch.name.clone(), false);
+        session.program = Some(Program::new(launch));
+        session
+    }
+
+    /// Show the state that a program recorded as it ended.
+    #[must_use]
+    pub fn recorded(label: &str, recording: Recording) -> Self {
+        let mut session = Self::build(None, label.to_owned(), false);
+        session.finish(recording);
+        session
+    }
+
+    #[must_use]
+    pub fn program(&self) -> Option<&Program> {
+        self.program.as_ref()
+    }
+
+    /// Whether the started program's owner asked the observer to end.
+    pub fn must_stop(&mut self) -> bool {
+        self.program.as_mut().is_some_and(Program::must_stop)
+    }
+
+    /// Whether any state was read, now or before the program ended.
+    #[must_use]
+    pub fn has_state(&self) -> bool {
+        self.last_read.is_some()
+    }
+
+    /// Look at the started program: connect once it listens, and read what it
+    /// recorded once it has ended. Whether there is anything new to show.
+    pub fn poll_program(&mut self) -> bool {
+        let Some(program) = &mut self.program else {
+            return false;
+        };
+        let running = program.end.is_none();
+        let news = program.poll();
+        if running && program.end.is_some() {
+            let recording = program.recording();
+            self.cluster = None;
+            self.status = ConnectionStatus::Disconnected;
+            if let Some(recording) = recording {
+                self.finish(recording);
+            }
+            return true;
+        }
+        if program.end.is_none() && self.cluster.is_none() {
+            self.cluster = match &program.endpoint {
+                #[cfg(unix)]
+                Endpoint::Discovered => discovery::find_by_pid(program.pid)
+                    .map(|found| ClusterClient::from_unix(&found.socket_path, &program.name)),
+                #[cfg(not(unix))]
+                Endpoint::Discovered => None,
+                Endpoint::Tcp(address) => ClusterClient::new(std::slice::from_ref(address)).ok(),
+            };
+            if self.cluster.is_some() {
+                self.refresh();
+                return true;
+            }
+        }
+        news
+    }
+
+    /// The last state of a program, over what was read while it ran.
+    fn finish(&mut self, recording: Recording) {
+        let elapsed_s = self
+            .last_read
+            .map_or(0.0, |last| last.elapsed().as_secs_f64());
+        self.now.system = System::read(
+            recording.actors,
+            &recording.supervisors,
+            &recording.crashes,
+            &self.now.system,
+            elapsed_s,
+        );
+        self.now.uptime_ns = recording.uptime_ns;
+        self.now.metrics = recording.metrics;
+        self.now.members = recording.members;
+        self.now.connections = recording.connections;
+        self.now.routing = recording.routing;
+        let endpoint = self.active_node().to_owned();
+        self.now.trace.ingest_recorded(&endpoint, recording.traces);
+        self.status = ConnectionStatus::Disconnected;
+        self.last_read = Some(Instant::now());
+    }
+
     /// Connect to profilers over TCP.
     ///
     /// # Errors
@@ -127,6 +223,7 @@ impl Session {
             auto_discover,
             last_discovery_scan: Instant::now(),
             last_read: None,
+            program: None,
         }
     }
 
@@ -309,6 +406,7 @@ impl Session {
             )]
             let rate = (elapsed_s > 0.0).then(|| sent as f64 / elapsed_s);
             self.now.message_rate = rate;
+            self.now.uptime_ns = metrics.timestamp_secs.saturating_mul(1_000_000_000);
             self.now.metrics = metrics;
         }
         self.last_read = Some(read_at);
@@ -661,6 +759,66 @@ mod tests {
             .expect("read dead-addr guard local addr")
             .to_string();
         (addr, listener)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_started_program_leaves_its_output_end_and_recording() {
+        use crate::engine::program::{End, Stream};
+        use std::process::{Command, Stdio};
+
+        let dir = tempfile::tempdir().unwrap();
+        let recording = dir.path().join("recording.json");
+        let body = serde_json::to_string(&Recording {
+            uptime_ns: 12_000_000,
+            actors: vec![crate::engine::client::ActorInfo {
+                id: 1,
+                actor_type: "Cart".to_owned(),
+                ..Default::default()
+            }],
+            ..Recording::default()
+        })
+        .unwrap();
+        let body = hew_observe_protocol::envelope_json_raw(&body);
+        std::fs::write(&recording, body).unwrap();
+        let mut child = Command::new("sh")
+            .args(["-c", "echo one; echo two >&2; exit 3"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut session = Session::launched(Launch {
+            name: "cart.hew".to_owned(),
+            pid: child.id(),
+            endpoint: Endpoint::Discovered,
+            recording,
+            stdout: Box::new(child.stdout.take().unwrap()),
+            stderr: Box::new(child.stderr.take().unwrap()),
+            poll: Box::new(move || child.try_wait()),
+            stop: Box::new(|| false),
+        });
+        while session.program().unwrap().end.is_none()
+            || session.program().unwrap().output().len() < 2
+        {
+            session.poll_program();
+            std::thread::yield_now();
+        }
+        let program = session.program().unwrap();
+        assert_eq!(program.end, Some(End::Exit(3)));
+        let mut output: Vec<_> = program
+            .output()
+            .into_iter()
+            .map(|line| (line.stream == Stream::Err, line.text))
+            .collect();
+        output.sort();
+        assert_eq!(
+            output,
+            [(false, "one".to_owned()), (true, "two".to_owned())]
+        );
+        assert_eq!(session.now.system.actors[0].name, "Cart#1");
+        assert_eq!(session.now.uptime_ns, 12_000_000);
+        assert_eq!(session.status, ConnectionStatus::Disconnected);
+        assert!(session.has_state());
     }
 
     #[test]

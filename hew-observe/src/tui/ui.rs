@@ -10,9 +10,10 @@ use hew_observe_protocol::actor_serial;
 
 use super::format::{bytes, count, duration, rate, spark};
 use super::theme;
-use super::view::{App, Cursor, Listed, RowKey, Sort, Tab, TABS};
+use super::view::{App, Cursor, Listed, RowKey, Sort, Tab};
 use crate::engine::client::{ActorIdentity, ConnectionStatus, CrashEntry, TraceEvent};
-use crate::engine::events::{trace_event_matches_actor, trace_event_meta, TraceActorKey};
+use crate::engine::events::{trace_event_matches_actor, trace_event_meta};
+use crate::engine::program::{End, Program, Stream};
 use crate::engine::session::Snapshot;
 use crate::engine::system::{actor_name, Actor, Node, Phase, System};
 use crate::engine::trace::ObservedTraceEvent;
@@ -123,10 +124,21 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 }
 
 fn status(app: &App) -> (&'static str, String, Color) {
+    match app.session.program().map(|program| program.end) {
+        Some(Some(End::Exit(0))) => return ("○", " exit 0".to_owned(), theme::CONN_CONNECTED),
+        Some(Some(End::Exit(code))) => {
+            return ("○", format!(" exit {code}"), theme::STATE_ERROR);
+        }
+        Some(Some(End::Signal(signal))) => {
+            return ("○", format!(" signal {signal}"), theme::STATE_ERROR);
+        }
+        Some(None) => return ("●", String::new(), theme::CONN_CONNECTED),
+        None => {}
+    }
     match app.session.status {
         ConnectionStatus::Connected => ("●", String::new(), theme::CONN_CONNECTED),
         ConnectionStatus::Connecting => ("◌", " connecting".to_owned(), theme::CONN_CONNECTING),
-        ConnectionStatus::Disconnected if app.session.now.metrics.timestamp_secs > 0 => {
+        ConnectionStatus::Disconnected if app.session.has_state() => {
             ("○", " ended".to_owned(), theme::CONN_DISCONNECTED)
         }
         ConnectionStatus::Disconnected => {
@@ -176,11 +188,7 @@ fn summary(app: &App) -> Line<'static> {
     };
     let plain = theme::TEXT_PRIMARY;
     let when = |on: bool, colour: Color| if on { colour } else { plain };
-    number(
-        "up",
-        duration(shown.metrics.timestamp_secs.saturating_mul(1_000_000_000)),
-        plain,
-    );
+    number("up", duration(shown.uptime_ns), plain);
     number("actors", count(system.actors.len() as u64), plain);
     for phase in [Phase::Running, Phase::Waiting, Phase::Sleeping] {
         number(phase.label(), system.count(phase).to_string(), plain);
@@ -223,7 +231,7 @@ fn crashes(system: &System) -> impl Iterator<Item = &CrashEntry> {
 
 fn tab_line(app: &App) -> Line<'static> {
     let mut spans = Vec::new();
-    for (at, tab) in TABS.iter().enumerate() {
+    for (at, tab) in app.tabs().iter().enumerate() {
         let style = if *tab == app.tab {
             Style::default()
                 .fg(theme::ACCENT)
@@ -265,7 +273,7 @@ fn key_line(app: &App) -> Line<'static> {
         ],
         Tab::Waits => vec![("⏎", "open"), ("e", "events")],
         Tab::Events => vec![("⏎", "open"), ("g", "group"), ("e", "all actors")],
-        Tab::Node => vec![],
+        Tab::Node | Tab::Output => vec![],
     };
     if !app.filter_active {
         keys.push(("space", "freeze"));
@@ -290,10 +298,16 @@ fn draw_view(f: &mut Frame, app: &mut App, area: Rect) {
         Tab::Events if app.grouped => edges_view(app, width),
         Tab::Events => events_view(app, width),
         Tab::Node => node_view(app.shown(), width),
+        Tab::Output => output_view(app),
     };
     app.rows = rows.iter().map(|row| row.key.clone()).collect();
     let keys = std::mem::take(&mut app.rows);
-    app.cursor().settle(&keys);
+    let follow = app.tab == Tab::Output;
+    let cursor = app.cursor();
+    if follow && cursor.key.is_none() {
+        cursor.row = keys.len().saturating_sub(1);
+    }
+    cursor.settle(&keys);
     app.rows = keys;
     let height = usize::from(area.height).saturating_sub(1);
     let lines = window(app.cursor(), rows, height, width);
@@ -491,6 +505,7 @@ fn actor_cell(app: &App, title: &str, actor: &Actor, depth: usize) -> (String, S
         "HANDLER" => (actor.handler().unwrap_or("").to_owned(), plain),
         "FOR" => elapsed_cell(actor),
         "WAITS FOR" => (waits_for(&app.shown().system, actor), plain),
+        "QUEUE" if actor.is_gone() => ("–".to_owned(), plain),
         "QUEUE" => (count(actor.queued()), queue_style(actor)),
         "MSG/S" => (actor.rate.map_or_else(|| "–".to_owned(), rate), plain),
         "TURN" => (
@@ -560,6 +575,11 @@ fn waits_for(system: &System, actor: &Actor) -> String {
 
 fn actor_details(app: &App, actor: &Actor) -> Vec<Line<'static>> {
     let shown = app.shown();
+    if actor.is_gone() {
+        let mut lines = crash_details(app, &actor.crashes);
+        lines.extend(event_details(app, actor));
+        return lines;
+    }
     let mut lines = vec![detail("mailbox", mailbox_spans(actor))];
     let info = &actor.info;
     let mut turns = vec![Span::raw(count(info.msgs))];
@@ -670,7 +690,13 @@ fn crash_details(app: &App, crashes: &[CrashEntry]) -> Vec<Line<'static>> {
     let Some(crash) = crashes.last() else {
         return Vec::new();
     };
-    let uptime = std::time::Duration::from_secs(app.shown().metrics.timestamp_secs).as_secs_f64();
+    let uptime = std::time::Duration::from_nanos(app.shown().uptime_ns).as_secs_f64();
+    let ended = app.session.status == ConnectionStatus::Disconnected;
+    // Once the program has ended, a time counts from its start.
+    let since = |crash: &CrashEntry| {
+        let since = std::time::Duration::try_from_secs_f64(crash.time_s).unwrap_or_default();
+        duration(u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
+    };
     let ago = |crash: &CrashEntry| {
         let ago = std::time::Duration::try_from_secs_f64(uptime - crash.time_s).unwrap_or_default();
         duration(u64::try_from(ago.as_nanos()).unwrap_or(u64::MAX))
@@ -688,14 +714,26 @@ fn crash_details(app: &App, crashes: &[CrashEntry]) -> Vec<Line<'static>> {
             crash.signal, crash.fault_addr
         )));
     }
-    spans.push(dim(format!("  {} ago", ago(crash))));
+    spans.push(dim(if ended {
+        format!("  at +{}", since(crash))
+    } else {
+        format!("  {} ago", ago(crash))
+    }));
     let mut lines = vec![detail("crash", spans)];
     for text in crash.message.iter().flat_map(|message| message.lines()) {
         lines.push(detail("", vec![Span::raw(text.to_owned())]));
     }
+    lines.extend(source_lines(app, crash));
     let earlier = &crashes[..crashes.len() - 1];
     for crash in earlier.iter().rev().take(EARLIER_CRASHES) {
-        let mut spans = vec![dim(format!("{:>8}  ", format!("-{}", ago(crash))))];
+        let mut spans = vec![dim(format!(
+            "{:>8}  ",
+            if ended {
+                format!("+{}", since(crash))
+            } else {
+                format!("-{}", ago(crash))
+            }
+        ))];
         spans.push(Span::raw(crash.trap_kind.clone()));
         if let Some(place) = crash_place(crash) {
             spans.push(dim(format!("  {place}")));
@@ -716,8 +754,45 @@ fn crash_details(app: &App, crashes: &[CrashEntry]) -> Vec<Line<'static>> {
     lines
 }
 
+/// The source around a crash of a program that this observer started, whose
+/// files are the ones on disk.
+fn source_lines(app: &App, crash: &CrashEntry) -> Vec<Line<'static>> {
+    const AROUND: usize = 1;
+    let (Some(_), Some(file), Some(line)) = (app.session.program(), &crash.file, crash.line) else {
+        return Vec::new();
+    };
+    let (Ok(source), Ok(line)) = (std::fs::read_to_string(file), usize::try_from(line)) else {
+        return Vec::new();
+    };
+    let first = line.saturating_sub(AROUND).max(1);
+    let mut lines = Vec::new();
+    for (number, text) in source.lines().enumerate().map(|(at, text)| (at + 1, text)) {
+        if number < first || number > line + AROUND {
+            continue;
+        }
+        let gutter = dim(format!("{number:>4} │ "));
+        if number != line {
+            lines.push(detail("", vec![gutter, dim(text.replace('\t', " "))]));
+            continue;
+        }
+        lines.push(detail("", vec![gutter, Span::raw(text.replace('\t', " "))]));
+        if let Some(col) = crash.col.and_then(|col| usize::try_from(col).ok()) {
+            let caret = format!("{}^", " ".repeat(col.saturating_sub(1)));
+            lines.push(detail(
+                "",
+                vec![dim("     │ "), coloured(caret, theme::STATE_ERROR)],
+            ));
+        }
+    }
+    lines
+}
+
 fn crash_place(crash: &CrashEntry) -> Option<String> {
     let file = crash.file.as_deref()?;
+    let here = std::env::current_dir().ok();
+    let file = here
+        .and_then(|here| std::path::Path::new(file).strip_prefix(here).ok()?.to_str())
+        .unwrap_or(file);
     let file = file.strip_prefix("./").unwrap_or(file);
     Some(match (crash.line, crash.col) {
         (Some(line), Some(col)) => format!("{file}:{line}:{col}"),
@@ -727,13 +802,8 @@ fn crash_place(crash: &CrashEntry) -> Option<String> {
 }
 
 fn event_details(app: &App, actor: &Actor) -> Vec<Line<'static>> {
-    let Some(origin) = &actor.info.origin else {
+    let Some(key) = app.trace_key(actor) else {
         return Vec::new();
-    };
-    let key = TraceActorKey {
-        producer_instance_id: origin.producer_instance_id.clone(),
-        actor_id: actor.key.id,
-        spawn_serial: actor.key.serial,
     };
     let log = &app.shown().trace;
     let latest = log
@@ -963,6 +1033,29 @@ fn event_columns(width: usize) -> [Column; 5] {
         width,
         align,
     })
+}
+
+fn output_view(app: &App) -> (Line<'static>, Vec<Row>) {
+    let lines = app.session.program().map_or_else(Vec::new, Program::output);
+    let head = Line::from(dim(format!("  {:>6}  OUTPUT", "LINE")));
+    let rows = lines
+        .into_iter()
+        .map(|line| {
+            let colour = match line.stream {
+                Stream::Out => theme::TEXT_PRIMARY,
+                Stream::Err => theme::STATE_WARNING,
+            };
+            Row {
+                key: RowKey::Line(line.number),
+                line: Line::from(vec![
+                    dim(format!("  {:>6}  ", line.number + 1)),
+                    coloured(line.text, colour),
+                ]),
+                open: Vec::new(),
+            }
+        })
+        .collect();
+    (head, rows)
 }
 
 fn events_view(app: &App, width: usize) -> (Line<'static>, Vec<Row>) {
@@ -1280,7 +1373,7 @@ fn counter_lines(shown: &Snapshot, width: usize) -> Vec<Line<'static>> {
 
 fn draw_waiting(f: &mut Frame, area: Rect) {
     let lines = [
-        ("hew run --profile app.hew", "run with a profiler"),
+        ("hew observe app.hew", "build, start and follow"),
         ("HEW_PPROF=auto ./app", "a built program"),
         ("hew observe --list", "programs found"),
         ("hew observe --addr host:6060", "a program elsewhere"),
@@ -1293,7 +1386,7 @@ fn draw_waiting(f: &mut Frame, area: Rect) {
 
 fn draw_help(f: &mut Frame, area: Rect) {
     const KEYS: [(&str, &str); 14] = [
-        ("1-4  tab", "view"),
+        ("1-5  tab", "view"),
         ("↑ ↓  j k", "row"),
         ("PgUp PgDn", "page"),
         ("⏎  → ←", "open, close"),
@@ -1414,7 +1507,7 @@ mod tests {
     #[test]
     fn narrow_terminals_keep_the_name_state_and_wait() {
         for width in [40, 60, 80, 100] {
-            for tab in TABS {
+            for &tab in App::new(demo::session()).tabs() {
                 let mut app = App::new(demo::session());
                 app.open(tab);
                 app.help = width == 40;
@@ -1439,7 +1532,7 @@ mod tests {
         }
         app.toggle();
         let screen = render(&mut app, 140, 9);
-        line(&screen, "mailbox");
+        line(&screen, "crash ");
     }
 
     #[cfg(unix)]
@@ -1448,7 +1541,7 @@ mod tests {
         let mut app = App::new(Session::waiting());
         let screen = render(&mut app, 100, 12);
         line(&screen, "no program");
-        line(&screen, "hew run --profile app.hew");
+        line(&screen, "hew observe app.hew");
     }
 
     #[test]

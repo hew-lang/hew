@@ -1905,6 +1905,7 @@ dependencies = [
  "hew-lsp",
  "hew-mir",
  "hew-observe",
+ "hew-observe-protocol",
  "hew-parser",
  "hew-pkg",
  "hew-runtime",

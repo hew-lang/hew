@@ -1759,3 +1759,75 @@ public struct CrashEntry: Codable, Sendable {
         try values.encode(col, forKey: .col)
     }
 }
+
+public struct Recording: Codable, Sendable {
+    public let uptimeNs: UInt64
+    public let metrics: Metrics
+    public let actors: [ActorInfo]
+    public let supervisors: [SupervisorRow]
+    public let crashes: [CrashEntry]
+    public let traces: [TraceBatch]
+    public let members: [ClusterMember]
+    public let connections: [ConnectionInfo]
+    public let routing: RoutingSnapshot
+
+    enum CodingKeys: String, CodingKey {
+        case uptimeNs = "uptime_ns"
+        case metrics
+        case actors
+        case supervisors
+        case crashes
+        case traces
+        case members
+        case connections
+        case routing
+    }
+
+    public init(
+        uptimeNs: UInt64 = 0,
+        metrics: Metrics = Metrics(),
+        actors: [ActorInfo] = [],
+        supervisors: [SupervisorRow] = [],
+        crashes: [CrashEntry] = [],
+        traces: [TraceBatch] = [],
+        members: [ClusterMember] = [],
+        connections: [ConnectionInfo] = [],
+        routing: RoutingSnapshot = RoutingSnapshot()
+    ) {
+        self.uptimeNs = uptimeNs
+        self.metrics = metrics
+        self.actors = actors
+        self.supervisors = supervisors
+        self.crashes = crashes
+        self.traces = traces
+        self.members = members
+        self.connections = connections
+        self.routing = routing
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        uptimeNs = try decodeUInt64Decimal(from: values, forKey: .uptimeNs)
+        metrics = try values.decode(Metrics.self, forKey: .metrics)
+        actors = try values.decode([ActorInfo].self, forKey: .actors)
+        supervisors = try values.decode([SupervisorRow].self, forKey: .supervisors)
+        crashes = try values.decode([CrashEntry].self, forKey: .crashes)
+        traces = try values.decode([TraceBatch].self, forKey: .traces)
+        members = try values.decode([ClusterMember].self, forKey: .members)
+        connections = try values.decode([ConnectionInfo].self, forKey: .connections)
+        routing = try values.decode(RoutingSnapshot.self, forKey: .routing)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(String(uptimeNs), forKey: .uptimeNs)
+        try values.encode(metrics, forKey: .metrics)
+        try values.encode(actors, forKey: .actors)
+        try values.encode(supervisors, forKey: .supervisors)
+        try values.encode(crashes, forKey: .crashes)
+        try values.encode(traces, forKey: .traces)
+        try values.encode(members, forKey: .members)
+        try values.encode(connections, forKey: .connections)
+        try values.encode(routing, forKey: .routing)
+    }
+}

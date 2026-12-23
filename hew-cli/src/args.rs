@@ -1402,7 +1402,20 @@ pub struct AgentSchemaArgs {
 
 // Command libraries own their options so help and execution share one schema.
 pub use hew_lsp::Options as LspArgs;
-pub use hew_observe::Options as ObserveArgs;
+
+#[derive(Debug, Args)]
+pub struct ObserveArgs {
+    /// Program to build, start and follow: a .hew file or a package
+    /// directory. A .json file that a program wrote for `HEW_OBSERVE_RECORD`
+    /// opens as it ended. Omit it to attach to a running program.
+    #[arg(conflicts_with_all = ["addr", "pid", "list", "node", "demo"])]
+    pub program: Option<PathBuf>,
+    #[command(flatten)]
+    pub options: hew_observe::Options,
+    /// Arguments to pass to the started program (after --).
+    #[arg(last = true, requires = "program")]
+    pub program_args: Vec<String>,
+}
 
 // Node
 

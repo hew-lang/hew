@@ -177,6 +177,7 @@ fn hew_exit_impl(code: i64, terminate: impl FnOnce(i32)) {
     let code = resolve_exit_code(code);
     let code = crate::exit_status::to_process_exit_byte(code);
 
+    crate::profiler::record();
     crate::output::flush();
 
     crate::test_report::finish(code);
@@ -424,6 +425,8 @@ pub mod profiler {
     }
     /// No-op: profiler feature is disabled.
     pub fn maybe_write_on_exit() {}
+    /// No-op: profiler feature is disabled.
+    pub fn record() {}
     /// No-op: profiler feature is disabled.
     pub fn shutdown() {}
 }

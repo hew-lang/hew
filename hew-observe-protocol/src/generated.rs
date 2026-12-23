@@ -774,3 +774,17 @@ pub struct CrashEntry {
     #[serde(default)]
     pub col: Option<u32>,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Recording {
+    #[serde(with = "uint64_decimal")]
+    pub uptime_ns: u64,
+    pub metrics: Metrics,
+    pub actors: Vec<ActorInfo>,
+    pub supervisors: Vec<SupervisorRow>,
+    pub crashes: Vec<CrashEntry>,
+    pub traces: Vec<TraceBatch>,
+    pub members: Vec<ClusterMember>,
+    pub connections: Vec<ConnectionInfo>,
+    pub routing: RoutingSnapshot,
+}

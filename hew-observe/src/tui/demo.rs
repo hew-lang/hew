@@ -271,6 +271,7 @@ pub fn session() -> Session {
                 bytes_live: 8_093_642,
                 ..Metrics::default()
             },
+            uptime_ns: 85 * SECOND,
             system,
             trace,
             members: vec![member(2, "alive", 210), member(3, "suspect", 4_900)],

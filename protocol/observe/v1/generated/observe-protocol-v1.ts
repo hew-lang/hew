@@ -306,6 +306,19 @@ export interface CrashEntry {
   [key: string]: unknown;
 }
 
+export interface Recording {
+  uptime_ns: bigint;
+  metrics: Metrics;
+  actors: ActorInfo[];
+  supervisors: SupervisorRow[];
+  crashes: CrashEntry[];
+  traces: TraceBatch[];
+  members: ClusterMember[];
+  connections: ConnectionInfo[];
+  routing: RoutingSnapshot;
+  [key: string]: unknown;
+}
+
 function asRecord(value: unknown): Record<string, unknown> { if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError('expected object'); return value as Record<string, unknown>; }
 function asArray(value: unknown): unknown[] { if (!Array.isArray(value)) throw new TypeError('expected array'); return value; }
 function asString(value: unknown): string { if (typeof value !== 'string') throw new TypeError('expected string'); return value; }
@@ -676,6 +689,22 @@ export function decodeCrashEntry(value: unknown): CrashEntry {
     line: input.line === undefined ? null : (input.line === null ? null : asBoundedNumber(input.line, 0, 4294967295)),
     col: input.col === undefined ? null : (input.col === null ? null : asBoundedNumber(input.col, 0, 4294967295)),
   } as CrashEntry;
+  return output;
+}
+
+export function decodeRecording(value: unknown): Recording {
+  const input = asRecord(value);
+  const output = { ...input,
+    uptime_ns: asBoundedBigInt(input.uptime_ns, 0n, 18446744073709551615n),
+    metrics: decodeMetrics(input.metrics),
+    actors: asArray(input.actors).map((item) => decodeActorInfo(item)),
+    supervisors: asArray(input.supervisors).map((item) => decodeSupervisorRow(item)),
+    crashes: asArray(input.crashes).map((item) => decodeCrashEntry(item)),
+    traces: asArray(input.traces).map((item) => decodeTraceBatch(item)),
+    members: asArray(input.members).map((item) => decodeClusterMember(item)),
+    connections: asArray(input.connections).map((item) => decodeConnectionInfo(item)),
+    routing: decodeRoutingSnapshot(input.routing),
+  } as Recording;
   return output;
 }
 

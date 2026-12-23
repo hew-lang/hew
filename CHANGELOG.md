@@ -43,6 +43,11 @@
   open in place, wait cycles come first in the Waits view, and the last state
   stays after the program ends. Four views (Actors, Waits, Events, Node)
   replace the seven tabs.
+- `hew observe app.hew` builds a program, starts it and follows it past its
+  end, with its output, exit status and the source around each crash.
+- `HEW_OBSERVE_RECORD=<file>` makes a program write its last state, with its
+  actors as they were before the end stopped them. `hew observe <file>.json`
+  opens it.
 
 ### Fixed
 

@@ -442,9 +442,12 @@ causality or destinations from timestamp proximity. Producer overwrite and
 sampling counters describe source-side loss. Consumer storage or transport
 loss must be tracked separately by the consumer.
 
-For the terminal UI, attach to the running profiler:
+For the terminal UI, let it build and start the program, or attach to a running
+profiler:
 
 ```sh
+hew observe app.hew
+hew observe app.hew -- --port 8080
 hew observe --list
 hew observe --pid 12345
 hew observe --pid 12345 --pid 23456
@@ -461,7 +464,21 @@ The observer has four views: `1` actors in their supervision tree, `2` waits
 (cycles first, then who waits for whom), `3` trace events (`g` groups them by
 sender, receiver and handler), and `4` cluster state and every runtime series.
 `Enter` opens a row in place and `?` lists the keys. The last state stays on
-screen after the program ends.
+screen after the program ends. A program that the observer started has its
+output in view `5`, its exit status in the header and the source around each
+crash, and quitting the observer ends it.
+
+### Recording how a program ended
+
+`HEW_OBSERVE_RECORD=<file>` makes a program write its last state to `<file>` in
+the v1 envelope: actors, supervisors, crashes, the latest 4,096 trace events,
+metrics and cluster state (`Recording` in the contract). The actors are read
+before a stop, a stall recovery or a shutdown deadline touches them, so the
+file shows what each one was waiting for. `hew observe <file>.json` opens it.
+
+A recording turns on tracing and the hot tier, as `HEW_PPROF` does, and needs
+no listener. A program that starts no actor runtime writes none, and neither
+does one that a signal kills outright. WASI programs do not support it.
 
 `hew observe` is included in the `hew` CLI.
 

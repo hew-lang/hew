@@ -2,7 +2,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::view::{App, Tab, TABS};
+use super::view::{App, Tab};
 
 /// Rows a page key moves.
 const PAGE: isize = 20;
@@ -20,7 +20,11 @@ pub fn handle(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Char('q') => return false,
         KeyCode::Tab => app.next_tab(true),
         KeyCode::BackTab => app.next_tab(false),
-        KeyCode::Char(digit @ '1'..='4') => app.open(TABS[digit as usize - '1' as usize]),
+        KeyCode::Char(digit @ '1'..='5') => {
+            if let Some(tab) = app.tabs().get(digit as usize - '1' as usize) {
+                app.open(*tab);
+            }
+        }
         KeyCode::Up | KeyCode::Char('k') => app.step(-1),
         KeyCode::Down | KeyCode::Char('j') => app.step(1),
         KeyCode::PageUp => app.step(-PAGE),

@@ -973,6 +973,7 @@ pub(crate) fn run_cut() {
 fn exit_unfinished() -> ! {
     crate::exit_status::record_unfinished_work();
     let status = crate::exit_status::hew_runtime_exit_status();
+    crate::profiler::record();
     crate::output::flush();
     crate::test_report::finish(status);
     // JUSTIFIED: a cancelled turn never yielded, so its cleanup can never
@@ -1128,6 +1129,7 @@ fn main_is_still() -> Option<u64> {
 
 /// The program's work ended: actors may stop in order.
 pub(crate) fn settle() {
+    crate::profiler::record();
     let timer = {
         let mut state = lock();
         while state.stage == Stage::Cutting {
@@ -1225,6 +1227,7 @@ fn write_stall_report() {
     if std::mem::replace(&mut lock().stall_reported, true) {
         return;
     }
+    crate::profiler::record();
     let main = main_activity(&lock());
     let work = census();
     // When only `main` is stuck, the heading names it rather than no actors.
@@ -1435,6 +1438,7 @@ fn cut() -> bool {
     if main.is_none() && work.is_empty() {
         return false;
     }
+    crate::profiler::record();
     // On the driver one thread runs every turn and `main`: a cut takes its
     // turn between them, so none is undecided.
     let watches = !crate::driver::active();

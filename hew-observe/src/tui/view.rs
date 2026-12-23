@@ -12,9 +12,11 @@ pub enum Tab {
     Waits,
     Events,
     Node,
+    /// What a program that this observer started has written.
+    Output,
 }
 
-pub const TABS: [Tab; 4] = [Tab::Actors, Tab::Waits, Tab::Events, Tab::Node];
+const TABS: [Tab; 5] = [Tab::Actors, Tab::Waits, Tab::Events, Tab::Node, Tab::Output];
 
 impl Tab {
     pub const fn title(self) -> &'static str {
@@ -23,6 +25,7 @@ impl Tab {
             Self::Waits => "Waits",
             Self::Events => "Events",
             Self::Node => "Node",
+            Self::Output => "Output",
         }
     }
 }
@@ -130,13 +133,42 @@ impl App {
         self.frozen.as_ref().unwrap_or(&self.session.now)
     }
 
+    /// The views of this session. Only a program that the observer started
+    /// has output to show.
+    pub fn tabs(&self) -> &'static [Tab] {
+        let output = usize::from(self.session.program().is_none());
+        &TABS[..TABS.len() - output]
+    }
+
+    /// Look at the started program. A program that ends without any actor has
+    /// only its output to show.
+    pub fn poll_program(&mut self) -> bool {
+        let running = |app: &Self| app.session.program().is_some_and(|p| p.end.is_none());
+        let was_running = running(self);
+        let news = self.session.poll_program();
+        if was_running
+            && !running(self)
+            && self.tab == Tab::Actors
+            && self.session.now.system.actors.is_empty()
+        {
+            self.open(Tab::Output);
+        }
+        news
+    }
+
     pub fn cursor(&mut self) -> &mut Cursor {
         &mut self.cursors[self.tab as usize]
     }
 
     pub fn step(&mut self, by: isize) {
         let rows = std::mem::take(&mut self.rows);
-        self.cursor().step(&rows, by);
+        let output = self.tab == Tab::Output;
+        let cursor = self.cursor();
+        cursor.step(&rows, by);
+        // On the last line the view follows the output again.
+        if output && cursor.row + 1 >= rows.len() {
+            cursor.key = None;
+        }
         self.rows = rows;
     }
 
@@ -146,8 +178,9 @@ impl App {
     }
 
     pub fn next_tab(&mut self, forward: bool) {
-        let by = if forward { 1 } else { TABS.len() - 1 };
-        self.open(TABS[(self.tab as usize + by) % TABS.len()]);
+        let tabs = self.tabs();
+        let by = if forward { 1 } else { tabs.len() - 1 };
+        self.open(tabs[(self.tab as usize + by) % tabs.len()]);
     }
 
     pub fn toggle_freeze(&mut self) {
@@ -192,6 +225,23 @@ impl App {
         }
     }
 
+    /// How trace events name `actor`.
+    pub fn trace_key(&self, actor: &Actor) -> Option<TraceActorKey> {
+        let origin = actor.info.origin.as_ref()?;
+        // A crash does not name its producer: take the one that traces now.
+        let producer_instance_id = if actor.is_gone() {
+            let latest = self.shown().trace.events.last()?;
+            latest.producer_instance_id.clone()
+        } else {
+            origin.producer_instance_id.clone()
+        };
+        Some(TraceActorKey {
+            producer_instance_id,
+            actor_id: origin.identity.actor_id,
+            spawn_serial: origin.identity.spawn_serial,
+        })
+    }
+
     /// Show the events of the selected actor, or of every actor again.
     pub fn follow_events(&mut self) {
         let actor = match self.selected() {
@@ -201,13 +251,7 @@ impl App {
             }
             _ => None,
         };
-        self.events_of = actor
-            .and_then(|actor| actor.info.origin.as_ref())
-            .map(|origin| TraceActorKey {
-                producer_instance_id: origin.producer_instance_id.clone(),
-                actor_id: origin.identity.actor_id,
-                spawn_serial: origin.identity.spawn_serial,
-            });
+        self.events_of = actor.and_then(|actor| self.trace_key(actor));
         if self.events_of.is_some() {
             self.grouped = false;
             self.open(Tab::Events);

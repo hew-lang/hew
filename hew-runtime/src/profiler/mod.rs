@@ -20,6 +20,7 @@ pub mod allocator;
 pub mod discovery;
 pub mod metrics;
 pub mod pprof;
+mod recording;
 mod server;
 
 use crate::lifetime::PoisonSafe;
@@ -34,6 +35,7 @@ use std::time::{Duration, Instant};
 use std::{os::unix::fs::PermissionsExt as _, path::PathBuf};
 
 use metrics::MetricsRing;
+pub use recording::record;
 pub(crate) use server::actors_json;
 pub use server::{run_tcp_with_listener, ProfilerContext, OBSERVE_SCHEMA_VERSION};
 pub use tokio::sync::oneshot;
@@ -129,8 +131,8 @@ fn prepare_unix_listener() -> Result<(std::os::unix::net::UnixListener, PathBuf,
     Ok((listener, disc_dir, sock_path))
 }
 
-/// Whether a profile consumer (the `HEW_PPROF` server or the
-/// `HEW_PROF_OUTPUT` exit report) is configured. Fixed at scheduler startup,
+/// Whether a profile consumer (the `HEW_PPROF` server, the
+/// `HEW_PROF_OUTPUT` exit report or a `HEW_OBSERVE_RECORD` file) is configured. Fixed at scheduler startup,
 /// before any program code runs.
 static CONSUMER_CONFIGURED: AtomicBool = AtomicBool::new(false);
 
@@ -144,7 +146,9 @@ pub fn consumer_configured() -> bool {
 fn configure_consumer() {
     let requested = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     CONSUMER_CONFIGURED.store(
-        requested("HEW_PPROF") || requested("HEW_PROF_OUTPUT"),
+        ["HEW_PPROF", "HEW_PROF_OUTPUT", "HEW_OBSERVE_RECORD"]
+            .into_iter()
+            .any(requested),
         Ordering::Relaxed,
     );
 }
@@ -157,6 +161,7 @@ fn configure_consumer() {
 /// Distributed endpoints read the current node through its lifetime guard.
 pub fn maybe_start() {
     configure_consumer();
+    recording::configure();
     let env_val = match std::env::var("HEW_PPROF") {
         Ok(val) if !val.is_empty() => val,
         _ => return,
@@ -357,6 +362,7 @@ fn sampler_loop(ring: &Arc<Mutex<MetricsRing>>) {
 /// | `both` | Both files |
 /// | *(unset)* | Nothing |
 pub fn maybe_write_on_exit() {
+    record();
     shutdown();
     let output = match std::env::var("HEW_PROF_OUTPUT") {
         Ok(val) if !val.is_empty() => val,

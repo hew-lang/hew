@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Deref;
 
-use super::client::{ActorIdentity, TraceContinuity, TraceEvent, TracePage};
+use super::client::{ActorIdentity, TraceBatch, TraceContinuity, TraceEvent, TracePage};
 
 /// Events kept across every producer.
 const KEPT_EVENTS: usize = 4_000;
@@ -104,6 +104,31 @@ impl TraceLog {
             self.discarded = self.discarded.saturating_add(excess as u64);
             self.events.drain(..excess);
         }
+    }
+
+    /// Add the events of a recording that no page brought already.
+    pub fn ingest_recorded(&mut self, endpoint: &str, batches: Vec<TraceBatch>) {
+        let mut read: BTreeMap<String, u64> = BTreeMap::new();
+        for event in self
+            .events
+            .iter()
+            .filter(|event| event.endpoint == endpoint)
+        {
+            let last = read.entry(event.stream_id.clone()).or_default();
+            *last = (*last).max(event.sequence);
+        }
+        let pages = batches
+            .into_iter()
+            .map(|mut batch| {
+                if let Some(last) = read.get(&batch.stream_id) {
+                    batch.events.retain(|event| event.sequence > *last);
+                    batch.overrun = None;
+                }
+                let continuity = TraceContinuity::Continuous;
+                (endpoint.to_owned(), TracePage { batch, continuity })
+            })
+            .collect();
+        self.ingest(pages);
     }
 
     /// The kept messages by sender, receiver and handler, busiest first.
@@ -320,6 +345,28 @@ mod tests {
             clock_uncertainty_ns: 1,
             event: trace_event(sequence, sequence, 42, "send", 7, sequence),
         }
+    }
+
+    #[test]
+    fn a_recording_adds_only_the_events_that_were_not_read() {
+        let batch = |sequences: std::ops::RangeInclusive<u64>| TraceBatch {
+            stream_id: "a".to_owned(),
+            events: sequences
+                .map(|at| trace_event(at, 1, 7, "send", 0, at))
+                .collect(),
+            ..TraceBatch::default()
+        };
+        let mut log = TraceLog::default();
+        log.ingest(vec![(
+            "shop".to_owned(),
+            TracePage {
+                batch: batch(1..=3),
+                continuity: TraceContinuity::Initial,
+            },
+        )]);
+        log.ingest_recorded("shop", vec![batch(2..=4), batch(5..=6)]);
+        let sequences: Vec<u64> = log.events.iter().map(|event| event.sequence).collect();
+        assert_eq!(sequences, [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

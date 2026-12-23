@@ -1546,6 +1546,56 @@
           }
         }
       },
+      "Recording": {
+        "type": "object",
+        "x-hew-model": true,
+        "additionalProperties": true,
+        "description": "The state of a program as it ended, in the file that HEW_OBSERVE_RECORD names. Actors and supervisors are read before anything is stopped or cancelled; the rest is read last.",
+        "required": [
+          "uptime_ns",
+          "metrics",
+          "actors",
+          "supervisors",
+          "crashes",
+          "traces",
+          "members",
+          "connections",
+          "routing"
+        ],
+        "properties": {
+          "uptime_ns": {
+            "description": "Time from the start of the actor runtime to this recording.",
+            "$ref": "#/components/schemas/UInt64Decimal"
+          },
+          "metrics": { "$ref": "#/components/schemas/Metrics" },
+          "actors": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ActorInfo" }
+          },
+          "supervisors": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SupervisorRow" }
+          },
+          "crashes": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/CrashEntry" }
+          },
+          "traces": {
+            "type": "array",
+            "description": "Consecutive batches of the latest retained events, oldest first.",
+            "items": { "$ref": "#/components/schemas/TraceBatch" }
+          },
+          "members": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ClusterMember" }
+          },
+          "connections": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ConnectionInfo" }
+          },
+          "routing": { "$ref": "#/components/schemas/RoutingSnapshot" }
+        }
+      },
       "MetricsEnvelope": { "$ref": "#/components/schemas/EnvelopeMetrics" },
       "MemoryEnvelope": { "$ref": "#/components/schemas/EnvelopeMemory" },
       "ActorsEnvelope": { "$ref": "#/components/schemas/EnvelopeActors" },

@@ -51,6 +51,7 @@ mod live;
 mod machine;
 mod native_link;
 mod node;
+mod observe;
 mod package;
 mod platform;
 mod playground;
@@ -3204,8 +3205,19 @@ fn cmd_env() {
 // Linked command libraries
 // ---------------------------------------------------------------------------
 
-fn cmd_observe(options: &args::ObserveArgs) {
-    if let Err(error) = hew_observe::run(options) {
+fn cmd_observe(a: &args::ObserveArgs) {
+    let shown = match a.program.as_deref() {
+        None => hew_observe::run(&a.options),
+        Some(path)
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "json") =>
+        {
+            hew_observe::run_recorded(&a.options, path)
+        }
+        Some(path) => observe::run(a, path),
+    };
+    if let Err(error) = shown {
         eprintln!("Error: {error}");
         std::process::exit(1);
     }

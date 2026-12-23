@@ -11,6 +11,7 @@ mod tui;
 use std::fmt;
 use std::io;
 use std::io::IsTerminal as _;
+use std::path::Path;
 use std::time::{Duration, Instant};
 #[cfg(unix)]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,10 +24,14 @@ use crossterm::ExecutableCommand as _;
 use engine::client::ClientError;
 #[cfg(unix)]
 use engine::discovery;
+use engine::program::{read_recording, Launch};
 use engine::session::Session;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use tui::{keys, ui, view::App};
+
+/// The interval at which a program that the observer started is looked at.
+const PROGRAM_POLL: Duration = Duration::from_millis(50);
 
 /// TUI actor observer for Hew — inspect actors, messages, and crashes in real time.
 #[derive(clap::Args, Debug)]
@@ -266,19 +271,64 @@ fn list_profilers() {
     }
 }
 
+enum Input {
+    None,
+    Ready,
+    /// The terminal is gone.
+    Closed,
+}
+
+/// Wait for a key or a resize.
+fn input_within(wait: Duration) -> io::Result<Input> {
+    // `event::poll` never returns once the terminal has hung up, so the wait
+    // happens here, where a hang-up can be told apart.
+    #[cfg(unix)]
+    let wait = if io::stdin().is_terminal() {
+        let mut stdin = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = i32::try_from(wait.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: the call reads and writes this one entry.
+        unsafe { libc::poll(&raw mut stdin, 1, millis) };
+        if stdin.revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+            return Ok(Input::Closed);
+        }
+        Duration::ZERO
+    } else {
+        wait
+    };
+    Ok(if event::poll(wait)? {
+        Input::Ready
+    } else {
+        Input::None
+    })
+}
+
 fn run_app(cli: &Options, session: Session) -> Result<(), Box<dyn std::error::Error>> {
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let refresh = Duration::from_millis(cli.refresh_ms);
     let mut app = App::new(session);
     let mut next_read = Instant::now();
     loop {
+        app.poll_program();
+        if app.session.must_stop() {
+            return Ok(());
+        }
         if Instant::now() >= next_read {
             app.session.refresh();
             next_read = Instant::now() + refresh;
         }
         terminal.draw(|f| ui::draw(f, &mut app))?;
-        if !event::poll(next_read.saturating_duration_since(Instant::now()))? {
-            continue;
+        let mut wait = next_read.saturating_duration_since(Instant::now());
+        if app.session.program().is_some() {
+            wait = wait.min(PROGRAM_POLL);
+        }
+        match input_within(wait)? {
+            Input::None => continue,
+            Input::Closed => return Ok(()),
+            Input::Ready => {}
         }
         // Take a burst of input, such as a held key, before drawing again.
         while event::poll(Duration::ZERO)? {
@@ -305,14 +355,47 @@ pub fn run(cli: &Options) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let session = connect(cli)?;
-    if !std::io::stdout().is_terminal() {
-        return Err(io::Error::other(
-            "hew observe requires a terminal (stdout is not a TTY); \
-             use the HTTP endpoints directly in non-interactive contexts.",
-        )
-        .into());
-    }
+    require_terminal()?;
+    show(cli, session)
+}
 
+/// Follow a program that the caller started, from its start past its end.
+///
+/// # Errors
+/// Returns terminal errors after restoring the terminal state.
+pub fn run_launched(cli: &Options, launch: Launch) -> Result<(), Box<dyn std::error::Error>> {
+    require_terminal()?;
+    show(cli, Session::launched(launch))
+}
+
+/// Show the file that a program wrote for `HEW_OBSERVE_RECORD`.
+///
+/// # Errors
+/// Returns an error for a file that is no recording, and terminal errors after
+/// restoring the terminal state.
+pub fn run_recorded(cli: &Options, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let recording = read_recording(path)
+        .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
+    require_terminal()?;
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    show(cli, Session::recorded(&name.to_string_lossy(), recording))
+}
+
+/// The observer draws, so it needs a terminal.
+///
+/// # Errors
+/// When standard output is not one.
+pub fn require_terminal() -> io::Result<()> {
+    if io::stdout().is_terminal() {
+        return Ok(());
+    }
+    Err(io::Error::other(
+        "hew observe requires a terminal (stdout is not a TTY); \
+         use the HTTP endpoints directly in non-interactive contexts.",
+    ))
+}
+
+fn show(cli: &Options, session: Session) -> Result<(), Box<dyn std::error::Error>> {
     enable_raw_mode()?;
     let _terminal = TerminalSession;
     io::stdout().execute(EnterAlternateScreen)?;

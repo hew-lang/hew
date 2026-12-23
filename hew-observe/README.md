@@ -36,6 +36,18 @@ its latest events.
 
 When the program ends, its last state stays on screen.
 
+A program that the observer started has a fifth view, `5` Output, with its
+standard output and error. The header shows its exit status, and an open crash
+shows the source around it. Quitting ends the program.
+
+A program writes its last state to the file that `HEW_OBSERVE_RECORD` names,
+with its actors as they were before the end stopped or cancelled them:
+
+```sh
+HEW_OBSERVE_RECORD=last.json ./myapp
+hew observe last.json
+```
+
 ## Protocol contract
 
 The authoritative v1 HTTP/JSON contract is
@@ -52,6 +64,10 @@ make observe-protocol-check
 ## Usage
 
 ```sh
+# Build a program, start it and follow it past its end
+hew observe myapp.hew
+hew observe myapp.hew -- --port 8080
+
 # Start your Hew program with profiling enabled (auto unix-socket discovery)
 hew run myapp.hew --profile
 

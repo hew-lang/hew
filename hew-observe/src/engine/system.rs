@@ -125,6 +125,15 @@ pub struct Actor {
 }
 
 impl Actor {
+    /// Whether only a crash is known of it: the program no longer lists it.
+    #[must_use]
+    pub fn is_gone(&self) -> bool {
+        self.info
+            .origin
+            .as_ref()
+            .is_some_and(|origin| origin.producer_instance_id.is_empty())
+    }
+
     #[must_use]
     pub fn activity(&self) -> Option<&ActorActivity> {
         self.info.activity.as_ref()

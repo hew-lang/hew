@@ -11284,9 +11284,13 @@ It runs once per lookup on a bounded admission worker on the publishing
 node. It cannot wait or declare a failure, and every capture must be
 `Send`. Do any waiting before publishing and capture the result.
 A trap or an evaluation that exceeds the node's filter budget denies
-the lookup with `LookupError.NotFound`. The budget starts when the
-predicate is called. A lookup waiting for another evaluation of the same
-predicate is denied as an overrun after four budgets. The publisher abandons the result,
+the lookup with `LookupError.NotFound`. The budget is the CPU time the
+predicate uses, counted from the call. Waiting for a processor on a busy
+host is never charged. A lookup still undecided 30 seconds plus one budget
+after it reaches the publisher is denied as an overrun, whether its predicate
+is blocked or it is waiting behind other lookups. The publisher queues up to
+256 lookups for its admission workers and denies more with
+`LookupError.NotFound`. After a trap or an overrun, it abandons the result,
 records a local publication-filter event and continues serving requests.
 `std.net.cluster.watch()` signals the change. The publisher's
 `cluster.snapshot().filter_events` holds the latest 64 events in order.
@@ -11296,7 +11300,8 @@ Each `PublicationFilterEvent` carries the publication `name`, the requesting
 The node reads these deployment settings once at startup.
 
 - `HEW_NODE_FILTER_BUDGET_MS` sets the per-evaluation budget in milliseconds
-  (default 50).
+  of CPU time (default 50). Windows measures CPU time in ticks of about
+  16 ms and allows one more tick.
 - `HEW_NODE_GRANT_LIMIT` sets the maximum simultaneous grants per recipient
   node identity (default 64, capped at 255). Lookup grants and explicit
   session exports share the node's 256 slots. Opening another connection

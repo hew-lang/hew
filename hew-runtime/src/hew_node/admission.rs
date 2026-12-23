@@ -1,24 +1,81 @@
 //! Bounded publication admission. The reader never invokes a Hew predicate.
 //! Workers use the runtime pool so shutdown drains their captured Hew values.
-//! A separate watchdog can settle the lookup even inside a foreign call.
+//!
+//! The budget charges a predicate only for the CPU time its own thread spends
+//! in the call, so a descheduled thread is never mistaken for a runaway
+//! predicate. The worker reads that clock and decides every call that returns.
+//! A watchdog settles the lookups that are still undecided after a much longer
+//! wall-clock limit: a blocked predicate, or a wait behind one.
 
 use super::observation::NodeObservation;
 use crate::node_identity::NodeId;
-use crate::util::MutexExt;
+use crate::util::{CondvarExt, MutexExt};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-const WORKERS: u32 = 4;
+const WORKERS: usize = 4;
 
-thread_local! {
-    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+/// Lookups waiting for a worker. More than this are denied, so peers cannot
+/// queue unbounded work behind a slow predicate.
+const QUEUE_LIMIT: usize = 256;
+
+/// How long a lookup may stay undecided beyond its predicate's CPU budget. A
+/// loaded host can starve a runnable thread for seconds, so this is far longer
+/// than any scheduling delay a working predicate should meet. It covers the
+/// whole lookup: the queue, the wait for another evaluation of the same
+/// predicate, and the call.
+const UNDECIDED_LIMIT: Duration = Duration::from_secs(30);
+
+/// Windows charges a thread's CPU time in whole scheduler ticks of 15.625 ms,
+/// so a short call can be charged for a tick it barely used.
+const CPU_CLOCK_TICK: Duration = Duration::from_millis(if cfg!(windows) { 16 } else { 0 });
+
+/// CPU time the calling thread has consumed.
+#[cfg(unix)]
+fn thread_cpu_time() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `time` is writable. Every supported Unix has this clock.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
+    Duration::new(
+        u64::try_from(time.tv_sec).unwrap_or(0),
+        u32::try_from(time.tv_nsec).unwrap_or(0),
+    )
 }
 
-/// Generated synchronous loops already have a normal fault cleanup edge.
+/// CPU time the calling thread has consumed.
+#[cfg(windows)]
+fn thread_cpu_time() -> Duration {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+
+    let mut times = [FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    }; 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: the pseudo handle is always valid and all four times are writable.
+    unsafe { GetThreadTimes(GetCurrentThread(), created, exited, kernel, user) };
+    let ticks =
+        |time: &FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    // FILETIME counts units of 100 ns.
+    Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+}
+
+thread_local! {
+    /// The thread CPU time at which the running predicate exhausts its budget.
+    static CPU_END: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// Whether the predicate on this thread has used its budget. Generated loops
+/// ask at their polls, which already have a normal fault cleanup edge.
 pub(crate) fn expired() -> bool {
-    DEADLINE.get().is_some_and(|end| Instant::now() >= end)
+    CPU_END.get().is_some_and(|end| thread_cpu_time() >= end)
 }
 
 type Complete = Box<dyn FnOnce(bool) + Send>;
@@ -27,245 +84,247 @@ type Complete = Box<dyn FnOnce(bool) + Send>;
 /// still pending.
 type Predicate = Box<dyn FnOnce(&dyn Fn() -> bool) -> Option<bool> + Send>;
 
-/// Evaluations of one filter serialize on its lock, so a waiter can queue
-/// behind every other worker's evaluation. Each of those is bounded by the
-/// budget; a waiter behind an abandoned evaluation is denied after this many.
-const WAIT_BUDGETS: u32 = WORKERS;
-
-struct Pending {
-    complete: Complete,
-    end: Instant,
-}
-
-/// One admission. The worker and the watchdog race to take `pending`; the
-/// first decides the verdict.
+/// One admission. The worker, the watchdog and the loss of the requesting
+/// connection race to take `complete`; the first decides the verdict.
 struct Decision {
-    pending: Mutex<Option<Pending>>,
-    budget: Duration,
+    complete: Mutex<Option<Complete>>,
+    arrived: Instant,
+    /// Set when the requesting connection is removed.
+    removed: Arc<AtomicBool>,
     observer: Arc<NodeObservation>,
     peer: NodeId,
     name: String,
 }
 
 impl Decision {
-    fn end(&self) -> Option<Instant> {
-        self.pending
-            .lock_or_recover()
-            .as_ref()
-            .map(|pending| pending.end)
+    fn is_pending(&self) -> bool {
+        self.complete.lock_or_recover().is_some()
     }
 
-    /// Start the budget at the filter call. Waiting for the filter lock and
-    /// any scheduling delay before this point are not charged to the filter.
-    fn begin(&self) -> bool {
-        let mut slot = self.pending.lock_or_recover();
-        let Some(pending) = slot.as_mut() else {
-            return false;
-        };
-        let now = Instant::now();
-        if now >= pending.end {
-            return false;
-        }
-        pending.end = now + self.budget;
-        DEADLINE.set(Some(pending.end));
-        true
-    }
-
-    /// The watchdog reached this decision's deadline. Returns whether the
-    /// decision is settled; a deadline moved by `begin` keeps it waiting.
-    fn expire(&self) -> bool {
-        let mut slot = self.pending.lock_or_recover();
-        if slot
-            .as_ref()
-            .is_some_and(|pending| Instant::now() < pending.end)
-        {
-            return false;
-        }
-        let Some(pending) = slot.take() else {
-            return true;
-        };
-        drop(slot);
-        self.settle(pending, None, true);
-        true
-    }
-
-    /// The worker returned at `returned`. The verdict depends on that instant,
-    /// not on when this thread next runs.
-    fn finish(&self, result: Option<bool>, returned: Instant) {
-        let Some(pending) = self.pending.lock_or_recover().take() else {
+    fn settle(&self, admitted: bool, failure: Option<&'static str>) {
+        let Some(complete) = self.complete.lock_or_recover().take() else {
             return;
         };
-        let overrun = returned >= pending.end;
-        self.settle(pending, result, overrun);
-    }
-
-    fn settle(&self, pending: Pending, result: Option<bool>, overrun: bool) {
-        if result.is_none() || overrun {
-            self.observer.filter_failed(
-                self.name.clone(),
-                self.peer,
-                if overrun { "budget" } else { "trap" },
-            );
+        if let Some(reason) = failure {
+            self.observer
+                .filter_failed(self.name.clone(), self.peer, reason);
         }
-        (pending.complete)(!overrun && result == Some(true));
+        complete(admitted);
     }
 }
 
 struct Work {
-    decision: Decision,
-    watch: mpsc::SyncSender<Arc<Decision>>,
+    decision: Arc<Decision>,
     run: Predicate,
-    active: Arc<AtomicUsize>,
 }
 
-unsafe extern "C" fn evaluate(context: *mut std::ffi::c_void) {
-    // SAFETY: successful pool submission transfers this box to one worker.
-    let Work {
-        mut decision,
-        watch,
-        run,
-        active,
-    } = *unsafe { Box::from_raw(context.cast::<Work>()) };
-    // Queue and thread startup are excluded; the wait for the filter lock is
-    // bounded separately from the call itself.
-    if let Some(pending) = decision
-        .pending
-        .get_mut()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-    {
-        pending.end = Instant::now() + decision.budget * WAIT_BUDGETS;
+#[derive(Default)]
+struct State {
+    queue: VecDeque<Work>,
+    workers: usize,
+    /// Undecided lookups in arrival order. Workers remove their own.
+    watched: VecDeque<Arc<Decision>>,
+    watching: bool,
+    closed: bool,
+    /// Wall-clock time a lookup may stay undecided.
+    limit: Duration,
+}
+
+struct Shared {
+    budget: Duration,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Shared {
+    /// Take queued work, or retire the calling worker.
+    fn next(&self) -> Option<Work> {
+        let mut state = self.state.lock_or_recover();
+        let work = state.queue.pop_front();
+        if work.is_none() {
+            state.workers -= 1;
+        }
+        work
     }
-    let decision = Arc::new(decision);
-    let (result, returned) = if watch.try_send(Arc::clone(&decision)).is_ok() {
-        let begin = || {
-            if !decision.begin() {
-                return false;
-            }
-            // The call's deadline is earlier than the wait bound, so the
-            // watchdog must see it. If the channel is full, the wait bound
-            // still settles the lookup.
-            let _ = watch.try_send(Arc::clone(&decision));
-            true
-        };
-        let result = run(&begin);
-        let returned = Instant::now();
-        DEADLINE.set(None);
-        (result, returned)
-    } else {
-        (Some(false), Instant::now())
-    };
-    active.fetch_sub(1, Ordering::Release);
-    decision.finish(result, returned);
-}
 
-fn watch(receiver: &mpsc::Receiver<Arc<Decision>>) {
-    let mut waiting = Vec::<Arc<Decision>>::new();
-    loop {
-        waiting.retain(|decision| decision.end().is_some());
-        let next = waiting
-            .iter()
-            .enumerate()
-            .filter_map(|(index, decision)| Some((index, decision.end()?)))
-            .min_by_key(|(_, end)| *end);
-        let incoming = if let Some((index, end)) = next {
-            match receiver.recv_timeout(end.saturating_duration_since(Instant::now())) {
-                Ok(decision) => decision,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if waiting[index].expire() {
-                        waiting.swap_remove(index);
-                    }
-                    continue;
+    fn evaluate(&self, Work { decision, run }: Work) {
+        if decision.is_pending() {
+            let begin = || {
+                let pending = decision.is_pending();
+                if pending {
+                    CPU_END.set(Some(thread_cpu_time() + self.budget + CPU_CLOCK_TICK));
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                pending
+            };
+            let result = run(&begin);
+            let overrun = expired();
+            CPU_END.set(None);
+            let failure = if overrun {
+                Some("budget")
+            } else if result.is_none() {
+                Some("trap")
+            } else {
+                None
+            };
+            decision.settle(!overrun && result == Some(true), failure);
+        }
+        self.forget(&decision);
+    }
+
+    fn forget(&self, decision: &Arc<Decision>) {
+        self.state
+            .lock_or_recover()
+            .watched
+            .retain(|held| !Arc::ptr_eq(held, decision));
+    }
+
+    fn watch(&self) {
+        let mut state = self.state.lock_or_recover();
+        loop {
+            let Some(next) = state.watched.front() else {
+                if state.closed {
+                    return;
+                }
+                state = self.changed.wait_or_recover(state);
+                continue;
+            };
+            let left = state.limit.saturating_sub(next.arrived.elapsed());
+            if left.is_zero() {
+                let expired = state.watched.pop_front();
+                drop(state);
+                if let Some(decision) = expired {
+                    decision.settle(false, Some("budget"));
+                }
+                state = self.state.lock_or_recover();
+            } else {
+                state = self.changed.wait_timeout_or_recover(state, left).0;
             }
-        } else if let Ok(decision) = receiver.recv() {
-            decision
-        } else {
-            return;
-        };
-        if !waiting.iter().any(|held| Arc::ptr_eq(held, &incoming)) {
-            waiting.push(incoming);
         }
     }
 }
 
-pub(super) struct Pool {
-    budget: Duration,
-    active: Arc<AtomicUsize>,
-    watch: OnceLock<mpsc::SyncSender<Arc<Decision>>>,
+unsafe extern "C" fn work(context: *mut std::ffi::c_void) {
+    // SAFETY: successful pool submission transfers this reference to one worker.
+    let shared = unsafe { Arc::from_raw(context.cast::<Shared>()) };
+    while let Some(work) = shared.next() {
+        shared.evaluate(work);
+    }
 }
+
+pub(super) struct Pool(Arc<Shared>);
 
 impl Default for Pool {
     fn default() -> Self {
-        Self {
-            budget: Duration::from_millis(u64::from(
-                super::node_env_u32("HEW_NODE_FILTER_BUDGET_MS").unwrap_or(50),
-            )),
-            active: Arc::default(),
-            watch: OnceLock::new(),
-        }
+        let budget = Duration::from_millis(u64::from(
+            super::node_env_u32("HEW_NODE_FILTER_BUDGET_MS").unwrap_or(50),
+        ));
+        Self::new(budget, budget + UNDECIDED_LIMIT)
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.0.state.lock_or_recover().closed = true;
+        self.0.changed.notify_all();
     }
 }
 
 impl Pool {
+    /// `budget` is CPU time in the predicate; `limit` is wall-clock time for
+    /// the whole lookup.
+    pub(super) fn new(budget: Duration, limit: Duration) -> Self {
+        Self(Arc::new(Shared {
+            budget,
+            state: Mutex::new(State {
+                limit,
+                ..State::default()
+            }),
+            changed: Condvar::new(),
+        }))
+    }
+
+    /// Deny the lookups of removed connections. Each holds a claim that the
+    /// removal waits for, and a blocked predicate must not delay it. Callers
+    /// set the connection's `removed` flag first.
+    pub(super) fn withdraw(&self) {
+        let removed: Vec<_> = self
+            .0
+            .state
+            .lock_or_recover()
+            .watched
+            .iter()
+            .filter(|decision| decision.removed.load(Ordering::Acquire))
+            .cloned()
+            .collect();
+        for decision in removed {
+            decision.settle(false, None);
+        }
+    }
+
     pub(super) fn submit(
         &self,
         observer: Arc<NodeObservation>,
         peer: NodeId,
         name: String,
+        removed: Arc<AtomicBool>,
         run: Predicate,
         complete: Complete,
     ) {
-        // Bound outstanding work, including abandoned evaluations. A saturated
-        // admission pool cannot reveal whether this requester would pass.
         let Some(pool) = crate::blocking_pool::shared_blocking_pool_opt() else {
             return complete(false);
         };
-        if self
-            .active
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < WORKERS as usize).then_some(count + 1)
-            })
-            .is_err()
-        {
+        let shared = &self.0;
+        let mut state = shared.state.lock_or_recover();
+        if !state.watching {
+            let watcher = Arc::clone(shared);
+            state.watching = std::thread::Builder::new()
+                .name("hew-filter-watch".into())
+                .spawn(move || watcher.watch())
+                .is_ok();
+        }
+        // Without a watchdog a blocked predicate would hold its lookup forever.
+        // Neither denial reveals whether this requester would pass.
+        if !state.watching || state.queue.len() >= QUEUE_LIMIT {
+            drop(state);
             return complete(false);
         }
-        let watch = self.watch.get_or_init(|| {
-            // Each evaluation registers once and again when its call begins.
-            let (tx, rx) = mpsc::sync_channel(2 * WORKERS as usize);
-            // If spawning fails, the disconnected channel denies admission.
-            let _ = std::thread::Builder::new()
-                .name("hew-filter-watch".into())
-                .spawn(move || watch(&rx));
-            tx
+        let decision = Arc::new(Decision {
+            complete: Mutex::new(Some(complete)),
+            arrived: Instant::now(),
+            removed,
+            observer,
+            peer,
+            name,
         });
-        let job = Box::into_raw(Box::new(Work {
-            decision: Decision {
-                pending: Mutex::new(Some(Pending {
-                    complete,
-                    end: Instant::now(),
-                })),
-                budget: self.budget,
-                observer,
-                peer,
-                name,
-            },
-            watch: watch.clone(),
+        if state.watched.is_empty() {
+            shared.changed.notify_all();
+        }
+        state.watched.push_back(Arc::clone(&decision));
+        state.queue.push_back(Work {
+            decision: Arc::clone(&decision),
             run,
-            active: Arc::clone(&self.active),
-        }));
+        });
+        let grow = state.workers < WORKERS;
+        state.workers += usize::from(grow);
+        drop(state);
+        // A removal that ran before this lookup was watched could not see it.
+        if decision.removed.load(Ordering::Acquire) {
+            decision.settle(false, None);
+        }
+        if !grow {
+            return;
+        }
+        let job = Arc::into_raw(Arc::clone(shared));
         // SAFETY: the runtime pool owns and drains this job on success.
-        if unsafe { crate::blocking_pool::submit_on_worker(pool, evaluate, job.cast()) }.is_err() {
-            // SAFETY: a refused submission leaves ownership with this call.
-            let work = unsafe { Box::from_raw(job) };
-            self.active.fetch_sub(1, Ordering::Release);
-            if let Some(pending) = work
-                .decision
-                .pending
-                .into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-            {
-                (pending.complete)(false);
+        if unsafe { crate::blocking_pool::submit_on_worker(pool, work, job.cast_mut().cast()) }
+            .is_err()
+        {
+            // SAFETY: a refused submission leaves the reference with this call.
+            drop(unsafe { Arc::from_raw(job) });
+            // No worker can start, so deny what this one would have run.
+            while let Some(work) = shared.next() {
+                work.decision.settle(false, None);
+                shared.forget(&work.decision);
             }
         }
     }
@@ -274,74 +333,215 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     const BUDGET: Duration = Duration::from_millis(40);
+    /// Longer than any delay a loaded host adds. `pass_limit` ends it.
+    const LIMIT: Duration = Duration::from_mins(10);
 
-    fn admit(run: Predicate) -> (bool, Vec<&'static str>) {
-        let _runtime = crate::runtime_test_guard();
-        let pool = Pool {
-            budget: BUDGET,
-            active: Arc::default(),
-            watch: OnceLock::new(),
-        };
-        let observer = Arc::new(NodeObservation::default());
-        let (sender, verdict) = mpsc::channel();
-        pool.submit(
-            Arc::clone(&observer),
-            NodeId::from_bytes([7; 16]),
-            "filtered".into(),
-            run,
-            Box::new(move |admitted| sender.send(admitted).unwrap()),
-        );
-        let admitted = verdict.recv_timeout(Duration::from_secs(10)).unwrap();
-        (admitted, observer.filter_reasons_for_test())
+    struct Fixture {
+        pool: Pool,
+        observer: Arc<NodeObservation>,
+        _runtime: crate::RuntimeTestGuard,
     }
 
-    /// A worker descheduled before the call, as on a loaded host, is not
-    /// charged for the delay. Counterfactual: the budget started at dispatch,
-    /// the watchdog denied the lookup and recorded a `"budget"` event.
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                _runtime: crate::runtime_test_guard(),
+                pool: Pool::new(BUDGET, LIMIT),
+                observer: Arc::new(NodeObservation::default()),
+            }
+        }
+
+        fn submit(
+            &self,
+            removed: &Arc<AtomicBool>,
+            run: impl FnOnce(&dyn Fn() -> bool) -> Option<bool> + Send + 'static,
+        ) -> mpsc::Receiver<bool> {
+            let (sender, verdict) = mpsc::channel();
+            self.pool.submit(
+                Arc::clone(&self.observer),
+                NodeId::from_bytes([7; 16]),
+                "filtered".into(),
+                Arc::clone(removed),
+                Box::new(run),
+                Box::new(move |admitted| {
+                    let _ = sender.send(admitted);
+                }),
+            );
+            verdict
+        }
+
+        fn admit(
+            &self,
+            run: impl FnOnce(&dyn Fn() -> bool) -> Option<bool> + Send + 'static,
+        ) -> bool {
+            self.submit(&Arc::default(), run).recv().unwrap()
+        }
+
+        fn pass_limit(&self) {
+            self.pool.0.state.lock_or_recover().limit = Duration::ZERO;
+            self.pool.0.changed.notify_all();
+        }
+
+        fn events(&self) -> Vec<&'static str> {
+            self.observer.filter_reasons_for_test()
+        }
+    }
+
+    fn burn(time: Duration) {
+        let end = thread_cpu_time() + time;
+        while thread_cpu_time() < end {
+            std::hint::spin_loop();
+        }
+    }
+
     #[test]
     fn delay_before_the_filter_call_is_not_charged() {
-        let (admitted, events) = admit(Box::new(|begin| {
+        let fixture = Fixture::new();
+        assert!(fixture.admit(|begin| {
+            burn(BUDGET * 2);
             std::thread::sleep(BUDGET * 2);
             begin().then_some(true)
         }));
-        assert!(admitted);
-        assert!(events.is_empty(), "{events:?}");
+        assert_eq!(fixture.events(), [""; 0]);
+    }
+
+    /// A call descheduled for longer than its budget, as on a loaded host, is
+    /// charged only for the CPU time it used.
+    #[test]
+    fn a_slow_call_that_uses_little_cpu_is_admitted() {
+        let fixture = Fixture::new();
+        assert!(fixture.admit(|begin| {
+            assert!(begin());
+            std::thread::sleep(BUDGET * 3);
+            Some(true)
+        }));
+        assert_eq!(fixture.events(), [""; 0]);
     }
 
     #[test]
-    fn a_filter_call_past_its_budget_is_denied_as_budget() {
-        let (admitted, events) = admit(Box::new(|begin| {
+    fn a_call_that_spins_past_its_cpu_budget_is_denied_as_budget() {
+        let fixture = Fixture::new();
+        // A generated loop observes `expired` and faults.
+        assert!(!fixture.admit(|begin| {
             assert!(begin());
-            std::thread::sleep(BUDGET * 2);
+            while !expired() {
+                std::hint::spin_loop();
+            }
+            None
+        }));
+        // Foreign code observes nothing. The verdict still charges it.
+        assert!(!fixture.admit(|begin| {
+            assert!(begin());
+            burn(BUDGET + CPU_CLOCK_TICK * 2);
             Some(true)
         }));
-        assert!(!admitted);
-        assert_eq!(events, ["budget"]);
+        assert_eq!(fixture.events(), ["budget", "budget"]);
     }
 
     #[test]
     fn a_prompt_trap_is_denied_as_trap() {
-        let (admitted, events) = admit(Box::new(|begin| {
+        let fixture = Fixture::new();
+        assert!(!fixture.admit(|begin| {
             assert!(begin());
             None
         }));
-        assert!(!admitted);
-        assert_eq!(events, ["trap"]);
+        assert_eq!(fixture.events(), ["trap"]);
     }
 
-    /// A lookup queued behind an evaluation that never returns is still
-    /// settled, once the wait bound passes.
+    /// A blocked call, and a lookup waiting behind it, are denied at the
+    /// wall-clock limit. The waiter never reaches its predicate.
     #[test]
-    fn the_wait_before_the_call_stays_bounded() {
-        let started = Instant::now();
-        let (admitted, events) = admit(Box::new(|begin| {
-            std::thread::sleep(BUDGET * (WAIT_BUDGETS + 1));
-            begin().then_some(true)
-        }));
-        assert!(!admitted);
-        assert_eq!(events, ["budget"]);
-        assert!(started.elapsed() >= BUDGET * WAIT_BUDGETS);
+    fn a_blocked_call_and_its_waiter_are_denied_at_the_limit() {
+        let fixture = Fixture::new();
+        let filter = Arc::new(Mutex::new(()));
+        let (release, blocked) = mpsc::channel::<()>();
+        let (entered, running) = mpsc::channel();
+        let held = Arc::clone(&filter);
+        let first = fixture.submit(&Arc::default(), move |begin| {
+            let _held = held.lock_or_recover();
+            assert!(begin());
+            entered.send(()).unwrap();
+            let _ = blocked.recv();
+            Some(true)
+        });
+        running.recv().unwrap();
+        let (reached, began) = mpsc::channel();
+        let second = fixture.submit(&Arc::default(), move |begin| {
+            let _held = filter.lock_or_recover();
+            reached.send(begin()).unwrap();
+            Some(true)
+        });
+        fixture.pass_limit();
+        assert!(!first.recv().unwrap());
+        assert!(!second.recv().unwrap());
+        assert_eq!(fixture.events(), ["budget", "budget"]);
+        drop(release);
+        // A waiter still queued at its expiry is dropped without running.
+        assert_ne!(began.recv(), Ok(true));
+    }
+
+    /// The watchdog thread is descheduled too. Counterfactual: every call was
+    /// registered on a channel that only the watchdog drained, and the fifth
+    /// lookup in a row was denied with no event.
+    #[test]
+    fn a_starved_watchdog_denies_no_one() {
+        let fixture = Fixture::new();
+        fixture.pool.0.state.lock_or_recover().watching = true;
+        for _ in 0..WORKERS * 4 {
+            assert!(fixture.admit(|begin| begin().then_some(true)));
+        }
+        assert_eq!(fixture.events(), [""; 0]);
+    }
+
+    /// More simultaneous lookups than workers wait for a worker.
+    #[test]
+    fn lookups_beyond_the_workers_wait_their_turn() {
+        let fixture = Fixture::new();
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock_or_recover();
+        let verdicts: Vec<_> = (0..WORKERS * 3)
+            .map(|_| {
+                let gate = Arc::clone(&gate);
+                fixture.submit(&Arc::default(), move |begin| {
+                    drop(gate.lock_or_recover());
+                    begin().then_some(true)
+                })
+            })
+            .collect();
+        drop(held);
+        for verdict in verdicts {
+            assert!(verdict.recv().unwrap());
+        }
+        assert_eq!(fixture.events(), [""; 0]);
+    }
+
+    /// Removing a connection waits for its lookups' claims, so it settles them
+    /// without waiting for a blocked predicate or recording a filter failure.
+    #[test]
+    fn a_removed_connection_settles_its_blocked_lookup() {
+        let fixture = Fixture::new();
+        let (release, blocked) = mpsc::channel::<()>();
+        let (entered, running) = mpsc::channel();
+        let removed = Arc::default();
+        let verdict = fixture.submit(&removed, move |begin| {
+            assert!(begin());
+            entered.send(()).unwrap();
+            let _ = blocked.recv();
+            Some(true)
+        });
+        running.recv().unwrap();
+        removed.store(true, Ordering::Release);
+        fixture.pool.withdraw();
+        assert!(!verdict.recv().unwrap());
+        // A lookup submitted after the withdrawal is settled at once.
+        assert!(!fixture
+            .submit(&removed, |begin| begin().then_some(true))
+            .recv()
+            .unwrap());
+        assert_eq!(fixture.events(), [""; 0]);
+        drop(release);
     }
 }

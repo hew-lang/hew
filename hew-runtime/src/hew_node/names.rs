@@ -2,6 +2,7 @@
 //! location. A filtered name is disclosed only by an admitted lookup.
 
 use std::ffi::{c_int, CString};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use hew_cabi::callable::HewCallableValue;
@@ -413,6 +414,7 @@ impl Entry {
         name: String,
         peer: NodeId,
         region: Arc<str>,
+        removed: Arc<AtomicBool>,
         complete: impl FnOnce(bool) + Send + 'static,
     ) {
         if !self.filtered() {
@@ -427,6 +429,7 @@ impl Entry {
             registry.observer(),
             peer,
             name,
+            removed,
             Box::new(move |begin| {
                 let Visibility::Filter(filter) = &entry.visibility else {
                     return Some(false);

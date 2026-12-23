@@ -163,6 +163,7 @@ pub(crate) fn handle_frame(
                 request.name.clone(),
                 peer.node_id,
                 Arc::clone(&claim.peer_region),
+                claim.publication_removed(),
                 move |accepted| {
                     let outcome =
                         if accepted && !claim.publication_removed().load(Ordering::Acquire) {
@@ -557,12 +558,19 @@ pub unsafe extern "C" fn hew_node_lookup_new(
                     .auth
                     .admission()
                     .map_or_else(Arc::default, |admission| Arc::from(admission.region()));
-                entry.admit(manager, name.into(), peer, region, move |accepted| {
-                    if let Some(result) = output.upgrade() {
-                        *result.lock_or_recover() = Some(accepted);
-                        wake.wake();
-                    }
-                });
+                entry.admit(
+                    manager,
+                    name.into(),
+                    peer,
+                    region,
+                    Arc::default(),
+                    move |accepted| {
+                        if let Some(result) = output.upgrade() {
+                            *result.lock_or_recover() = Some(accepted);
+                            wake.wake();
+                        }
+                    },
+                );
                 Some(())
             })
             .ok_or(AskError::StaleRef)?;

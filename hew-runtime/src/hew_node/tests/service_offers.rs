@@ -997,15 +997,15 @@ fn publish_ledger(pair: &Pair) -> *mut names::HewPublication {
     publication
 }
 
-/// Keep a predicate inside an uninterruptible foreign call. The same
-/// connection must carry a release and an unrelated successful lookup
-/// before the callback can return. No scheduling delay decides the result.
-#[test]
-fn blocked_filter_does_not_own_the_reader_or_issue_after_cancellation() {
+/// The gate that [`publish_held`]'s predicate blocks on.
+static FILTER: std::sync::LazyLock<Arc<super::super::inbound::TestGate>> =
+    std::sync::LazyLock::new(Arc::default);
+
+/// Publish "held" behind a predicate that blocks in a foreign call while
+/// [`FILTER`] is armed, and then admits.
+fn publish_held(pair: &Pair) -> *mut names::HewPublication {
     use hew_cabi::callable::{HewCallableDescriptor, HewCallableValue};
     use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
-    static FILTER: std::sync::LazyLock<Arc<super::super::inbound::TestGate>> =
-        std::sync::LazyLock::new(Arc::default);
     unsafe extern "C" fn hold(
         _: *mut c_void,
         _: *const *mut c_void,
@@ -1034,9 +1034,6 @@ fn blocked_filter_does_not_own_the_reader_or_issue_after_cancellation() {
         invoke_once_sync: None,
         specializations: ptr::null(),
     };
-    let _guard = crate::runtime_test_guard();
-    let pair = Pair::start(691, 692);
-    let ledger = publish_ledger(&pair);
     let mut filter = HewCallableValue {
         environment: ptr::null_mut(),
         descriptor: DESCRIPTOR,
@@ -1064,6 +1061,18 @@ fn blocked_filter_does_not_own_the_reader_or_issue_after_cancellation() {
         );
         hew_cabi::string::string_release(name);
     }
+    held
+}
+
+/// Keep a predicate inside an uninterruptible foreign call. The same
+/// connection must carry a release and an unrelated successful lookup
+/// before the callback can return. No scheduling delay decides the result.
+#[test]
+fn blocked_filter_does_not_own_the_reader_or_issue_after_cancellation() {
+    let _guard = crate::runtime_test_guard();
+    let pair = Pair::start(691, 692);
+    let ledger = publish_ledger(&pair);
+    let held = publish_held(&pair);
     FILTER.arm(true);
     let release = ReleaseGate(Arc::clone(&FILTER));
     let exports = &pair.issuer_manager().service_exports;
@@ -1102,6 +1111,47 @@ fn blocked_filter_does_not_own_the_reader_or_issue_after_cancellation() {
     }
     assert_eq!(exports.lookup_count_for_test(), 0);
     pair.stop();
+}
+
+/// Losing the requester's connection and stopping the publisher each settle
+/// the lookup's claim while its predicate is still blocked. Counterfactual:
+/// both waited for the lookup to reach its limit and be recorded.
+#[test]
+fn a_blocked_filter_does_not_delay_connection_teardown() {
+    for stops in [false, true] {
+        let _guard = crate::runtime_test_guard();
+        let pair = Pair::start(695, 696);
+        let held = publish_held(&pair);
+        // SAFETY: the running manager borrows its node's live registry.
+        let observer = unsafe { &*pair.issuer_manager().registry }.observer();
+        FILTER.arm(true);
+        let release = ReleaseGate(Arc::clone(&FILTER));
+        let (_, waker) = crate::wake::blocking::Readiness::new();
+        let operation = lookup::RemoteLookup::start(
+            pair.recipient_manager(),
+            "held",
+            Some(service_contract(HANDLER)),
+            &waker,
+        )
+        .unwrap();
+        assert!(FILTER.wait_until_entered());
+        if stops {
+            // SAFETY: this test owns the live issuer node.
+            assert_eq!(unsafe { hew_node_stop(pair.issuer.as_ptr()) }, 0);
+        } else {
+            let connection = pair.issuer_connection().conn_id;
+            // SAFETY: the issuer's manager stays live through the call.
+            unsafe {
+                connection::hew_connmgr_remove((*pair.issuer.as_ptr()).conn_mgr, connection);
+            }
+        }
+        assert!(observer.filter_reasons_for_test().is_empty());
+        drop(release);
+        drop(operation);
+        // SAFETY: the test owns this lease.
+        unsafe { names::hew_publication_close(held) };
+        pair.stop();
+    }
 }
 
 #[test]
@@ -1435,115 +1485,6 @@ fn revoked_publication_reclaims_lookup_capacity_and_stays_dead() {
         exports.release_lookup(peer, offer.request_id);
     }
     exports.release_lookup(peer, 9_999);
-    pair.stop();
-}
-
-/// A filter queued behind a slow invocation must not run its predicate once
-/// its own budget has already expired.
-#[test]
-fn expired_filter_waiting_for_lock_skips_predicate_execution() {
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::{Condvar, Mutex};
-
-    let _guard = crate::runtime_test_guard();
-    let pair = Pair::start(695, 696);
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let runs = Arc::new(AtomicUsize::new(0));
-    let shared_lock = Arc::new(Mutex::new(()));
-    let pool = super::super::admission::Pool::default();
-    let observer = Arc::new(super::super::observation::NodeObservation::default());
-
-    let (done1_tx, done1_rx) = std::sync::mpsc::channel();
-    let (done2_tx, done2_rx) = std::sync::mpsc::channel();
-
-    // First job acquires `shared_lock` and blocks until released.
-    let entered = Arc::new((Mutex::new(false), Condvar::new()));
-    let entered_job = Arc::clone(&entered);
-    let gate_job = Arc::clone(&gate);
-    let lock_job1 = Arc::clone(&shared_lock);
-    let runs1 = Arc::clone(&runs);
-    pool.submit(
-        Arc::clone(&observer),
-        pair.recipient_id(),
-        "gated".into(),
-        Box::new(move |_| {
-            let _held = lock_job1.lock().unwrap();
-            runs1.fetch_add(1, Ordering::SeqCst);
-            {
-                let (m, cv) = &*entered_job;
-                *m.lock().unwrap() = true;
-                cv.notify_all();
-            }
-            let (m, cv) = &*gate_job;
-            let mut open = m.lock().unwrap();
-            while !*open {
-                open = cv.wait(open).unwrap();
-            }
-            Some(true)
-        }),
-        Box::new(move |ok| {
-            let _ = done1_tx.send(ok);
-        }),
-    );
-    {
-        let (m, cv) = &*entered;
-        let mut started = m.lock().unwrap();
-        while !*started {
-            started = cv.wait(started).unwrap();
-        }
-    }
-
-    // Second job waits on `shared_lock`, expires while waiting, and checks `still_pending`.
-    let (job2_exited_tx, job2_exited_rx) = std::sync::mpsc::channel();
-    let lock_job2 = Arc::clone(&shared_lock);
-    let runs2 = Arc::clone(&runs);
-    pool.submit(
-        Arc::clone(&observer),
-        pair.recipient_id(),
-        "gated".into(),
-        Box::new(move |still_pending| {
-            let _held = lock_job2.lock().unwrap();
-            let result = if still_pending() {
-                runs2.fetch_add(1, Ordering::SeqCst);
-                Some(true)
-            } else {
-                Some(false)
-            };
-            let _ = job2_exited_tx.send(());
-            result
-        }),
-        Box::new(move |ok| {
-            let _ = done2_tx.send(ok);
-        }),
-    );
-
-    assert_eq!(
-        done1_rx.recv_timeout(Duration::from_secs(5)),
-        Ok(false),
-        "first job should time out"
-    );
-    assert_eq!(
-        done2_rx.recv_timeout(Duration::from_secs(5)),
-        Ok(false),
-        "second job should time out"
-    );
-
-    // Release the first job; the second must observe expiry and skip execution.
-    {
-        let (m, cv) = &*gate;
-        *m.lock().unwrap() = true;
-        cv.notify_all();
-    }
-    assert_eq!(
-        job2_exited_rx.recv_timeout(Duration::from_secs(5)),
-        Ok(()),
-        "second job should finish after lock release"
-    );
-    assert_eq!(
-        runs.load(Ordering::SeqCst),
-        1,
-        "expired filter waiting for the mutex must not run its predicate"
-    );
     pair.stop();
 }
 

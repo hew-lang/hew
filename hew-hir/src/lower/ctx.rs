@@ -283,15 +283,9 @@ impl<'checked> LowerCtx<'checked> {
         &mut self,
         default: &hew_types::ResolvedTraitDefault,
         body: hew_types::DefId,
-        receiver: &ResolvedTy,
         f: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
-        let bindings = match self.display_facts.context().default_body_bindings(
-            body,
-            default.trait_id,
-            &default.trait_params,
-            receiver,
-        ) {
+        let bindings = match self.display_facts.context().default_body_bindings(body) {
             Ok(bindings) => bindings,
             Err(reason) => {
                 self.diagnostics.push(HirDiagnostic::new(
@@ -305,30 +299,19 @@ impl<'checked> LowerCtx<'checked> {
                 return None;
             }
         };
-        let mut active = DefaultBindings::default();
-        for (parameter, resolved) in bindings {
-            if let Some(resolved) = resolved {
-                active.checker.insert(parameter, resolved.to_ty());
-                active.parameters.push(parameter);
-                active.resolved.push(resolved);
-            } else {
-                active.unsettled.push(parameter);
-            }
-        }
-        let previous = std::mem::replace(&mut self.default_bindings, active);
+        let checker = bindings
+            .iter()
+            .map(|(parameter, resolved)| (*parameter, resolved.to_ty()))
+            .collect();
+        let (parameters, resolved) = bindings.into_iter().unzip();
+        let bindings = DefaultBindings {
+            parameters,
+            resolved,
+            checker,
+        };
+        let previous = std::mem::replace(&mut self.default_bindings, bindings);
         let result = f(self);
-        let active = std::mem::replace(&mut self.default_bindings, previous);
-        if let Some(parameter) = active.used_unsettled.get() {
-            self.diagnostics.push(HirDiagnostic::new(
-                HirDiagnosticKind::CheckerBoundaryViolation {
-                    name: self.defs.path(body).to_string(),
-                    reason: format!("`{}` is not settled in this impl", parameter.spelling),
-                },
-                default.method.span.clone(),
-                "cannot materialize a trait default that uses an unsettled associated type",
-            ));
-            return None;
-        }
+        self.default_bindings = previous;
         result
     }
 
@@ -389,16 +372,8 @@ impl<'checked> LowerCtx<'checked> {
         let DefaultBindings {
             parameters,
             resolved,
-            unsettled,
-            used_unsettled,
             ..
         } = &self.default_bindings;
-        let used = |parameter: &&hew_types::ParamHead| {
-            ty.substitute_type_params(&[**parameter], &[ResolvedTy::Never]) != *ty
-        };
-        if let Some(parameter) = unsettled.iter().find(used) {
-            used_unsettled.set(Some(*parameter));
-        }
         if parameters.is_empty() {
             Cow::Borrowed(ty)
         } else {

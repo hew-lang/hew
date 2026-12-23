@@ -23,6 +23,8 @@ use crate::env::{PlaceConflict, PlacePath};
 use crate::BuiltinType;
 use std::collections::VecDeque;
 
+/// A callable with the actual type of each of its binders.
+type Instance = (crate::DefId, HashMap<crate::ParamHead, Ty>);
 type GenericInstantiation = (crate::DefId, BTreeMap<crate::ParamHead, Ty>);
 type GenericDemands = HashMap<Option<crate::DefId>, Vec<GenericRequirement>>;
 type GenericEdges = HashMap<crate::DefId, Vec<GenericCallEdge>>;
@@ -297,6 +299,24 @@ impl Checker {
     /// abstract demands are substituted at the graph's concrete call roots.
     pub(in crate::check) fn record_eq_requirement(&mut self, ty: &Ty, span: &Span) {
         self.record_generic_requirement(GenericRequirementKind::Eq, ty, span);
+    }
+
+    /// The body whose instantiations settle an obligation on settled `types`
+    /// raised in `body`: a closure is instantiated with the body it is written
+    /// in, unless its own parameters are involved.
+    fn generic_obligation_body(&self, body: crate::DefId, types: &[&Ty]) -> crate::DefId {
+        if !self.enclosing_bodies.contains_key(&body) {
+            return body;
+        }
+        let schemas = &self.associated_schema_parameters;
+        std::iter::successors(Some(body), |body| self.enclosing_bodies.get(body).copied())
+            .find(|body| {
+                let parameters = schemas.binders(&self.generic_body_parameters(*body));
+                types
+                    .iter()
+                    .any(|ty| Self::ty_mentions_type_params(ty, &parameters))
+            })
+            .unwrap_or(body)
     }
 
     fn generic_obligation_owners(&self, types: &[&Ty]) -> Vec<crate::DefId> {
@@ -664,11 +684,21 @@ impl Checker {
                     )
                 })
                 .collect();
+            let caller = site.caller.map(|caller| {
+                self.generic_obligation_body(caller, &substitution.values().collect::<Vec<_>>())
+            });
+            let caller_params = if caller == site.caller {
+                site.caller_type_params
+            } else {
+                caller.map_or_else(Vec::new, |caller| self.generic_body_parameters(caller))
+            };
+            // The base of a nested projection is a binder of its own.
+            let caller_params = self.associated_schema_parameters.binders(&caller_params);
             let still_abstract = substitution
                 .values()
-                .any(|ty| Self::ty_mentions_type_params(ty, &site.caller_type_params));
+                .any(|ty| Self::ty_mentions_type_params(ty, &caller_params));
             if still_abstract {
-                if let Some(owner) = site.caller {
+                if let Some(owner) = caller {
                     edges.entry(owner).or_default().push(GenericCallEdge {
                         callee: site.callee,
                         dispatch: site.dispatch,
@@ -716,16 +746,17 @@ impl Checker {
     }
 
     /// The body `edge` runs, and its actuals, in a caller instantiated with
-    /// `actuals`. `None` when a trait dispatch still has no concrete receiver.
+    /// `actuals`. `None` when a trait dispatch selects no impl, `Err` when a
+    /// type it selects by is not settled.
     fn instantiate_call_edge(
         &self,
         edge: &GenericCallEdge,
         actuals: &HashMap<crate::ParamHead, Ty>,
-    ) -> Option<(crate::DefId, HashMap<crate::ParamHead, Ty>)> {
+    ) -> Result<Option<Instance>, Ty> {
         let substitution = edge
             .substitution
             .iter()
-            .map(|(parameter, ty)| (*parameter, ty.substitute_type_params_parallel(actuals)))
+            .map(|(parameter, ty)| (*parameter, self.instantiate_schema_type(ty, actuals)))
             .collect();
         self.dispatched_instance(edge.dispatch, edge.callee, substitution)
     }
@@ -735,28 +766,46 @@ impl Checker {
         dispatch: Dispatch,
         callee: crate::DefId,
         substitution: HashMap<crate::ParamHead, Ty>,
-    ) -> Option<(crate::DefId, HashMap<crate::ParamHead, Ty>)> {
+    ) -> Result<Option<Instance>, Ty> {
         if dispatch == Dispatch::Direct {
-            return Some((callee, substitution));
+            return Ok(Some((callee, substitution)));
         }
-        let declaring = self.defs.owner(callee)?;
-        let concrete = |parameter: &crate::ParamHead| {
-            let ty = self.project_assoc_types(substitution.get(parameter)?);
-            ResolvedTy::from_ty(&ty).ok()
+        let Some((declaring, info)) = self
+            .defs
+            .owner(callee)
+            .and_then(|declaring| Some((declaring, self.trait_info(declaring)?)))
+        else {
+            return Ok(None);
         };
-        let receiver = concrete(&crate::ParamHead::receiver(declaring))?;
-        let trait_args = self
-            .trait_info(declaring)?
+        let settled = |parameter: &crate::ParamHead| {
+            let abstract_ty = Ty::param(*parameter);
+            let ty = self.instantiate_schema_type(&abstract_ty, &substitution);
+            let ty = self.project_assoc_types(&ty);
+            ResolvedTy::from_ty(&ty).map_err(|_| ty)
+        };
+        let receiver = settled(&crate::ParamHead::receiver(declaring))?;
+        let trait_args = info
             .type_params
             .iter()
-            .map(concrete)
-            .collect::<Option<Vec<_>>>()?;
+            .map(settled)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self.selected_instance(declaring, callee, &receiver, &trait_args, &substitution))
+    }
+
+    fn selected_instance(
+        &self,
+        declaring: crate::DefId,
+        callee: crate::DefId,
+        receiver: &ResolvedTy,
+        trait_args: &[ResolvedTy],
+        substitution: &HashMap<crate::ParamHead, Ty>,
+    ) -> Option<Instance> {
         let selected = self
             .trait_selection
             .as_ref()?
             .lock()
             .ok()?
-            .select_trait_method(declaring, callee, &receiver, &trait_args)?;
+            .select_trait_method(declaring, callee, receiver, trait_args)?;
         let binders = self.impl_method_binders.get(&selected.declaration)?;
         let method_args = self
             .fn_sigs
@@ -774,6 +823,35 @@ impl Checker {
         Some((selected.declaration, actuals))
     }
 
+    /// Report a trait call that selects its impl by a type a concrete
+    /// application leaves abstract. An earlier error, or an uninferred type
+    /// that is refused where it was written, already explains one.
+    fn report_unsettled_dispatch(
+        &self,
+        pending: &PendingInstantiation,
+        ty: &Ty,
+        new_errors: &mut Vec<TypeError>,
+    ) {
+        if ty.contains_error()
+            || ty.has_inference_var()
+            || !self.errors.is_empty()
+            || !new_errors.is_empty()
+        {
+            return;
+        }
+        let mut error = TypeError::new(
+            TypeErrorKind::InferenceFailed,
+            pending.report_span.clone(),
+            format!(
+                "cannot select the implementation `{}` calls: `{}` is not a settled type here",
+                self.defs.callable_diagnostic_path(pending.callee),
+                ty.user_facing()
+            ),
+        );
+        error.source_module.clone_from(&pending.report_module);
+        new_errors.push(error);
+    }
+
     /// Build the diagnostic for one ineligible instantiation of a generic
     /// callee that requires Eq for `template`.
     pub(super) fn generic_structural_eq_instantiation_error(
@@ -782,30 +860,70 @@ impl Checker {
         concrete: &Ty,
         pending: &PendingInstantiation,
     ) -> crate::error::TypeError {
-        let callee = if matches!(
-            self.defs.kind(pending.callee),
-            crate::DeclarationKind::Closure | crate::DeclarationKind::CallableType
-        ) {
-            std::borrow::Cow::Borrowed("generic callable")
+        let inherited = self.instantiated_default(pending);
+        let (callee, remedy) = if let Some((default, method)) = inherited {
+            (
+                default,
+                format!(
+                    "implement `Eq` for `{}`, or override `{method}` in the impl",
+                    concrete.user_facing()
+                ),
+            )
         } else {
-            self.defs.callable_diagnostic_path(pending.callee)
+            let callee = if matches!(
+                self.defs.kind(pending.callee),
+                crate::DeclarationKind::Closure | crate::DeclarationKind::CallableType
+            ) {
+                "generic callable".to_string()
+            } else {
+                self.defs
+                    .callable_diagnostic_path(pending.callee)
+                    .into_owned()
+            };
+            let remedy = format!(
+                "instantiate `{callee}` with a type that supports Eq, or provide an Eq implementation"
+            );
+            (format!("`{callee}`"), remedy)
         };
         let mut err = crate::error::TypeError::new(
             TypeErrorKind::NotComparable,
             pending.report_span.clone(),
             format!(
-                "`{callee}` requires Eq for `{}`; this instantiation `{}` has no selected Eq implementation",
+                "{callee} requires Eq for `{}`; this instantiation `{}` has no selected Eq implementation",
                 template.user_facing(),
                 concrete.user_facing(),
             ),
         )
-        .with_suggestion(format!(
-            "instantiate `{callee}` with a type that supports Eq, or provide an Eq implementation"
-        ));
+        .with_suggestion(remedy);
         if let Some(module) = pending.report_module.clone() {
             err = err.with_source_module(module);
         }
         err
+    }
+
+    /// The trait default `pending` instantiates, named with its impl, and the
+    /// method's own name.
+    fn instantiated_default(&self, pending: &PendingInstantiation) -> Option<(String, Symbol)> {
+        let method = pending.callee;
+        let trait_id = self.defs.owner(method)?;
+        let info = self.trait_info(trait_id)?;
+        let receiver = pending
+            .substitution
+            .get(&crate::ParamHead::receiver(trait_id))?;
+        let implemented = TraitRef {
+            trait_id,
+            args: info
+                .type_params
+                .iter()
+                .filter_map(|parameter| pending.substitution.get(parameter).cloned())
+                .collect(),
+            assoc: Vec::new(),
+        };
+        let name = self.defs.name(method);
+        Some((
+            crate::type_facts::inherited_default_display(&self.defs, &implemented, name, receiver),
+            name,
+        ))
     }
 
     /// Fail-closed diagnostic for an instantiation chain that outruns the hop
@@ -847,21 +965,23 @@ impl Checker {
     }
 
     /// Fail-closed diagnostic for a generic instantiation that outruns the
-    /// type-depth, type-node, or instance-count specialization budget.
-    pub(super) fn generic_specialization_limit_error(
+    /// type-depth, type-node, projection-depth or instance-count
+    /// specialization budget.
+    pub(in crate::check) fn specialization_limit_error(
         &self,
-        pending: &PendingInstantiation,
+        chain: &[crate::DefId],
         reason: &str,
+        span: Span,
+        source_module: Option<String>,
     ) -> crate::error::TypeError {
-        let chain = pending
-            .chain
+        let chain = chain
             .iter()
             .map(|id| self.defs.callable_diagnostic_path(*id))
             .collect::<Vec<_>>()
             .join(" → ");
         let mut err = crate::error::TypeError::new(
             TypeErrorKind::SpecializationLimit,
-            pending.report_span.clone(),
+            span,
             format!(
                 "E_LIMIT_SPECIALIZATION: generic specialization {reason} ({chain}); \
                  refuse unbounded specialization.",
@@ -872,7 +992,7 @@ impl Checker {
              argument, or move the operation to a non-generic helper"
                 .to_string(),
         );
-        if let Some(module) = pending.report_module.clone() {
+        if let Some(module) = source_module {
             err = err.with_source_module(module);
         }
         err
@@ -1092,7 +1212,7 @@ impl Checker {
         // Substitution can resolve an associated projection. A surviving
         // projection, inference variable or unpinned parameter is undecidable.
         let concrete =
-            self.project_assoc_types(&requirement.ty.substitute_type_params_parallel(substitution));
+            self.project_assoc_types(&self.instantiate_schema_type(&requirement.ty, substitution));
         (!concrete.contains_error()
             && !concrete.has_inference_var()
             && !concrete.contains_assoc_type()
@@ -1177,13 +1297,22 @@ impl Checker {
                         relevant.insert(instance, true);
                         continue;
                     }
-                    let children: Vec<GenericInstantiation> = edges
+                    let children: Result<Vec<GenericInstantiation>, _> = edges
                         .get(&instance.0)
                         .into_iter()
                         .flatten()
-                        .filter_map(|edge| self.instantiate_call_edge(edge, &substitution))
-                        .map(|(callee, actuals)| (callee, actuals.into_iter().collect()))
+                        .filter_map(|edge| {
+                            self.instantiate_call_edge(edge, &substitution).transpose()
+                        })
+                        .map(|child| {
+                            child.map(|(callee, actuals)| (callee, actuals.into_iter().collect()))
+                        })
                         .collect();
+                    // The discharge walk reports a call it cannot settle.
+                    let Ok(children) = children else {
+                        relevant.insert(instance, true);
+                        continue;
+                    };
                     active.insert(instance.0);
                     work.push(Visit::Leave(instance, children.clone()));
                     work.extend(children.into_iter().rev().map(Visit::Enter));
@@ -1351,7 +1480,7 @@ impl Checker {
     /// generic demands and call edges, returning the combined ones.
     fn discharge_generic_requirements(
         &mut self,
-        mut requirements: GenericDemands,
+        requirements: GenericDemands,
         sites: Vec<GenericFnInstantiationSite>,
         settled: Option<&GenericRequirementMemo>,
     ) -> (GenericDemands, GenericEdges) {
@@ -1366,11 +1495,7 @@ impl Checker {
                 .or_default()
                 .extend(calls.iter().cloned());
         }
-        for requirement in requirements.values_mut().flatten() {
-            requirement.ty = self
-                .normalize_for_use(&requirement.ty)
-                .materialize_literal_defaults();
-        }
+        let mut requirements = self.settle_generic_requirements(requirements);
         if requirements.is_empty() && generic.is_empty() {
             return (generic, edges);
         }
@@ -1403,10 +1528,17 @@ impl Checker {
                 if !demanded_slots.contains(&root.callee) {
                     continue;
                 }
-                let Some((callee, substitution)) =
-                    self.dispatched_instance(dispatch, root.callee, root.substitution)
-                else {
-                    continue;
+                let (callee, substitution) = match self.dispatched_instance(
+                    dispatch,
+                    root.callee,
+                    std::mem::take(&mut root.substitution),
+                ) {
+                    Ok(Some(instance)) => instance,
+                    Ok(None) => continue,
+                    Err(unsettled) => {
+                        self.report_unsettled_dispatch(&root, &unsettled, &mut new_errors);
+                        continue;
+                    }
                 };
                 root.chain = vec![callee];
                 root.callee = callee;
@@ -1418,6 +1550,30 @@ impl Checker {
         self.walk_generic_instantiations(work, &generic, &demanding, &mut service, &mut new_errors);
         self.errors.extend(new_errors);
         (generic, edges)
+    }
+
+    /// Each requirement at its settled type, under the body that settles it.
+    fn settle_generic_requirements(&self, requirements: GenericDemands) -> GenericDemands {
+        let mut settled = GenericDemands::new();
+        let mut requirements: Vec<_> = requirements.into_iter().collect();
+        requirements.sort_by_key(|(owner, _)| *owner);
+        for (owner, demands) in requirements {
+            for mut demand in demands {
+                demand.ty = self
+                    .normalize_for_use(&demand.ty)
+                    .materialize_literal_defaults();
+                let body = owner.map(|owner| self.generic_obligation_body(owner, &[&demand.ty]));
+                if body != owner {
+                    demand.owner_type_params =
+                        body.map_or_else(Vec::new, |body| self.generic_body_parameters(body));
+                }
+                demand.owner_type_params = self
+                    .associated_schema_parameters
+                    .binders(&demand.owner_type_params);
+                settled.entry(body).or_default().push(demand);
+            }
+        }
+        settled
     }
 
     fn walk_generic_instantiations(
@@ -1447,7 +1603,12 @@ impl Checker {
                         self.generic_structural_eq_depth_error(&pending, MAX_INSTANTIATION_DEPTH),
                     );
                 } else {
-                    new_errors.push(self.generic_specialization_limit_error(&pending, &reason));
+                    new_errors.push(self.specialization_limit_error(
+                        &pending.chain,
+                        &reason,
+                        pending.report_span.clone(),
+                        pending.report_module.clone(),
+                    ));
                 }
                 continue;
             }
@@ -1476,9 +1637,11 @@ impl Checker {
                 continue;
             }
             if visited_sites.len() > MAX_INSTANTIATION_COUNT {
-                new_errors.push(self.generic_specialization_limit_error(
-                    &pending,
+                new_errors.push(self.specialization_limit_error(
+                    &pending.chain,
                     &format!("exceeded {MAX_INSTANTIATION_COUNT} concrete instantiations"),
+                    pending.report_span.clone(),
+                    pending.report_module.clone(),
                 ));
                 break;
             }
@@ -1507,14 +1670,16 @@ impl Checker {
                 work.extend(self.resource_close_pending(requirement, &concrete, Some(&pending)));
             }
 
-            work.extend(
-                edges
-                    .get(&pending.callee)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|edge| self.instantiate_call_edge(edge, &pending.substitution))
-                    .map(|instance| pending.follow(instance)),
-            );
+            for edge in edges.get(&pending.callee).into_iter().flatten() {
+                match self.instantiate_call_edge(edge, &pending.substitution) {
+                    Ok(instance) => {
+                        work.extend(instance.map(|instance| pending.follow(instance)));
+                    }
+                    Err(unsettled) => {
+                        self.report_unsettled_dispatch(&pending, &unsettled, new_errors);
+                    }
+                }
+            }
         }
     }
 }

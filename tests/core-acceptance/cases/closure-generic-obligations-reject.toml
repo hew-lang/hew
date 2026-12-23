@@ -1,0 +1,12 @@
+[[case]]
+id = "closure-generic-obligations-reject"
+intent = "A closure in a trait default owes the equality its impl's types need"
+source = "cases/closure-generic-obligations-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 27
+column = 17

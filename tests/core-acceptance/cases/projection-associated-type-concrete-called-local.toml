@@ -1,0 +1,11 @@
+[[case]]
+id = "projection-associated-type-concrete-called-local"
+intent = "An associated type in position associated-type works through a concrete receiver, with the trait's default called and its traits in the same module"
+source = "cases/projection-associated-type-concrete-called-local.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "<i7>\n<i4>\n"
+exit = 0

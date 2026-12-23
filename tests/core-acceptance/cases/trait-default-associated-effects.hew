@@ -1,0 +1,61 @@
+// A method called on an associated type runs the impl's own code, so a caller
+// that must not wait is judged by that code.
+trait Named {
+    fn name(self) -> string;
+}
+
+type Id {
+    n: i64;
+}
+
+impl Named for Id {
+    fn name(self) -> string {
+        f"i{self.n}"
+    }
+}
+
+trait Source {
+    type Item: Named;
+    fn get(self) -> Self.Item;
+    fn text(self) -> string {
+        self.get().name()
+    }
+}
+
+type Count {
+    n: i64;
+}
+
+impl Source for Count {
+    type Item = Id;
+    fn get(self) -> Id {
+        Id { n: self.n }
+    }
+}
+
+trait Text {
+    fn show(self) -> string;
+}
+
+type Pass<W> {
+    inner: W;
+}
+
+impl<W: Source> Text for Pass<W> {
+    fn show(self) -> string {
+        self.inner.get().name()
+    }
+}
+
+#[nowait]
+fn quick() -> string {
+    Count { n: 5 }.text() + Pass { inner: Count { n: 6 } }.show()
+}
+
+fn main() {
+    println(quick());
+    let source: dyn Source<Item = Id> = Count { n: 7 };
+    println(source.text());
+    let text: dyn Text = Pass { inner: Count { n: 8 } };
+    println(text.show());
+}

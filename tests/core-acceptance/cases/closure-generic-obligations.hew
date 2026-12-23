@@ -1,0 +1,74 @@
+// A closure in a generic body is instantiated with that body, so comparing or
+// rendering a captured value is judged by the types each call supplies.
+type Cell<T> {
+    value: T;
+}
+
+impl<T: Clone> Cell<T> {
+    fn same(self) -> bool {
+        let value = self.value.clone();
+        let compare = || value == value;
+        compare()
+    }
+
+    fn nested(self) -> i64 {
+        let value = self.value.clone();
+        let outer = |n: i64| {
+            let inner = || {
+                if value == value { n } else { 0 }
+            };
+            inner()
+        };
+        outer(4)
+    }
+}
+
+trait Source {
+    type Item: Clone + Display;
+    fn get(self) -> Self.Item;
+    fn same(self) -> bool {
+        let item = self.get();
+        let compare = || item == item;
+        compare()
+    }
+    fn text(self) -> string {
+        let item = self.get();
+        let render = || f"[{item}]";
+        render() + render()
+    }
+}
+
+impl Source for i64 {
+    type Item = string;
+    fn get(self) -> string {
+        f"s{self}"
+    }
+}
+
+trait Outer {
+    type In: Source;
+    fn inner(self) -> Self.In;
+}
+
+impl Outer for bool {
+    type In = i64;
+    fn inner(self) -> i64 {
+        7
+    }
+}
+
+fn deep<S: Outer>(source: S) -> string {
+    let item = source.inner().get();
+    let render = || f"<{item}>";
+    render()
+}
+
+fn main() {
+    let cell = Cell { value: "a" };
+    println(cell.same());
+    println(cell.nested());
+    let n: i64 = 5;
+    println(n.same());
+    println(n.text());
+    println(deep(true));
+}

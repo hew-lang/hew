@@ -1,0 +1,22 @@
+pub trait Named {
+    fn name(self) -> string;
+}
+
+pub trait Source {
+    type Item;
+    fn get(self) -> Self.Item;
+}
+
+pub trait Deferred {
+    type Out: Named + Display + Clone + Ord;
+    fn out(self) -> Self.Out;
+    fn label(self) -> string {
+        let item = self.out();
+        let copy = item.clone();
+        let render = || {
+            let ordered = || if item <= copy { item.name() } else { "reordered" };
+            f"{item}:{copy.clone()}:{ordered()}"
+        };
+        render()
+    }
+}

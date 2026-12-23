@@ -258,6 +258,30 @@ impl ValueMethodSelection {
     }
 }
 
+/// How a diagnostic names the default `method` and the impl that inherits it.
+pub(crate) fn inherited_default_display(
+    defs: &crate::DefTable,
+    implemented: &crate::check::TraitRef,
+    method: hew_parser::ast::Symbol,
+    receiver: &crate::Ty,
+) -> String {
+    let declaring = defs.display(implemented.trait_id);
+    let arguments: Vec<_> = implemented
+        .args
+        .iter()
+        .map(|argument| argument.user_facing().to_string())
+        .collect();
+    let arguments = if arguments.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", arguments.join(", "))
+    };
+    format!(
+        "`{declaring}.{method}` (inherited by `impl {declaring}{arguments} for {}`)",
+        receiver.user_facing()
+    )
+}
+
 /// Registration-time receiver and binder order, keyed by the selected `DefId`.
 #[derive(Debug, Clone)]
 pub(crate) struct ImplMethodBinders {
@@ -267,6 +291,9 @@ pub(crate) struct ImplMethodBinders {
     pub obligations: Vec<(crate::TypeParamId, ImplMethodObligation)>,
     pub checked_receivers: HashSet<ResolvedTy>,
     pub implemented_trait: Option<crate::check::TraitRef>,
+    /// For an inherited trait default, what each of the trait's binders means
+    /// in this impl.
+    pub default_bindings: Vec<(crate::ParamHead, crate::Ty)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -666,60 +693,50 @@ impl TypeFactContext {
 
     /// What a trait default's binders mean in the body one impl materializes:
     /// the receiver, the trait's parameters, and the associated types both
-    /// project to. A binder whose meaning is not settled is `None`: an
-    /// associated type can project the impl's own parameter, as in
-    /// `type Item = W.Item`, and only a body that uses it needs it.
+    /// project to.
     ///
     /// # Errors
-    /// Refuses a body without checked binder metadata.
+    /// Refuses a body without checked bindings, or a binding that is not a
+    /// settled type.
     pub fn default_body_bindings(
         &self,
         body: crate::DefId,
-        trait_id: crate::DefId,
-        trait_params: &[crate::ParamHead],
-        receiver: &ResolvedTy,
-    ) -> Result<Vec<(crate::ParamHead, Option<ResolvedTy>)>, String> {
-        let implemented = self
+    ) -> Result<Vec<(crate::ParamHead, ResolvedTy)>, String> {
+        let binders = self
             .method_binders
             .get(&body)
-            .and_then(|binders| binders.implemented_trait.as_ref())
+            .filter(|binders| !binders.default_bindings.is_empty())
             .ok_or_else(|| {
                 format!(
                     "trait default `{}` has no checked implementation",
                     self.defs.path(body)
                 )
             })?;
-        if implemented.args.len() != trait_params.len() {
-            return Err(format!(
-                "`{}` takes {} type argument(s), its implementation supplies {}",
-                self.defs.path(trait_id),
-                trait_params.len(),
-                implemented.args.len()
-            ));
+        binders
+            .default_bindings
+            .iter()
+            .map(|(parameter, ty)| {
+                let resolved = ResolvedTy::from_ty(ty).map_err(|error| error.to_string())?;
+                Ok((*parameter, self.restore_opacity(resolved)))
+            })
+            .collect()
+    }
+
+    /// Names an inherited trait default and the impl it runs for, as in
+    /// "`R.both` (inherited by `impl R for Lock`)".
+    #[must_use]
+    pub fn inherited_default(&self, body: crate::DefId) -> Option<String> {
+        if self.defs.kind(body) != crate::DeclarationKind::DefaultImplMethod {
+            return None;
         }
-        let mut parameters = vec![crate::ParamHead::receiver(trait_id)];
-        let mut arguments = vec![receiver.clone()];
-        let mut bindings = Vec::new();
-        for (parameter, argument) in trait_params.iter().zip(&implemented.args) {
-            match ResolvedTy::from_ty(argument) {
-                Ok(argument) => {
-                    parameters.push(*parameter);
-                    arguments.push(argument);
-                }
-                Err(_) => bindings.push((*parameter, None)),
-            }
-        }
-        bindings.extend(
-            self.associated_types
-                .binders(&parameters)
-                .into_iter()
-                .map(|parameter| {
-                    let ty = ResolvedTy::param(parameter);
-                    let settled = self.instantiate_member(&ty, &parameters, &arguments);
-                    (parameter, settled.ok())
-                }),
-        );
-        Ok(bindings)
+        let binders = self.method_binders.get(&body)?;
+        let implemented = binders.implemented_trait.as_ref()?;
+        Some(inherited_default_display(
+            &self.defs,
+            implemented,
+            self.defs.name(body),
+            &binders.receiver,
+        ))
     }
 
     pub(crate) fn impl_method_arguments(
@@ -778,15 +795,15 @@ impl TypeFactContext {
         let member = self
             .associated_types
             .instantiate_resolved_member(member, parameters, arguments, &self.defs)?;
-        Ok(crate::check::restore_member_opacity(
-            member,
-            &self.defs,
-            &|id| {
-                self.declarations
-                    .get(&id)
-                    .is_some_and(|declaration| declaration.is_opaque)
-            },
-        ))
+        Ok(self.restore_opacity(member))
+    }
+
+    fn restore_opacity(&self, ty: ResolvedTy) -> ResolvedTy {
+        crate::check::restore_member_opacity(ty, &self.defs, &|id| {
+            self.declarations
+                .get(&id)
+                .is_some_and(|declaration| declaration.is_opaque)
+        })
     }
 
     pub(crate) fn with_impl_method_binders(
@@ -2156,6 +2173,7 @@ mod tests {
             obligations: vec![],
             checked_receivers: HashSet::new(),
             implemented_trait: None,
+            default_bindings: Vec::new(),
         }
     }
 

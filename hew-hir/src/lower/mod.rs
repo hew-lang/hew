@@ -585,10 +585,6 @@ struct DefaultBindings {
     parameters: Vec<hew_types::ParamHead>,
     resolved: Vec<ResolvedTy>,
     checker: HashMap<hew_types::ParamHead, Ty>,
-    /// Binders this impl leaves unsettled, which the body must not use.
-    unsettled: Vec<hew_types::ParamHead>,
-    /// The first unsettled binder the body used.
-    used_unsettled: std::cell::Cell<Option<hew_types::ParamHead>>,
 }
 
 /// Lazy adapter over the checker's immutable [`hew_types::TypeFactContext`].

@@ -1,0 +1,16 @@
+pub trait Named {
+    fn name(self) -> string;
+}
+
+pub trait Source {
+    type Item: Named;
+    fn get(self) -> Self.Item;
+}
+
+pub trait Keyed<K: Named> {
+    fn key(self) -> K;
+    fn label(self) -> string {
+        let key: K = self.key();
+        f"[{key.name()}]"
+    }
+}

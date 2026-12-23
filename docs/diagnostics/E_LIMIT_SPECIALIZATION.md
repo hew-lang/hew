@@ -4,7 +4,10 @@ A generic function would need an unbounded number of versions.
 
 Generic functions are compiled once per set of type arguments. A function that
 calls itself with a larger type each time, such as `(x, x)`, would need a new
-version for every call depth, so the compiler stops at a fixed limit.
+version for every call depth, so the compiler stops at a fixed limit. A function
+that calls itself with its argument's associated type is refused too, even when
+nothing calls it: `walk(node.next())` needs `N.Next`, then `N.Next.Next`, and so
+on.
 
 ## Example
 
@@ -22,4 +25,25 @@ fn main() {
 ## How to fix
 
 Keep the type the same across recursive calls, for example by collecting values
-in a `Vec`.
+in a `Vec`. To recurse through an associated type, write the recursion as a
+method of the trait, which runs one body per type.
+
+```hew
+trait Node {
+    type Next: Node;
+    fn next(self) -> Self.Next;
+    fn walk(self, n: i64) -> i64 {
+        if n == 0 { 0 } else { 1 + self.next().walk(n - 1) }
+    }
+}
+
+type Ring { n: i64; }
+impl Node for Ring {
+    type Next = Ring;
+    fn next(self) -> Ring { Ring { n: self.n + 1 } }
+}
+
+fn main() {
+    println(Ring { n: 0 }.walk(3));
+}
+```

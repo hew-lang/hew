@@ -567,6 +567,7 @@ impl Checker {
                                     obligations,
                                     checked_receivers: HashSet::new(),
                                     implemented_trait: Some(trait_ref.clone()),
+                                    default_bindings: Vec::new(),
                                 };
                                 let type_parameters = default_binders.source_parameters();
                                 let requires_mutable_receiver = registered
@@ -1522,6 +1523,7 @@ impl Checker {
                 method_params: method_parameters,
                 checked_receivers: HashSet::new(),
                 implemented_trait: implemented_trait_ref,
+                default_bindings: Vec::new(),
             },
         );
 

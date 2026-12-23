@@ -485,17 +485,15 @@ impl LowerCtx<'_> {
                                 ));
                             }
                         }
-                        let receiver = self.current_impl_self_ty.clone().expect("impl receiver");
-                        let hir_method =
-                            self.with_default_bindings(default_method, body, &receiver, |ctx| {
-                                ctx.lower_fn_with_name_and_impl_params(
-                                    &fn_decl,
-                                    &symbol,
-                                    default_method.method.span.clone(),
-                                    &type_params,
-                                    Some(body),
-                                )
-                            });
+                        let hir_method = self.with_default_bindings(default_method, body, |ctx| {
+                            ctx.lower_fn_with_name_and_impl_params(
+                                &fn_decl,
+                                &symbol,
+                                default_method.method.span.clone(),
+                                &type_params,
+                                Some(body),
+                            )
+                        });
                         let Some(hir_method) = hir_method else {
                             continue;
                         };

@@ -72,6 +72,11 @@ thread_local! {
     static CPU_END: Cell<Option<Duration>> = const { Cell::new(None) };
 }
 
+/// Whether the calling thread is running a predicate.
+pub(crate) fn evaluating() -> bool {
+    CPU_END.get().is_some()
+}
+
 /// Whether the predicate on this thread has used its budget. Generated loops
 /// ask at their polls, which already have a normal fault cleanup edge.
 pub(crate) fn expired() -> bool {

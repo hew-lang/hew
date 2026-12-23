@@ -11,6 +11,9 @@ use hew_codec::contract::Contract;
 use rustc_hash::FxHashMap;
 
 use super::AskError;
+use crate::callable::BorrowedInvocation;
+use crate::coro_root::with_root_invocation;
+use crate::coro_state::CoroStatus;
 use crate::lifetime::local_handles::{
     admitted_actor, current_actor_role_root, current_handles, hew_actor_handle_release,
     hew_actor_handle_retain, mint_lookup, HewLocalPidId, PublicationAuthority,
@@ -53,8 +56,6 @@ impl Drop for PeerInfo {
 
 impl Filter {
     fn admits(&self, peer: HewNodeId, region: &str) -> Option<bool> {
-        // SAFETY: this monomorphic descriptor lives as long as its carrier.
-        let descriptor = unsafe { &*self.0.descriptor };
         let mut info = PeerInfo {
             id: peer,
             // An enrolment without a region presents the empty string.
@@ -62,25 +63,28 @@ impl Filter {
         };
         let argument = (&raw mut info).cast();
         let mut accepted = false;
-        let mut fault = std::ptr::null_mut();
-        if let Some(invoke) = descriptor.invoke_borrow_sync {
-            // SAFETY: the checked predicate borrows one PeerInfo, returns bool
-            // and transfers any synchronous fault through the fourth slot.
-            let status = unsafe {
-                invoke(
-                    self.0.environment,
+        // A predicate that polls has no synchronous entry on a target that
+        // cannot park a turn's stack, so drive either kind to its end. A
+        // failed invocation leaves its fault with `invocation`.
+        let mut invocation = BorrowedInvocation::new();
+        // SAFETY: this monomorphic descriptor lives as long as its carrier.
+        // The checked predicate borrows one PeerInfo and returns bool. Both
+        // slots and the root state outlive the drained invocation.
+        let status = unsafe {
+            with_root_invocation(|state, readiness| loop {
+                let status = invocation.poll(
+                    state,
+                    &self.0,
                     &raw const argument,
                     (&raw mut accepted).cast(),
-                    &raw mut fault,
-                )
-            };
-            if status == 0 {
-                return Some(accepted);
-            }
-        }
-        // SAFETY: a failed invocation hands its fault to this caller.
-        unsafe { crate::fault::hew_fault_drop(fault.cast()) };
-        None
+                );
+                if status != CoroStatus::Pending {
+                    return status as i32;
+                }
+                readiness.wait();
+            })
+        };
+        (status == CoroStatus::Complete as i32).then_some(accepted)
     }
 }
 
@@ -444,5 +448,106 @@ impl Entry {
             }),
             Box::new(complete),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coro_state::{hew_coro_safepoint, hew_coro_state_finish, HewCoroState};
+    use hew_cabi::callable::{HewCallableDescriptor, HewCallableInvoke};
+    use hew_cabi::value::{HewTypeOwnershipKind, HewValueLayout};
+    use std::ffi::c_void;
+    use std::ptr;
+
+    /// A loop compiled as a coroutine, the only form of a polling predicate on
+    /// a target without parked stacks. It polls 100 times and admits, or polls
+    /// until it is cancelled.
+    unsafe extern "C" fn poll_loop<const BOUNDED: bool>(
+        _: *mut c_void,
+        _: *const *mut c_void,
+        accepted: *mut c_void,
+        fault: *mut *mut c_void,
+        state: *mut c_void,
+    ) -> *mut c_void {
+        let state = state.cast::<HewCoroState>();
+        // SAFETY: the driver lends a live state and writable result and fault
+        // slots, and this body never suspends.
+        unsafe {
+            let mut polls = 0;
+            while !BOUNDED || polls < 100 {
+                polls += 1;
+                match hew_coro_safepoint(state, 1) {
+                    0 => {}
+                    2 => {
+                        let code = crate::coro_state::hew_coro_state_cancel_code(state);
+                        fault.write(crate::fault::hew_fault_new(code).cast());
+                        hew_coro_state_finish(state, code);
+                        return ptr::null_mut();
+                    }
+                    other => panic!("a filter yielded its worker: {other}"),
+                }
+            }
+            accepted.cast::<bool>().write(true);
+            hew_coro_state_finish(state, 0);
+        }
+        ptr::null_mut()
+    }
+
+    fn evaluate(invoke: HewCallableInvoke) -> (bool, Vec<&'static str>) {
+        let _runtime = crate::runtime_test_guard();
+        let descriptor = Box::leak(Box::new(HewCallableDescriptor {
+            environment: &HewValueLayout {
+                size: 0,
+                align: 1,
+                ownership_kind: HewTypeOwnershipKind::Plain,
+                clone_fn: None,
+                drop_fn: None,
+                release_start: None,
+                code_owner: ptr::null(),
+                managed: ptr::null(),
+            },
+            invoke_borrow: Some(invoke),
+            invoke_once: None,
+            invoke_borrow_sync: None,
+            invoke_once_sync: None,
+            specializations: ptr::null(),
+        }));
+        let filter = Filter(HewCallableValue {
+            environment: ptr::null_mut(),
+            descriptor,
+        });
+        let peer = NodeId::from_bytes([7; 16]);
+        let pool = super::super::admission::Pool::new(
+            std::time::Duration::from_millis(40),
+            std::time::Duration::from_mins(10),
+        );
+        let observer = Arc::default();
+        let (sender, verdict) = std::sync::mpsc::channel();
+        pool.submit(
+            Arc::clone(&observer),
+            peer,
+            "looping".into(),
+            Arc::default(),
+            Box::new(move |begin| {
+                assert!(begin());
+                filter.admits(peer.into(), "eu")
+            }),
+            Box::new(move |admitted| sender.send(admitted).unwrap()),
+        );
+        let admitted = verdict.recv().unwrap();
+        (admitted, observer.filter_reasons_for_test())
+    }
+
+    /// Counterfactual: a predicate with no synchronous entry was never called
+    /// and every lookup was denied as a trap.
+    #[test]
+    fn a_predicate_compiled_as_a_coroutine_runs_to_its_verdict() {
+        assert_eq!(evaluate(poll_loop::<true>), (true, vec![]));
+    }
+
+    #[test]
+    fn a_coroutine_predicate_that_never_returns_ends_at_its_budget() {
+        assert_eq!(evaluate(poll_loop::<false>), (false, vec!["budget"]));
     }
 }

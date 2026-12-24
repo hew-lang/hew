@@ -84,6 +84,8 @@ schema` also says what each command writes, contacts and runs.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
+- `Rc.new(point.x)` and `rc.set(point.x)` compile when `point` holds only
+  plain data. They used to fail with an internal compiler error.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
 - Renaming a method, field, type or enum in the editor no longer changes only
@@ -180,6 +182,12 @@ schema` also says what each command writes, contacts and runs.
 - Actor ask quota refusals and `select`-arm traps now attribute their fault
   location to the call expression rather than the last argument or the
   `select` keyword.
+
+- `--opt-level 2` builds of large programs are much faster on every native
+  platform. A 4,200-line distributed program on four cores went from 44 to
+  about 10 seconds, and from 15 to about 8 without optimization. The compiler
+  divides a large program and compiles its parts in parallel, unless the build
+  uses `-g`, AddressSanitizer, `--emit-llvm` or `--emit-obj`.
 
 ### Changed (breaking)
 

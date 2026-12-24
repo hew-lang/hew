@@ -47,18 +47,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         })
     }
 
-    fn reject_generator_destroy(&self) -> CodegenResult<()> {
-        let abort =
-            get_or_declare_external(self.llvm, "abort", self.ctx.void_type().fn_type(&[], false))?;
-        self.builder
-            .build_call(abort, &[], "")
-            .llvm_ctx("reject destruction before generator drain")?;
-        self.builder
-            .build_unreachable()
-            .llvm_ctx("reject premature generator frame destruction")?;
-        Ok(())
-    }
-
     pub(super) fn emit_generator_make(
         &self,
         callable: StorageId,
@@ -158,18 +146,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let cancelled = self
             .ctx
             .append_basic_block(self.value, "generator.yield.cancelled");
-        let invalid = self
-            .ctx
-            .append_basic_block(self.value, "generator.yield.invalid.destroy");
-        frame.suspend(
-            self.ctx,
-            &self.builder,
-            TurnWait::Unchanged,
-            resume,
-            invalid,
-        )?;
-        self.builder.position_at_end(invalid);
-        self.reject_generator_destroy()?;
+        frame.suspend(self.ctx, &self.builder, TurnWait::Unchanged, resume)?;
         self.builder.position_at_end(resume);
         let status = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
         let requested = self
@@ -328,9 +305,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let wait = self
             .ctx
             .append_basic_block(self.value, "generator.next.wait");
-        let invalid = self
-            .ctx
-            .append_basic_block(self.value, "generator.next.invalid.destroy");
         let yielded = self
             .ctx
             .append_basic_block(self.value, "generator.next.yielded");
@@ -402,10 +376,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            invalid,
         )?;
-        self.builder.position_at_end(invalid);
-        self.reject_generator_destroy()?;
         self.builder.position_at_end(yielded);
         self.builder
             .build_conditional_branch(closing, poll, take)

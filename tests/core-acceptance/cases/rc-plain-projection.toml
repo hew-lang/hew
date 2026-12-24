@@ -1,0 +1,17 @@
+[[case]]
+id = "rc-plain-projection"
+intent = "Rc.new and Rc.set take a plain field, tuple element or nested value directly."
+source = "cases/rc-plain-projection.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+1 2
+2 9
+5 6
+7 true
+1
+"""
+exit = 0

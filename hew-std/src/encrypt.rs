@@ -678,33 +678,33 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
-    fn aes_gcm_wire_format_interoperates_with_ring() {
-        use ring::aead::{Aad, LessSafeKey, Nonce as RingNonce, UnboundKey, AES_256_GCM};
+    fn aes_gcm_wire_format_interoperates_with_aws_lc() {
+        use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce as AwsLcNonce, UnboundKey, AES_256_GCM};
 
-        let ring_key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &TEST_KEY).unwrap());
+        let aws_lc_key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &TEST_KEY).unwrap());
 
-        // Direction 1: pure-Rust seal -> ring open.
+        // Direction 1: pure-Rust seal -> AWS-LC open.
         let sealed = seal_impl(&TEST_KEY, "hew cross-impl parity").unwrap();
         let (nonce_bytes, ct) = sealed.split_at(NONCE_LEN);
-        let ring_nonce = RingNonce::try_assume_unique_for_key(nonce_bytes).unwrap();
+        let aws_lc_nonce = AwsLcNonce::try_assume_unique_for_key(nonce_bytes).unwrap();
         let mut buf = ct.to_vec();
-        let decrypted = ring_key
-            .open_in_place(ring_nonce, Aad::empty(), &mut buf)
+        let decrypted = aws_lc_key
+            .open_in_place(aws_lc_nonce, Aad::empty(), &mut buf)
             .unwrap();
         assert_eq!(decrypted, b"hew cross-impl parity");
 
-        // Direction 2: ring seal -> pure-Rust open.
+        // Direction 2: AWS-LC seal -> pure-Rust open.
         let fixed_nonce = [0x42u8; NONCE_LEN];
-        let mut ring_buf = b"ring-to-hew".to_vec();
-        ring_key
+        let mut aws_lc_buf = b"aws-lc-to-hew".to_vec();
+        aws_lc_key
             .seal_in_place_append_tag(
-                RingNonce::assume_unique_for_key(fixed_nonce),
+                AwsLcNonce::assume_unique_for_key(fixed_nonce),
                 Aad::empty(),
-                &mut ring_buf,
+                &mut aws_lc_buf,
             )
             .unwrap();
         let mut wire = fixed_nonce.to_vec();
-        wire.extend_from_slice(&ring_buf);
-        assert_eq!(open_impl(&TEST_KEY, &wire).unwrap(), "ring-to-hew");
+        wire.extend_from_slice(&aws_lc_buf);
+        assert_eq!(open_impl(&TEST_KEY, &wire).unwrap(), "aws-lc-to-hew");
     }
 }

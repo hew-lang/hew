@@ -301,7 +301,7 @@ impl Builder<'_, '_> {
                 let field = self.tuple_projection_index(expr, tuple, *index)?;
                 let ty = self.ty(&tuple.ty);
                 if is_initial_value_type(&ty) && !exclusive {
-                    return self.lower_read_operand(expr, "borrowed call argument");
+                    return self.lower_expr(expr).map(|value| Operand { value });
                 }
                 (
                     tuple.as_ref(),

@@ -1707,7 +1707,7 @@ fn scalar_and_vector_loop_chunks_preserve_the_shared_budget_across_serial_calls(
         let ctx = Context::create();
         let machine = crate::llvm::target_machine_for_triple_with_opt_level(&triple, opt).unwrap();
         let llvm = build_module(&ctx, verified.module(), "shared_loop_budget", &machine).unwrap();
-        crate::llvm::run_module_pipeline(&llvm, &machine, opt).unwrap();
+        crate::llvm::run_pipeline(&llvm, &machine, opt, false).unwrap();
         crate::physical::test_runtime::disable_stack_check_for_jit(&llvm);
         let engine = llvm
             .create_jit_execution_engine(inkwell::OptimizationLevel::None)
@@ -2068,7 +2068,7 @@ fn active_operation_root_uses_the_split_coroutine_owner_slot() {
             .unwrap();
         let done = ctx.append_basic_block(function, "done");
         frame
-            .suspend(&ctx, &builder, coro::TurnWait::Unchanged, done, done)
+            .suspend(&ctx, &builder, coro::TurnWait::Unchanged, done)
             .unwrap();
         builder.position_at_end(done);
         frame.clear_operation(&ctx, &builder).unwrap();

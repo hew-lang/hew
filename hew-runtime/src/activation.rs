@@ -413,10 +413,6 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
         std::process::abort();
     }
 
-    // A cancelled turn also ends in `Ready`, once it has unwound.
-    let cancelled = !invocation.is_null()
-        // SAFETY: activation ownership keeps the parked invocation live here.
-        && unsafe { crate::coro_state::hew_coro_state_is_cancelled(invocation.cast()) } != 0;
     crate::observe::record_coroutine_resume();
     // SAFETY: the parked handle is the executor-owned frame; `resume_park`
     // enforces FG2/FG4 internally (refuses a null slot or non-Parked tag).
@@ -505,7 +501,7 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
             unsafe { settle_pending_resume(actor) };
         }
         Some(crate::cont::ResumePoll::Ready) | None => {
-            a.turn().edge.end(poll.is_some() && !cancelled);
+            a.turn().edge.end(poll.is_some());
             // SAFETY: the tag is `Done` (Ready) or already terminal (None);
             // destroy_parked refuses a second teardown.
             let _ = unsafe { crate::coro_exec::destroy_parked(a) };
@@ -759,7 +755,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 let t0 = (crate::observe::observe_hot_tier_enabled()
                     || crate::profiler::consumer_configured())
                 .then(std::time::Instant::now);
-                let began_ns = t0.map_or(0, |_| crate::clock::runtime_now_ns());
+                let began_ns = t0.map_or(0, |_| crate::clock::runtime_now_ns().max(1));
                 // SAFETY: `msg` is exclusively owned by this worker.
                 let msg_ref = unsafe { &*msg };
                 #[cfg(not(target_arch = "wasm32"))]

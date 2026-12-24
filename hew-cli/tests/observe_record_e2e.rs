@@ -10,6 +10,10 @@ use support::{describe_output, hew_command, require_codegen, tempdir};
 
 /// Build `source`, run it to its end and read its recording.
 fn record(source: &str) -> (Option<i32>, Recording) {
+    record_with(source, &[])
+}
+
+fn record_with(source: &str, env: &[(&str, &str)]) -> (Option<i32>, Recording) {
     require_codegen();
     let dir = tempdir();
     let input = dir.path().join("recorded.hew");
@@ -28,6 +32,7 @@ fn record(source: &str) -> (Option<i32>, Recording) {
         .env("HEW_OBSERVE_RECORD", &recording)
         .env_remove("HEW_PPROF")
         .env_remove("HEW_OBSERVE")
+        .envs(env.iter().copied())
         .current_dir(dir.path())
         .output()
         .expect("run the program");
@@ -180,4 +185,48 @@ fn main() {
     assert!(get.handling.max_ns >= query.handling.max_ns);
     assert_eq!(counts(edge(None, "Db.fail")), (1, 0, 1));
     assert_eq!(counts(edge(None, "Web.stick")), (1, 0, 0));
+}
+
+#[test]
+fn a_forked_task_sends_for_its_actor_from_the_first_instant() {
+    let (_, recording) = record_with(
+        r#"
+actor Db {
+    receive fn query(n: i64) -> i64 { n + 1 }
+}
+
+actor Web {
+    let db: Db;
+    receive fn get(n: i64) -> i64 {
+        scope {
+            let t = fork { db.query(n).expect("db") };
+            await t
+        }
+    }
+}
+
+fn main() {
+    let web = spawn Web { db: spawn Db };
+    for n in 0..3 { let _ = web.get(n); }
+}
+"#,
+        &[("HEW_DETERMINISTIC", "seed=1")],
+    );
+    let edges: Vec<_> = recording
+        .edges
+        .iter()
+        .map(|edge| {
+            (
+                edge.from_type.as_deref(),
+                edge.handler.as_deref(),
+                edge.started,
+                edge.handled,
+            )
+        })
+        .collect();
+    assert!(
+        edges.contains(&(Some("Web"), Some("Db.query"), 3, 3)),
+        "{edges:?}"
+    );
+    assert!(edges.contains(&(None, Some("Web.get"), 3, 3)), "{edges:?}");
 }

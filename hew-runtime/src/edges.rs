@@ -21,6 +21,11 @@ pub(crate) struct Sent {
 }
 
 impl Sent {
+    #[cfg(test)]
+    pub(crate) fn at(at_ns: u64) -> Self {
+        Self { dispatch: 0, at_ns }
+    }
+
     /// Stamp a message that the current context sends for `caller`. A sender
     /// that waited for room keeps the time of its first try.
     pub(crate) fn stamp(&mut self, caller: HewCallerStamp) {
@@ -30,17 +35,18 @@ impl Sent {
         if self.at_ns == 0 {
             self.at_ns = crate::clock::runtime_now_ns().max(1);
         }
-        self.dispatch = caller.actor_serial().map_or(0, |serial| {
-            // SAFETY: the installed context pins its actor for this call.
-            unsafe {
-                crate::execution_context::current_context()
-                    .as_ref()
-                    .and_then(|context| context.actor.as_ref())
-            }
-            .filter(|actor| crate::pid::hew_pid_serial(actor.id) == serial)
-            .and_then(|actor| actor.dispatch)
-            .map_or(0, |dispatch| dispatch as usize)
-        });
+        // A forked task sends for the actor that owns it.
+        let owner = crate::fault::owning_actor();
+        self.dispatch = caller
+            .actor_serial()
+            .filter(|serial| crate::pid::hew_pid_serial(owner.actor_id()) == *serial)
+            .and_then(|_| {
+                crate::lifetime::live_actors::with_live_incarnation(owner, |pin| {
+                    pin.actor().dispatch
+                })
+            })
+            .flatten()
+            .map_or(0, |dispatch| dispatch as usize);
     }
 }
 
@@ -220,22 +226,44 @@ fn count(key: EdgeKey, update: impl FnOnce(&mut EdgeCounts)) {
     });
 }
 
-/// Every edge counted since the program started.
+/// Forget every edge before the names they refer to.
+#[cfg(not(target_arch = "wasm32"))]
+fn clear() {
+    for shard in &SHARDS {
+        shard.0.access(|edges| *edges = None);
+    }
+}
+
+/// Register the session reset that forgets the counts. Once-guarded.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn register_reset_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| crate::session::register_reset_hook(clear));
+}
+
+/// Every edge counted since the program started. Ends are read before starts,
+/// so no edge shows more messages ended than started.
 #[cfg(any(test, all(feature = "profiler", not(target_arch = "wasm32"))))]
 pub(crate) fn snapshot() -> Vec<(EdgeKey, EdgeCounts)> {
     let mut merged: std::collections::BTreeMap<EdgeKey, EdgeCounts> =
         std::collections::BTreeMap::new();
-    for shard in &SHARDS[..crate::observe::shards_in_use()] {
-        shard.0.access(|edges| {
-            for (key, counts) in edges.iter().flatten() {
-                let sum = merged.entry(*key).or_default();
-                sum.started += counts.started;
-                sum.failed += counts.failed;
-                sum.queued.add(&counts.queued);
-                sum.handled.add(&counts.handled);
-            }
-        });
-    }
+    let mut read = |add: fn(&mut EdgeCounts, &EdgeCounts)| {
+        for shard in &SHARDS[..crate::observe::shards_in_use()] {
+            shard.0.access(|edges| {
+                for (key, counts) in edges.iter().flatten() {
+                    add(merged.entry(*key).or_default(), counts);
+                }
+            });
+        }
+    };
+    read(|sum, counts| {
+        sum.failed += counts.failed;
+        sum.handled.add(&counts.handled);
+    });
+    read(|sum, counts| {
+        sum.started += counts.started;
+        sum.queued.add(&counts.queued);
+    });
     merged.into_iter().collect()
 }
 

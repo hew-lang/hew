@@ -806,9 +806,10 @@ pub extern "C" fn hew_sched_init() -> c_int {
     };
     sched.worker_handles.access(|lock| *lock = handles);
 
-    // Register subsystem reset hooks for JIT session lifecycle. Tracing first
-    // so events are cleared before the type names they refer to.
+    // Register subsystem reset hooks for JIT session lifecycle. Tracing and
+    // edges first, so they are cleared before the type names they refer to.
     crate::tracing::register_trace_reset_hook();
+    crate::edges::register_reset_hook();
     crate::actor_names::register_reset_hook();
 
     // Start the profiler if HEW_PPROF is set.

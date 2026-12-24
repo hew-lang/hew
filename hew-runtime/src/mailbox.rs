@@ -2626,6 +2626,8 @@ unsafe fn send_with_overflow(
                     if non_blocking || mb.overflow != HewOverflowPolicy::Block {
                         return SendOutcome::WouldWait;
                     }
+                    let mut sent = crate::edges::Sent::default();
+                    sent.stamp(caller);
                     let id = next_blocked_sender_id();
                     {
                         let mut waiters = mb.waiters.lock_or_recover();
@@ -2676,6 +2678,8 @@ unsafe fn send_with_overflow(
                         mb.advance_waiters();
                         return SendOutcome::Oom;
                     }
+                    // SAFETY: the fresh node is unqueued and owned here.
+                    unsafe { (*(*node).envelope).sent = sent };
                     enqueue_bounded_slow_path_node(mb, &mut q, node);
                     drop(q);
                     update_high_water_mark(mb);

@@ -28,7 +28,7 @@ use crate::llvm::{
 };
 
 /// Unoptimized LLVM instructions per unit. A smaller program stays whole.
-const UNIT_INSTRUCTIONS: u64 = 16_000;
+const UNIT_INSTRUCTIONS: u64 = 8_000;
 const MAX_UNITS: u32 = 64;
 /// Unoptimized size of the largest function each calling unit copies.
 const COPIED_FUNCTION_INSTRUCTIONS: u32 = 200;

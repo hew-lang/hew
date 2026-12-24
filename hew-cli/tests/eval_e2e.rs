@@ -2269,11 +2269,12 @@ fn eval_json_manifest_message_diagnostic_stays_in_json() {
     assert_eq!(v["status"], "compile_error", "unexpected status: {v}");
     let diagnostics = v["diagnostics"].as_str().unwrap_or("");
     assert!(
-        diagnostics.contains("module `math` is not declared in hew.toml"),
+        diagnostics.contains("module `math` not found")
+            && diagnostics.contains("hew.toml declares no dependency with that name"),
         "expected manifest diagnostic in JSON payload: {diagnostics:?}"
     );
     assert!(
-        diagnostics.contains("hew add math"),
+        diagnostics.contains("did you mean `std.math`?"),
         "expected manifest hint in JSON payload: {diagnostics:?}"
     );
 }

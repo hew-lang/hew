@@ -233,16 +233,7 @@ pub(crate) fn render_frontend_diagnostics(
                                 message: &note.message,
                             })
                             .collect();
-                        if inner.code == "E_MESSAGE" {
-                            crate::diagnostic::render_diagnostic(
-                                source,
-                                filename,
-                                &clamped,
-                                &format!("{prefix}{}", inner.message),
-                                &notes,
-                                &help,
-                            );
-                        } else if (inner.stage == hew_compile::DiagnosticSource::Sir
+                        if (inner.stage == hew_compile::DiagnosticSource::Sir
                             || inner.channel != DiagChannel::User)
                             && !inner.code.starts_with("E_")
                         {
@@ -280,15 +271,8 @@ pub(crate) fn render_frontend_diagnostics(
                             );
                         }
                     }
-                    _ if inner.code == "E_MESSAGE" => {
-                        crate::diagnostic::emit_plain_diagnostic_line(&format!(
-                            "{prefix}{}",
-                            inner.message
-                        ));
-                    }
                     _ if inner.stage == hew_compile::DiagnosticSource::Sir
-                        || inner.channel != DiagChannel::User
-                        || inner.code == "E_SOURCE_SELECTION" =>
+                        || inner.channel != DiagChannel::User =>
                     {
                         crate::diagnostic::emit_plain_diagnostic_line(&format!(
                             "{prefix}{}: {}",
@@ -300,10 +284,17 @@ pub(crate) fn render_frontend_diagnostics(
                             ));
                         }
                     }
-                    _ => crate::diagnostic::emit_plain_diagnostic_line(&format!(
-                        "error[{}]: {}",
-                        inner.code, inner.message
-                    )),
+                    _ => {
+                        crate::diagnostic::emit_plain_diagnostic_line(&format!(
+                            "error[{}]: {}",
+                            inner.code, inner.message
+                        ));
+                        for line in &help {
+                            crate::diagnostic::emit_plain_diagnostic_line(&format!(
+                                "  = help: {line}"
+                            ));
+                        }
+                    }
                 }
             }
             FrontendDiagnosticKind::Parse(error) => crate::diagnostic::render_parse_diagnostic(

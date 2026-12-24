@@ -130,13 +130,30 @@ fn discover_entries(program: &Program, file: &str, benchmark: bool) -> Vec<TestC
     tests
 }
 
+/// Why the tests of one file are unknown.
+#[derive(Debug)]
+pub struct DiscoveryError {
+    pub message: String,
+    /// The compiler's diagnostics have already said so.
+    pub reported: bool,
+}
+
+impl From<String> for DiscoveryError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            reported: false,
+        }
+    }
+}
+
 /// Parse a source file and discover tests.
 ///
 /// # Errors
 ///
-/// Returns an error string if the file cannot be read.
+/// Returns an error if the file cannot be read or its imports fail.
 #[cfg(test)]
-pub fn discover_tests_in_file(path: &str) -> Result<DiscoveredTestFile, String> {
+pub fn discover_tests_in_file(path: &str) -> Result<DiscoveredTestFile, DiscoveryError> {
     discover_entries_in_file(path, false, None)
 }
 
@@ -144,7 +161,7 @@ pub(super) fn discover_entries_in_file(
     path: &str,
     benchmark: bool,
     project_dir: Option<&std::path::Path>,
-) -> Result<DiscoveredTestFile, String> {
+) -> Result<DiscoveredTestFile, DiscoveryError> {
     let source = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let mut options = hew_compile::FrontendOptions {
         companion: test_companion(std::path::Path::new(path)),
@@ -159,7 +176,10 @@ pub(super) fn discover_entries_in_file(
                 let parsed = hew_parser::parse(&source);
                 if parsed.errors.is_empty() {
                     crate::compile::render_frontend_diagnostics(&failure.diagnostics);
-                    return Err(failure.message);
+                    return Err(DiscoveryError {
+                        message: failure.message,
+                        reported: !failure.diagnostics.is_empty(),
+                    });
                 }
                 (parsed.program, parsed.errors)
             }

@@ -303,8 +303,9 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
                     had_parse_errors |= handle_discovered_file(&discovered);
                     all_tests.extend(discovered.tests);
                 }
-                Err(e) => {
-                    crate::failure::exit(crate::failure::Kind::Command, e);
+                Err(error) => {
+                    had_parse_errors = true;
+                    report_undiscovered(error);
                 }
             }
         } else {
@@ -321,7 +322,11 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
                                 had_parse_errors |= handle_discovered_file(&discovered);
                                 all_tests.extend(discovered.tests);
                             }
-                            Err(e) => eprintln!("Warning: {e}"),
+                            // Its tests never ran, so the run cannot pass.
+                            Err(error) => {
+                                had_parse_errors = true;
+                                report_undiscovered(error);
+                            }
                         }
                     }
                 }
@@ -568,6 +573,15 @@ fn canonicalize_test_paths(paths: &[PathBuf]) -> Result<Vec<String>, String> {
                 .map(|path| path.display().to_string())
         })
         .collect()
+}
+
+fn report_undiscovered(error: discovery::DiscoveryError) {
+    if !error.reported {
+        crate::failure::report(&crate::failure::Failure::new(
+            crate::failure::Kind::Command,
+            error.message,
+        ));
+    }
 }
 
 fn handle_discovered_file(file: &discovery::DiscoveredTestFile) -> bool {

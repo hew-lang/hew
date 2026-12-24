@@ -2394,7 +2394,7 @@ pub(super) mod tests {
         assert!(
             diagnostics
                 .iter()
-                .any(|d| d.message.contains("imported file not found")),
+                .any(|d| d.message.contains("imported file `lib.hew` not found")),
             "a file import missing locally must be reported unfound, got: {:?}",
             messages(&diagnostics)
         );

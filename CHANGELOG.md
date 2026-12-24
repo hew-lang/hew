@@ -12,6 +12,11 @@
 - A package with a local dependency can be published: give the dependency a
   `version` beside its `path`, and the published package keeps the version.
 - `hew add` and `hew remove` keep the comments and layout of `hew.toml`.
+- An import that is not found points at its line and suggests the module, file
+  or standard library module that it most likely means. An import cycle is
+  reported as one whichever way its modules are spelled.
+- Diagnostics name a package's files from the current directory instead of by
+  absolute path.
 - `hew tool compile --deterministic` refuses a program whose host operations
   the deterministic scheduler cannot schedule, as `hew run --deterministic`
   does.
@@ -260,6 +265,8 @@ schema` also says what each command writes, contacts and runs.
 
 - `HashSet.clone()` on a type parameter needs a `Clone` bound
   (`E_ELEMENT_NO_COPY`).
+- `hew test` fails when a test file's imports cannot be resolved, instead of
+  leaving out its tests with a warning.
 - `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
   `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
   runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.

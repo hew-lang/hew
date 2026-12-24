@@ -2798,7 +2798,10 @@ fn publish_selection(
     let root = crate::project::find_package_root(cwd)
         .ok_or_else(|| format!("no hew.toml in {} or any parent directory", cwd.display()))?;
     let manifest_path = root.join(crate::project::MANIFEST_FILE);
-    manifest::parse_manifest(&manifest_path).map_err(|e| e.to_string())?;
+    manifest::parse_manifest(&manifest_path).map_err(|error| match error {
+        manifest::ManifestError::WorkspaceRoot => format!("{error} or use `--workspace`"),
+        error => error.to_string(),
+    })?;
     let workspace = match crate::workspace::find_enclosing(&root).map_err(|e| e.to_string())? {
         Some(workspace) => workspace,
         None => crate::workspace::Workspace::single(&root).map_err(|e| e.to_string())?,

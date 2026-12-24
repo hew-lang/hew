@@ -266,11 +266,9 @@ fn module_not_found_has_span_and_suggestion() {
         span["start_line"], 1,
         "the bad `import` is on line 1 of the fixture: {span}",
     );
-    assert!(
-        not_found["message"]
-            .as_str()
-            .unwrap()
-            .contains("std.net.http.server"),
+    assert_eq!(
+        not_found["help"],
+        serde_json::json!(["did you mean `std.net.http.server`?"]),
         "a std-module typo close to `std.net.http.server` must suggest it: {not_found}",
     );
     assert!(
@@ -293,11 +291,9 @@ fn module_not_found_suggests_an_exact_leaf_match_at_the_wrong_nesting() {
         .iter()
         .find(|d| d["code"] == "E_MODULE_NOT_FOUND")
         .unwrap_or_else(|| panic!("expected an E_MODULE_NOT_FOUND diagnostic: {diagnostics:?}"));
-    assert!(
-        not_found["message"]
-            .as_str()
-            .unwrap()
-            .contains("std.net.http.server"),
+    assert_eq!(
+        not_found["help"],
+        serde_json::json!(["did you mean `std.net.http.server`?"]),
         "the right leaf name at the wrong nesting must still suggest `std.net.http.server`: {not_found}",
     );
 }

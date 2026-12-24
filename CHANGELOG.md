@@ -120,6 +120,12 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- **Debugging shows what a program is working on.** A breakpoint on a function
+  shows its arguments in gdb and LLDB, a loop's variable is readable from the
+  first line of its body, and vectors print as `Vec(3) = {3, 4, 5}` in gdb and
+  `Vec(3) {3, 4, 5}` in LLDB. Variables the compiler adds stay hidden, `next`
+  no longer jumps back to an earlier line, and `hew debug` starts without
+  gdb's banner and trust warning.
 - A generator can yield an `#[opaque]` resource, such as an HTTP request. It
   stopped the compiler with an internal error.
 - A failed `hew test` shows each failure once. It used to print the message

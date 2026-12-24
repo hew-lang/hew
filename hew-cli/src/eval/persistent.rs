@@ -22,6 +22,7 @@ pub(super) struct Persistent {
     frontend: LiveFrontend,
     compiler: hew_compile::Session,
     installation: Installation,
+    std_roots: Vec<PathBuf>,
     linker: hew_live::native::Linker,
     worker: Worker,
     /// Compiled lines, for as long as a value may need their code.
@@ -59,6 +60,7 @@ impl Persistent {
             terminal,
         };
         Ok(Self {
+            std_roots: options.std_roots(),
             compiler: hew_compile::Session::from_frontend_options(&options),
             frontend: LiveFrontend::new(directory.canonicalize()?, options),
             linker: hew_live::native::Linker::new(
@@ -164,6 +166,9 @@ impl Persistent {
             })?;
         if let Some(fault) = fault {
             render_fault(&fault);
+            if !(self.installation.terminal && label == frontend::PROMPT_LABEL) {
+                eprintln!("hew:   while running {}", place(input, label));
+            }
             return Err(EvalError::Reported);
         }
         Ok(())
@@ -255,6 +260,29 @@ impl Persistent {
         Ok(())
     }
 
+    /// Why a line that uses a package's `[native]` code cannot be linked. A
+    /// copy of that code in every line would give each its own C globals.
+    fn needs_native_code(
+        &self,
+        prepared: &PreparedInput,
+    ) -> Option<Box<dyn std::error::Error + Send + Sync>> {
+        let inputs = crate::native_link::ProgramInputs::collect(
+            &prepared.program,
+            &prepared.path,
+            &self.std_roots,
+        )
+        .ok()?;
+        let (_, manifest) = inputs.native_packages().next()?;
+        Some(
+            format!(
+                "the prompt cannot load the [native] code of package `{}`\n  \
+                 = help: put these lines in a file and run `hew eval <file>`",
+                manifest.package.name
+            )
+            .into(),
+        )
+    }
+
     fn compile(
         &self,
         prepared: &PreparedInput,
@@ -284,12 +312,15 @@ impl Persistent {
         .native_obj_path
         .ok_or("the line produced no code")?;
         let module = self.artefacts.path().join(format!("{entry}.module"));
-        let manifest = self.linker.prepare(
-            &object,
-            &module,
-            hew_compile::VERSION,
-            &self.installation.target,
-        )?;
+        let manifest = self
+            .linker
+            .prepare(
+                &object,
+                &module,
+                hew_compile::VERSION,
+                &self.installation.target,
+            )
+            .map_err(|error| self.needs_native_code(prepared).unwrap_or(error))?;
         std::fs::remove_file(object)?;
         Ok((module, manifest))
     }
@@ -302,6 +333,22 @@ fn describe_end(status: Option<std::process::ExitStatus>) -> String {
         Some((_, signal @ Some(_))) => super::outcome::describe_runtime_failure(1, signal),
         Some((Some(code), _)) => format!("the program exited with status {code}"),
         _ => "the program ended".into(),
+    }
+}
+
+/// The first line of an input and, in a file, where it stands. A file's input
+/// keeps its place with blank lines before it.
+fn place(input: &str, label: &str) -> String {
+    let (index, line) = input
+        .lines()
+        .enumerate()
+        .find(|(_, line)| !line.trim().is_empty())
+        .unwrap_or_default();
+    let line = line.trim();
+    if label == frontend::PROMPT_LABEL {
+        format!("`{line}`")
+    } else {
+        format!("`{line}` at {label}:{}", index + 1)
     }
 }
 

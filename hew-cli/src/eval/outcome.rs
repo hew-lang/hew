@@ -53,7 +53,15 @@ impl Program {
         } else {
             format!("eval{}", crate::platform::exe_suffix())
         });
-        crate::build_checked_program(state, &target, &binary)
+        // Input that is not a file belongs to the package it runs in.
+        let source = context.directory.join("input.hew");
+        let inputs = crate::native_link::ProgramInputs::collect(
+            &state.program,
+            &source,
+            &context.frontend_options()?.std_roots(),
+        )
+        .map_err(EvalError::Message)?;
+        crate::build_checked_program(state, &target, &inputs, &binary)
             .map_err(|_channel| EvalError::Reported)?;
         Ok(Self {
             _directory: directory,

@@ -839,8 +839,12 @@ pub(crate) struct NativeBuildPaths {
 pub(crate) fn build_checked_program(
     state: &hew_compile::ProgramFrontendState,
     target: &target::TargetSpec,
+    inputs: &native_link::ProgramInputs,
     output_path: &Path,
 ) -> Result<(), DiagChannel> {
+    if target.is_wasm() {
+        refuse_native_for_wasm(inputs)?;
+    }
     compile::render_frontend_diagnostics(&state.diagnostics);
 
     let tco = state.typecheck_result.tco.as_ref().ok_or_else(|| {
@@ -888,7 +892,16 @@ pub(crate) fn build_checked_program(
     match emit_target {
         CompileEmitTarget::Native => {
             let objects = native_objects(&artefacts)?;
-            link_native_objects_with_hew_lib_and_extra(&objects, output_path, None, &[])
+            {
+                let native =
+                    link_program_native(inputs, target, false, hew_codegen_rs::OptLevel::O0)?;
+                link_native_objects_with_hew_lib_and_extra(
+                    &objects,
+                    output_path,
+                    None,
+                    &native.libraries(&[]),
+                )
+            }
         }
         CompileEmitTarget::Wasm => {
             let obj = artefacts.wasm_obj_path.as_deref().ok_or_else(|| {

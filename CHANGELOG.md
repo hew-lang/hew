@@ -8,10 +8,13 @@
   to the next. A crash, a timeout or Ctrl-C ends a line and not the prompt,
   which says when a value is gone and why. Lines can import what the
   enclosing package's `main` can, Tab completes names, and history lasts
-  between runs. On Windows and musl it still forgets values after each line.
+  between runs. A failure names the line that was running, but not yet the
+  position inside a function it called. On Windows and musl the prompt still
+  forgets values after each line, and nowhere can it load a package's
+  `[native]` code.
 - `hew eval script.hew` runs a file of definitions, statements and
   expressions, with each expression's value printed. `hew eval -` reads one
-  from standard input.
+  from standard input. Scripts link a package's `[native]` code.
 - `hew tool compile --deterministic` refuses a program whose host operations
   the deterministic scheduler cannot schedule, as `hew run --deterministic`
   does.

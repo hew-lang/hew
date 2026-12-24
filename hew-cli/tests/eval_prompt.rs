@@ -324,3 +324,41 @@ bomb.ready().is_err()
         "{stderr}"
     );
 }
+
+#[test]
+fn native_code_runs_in_a_script_and_is_refused_at_the_prompt() {
+    let package = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| std::fs::write(package.path().join(path), text).unwrap();
+    write(
+        "hew.toml",
+        "[package]\nname = \"tones\"\nversion = \"0.1.0\"\n[native]\nsources = [\"tone.c\"]\n",
+    );
+    write("tone.c", "int tone_twice(int n) { return 2 * n; }\n");
+    write(
+        "tone.hew",
+        "extern \"C\" { fn tone_twice(n: i32) -> i32; }\n\
+         pub fn twice(n: i32) -> i32 { unsafe { tone_twice(n) } }\n",
+    );
+    let script = Command::new(env!("CARGO_BIN_EXE_hew"))
+        .args(["eval", "import tone; tone.twice(21)"])
+        .current_dir(package.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&script.stdout),
+        "42\n",
+        "{}",
+        String::from_utf8_lossy(&script.stderr)
+    );
+    let (stdout, stderr) = prompt(
+        package.path(),
+        &[],
+        "import tone;\ntone.twice(21)\n1 + 1\n[1][3]\n",
+    );
+    assert_eq!(stdout, "2\n", "{stderr}");
+    assert!(
+        stderr.contains("the prompt cannot load the [native] code of package `tones`"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("while running `[1][3]`"), "{stderr}");
+}

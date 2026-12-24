@@ -15,6 +15,8 @@ use super::weave::{listing, weave, Piece, Woven};
 /// Where a script comes from and what it is compiled for.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Context {
+    /// Where the input was written.
+    pub directory: PathBuf,
     /// Resolves manifest dependencies.
     project_dir: Option<PathBuf>,
     /// Where input that is not a file finds what it imports.
@@ -34,7 +36,9 @@ impl Context {
             .ok()
             .and_then(|package| package.entry_path().parent().map(Path::to_owned));
         Self {
-            project_dir: hew_pkg::project::find_package_root(&directory).or(Some(directory)),
+            project_dir: hew_pkg::project::find_package_root(&directory)
+                .or(Some(directory.clone())),
+            directory,
             import_dirs: entry.into_iter().collect(),
             target: target.map(str::to_owned),
         }

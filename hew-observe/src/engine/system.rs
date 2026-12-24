@@ -293,6 +293,14 @@ impl System {
             actors,
         };
         system.tree = system.build_tree(rows, crashes, &index);
+        // The runtime gives a supervisor's own actor no type.
+        for node in &system.tree {
+            if let Node::Supervisor { name, actor, .. } = node {
+                if let Some(&at) = actor.as_ref().and_then(|key| index.get(key)) {
+                    system.actors[at].name.clone_from(name);
+                }
+            }
+        }
         system
     }
 
@@ -764,7 +772,7 @@ mod tests {
             crash(7, "Loose", None),
         ];
         let system = System::read(
-            vec![info(9, "Payments", &[])],
+            vec![info(9, "Payments", &[]), info(4, "", &[])],
             &rows,
             &crashes,
             &System::default(),
@@ -772,8 +780,9 @@ mod tests {
         );
         assert_eq!(system.actors[0].name, "Payments#9");
         assert_eq!(system.actors[0].crashes.len(), 1);
-        assert_eq!(system.actors[1].name, "Loose#7");
-        assert_eq!(system.actors[1].phase, Phase::Crashed);
+        assert_eq!(system.actors[1].name, "Shop#4");
+        assert_eq!(system.actors[2].name, "Loose#7");
+        assert_eq!(system.actors[2].phase, Phase::Crashed);
         let shown: Vec<String> = system
             .tree
             .iter()

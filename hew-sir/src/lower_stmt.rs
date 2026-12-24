@@ -204,12 +204,15 @@ impl Builder<'_, '_> {
         let floor = self.scopes.len();
         let live_before = release_temporaries.then(|| self.owned_live.clone());
         let exit_site = block.exit.as_ref().map(|(site, _)| *site);
-        self.open_scope_at(exit_site);
+        self.open_block_scope(block);
         let result =
             self.lower_block_with_temporaries(block, tail_binding_use, release_temporaries)?;
         if self.is_open() {
             if let Some(result) = &result {
                 self.preserve_block_result_loan(result.value, floor, live_before.as_ref())?;
+            }
+            if block.continues {
+                self.begin_group_release(floor)?;
             }
             self.end_scopes(floor)?;
             self.leave_scope();

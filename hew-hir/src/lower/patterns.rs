@@ -1642,7 +1642,8 @@ impl LowerCtx<'_> {
                 close,
                 span,
             } => {
-                let block = self.lower_block_items(stmts, *tail, expected_ty, close.clone());
+                let mut block = self.lower_block_items(stmts, *tail, expected_ty, close.clone());
+                block.continues = true;
                 HirExpr {
                     node: self.ids.node(),
                     site: self.ids.site(),

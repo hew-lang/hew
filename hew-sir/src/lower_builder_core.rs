@@ -141,6 +141,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             scope_loans: Vec::new(),
             metadata: None,
             scope_loan_floors: vec![0],
+            release_groups: vec![super::cleanup::ReleaseGroup::default()],
             binding_loans: Vec::new(),
             ended_loans: std::collections::HashSet::new(),
             branch_depth: 0,
@@ -1334,6 +1335,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             scope_exit_sites: self.scope_exit_sites.clone(),
             scope_loans: self.scope_loans.clone(),
             scope_loan_floors: self.scope_loan_floors.clone(),
+            release_groups: self.release_groups.clone(),
             ended_loans: self.ended_loans.clone(),
             defers: self.defers.clone(),
             task_scopes: self.task_scopes.clone(),
@@ -1358,6 +1360,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.scope_exit_sites.clone_from(&state.scope_exit_sites);
         self.scope_loans.clone_from(&state.scope_loans);
         self.scope_loan_floors.clone_from(&state.scope_loan_floors);
+        self.release_groups.clone_from(&state.release_groups);
         self.ended_loans.clone_from(&state.ended_loans);
         self.defers.clone_from(&state.defers);
         self.task_scopes.clone_from(&state.task_scopes);
@@ -1394,6 +1397,9 @@ impl<'hir, 'service> Builder<'hir, 'service> {
 
     /// End the loans opened since `depth`, innermost first.
     pub(super) fn end_loans_since(&mut self, depth: usize) -> Result<(), SirLoweringError> {
+        // A continued block's exit has already ended the loans of the matches
+        // around it.
+        let depth = depth.min(self.argument_receiver_loans.len());
         let loans = self.argument_receiver_loans.split_off(depth);
         self.end_call_loans(&loans)
     }

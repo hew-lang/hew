@@ -2,8 +2,10 @@
 //! release in the same order: join task scopes, end argument loans, destroy
 //! temporaries, then per scope (innermost first) run its defers, end its scope
 //! loans and end its bindings. An argument loan a pending defer can name counts
-//! as a loan of that defer's scope. The `plan_*` functions compute that order from
-//! the builder's lexical state without emitting; the emitters replay it.
+//! as a loan of that defer's scope. Scopes that share a [`ReleaseGroup`] run
+//! all their defers before any of their bindings end. The `plan_*` functions
+//! compute that order from the builder's lexical state without emitting; the
+//! emitters replay it.
 //!
 //! Ordinary exits have one continuation each and emit their steps inline.
 //! Fault exits share one cleanup ladder per body: each step becomes a rung
@@ -50,6 +52,17 @@ pub(super) enum ExitStep {
     /// Take a `var self` method's receiver from its place for the caller,
     /// after the body's deferred actions have run, then end the place.
     HandBackReceiver(PlaceId),
+}
+
+/// The scopes that one source block spans. A lending `let ... else` nests the
+/// rest of its block in a scope of its own, but the source opens none there:
+/// every defer of the block runs before any of its locals is released.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReleaseGroup {
+    /// The index of the group's outermost scope.
+    pub(super) start: usize,
+    /// The argument loans open when the group began.
+    pub(super) loan_depth: usize,
 }
 
 /// Where a fault exit ends once its cleanup has run.
@@ -183,9 +196,19 @@ impl Builder<'_, '_> {
             .collect()
     }
 
-    /// Drain the scopes at or above `floor`, innermost first: run each scope's
-    /// defers, end the loans taken inside it (a loan is a dependent of what it
-    /// borrows), then end its bindings in reverse declaration order.
+    /// Leave the block that the scope at `floor` continues: join the block's
+    /// tasks and end the loans its matches hold, since the drain of `floor`
+    /// runs the block's defers.
+    pub(super) fn begin_group_release(&mut self, floor: usize) -> Result<(), SirLoweringError> {
+        let group = self.release_groups[floor];
+        self.finish_task_scopes(group.start)?;
+        self.end_loans_before_drain(group.loan_depth)
+    }
+
+    /// Drain the scopes at or above `floor`, innermost group first: run each
+    /// scope's defers and end the loans taken inside it (a loan is a dependent
+    /// of what it borrows), then end the group's bindings in reverse
+    /// declaration order. Draining part of a group runs every defer of it.
     ///
     /// A fault drain (`hoist`) ends an immutable binding that every path has
     /// moved out, and that no pending defer can name, before any defer runs:
@@ -216,45 +239,54 @@ impl Builder<'_, '_> {
         let mut defers = self.defers.len();
         let mut loans = self.scope_loans.len();
         let mut seats = None;
-        for index in (floor..self.scopes.len()).rev() {
-            let scope_site = self.scope_exit_sites.get(index).copied().flatten();
-            while defers > 0 && self.defers[defers - 1].floor == index {
-                defers -= 1;
-                let seats = seats
-                    .get_or_insert_with(|| std::rc::Rc::new(self.seats_after_ends(&hoisted_set)));
-                steps.push(self.defer_step(&self.defers[defers], seats, &ran));
-                step_sites.push(scope_site);
-                ran.push(self.defers[defers].id);
-                ran_defer = true;
+        let mut end = self.scopes.len();
+        while end > floor {
+            let start = self.release_groups[end - 1].start;
+            for index in (start..end).rev() {
+                let scope_site = self.scope_exit_sites.get(index).copied().flatten();
+                while defers > 0 && self.defers[defers - 1].floor == index {
+                    defers -= 1;
+                    let seats = seats.get_or_insert_with(|| {
+                        std::rc::Rc::new(self.seats_after_ends(&hoisted_set))
+                    });
+                    steps.push(self.defer_step(&self.defers[defers], seats, &ran));
+                    step_sites.push(scope_site);
+                    ran.push(self.defers[defers].id);
+                    ran_defer = true;
+                }
+                // The enclosing block may still read through its own loans.
+                if index < floor && index == start {
+                    break;
+                }
+                let loan_floor = self.scope_loan_floors[index].min(loans);
+                for &loan in self.scope_loans[loan_floor..loans]
+                    .iter()
+                    .rev()
+                    .filter(|loan| !self.ended_loans.contains(loan))
+                {
+                    steps.push(ExitStep::EndLoan(loan));
+                    step_sites.push(scope_site);
+                }
+                loans = loan_floor;
             }
-            let loan_floor = self
-                .scope_loan_floors
-                .get(index)
-                .copied()
-                .unwrap_or(loans)
-                .min(loans);
-            for &loan in self.scope_loans[loan_floor..loans]
-                .iter()
-                .rev()
-                .filter(|loan| !self.ended_loans.contains(loan))
-            {
-                steps.push(ExitStep::EndLoan(loan));
-                step_sites.push(scope_site);
-            }
-            loans = loan_floor;
-            for binding in self.scopes[index].iter().rev() {
-                let declaration = self.binding_declarations[binding];
-                if let BindingTarget::Place(place) = self.source_bindings[declaration].target {
-                    let decl = &self.places[place.0 as usize];
-                    if self.is_handed_back_receiver(*binding) {
-                        steps.push(ExitStep::HandBackReceiver(place));
-                        step_sites.push(scope_site);
-                    } else if decl.origin == PlaceOrigin::Local && !hoisted_set.contains(&place) {
-                        steps.push(ExitStep::EndLifetime(place));
-                        step_sites.push(scope_site);
+            for index in (start.max(floor)..end).rev() {
+                let scope_site = self.scope_exit_sites.get(index).copied().flatten();
+                for binding in self.scopes[index].iter().rev() {
+                    let declaration = self.binding_declarations[binding];
+                    if let BindingTarget::Place(place) = self.source_bindings[declaration].target {
+                        let decl = &self.places[place.0 as usize];
+                        if self.is_handed_back_receiver(*binding) {
+                            steps.push(ExitStep::HandBackReceiver(place));
+                            step_sites.push(scope_site);
+                        } else if decl.origin == PlaceOrigin::Local && !hoisted_set.contains(&place)
+                        {
+                            steps.push(ExitStep::EndLifetime(place));
+                            step_sites.push(scope_site);
+                        }
                     }
                 }
             }
+            end = start;
         }
         DrainPlan {
             steps,

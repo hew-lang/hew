@@ -876,6 +876,9 @@ fields and its body becomes one receive handler. Its handle supports
 `stop(handle)` and `stopped(handle)`. A handle can be stored in a record or
 collection and called through that place; it cannot be split into pipe
 halves. Copies retain the same actor identity rather than duplicating its state.
+The body reads a capture that has no copy, and the payload of a captured enum,
+where the state keeps it; taking either is rejected, as it is in a named actor
+that does not store a replacement.
 
 A lambda that names the binding holding its own handle is refused. Use a named
 actor for recursive protocols, keeping actor state separate from the handle
@@ -4278,7 +4281,10 @@ fn main() {
 `for element in values` and `values[index]` borrow each element at every
 instantiation. The body cannot move such a loan out, mutate its owner while
 the loan is live, or assume an implicit clone merely because one particular
-instantiation is copyable.
+instantiation is copyable. An operation that copies the whole collection, such
+as `values.clone()`, `values.filter(...)` or `map.keys()`, needs an element copy
+at each instantiation; one whose element or key type has none is rejected at the
+call that supplies the type.
 
 Ownership is obtained through `into_iter()` or an explicit `clone` under
 `T: Clone`. `into_iter()` acquires an owned vector using ordinary value
@@ -4650,9 +4656,10 @@ returning it, transferring it into another value or binding it by name in a
 pattern, requires call-once. An enum lends its payload instead: a name an arm
 binds out of a captured enum reads the capture in place, and only an arm that
 transfers that name on some path takes the enum. The rest of the block after a
-`let ... else` is that pattern's arm. A pattern that binds only
-values with a snapshot operation leaves the capture whole, so the closure stays
-repeatable; `_` and a field `..` leaves out take nothing.
+`let ... else` is that pattern's arm, though it opens no block: its defers run
+with the enclosing block's, before any local of either is released. A pattern
+that binds only values with a snapshot operation leaves the capture whole, so
+the closure stays repeatable; `_` and a field `..` leaves out take nothing.
 
 `_` binds nothing, in a capture or any other place. `let _ = value`, a `_` arm
 and a `_` inside a pattern neither move nor copy the place they are given. Its

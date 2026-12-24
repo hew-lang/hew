@@ -128,6 +128,7 @@ impl LowerCtx<'_> {
             // asks. An empty block owns nothing and gets an empty extent.
             span: extent,
             exit,
+            continues: false,
         }
     }
 
@@ -667,6 +668,7 @@ impl LowerCtx<'_> {
                     ty: ResolvedTy::Unit,
                     span: span.clone(),
                     exit: None,
+                    continues: false,
                 };
                 let loop_expr = HirExpr {
                     node: self.ids.node(),

@@ -741,6 +741,10 @@ pub struct HirBlock {
     /// (implicit closes and task scope joins). `None` for synthetic blocks
     /// without an authored closing delimiter.
     pub exit: Option<(SiteId, Span)>,
+    /// This block is what follows a lending `let ... else` in its enclosing
+    /// block. The source opens no scope there: the enclosing block's defers
+    /// run before anything this one declares is released.
+    pub continues: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2121,6 +2125,7 @@ mod chain_tests {
                             ty: ResolvedTy::I64,
                             span: 0..1,
                             exit: None,
+                            continues: false,
                         }),
                         _ => HirExprKind::Block(super::HirBlock {
                             node: HirNodeId(1),
@@ -2130,6 +2135,7 @@ mod chain_tests {
                             ty: ResolvedTy::I64,
                             span: 0..1,
                             exit: None,
+                            continues: false,
                         }),
                     });
                 }

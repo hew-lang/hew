@@ -1,0 +1,212 @@
+// The names a `let ... else` binds belong to the enclosing block, so its
+// defers run before anything the block declared is released, whether the names
+// take their values or read them in place.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"close {self.n}");
+    }
+}
+
+enum Side {
+    Left(Lock);
+    Right(Lock);
+    Empty;
+}
+
+fn taking(consume o: Option<Lock>) -> i64 {
+    defer println("outer defer");
+    let a = Lock { n: 101 };
+    let .Some(l) = o else {
+        return -1;
+    };
+    defer println(f"rest defer {l.n}");
+    let b = Lock { n: 201 };
+    a.n + b.n + l.n
+}
+
+fn lending(o: Option<Lock>) -> i64 {
+    defer println("outer defer");
+    let a = Lock { n: 102 };
+    let .Some(l) = o else {
+        return -1;
+    };
+    defer println(f"rest defer {l.n}");
+    let b = Lock { n: 202 };
+    a.n + b.n + l.n
+}
+
+fn copying(o: Option<i64>) -> i64 {
+    defer println("outer defer");
+    let a = Lock { n: 103 };
+    let .Some(l) = o else {
+        return -1;
+    };
+    defer println(f"rest defer {l}");
+    let b = Lock { n: 203 };
+    a.n + b.n + l
+}
+
+// Two in one block, and an early return between their locals.
+fn chained(first: Option<Lock>, second: Option<Lock>, early: bool) -> string {
+    defer println("defer 0");
+    let a = Lock { n: 301 };
+    let .Some(l) = first else {
+        return "no first";
+    };
+    defer println(f"defer 1 {l.n}");
+    let b = Lock { n: 302 };
+    let .Some(m) = second else {
+        return "no second";
+    };
+    defer println(f"defer 2 {l.n} {m.n}");
+    let c = Lock { n: 303 };
+    if early {
+        return "early";
+    }
+    f"{a.n} {b.n} {c.n} {l.n} {m.n}"
+}
+
+// Each alternative of an or-pattern lowers the rest of the block.
+fn either(o: Side) -> i64 {
+    defer println("outer defer");
+    let a = Lock { n: 401 };
+    let .Left(l) | .Right(l) = o else {
+        return 0;
+    };
+    defer println(f"rest defer {l.n}");
+    a.n + l.n
+}
+
+fn looping(o: Option<Lock>) {
+    for i in 0..3 {
+        defer println(f"outer defer {i}");
+        let a = Lock { n: 500 + i };
+        let .Some(l) = o else {
+            break;
+        };
+        defer println(f"rest defer {l.n}");
+        let b = Lock { n: 600 + i };
+        if i == 0 {
+            continue;
+        }
+        if i == 2 {
+            break;
+        }
+        println(a.n + b.n);
+    }
+}
+
+fn in_closure(consume o: Option<Lock>) {
+    let run = move |x: i64| {
+        defer println("outer defer");
+        let a = Lock { n: 701 };
+        let .Some(l) = o else {
+            return 0;
+        };
+        defer println(f"rest defer {l.n}");
+        let b = Lock { n: 702 };
+        a.n + b.n + l.n + x
+    };
+    println(run(1));
+    println(run(2));
+}
+
+fn failing(o: Option<Lock>, limit: i64) -> i64 {
+    defer println("outer defer");
+    let a = Lock { n: 801 };
+    let .Some(l) = o else {
+        return 0;
+    };
+    defer println(f"rest defer {l.n}");
+    let b = Lock { n: 802 };
+    assert(a.n + b.n < limit);
+    l.n
+}
+
+fn child(n: i64) {
+    println(f"child {n}");
+}
+
+// The block's tasks join before its defers run.
+fn tasks(o: Option<Lock>) {
+    scope {
+        defer println("outer defer");
+        let a = Lock { n: 901 };
+        let .Some(l) = o else {
+            return;
+        };
+        defer println(f"rest defer {l.n}");
+        let b = Lock { n: 902 };
+        fork child(a.n + b.n);
+    }
+    println("after scope");
+}
+
+type Counter {
+    steps: i64;
+}
+
+impl Counter {
+    fn step(var self, o: Option<Lock>) -> i64 {
+        defer {
+            self.steps += 10;
+        }
+        let a = Lock { n: 1001 };
+        let .Some(l) = o else {
+            return 0;
+        };
+        defer println(f"rest defer {l.n}");
+        self.steps + a.n
+    }
+}
+
+// A defer registered before the pattern can take what the pattern read.
+fn given_away(consume o: Option<Lock>) -> i64 {
+    let run = move || {
+        defer {
+            match o {
+                .Some(late) => late.close(),
+                .None => println("empty"),
+            }
+        }
+        let n = 1;
+        let .Some(l) = o else {
+            return -1;
+        };
+        let b = Lock { n: 1101 };
+        b.n + l.n + n
+    };
+    run()
+}
+
+fn main() {
+    println(taking(.Some(Lock { n: 1 })));
+    println(taking(.None));
+    println(lending(.Some(Lock { n: 2 })));
+    println(copying(.Some(3)));
+    println(chained(.Some(Lock { n: 4 }), .Some(Lock { n: 5 }), false));
+    println(chained(.Some(Lock { n: 6 }), .Some(Lock { n: 7 }), true));
+    println(chained(.Some(Lock { n: 8 }), .None, false));
+    println(either(.Left(Lock { n: 9 })));
+    println(either(.Right(Lock { n: 10 })));
+    println(either(.Empty));
+    looping(.Some(Lock { n: 11 }));
+    in_closure(.Some(Lock { n: 12 }));
+    let caught = scope {
+        failing(.Some(Lock { n: 13 }), 1)
+    } handle _ {
+        -5
+    };
+    println(caught);
+    tasks(.Some(Lock { n: 14 }));
+    var counter = Counter { steps: 0 };
+    println(counter.step(.Some(Lock { n: 15 })));
+    println(counter.steps);
+    println(given_away(.Some(Lock { n: 16 })));
+}

@@ -240,6 +240,7 @@ impl LowerCtx<'_> {
             tail: Some(Box::new(tail)),
             span,
             exit: None,
+            continues: false,
         }
     }
 

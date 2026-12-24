@@ -357,6 +357,7 @@ impl LowerCtx<'_> {
             tail: Some(Box::new(body)),
             span: span.clone(),
             exit: None,
+            continues: false,
         };
         let id = self.mint_body_item();
         if self.current_module_idx == 0 && !self.lowering_injected_items {

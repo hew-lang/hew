@@ -2206,6 +2206,7 @@ struct ControlState {
     scope_exit_sites: Vec<Option<hew_hir::SiteId>>,
     scope_loans: Vec<ValueId>,
     scope_loan_floors: Vec<usize>,
+    release_groups: Vec<cleanup::ReleaseGroup>,
     ended_loans: std::collections::HashSet<ValueId>,
     defers: Vec<deferred::PendingDefer>,
     task_scopes: Vec<tasks::TaskScopeFrame>,
@@ -2433,6 +2434,8 @@ struct Builder<'hir, 'service> {
     /// opened. A loan taken inside the scope ends at every exit from it,
     /// including a loop back-edge, `break` and `return`.
     scope_loan_floors: Vec<usize>,
+    /// The release group of each scope in [`Self::scopes`].
+    release_groups: Vec<cleanup::ReleaseGroup>,
     metadata: Option<BindingId>,
     /// Scope loans a `let` binding names. Such a loan ends at the binding's
     /// last use rather than at the scope's exit: the point where the borrowed

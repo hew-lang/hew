@@ -868,6 +868,7 @@ impl LowerCtx<'_> {
             ty: generator_ty.clone(),
             span: span.clone(),
             exit: None,
+            continues: false,
         };
         (body, generator_ty)
     }

@@ -1,0 +1,48 @@
+// A close that copies a value runs that value's own Clone to its end, loops
+// included, although the deadline that caused the close has passed.
+
+type Part {
+    size: i64;
+}
+
+impl Clone for Part {
+    fn clone(self) -> Part {
+        var added = 0;
+        for _ in 0..100000 {
+            added += 1;
+        }
+        Part { size: self.size + added }
+    }
+}
+
+#[resource]
+type Box {
+    name: string;
+    parts: Vec<Part>;
+}
+
+impl Box {
+    fn close(consume self) {
+        println(f"closing {self.name}");
+        let first = self.parts[0..1];
+        println(f"closed {self.name} {first.len()}");
+    }
+}
+
+fn spin() -> i64 {
+    let _box = Box { name: "a", parts: [Part { size: 1 }] };
+    var turns = 0;
+    loop {
+        turns += 1;
+        if turns < 0 {
+            return turns;
+        }
+    }
+}
+
+fn main() {
+    let outcome = scope within 50ms {
+        spin()
+    } handle failure { -1 };
+    println(outcome);
+}

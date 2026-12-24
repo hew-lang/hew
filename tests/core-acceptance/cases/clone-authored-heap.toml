@@ -1,0 +1,29 @@
+[[case]]
+id = "clone-authored-heap"
+intent = "A Clone may make counted values, and a refused copy gives them up before the closes that follow need its room."
+source = "cases/clone-authored-heap.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+close copy b 9000
+close copy a 9000
+close b 9000
+close a 9000
+record -1
+close copy d 9000
+close copy c 9000
+close c 9000
+close d 9000
+slice -1
+close copy e 9000
+close copy e 9000
+close copy e 9000
+close e 9000
+many 1500
+whole 19000
+done
+"""
+exit = 0

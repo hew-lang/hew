@@ -771,7 +771,9 @@ fn relative_from(below: &Path, path: &Path) -> PathBuf {
     let mut joined = below.to_path_buf();
     let mut rest = path.components().peekable();
     // Past the first name, `..` may leave a symbolic link's target.
-    while let Some(component) = rest.next_if(|c| !matches!(c, Component::Normal(_))) {
+    while let Some(component) =
+        rest.next_if(|c| matches!(c, Component::CurDir | Component::ParentDir))
+    {
         if component == Component::ParentDir && !joined.pop() {
             joined.push(component);
             break;

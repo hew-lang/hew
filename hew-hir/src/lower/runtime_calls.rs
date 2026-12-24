@@ -41,7 +41,7 @@ impl LowerCtx<'_> {
                     self.lower_expr(value, IntentKind::Read)
                 }
                 hew_types::VariantConstructorValue::EmptyOption => {
-                    let Ok(ty) = ResolvedTy::from_ty(&field.ty) else {
+                    let Ok(ty) = self.checked_fact_type(&field.ty) else {
                         return self.unsupported_expr(
                             span.clone(),
                             "planned variant field type unresolved",

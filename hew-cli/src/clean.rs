@@ -13,7 +13,7 @@ pub struct CleanArgs {
     #[command(flatten)]
     pub members: MemberArgs,
     /// Also remove the installed packages in .hew/packages; the next build
-    /// installs them again. Packages placed there by hand stay.
+    /// installs them again. They stay if Hew never installed there.
     #[arg(long)]
     pub deps: bool,
     /// List what would be removed without removing it.

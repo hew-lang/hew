@@ -52,10 +52,7 @@ pub struct Session {
     multi_process: bool,
     /// Re-scan for a program while none is connected.
     auto_discover: bool,
-    #[cfg_attr(
-        not(unix),
-        expect(dead_code, reason = "read only by the unix discovery rescan")
-    )]
+    #[cfg(unix)]
     last_discovery_scan: Instant,
     last_read: Option<Instant>,
     started: Instant,
@@ -225,6 +222,7 @@ impl Session {
             base_url,
             multi_process: false,
             auto_discover,
+            #[cfg(unix)]
             last_discovery_scan: Instant::now(),
             last_read: None,
             started: Instant::now(),
@@ -477,8 +475,6 @@ mod tests {
         Arc, Mutex,
     };
     use std::thread::{self, JoinHandle};
-    #[cfg(not(unix))]
-    use std::time::Duration;
 
     struct TestTraceServer {
         addr: String,

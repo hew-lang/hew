@@ -252,16 +252,10 @@ pub enum ClientError {
     /// Could not connect to the unix socket (stale path, permissions, etc.).
     Connect(io::Error),
     /// Failed to configure socket read/write timeouts.
-    #[cfg_attr(
-        not(unix),
-        expect(dead_code, reason = "built only by the unix-socket transport")
-    )]
+    #[cfg(unix)]
     Timeout(io::Error),
     /// Failed to write the HTTP request.
-    #[cfg_attr(
-        not(unix),
-        expect(dead_code, reason = "built only by the unix-socket transport")
-    )]
+    #[cfg(unix)]
     Write(io::Error),
     /// Failed to read the HTTP response (status line, headers, or body).
     Read(io::Error),
@@ -279,7 +273,9 @@ impl std::fmt::Display for ClientError {
                 write!(f, "http client build failed for {base_url}: {source}")
             }
             Self::Connect(e) => write!(f, "connect failed: {e}"),
+            #[cfg(unix)]
             Self::Timeout(e) => write!(f, "timeout configure failed: {e}"),
+            #[cfg(unix)]
             Self::Write(e) => write!(f, "write failed: {e}"),
             Self::Read(e) => write!(f, "read failed: {e}"),
             Self::BadStatus(s) => write!(f, "bad status: {s}"),

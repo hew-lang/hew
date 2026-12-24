@@ -88,8 +88,7 @@ impl LowerCtx<'_> {
                         checked.to_ty().contains_inferred_generator()
                     }
                 })
-                .cloned()
-                .unwrap_or(ty),
+                .map_or(ty, |checked| self.bind_default_type(checked).into_owned()),
             _ => ty,
         };
         let binding = self.bind_with_origin(

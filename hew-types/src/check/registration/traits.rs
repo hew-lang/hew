@@ -1142,6 +1142,7 @@ impl Checker {
                         self.trait_method_ids_of(trait_id, method.name.name.as_str())?;
                     Some(super::types::ResolvedTraitDefault {
                         trait_id,
+                        trait_params: info.type_params.clone(),
                         method_id,
                         method,
                         source_module: info.source_module.clone(),

@@ -164,8 +164,19 @@ impl Server {
             let server = Arc::clone(self);
             return Some(std::thread::spawn(move || {
                 let answer = server.call(&id, &params, &call);
-                // A cancelled request has left the map and gets no response.
-                if lock(&server.running).remove(&key).is_some() {
+                // A cancelled request has left the map and gets no response,
+                // even if a later request took its id.
+                let current = {
+                    let mut running = lock(&server.running);
+                    let current = running
+                        .get(&key)
+                        .is_some_and(|running| Arc::ptr_eq(running, &call));
+                    if current {
+                        running.remove(&key);
+                    }
+                    current
+                };
+                if current {
                     server.send(&answer);
                 }
             }));

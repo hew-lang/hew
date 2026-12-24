@@ -919,7 +919,7 @@ pub(crate) struct SavedPos {
     /// Preserves `last_token_end` so a backtracking restore does not leave a
     /// stale end position that would corrupt EOF-based span calculations.
     last_token_end: usize,
-    unfinished_call: Option<usize>,
+    unfinished_expr: Option<usize>,
     unclosed_body: Option<usize>,
     refused_name_count: usize,
 }
@@ -944,9 +944,10 @@ pub struct Parser<'src> {
     /// Past the limit every nested construct fails, so later failures add
     /// nothing; an index past `errors.len()` was rolled back with them.
     pub(crate) depth_error: Option<usize>,
-    /// The token an unfinished call was reported at. Its arguments stand, so
-    /// the list and statement around it end there without a further report.
-    pub(crate) unfinished_call: Option<usize>,
+    /// The token an unfinished expression was reported at. What was read of it
+    /// stands, so the list and statement around it end there without a further
+    /// report.
+    pub(crate) unfinished_expr: Option<usize>,
     /// The declaration a missing `}` was reported at. Every body still open
     /// ends there without a further report.
     pub(crate) unclosed_body: Option<usize>,

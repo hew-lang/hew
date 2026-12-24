@@ -357,6 +357,16 @@ Old spellings and layouts quoted below are history, not current guidance.
 - `hew add NAME` writes `^` and the newest version it finds, where it wrote
   `*`. Pass `--version "*"` to accept every version. In a workspace, a member
   called `NAME` comes before a registry package.
+- `hew update` asks the registry and moves `hew.lock` to the newest versions
+  that `hew.toml` admits. It used to write versions from the local cache into
+  `hew.toml`, and replaced a dependency's table with a bare version. To accept
+  a new major version, run `hew add NAME` or edit the requirement.
+- `hew pkg install`, and a build after a change to `hew.toml`, keep every
+  locked version that still fits. They took the newest ones before. Run
+  `hew update` for those.
+- `hew pkg outdated` asks the registry instead of the local cache, and its
+  table has the columns Package, Requirement, Locked, Compatible, Latest and
+  Status. The JSON form gains `locked` and `compatible`.
 - A `path` in the root package's `hew.toml` decides where every package of
   that name comes from, also for dependencies that ask for it by version. Two
   different sources for one name were refused before.
@@ -558,6 +568,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- `hew_compile::FrontendOptions` has no `companion` field, and
+  `hew_wasm::sandbox::compile_tests_to_sandbox_bytecode` no longer takes one.
+  The frontend finds the file a `_test.hew` file tests from its path.
 - **Rust tools matching `hew_sir::SirOwnershipError`** handle the new
   `ExternOwnership` variant. No Hew program that compiled is newly refused.
 - **Rust tools constructing `HirExternFn` or `SirRefusalDetail` literals**

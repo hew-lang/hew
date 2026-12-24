@@ -31,7 +31,7 @@ pub enum DependencyCommand {
         #[command(flatten)]
         format: FormatArgs,
     },
-    /// Update dependencies
+    /// Move locked dependencies to the newest versions that hew.toml admits
     Update {
         /// Package to update (all if omitted)
         package: Option<String>,
@@ -144,7 +144,7 @@ pub enum PkgCommand {
         #[command(flatten)]
         format: FormatArgs,
     },
-    /// Show outdated dependencies
+    /// Compare dependencies with the newest versions in the registry
     Outdated {
         #[command(flatten)]
         format: FormatArgs,
@@ -208,21 +208,23 @@ pub enum PublishAuth {
     GithubActions,
 }
 
-fn init_follow_up_hint(
-    template: manifest::ManifestTemplate,
-    package_name: &str,
-    project_dir: &Path,
-) -> String {
-    let source = template.scaffold_source(package_name);
-    let location = project_dir.display();
-    match template {
-        manifest::ManifestTemplate::Lib => {
-            format!("Next, in `{location}`: `hew check {source}`")
-        }
+fn init_follow_up_hint(template: manifest::ManifestTemplate, project_dir: &Path) -> String {
+    let commands = match template {
+        manifest::ManifestTemplate::Lib => "`hew test`",
         manifest::ManifestTemplate::Bin | manifest::ManifestTemplate::Actor => {
-            format!("Next, in `{location}`: `hew check {source}` then `hew run {source}`")
+            "`hew run`, then `hew test`"
         }
+    };
+    if project_dir == Path::new(".") {
+        return format!("Next: {commands}");
     }
+    let directory = project_dir.display().to_string();
+    let directory = if directory.contains(' ') {
+        format!("\"{directory}\"")
+    } else {
+        directory
+    };
+    format!("Next: `cd {directory}`, then {commands}")
 }
 
 #[derive(Debug, Subcommand)]
@@ -296,13 +298,16 @@ pub enum NativeAction {
 }
 
 /// Execute `hew add`, `hew remove`, `hew update` or `hew tree`.
-pub fn dispatch_dependency(cmd: &DependencyCommand) {
+/// `native_target` is the canonical target selected by the compiler driver.
+pub fn dispatch_dependency(cmd: &DependencyCommand, native_target: &str) {
     let cfg = load_config_or_exit();
     let registry = registry::Registry::with_root(config::registry_path(&cfg));
     match cmd {
         DependencyCommand::Add(command) => cmd_add(command),
         DependencyCommand::Tree { format } => cmd_tree(&registry, *format),
-        DependencyCommand::Update { package } => cmd_update(package.as_deref(), &registry),
+        DependencyCommand::Update { package } => {
+            cmd_update(package.as_deref(), &registry, &cfg, native_target);
+        }
         DependencyCommand::Remove { package } => cmd_remove(package),
     }
 }
@@ -379,7 +384,7 @@ pub fn dispatch(
             registry: reg,
             format,
         } => cmd_info(package, &registry, reg.as_deref(), *format),
-        PkgCommand::Outdated { format } => cmd_outdated(&registry, *format),
+        PkgCommand::Outdated { format } => cmd_outdated(*format),
         PkgCommand::Login => cmd_login(),
         PkgCommand::Logout => cmd_logout(),
         PkgCommand::Key { action } => match action {
@@ -462,9 +467,10 @@ pub fn manifest_issues(root: &Path) -> Result<Vec<String>, String> {
     Ok(collect_manifest_issues(&m, root, &registry, &sources))
 }
 
-/// Scaffold a manifest-first Hew project in `dir` — the `hew init` back end.
-/// The package name is the (canonicalized) directory name with hyphens
-/// normalized to underscores.
+/// Scaffold a manifest-first Hew project in `dir`, creating the directory if
+/// needed: the back end of `hew init` and `hew new`.
+/// The package name is the directory's name in lower case, with hyphens and
+/// spaces as underscores.
 ///
 /// Never destructive: errors if `hew.toml` already exists, skips any scaffold
 /// source file that already exists, and merges (never replaces) `.gitignore`.
@@ -562,6 +568,19 @@ fn workspace_sources(
     )
 }
 
+/// Let `sources` keep what the `hew.lock` in `root` holds, except `updated`:
+/// a change to `hew.toml` moves only the packages it is about.
+fn keep_locked(
+    sources: resolver::RegistrySources,
+    root: &Path,
+    updated: Option<&str>,
+) -> resolver::RegistrySources {
+    match lockfile::read_lockfile(&root.join(crate::project::LOCK_FILE)) {
+        Ok(lock) => sources.keeping(&lock, updated),
+        Err(_) => sources,
+    }
+}
+
 /// Resolve the API token required for an authenticated registry call.
 ///
 /// Injecting `cred_path` keeps this unit-testable without `$HOME` mutation.
@@ -589,7 +608,8 @@ fn not_logged_in() -> ! {
 }
 
 /// The package enclosing the current directory.
-fn package_root_or_exit() -> PathBuf {
+#[must_use]
+pub fn package_root_or_exit() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|error| {
         failure::exit(
             Kind::File,
@@ -606,6 +626,18 @@ fn package_root_or_exit() -> PathBuf {
     })
 }
 
+/// The package around the current directory, or every member at a workspace
+/// root.
+fn package_roots_or_exit() -> Vec<PathBuf> {
+    let root = package_root_or_exit();
+    if crate::workspace::find_root(&root).as_ref() != Some(&root) {
+        return vec![root];
+    }
+    let workspace =
+        crate::workspace::load(&root).unwrap_or_else(|error| failure::exit(Kind::Manifest, error));
+    workspace.members.into_iter().map(|m| m.dir).collect()
+}
+
 fn manifest_or_exit(path: &Path) -> manifest::HewManifest {
     manifest::parse_manifest(path).unwrap_or_else(|error| {
         failure::exit(Kind::Manifest, format!("{}: {error}", path.display()))
@@ -619,16 +651,13 @@ fn load_config_or_exit() -> config::PkgConfig {
 }
 
 fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgConfig) {
-    let directory_name = dir
-        .canonicalize()
-        .ok()
-        .as_deref()
-        .and_then(Path::file_name)
-        .or_else(|| dir.file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or("myproject")
-        .to_string();
-    let name = directory_name.replace('-', "_");
+    let name = init_package_name_or_exit(dir);
+    if let Err(error) = std::fs::create_dir_all(dir) {
+        failure::exit(
+            Kind::File,
+            format!("cannot create directory '{}': {error}", dir.display()),
+        );
+    }
     let manifest_path = dir.join("hew.toml");
     if manifest_path.exists() {
         failure::exit(Kind::Command, "hew.toml already exists");
@@ -636,11 +665,10 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
     let project = template.manifest(&name, cfg.defaults.as_ref());
     match manifest::save_manifest(&manifest_path, &project) {
         Ok(()) => {
-            write_template_source(dir, &name, template);
+            let mut created = write_template_sources(dir, &name, template);
 
             write_init_gitignore(dir);
-            let source = template.scaffold_source(&name);
-            let follow_up = init_follow_up_hint(template, &name, dir);
+            created.push(".gitignore".to_string());
 
             match manifest::parse_manifest(&manifest_path) {
                 Ok(m) => println!("Created hew.toml: {}", m.summary()),
@@ -649,7 +677,7 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
                     println!("Created hew.toml for project `{name}`");
                 }
             }
-            println!("Scaffolded {source} and .gitignore");
+            println!("Scaffolded {}", created.join(", "));
             match crate::workspace::join(dir, &name) {
                 Ok(Some(root)) => println!("Joined the workspace in {}", root.display()),
                 Ok(None) => {}
@@ -659,7 +687,7 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
                     );
                 }
             }
-            println!("{follow_up}");
+            println!("{}", init_follow_up_hint(template, dir));
         }
         Err(e) => {
             failure::exit(Kind::Command, e);
@@ -667,59 +695,107 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
     }
 }
 
-/// Write the template source file for `hew init`.
-fn write_template_source(dir: &Path, name: &str, template: manifest::ManifestTemplate) {
-    let (filename, content) = match template {
-        manifest::ManifestTemplate::Lib => (
-            // A package name is a module path. Its final segment names the
-            // root module, a single file beside `hew.toml` (`hew.selfqualtype`
-            // installs at `hew/selfqualtype/selfqualtype.hew`). Scaffold that
-            // exact root so init, install, and import share one convention.
-            manifest::package_root_source(name),
-            format!("// {name} library\n\npub fn add(a: i32, b: i32) -> i32 {{\n    a + b\n}}\n"),
-        ),
-        manifest::ManifestTemplate::Actor => (
-            "main.hew".to_string(),
-            "actor Counter {\n    var count: i32;\n\n    receive fn increment() {\n        count = count + 1;\n        println(count);\n    }\n}\n\nfn main() {\n    let c = spawn Counter { count: 0 };\n    let _ = c.increment();\n    let _ = c.increment();\n    let _ = c.increment();\n}\n"
-                .to_string(),
-        ),
-        manifest::ManifestTemplate::Bin => (
-            "main.hew".to_string(),
-            format!("fn main() {{\n    println(\"Hello from {name}!\");\n}}\n"),
-        ),
-    };
-    let path = dir.join(&filename);
-    if !path.exists() {
-        if let Err(e) = std::fs::write(&path, content) {
-            eprintln!("warning: could not create {filename}: {e}");
-        }
+/// The package name `hew init` gives the project in `dir`, which need not
+/// exist yet. Exits when no import could spell it.
+fn init_package_name_or_exit(dir: &Path) -> String {
+    let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let name = resolved
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("myproject")
+        .to_lowercase()
+        .replace(['-', ' '], "_");
+    if let Err(error) = crate::package_name::check_importable(&name) {
+        Failure::new(Kind::Command, error)
+            .help("the package takes its directory's name; choose another directory name")
+            .exit()
     }
-    write_template_test(dir, &filename);
+    name
 }
 
-/// Write a starter `<stem>_test.hew` beside the scaffolded source file so
-/// `hew test` passes immediately after `hew new`/`hew init`, skip-if-exists
-/// like every other scaffold file.
-///
-/// The test asserts an arithmetic fact rather than calling into the sibling
-/// source: each discovered test file compiles as its own isolated program.
-fn write_template_test(dir: &Path, source_filename: &str) {
-    let Some(stem) = Path::new(source_filename)
-        .file_stem()
-        .and_then(std::ffi::OsStr::to_str)
-    else {
-        return;
-    };
-    let test_filename = format!("{stem}_test.hew");
-    let test_path = dir.join(&test_filename);
-    if test_path.exists() {
-        return;
+/// Write the template's source file and a test that calls it, returning the
+/// names of the files created. A source file already there is left alone and
+/// gets no test, since the template's test would not match it.
+fn write_template_sources(
+    dir: &Path,
+    name: &str,
+    template: manifest::ManifestTemplate,
+) -> Vec<String> {
+    let source = template.scaffold_source(name);
+    if dir.join(&source).exists() {
+        return Vec::new();
     }
-    let content = "#[test]\nfn scaffold_test() {\n    assert(1 + 1 == 2);\n}\n";
-    if let Err(e) = std::fs::write(&test_path, content) {
-        eprintln!("warning: could not create {test_filename}: {e}");
+    let (content, test) = match template {
+        manifest::ManifestTemplate::Lib => (LIB_SOURCE.to_string(), LIB_TEST),
+        manifest::ManifestTemplate::Actor => (ACTOR_SOURCE.to_string(), ACTOR_TEST),
+        manifest::ManifestTemplate::Bin => (BIN_SOURCE.replace("PACKAGE", name), BIN_TEST),
+    };
+    let test_source = source.replace(".hew", "_test.hew");
+    let mut created = Vec::new();
+    for (filename, content) in [(source, content.as_str()), (test_source, test)] {
+        let path = dir.join(&filename);
+        if path.exists() {
+            continue;
+        }
+        match std::fs::write(&path, content) {
+            Ok(()) => created.push(filename),
+            Err(error) => eprintln!("warning: could not create {filename}: {error}"),
+        }
+    }
+    created
+}
+
+const BIN_SOURCE: &str = r#"pub fn greeting(name: string) -> string {
+    f"Hello from {name}!"
+}
+
+fn main() {
+    println(greeting("PACKAGE"));
+}
+"#;
+
+const BIN_TEST: &str = r#"#[test]
+fn greeting_names_the_program() {
+    assert(greeting("a test") == "Hello from a test!");
+}
+"#;
+
+const LIB_SOURCE: &str = "/// Add two numbers.
+pub fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+";
+
+const LIB_TEST: &str = "#[test]
+fn add_returns_the_sum() {
+    assert(add(2, 3) == 5);
+}
+";
+
+const ACTOR_SOURCE: &str = r#"pub actor Counter {
+    var count: i64 = 0;
+
+    receive fn increment() -> i64 {
+        count += 1;
+        count
     }
 }
+
+fn main() {
+    let counter = spawn Counter;
+    for _ in 0..3 {
+        println(counter.increment().expect("counter is running"));
+    }
+}
+"#;
+
+const ACTOR_TEST: &str = r#"#[test]
+fn increment_returns_the_new_count() {
+    let counter = spawn Counter;
+    assert(counter.increment().expect("counter is running") == 1);
+    assert(counter.increment().expect("counter is running") == 2);
+}
+"#;
 
 /// Write a `.gitignore` with `target/` and `.hew/` entries.
 fn write_init_gitignore(dir: &Path) {
@@ -1035,13 +1111,6 @@ fn cmd_install(
     cfg: &config::PkgConfig,
     native_target: &str,
 ) {
-    let cwd = package_root_or_exit();
-    let manifest_path = cwd.join("hew.toml");
-    let m = manifest_or_exit(&manifest_path);
-    let registry_sources = workspace_sources(registry_sources_or_exit(cfg, registry_name), &cwd)
-        .unwrap_or_else(|error| {
-            failure::exit(Kind::Manifest, error);
-        });
     let mode = InstallMode {
         lock: if locked {
             LockUse::Exact
@@ -1052,15 +1121,13 @@ fn cmd_install(
         write_lock: true,
         progress: Progress::Stdout,
     };
-    if let Err(error) = install_dependencies(
-        &cwd,
-        &m,
-        registry,
-        &registry_sources,
-        mode,
-        Some(native_target),
-    ) {
-        error.exit();
+    for root in package_roots_or_exit() {
+        let m = manifest_or_exit(&root.join(crate::project::MANIFEST_FILE));
+        let sources = workspace_sources(registry_sources_or_exit(cfg, registry_name), &root)
+            .unwrap_or_else(|error| failure::exit(Kind::Manifest, error));
+        let sources = keep_locked(sources, &root, None);
+        install_dependencies(&root, &m, registry, &sources, mode, Some(native_target))
+            .unwrap_or_else(|error| error.exit());
     }
 }
 
@@ -1186,7 +1253,7 @@ pub fn ensure_installed(
         root,
         &m,
         &registry,
-        &sources,
+        &keep_locked(sources, root, None),
         InstallMode {
             lock,
             offline: policy.offline,
@@ -1588,7 +1655,12 @@ pub(crate) fn install_dependencies(
             Err(resolver::ResolveError::UnresolvableDeps { failures }) => {
                 fetch_progress.begin_round(&failures)?;
                 let confirmed_before = confirmed_registry.len();
-                fetch_missing_packages(&failures, registry, &mut confirmed_registry)?;
+                fetch_packages(
+                    &failures,
+                    registry,
+                    &mut confirmed_registry,
+                    Select::Best(registry_sources),
+                )?;
                 if confirmed_registry.len() <= confirmed_before {
                     return Err("registry fetch completed without making progress"
                         .to_string()
@@ -2116,29 +2188,19 @@ fn validate_locked_resolution(
     Ok(())
 }
 
-/// Fetch missing packages from the remote registry.
-///
-/// For each unresolved package in `failures`, queries the remote API
-/// for available versions, finds the best match, downloads the tarball,
-/// and unpacks it into the global registry.
-fn fetch_missing_packages(
-    failures: &[resolver::UnresolvedDep],
-    registry: &registry::Registry,
-    confirmed_registry: &mut BTreeMap<(String, String, String), VerifiedRegistryPackage>,
-) -> Result<(), Failure> {
-    fetch_packages(failures, registry, confirmed_registry, Select::Best)
-}
-
 /// Which published version [`fetch_packages`] takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Select {
-    /// The highest version that admits every requirement.
-    Best,
+#[derive(Debug, Clone, Copy)]
+enum Select<'a> {
+    /// The version that these sources keep, or the highest one, that every
+    /// requirement admits.
+    Best(&'a resolver::RegistrySources),
     /// The one version named by the requirement, as a lock pins it. A version
     /// yanked since then stays installable.
     Pinned,
 }
 
+/// Fetch the packages in `failures` from the registry: query its versions,
+/// select one, download it and unpack it into the package cache.
 #[expect(
     clippy::too_many_lines,
     reason = "one fetch, from the resolved version to the checked archive"
@@ -2147,7 +2209,7 @@ fn fetch_packages(
     failures: &[resolver::UnresolvedDep],
     registry: &registry::Registry,
     confirmed_registry: &mut BTreeMap<(String, String, String), VerifiedRegistryPackage>,
-    select: Select,
+    select: Select<'_>,
 ) -> Result<(), Failure> {
     for failure in failures {
         let api_client = make_client(failure.registry_selector.as_deref());
@@ -2182,8 +2244,8 @@ fn fetch_packages(
         };
 
         let selected = match select {
-            Select::Best => {
-                resolver::resolve_version_from_entries_with_requirements(&entries, requirements)
+            Select::Best(sources) => {
+                sources.select_entry(registry_id, name, &entries, requirements)
             }
             Select::Pinned => Ok(resolver::entry_for_version(&entries, &requirements[0])),
         };
@@ -3352,53 +3414,81 @@ fn cmd_tree(registry: &registry::Registry, format: FormatArgs) {
     }
 }
 
-fn cmd_update(package: Option<&str>, registry: &registry::Registry) {
-    let cwd = package_root_or_exit();
-    let manifest_path = cwd.join("hew.toml");
-    let mut m = manifest_or_exit(&manifest_path);
-
-    let packages = registry.list_packages();
-    let mut updated = Vec::new();
-
-    let deps_to_update: Vec<String> = if let Some(pkg) = package {
-        if !m.dependencies.contains_key(pkg) {
-            failure::exit(
-                Kind::PackageNotFound,
-                format!("`{pkg}` is not a dependency"),
-            );
-        }
-        vec![pkg.to_string()]
-    } else {
-        m.dependencies.keys().cloned().collect()
-    };
-
-    for dep_name in &deps_to_update {
-        let latest = find_latest_version(&packages, dep_name);
-        if let Some(latest_ver) = latest {
-            let old = m
-                .dependencies
-                .get(dep_name)
-                .map_or_else(String::new, |s| s.version_req().to_string());
-            if old != latest_ver {
-                m.dependencies.insert(
-                    dep_name.clone(),
-                    manifest::DepSpec::Version(latest_ver.clone()),
-                );
-                updated.push((dep_name.clone(), old, latest_ver));
+/// Move the locked packages, or only `package`, to the newest versions that
+/// the requirements admit. `hew.toml` stays as it is.
+fn cmd_update(
+    package: Option<&str>,
+    registry: &registry::Registry,
+    cfg: &config::PkgConfig,
+    native_target: &str,
+) {
+    let mut found = package.is_none();
+    let mut changes = BTreeSet::new();
+    for root in package_roots_or_exit() {
+        let m = manifest_or_exit(&root.join(crate::project::MANIFEST_FILE));
+        let before = locked_versions(&root);
+        if let Some(package) = package {
+            if !m.dependencies.contains_key(package) && !before.contains_key(package) {
+                continue;
             }
+            found = true;
         }
+        let sources = workspace_sources(registry_sources_or_exit(cfg, None), &root)
+            .unwrap_or_else(|error| failure::exit(Kind::Manifest, error));
+        let sources = match package {
+            Some(package) => keep_locked(sources, &root, Some(package)),
+            None => sources,
+        };
+        let mode = InstallMode {
+            lock: LockUse::Resolve,
+            offline: false,
+            write_lock: true,
+            progress: Progress::Stderr,
+        };
+        install_dependencies(&root, &m, registry, &sources, mode, Some(native_target))
+            .unwrap_or_else(|error| error.exit());
+        changes.extend(lock_changes(&before, &locked_versions(&root)));
     }
+    if let (Some(package), false) = (package, found) {
+        failure::exit(
+            Kind::PackageNotFound,
+            format!("`{package}` is not a dependency"),
+        );
+    }
+    if changes.is_empty() {
+        println!("Everything is up to date.");
+    }
+    for change in changes {
+        println!("{change}");
+    }
+}
 
-    if updated.is_empty() {
-        println!("All dependencies are up to date.");
-    } else {
-        if let Err(e) = manifest::save_manifest(&manifest_path, &m) {
-            failure::exit(Kind::Manifest, e);
-        }
-        for (name, old, new) in &updated {
-            println!("Updated {name}: {old} \u{2192} {new}");
-        }
-    }
+/// The version of each package in the `hew.lock` in `root`; none without one.
+fn locked_versions(root: &Path) -> BTreeMap<String, String> {
+    lockfile::read_lockfile(&root.join(crate::project::LOCK_FILE))
+        .map(|lock| {
+            let packages = lock.packages.into_iter();
+            packages.map(|entry| (entry.name, entry.version)).collect()
+        })
+        .unwrap_or_default()
+}
+
+fn lock_changes(
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let moved = after
+        .iter()
+        .filter_map(|(name, new)| match before.get(name) {
+            Some(old) if old == new => None,
+            Some(old) => Some(format!("Updated {name} {old} \u{2192} {new}")),
+            None => Some(format!("Added {name} {new}")),
+        });
+    let removed = before
+        .iter()
+        .filter(|(name, _)| !after.contains_key(*name))
+        .map(|(name, old)| format!("Removed {name} {old}"));
+    moved.chain(removed).collect()
 }
 
 fn cmd_remove(package: &str) {
@@ -3480,42 +3570,67 @@ fn collect_manifest_issues(
     issues
 }
 
-fn cmd_outdated(registry: &registry::Registry, format: FormatArgs) {
+/// A dependency in `hew pkg outdated`.
+struct Listed<'a> {
+    name: &'a str,
+    requirement: &'a str,
+    locked: Option<String>,
+    /// The newest version that the requirement admits.
+    compatible: Option<String>,
+    latest: Option<String>,
+    /// Where a local package is. It is always the one in its directory.
+    path: Option<String>,
+}
+
+impl Listed<'_> {
+    fn outdated(&self) -> bool {
+        self.latest.is_some() && self.latest.as_ref() != self.current()
+    }
+
+    fn current(&self) -> Option<&String> {
+        self.locked.as_ref().or(self.compatible.as_ref())
+    }
+
+    fn status(&self) -> String {
+        if let Some(path) = &self.path {
+            format!("local ({path})")
+        } else if self.latest.is_none() {
+            "not in the registry".to_owned()
+        } else if self.compatible.is_some() && self.compatible.as_ref() != self.current() {
+            format!("`hew update {}`", self.name)
+        } else if self.outdated() {
+            format!("newer than `{}` admits", self.requirement)
+        } else {
+            "up to date".to_owned()
+        }
+    }
+}
+
+fn cmd_outdated(format: FormatArgs) {
     let root = package_root_or_exit();
-    let m = manifest_or_exit(&root.join("hew.toml"));
+    let m = manifest_or_exit(&root.join(crate::project::MANIFEST_FILE));
     let members = workspace_sources(resolver::RegistrySources::default_source(), &root)
         .unwrap_or_else(|error| failure::exit(Kind::Manifest, error))
         .workspace_lock_paths(&root);
-    let packages = registry.list_packages();
+    let locked = locked_versions(&root);
     let rows: Vec<_> = m
         .dependencies
         .iter()
-        .map(|(name, spec)| {
-            let current = spec.version_req();
-            // A local package is always the one in its directory.
-            let path = match spec {
-                manifest::DepSpec::Table(table) if table.path.is_some() => table.path.clone(),
-                _ if crate::workspace::is_explicit_source(spec) => None,
-                _ => members.get(name).cloned(),
-            };
-            let latest = path
-                .is_none()
-                .then(|| find_latest_version(&packages, name))
-                .flatten();
-            let outdated = path.is_none() && latest.as_deref() != Some(current);
-            (name, current, latest, outdated, path)
-        })
-        .collect();
+        .map(|(name, spec)| list_dependency(name, spec, &members, &locked))
+        .collect::<Result<_, _>>()
+        .unwrap_or_else(|error: Failure| error.exit());
     if format.is_json() {
         let dependencies: Vec<_> = rows
             .iter()
-            .map(|(name, current, latest, outdated, path)| {
+            .map(|row| {
                 json!({
-                    "name": name,
-                    "requirement": current,
-                    "latest": latest,
-                    "outdated": outdated,
-                    "path": path,
+                    "name": row.name,
+                    "requirement": row.requirement,
+                    "locked": row.locked,
+                    "compatible": row.compatible,
+                    "latest": row.latest,
+                    "outdated": row.outdated(),
+                    "path": row.path,
                 })
             })
             .collect();
@@ -3529,20 +3644,71 @@ fn cmd_outdated(registry: &registry::Registry, format: FormatArgs) {
         println!("No dependencies.");
         return;
     }
+    let width = rows
+        .iter()
+        .map(|row| row.name.len())
+        .max()
+        .unwrap_or(0)
+        .max(7);
     println!(
-        "{:<30} {:<15} {:<15} Status",
-        "Package", "Current", "Latest"
+        "{:<width$}  {:<11}  {:<10}  {:<10}  {:<10}  Status",
+        "Package", "Requirement", "Locked", "Compatible", "Latest"
     );
-    println!("{}", "\u{2500}".repeat(75));
-    for (name, current, latest, outdated, path) in rows {
-        if let Some(path) = path {
-            println!("{name:<30} {current:<15} {:<15} local ({path})", "-");
-            continue;
-        }
-        let latest = latest.as_deref().unwrap_or("(not found)");
-        let status = if outdated { "outdated" } else { "up-to-date" };
-        println!("{name:<30} {current:<15} {latest:<15} {status}");
+    for row in &rows {
+        let version = |version: &Option<String>| version.clone().unwrap_or_else(|| "-".to_owned());
+        println!(
+            "{:<width$}  {:<11}  {:<10}  {:<10}  {:<10}  {}",
+            row.name,
+            row.requirement,
+            version(&row.locked),
+            version(&row.compatible),
+            version(&row.latest),
+            row.status()
+        );
     }
+}
+
+/// Look up the versions of the dependency `name`, in its registry unless it is
+/// a local package.
+fn list_dependency<'a>(
+    name: &'a str,
+    spec: &'a manifest::DepSpec,
+    members: &BTreeMap<String, String>,
+    locked: &BTreeMap<String, String>,
+) -> Result<Listed<'a>, Failure> {
+    let (path, registry) = match spec {
+        manifest::DepSpec::Table(table) if table.path.is_some() => (table.path.clone(), None),
+        manifest::DepSpec::Table(table) if table.registry.is_some() => {
+            (None, table.registry.as_deref())
+        }
+        _ => (members.get(name).cloned(), None),
+    };
+    let mut row = Listed {
+        name,
+        requirement: spec.version_req(),
+        locked: locked.get(name).cloned(),
+        compatible: None,
+        latest: None,
+        path,
+    };
+    if row.path.is_some() {
+        return Ok(row);
+    }
+    let entries = match make_client(registry).get_package(name) {
+        Ok(entries) => entries,
+        Err(error) if Kind::from(&error) == Kind::PackageNotFound => return Ok(row),
+        Err(error) => return Err(Failure::new(Kind::from(&error), error)),
+    };
+    let newest = |requirement: &str| {
+        // A version that excludes this compiler is no use to this project.
+        resolver::resolve_version_from_entries(&entries, requirement)
+            .ok()
+            .flatten()
+            .map(|entry| entry.version)
+    };
+    row.compatible = newest(row.requirement);
+    row.latest = newest("*");
+    Ok(row)
 }
 
 fn cmd_login() {
@@ -4252,19 +4418,6 @@ fn remove_path_for_replacement(path: &Path) -> std::io::Result<()> {
             path.display()
         )))
     }
-}
-
-/// Find the latest (highest semver) version of `package_name` in the registry.
-fn find_latest_version(
-    packages: &[registry::InstalledPackage],
-    package_name: &str,
-) -> Option<String> {
-    packages
-        .iter()
-        .filter(|p| p.name == package_name)
-        .filter_map(|p| semver::Version::parse(&p.version).ok())
-        .max()
-        .map(|v| v.to_string())
 }
 
 /// Recursively copy `src` to `dst`, skipping `.git`, `target`, and `.hew`.
@@ -5150,25 +5303,6 @@ mod tests {
     }
 
     #[test]
-    fn find_latest_version_picks_highest() {
-        let (_dir, reg) = setup_registry();
-        install_fake(&reg, "mypkg", "1.0.0");
-        install_fake(&reg, "mypkg", "2.0.0");
-        install_fake(&reg, "mypkg", "1.5.0");
-
-        let pkgs = reg.list_packages();
-        let latest = find_latest_version(&pkgs, "mypkg");
-        assert_eq!(latest.as_deref(), Some("2.0.0"));
-    }
-
-    #[test]
-    fn find_latest_version_returns_none_for_missing() {
-        let (_dir, reg) = setup_registry();
-        let pkgs = reg.list_packages();
-        assert!(find_latest_version(&pkgs, "nonexistent").is_none());
-    }
-
-    #[test]
     fn search_finds_matching_packages() {
         let (_dir, reg) = setup_registry();
         install_fake(&reg, "std.net.http", "1.0.0");
@@ -5270,42 +5404,6 @@ mod tests {
         assert!(semver::Version::parse("not.semver").is_err());
     }
 
-    #[test]
-    fn outdated_detects_old_version() {
-        let (_dir, reg) = setup_registry();
-        install_fake(&reg, "mypkg", "1.0.0");
-        install_fake(&reg, "mypkg", "2.0.0");
-
-        let pkgs = reg.list_packages();
-        let latest = find_latest_version(&pkgs, "mypkg").unwrap();
-        assert_eq!(latest, "2.0.0");
-        assert_ne!("1.0.0", latest);
-    }
-
-    #[test]
-    fn update_changes_version_in_manifest() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hew.toml");
-        manifest::write_default_manifest(&path, "myproject").unwrap();
-        manifest::set_dependency(&path, "mypkg", &manifest::DepSpec::Version("1.0.0".into()))
-            .unwrap();
-
-        let (_reg_dir, reg) = setup_registry();
-        install_fake(&reg, "mypkg", "1.0.0");
-        install_fake(&reg, "mypkg", "2.0.0");
-
-        let mut m = manifest::parse_manifest(&path).unwrap();
-        let pkgs = reg.list_packages();
-        if let Some(latest) = find_latest_version(&pkgs, "mypkg") {
-            m.dependencies
-                .insert("mypkg".to_string(), manifest::DepSpec::Version(latest));
-        }
-        manifest::save_manifest(&path, &m).unwrap();
-
-        let m = manifest::parse_manifest(&path).unwrap();
-        assert_eq!(m.dependencies["mypkg"].version_req(), "2.0.0");
-    }
-
     // ── init template tests ────────────────────────────────────────────
 
     #[test]
@@ -5318,7 +5416,7 @@ mod tests {
             manifest::ManifestTemplate::Bin,
         )
         .unwrap();
-        write_template_source(dir.path(), "binproj", manifest::ManifestTemplate::Bin);
+        write_template_sources(dir.path(), "binproj", manifest::ManifestTemplate::Bin);
         write_init_gitignore(dir.path());
 
         assert!(dir.path().join("main.hew").exists());
@@ -5328,7 +5426,7 @@ mod tests {
             "main.hew should contain fn main()"
         );
         assert!(
-            src.contains("Hello from binproj!"),
+            src.contains("greeting(\"binproj\")"),
             "main.hew should greet with project name"
         );
 
@@ -5353,7 +5451,7 @@ mod tests {
             manifest::ManifestTemplate::Lib,
         )
         .unwrap();
-        write_template_source(dir.path(), "mylib", manifest::ManifestTemplate::Lib);
+        write_template_sources(dir.path(), "mylib", manifest::ManifestTemplate::Lib);
         write_init_gitignore(dir.path());
 
         assert!(
@@ -5363,10 +5461,6 @@ mod tests {
         assert!(dir.path().join("mylib.hew").exists());
         let src = std::fs::read_to_string(dir.path().join("mylib.hew")).unwrap();
         assert!(src.contains("fn add("), "mylib.hew should contain fn add");
-        assert!(
-            src.contains("// mylib library"),
-            "mylib.hew should have library comment"
-        );
 
         let m = manifest::parse_manifest(&manifest_path).unwrap();
         assert_eq!(m.package.description.as_deref(), Some("A Hew library"));
@@ -5386,7 +5480,7 @@ mod tests {
             manifest::ManifestTemplate::Actor,
         )
         .unwrap();
-        write_template_source(dir.path(), "actorproj", manifest::ManifestTemplate::Actor);
+        write_template_sources(dir.path(), "actorproj", manifest::ManifestTemplate::Actor);
         write_init_gitignore(dir.path());
 
         assert!(dir.path().join("main.hew").exists());
@@ -5396,7 +5490,7 @@ mod tests {
             "should contain actor definition"
         );
         assert!(
-            src.contains("var count: i32"),
+            src.contains("var count: i64"),
             "actor state field must use `var` — `receive fn increment` reassigns it, \
              and only a `var` field is mutable outside `init`"
         );
@@ -5408,10 +5502,7 @@ mod tests {
             src.contains("receive fn increment()"),
             "should contain receive handler"
         );
-        assert!(
-            src.contains("spawn Counter { count: 0 }"),
-            "should contain spawn"
-        );
+        assert!(src.contains("spawn Counter;"), "should contain spawn");
 
         let m = manifest::parse_manifest(&manifest_path).unwrap();
         assert_eq!(
@@ -5428,24 +5519,25 @@ mod tests {
     fn init_does_not_overwrite_existing_source() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("main.hew"), "// existing").unwrap();
-        write_template_source(dir.path(), "proj", manifest::ManifestTemplate::Bin);
+        write_template_sources(dir.path(), "proj", manifest::ManifestTemplate::Bin);
         let src = std::fs::read_to_string(dir.path().join("main.hew")).unwrap();
         assert_eq!(src, "// existing", "should not overwrite existing file");
     }
 
     #[test]
     fn init_follow_up_hint_matches_template() {
+        let bin = manifest::ManifestTemplate::Bin;
         assert_eq!(
-            init_follow_up_hint(manifest::ManifestTemplate::Bin, "proj", Path::new("proj")),
-            "Next, in `proj`: `hew check main.hew` then `hew run main.hew`"
+            init_follow_up_hint(bin, Path::new("proj")),
+            "Next: `cd proj`, then `hew run`, then `hew test`"
         );
         assert_eq!(
-            init_follow_up_hint(manifest::ManifestTemplate::Lib, "proj", Path::new("proj")),
-            "Next, in `proj`: `hew check proj.hew`"
+            init_follow_up_hint(bin, Path::new("my proj")),
+            "Next: `cd \"my proj\"`, then `hew run`, then `hew test`"
         );
         assert_eq!(
-            init_follow_up_hint(manifest::ManifestTemplate::Actor, "proj", Path::new("proj")),
-            "Next, in `proj`: `hew check main.hew` then `hew run main.hew`"
+            init_follow_up_hint(manifest::ManifestTemplate::Lib, Path::new(".")),
+            "Next: `hew test`"
         );
     }
 

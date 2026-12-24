@@ -46,13 +46,12 @@ echo 'fn main() { println("Hello from Hew!"); }' > hello.hew
 hew run hello.hew
 
 # Start a new project
-hew init my_project
+hew new my_project
 cd my_project
-# hew init scaffolds hew.toml + main.hew + a merged .gitignore
-hew check main.hew
-hew fmt --check main.hew
-hew doc main.hew --output-dir doc
-hew run main.hew
+hew run      # run main.hew
+hew test     # run the tests in main_test.hew
+hew fmt      # format every source in the project
+hew build    # write target/debug/my_project
 
 # Interactive prompt
 hew eval
@@ -91,10 +90,11 @@ file keeps the text it had when it was first imported; after you edit it, the
 prompt says so and `:clear` picks up the change. `:help` lists the prompt's
 commands. On Windows the prompt keeps definitions but not yet values.
 
-`hew init` scaffolds a manifest-first project: `hew.toml`, a starter
-`main.hew`, and a merged `.gitignore`.
+`hew new` creates a directory with `hew.toml`, a starter `main.hew`, its test
+`main_test.hew` and a `.gitignore`, and starts a git repository. `hew init` does
+the same in a directory you already have, and leaves git alone.
 
-For a reusable package, `hew init --lib local_dep` creates
+For a reusable package, `hew new --lib local_dep` creates
 `local_dep/local_dep.hew`. The filename matches the package name, so after a
 consumer adds and installs the dependency, its root is imported directly with
 `import local_dep;`.

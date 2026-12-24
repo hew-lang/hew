@@ -27,8 +27,8 @@ pub const DEFAULT_MAIN: &str = "main.hew";
 #[derive(Debug)]
 pub enum ManifestError {
     Io(std::io::Error),
-    Parse(toml::de::Error),
-    Edit(toml_edit::TomlError),
+    Parse(Box<toml::de::Error>),
+    Edit(Box<toml_edit::TomlError>),
     Serialize(toml::ser::Error),
     /// The manifest declares an edition this build does not support.
     UnsupportedEdition {
@@ -105,13 +105,13 @@ impl From<std::io::Error> for ManifestError {
 
 impl From<toml::de::Error> for ManifestError {
     fn from(e: toml::de::Error) -> Self {
-        Self::Parse(e)
+        Self::Parse(Box::new(e))
     }
 }
 
 impl From<toml_edit::TomlError> for ManifestError {
     fn from(e: toml_edit::TomlError) -> Self {
-        Self::Edit(e)
+        Self::Edit(Box::new(e))
     }
 }
 

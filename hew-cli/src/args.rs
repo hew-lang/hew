@@ -1301,7 +1301,8 @@ pub struct MachineListArgs {
 
 #[derive(Debug, Args)]
 pub struct FmtArgs {
-    /// Hew source files or directories to format in place.
+    /// Hew source files or directories to format in place. Defaults to the
+    /// package around the current directory.
     #[arg(value_name = "PATH")]
     pub files: Vec<PathBuf>,
     /// Read source from stdin and write formatted output to stdout (cannot be used with PATHS).

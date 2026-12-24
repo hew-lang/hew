@@ -34,7 +34,7 @@ type Version {
 }
 
 /// Methods available on a parsed `Version`.
-trait VersionMethods {
+pub trait VersionMethods {
     /// Return the major version number.
     fn major(self) -> i64 fails VersionError;
 

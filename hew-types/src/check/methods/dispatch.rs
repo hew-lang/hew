@@ -193,6 +193,7 @@ impl Checker {
             span,
             &mut receiver_transfer_recorded,
         );
+        self.check_trait_method_visible(method, span);
         let result = self.finish_actor_receive_call(receiver, span, result);
         let key = SpanKey::in_module(span, self.current_module_idx);
         self.check_method_callable_place(receiver, method, span);

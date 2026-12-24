@@ -79,6 +79,9 @@
 
 ### Fixed
 
+- Two packages can give one type a method of the same name through different
+  traits. A trait the calling file cannot see no longer makes the call
+  ambiguous, and calls through a bound no longer fail inside the compiler.
 - Copying a very long list built from an `indirect enum`, or sending one to
   another actor, no longer overflows the stack.
 - A `match` in generic code moves an owned payload out of a local at its last
@@ -205,6 +208,9 @@
   the compiler. A closure that takes a captured generic value and can run again
   is refused at the call that instantiates it with a type that has no copy; the
   error names the capture and the ways out.
+- A trait's methods are as visible as the trait. Another module can no longer
+  call a private trait's methods, or another package a `package trait`'s
+  (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).
 - `hew build`, `hew check`, `hew run` and `hew test` install missing
   dependencies. Pass `--locked` or `--offline` to forbid it.
 - `hew` exits with 5 when the machine, network or credentials are at fault,

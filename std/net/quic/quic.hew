@@ -177,7 +177,7 @@ impl Error for ReadError {}
 
 // ── QUICEndpoint methods ──────────────────────────────────────────────
 /// Methods available on a `QUICEndpoint`.
-trait QUICEndpointMethods {
+pub trait QUICEndpointMethods {
     /// Dial a remote QUIC server.
     ///
     /// `addr` is a `"host:port"` address; `server_name` is the TLS SNI name
@@ -263,7 +263,7 @@ impl QUICEndpoint {
 
 // ── QUICConnection methods ────────────────────────────────────────────
 /// Methods available on a `QUICConnection`.
-trait QUICConnectionMethods {
+pub trait QUICConnectionMethods {
     /// Open a new bidirectional stream on this connection.
     ///
     /// Return an open stream or the protocol failure.
@@ -358,7 +358,7 @@ impl QUICConnection {
 
 // ── QUICStream methods ────────────────────────────────────────────────
 /// Methods available on a `QUICStream`.
-trait QUICStreamMethods {
+pub trait QUICStreamMethods {
     /// Send raw bytes on this stream.
     ///
     /// Returns `Ok(())` on success or `Err(net.NetError)` on failure.
@@ -543,7 +543,7 @@ impl QUICStream {
 
 // ── QUICEvent methods ─────────────────────────────────────────────────
 /// Methods available on a `QUICEvent`.
-trait QUICEventMethods {
+pub trait QUICEventMethods {
     /// Return the event kind as an integer.
     ///
     /// Event kinds:

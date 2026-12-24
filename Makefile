@@ -555,10 +555,7 @@ test-debugger: require-host-cargo-target ## Test: run live debugger fixtures wit
 	$(TEST_RUN_ENV) cargo nextest run --profile ci --cargo-profile debugger -p hew-cli --test dwarf_debugger_locals_e2e $(DEBUGGER_TEST_ARGS)
 
 
-.PHONY: xtask-debug xtask-tool
-xtask-debug:
-	cargo build -p xtask $(CARGO_TARGET_FLAG)
-
+.PHONY: xtask-tool
 xtask-tool:
 	cargo build -p xtask --target-dir "$(XTASK_TARGET_DIR)"
 

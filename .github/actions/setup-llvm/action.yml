@@ -17,6 +17,13 @@ inputs:
       digests the Linux download needs.
     required: false
     default: ""
+  minimal:
+    description: >
+      On Linux, unpack only the tools and libraries that building and testing
+      this repository uses (scripts/llvm-files.sh): 2 GB of 12, so a job
+      restores it several times faster.
+    required: false
+    default: "false"
 
 outputs:
   prefix:
@@ -145,7 +152,7 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.layout.outputs.prefix }}
-        key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ steps.layout.outputs.version }}-${{ steps.layout.outputs.sha256 }}
+        key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ steps.layout.outputs.version }}-${{ steps.layout.outputs.sha256 }}${{ inputs.minimal == 'true' && format('-minimal-{0}', hashFiles('scripts/llvm-files.sh')) || '' }}
 
     # The extracted tree is ~5-8 GB; the tarball itself is ~1.8 GB. We cache
     # the extracted directory (skip re-extract cost) and re-download on miss
@@ -175,10 +182,16 @@ runs:
         if command -v cygpath >/dev/null 2>&1; then
           tarball="$(cygpath -u "${tarball}")"
         fi
+        members=()
+        if [[ "${{ runner.os }}" == Linux && "${{ inputs.minimal }}" == true ]]; then
+          . scripts/llvm-files.sh
+          llvm_members "${{ steps.layout.outputs.subdir }}"
+          members=("${LLVM_MEMBERS[@]}")
+        fi
         RETRY_ATTEMPTS=5 RETRY_INITIAL_DELAY=10 \
           "${GITHUB_ACTION_PATH}/../../scripts/retry-download.sh" \
           "${GITHUB_ACTION_PATH}/../../scripts/download-verify-llvm.sh" \
-          "${url}" "${{ steps.layout.outputs.sha256 }}" "${tarball}" "${install_root}"
+          "${url}" "${{ steps.layout.outputs.sha256 }}" "${tarball}" "${install_root}" "${members[@]}"
 
     - name: Export LLVM environment
       if: runner.os != 'macOS'

@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/loop_over_number.hew:2:14: error[E_NOT_ITERABLE]: a `for` loop cannot go over a value of type `i64`
+ 2 |     for i in 5 {
+   |              ^
+  = help: count with a range, as in `for i in 0..n`

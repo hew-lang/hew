@@ -1682,9 +1682,10 @@ fn main() {}
 ",
     );
     assert!(
-        output.errors.iter().any(|error| error
-            .message
-            .contains("references an undeclared state or input event")),
+        output
+            .errors
+            .iter()
+            .any(|error| error.message.contains("has no state")),
         "an unknown contextual target must be refused: {:#?}",
         output.errors
     );

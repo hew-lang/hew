@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/vec_annotation_without_arguments.hew:2:18: error[E_ARGUMENT_COUNT]: type `Vec` takes 1 type argument, found 0
+ 2 |     let numbers: Vec = Vec.new();
+   |                  ^^^^
+  = help: write the type it holds, as in `Vec<i64>`

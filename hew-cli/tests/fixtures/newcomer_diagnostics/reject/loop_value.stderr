@@ -1,0 +1,7 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/loop_value.hew:2:13: error[E_EXPECTED_EXPRESSION]: expected expression, found `loop`
+ 2 |     let x = loop {
+   |             ^^^^
+  = help: a loop has no value; declare a `var` before it and assign to that before `break`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/loop_value.hew:4:6: warning[E_SYNTAX]: unnecessary semicolon
+ 4 |     };
+   |      ^

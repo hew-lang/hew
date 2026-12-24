@@ -764,3 +764,215 @@ fn publishing_checks_every_module_it_packs() {
     let published = publish("exclude = [\"half.hew\"]\n");
     support::assert_success(&published, "publish without the module");
 }
+
+/// A manifest for the package `name`, with `rest` below its `[package]`.
+fn package(name: &str, rest: &str) -> String {
+    format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n{rest}")
+}
+
+#[test]
+fn a_workspace_grows_by_name() {
+    require_codegen();
+    let fixture = Fixture {
+        root: support::tempdir(),
+    };
+    fixture.write("ws/hew.toml", "# Everything.\n[workspace]\nmembers = []\n");
+    fixture.succeed("ws", &["new", "tool"]);
+    fixture.succeed("ws", &["new", "helper", "--lib"]);
+    let workspace = std::fs::read_to_string(fixture.path("ws/hew.toml")).unwrap();
+    assert_eq!(
+        workspace,
+        "# Everything.\n[workspace]\nmembers = [\"tool\", \"helper\"]\n"
+    );
+
+    fixture.write(
+        "ws/helper/helper.hew",
+        "pub fn answer() -> i64 {\n    42\n}\n",
+    );
+    fixture.write(
+        "ws/tool/main.hew",
+        "import helper;\n\nfn main() {\n    println(helper.answer());\n}\n",
+    );
+    fixture.write("ws/tool/hew.toml", &package("tool", "# Kept.\n"));
+    let added = fixture.succeed("ws/tool", &["add", "helper"]);
+    assert_eq!(
+        added,
+        "Added helper@^0.1.0 from workspace member helper to hew.toml\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.path("ws/tool/hew.toml")).unwrap(),
+        package("tool", "# Kept.\n\n[dependencies]\nhelper = \"^0.1.0\"\n")
+    );
+
+    // From the root, the only program runs and every member is checked.
+    assert_eq!(fixture.succeed("ws", &["run"]), "42\n");
+    fixture.write("ws/helper/broken.hew", "pub fn f() -> i64 {\n    \"\"\n}\n");
+    assert_eq!(fixture.run("ws", &["check"]).status.code(), Some(1));
+    assert_eq!(fixture.run("ws/tool", &["check"]).status.code(), Some(0));
+    std::fs::remove_file(fixture.path("ws/helper/broken.hew")).unwrap();
+    fixture.succeed("ws", &["build"]);
+
+    fixture.succeed("ws", &["new", "other"]);
+    let refused = fixture.refuse("ws", &["run"], "E_USAGE", 2);
+    assert_eq!(
+        refused[0]["help"],
+        serde_json::json!(["`-p other`", "`-p tool`"])
+    );
+
+    // A second member of the same name would break the whole workspace.
+    fixture.succeed("ws", &["new", "more/helper", "--lib"]);
+    fixture.succeed("ws", &["check"]);
+}
+
+#[test]
+fn a_local_package_adds_under_its_own_name() {
+    let fixture = Fixture::workspace();
+    fixture.write("tool/hew.toml", &package("tool", ""));
+    let added = fixture.succeed("tool", &["add", "--path", "../ws/util"]);
+    assert_eq!(added, "Added acme.util from ../ws/util to hew.toml\n");
+    assert_eq!(
+        std::fs::read_to_string(fixture.path("tool/hew.toml")).unwrap(),
+        package(
+            "tool",
+            "\n[dependencies]\n\"acme.util\" = { path = \"../ws/util\" }\n"
+        )
+    );
+    let refused = fixture.refuse("tool", &["add", "--path", "../ws"], "E_USAGE", 2);
+    assert_eq!(
+        refused["help"],
+        serde_json::json!([
+            "`hew add --path ../ws/util` adds acme.util",
+            "`hew add --path ../ws/app` adds app"
+        ])
+    );
+    fixture.refuse("tool", &["add", "--path", "."], "E_USAGE", 2);
+    let refused = fixture.refuse(
+        "tool",
+        &["add", "util", "--path", "../ws/util"],
+        "E_MANIFEST",
+        1,
+    );
+    assert_eq!(
+        refused["message"],
+        "the package at `../ws/util` is called `acme.util`, not `util`"
+    );
+}
+
+#[test]
+fn a_local_package_brings_its_own_workspace() {
+    require_codegen();
+    let fixture = Fixture {
+        root: support::tempdir(),
+    };
+    fixture.write("libs/hew.toml", "[workspace]\nmembers = [\"*\"]\n");
+    fixture.write("libs/base/hew.toml", &package("base", ""));
+    fixture.write("libs/base/base.hew", "pub fn n() -> i64 {\n    1\n}\n");
+    fixture.write(
+        "libs/top/hew.toml",
+        &package("top", "\n[dependencies]\nbase = \"^0.1.0\"\n"),
+    );
+    fixture.write(
+        "libs/top/top.hew",
+        "import base;\n\npub fn n() -> i64 {\n    base.n() + 10\n}\n",
+    );
+    fixture.write(
+        "app/hew.toml",
+        &package(
+            "app",
+            "\n[dependencies]\ntop = { path = \"../libs/top\" }\n",
+        ),
+    );
+    fixture.write(
+        "app/main.hew",
+        "import top;\n\nfn main() {\n    println(top.n());\n}\n",
+    );
+    assert_eq!(fixture.succeed("app", &["run"]), "11\n");
+
+    // The program's own choice of a package holds for its dependencies too.
+    fixture.write("fork/hew.toml", &package("base", ""));
+    fixture.write("fork/base.hew", "pub fn n() -> i64 {\n    2\n}\n");
+    fixture.succeed("app", &["add", "--path", "../fork"]);
+    assert_eq!(fixture.succeed("app", &["run"]), "12\n");
+    let locked = fixture.succeed("app", &["run", "--locked"]);
+    assert_eq!(locked, "12\n");
+}
+
+#[test]
+fn a_published_package_leaves_its_local_paths_behind() {
+    let fixture = Fixture::workspace();
+    let details =
+        "description = \"A test.\"\nlicense = \"MIT\"\nauthors = [\"A <a@example.com>\"]\n";
+    let manifest = |dependency: &str| {
+        package(
+            "acme.app",
+            &format!("{details}\n[dependencies]\n\"acme.util\" = {dependency}\n"),
+        )
+    };
+    fixture.write(
+        "ws/app/app.hew",
+        "import acme.util;\n\npub fn four() -> i64 {\n    util.twice(2)\n}\n",
+    );
+    std::fs::remove_file(fixture.path("ws/app/main.hew")).unwrap();
+    fixture.succeed("ws", &["pkg", "key", "generate"]);
+    let publish = &["pkg", "publish", "--local"];
+
+    fixture.write("ws/app/hew.toml", &manifest("{ path = \"../util\" }"));
+    let output = fixture.run("ws/app", publish);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("`acme.util` has a local path and no version"),
+        "{}",
+        describe_output(&output)
+    );
+
+    fixture.write(
+        "ws/app/hew.toml",
+        &manifest("{ path = \"../util\", version = \"^0.2.0\" }"),
+    );
+    let output = fixture.run("ws/app", publish);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        describe_output(&output)
+    );
+
+    fixture.write(
+        "ws/app/hew.toml",
+        &manifest("{ path = \"../util\", version = \"^0.1.0\" }"),
+    );
+    let published = fixture.succeed("ws/app", publish);
+    let directory = published
+        .split_once(" to ")
+        .and_then(|(_, rest)| rest.split_once(" (local"))
+        .map(|(path, _)| PathBuf::from(path))
+        .expect("the published directory");
+    assert_eq!(
+        std::fs::read_to_string(directory.join("hew.toml")).unwrap(),
+        manifest("{ version = \"^0.1.0\" }")
+    );
+}
+
+#[test]
+fn a_nested_package_keeps_its_tests_to_itself() {
+    require_codegen();
+    let fixture = Fixture {
+        root: support::tempdir(),
+    };
+    let test = |name: &str| format!("#[test]\nfn {name}() {{\n    assert(true);\n}}\n");
+    fixture.write("app/hew.toml", &package("app", ""));
+    fixture.write("app/main.hew", "fn main() {}\n");
+    fixture.write("app/tests/outer.hew", &test("outer"));
+    fixture.write("app/vendor/other/hew.toml", &package("other", ""));
+    fixture.write("app/vendor/other/tests/inner.hew", &test("inner"));
+    let output = fixture.succeed("app", &["test"]);
+    assert!(
+        output.contains("outer") && !output.contains("inner"),
+        "{output}"
+    );
+    let output = fixture.succeed("app", &["test", "vendor/other"]);
+    assert!(
+        output.contains("inner") && !output.contains("outer"),
+        "{output}"
+    );
+}

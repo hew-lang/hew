@@ -107,12 +107,23 @@ pub fn pack(
     exclude: &[String],
     include: &[String],
 ) -> Result<PackResult, TarballError> {
+    pack_with_manifest(dir, exclude, include, |_| Ok(()))
+}
+
+/// Like [`pack`], after `edit_manifest` has changed the packed `hew.toml`.
+pub(crate) fn pack_with_manifest(
+    dir: &Path,
+    exclude: &[String],
+    include: &[String],
+    edit_manifest: impl FnOnce(&mut Vec<u8>) -> Result<(), TarballError>,
+) -> Result<PackResult, TarballError> {
     let mut files = crate::package_fs::collect_package_snapshot(dir)?;
     files.retain(|file| is_packed(&file.path, exclude, include));
 
-    if !files.iter().any(|file| file.path == "hew.toml") {
+    let Some(manifest) = files.iter_mut().find(|file| file.path == "hew.toml") else {
         return Err(TarballError::MissingManifest);
-    }
+    };
+    edit_manifest(&mut manifest.contents)?;
 
     crate::native_archive::prepare(dir, &mut files)?;
 

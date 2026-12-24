@@ -1,0 +1,8 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/reserved_names.hew:1:10: error[E_RESERVED_NAME]: `type` is a reserved word and cannot be used as a name
+ 1 | fn label(type: string, match: i64) -> string {
+   |          ^^^^
+  = help: choose another name
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/reserved_names.hew:1:24: error[E_RESERVED_NAME]: `match` is a reserved word and cannot be used as a name
+ 1 | fn label(type: string, match: i64) -> string {
+   |                        ^^^^^
+  = help: choose another name

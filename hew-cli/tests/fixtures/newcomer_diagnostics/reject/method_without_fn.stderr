@@ -1,0 +1,5 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/method_without_fn.hew:4:5: error[E_SYNTAX]: a method is declared with `fn`
+ 4 |     left(self) -> i64 { self.x }
+   |     ^^^^
+  = help: write `fn left(...)`
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/method_without_fn.hew` to apply 1 fix

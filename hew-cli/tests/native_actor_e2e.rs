@@ -43,6 +43,27 @@ fn main() {
 }
 
 fn run_actor(source: &str, expected: &str, status: i32, diagnostic: &str) {
+    run_actor_with(source, expected, status, diagnostic, ("HEW_WORKERS", "1"));
+}
+
+/// Run on the deterministic driver, whose clock is virtual.
+fn run_actor_on_driver(source: &str, expected: &str, status: i32, diagnostic: &str) {
+    run_actor_with(
+        source,
+        expected,
+        status,
+        diagnostic,
+        ("HEW_DETERMINISTIC", "schedule=fifo"),
+    );
+}
+
+fn run_actor_with(
+    source: &str,
+    expected: &str,
+    status: i32,
+    diagnostic: &str,
+    (variable, value): (&str, &str),
+) {
     require_codegen();
     let dir = tempdir();
     let input = dir.path().join("actor.hew");
@@ -60,7 +81,7 @@ fn run_actor(source: &str, expected: &str, status: i32, diagnostic: &str) {
         let output = run_bounded_command(build, format!("build native actor O{opt}"));
         assert!(output.status.success(), "{}", describe_output(&output));
         let mut run = Command::new(binary);
-        run.env("HEW_WORKERS", "1");
+        run.env(variable, value);
         let output = run_bounded_command(run, format!("run native actor O{opt}"));
         assert_eq!(
             output.status.code(),
@@ -1037,9 +1058,13 @@ fn a_refused_stream_reports_to_the_reader_without_a_mailbox_warning() {
     );
 }
 
+// The last phase's 10 ms request deadline starts at send. On the real clock a
+// busy host can let it pass before Reader dispatches, and the runtime then
+// withdraws the request unrun. The driver's virtual clock only advances once
+// nothing is ready, so Reader is parked on the read when the deadline fires.
 #[test]
 fn deferred_actor_stream_reads_release_mailbox_waiter_credit() {
-    run_actor(
+    run_actor_on_driver(
         r#"import std.stream;
 
 actor Source {

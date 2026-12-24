@@ -44,6 +44,12 @@ fn values(all: HashMap<i64, Hold>) -> i64 {
     all.values().len()
 }
 
+fn append(consume into: Vec<Hold>) -> i64 {
+    var target = into;
+    target.append([hold(1), hold(2), hold(3)]);
+    target.len()
+}
+
 fn main() {
     let sliced = scope {
         slice([hold(1), hold(2), hold(3)])
@@ -62,4 +68,9 @@ fn main() {
         values(one)
     } handle failure { -3 };
     println(listed);
+    let target = [hold(4)];
+    let appended = scope {
+        append(target)
+    } handle failure { -4 };
+    println(appended);
 }

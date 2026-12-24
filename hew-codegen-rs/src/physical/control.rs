@@ -1169,7 +1169,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         // The recovering function's own invocation: its frame's, or the one
         // an ordinary function runs for once the scope has closed.
         let cancelled = match &self.frame {
-            Some(frame) => self.state_value("hew_coro_state_is_cancelled", frame.state)?,
+            Some(frame) => self.state_value("hew_coro_state_recovery_cancelled", frame.state)?,
             None => {
                 let cancelled = get_or_declare_external(
                     self.llvm,

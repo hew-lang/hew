@@ -4979,6 +4979,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_coro_state_recovery_cancelled( *const HewCoroState) -> i32",
+        "wasm32-wasip1": "fn hew_coro_state_recovery_cancelled( *const HewCoroState) -> i32"
+      },
+      "symbol": "hew_coro_state_recovery_cancelled"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_coro_state_request_deadline( *const HewCoroState) -> i64",
         "wasm32-wasip1": "fn hew_coro_state_request_deadline( *const HewCoroState) -> i64"
       },

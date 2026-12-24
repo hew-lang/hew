@@ -35,6 +35,29 @@ fn copy(parts: Vec<Part>) -> i64 {
     endless.len()
 }
 
+fn fail(id: i64) -> i64 {
+    panic(f"part {id}");
+}
+
+// A scope in a deferred region recovers although its function was cancelled,
+// whether the function loops, waits or does neither.
+fn spin() -> i64 {
+    defer {
+        let recovered = scope { fail(1) } handle failure { 7 };
+        println(f"recovered after a loop {recovered}");
+    }
+    count(-1)
+}
+
+fn park() {
+    defer {
+        let recovered = scope { fail(2) } handle failure { 8 };
+        println(f"recovered after a wait {recovered}");
+    }
+    let never = semaphore.new(0).expect("a permit count");
+    never.acquire();
+}
+
 // Waits, so its deferred region is one of a resumable function.
 fn wait(parts: Vec<Part>) {
     defer {
@@ -54,4 +77,7 @@ fn main() {
         copy([Part { turns: -1 }, Part { turns: 100000 }])
     } handle failure { -1 };
     println(outcome);
+    let spun = scope within 50ms { spin() } handle failure { -2 };
+    println(spun);
+    scope within 50ms { park(); } handle failure {};
 }

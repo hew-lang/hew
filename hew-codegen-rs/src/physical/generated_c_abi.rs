@@ -321,6 +321,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_coro_state_private_status", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_coro_state_publish", Some(Abi::Scalar("pii", "")), Some(Abi::Scalar("pii", ""))),
     ("hew_coro_state_rc_sweep", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
+    ("hew_coro_state_recovery_cancelled", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_coro_state_request_deadline", Some(Abi::Scalar("pl", "")), Some(Abi::Scalar("pl", ""))),
     ("hew_coro_state_sender", Some(Abi::Scalar("pppv", "")), Some(Abi::Scalar("pppv", ""))),
     ("hew_coro_state_set_cleanup_fault", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),

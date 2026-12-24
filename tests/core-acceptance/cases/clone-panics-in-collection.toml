@@ -19,6 +19,14 @@ close 101
 -2
 1
 -3
+close 101
+close 102
+close 1
+close 2
+close 3
+close 104
+-4
+close 4
 close 3
 close 3
 close 2

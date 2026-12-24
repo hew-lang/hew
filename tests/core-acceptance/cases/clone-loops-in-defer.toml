@@ -11,5 +11,8 @@ stdout = """
 deferred while waiting 1
 deferred 1
 -1
+recovered after a loop 7
+-2
+recovered after a wait 8
 """
 exit = 0

@@ -1478,14 +1478,14 @@ pub(crate) unsafe fn try_append(slot: *mut *mut HewVec, src: *const HewVec) -> R
     }
 }
 
-/// Release the uncharged copies past the first `kept` elements.
+/// Release the uncharged copies past the first `kept` elements, in index order.
 unsafe fn abandon_tail(vector: *mut HewVec, kept: usize) {
     // SAFETY: the caller owns the vector and every element in it.
     unsafe {
         let layout = *owned_descriptor(vector);
-        while (*vector).len > kept {
-            (*vector).len -= 1;
-            let slot = (*vector).data.add((*vector).len * layout.size);
+        let end = std::mem::replace(&mut (*vector).len, kept);
+        for index in kept..end {
+            let slot = (*vector).data.add(index * layout.size);
             crate::owned_value_budget::copying::abandon_value(slot.cast(), layout);
         }
     }

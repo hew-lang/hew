@@ -215,6 +215,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         coro_state::hew_coro_state_status,
         coro_state::hew_coro_state_private_status,
         coro_state::hew_coro_state_is_cancelled,
+        coro_state::hew_coro_state_recovery_cancelled,
         coro_state::hew_coro_state_cancel_code,
         coro_state::hew_coro_state_finish,
         coro_sleep::hew_coro_sleep_new,

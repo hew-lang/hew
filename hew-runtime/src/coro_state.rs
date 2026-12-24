@@ -1001,6 +1001,22 @@ pub unsafe extern "C" fn hew_coro_state_is_cancelled(state: *const HewCoroState)
     }
 }
 
+/// Whether cancellation keeps this invocation from recovering a scope's
+/// failure. A deferred region runs to completion, so it still recovers.
+///
+/// # Safety
+/// `state` must be a live invocation state.
+#[no_mangle]
+pub unsafe extern "C" fn hew_coro_state_recovery_cancelled(state: *const HewCoroState) -> i32 {
+    // SAFETY: forwarded live state.
+    unsafe {
+        if !state.is_null() && suppressed(state) {
+            return 0;
+        }
+        hew_coro_state_is_cancelled(state)
+    }
+}
+
 /// Classify cancellation at the current lexical boundary for fault transport.
 ///
 /// # Safety

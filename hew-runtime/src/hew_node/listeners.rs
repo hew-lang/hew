@@ -258,10 +258,12 @@ unsafe extern "C" fn accept(ptr: *mut c_void, timeout: c_int) -> c_int {
     let first = set.cursor.fetch_add(1, Ordering::Relaxed) % set.bound;
     // Rotate priority even under continuous backlog. Only the final poll
     // waits, keeping shutdown latency independent of the number of listeners.
+    // A lone listener can wait longer, since no other has to be looked at.
+    let longest = if set.bound == 1 { 50 } else { 5 };
     for offset in 0..set.bound {
         let index = (first + offset) % set.bound;
         let wait = if offset + 1 == set.bound {
-            timeout.clamp(0, 5)
+            timeout.clamp(0, longest)
         } else {
             0
         };

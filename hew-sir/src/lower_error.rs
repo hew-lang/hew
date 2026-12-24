@@ -6,6 +6,7 @@ pub enum SirOwnershipError {
     CloseReceiver,
     ConsumeBorrowed,
     DeferredSuspend,
+    ExternOwnership,
     GuardConsume,
     LinearElementRelease,
     LinearErasure,
@@ -24,6 +25,7 @@ impl SirOwnershipError {
         Self::CloseReceiver,
         Self::ConsumeBorrowed,
         Self::DeferredSuspend,
+        Self::ExternOwnership,
         Self::GuardConsume,
         Self::LinearElementRelease,
         Self::LinearErasure,
@@ -42,6 +44,7 @@ impl SirOwnershipError {
             Self::CloseReceiver => "E_OWN_CLOSE_RECEIVER",
             Self::ConsumeBorrowed => "E_OWN_CONSUME_BORROWED",
             Self::DeferredSuspend => "E_DEFER_SUSPENDS",
+            Self::ExternOwnership => "E_EXTERN_OWNERSHIP",
             Self::GuardConsume => "E_OWN_GUARD_CONSUME",
             Self::LinearElementRelease => "E_OWN_ELEMENT_RELEASE",
             Self::LinearErasure => "E_OWN_LINEAR_ERASURE",
@@ -67,6 +70,9 @@ impl SirOwnershipError {
             }
             Self::DeferredSuspend => {
                 "Deferred cleanup body may suspend, ask, or run an `await` point."
+            }
+            Self::ExternOwnership => {
+                "An `extern` declaration disagrees with what the runtime symbol does with ownership of a parameter or result."
             }
             Self::GuardConsume => {
                 "Consuming an owned value inside a match guard, where a failed guard would leave the binding empty."
@@ -116,6 +122,9 @@ pub struct SirRefusalNote {
 pub struct SirRefusalDetail {
     pub step: Option<SirRefusalNote>,
     pub help: Vec<String>,
+    /// The file the refusal's span indexes, when it is not the file of the
+    /// refused body.
+    pub source: Option<crate::FunctionSourceOrigin>,
 }
 
 impl SirRefusalDetail {
@@ -125,6 +134,7 @@ impl SirRefusalDetail {
         Some(Box::new(Self {
             step: Some(SirRefusalNote { span, message }),
             help: Vec::new(),
+            source: None,
         }))
     }
 }

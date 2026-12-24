@@ -3760,7 +3760,7 @@ fn project_packages_path(cwd: &Path) -> PathBuf {
 
 #[derive(Debug, Clone, Copy)]
 enum LocalPackageMaterialization {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     Linked,
     Copied,
 }
@@ -3768,7 +3768,7 @@ enum LocalPackageMaterialization {
 impl LocalPackageMaterialization {
     fn verb(self) -> &'static str {
         match self {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             Self::Linked => "linked",
             Self::Copied => "copied",
         }
@@ -3786,6 +3786,11 @@ fn replace_local_package_materialization(
     }
     #[cfg(not(unix))]
     {
+        #[cfg(windows)]
+        if replace_local_package_junction(link, target).is_ok() {
+            return Ok(LocalPackageMaterialization::Linked);
+        }
+        // A junction cannot reach a network share or live on every filesystem.
         replace_local_package_copy(link, target)?;
         Ok(LocalPackageMaterialization::Copied)
     }
@@ -3913,6 +3918,33 @@ fn replace_local_package_link(link: &Path, target: &Path) -> std::io::Result<()>
     crate::atomic_fs::replace_symlink_atomic(link, target)
 }
 
+/// Link `link` to the package at `target` with a directory junction, which,
+/// unlike a symbolic link, needs no privilege.
+#[cfg(windows)]
+fn replace_local_package_junction(link: &Path, target: &Path) -> std::io::Result<()> {
+    let target = target.canonicalize()?;
+    let existing = std::fs::symlink_metadata(link).ok();
+    if existing
+        .as_ref()
+        .is_some_and(|metadata| metadata.file_type().is_symlink())
+        && link.canonicalize().is_ok_and(|current| current == target)
+    {
+        return Ok(());
+    }
+    let staged = unique_materialization_path(link, "link")?;
+    std::fs::create_dir(&staged)?;
+    let installed = crate::atomic_fs::set_junction(&staged, &target).and_then(|()| {
+        if existing.is_some() {
+            remove_path_for_replacement(link)?;
+        }
+        std::fs::rename(&staged, link)
+    });
+    if installed.is_err() {
+        let _ = std::fs::remove_dir(&staged);
+    }
+    installed
+}
+
 #[cfg_attr(
     unix,
     allow(
@@ -3969,6 +4001,10 @@ fn replace_local_package_copy(link: &Path, target: &Path) -> std::io::Result<()>
 )]
 fn remove_path_for_replacement(path: &Path) -> std::io::Result<()> {
     let metadata = std::fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&metadata.file_type()) {
+        return std::fs::remove_dir(path);
+    }
     if metadata.file_type().is_symlink() || metadata.is_file() {
         std::fs::remove_file(path)
     } else if metadata.is_dir() {
@@ -4168,6 +4204,39 @@ mod tests {
             "pub fn answer() -> i64 { 2 }"
         );
         assert!(!link.join("stale.hew").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_replaces_the_copy_of_a_local_package() {
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("x.hew"), "new").unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let link = project.path().join(".hew").join("packages").join("x");
+        std::fs::create_dir_all(&link).unwrap();
+        std::fs::write(link.join("stale.hew"), "old").unwrap();
+
+        for _ in 0..2 {
+            replace_local_package_junction(&link, src.path()).unwrap();
+            assert_eq!(
+                link.canonicalize().unwrap(),
+                src.path().canonicalize().unwrap()
+            );
+        }
+        let other = tempfile::tempdir().unwrap();
+        replace_local_package_junction(&link, other.path()).unwrap();
+        assert_eq!(
+            link.canonicalize().unwrap(),
+            other.path().canonicalize().unwrap()
+        );
+        // Neither replacing the link nor removing it reaches the package.
+        remove_path_for_replacement(&link).unwrap();
+        assert!(src.path().join("x.hew").exists());
+        assert!(other.path().exists());
+        assert_eq!(
+            std::fs::read_dir(link.parent().unwrap()).unwrap().count(),
+            0
+        );
     }
 
     #[test]

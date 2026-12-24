@@ -657,7 +657,11 @@ impl<'hir, 'service> Builder<'hir, 'service> {
                 cloneable.user_facing()
             ));
         }
-        Some(Box::new(crate::SirRefusalDetail { step: None, help }))
+        Some(Box::new(crate::SirRefusalDetail {
+            step: None,
+            help,
+            source: None,
+        }))
     }
 
     /// A match that only probes a copy-less state field reads it through a

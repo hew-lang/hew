@@ -5119,6 +5119,11 @@ acquires an independent owner for an ordinary value. An affine borrowed value
 has no copy operation and produces the same `E_OWN_CONSUME_BORROWED` diagnosis,
 fixed by declaring the forwarding parameter `consume`.
 
+A symbol the Hew runtime exports has a recorded ownership contract, and a
+declaration must agree with it: `consume` exactly where the runtime takes the
+value, and no owned result where the runtime hands none over. Calling through a
+declaration that disagrees produces `E_EXTERN_OWNERSHIP`.
+
 **Blocking calls (`#[offload]`).** A C function that can block in the
 operating system, with no readiness to wait on, is declared `#[offload]`. A
 call still reads as an ordinary call; it parks the calling task while the

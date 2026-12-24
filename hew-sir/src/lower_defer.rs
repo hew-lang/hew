@@ -796,6 +796,7 @@ impl Builder<'_, '_> {
                 Box::new(crate::SirRefusalDetail {
                     step: Some(step),
                     help: Vec::new(),
+                    source: None,
                 })
             }),
             message: format!(

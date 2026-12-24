@@ -204,6 +204,8 @@
 
 ### Changed (breaking)
 
+- `HashSet.clone()` on a type parameter needs a `Clone` bound
+  (`E_ELEMENT_NO_COPY`).
 - A trait's methods are as visible as the trait. Another module can no longer
   call a private trait's methods, or another package a `package trait`'s
   (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).

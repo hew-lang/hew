@@ -66,9 +66,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let cancelled = self
             .ctx
             .append_basic_block(self.value, "semaphore.cancelled");
-        let destroyed = self
-            .ctx
-            .append_basic_block(self.value, "semaphore.destroyed");
         let completed = self
             .ctx
             .append_basic_block(self.value, "semaphore.completed");
@@ -109,12 +106,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            destroyed,
         )?;
-        self.builder.position_at_end(destroyed);
-        self.builder
-            .build_unconditional_branch(cancelled)
-            .llvm_ctx("run semaphore cancellation cleanup")?;
         let mut join = self.exit_join("semaphore.release");
         self.builder.position_at_end(completed);
         let acquired = self.state_value("hew_semaphore_acquire_take", operation)?;

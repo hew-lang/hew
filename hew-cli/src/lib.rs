@@ -593,6 +593,10 @@ fn render_check_outcome(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "all args are direct fields of EmitOptions; no grouping improves clarity"
+)]
 fn emit_module(
     pipeline: &hew_mir::VerifiedPhysicalModule,
     module_name: &str,
@@ -601,6 +605,7 @@ fn emit_module(
     opt_level: hew_codegen_rs::OptLevel,
     emit_llvm: bool,
     source: Option<(&str, &str)>,
+    link_units: bool,
 ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
     emit_module_with_triple(
         pipeline,
@@ -613,7 +618,10 @@ fn emit_module(
         emit_llvm,
         None,
         source,
-        ExecutableOptions::default(),
+        ExecutableOptions {
+            link_units,
+            ..ExecutableOptions::default()
+        },
     )
 }
 
@@ -714,8 +722,21 @@ fn emit_module_for_target(
     )
 }
 
-fn link_native_object_with_hew_lib_and_extra(
-    obj: &Path,
+/// Every native object the emission produced, the program's own first.
+fn native_objects(artefacts: &hew_codegen_rs::EmitArtefacts) -> Result<Vec<PathBuf>, DiagChannel> {
+    let objects = artefacts.native_objects();
+    if objects.is_empty() {
+        return Err(emit_semantic_error(
+            "E_CODEGEN_ARTEFACT_MISSING",
+            "native codegen did not produce an object",
+            DiagChannel::Internal,
+        ));
+    }
+    Ok(objects)
+}
+
+fn link_native_objects_with_hew_lib_and_extra(
+    objects: &[PathBuf],
     bin_path: &Path,
     hew_lib: Option<&Path>,
     extra_libs: &[String],
@@ -726,14 +747,11 @@ fn link_native_object_with_hew_lib_and_extra(
             format!("cannot determine host target: {e}"),
         ))
     })?;
-    let obj_str = obj.to_str().ok_or_else(|| {
-        failure::report_channel(&Failure::new(Kind::File, "object path is not valid UTF-8"))
-    })?;
     let bin_str = bin_path.to_str().ok_or_else(|| {
         failure::report_channel(&Failure::new(Kind::File, "output path is not valid UTF-8"))
     })?;
     crate::link::link_executable_with_hew_lib(
-        obj_str,
+        objects,
         bin_str,
         &target,
         extra_libs,
@@ -776,16 +794,11 @@ fn compile_native_binary_with_paths(
         opt_level,
         false,
         Some(sources.root()),
+        true,
     )?;
-    let obj = artefacts.native_obj_path.as_deref().ok_or_else(|| {
-        emit_semantic_error(
-            "E_CODEGEN_ARTEFACT_MISSING",
-            "native codegen did not produce an object",
-            DiagChannel::Internal,
-        )
-    })?;
-    link_native_object_with_hew_lib_and_extra(
-        obj,
+    let objects = native_objects(&artefacts)?;
+    link_native_objects_with_hew_lib_and_extra(
+        &objects,
         bin_path,
         paths.map(|paths| paths.hew_lib.as_path()),
         &native.libraries(&[]),
@@ -913,19 +926,14 @@ pub(crate) fn compile_native_from_program_with_paths(
         hew_codegen_rs::OptLevel::O0,
         false,
         Some(state.typecheck_result.sources.root()),
+        true,
     )?;
 
     match emit_target {
         CompileEmitTarget::Native => {
-            let obj = artefacts.native_obj_path.as_deref().ok_or_else(|| {
-                emit_semantic_error(
-                    "E_CODEGEN_ARTEFACT_MISSING",
-                    "native codegen did not produce an object",
-                    DiagChannel::Internal,
-                )
-            })?;
-            link_native_object_with_hew_lib_and_extra(
-                obj,
+            let objects = native_objects(&artefacts)?;
+            link_native_objects_with_hew_lib_and_extra(
+                &objects,
                 output_path,
                 paths.map(|paths| paths.hew_lib.as_path()),
                 extra_libs,
@@ -1014,14 +1022,14 @@ fn build_profile(a: &args::BuildArgs) -> &'static str {
     }
 }
 
-/// Link a native object into a binary for an explicit target.
+/// Link native objects into a binary for an explicit target.
 ///
-/// Unlike `link_native_object` (which hardcodes the host target via
+/// Unlike `link_native_objects_with_hew_lib_and_extra` (which hardcodes the host target via
 /// `from_requested(None)`), this passes the resolved `&target` so the link plan,
 /// `linker_triple()`, and cross `libhew.a` resolution are correct for cross-arch
 /// and same-arch explicit-target builds.
-fn link_native_object_for_target_with_hew_lib(
-    obj: &Path,
+fn link_native_objects_for_target_with_hew_lib(
+    objects: &[PathBuf],
     bin_path: &Path,
     target: &target::TargetSpec,
     debug: bool,
@@ -1029,14 +1037,11 @@ fn link_native_object_for_target_with_hew_lib(
     hew_lib: Option<&Path>,
     link: &crate::link::LinkOptions,
 ) -> Result<(), DiagChannel> {
-    let obj_str = obj.to_str().ok_or_else(|| {
-        failure::report_channel(&Failure::new(Kind::File, "object path is not valid UTF-8"))
-    })?;
     let bin_str = bin_path.to_str().ok_or_else(|| {
         failure::report_channel(&Failure::new(Kind::File, "output path is not valid UTF-8"))
     })?;
     crate::link::link_executable_with_hew_lib(
-        obj_str, bin_str, target, extra_libs, debug, hew_lib, link,
+        objects, bin_str, target, extra_libs, debug, hew_lib, link,
     )
     .map_err(|e| failure::report_channel(&e))
 }
@@ -1151,9 +1156,7 @@ fn compile_build_binary_with_hew_lib(
         .and_then(|name| name.to_str())
         .unwrap_or("module");
     let emission = ExecutableOptions {
-        allow_parallel_object: options.link.runtime == link::RuntimeLink::Static
-            && !debug
-            && std::env::var_os("HEW_COVERAGE").is_none(),
+        link_units: true,
         node_support: options.node_support.mask(),
     };
     let artefacts = emit_module_for_target(
@@ -1179,16 +1182,10 @@ fn compile_build_binary_with_hew_lib(
         measure_compile_phase("total", wall_started.elapsed());
         return Ok(depfile::prerequisites(&inputs, &[]));
     }
-    let object = artefacts.native_obj_path.as_deref().ok_or_else(|| {
-        emit_semantic_error(
-            "E_CODEGEN_ARTEFACT_MISSING",
-            "physical codegen did not produce a native object",
-            DiagChannel::Internal,
-        )
-    })?;
+    let objects = native_objects(&artefacts)?;
     let native = link_program_native(&inputs, target, debug, opt_level)?;
-    link_native_object_for_target_with_hew_lib(
-        object,
+    link_native_objects_for_target_with_hew_lib(
+        &objects,
         output_path,
         target,
         debug,
@@ -1196,7 +1193,7 @@ fn compile_build_binary_with_hew_lib(
         hew_lib,
         &options.link,
     )?;
-    remove_intermediate_object(object)?;
+    remove_intermediate_object(&objects[0])?;
     measure_compile_phase("total", wall_started.elapsed());
     Ok(depfile::prerequisites(&inputs, &native.dependencies))
 }
@@ -1648,12 +1645,13 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
         opt_level,
         a.emit_llvm,
         Some(sources.root()),
+        false,
     ) {
         Ok(artefacts) => artefacts,
         Err(channel) => return channel.exit_code(),
     };
 
-    if let Some(obj) = &artefacts.native_obj_path {
+    if artefacts.native_obj_path.is_some() {
         // On Windows the linker writes `<stem>.exe` whatever stem it is
         // given, so the reported path must carry the target's suffix.
         let bin_path = target.executable_path(emit_dir, module_name);
@@ -1661,8 +1659,8 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
             Ok(native) => native,
             Err(channel) => return channel.exit_code(),
         };
-        if let Err(channel) = link_native_object_for_target_with_hew_lib(
-            obj,
+        if let Err(channel) = link_native_objects_for_target_with_hew_lib(
+            &artefacts.native_objects(),
             &bin_path,
             &target,
             false,
@@ -1676,7 +1674,7 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
             println!("native: {}", bin_path.display());
         }
     }
-    let wasm_path = if artefacts.wasm_obj_path.is_some() {
+    if artefacts.wasm_obj_path.is_some() {
         let module_path = target.executable_path(emit_dir, module_name);
         if let Err(channel) = link_wasm_module_for_target(
             &artefacts,
@@ -1686,13 +1684,8 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
         ) {
             return channel.exit_code();
         }
-        Some(module_path)
-    } else {
-        None
-    };
-    if let Some(wasm) = &wasm_path {
         if !json {
-            println!("wasm:   {}", wasm.display());
+            println!("wasm:   {}", module_path.display());
         }
     }
     // Clean compile: exit 0. The guard flushes the (possibly empty) JSON array.

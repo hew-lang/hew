@@ -447,6 +447,9 @@ fn trimmed_rust_archive(root: &Path) -> Vec<u8> {
             .current_dir(root)
             .args(args)
             .env("CARGO_TARGET_DIR", &target)
+            // Make's shell puts Git's `link.exe`, which is not a linker, first
+            // on PATH.
+            .env("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", "lld-link")
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("CARGO_BUILD_RUSTFLAGS")
@@ -880,7 +883,10 @@ fn objects_rebuild_when_a_header_changes() {
          int32_t calc_answer(int32_t extra);\n",
     );
     let later = std::time::SystemTime::now() + std::time::Duration::from_mins(1);
-    filetime::set_file_mtime(&header, filetime::FileTime::from_system_time(later))
+    std::fs::File::options()
+        .write(true)
+        .open(&header)
+        .and_then(|file| file.set_modified(later))
         .expect("set header time");
     let run = hew(dir.path(), &["run", "main.hew"]);
     assert_ok(&run, "hew run after a header change");

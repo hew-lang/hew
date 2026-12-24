@@ -27,7 +27,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             .build_conditional_branch(ok, accepted, refused)
             .llvm_ctx("preserve original owners before quota refusal")?;
         self.builder.position_at_end(refused);
-        self.initialize_active_fault(hew_runtime::internal::types::HEW_TRAP_HEAP_EXCEEDED)?;
+        self.initialize_acquisition_fault()?;
         self.emit_edge(failure)?;
         self.builder.position_at_end(accepted);
         Ok(())

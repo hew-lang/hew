@@ -2,10 +2,11 @@
 //! The temporary below borrows that table for a single synchronous step.
 
 use super::{
-    clone_layout_blob, hew_hashmap_iter_next_layout,
-    probe::{adopt_input, input_permit},
+    hew_hashmap_iter_next_layout,
+    probe::{copy_input, input_permit},
     HewLayoutHashMap, HewLayoutHashMapIter,
 };
+use crate::vec::release_abandoned_value;
 use core::{ffi::c_void, ptr};
 use hew_cabi::managed::UNDESCRIBED;
 
@@ -83,17 +84,18 @@ pub unsafe extern "C" fn hew_hashmap_cursor_next_layout(
                 }
             }
         };
-        clone_layout_blob(*key_layout, key.cast(), key_out.cast(), "cursor key");
-        if !value_out.is_null() {
-            clone_layout_blob(
-                map.val_layout,
-                value.cast(),
-                value_out.cast(),
-                "cursor value",
-            );
-            adopt_input(value_permit, &map.val_layout, value_out);
+        if let Err(error) = copy_input(key_permit, key_layout, key.cast(), key_out) {
+            status.write(error);
+            return false;
         }
-        adopt_input(key_permit, key_layout, key_out);
+        if !value_out.is_null() {
+            let layout = &map.val_layout;
+            if let Err(error) = copy_input(value_permit, layout, value.cast(), value_out) {
+                release_abandoned_value(key_out, *key_layout);
+                status.write(error);
+                return false;
+            }
+        }
         next.write(slot);
         true
     }

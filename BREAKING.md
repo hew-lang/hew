@@ -34,6 +34,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- Calling a method of another module's private trait is refused with
+  `E_VISIBILITY_PRIVATE`, and one of another package's `package trait` with
+  `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached
+  through a value, a bound or a trait object. Mark the trait `pub`, or add a
+  public function or method that makes the call.
 - Remove `#[returns_receiver]`. Use `var self` for a method that mutates
   its receiver in place. If the method consumes the receiver and returns
   an updated value, assign it back explicitly, as in `b = b.push(x);`.
@@ -334,6 +339,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- Copying an `indirect enum` calls an authored `Clone` for the values in a
+  node before those in the nodes below it. It finished each inner node where
+  its field stood before. This matters only if your `clone` has effects that
+  depend on the order.
 - The browser and mobile sandbox ends a run with `budget_exhausted` and
   `allocation budget exhausted` once the program has allocated 512 MiB for
   strings, collections and output. The count includes memory the program has

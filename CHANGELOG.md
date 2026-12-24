@@ -79,11 +79,33 @@
 
 ### Fixed
 
+- Two packages can give one type a method of the same name through different
+  traits. A trait the calling file cannot see no longer makes the call
+  ambiguous, and calls through a bound no longer fail inside the compiler.
+- Copying a very long list built from an `indirect enum`, or sending one to
+  another actor, no longer overflows the stack.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
+- A `Clone` that panics while a record, enum, closure, array, vector, map or
+  set is being copied runs the `defer`s and closes of the code that asked for
+  the copy. They were skipped, and an actor whose handler failed this way
+  never finished stopping, so `stopped(actor)` waited forever.
+- An actor's heap limit counts what a `Clone` builds while a larger copy is
+  still being made. The limit used to see only the size of the original.
+- Decoding a set or map moves each decoded key and value into it instead of
+  copying the key and releasing the original.
+- `Rc.new(point.x)` and `rc.set(point.x)` compile when `point` holds only
+  plain data. They used to fail with an internal compiler error.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
+- A cluster whose nodes all use one seed converges up to the 64-node design
+  bound. It stopped at about 20 nodes, when the seed ran out of relayed
+  sessions, and printed nothing. A node whose connection table is full now
+  says so on standard error.
+- A node that restarts, or loses its seed for a while, gets back every peer's
+  published names and sees every connected peer as a member. Some names could
+  stay missing for as long as both nodes ran.
 - Renaming a method, field, type or enum in the editor no longer changes only
   some of its uses. A rename that would leave one behind is refused, with the
   file and line.
@@ -162,8 +184,17 @@
   location to the call expression rather than the last argument or the
   `select` keyword.
 
+- `--opt-level 2` builds of large programs are much faster on every native
+  platform. A 4,200-line distributed program on four cores went from 44 to
+  about 10 seconds, and from 15 to about 8 without optimization. The compiler
+  divides a large program and compiles its parts in parallel, unless the build
+  uses `-g`, AddressSanitizer, `--emit-llvm` or `--emit-obj`.
+
 ### Changed (breaking)
 
+- A trait's methods are as visible as the trait. Another module can no longer
+  call a private trait's methods, or another package a `package trait`'s
+  (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).
 - `hew build`, `hew check`, `hew run` and `hew test` install missing
   dependencies. Pass `--locked` or `--offline` to forbid it.
 - `hew` exits with 5 when the machine, network or credentials are at fault,
@@ -191,6 +222,8 @@
   of encoded values traps with `TrapKind.MetadataLimit`. Rebuild for the
   changed native ABI and upgrade peers together for the extended wire
   version 15 envelope (keys 9 and 10).
+- Copying an `indirect enum` calls an authored `Clone` for a node's own
+  values before those of the nodes below it.
 - Interceptors may wait only through `call.proceed()`
   (`E_INTERCEPT_WAIT`). Inside an interceptor, a one-way `.Reject`
   submission reports acceptance or returns the unaccepted request at once.

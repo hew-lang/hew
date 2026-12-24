@@ -285,6 +285,28 @@ fn retirement_wakes_observers_once_without_reporting_again() {
     drop(unsafe { Box::from_raw(events) });
 }
 
+/// Contact clears a suspicion with no transition of its own. Watchers must
+/// still wake, or their last view keeps the member suspect until something
+/// else changes.
+#[test]
+fn contact_that_clears_a_suspicion_wakes_observers() {
+    let cluster = HewCluster::new(make_config(1));
+    let observer = Arc::new(crate::hew_node::observation::NodeObservation::default());
+    cluster.set_observer(Arc::downgrade(&observer));
+    assert_eq!(publish(&cluster, 2, 7, 21), 1);
+    cluster.apply_swim_gossip(&[(2, 7, MEMBER_SUSPECT, 1)]);
+    assert_eq!(cluster.observation_members(), [(2, 7, MEMBER_SUSPECT)]);
+
+    let woken = observer.notified_for_test();
+    cluster.receive_swim_at(SWIM_MSG_ACK, 2, 1, 0, 1);
+    assert_eq!(cluster.observation_members(), [(2, 7, MEMBER_ALIVE)]);
+    assert_eq!(observer.notified_for_test(), woken + 1);
+
+    // Contact with a live member changes nothing to see.
+    cluster.receive_swim_at(SWIM_MSG_ACK, 2, 1, 0, 2);
+    assert_eq!(observer.notified_for_test(), woken + 1);
+}
+
 /// Live-heap growth allowed across the measured half of the soak. Retaining
 /// every departed id instead grew the live heap by several MiB over the same
 /// span; the margin covers the buried entries still held at the cap.

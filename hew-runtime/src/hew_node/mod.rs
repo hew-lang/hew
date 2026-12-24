@@ -1790,9 +1790,21 @@ extern "C" fn node_membership_callback(node_id: u16, event: u8, user_data: *mut 
     }
     // SAFETY: registry belongs to the live callback-owning node.
     let registry = unsafe { &*node.registry };
+    // The member may have returned since the check above and sent its names
+    // again. It is readmitted before they are stored, so look once more under
+    // the lock that stores them.
+    // SAFETY: the callback-owning node pins its cluster.
+    let cluster = unsafe { &*node.cluster };
     if !take_registry_names_if(
         registry,
-        |location| location.node() == dead_identity && location.incarnation() == session,
+        |location| {
+            location.node() == dead_identity
+                && location.incarnation() == session
+                && matches!(
+                    cluster.member_state(node_id),
+                    cluster::MEMBER_DEAD | cluster::MEMBER_LEFT
+                )
+        },
         |_| {},
     )
     .is_empty()

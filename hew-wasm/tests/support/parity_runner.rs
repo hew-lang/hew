@@ -1,9 +1,9 @@
 //! Select the Node entry point used by all native/VM parity harnesses.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex, Weak};
 
-use assert_cmd::Command;
 use tempfile::TempDir;
 
 struct Runner {
@@ -37,7 +37,7 @@ fn runner() -> Arc<Runner> {
         std::os::unix::fs::symlink(root.join("hew-wasm"), scratch.path().join("hew-wasm")).unwrap();
         let dist = package.join("dist");
         let compiler = vm.join("node_modules/.bin/tsc");
-        let output = std::process::Command::new(&compiler)
+        let output = Command::new(&compiler)
             .arg("--project")
             .arg(vm.join("src/tsconfig.json"))
             .arg("--outDir")

@@ -1,0 +1,36 @@
+[[case]]
+id = "clone-heap-counted"
+intent = "A copy under construction counts its storage, its finished elements and the parts no Clone replaces, each of them once."
+source = "cases/clone-heap-counted.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+copy i 6000
+copy i 6000
+copy i 6000
+copy i 6000
+slice -1
+copy i 3000
+copy i 3000
+copy i 3000
+array -1
+copy i 6000
+copy i 6000
+copy i 6000
+copy i 6000
+vector -6
+copy i 5000
+copy i 5000
+copy i 5000
+wide_slice -1
+plain_array 1500
+copy i 6000
+copy i 6000
+nested 6001
+whole 19000
+done
+"""
+exit = 0

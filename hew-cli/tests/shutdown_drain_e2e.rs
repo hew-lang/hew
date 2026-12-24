@@ -520,7 +520,7 @@ fn main() {
     assert_eq!(stdout, ["READY", "MAIN_DONE", "STOP_HOOK"]);
     assert_eq!(
         stderr,
-        "hew: stopping; finishing 0 actors (within 100ms). Signal again to end now.\n\
+        "hew: stopping; finishing main (within 100ms). Signal again to end now.\n\
          hew:   main: running\n"
     );
 }
@@ -567,7 +567,7 @@ fn main() {
     // have parked on the stream by the time its state is sampled.
     let stalled = stopping_census(
         &stderr,
-        "hew: stopping; finishing 0 actors (no deadline). Signal again to end now.",
+        "hew: stopping; finishing main (no deadline). Signal again to end now.",
     );
     assert_eq!(
         stalled.collect::<Vec<_>>(),
@@ -694,7 +694,7 @@ fn main() {
     let stopping = stderr.find("hew: stopping;").map_or("", |at| &stderr[at..]);
     let mut actors = stopping_census(
         stopping,
-        "hew: stopping; finishing 0 actors (no deadline). Signal again to end now.",
+        "hew: stopping; finishing main (no deadline). Signal again to end now.",
     );
     assert!(actors.next().is_none(), "{stderr}");
 }
@@ -1567,7 +1567,7 @@ fn main() {{
                     assert!(stderr.contains("shutdown cleanup failed"), "{stderr}");
                 } else {
                     // The signal may sample main before, during or after the accept.
-                    let running = "hew: stopping; finishing 0 actors (no deadline). Signal \
+                    let running = "hew: stopping; finishing main (no deadline). Signal \
                                    again to end now.\nhew:   main: running\n";
                     assert!(
                         stderr.is_empty()

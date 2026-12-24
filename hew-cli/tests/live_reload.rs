@@ -31,10 +31,11 @@ struct Live {
 
 impl Live {
     fn start(files: &[(&str, &str)], arguments: &[&str]) -> Self {
-        Self::start_in(support::tempdir(), files, arguments, &std::env::temp_dir())
+        let arguments = [arguments, &["app.hew"]].concat();
+        Self::start_in(support::tempdir(), files, &arguments, &std::env::temp_dir())
     }
 
-    /// Start with `temporary` as the directory for temporary files.
+    /// Start in `directory`, with `temporary` as the directory for temporary files.
     fn start_in(
         directory: tempfile::TempDir,
         files: &[(&str, &str)],
@@ -52,7 +53,6 @@ impl Live {
             .arg("live")
             .args(arguments)
             .arg("--opt-level=0")
-            .arg("app.hew")
             .current_dir(directory.path())
             .env("TMPDIR", temporary)
             .stdin(Stdio::piped())
@@ -821,7 +821,7 @@ fn an_interrupt_ends_a_compile() {
     let mut live = Live::start_in(
         directory,
         &[("app.hew", "fn main() {}\n")],
-        &["--source-overlay", "app.hew=pipe"],
+        &["--source-overlay", "app.hew=pipe", "app.hew"],
         &std::env::temp_dir(),
     );
     // This returns once the compile has opened the other end.
@@ -854,7 +854,7 @@ fn a_long_temporary_directory_works() {
     let directory = support::tempdir();
     let temporary = directory.path().join("t".repeat(120));
     std::fs::create_dir(&temporary).expect("create the temporary directory");
-    let mut live = Live::start_in(directory, &[("app.hew", COUNTER)], &[], &temporary);
+    let mut live = Live::start_in(directory, &[("app.hew", COUNTER)], &["app.hew"], &temporary);
     live.wait("first ");
     live.edit("app.hew", "\"first\"", "\"second\"");
     live.wait("hew live: applied label in");
@@ -945,6 +945,35 @@ fn main() {
     );
     live.wait("first");
     live.edit("tools/text.txt", "first", "second");
+    live.wait("second");
+}
+
+#[test]
+fn a_workspace_runs_its_only_program() {
+    let package = |name: &str, dependencies: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n{dependencies}"
+        )
+    };
+    let app = "import text;\nfn main() { loop { println(text.page()); sleep(20ms); } }\n";
+    let mut live = Live::start_in(
+        support::tempdir(),
+        &[
+            ("hew.toml", "[workspace]\nmembers = [\"app\", \"text\"]\n"),
+            (
+                "app/hew.toml",
+                &package("app", "[dependencies]\ntext = { path = \"../text\" }\n"),
+            ),
+            ("app/main.hew", app),
+            ("text/hew.toml", &package("text", "")),
+            ("text/text.hew", "pub fn page() -> string { \"first\" }\n"),
+        ],
+        &[],
+        &std::env::temp_dir(),
+    );
+    live.wait("first");
+    live.edit("text/text.hew", "first", "second");
+    live.wait("hew live: applied page in");
     live.wait("second");
 }
 

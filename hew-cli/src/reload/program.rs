@@ -33,7 +33,7 @@ pub(crate) fn run(args: &LiveArgs) {
         workspace: false,
     };
     let resolved = selection
-        .select(args.input.as_deref())
+        .select_in(args.input.as_deref(), crate::members::Scope::Program)
         .and_then(|member| {
             let member = member.and_then(|members| members.into_iter().next());
             crate::package::resolve(

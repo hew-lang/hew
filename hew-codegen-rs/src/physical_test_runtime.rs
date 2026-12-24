@@ -199,6 +199,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         cont::hew_cont_frame_free,
         cont::hew_cont_resume,
         cont::hew_cont_destroy,
+        coro_root::hew_coro_run_hook,
         coro_root::hew_coro_run_root,
         coro_state::hew_coro_safepoint,
         coro_state::hew_coro_safepoint_budget,

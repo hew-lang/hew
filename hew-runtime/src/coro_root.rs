@@ -173,6 +173,47 @@ pub unsafe extern "C" fn hew_coro_run_root(
     }
 }
 
+/// Run a hook body, such as an authored `clone`, to its end from code that
+/// cannot suspend. A hook never waits, so a body that suspends has only yielded
+/// at a poll and is resumed at once. It belongs to the invocation that is
+/// running on this thread, whose cancellation its polls observe.
+///
+/// # Safety
+/// `start`, `arguments` and both outputs obey [`hew_coro_run_root`]'s contract.
+#[no_mangle]
+pub unsafe extern "C" fn hew_coro_run_hook(
+    start: HewRootStart,
+    arguments: *mut c_void,
+    result_out: *mut c_void,
+    fault_out: *mut *mut HewFault,
+) -> i32 {
+    // SAFETY: the frame is destroyed before its state.
+    let drive = |state| unsafe {
+        let mut frame = start(arguments, result_out, fault_out, state);
+        loop {
+            if let Some(status) = poll_root(&mut frame, state, true) {
+                return status;
+            }
+        }
+    };
+    // SAFETY: a published invocation is live while its segment runs.
+    if let Some(parent) = unsafe { crate::turn_poll::published_invocation().as_ref() } {
+        // SAFETY: the parent stays live underneath this call.
+        let mut child = unsafe { crate::coro_state::operation_child(parent) };
+        // A release may run this for another account than its caller's.
+        child.execution_mut().value_owner = crate::owned_value_budget::current_owner();
+        return drive(&raw mut child);
+    }
+    let (_readiness, waker) = Readiness::new();
+    // SAFETY: the waker outlives the state, which `drive` finishes with.
+    unsafe {
+        let state = hew_coro_state_new(waker.descriptor(), std::ptr::null_mut());
+        let status = drive(state);
+        hew_coro_state_free(state);
+        status
+    }
+}
+
 /// Enter the shared host/root context until all invocation children are drained.
 /// # Safety
 /// `run` must finish all child frames before returning and must not unwind.

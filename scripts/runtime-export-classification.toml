@@ -1036,6 +1036,7 @@ non-declarable = [
   "hew_cont_frame_alloc",
   "hew_cont_frame_free",
   "hew_cont_resume",
+  "hew_coro_run_hook",
   "hew_coro_run_root",
   "hew_coro_safepoint",
   "hew_coro_safepoint_budget",

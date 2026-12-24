@@ -300,6 +300,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_context_actor_id", Some(Abi::Scalar("l", "")), Some(Abi::Scalar("l", ""))),
     ("hew_context_supervisor", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
     ("hew_context_trace_span", Some(Abi::Scalar("l", "")), Some(Abi::Scalar("l", ""))),
+    ("hew_coro_run_hook", Some(Abi::Scalar("ppppi", "")), Some(Abi::Scalar("ppppi", ""))),
     ("hew_coro_run_root", Some(Abi::Scalar("ppppi", "")), Some(Abi::Scalar("ppppi", ""))),
     ("hew_coro_safepoint", Some(Abi::Scalar("pii", "c")), Some(Abi::Scalar("pii", "c"))),
     ("hew_coro_safepoint_budget", Some(Abi::Scalar("pip", "")), Some(Abi::Scalar("pip", ""))),

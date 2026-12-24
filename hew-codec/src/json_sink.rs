@@ -3,11 +3,11 @@
 use std::io::Write as _;
 use std::ops::Range;
 
-use crate::{Depth, Member, Table};
+use crate::{Depth, Format, Member, Table};
 
 /// A typed JSON writer. Only canonical maps and sets buffer encoded ranges;
 /// records, sequences and borrowed scalars write directly to the document.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct JsonSink<'t> {
     out: Vec<u8>,
     stack: Vec<Frame<'t>>,
@@ -44,17 +44,28 @@ enum Frame<'t> {
     },
 }
 
+impl Default for JsonSink<'_> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<'t> JsonSink<'t> {
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            out: Vec::new(),
+            stack: Vec::new(),
+            started: false,
+            depth: Depth::new(Format::Json),
+        }
     }
 
-    /// Whether the document has nested deeper than [`crate::MAX_DEPTH`]. Its
-    /// walk can then write `null` for every further value and stop early.
+    /// Why the document has no reader, once it nests too deep for its format.
+    /// Its walk can then write `null` for every further value and stop early.
     #[must_use]
-    pub fn too_deep(&self) -> bool {
-        self.depth.exceeded
+    pub fn refusal(&self) -> Option<&'static str> {
+        self.depth.refusal()
     }
 
     // Prefix a value only once its nullness is known, so omitted fields never

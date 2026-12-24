@@ -69,18 +69,18 @@ pub(crate) unsafe fn bytes_of<'a>(bytes: *const BytesTriple) -> &'a [u8] {
 // ── Encode ──────────────────────────────────────────────────────────────────
 
 trait Writer {
-    fn too_deep(&self) -> bool;
+    fn refusal(&self) -> Option<&'static str>;
 }
 
 impl Writer for Sink<'_> {
-    fn too_deep(&self) -> bool {
-        Sink::too_deep(self)
+    fn refusal(&self) -> Option<&'static str> {
+        Sink::refusal(self)
     }
 }
 
 impl Writer for hew_codec::JsonSink<'_> {
-    fn too_deep(&self) -> bool {
-        hew_codec::JsonSink::too_deep(self)
+    fn refusal(&self) -> Option<&'static str> {
+        hew_codec::JsonSink::refusal(self)
     }
 }
 
@@ -101,16 +101,14 @@ impl<T: Writer> Encoder<T> {
     }
 
     fn refuse_variant(&mut self) {
-        self.unknown_variant |= !self.writer.too_deep();
+        self.unknown_variant |= self.writer.refusal().is_none();
     }
 
     fn refusal(&self) -> Option<&'static str> {
         if self.unknown_variant {
             Some("cannot encode an unknown wire variant")
-        } else if self.writer.too_deep() {
-            Some(hew_codec::ENCODE_TOO_DEEP)
         } else {
-            None
+            self.writer.refusal()
         }
     }
 }

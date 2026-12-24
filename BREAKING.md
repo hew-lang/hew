@@ -343,8 +343,8 @@ Old spellings and layouts quoted below are history, not current guidance.
 ### Behaviour changes
 
 - `encode` in `std.encoding.json`, `yaml`, `toml`, `cbor` and `msgpack` faults
-  for a value nested more than 127 levels deep, the limit that `decode` and the
-  parsers already had. JSON, CBOR and MessagePack used to write such a document
+  for a value nested more than 127 levels deep, or 80 in TOML, the limit that
+  `decode` already had. JSON, CBOR and MessagePack used to write such a document
   while the stack lasted. Encode a long chain as a list, or its parts one by
   one.
 - `hew check` on a package, `hew check --workspace` and `hew pkg publish`

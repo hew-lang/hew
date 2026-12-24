@@ -218,6 +218,14 @@ actor Backlog<J: Send + Clone, R: Send> {
     }
 }
 
+/// A job's payload. One nested too deep to encode is sent empty, so its helper
+/// leaves as it does for any job it cannot decode, and the hub runs the job.
+fn packed<J: Serializable>(value: J) -> bytes {
+    scope {
+        cbor.encode(value)
+    } handle _ { b"" }
+}
+
 /// One helper's door into the backlog. It is exported to exactly one helper,
 /// and every handler here is safe for that helper to call.
 actor Lane<J: Send + Clone + Serializable, R: Send + Serializable> {
@@ -228,7 +236,7 @@ actor Lane<J: Send + Clone + Serializable, R: Send + Serializable> {
     #[wire]
     receive fn take() -> Offer {
         match backlog.take(id, true) {
-            .Ok(.Work(job)) => .Work(Ticket { seq: job.seq, payload: cbor.encode(job.value) }),
+            .Ok(.Work(job)) => .Work(Ticket { seq: job.seq, payload: packed(job.value) }),
             .Ok(.Idle) => .Idle,
             _ => .Closed,
         }

@@ -54,7 +54,7 @@ impl<'t> TreeSink<'t> {
             format,
             stack: Vec::new(),
             root: None,
-            depth: Depth::default(),
+            depth: Depth::new(format),
         }
     }
 
@@ -336,13 +336,13 @@ impl<'t> Sink<'t> {
             Writer::Tree(TreeSink::new(format))
         })
     }
-    /// Whether the document has nested deeper than [`crate::MAX_DEPTH`]. Its
-    /// walk can then write `null` for every further value and stop early.
+    /// Why the document has no reader, once it nests too deep for its format.
+    /// Its walk can then write `null` for every further value and stop early.
     #[must_use]
-    pub fn too_deep(&self) -> bool {
+    pub fn refusal(&self) -> Option<&'static str> {
         match &self.0 {
-            Writer::Json(s) => s.too_deep(),
-            Writer::Tree(s) => s.depth.exceeded,
+            Writer::Json(s) => s.refusal(),
+            Writer::Tree(s) => s.depth.refusal(),
         }
     }
     pub fn null(&mut self) {

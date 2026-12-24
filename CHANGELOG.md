@@ -116,7 +116,7 @@ schema` also says what each command writes, contacts and runs.
   closures no longer overflows the stack, on its way to an actor or back.
 - Encoding a value nested more than 127 levels deep, such as a linked list of
   a million nodes, fails with `cannot encode: nesting exceeds the limit of
-  127` in every format. It used to overflow the stack, or to write a document
+  127`, or of 80 in TOML. It used to overflow the stack, or to write a document
   that decoding refuses.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.

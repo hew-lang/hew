@@ -38,10 +38,7 @@ fn invalid(reason: impl Into<String>) -> DecodeError {
 /// Refuse a container past the depth limit before reading its contents. The VM
 /// passes `null` for a container that is itself past it.
 fn shallow(sink: &Sink<'_>) -> Result<(), DecodeError> {
-    if sink.too_deep() {
-        return Err(invalid(crate::ENCODE_TOO_DEEP));
-    }
-    Ok(())
+    sink.refusal().map_or(Ok(()), |reason| Err(invalid(reason)))
 }
 
 struct Walk<'a> {
@@ -151,7 +148,7 @@ impl<'a> Walk<'a> {
         let array = || {
             value.as_array().ok_or_else(|| {
                 invalid(if value.is_null() {
-                    crate::ENCODE_TOO_DEEP
+                    "cannot encode: nesting exceeds the limit of 127"
                 } else {
                     "typed value is not positional"
                 })

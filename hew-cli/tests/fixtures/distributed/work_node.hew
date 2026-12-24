@@ -3,7 +3,7 @@
 // One program, two roles, chosen by environment variables:
 //
 //   HEW_DIST_ROLE      "server" (the hub) | "client" (a helper)
-//   HEW_DIST_SCENARIO  "late_helper" | "killed_helper" | "mismatched_helper" | "mismatched_reply"
+//   HEW_DIST_SCENARIO  "late_helper" | "killed_helper" | "mismatched_helper" | "mismatched_reply" | "deep_job"
 //   HEW_DIST_KX_DIR    shared directory: keys, enrolments and markers
 //
 // The hub binds an ephemeral port, publishes it in `<kx>/server.ready` and
@@ -39,6 +39,13 @@ type Thumb {
 type Sketch {
     seq: i64 @1;
     width: i64 @2;
+}
+
+/// A job that nests too deep to send to a helper.
+#[wire]
+type Chain {
+    seq: i64 @1;
+    next: Vec<Chain> @2;
 }
 
 const JOBS: i64 = 300;
@@ -93,6 +100,18 @@ fn scans() -> Vec<Scan> {
     all
 }
 
+fn chains() -> Vec<Chain> {
+    var all: Vec<Chain> = [];
+    for seq in 0..JOBS {
+        var chain = Chain { seq: seq, next: [] };
+        for _ in 0..200 {
+            chain = Chain { seq: seq, next: [chain] };
+        }
+        all.push(chain);
+    }
+    all
+}
+
 /// The hub is slow, so a helper always has work to take.
 fn on_hub(scan: Scan) -> Thumb {
     sleep(10ms);
@@ -113,7 +132,12 @@ fn hub(kx: string, scenario: string) -> i64 {
     var duplicates = 0;
     var by_helper = 0;
     let _ = wait_for_file(f"{kx}/client.started");
-    for thumb in work.map("scans", scans().into_iter(), |scan: Scan| on_hub(scan), local: 1) {
+    let thumbs = if scenario == "deep_job" {
+        work.map("scans", chains().into_iter(), |chain: Chain| on_hub(Scan { seq: chain.seq, path: "" }), local: 1)
+    } else {
+        work.map("scans", scans().into_iter(), |scan: Scan| on_hub(scan), local: 1)
+    };
+    for thumb in thumbs {
         results = results + 1;
         if seen[thumb.seq] {
             duplicates = duplicates + 1;
@@ -129,8 +153,8 @@ fn hub(kx: string, scenario: string) -> i64 {
             missing = missing + 1;
         }
     }
-    // A mismatched helper is refused, so the hub does every job itself.
-    let helped = if scenario == "mismatched_helper" || scenario == "mismatched_reply" {
+    // A helper that cannot take the jobs leaves, so the hub does every one.
+    let helped = if ["mismatched_helper", "mismatched_reply", "deep_job"].contains(scenario) {
         by_helper == 0
     } else {
         by_helper > 0
@@ -194,6 +218,8 @@ fn helper(kx: string, scenario: string) -> i64 {
         work.serve("scans", |sketch: Sketch| Thumb { seq: sketch.seq, host: host() }, workers: 4)
     } else if scenario == "mismatched_reply" {
         work.serve("scans", |scan: Scan| incompatible_reply(scan), workers: 1)
+    } else if scenario == "deep_job" {
+        work.serve("scans", |chain: Chain| Thumb { seq: chain.seq, host: host() }, workers: 4)
     } else {
         let tally = spawn Tally;
         let hold = scenario == "killed_helper";

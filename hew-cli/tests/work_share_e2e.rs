@@ -179,3 +179,8 @@ fn work_serve_refuses_a_pool_of_another_job_type() {
 fn work_serve_refuses_an_incompatible_result_before_dispatch() {
     assert_refused("mismatched_reply");
 }
+
+#[test]
+fn work_map_runs_the_jobs_that_nest_too_deep_to_send() {
+    assert_refused("deep_job");
+}

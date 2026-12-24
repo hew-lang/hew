@@ -19,6 +19,22 @@ struct Request {
     error_root: Option<usize>,
 }
 
+/// Whether JSON text opens at most `limit` containers at once.
+fn nests_within(text: &str, limit: usize) -> bool {
+    let (mut open, mut string, mut escaped) = (0_usize, false, false);
+    text.bytes().all(|byte| {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = string,
+            b'"' => string = !string,
+            b'[' | b'{' if !string => open += 1,
+            b']' | b'}' if !string => open = open.saturating_sub(1),
+            _ => {}
+        }
+        open <= limit
+    })
+}
+
 /// Reads one field of a request, skipping values without recursion.
 #[derive(Deserialize)]
 struct Kind {
@@ -37,10 +53,11 @@ pub fn execute_codec(request: &str) -> String {
 
 fn execute(request: &str) -> Result<Json, String> {
     // Only the VM's typed values may nest deeper than the parser's own limit:
-    // they take a few levels for each of a document's 127, and it cuts the rest.
+    // they take up to three for each of a document's 127, and it cuts the rest.
     let kind: Kind = serde_json::from_str(request).map_err(|error| error.to_string())?;
+    let typed = kind.direction.as_deref() == Some("encode") && nests_within(request, 512);
     let mut request = serde_json::Deserializer::from_str(request);
-    if kind.direction.as_deref() == Some("encode") {
+    if typed {
         request.disable_recursion_limit();
     }
     let envelope = Json::deserialize(&mut request).map_err(|error| error.to_string())?;
@@ -136,5 +153,8 @@ mod tests {
         assert!(refused.contains("recursion limit exceeded"), "{refused}");
         let read = execute_codec(&format!(r#"{{"direction":"encode","value":{value}}}"#));
         assert!(read.contains("missing field"), "{read}");
+        let value = nested(100_000);
+        let refused = execute_codec(&format!(r#"{{"direction":"encode","value":{value}}}"#));
+        assert!(refused.contains("recursion limit exceeded"), "{refused}");
     }
 }

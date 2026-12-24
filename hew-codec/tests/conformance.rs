@@ -693,7 +693,11 @@ fn every_format_bounds_nesting_at_the_same_depth() {
         ] {
             let mut sink = Sink::new(format);
             sink.value(&nested(depth));
-            assert_eq!(sink.too_deep(), !accepted, "{format:?} at depth {depth}");
+            assert_eq!(
+                sink.refusal().is_some(),
+                !accepted,
+                "{format:?} at depth {depth}"
+            );
             let bytes = sink.finish();
             let result = Source::new(format, &bytes);
             assert_eq!(
@@ -780,7 +784,11 @@ fn a_writer_counts_every_kind_of_container() {
                     1
                 };
                 let fits = around + levels <= hew_codec::MAX_DEPTH;
-                assert_eq!(sink.too_deep(), !fits, "{format:?} {name} in {around}");
+                assert_eq!(
+                    sink.refusal().is_some(),
+                    !fits,
+                    "{format:?} {name} in {around}"
+                );
                 if fits {
                     let read = Source::new(format, &sink.finish());
                     assert!(read.is_ok(), "{format:?} {name} in {around}: {read:?}");
@@ -803,7 +811,7 @@ fn a_typed_value_is_refused_past_the_depth_its_document_may_have() {
                 Key {
                     name: "next".into(),
                     tag: Some(1),
-                    flags: 0,
+                    flags: Member::ACCEPT_ABSENT,
                 },
                 1,
             )]),
@@ -815,20 +823,26 @@ fn a_typed_value_is_refused_past_the_depth_its_document_may_have() {
         grouped_payloads: vec![false, false],
     };
     let chain = |length: usize| (1..length).fold(json!([null]), |next, _| json!([[next]]));
-    for format in [Format::Json, Format::Yaml, Format::Msgpack, Format::Cbor] {
-        let deepest: Bridge = chain(hew_codec::MAX_DEPTH);
+    for (format, limit) in [
+        (Format::Json, hew_codec::MAX_DEPTH),
+        (Format::Yaml, hew_codec::MAX_DEPTH),
+        (Format::Toml, hew_codec::MAX_TOML_DEPTH),
+        (Format::Msgpack, hew_codec::MAX_DEPTH),
+        (Format::Cbor, hew_codec::MAX_DEPTH),
+    ] {
+        let deepest: Bridge = chain(limit);
         let bytes = hew_codec::typed::encode(&shape, format, &deepest).unwrap();
         let decoded = hew_codec::typed::decode(&shape, format, &bytes).unwrap();
         assert_eq!((decoded.value, decoded.error), (deepest, None));
         assert!(matches!(
-            hew_codec::typed::encode(&shape, format, &chain(hew_codec::MAX_DEPTH + 1)),
-            Err(DecodeError::Invalid { reason, .. }) if reason == hew_codec::ENCODE_TOO_DEEP
+            hew_codec::typed::encode(&shape, format, &chain(limit + 1)),
+            Err(DecodeError::Invalid { reason, .. }) if reason.contains("nesting exceeds the limit")
         ));
         // The VM leaves out the container that has no room.
         let cut = (0..hew_codec::MAX_DEPTH).fold(Bridge::Null, |next, _| json!([[next]]));
         assert!(matches!(
             hew_codec::typed::encode(&shape, format, &cut),
-            Err(DecodeError::Invalid { reason, .. }) if reason == hew_codec::ENCODE_TOO_DEEP
+            Err(DecodeError::Invalid { reason, .. }) if reason.contains("nesting exceeds the limit")
         ));
     }
 }

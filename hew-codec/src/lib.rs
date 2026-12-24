@@ -51,27 +51,49 @@ pub use source::Source;
 pub use table::{Member, Table};
 pub use value::Value;
 
-/// The deepest container nesting any parser accepts. Every format applies
-/// the same bound, so a document is refused identically in each. It is the
-/// depth `serde_json` reads back (it refuses a 128th nested container), so a
-/// document the codec or `msgpack.to_json` accepts is one `json.parse` reads.
+/// The deepest container nesting any parser accepts. Every format but TOML
+/// applies the same bound, so a document is refused identically in each. It is
+/// the depth `serde_json` reads back (it refuses a 128th nested container), so
+/// a document the codec or `msgpack.to_json` accepts is one `json.parse` reads.
 pub const MAX_DEPTH: usize = 127;
 
-/// The reason a writer refuses a value whose document no parser would read back.
-pub const ENCODE_TOO_DEEP: &str = "cannot encode: nesting exceeds the limit of 127";
+/// The deepest nesting that TOML writes. Its parser bounds the keys of a table
+/// header and the arrays of one value each at 80, so it reads whatever fits.
+pub const MAX_TOML_DEPTH: usize = 80;
 
 /// Counts the containers a writer has open, and latches when a document nests
-/// deeper than any parser would read back.
-#[derive(Debug, Default)]
+/// deeper than its parser would read back.
+#[derive(Debug)]
 struct Depth {
     open: usize,
+    limit: usize,
     exceeded: bool,
 }
 
 impl Depth {
+    fn new(format: Format) -> Self {
+        Self {
+            open: 0,
+            limit: if format == Format::Toml {
+                MAX_TOML_DEPTH
+            } else {
+                MAX_DEPTH
+            },
+            exceeded: false,
+        }
+    }
+
+    fn refusal(&self) -> Option<&'static str> {
+        self.exceeded.then_some(if self.limit == MAX_TOML_DEPTH {
+            "cannot encode: nesting exceeds the limit of 80"
+        } else {
+            "cannot encode: nesting exceeds the limit of 127"
+        })
+    }
+
     fn enter(&mut self, containers: usize) {
         self.open += containers;
-        self.exceeded |= self.open > MAX_DEPTH;
+        self.exceeded |= self.open > self.limit;
     }
 
     /// A map written as `[key, value]` pairs takes a second level, but only

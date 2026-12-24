@@ -1,6 +1,8 @@
 //! Help for programs that name something Hew spells another way: the method
 //! or function another language has, and how to print a value without `Display`.
 
+use std::collections::HashSet;
+
 use hew_parser::ast::{Ident, Span};
 
 use super::scope::Binding;
@@ -114,7 +116,7 @@ impl Checker {
     /// Drop reports that only repeat or follow from another one, so each
     /// mistake is reported once.
     pub(super) fn settle_errors(&mut self) {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         self.errors.retain(|error| {
             seen.insert((
                 error.source_module.clone(),
@@ -123,14 +125,18 @@ impl Checker {
                 error.message.clone(),
             ))
         });
-        let has = |errors: &[crate::TypeError], kind: &TypeErrorKind| {
-            errors.iter().any(|error| error.kind == *kind)
-        };
-        // A refused machine publishes no states or events to name.
-        if has(&self.errors, &TypeErrorKind::MachineDeclaration) {
-            self.errors
-                .retain(|error| error.kind != TypeErrorKind::ContextVariantNoType);
-        }
+        // A refused machine leaves the program's machines without states or
+        // events to name.
+        let undeclared = &self.undeclared_machine_names;
+        self.errors.retain(|error| {
+            error.kind != TypeErrorKind::ContextVariantNoType
+                || !error
+                    .message
+                    .split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .any(|name| undeclared.contains(name.rsplit('.').next().unwrap_or(name)))
+        });
         // A name its import does not have is one mistake, not one per use.
         let refused = &self.refused_import_names;
         self.errors.retain(|error| {
@@ -141,7 +147,11 @@ impl Checker {
                 _ => return true,
             };
             !refused.iter().any(|(module, name)| {
-                *module == error.source_module && error.message == format!("{undefined} `{name}`")
+                *module == error.source_module
+                    && (error.message == format!("{undefined} `{name}`")
+                        || error
+                            .message
+                            .starts_with(&format!("type `{name}` is not in scope")))
             })
         });
         // Closing a resource twice is also a use of the moved value.
@@ -175,6 +185,8 @@ impl Checker {
                     | TypeErrorKind::UndefinedType
                     | TypeErrorKind::UnresolvedImport
                     | TypeErrorKind::PathMemberNotFound
+                    | TypeErrorKind::VisibilityViolationPrivate { .. }
+                    | TypeErrorKind::VisibilityViolationPackage { .. }
             )
         });
         self.warnings.retain(|warning| match warning.kind {
@@ -182,6 +194,17 @@ impl Checker {
             TypeErrorKind::UnusedImport => !unresolved.contains(&warning.source_module),
             _ => true,
         });
+    }
+
+    /// Give up on the parts of `ty` that the refused annotation of its binding
+    /// was there to say, so they are not reported as unknown too.
+    pub(super) fn settle_unknown_parts(&mut self, ty: &Ty) {
+        let mut unknown = HashSet::new();
+        super::collect_unresolved_inference_vars(&self.subst.resolve(ty), &mut unknown);
+        for var in unknown {
+            // An unbound variable accepts any type.
+            let _ = crate::unify::bind(&mut self.subst, var, &Ty::Error);
+        }
     }
 
     /// How to print a value of `ty`, which has no `Display`.
@@ -432,9 +455,54 @@ impl Checker {
         if variants.is_empty() || variants.len() > 8 {
             return Vec::new();
         }
+        // The table of variants is unordered; list them as declared.
+        if let Some(owner) = ty.head().and_then(|head| head.declaration(&self.defs)) {
+            let owner = owner.declaration();
+            variants.sort_by_cached_key(|name| {
+                let member = self
+                    .defs
+                    .member(owner, hew_parser::ast::Symbol::intern(name))
+                    .and_then(|variant| self.defs.site(variant));
+                (
+                    member.map(crate::def_table::DeclarationOccurrence::ordinal),
+                    name.clone(),
+                )
+            });
+        }
         let listed: Vec<String> = variants.iter().map(|name| format!("`.{name}`")).collect();
         vec![format!("`{}` has {}", ty.user_facing(), listed.join(", "))]
     }
+}
+
+/// The type, state and event names of every machine in `program`.
+pub(super) fn machine_names(program: &hew_parser::ast::Program) -> HashSet<String> {
+    let imported = program
+        .module_graph
+        .iter()
+        .flat_map(|graph| graph.modules.values())
+        .flat_map(|module| &module.items);
+    let mut names = HashSet::new();
+    for (item, _) in program.items.iter().chain(imported) {
+        let hew_parser::ast::Item::Machine(machine) = item else {
+            continue;
+        };
+        names.insert(machine.name.to_string());
+        names.extend(machine.states.iter().map(|state| state.name.to_string()));
+        names.extend(
+            machine
+                .events
+                .iter()
+                .chain(&machine.emits)
+                .map(|event| event.name.to_string()),
+        );
+        names.extend(
+            machine
+                .composite_groups
+                .iter()
+                .map(|group| group.name.to_string()),
+        );
+    }
+    names
 }
 
 /// Whether the program can write its own `impl` for `ty`: a type declared

@@ -107,6 +107,8 @@ schema` also says what each command writes, contacts and runs.
   `substring`, `str`, `Optional` and others) gives Hew's way to do the same. A
   number where a `bool`, `duration` or `string` belongs, and text where a
   number or `char` belongs, come with the conversion.
+- An unused import in a file of a directory module is reported in that file.
+  The warning pointed into the entry file, where `hew fix` then removed text.
 - One mistake gives one error: a misspelt field is no longer also missing, a
   misspelt import is no longer undefined at every use, and a refused machine
   no longer makes each of its states unknown.

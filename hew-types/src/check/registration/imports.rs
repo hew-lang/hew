@@ -43,12 +43,13 @@ impl Checker {
         let Some(site) = self.scope_site() else {
             return;
         };
+        let source_module = self.diagnostic_source(site.file);
         self.reportable_imports
             .push(super::types::ReportableImport {
                 site: super::scope::ImportSite::new(site.file, span),
                 span: span.clone(),
                 name: name.to_string(),
-                source_module: self.current_module.clone(),
+                source_module,
             });
     }
 

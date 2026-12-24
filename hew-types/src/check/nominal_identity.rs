@@ -820,15 +820,21 @@ impl Checker {
     ) {
         let placeholders = ["T", "U", "V", "W"];
         let help = (found == 0 && (1..=placeholders.len()).contains(&expected)).then(|| {
-            if path.to_string() == "HashMap" {
+            let parameters = placeholders[..expected].join(", ");
+            if let Some((_, implemented)) = self
+                .impl_target
+                .as_ref()
+                .filter(|(target, _)| target == span)
+            {
+                format!(
+                    "declare its type parameters on the `impl`, as in `impl<{parameters}> {implemented}{path}<{parameters}>`"
+                )
+            } else if path.to_string() == "HashMap" {
                 "write the types it holds, as in `HashMap<string, i64>`".to_string()
             } else if expected == 1 {
                 format!("write the type it holds, as in `{path}<i64>`")
             } else {
-                format!(
-                    "write `{path}<{}>` with a type for each",
-                    placeholders[..expected].join(", ")
-                )
+                format!("write `{path}<{parameters}>` with a type for each")
             }
         });
         self.report_error_with_suggestions(
@@ -926,31 +932,66 @@ impl Checker {
         declaration: crate::DefId,
         span: &hew_parser::ast::Span,
     ) -> bool {
-        let (Some(site), Some(owner)) = (self.scope_site(), self.defs.module(declaration)) else {
+        let Some(site) = self.scope_site() else {
             return true;
         };
-        let owner = self.scopes.namespace_of(owner);
-        let visibility = self.defs.visibility(declaration);
         let visible = self.declaration_is_visible_from(declaration, site.file);
         if !visible && self.reported_type_visibility_violations.insert(declaration) {
-            let declaration_span = self.defs.site(declaration).map_or_else(
-                || span.clone(),
-                crate::def_table::DeclarationOccurrence::span,
-            );
-            let owner = self.defs.module_path(owner);
-            let mut error = super::TypeError::visibility_violation(
-                visibility,
-                span.clone(),
-                self.defs.name(declaration).as_str(),
-                owner,
-                self.current_module.as_deref().unwrap_or("(root)"),
-                declaration_span,
-                self.current_module.clone(),
-            );
-            self.note_declaring_file(&mut error, declaration);
-            self.errors.push(error);
+            self.report_not_visible(declaration, span, self.current_module.clone().as_deref());
         }
         visible
+    }
+
+    /// Refuse the selection of `declaration` by an import of `file`, which is
+    /// not always the file being checked: a module's imports are bound while
+    /// its importer is.
+    pub(super) fn refuse_private_import(
+        &mut self,
+        file: crate::ModuleId,
+        declaration: crate::DefId,
+        bound: hew_parser::ast::Ident,
+        span: &hew_parser::ast::Span,
+    ) {
+        let importer = self.diagnostic_source(file);
+        self.report_not_visible(declaration, span, importer.as_deref());
+        self.refused_import_names
+            .insert((importer, bound.name.to_string()));
+    }
+
+    /// The `source_module` of an error in `file`: `None` for the root.
+    pub(super) fn diagnostic_source(&self, file: crate::ModuleId) -> Option<String> {
+        (self.defs.root_module() != Some(file)).then(|| {
+            let namespace = self.defs.module_path(self.scopes.namespace_of(file));
+            self.declaring_file(Some(file), namespace).to_owned()
+        })
+    }
+
+    /// Report a use of `declaration` in `user` (the root file when `None`),
+    /// which may not name it.
+    fn report_not_visible(
+        &mut self,
+        declaration: crate::DefId,
+        span: &hew_parser::ast::Span,
+        user: Option<&str>,
+    ) {
+        let Some(owner) = self.defs.module(declaration) else {
+            return;
+        };
+        let declaration_span = self.defs.site(declaration).map_or_else(
+            || span.clone(),
+            crate::def_table::DeclarationOccurrence::span,
+        );
+        let mut error = super::TypeError::visibility_violation(
+            self.defs.visibility(declaration),
+            span.clone(),
+            self.defs.name(declaration).as_str(),
+            self.defs.module_path(self.scopes.namespace_of(owner)),
+            user.unwrap_or("(root)"),
+            declaration_span,
+            user.map(str::to_owned),
+        );
+        self.note_declaring_file(&mut error, declaration);
+        self.errors.push(error);
     }
 
     /// Report a written type path `Scope` resolves to no type, and the

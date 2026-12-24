@@ -1459,6 +1459,9 @@ impl Checker {
                             expected
                         };
                         let actual = self.check_against(val, vs, &expected);
+                        if expected == Ty::Error {
+                            self.settle_unknown_parts(&actual);
+                        }
                         self.annotated_binding_ty(&expected, actual)
                     } else {
                         let inferred = self.synthesize(val, vs);

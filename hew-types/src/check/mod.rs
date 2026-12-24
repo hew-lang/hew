@@ -1401,9 +1401,7 @@ impl Checker {
                     } else if let (Some(span), Some(declaration)) =
                         (span, Self::bound_declaration(binding))
                     {
-                        self.check_declaration_visible(declaration, span);
-                        self.refused_import_names
-                            .insert((self.current_module.clone(), bound.name.to_string()));
+                        self.refuse_private_import(file, declaration, bound, span);
                     }
                 }
             }
@@ -2979,6 +2977,9 @@ impl Checker {
             Ok(normalized) => (normalized, Vec::new()),
             Err(errors) => (None, errors),
         };
+        if !normalization_errors.is_empty() {
+            self.undeclared_machine_names = advice::machine_names(program);
+        }
         self.errors.extend(normalization_errors.iter().cloned());
         let checked = normalized_program
             .as_ref()
@@ -3273,6 +3274,8 @@ impl Checker {
             reported_actor_handle_type_spans: self.reported_actor_handle_type_spans.clone(),
             reported_unknown_dyn_traits: self.reported_unknown_dyn_traits.clone(),
             refused_import_names: self.refused_import_names.clone(),
+            impl_target: self.impl_target.clone(),
+            undeclared_machine_names: self.undeclared_machine_names.clone(),
             current_return_type: self.current_return_type.clone(),
             inferred_lambda: self.inferred_lambda.clone(),
             current_failure_edge: self.current_failure_edge.clone(),

@@ -618,7 +618,7 @@ impl Checker {
                                 id.type_params.as_deref().unwrap_or_default(),
                                 &id.target_type.1,
                             );
-                            let receiver = self.resolve_type_expr(&id.target_type);
+                            let receiver = self.resolve_impl_target_type(id);
                             let bindings = self
                                 .associated_schema_parameters
                                 .implementations
@@ -708,8 +708,19 @@ impl Checker {
             &mut Vec::new(),
         );
         self.current_type_param_bounds.push(bounds);
-        let resolved = self.resolve_type_expr(&id.target_type);
+        let resolved = self.resolve_impl_target_type(id);
         self.current_type_param_bounds.pop();
+        resolved
+    }
+
+    fn resolve_impl_target_type(&mut self, id: &ImplDecl) -> Ty {
+        let implemented = id
+            .trait_bound
+            .as_ref()
+            .map_or_else(String::new, |bound| format!("{} for ", bound.path));
+        self.impl_target = Some((id.target_type.1.clone(), implemented));
+        let resolved = self.resolve_type_expr(&id.target_type);
+        self.impl_target = None;
         resolved
     }
 

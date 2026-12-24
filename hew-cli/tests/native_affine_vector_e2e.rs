@@ -19,6 +19,16 @@ fn started(label: string) -> Generator<string, ()> {
 "#;
 
 fn run_vector(source: &str, check: impl Fn(&str)) {
+    run_vector_with(None, source, check);
+}
+
+/// Run a program whose deadlines and timers decide its output on the
+/// deterministic driver's clock, so a slow host cannot reorder them.
+fn run_timed_vector(source: &str, check: impl Fn(&str)) {
+    run_vector_with(Some(""), source, check);
+}
+
+fn run_vector_with(driver: Option<&str>, source: &str, check: impl Fn(&str)) {
     require_codegen();
     let directory = tempdir();
     let input = directory.path().join("vectors.hew");
@@ -34,7 +44,11 @@ fn run_vector(source: &str, check: impl Fn(&str)) {
             .arg(&binary);
         let output = run_bounded_command(build, format!("build affine vector O{opt}"));
         assert!(output.status.success(), "{}", describe_output(&output));
-        let output = run_bounded_command(Command::new(binary), format!("run affine vector O{opt}"));
+        let mut run = Command::new(binary);
+        if let Some(schedule) = driver {
+            run.env("HEW_DETERMINISTIC", schedule);
+        }
+        let output = run_bounded_command(run, format!("run affine vector O{opt}"));
         assert!(output.status.success(), "{}", describe_output(&output));
         assert!(output.stderr.is_empty(), "{}", describe_output(&output));
         check(&String::from_utf8_lossy(&output.stdout));
@@ -95,7 +109,7 @@ fn main() {
 
 #[test]
 fn affine_vector_parent_cancellation_closes_elements_before_recovery() {
-    run_vector(
+    run_timed_vector(
         &format!(
             "{GENERATOR}{}",
             r#"

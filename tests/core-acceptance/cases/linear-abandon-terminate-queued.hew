@@ -29,10 +29,11 @@ actor Ledger {
 
 fn main() {
     let ledger = spawn Ledger { held: Txn { id: 1 } };
-    let _busy = fork ledger.busy();
-    sleep(100ms);
-    let _take = fork ledger.take(Txn { id: 2 });
-    sleep(100ms);
+    let _ = mailbox(ledger).busy();
+    match mailbox(ledger).take(Txn { id: 2 }) {
+        .Ok(_) => {}
+        .Err(refused) => abandon(refused),
+    }
     terminate(ledger);
     stopped(ledger);
     println("terminated");

@@ -1040,10 +1040,18 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// A deferred region in an ordinary function runs to completion: its
     /// polls, and those of the functions it calls, neither park nor cancel.
     fn adjust_poll_suppression(&self, enter: bool) -> CodegenResult<()> {
+        let i32t = self.ctx.i32_type();
         let Some(slots) = super::coro::PollSlots::of(self.ctx, self.target_data, self.llvm)? else {
+            // The function has no polls here, but a Clone that it runs does.
+            let suppress = get_or_declare_external(
+                self.llvm,
+                "hew_stackful_suppress",
+                self.ctx.void_type().fn_type(&[i32t.into()], false),
+            )?;
+            let change = i32t.const_int(if enter { 1 } else { u64::MAX }, true);
+            super::c_abi::emit_call(&self.builder, suppress, &[change.into()], "")?;
             return Ok(());
         };
-        let i32t = self.ctx.i32_type();
         let slot = slots.field(&self.builder, super::coro::POLL_SUPPRESSED)?;
         let count = self
             .builder
@@ -1161,7 +1169,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         // The recovering function's own invocation: its frame's, or the one
         // an ordinary function runs for once the scope has closed.
         let cancelled = match &self.frame {
-            Some(frame) => self.state_value("hew_coro_state_is_cancelled", frame.state)?,
+            Some(frame) => self.state_value("hew_coro_state_recovery_cancelled", frame.state)?,
             None => {
                 let cancelled = get_or_declare_external(
                     self.llvm,

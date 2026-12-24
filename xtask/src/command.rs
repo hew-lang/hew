@@ -35,7 +35,7 @@ pub(crate) fn run_command(command: &mut Command, timeout: Duration) -> Result<Co
     run_until(command, || started.elapsed() >= timeout)
 }
 
-fn run_until(command: &mut Command, mut expired: impl FnMut() -> bool) -> Result<CommandResult> {
+fn run_until(command: &mut Command, expired: impl FnMut() -> bool) -> Result<CommandResult> {
     let output_dir =
         tempfile::tempdir().map_err(|err| format!("create command output directory: {err}"))?;
     let stdout_path = output_dir.path().join("stdout");
@@ -46,29 +46,7 @@ fn run_until(command: &mut Command, mut expired: impl FnMut() -> bool) -> Result
         .map_err(|err| format!("create command stderr capture: {err}"))?;
     command.stdout(Stdio::from(stdout_file));
     command.stderr(Stdio::from(stderr_file));
-    command.stdin(Stdio::null());
-    hew_testutil::own_process_group(command);
-    let mut relay = requests::Relay::new();
-    if requests::latest().is_some() {
-        return Err("the run was interrupted".to_string());
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|err| format!("start command: {err}"))?;
-    let status = loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|err| format!("wait for command: {err}"))?
-        {
-            break Some(status);
-        }
-        // The unreaped child reserves its group's identity.
-        if relay.pass_on(&child) || expired() {
-            hew_testutil::terminate_process_group(&mut child, "core-acceptance command")?;
-            break None;
-        }
-        thread::sleep(Duration::from_millis(10));
-    };
+    let status = supervise(command, expired)?;
     let stdout = read_capture(&stdout_path, "stdout")?;
     let stderr = read_capture(&stderr_path, "stderr")?;
     Ok(match status {
@@ -79,6 +57,43 @@ fn run_until(command: &mut Command, mut expired: impl FnMut() -> bool) -> Result
         },
         None => CommandResult::TimedOut { stdout, stderr },
     })
+}
+
+/// Run `command` with its output going where this process's does. `None` says a
+/// request ended it.
+pub(crate) fn run_attached(command: &mut Command) -> Result<Option<ExitStatus>> {
+    supervise(command, || false)
+}
+
+/// Run `command` in a process group of its own and answer how it ended, or
+/// `None` once its group was ended.
+fn supervise(
+    command: &mut Command,
+    mut expired: impl FnMut() -> bool,
+) -> Result<Option<ExitStatus>> {
+    command.stdin(Stdio::null());
+    hew_testutil::own_process_group(command);
+    let mut relay = requests::Relay::new();
+    if requests::latest().is_some() {
+        return Err("the run was interrupted".to_string());
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("start command: {err}"))?;
+    loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|err| format!("wait for command: {err}"))?
+        {
+            return Ok(Some(status));
+        }
+        // The unreaped child reserves its group's identity.
+        if relay.pass_on(&child) || expired() {
+            hew_testutil::terminate_process_group(&mut child, "core-acceptance command")?;
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn read_capture(path: &Path, stream: &str) -> Result<String> {

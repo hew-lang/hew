@@ -992,7 +992,7 @@ impl Checker {
                 if !validated {
                     return false;
                 }
-                if method == "to_vec"
+                if matches!(method, "to_vec" | "clone")
                     && !self.validate_collection_value_clone_type(
                         &cx.elem,
                         BuiltinType::HashSet,

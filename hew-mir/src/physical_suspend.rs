@@ -434,9 +434,6 @@ pub(super) fn semantic_callables(
                     });
                 }
                 hew_sir::SemTerminator::RtCall { family, args, .. } => {
-                    if *family == hew_types::RuntimeCallFamily::RcNew {
-                        resumable.insert(function.callable);
-                    }
                     if family.releases_receiver_contents() {
                         let (intrinsic, dependencies) = hew_sir::semantic_release_dependencies(
                             module,
@@ -698,9 +695,6 @@ pub(super) fn terminator_dependencies(
             callees.extend(&targets.known);
         }
         PhysicalTerminator::RuntimeCall { action, args, .. } => {
-            if action.family == hew_types::RuntimeCallFamily::RcNew {
-                direct = true;
-            }
             if super::runtime_receiver_release(module, action)?
                 .is_some_and(|action| releases.suspends(action))
             {

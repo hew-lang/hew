@@ -95,7 +95,7 @@ fn main() {
 
 #[test]
 fn a_cut_program_leaves_the_waits_that_the_cut_cancelled() {
-    let (code, recording) = record(
+    let (code, recording) = record_with(
         r"
 actor Db {
     receive fn query() -> i64 {
@@ -118,6 +118,8 @@ fn main() {
     shutdown(within: 1ms);
 }
 ",
+        // The virtual clock passes the sleep only when both actors have parked.
+        &[("HEW_DETERMINISTIC", "")],
     );
     assert_ne!(code, Some(0));
     let db = actor(&recording, "Db");
@@ -132,6 +134,8 @@ fn main() {
 fn messages_are_counted_by_sender_receiver_and_handler() {
     let (_, recording) = record(
         r#"
+import std.stream;
+
 actor Db {
     receive fn query(n: i64) -> i64 {
         if n == 3 { sleep(20ms); }
@@ -143,7 +147,10 @@ actor Db {
 actor Web {
     let db: Db;
     receive fn get(n: i64) -> i64 { db.query(n).expect("db") }
-    receive fn stick() { sleep(1h); }
+    receive fn stick(consume started: stream.Sink<i64>) {
+        started.send(1).expect("started");
+        sleep(1h);
+    }
 }
 
 fn main() {
@@ -151,8 +158,9 @@ fn main() {
     let web = spawn Web { db: db };
     for n in 0..5 { let _ = web.get(n); }
     let _ = db.fail([1]);
-    let _ = mailbox(web).stick();
-    sleep(100ms);
+    let (started, stuck) = stream.pipe<i64>(1).expect("pipe");
+    let _ = mailbox(web).stick(started);
+    let _ = stuck.recv();
     shutdown(within: 1ms);
 }
 "#,
@@ -229,4 +237,36 @@ fn main() {
         "{edges:?}"
     );
     assert!(edges.contains(&(None, Some("Web.get"), 3, 3)), "{edges:?}");
+}
+
+#[test]
+fn a_supervisor_has_its_type_before_any_child_restarts() {
+    let (code, recording) = record(
+        r"
+actor Counter {
+    receive fn add(n: i64) -> i64 { n + 1 }
+}
+
+supervisor Shop {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child counter: Counter;
+}
+
+fn main() {
+    let shop = spawn Shop;
+    let _ = shop.counter.add(1);
+}
+",
+    );
+    assert_eq!(code, Some(0));
+    let supervisor = recording
+        .supervisors
+        .iter()
+        .filter_map(|row| row.details.as_ref())
+        .find(|details| details.kind == "supervisor")
+        .expect("the supervisor's row");
+    let identity = supervisor.actor.as_ref().expect("its own actor");
+    assert_eq!(identity.actor_type.as_deref(), Some("Shop"));
+    assert_eq!(actor(&recording, "Shop").id, identity.actor_id);
 }

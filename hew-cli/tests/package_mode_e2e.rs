@@ -42,7 +42,7 @@ fn package_check_keeps_the_toolchain_std_when_its_executable_is_unlinked() {
     let package = dir.path().join("package");
     std::fs::create_dir_all(package.join("std")).expect("create package std decoy");
     write_package(&package, "stdlib_discovery", "main.hew", "");
-    std::fs::write(package.join("std/builtins.hew"), "invalid project std\n")
+    std::fs::write(package.join("std/builtins.hew"), "pub fn decoy() {}\n")
         .expect("write project std decoy");
     std::fs::write(
         package.join("main.hew"),

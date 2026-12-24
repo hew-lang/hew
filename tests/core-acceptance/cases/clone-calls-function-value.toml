@@ -1,0 +1,15 @@
+[[case]]
+id = "clone-calls-function-value"
+intent = "A Clone that calls a function value runs for direct, element and generic copies."
+source = "cases/clone-calls-function-value.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+4
+4
+4
+"""
+exit = 0

@@ -1,0 +1,68 @@
+[[case]]
+id = "clone-panics-in-collection"
+intent = "A Clone that panics part way through a collection closes the copies made so far in the collection's order, and those of a record last to first, before the failure is handled."
+source = "cases/clone-panics-in-collection.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+close 101
+close 102
+close 1
+close 2
+close 3
+-1
+close 102
+close 101
+-2
+1
+-3
+close 101
+close 102
+close 1
+close 2
+close 3
+close 104
+-4
+close 107
+close 106
+close 105
+close 102
+close 101
+close 5
+close 2
+close 1
+close 3
+close 7
+close 6
+-5
+slow close 101
+slow close 102
+slow close 1
+slow close 2
+slow close 3
+third
+handled
+-6
+slow close 101
+third
+handled
+slow close 1
+slow close 3
+-8
+slow close 201
+slow close 102
+slow close 101
+slow close 2
+slow close 3
+third; secondary failure: UserPanic: close
+-7
+close 4
+close 3
+close 3
+close 2
+close 1
+"""
+exit = 0

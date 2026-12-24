@@ -1,7 +1,8 @@
 use tower_lsp_server::jsonrpc::{Error, ErrorCode, Result};
 use tower_lsp_server::ls_types::{
-    GotoDefinitionParams, GotoDefinitionResponse, Location, PrepareRenameResponse, Range,
-    ReferenceParams, RenameParams, WorkspaceEdit,
+    GotoDefinitionParams, GotoDefinitionResponse, Location, PartialResultParams, Position,
+    PrepareRenameResponse, Range, ReferenceParams, RenameParams, TextDocumentIdentifier,
+    TextDocumentPositionParams, Uri, WorkDoneProgressParams, WorkspaceEdit,
 };
 
 use super::super::{
@@ -243,7 +244,7 @@ pub(crate) fn references(
 
     let offset = position_to_offset(&doc.source, &doc.line_offsets, position);
     let include_declaration = params.context.include_declaration;
-    let locations = super::super::build_reference_locations(
+    let mut locations = super::super::build_reference_locations(
         uri,
         &doc,
         offset,
@@ -251,7 +252,84 @@ pub(crate) fn references(
         &server.documents,
         &server.workspace_index,
     );
+    drop(doc);
+    if let Some(declaration) = sole_definition(server, uri, position) {
+        locations.extend(uses_of(server, uri, position, &declaration));
+        if include_declaration {
+            locations.push(declaration);
+        } else {
+            locations.retain(|location| *location != declaration);
+        }
+    }
+    super::super::navigation::sort_and_dedup_locations(&mut locations);
     non_empty(locations)
+}
+
+/// The one declaration that go-to-definition gives for a position. A position
+/// that only leads to a file, such as an import path, has none.
+fn sole_definition(server: &HewLanguageServer, uri: &Uri, position: Position) -> Option<Location> {
+    let answer = goto_definition(
+        server,
+        &GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position,
+            },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+        },
+    )?;
+    match answer {
+        GotoDefinitionResponse::Scalar(location) if location.range != Range::default() => {
+            Some(location)
+        }
+        _ => None,
+    }
+}
+
+/// Every identifier in the analyzed documents that go-to-definition takes to
+/// `declaration`. Each document is checked on its own, so the declaration's
+/// place in its file is the identity that they share. This is what finds
+/// qualified calls and methods used from another file.
+fn uses_of(
+    server: &HewLanguageServer,
+    uri: &Uri,
+    position: Position,
+    declaration: &Location,
+) -> Vec<Location> {
+    let Some(name) = server.documents.get(uri).and_then(|doc| {
+        let offset = position_to_offset(&doc.source, &doc.line_offsets, position);
+        hew_analysis::util::simple_word_at_offset(&doc.source, offset).map(|(name, _)| name)
+    }) else {
+        return Vec::new();
+    };
+    let candidates: Vec<Location> = server
+        .documents
+        .iter()
+        .filter(|doc| doc.source.contains(&name))
+        .flat_map(|doc| {
+            hew_lexer::lex(&doc.source)
+                .into_iter()
+                .filter(|(_, span)| doc.source.get(span.start..span.end) == Some(name.as_str()))
+                .map(|(_, span)| Location {
+                    uri: doc.key().clone(),
+                    range: offset_range_to_lsp(
+                        &doc.source,
+                        &doc.line_offsets,
+                        span.start,
+                        span.end,
+                    ),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    candidates
+        .into_iter()
+        .filter(|candidate| {
+            sole_definition(server, &candidate.uri, candidate.range.start).as_ref()
+                == Some(declaration)
+        })
+        .collect()
 }
 
 pub(crate) fn prepare_rename(

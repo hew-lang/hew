@@ -590,4 +590,19 @@ fn a_package_nested_in_a_linked_path_dependency_is_refused() {
     let remove = run_pkg(home.path(), root, &["remove", "cards.model"]);
     assert!(remove.status.success(), "{}", describe_output(&remove));
     assert_cards_source_intact(root);
+
+    // Once `cards` is gone from the manifest, its leftover link no longer
+    // stands in the way.
+    write_manifest(root, "\"cards.model\" = { path = \"other\" }\n");
+    let install = run_pkg(home.path(), root, &["pkg", "install"]);
+    assert!(install.status.success(), "{}", describe_output(&install));
+    assert_eq!(
+        std::fs::canonicalize(root.join(".hew/packages/cards/model")).unwrap(),
+        std::fs::canonicalize(&other).unwrap()
+    );
+    assert_cards_source_intact(root);
+    assert_eq!(
+        std::fs::read_dir(root.join("cards/model")).unwrap().count(),
+        1
+    );
 }

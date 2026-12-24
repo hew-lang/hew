@@ -1784,6 +1784,17 @@ pub(crate) fn install_dependencies(
 
         let link = crate::paths::package_link(&local_packages, name)?;
         if let Some(outer) = crate::paths::linked_package_above(&local_packages, &link) {
+            let current = resolved
+                .get(&outer)
+                .is_some_and(|other| matches!(other.source, resolver::PackageSource::Path(_)));
+            if !current {
+                // The link of a path dependency the project no longer has.
+                let stale = crate::paths::package_link(&local_packages, &outer)?;
+                crate::atomic_fs::remove_entry(&stale)
+                    .map_err(|e| format!("cannot remove {}: {e}", stale.display()))?;
+            }
+        }
+        if let Some(outer) = crate::paths::linked_package_above(&local_packages, &link) {
             return Err(format!(
                 "cannot install {name} inside {outer}: {outer} is a path dependency, \
                  so {name} would be written into its source"

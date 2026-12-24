@@ -186,7 +186,7 @@ pub(crate) unsafe fn abandon_value(slot: *const c_void, layout: HewValueLayout) 
         charge_abandoned(&owner, |walk| unsafe { walk.value(&layout, slot) });
     }
     // SAFETY: the account now holds the value the caller transferred.
-    outside_copy(|| unsafe { crate::vec::release_abandoned_copy(slot, layout) });
+    outside_copy(|| unsafe { crate::vec::release_abandoned_value(slot, layout) });
 }
 
 /// [`abandon_value`] for the parts copy glue made before a later part refused.

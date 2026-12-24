@@ -1,0 +1,25 @@
+[[case]]
+id = "clone-sees-deadline"
+intent = "A Clone sees the deadline of the function whose copy it makes, and none where a deferred block or a close makes the copy."
+source = "cases/clone-sees-deadline.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+clone 1 deadline
+defer deadline
+clone 2 none
+1
+close none
+clone 3 none
+close defer none
+clone 4 none
+1
+1
+clone 5 deadline
+clone 6 none
+2
+"""
+exit = 0

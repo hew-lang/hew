@@ -3,37 +3,17 @@
 
 use crate::release_walker::{held_fault, HewReleaseCursor, ReleaseDriver};
 
-/// Release what `cursor` holds where a `close` in it may suspend.
-///
-/// # Safety
-/// The caller transfers a cursor that has not started.
-pub(crate) unsafe fn release_abandoned(cursor: *mut HewReleaseCursor) {
-    let owner = crate::owned_value_budget::current_owner();
-    if let Some(cleanup) = crate::actor_native::open_cleanup_queue() {
-        // SAFETY: `cursor` was detached above and is exclusively owned here.
-        unsafe { (*cursor).set_value_owner(owner.or_else(|| cleanup.value_owner.clone())) };
-        cleanup.enqueue(cursor);
-        return;
-    }
-    // Fallback for test or non-native unwind contexts without an open native
-    // cleanup inbox: drive the detached cursor via a local `ReleaseDriver` so
-    // `release_start` completes without aborting the process or leaking.
-    // SAFETY: forwarded exclusive ownership.
-    unsafe { release_abandoned_here(cursor, owner) };
-}
-
 /// Release what `cursor` holds before returning. A `close` never waits for an
 /// event, so one that suspends has only yielded and resumes at once: nothing
-/// else may run in the middle of the operation that gave the value up. Only a
+/// else may run in the middle of the operation that gave the value up, and its
+/// failure is handled only after these closes. Only a
 /// release that waits for other work, such as a stream's last delivery, is left
 /// to the actor's cleanup queue.
 ///
 /// # Safety
 /// The caller transfers a cursor that has not started.
-pub(crate) unsafe fn release_abandoned_here(
-    cursor: *mut HewReleaseCursor,
-    owner: Option<crate::owned_value_budget::ValueOwner>,
-) {
+pub(crate) unsafe fn release_abandoned(cursor: *mut HewReleaseCursor) {
+    let owner = crate::owned_value_budget::current_owner();
     let (readiness, waker) = crate::wake::blocking::Readiness::new();
     let mut driver = ReleaseDriver::with_value_owner(cursor, owner.clone());
     // SAFETY: a published invocation is live while its segment runs, and

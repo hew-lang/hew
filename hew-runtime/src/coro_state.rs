@@ -803,6 +803,9 @@ pub(crate) unsafe fn wait_child(
             context.io_deadline.set(execution.io_deadline.get());
         }
     }
+    if uncancelled {
+        context.request_deadline = crate::request_deadline::RequestDeadline::default();
+    }
     // A report that faults this wait, such as a closed wait cycle, must wake
     // it through `waker`: resuming its actor's turn does not reach the stack.
     context.resumed_by_operation = true;

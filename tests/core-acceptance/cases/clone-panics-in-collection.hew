@@ -102,8 +102,46 @@ fn text(failure: ScopeFailure) -> string {
     }
 }
 
+type Key {
+    part: Part;
+}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        self.part.id
+    }
+}
+
+impl Eq for Key {
+    fn eq(self, other: Key) -> bool {
+        self.part.id == other.part.id
+    }
+}
+
+// A loop over a map copies each key before its value.
+fn visit(all: HashMap<Key, Part>) -> i64 {
+    var seen = 0;
+    for (key, value) in all {
+        seen += key.part.id + value.id;
+    }
+    seen
+}
+
 // The copies a failed copy gives up close before the failure is handled.
 actor Copier {
+    receive fn visit() -> i64 {
+        var all: HashMap<Key, Part> = HashMap.new();
+        all.insert(Key { part: slow(1) }, slow(3));
+        let seen = scope {
+            visit(all) + all.len()
+        } handle failure {
+            println(text(failure));
+            -8
+        };
+        println("handled");
+        seen
+    }
+
     receive fn copy() -> i64 {
         let copied = scope {
             slice_slow([slow(1), slow(2), slow(3)])
@@ -147,6 +185,7 @@ fn main() {
     println(nested);
     let copier = spawn Copier;
     println(copier.copy().expect("the copier answers"));
+    println(copier.visit().expect("the copier answers"));
     let failing = scope {
         slice_slow([slow(101), slow(2), slow(3)])
     } handle failure {

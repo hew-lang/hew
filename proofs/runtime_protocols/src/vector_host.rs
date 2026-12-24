@@ -391,10 +391,4 @@ pub mod abandoned_release {
     pub unsafe fn release_abandoned(_: *mut HewReleaseCursor) {
         panic!("vector: asynchronous finalizer outside proof")
     }
-    pub unsafe fn release_abandoned_here(
-        _: *mut HewReleaseCursor,
-        _: Option<crate::owned_value_budget::ValueOwner>,
-    ) {
-        panic!("vector: asynchronous finalizer outside proof")
-    }
 }

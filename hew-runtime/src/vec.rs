@@ -1504,10 +1504,7 @@ pub(crate) unsafe fn abandon_vector(vector: *mut HewVec) {
         crate::owned_value_budget::copying::outside_copy(|| {
             if owned_descriptor(vector).release_start.is_some() {
                 let cursor = HewReleaseCursor::new(vec![ReleaseItem::Vector { vec: vector }]);
-                crate::abandoned_release::release_abandoned_here(
-                    cursor,
-                    crate::owned_value_budget::current_owner(),
-                );
+                crate::abandoned_release::release_abandoned(cursor);
             } else {
                 release_vector(vector, false);
             }
@@ -2310,48 +2307,15 @@ pub unsafe extern "C-unwind" fn hew_vec_set_owned_move_release(
 /// Release an owned value that was never installed into a destination slot
 /// (for example on an out-of-bounds trap unwind).
 ///
-/// Synchronous layouts drain through [`release_walker::hew_release_sync`].
-/// Resumable `release_start` destructors must never enter `hew_release_sync`
-/// (which aborts the process); during an actor dispatch unwind they enqueue onto
-/// the actor's native cleanup queue so scheduler teardown drives
-/// `release_start` asynchronously, with a local `ReleaseDriver` fallback when
-/// no open native cleanup inbox is attached.
+/// Synchronous layouts drain through [`release_walker::hew_release_sync`], and
+/// the others, which must never enter it, through
+/// [`crate::abandoned_release::release_abandoned`].
 ///
 /// # Safety
 ///
 /// `ptr` must be non-null and hold an initialized value matching `layout` whose
 /// sole ownership was transferred to this cleanup path.
 pub(crate) unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValueLayout) {
-    // SAFETY: forwarded sole ownership.
-    unsafe {
-        release_detached(ptr, layout, |cursor| {
-            crate::abandoned_release::release_abandoned(cursor);
-        });
-    }
-}
-
-/// As [`release_abandoned_value`], for a value that a failed copy gives up. Its
-/// closes finish before the failure can be handled, so none of them is queued.
-///
-/// # Safety
-/// As [`release_abandoned_value`].
-pub(crate) unsafe fn release_abandoned_copy(ptr: *const c_void, layout: HewValueLayout) {
-    // SAFETY: forwarded sole ownership.
-    unsafe {
-        release_detached(ptr, layout, |cursor| {
-            crate::abandoned_release::release_abandoned_here(
-                cursor,
-                crate::owned_value_budget::current_owner(),
-            );
-        });
-    }
-}
-
-unsafe fn release_detached(
-    ptr: *const c_void,
-    layout: HewValueLayout,
-    resumable: impl FnOnce(*mut HewReleaseCursor),
-) {
     // SAFETY: caller transfers sole ownership of the initialized value at `ptr`.
     let cursor = unsafe { HewReleaseCursor::detached(ptr.cast_mut(), layout) };
     if cursor.is_null() {
@@ -2362,7 +2326,8 @@ unsafe fn release_detached(
         unsafe { crate::release_walker::hew_release_sync(cursor) };
         return;
     }
-    resumable(cursor);
+    // SAFETY: the detached cursor is exclusively owned here.
+    unsafe { crate::abandoned_release::release_abandoned(cursor) };
 }
 
 struct OwnedScratchGuard {
@@ -4254,7 +4219,7 @@ mod vec_owned_tests {
         let previous = crate::execution_context::set_current_context(&raw mut ctx);
 
         // `replacement` is initialized for `layout`; simulated unwind drops
-        // `MovedValueGuard` cleanly via `release_abandoned_value`'s fallback driver.
+        // `MovedValueGuard` cleanly via `release_abandoned_value`.
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let replacement = make_source(33);
             let _guard = MovedValueGuard {
@@ -4289,7 +4254,7 @@ mod vec_owned_tests {
         let previous = crate::execution_context::set_current_context(&raw mut ctx);
 
         // SAFETY: `v` uses `resumable_test_layout()`; OOB unwinds `HewPanic` inside the
-        // installed execution context and drops `MovedValueGuard` via the fallback driver.
+        // installed execution context and drops `MovedValueGuard` through `release_abandoned_value`.
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             let mut v = hew_vec_new_with_elem_layout(layout);
             let _vec_guard = VecDropGuard(v);
@@ -4396,18 +4361,13 @@ mod vec_owned_tests {
                 crate::internal::types::HewActorState::Runnable as i32,
                 Ordering::Release,
             );
-            // Activation 1: handler traps OOB, unwinds, enqueues `MovedValueGuard` cursor
-            // onto `native.cleanup`, and begins terminal cleanup.
+            // The handler traps OOB and unwinds. `MovedValueGuard` drives the resumable
+            // release to its end before terminal cleanup begins.
             crate::scheduler::activate_actor_for_test(child);
             assert_eq!(
                 (*child).error_code.load(Ordering::Acquire),
                 HEW_TRAP_INDEX_OUT_OF_BOUNDS
             );
-            assert_eq!(live_allocations(), 1);
-            // Activation 2 & 3: `drive_actor_cleanup` starts the resumable release frame,
-            // resumes it after its self-wake, frees the replacement, and notifies `sup`.
-            run_next(child);
-            run_next(child);
             assert_eq!(RESUMABLE_TEST_POLLS.load(Ordering::SeqCst), 1);
             assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 1);
             assert_eq!(live_allocations(), 0);

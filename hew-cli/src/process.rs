@@ -710,7 +710,7 @@ pub(crate) fn take_pending_interrupt() -> Option<ProgramEnd> {
 
 /// End this process at once as `end` describes, without running exit
 /// handlers: a compile may be in progress on another thread.
-fn end_immediately(end: ProgramEnd) -> ! {
+pub(crate) fn end_immediately(end: ProgramEnd) -> ! {
     use std::io::Write as _;
     let _ = std::io::stderr().flush();
     match end {
@@ -868,34 +868,44 @@ impl ObservedChild {
 /// A program that `hew live` starts, watches and may replace. It writes to the
 /// terminal but does not read from it. Dropping it kills its process tree.
 #[cfg(unix)]
-pub(crate) struct LiveChild(BoundedChild);
+pub(crate) struct LiveChild {
+    child: BoundedChild,
+    /// How it ended, once that is known.
+    status: Option<ExitStatus>,
+}
 
 #[cfg(unix)]
 impl LiveChild {
     pub(crate) fn spawn(command: &mut Command) -> Result<Self, String> {
         command.stdin(Stdio::null());
-        spawn_test_child(command, false, false).map(Self)
+        spawn_test_child(command, false, false).map(|child| Self {
+            child,
+            status: None,
+        })
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.child.child.id()
     }
 
     /// How the program ended, once it has. What it started ends with it.
     pub(crate) fn try_wait(&mut self) -> Result<Option<ExitStatus>, String> {
-        if !self.0.has_exited()? {
-            return Ok(None);
+        if self.status.is_none() && self.child.has_exited()? {
+            self.child.terminate_process_group()?;
+            let status = self.child.child.wait();
+            self.status = Some(status.map_err(|error| error.to_string())?);
         }
-        self.0.terminate_process_group()?;
-        self.0
-            .child
-            .wait()
-            .map(Some)
-            .map_err(|error| error.to_string())
+        Ok(self.status)
     }
 
     /// Pass a termination request on, so that the program shuts down its own
     /// way.
     pub(crate) fn signal(&self, signal: i32) {
-        // SAFETY: the child has not been reaped, so its identifier still names
-        // its process group.
-        unsafe { libc::killpg(self.0.child.id().cast_signed(), signal) };
+        if self.status.is_none() {
+            // SAFETY: the child has not been reaped, so its identifier still
+            // names its process group.
+            unsafe { libc::killpg(self.id().cast_signed(), signal) };
+        }
     }
 }
 
@@ -1798,6 +1808,21 @@ mod tests {
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH)
         );
+    }
+
+    #[test]
+    fn a_live_program_keeps_saying_how_it_ended() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 3"]);
+        let mut child = LiveChild::spawn(&mut command).expect("spawn a program");
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("ask for its status") {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(status.code(), Some(3));
+        assert_eq!(child.try_wait(), Ok(Some(status)));
     }
 
     #[test]

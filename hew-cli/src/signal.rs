@@ -128,6 +128,15 @@ impl RunSignals {
     }
 }
 
+/// How many termination requests nothing has taken yet, and the latest one.
+pub(crate) fn pending_terminations() -> Option<(usize, libc::c_int)> {
+    let count = TERMINATIONS
+        .iter()
+        .map(|count| count.load(Ordering::SeqCst))
+        .sum();
+    (count > 0).then(|| (count, LAST_TERMINATION.load(Ordering::SeqCst)))
+}
+
 /// Take any pending request, from any thread, as the signal that should end a
 /// runner that is still building: the latest termination, else SIGQUIT.
 pub(crate) fn take_pending() -> Option<libc::c_int> {

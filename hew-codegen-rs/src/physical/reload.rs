@@ -9,7 +9,7 @@
 use super::*;
 use hew_cabi::reload::SYMBOL_RELOAD_IMAGE;
 use hew_mir::physical::{CallableInstance, PhysicalCallable, SemActor};
-use hew_types::DefId;
+use hew_types::{DeclarationKind, DefId};
 use inkwell::types::StructType;
 use inkwell::values::{BasicValue, LLVMTailCallKind};
 use inkwell::AtomicOrdering;
@@ -21,7 +21,8 @@ pub enum ReloadKind {
     Function,
     /// The message dispatch of one concrete actor type.
     Actor {
-        /// The actor's state type and its storage.
+        /// The actor's state type and a digest of what it is built from. The
+        /// names of the actor's own fields are not part of it.
         state: String,
         handlers: Vec<ReloadHandler>,
     },
@@ -32,7 +33,8 @@ pub enum ReloadKind {
 pub struct ReloadHandler {
     pub name: String,
     pub message_id: u32,
-    /// The message and reply types with their storage.
+    /// The message and reply types, each with a digest of what it is built
+    /// from.
     pub signature: String,
 }
 
@@ -45,9 +47,8 @@ pub struct ReloadSlot {
     /// written with.
     pub declaration: String,
     pub name: String,
-    /// The private ABI a replacement must match: types by name, with their
-    /// storage. Two types of one name and storage may still differ in field
-    /// names or order, which the caller compares from their declarations.
+    /// The private ABI a replacement must match: how values are passed, and
+    /// each type by name with a digest of everything it is built from.
     pub signature: String,
     pub kind: ReloadKind,
 }
@@ -76,13 +77,34 @@ enum Target<'a> {
 /// The slots an image of `verified` has.
 ///
 /// # Errors
-/// Returns an error when a replaceable body has a type without a layout.
+/// Returns an error when a body has no callable.
 pub fn reload_slots(verified: &VerifiedPhysicalModule) -> CodegenResult<Vec<ReloadSlot>> {
     slots(verified.module())
 }
 
 pub(super) fn slots(module: &PhysicalModule) -> CodegenResult<Vec<ReloadSlot>> {
     Ok(targets(module)?.into_iter().map(|(_, slot)| slot).collect())
+}
+
+/// The wire schema of each metadata key `verified` reads, by key. A process
+/// holds one schema per key, in whatever image it is.
+#[must_use]
+pub fn metadata_schemas(verified: &VerifiedPhysicalModule) -> BTreeMap<u64, u64> {
+    let terminators = verified
+        .module()
+        .functions
+        .iter()
+        .flat_map(|function| &function.blocks)
+        .map(|block| &block.terminator);
+    terminators
+        .filter_map(|terminator| match terminator {
+            PhysicalTerminator::WireCodec { codec, .. } => match codec.direction {
+                hew_types::CodecDirection::MetaGet(key) => Some((key.identity, key.schema)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// The instance of an actor, which its supervisors' interceptors specialize.
@@ -97,17 +119,91 @@ fn is_lambda(module: &PhysicalModule, declaration: DefId) -> bool {
 }
 
 fn is_program_declaration(module: &PhysicalModule, declaration: DefId) -> bool {
+    // A trait's default body belongs to no module once it has a receiver.
+    if module.defs.kind(declaration) == DeclarationKind::DefaultImplMethod {
+        return true;
+    }
     module
         .defs
         .module(declaration)
         .is_some_and(|owner| !module.defs.is_standard_library(owner))
 }
 
-fn storage(module: &PhysicalModule, ty: &ResolvedTy) -> CodegenResult<String> {
-    let layout = module
-        .layout(ty)
-        .map_err(|error| CodegenError::FailClosed(error.to_string()))?;
-    Ok(format!("{ty} {layout:?}"))
+/// `ty` by name, with a digest of the storage and the declarations it is built
+/// from. Storage alone does not show that two fields were swapped, or that a
+/// name now means another module's type.
+fn data(module: &PhysicalModule, ty: &ResolvedTy) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    format!("{:?}", module.layout(ty).ok()).hash(&mut hasher);
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        if !seen.insert(ty) {
+            continue;
+        }
+        ty.to_string().hash(&mut hasher);
+        pending.extend(components(ty));
+        for field in module.debug.records.get(ty).into_iter().flatten() {
+            field.name.hash(&mut hasher);
+            pending.push(&field.ty);
+        }
+        for variant in module.debug.enums.get(ty).into_iter().flatten() {
+            variant.name.hash(&mut hasher);
+            for field in &variant.fields {
+                field.name.hash(&mut hasher);
+                pending.push(&field.ty);
+            }
+        }
+        // Every table of one trait object has the same methods.
+        if let Some(table) = module.vtables.iter().find(|table| table.dyn_ty == *ty) {
+            for slot in &table.slots {
+                module.defs.path(slot.method).hash(&mut hasher);
+                format!("{:?}", (slot.receiver, slot.slot, slot.is_resumable)).hash(&mut hasher);
+                pending.extend(slot.signature.params.iter().map(|parameter| &parameter.ty));
+                pending.push(&slot.signature.return_ty);
+            }
+        }
+        // A supervisor's handle reaches its children by position.
+        for supervisor in &module.supervisors {
+            if supervisor.handle_ty == *ty {
+                for child in &supervisor.children {
+                    (&child.name, child.is_set).hash(&mut hasher);
+                }
+            }
+        }
+    }
+    format!("{ty} {:016x}", hasher.finish())
+}
+
+/// The types written inside `ty`.
+fn components(ty: &ResolvedTy) -> Vec<&ResolvedTy> {
+    match ty {
+        ResolvedTy::GenericCallable { callable, .. } => vec![callable],
+        ResolvedTy::Tuple(types) | ResolvedTy::Named { args: types, .. } => types.iter().collect(),
+        ResolvedTy::Array(element, _)
+        | ResolvedTy::Slice(element)
+        | ResolvedTy::Task(element)
+        | ResolvedTy::Pointer {
+            pointee: element, ..
+        }
+        | ResolvedTy::Borrow { pointee: element } => vec![element],
+        ResolvedTy::Generator {
+            yields, returns, ..
+        } => vec![yields, returns],
+        ResolvedTy::Function { params, ret, .. } | ResolvedTy::Closure { params, ret, .. } => {
+            let params = params.iter().map(|parameter| &parameter.ty);
+            params.chain([&**ret]).collect()
+        }
+        ResolvedTy::TraitObject { traits } => traits
+            .iter()
+            .flat_map(|bound| {
+                let bindings = bound.assoc_bindings.iter().map(|(_, ty)| ty);
+                bound.args.iter().chain(bindings)
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn arguments(types: &[ResolvedTy]) -> String {
@@ -162,14 +258,10 @@ fn targets(module: &PhysicalModule) -> CodegenResult<Vec<(Target<'_>, ReloadSlot
         };
         let mut signature = String::new();
         for parameter in &callable.params {
-            signature += &format!(
-                "{} {:?}, ",
-                storage(module, &parameter.ty)?,
-                parameter.carrier
-            );
+            signature += &format!("{} {:?}, ", data(module, &parameter.ty), parameter.carrier);
         }
         signature += &if callable.has_return_slot() {
-            format!("-> {}", storage(module, &callable.return_ty)?)
+            format!("-> {}", data(module, &callable.return_ty))
         } else {
             format!("-> {}", callable.return_ty)
         };
@@ -202,12 +294,12 @@ fn targets(module: &PhysicalModule) -> CodegenResult<Vec<(Target<'_>, ReloadSlot
             .map(|handler| {
                 let mut signature = String::new();
                 for parameter in &handler.params {
-                    signature += &storage(module, parameter)?;
+                    signature += &data(module, parameter);
                     signature += ", ";
                 }
-                signature += &format!("-> {}", handler.return_ty);
+                signature += &format!("-> {}", data(module, &handler.return_ty));
                 if let Some(element) = &handler.stream {
-                    signature += &format!(" streams {element}");
+                    signature += &format!(" streams {}", data(module, element));
                 }
                 if let Some(period) = handler.every_ns {
                     signature += &format!(" every {period}");
@@ -227,7 +319,7 @@ fn targets(module: &PhysicalModule) -> CodegenResult<Vec<(Target<'_>, ReloadSlot
                 name: module.defs.name(actor.declaration).to_string(),
                 signature: String::new(),
                 kind: ReloadKind::Actor {
-                    state: storage(module, &actor.state_ty)?,
+                    state: data(module, &actor.state_ty),
                     handlers,
                 },
             },

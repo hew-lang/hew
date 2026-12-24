@@ -98,7 +98,10 @@ use value_emitter::*;
 
 pub use debug::DebugSource;
 pub use host::HostExport;
-pub use reload::{reload_slots, ReloadHandler, ReloadKind, ReloadPlan, ReloadRedirect, ReloadSlot};
+pub use reload::{
+    metadata_schemas, reload_slots, ReloadHandler, ReloadKind, ReloadPlan, ReloadRedirect,
+    ReloadSlot,
+};
 pub use units::NativeUnits;
 
 use collection_callbacks::CollectionProbe;

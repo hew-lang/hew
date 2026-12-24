@@ -37,7 +37,7 @@ pub fn create(purpose: &str) -> std::io::Result<RunTempDir> {
     create_in(&std::env::temp_dir(), purpose)
 }
 
-fn create_in(parent: &Path, purpose: &str) -> std::io::Result<RunTempDir> {
+pub(crate) fn create_in(parent: &Path, purpose: &str) -> std::io::Result<RunTempDir> {
     let prefix = format!("hew-{purpose}-");
     let mut builder = tempfile::Builder::new();
     builder.prefix(&prefix);

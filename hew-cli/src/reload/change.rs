@@ -11,6 +11,8 @@ use super::outline::{self, Name, Outline};
 pub(super) struct Version {
     pub(super) outline: Outline,
     pub(super) slots: Vec<ReloadSlot>,
+    /// The wire schema of each metadata key it reads.
+    pub(super) metadata: BTreeMap<u64, u64>,
 }
 
 /// The versions loaded into one run of the program, oldest first.
@@ -78,8 +80,8 @@ impl History {
         let started = &self.0[0].outline;
         let current = &self.current().outline;
         let main = |outline: &Outline| {
-            let bodies = outline.functions.get(&Name::main()).into_iter().flatten();
-            bodies.cloned().collect::<String>()
+            let mut bodies = outline.functions.get(&Name::main()).into_iter().flatten();
+            bodies.next().cloned().unwrap_or_default()
         };
         let main_changed = started.differs(&next.outline, &main(started), &main(&next.outline));
         let changed = current.changes(&next.outline);
@@ -94,6 +96,14 @@ impl History {
         let mut redirects = Vec::new();
         let mut waiting = Vec::new();
         let mut loops = Vec::new();
+        let metadata = self.0.iter().flat_map(|version| &version.metadata);
+        if metadata
+            .into_iter()
+            .any(|(key, schema)| next.metadata.get(key).is_some_and(|next| next != schema))
+        {
+            reasons.push("a metadata key now carries another type".to_owned());
+        }
+        let mut outdated = Vec::new();
         for (index, slot) in next.slots.iter().enumerate() {
             let replacement = number(index);
             for (generation, version) in self.0.iter().enumerate() {
@@ -114,11 +124,7 @@ impl History {
                         }
                         fits
                     }
-                    _ => {
-                        earlier.signature == slot.signature
-                            && version.outline.shape(&earlier.signature)
-                                == next.outline.shape(&slot.signature)
-                    }
+                    _ => earlier.signature == slot.signature,
                 };
                 if fits {
                     redirects.push(ReloadRedirect {
@@ -127,16 +133,11 @@ impl History {
                         replacement,
                     });
                 } else {
-                    for caller in callers(&version.outline, &slot.name) {
-                        if caller != "main" {
-                            push_new(&mut loops, caller);
-                        } else if generation == 0 {
-                            push_new(&mut waiting, format!("main's call to {}", slot.name));
-                        }
-                    }
+                    outdated.push((generation, earlier));
                 }
             }
         }
+        self.keep_outdated(next, outdated, &mut waiting, &mut loops);
         if !reasons.is_empty() {
             return Change::Restart(reasons);
         }
@@ -172,6 +173,32 @@ impl History {
             loops,
         })
     }
+
+    /// Name what keeps calling earlier functions that `next` does not replace:
+    /// the `outdated` ones, by generation, and those with no successor.
+    fn keep_outdated<'a>(
+        &'a self,
+        next: &Version,
+        mut outdated: Vec<(usize, &'a ReloadSlot)>,
+        waiting: &mut Vec<String>,
+        loops: &mut Vec<String>,
+    ) {
+        for (generation, version) in self.0.iter().enumerate() {
+            let left = version.slots.iter().filter(|slot| {
+                slot.kind == ReloadKind::Function && left_behind(version, slot, next)
+            });
+            outdated.extend(left.map(|slot| (generation, slot)));
+        }
+        for (generation, slot) in outdated {
+            for caller in callers(&self.0[generation].outline, &slot.name) {
+                if caller != "main" {
+                    push_new(loops, caller);
+                } else if generation == 0 {
+                    push_new(waiting, format!("main's call to {}", slot.name));
+                }
+            }
+        }
+    }
 }
 
 fn number(index: usize) -> u32 {
@@ -190,6 +217,17 @@ fn callers(outline: &Outline, function: &str) -> Vec<String> {
         })
         .map(|(name, _)| name)
         .collect()
+}
+
+/// Whether the function at `slot` was edited or removed in a way that leaves
+/// no body to take its place, as when it becomes generic.
+fn left_behind(version: &Version, slot: &ReloadSlot, next: &Version) -> bool {
+    let is_generic = |slot: &ReloadSlot| slot.key != slot.declaration;
+    let replaced = next.slots.iter().any(|next| {
+        next.key == slot.key
+            || (next.declaration == slot.declaration && is_generic(next) && is_generic(slot))
+    });
+    !replaced && version.outline.bodies_of(&slot.name) != next.outline.bodies_of(&slot.name)
 }
 
 fn push_new(names: &mut Vec<String>, name: String) {
@@ -214,13 +252,13 @@ fn actor_reasons(
     else {
         return vec![format!("{name} is no longer an actor")];
     };
-    let fields = |version: &Version, slot: &ReloadSlot| {
-        let actor = version.outline.actor(&slot.declaration)?;
-        Some((actor.fields.clone(), version.outline.shape(&actor.fields)))
-    };
-    let (before, after) = (fields(version, slot), fields(next, next_slot));
     let mut reasons = Vec::new();
-    if state != next_state || before.is_none() || before != after {
+    // The state type lists its fields by position.
+    let names = version.outline.actor_fields(&slot.declaration);
+    if state != next_state
+        || names.is_none()
+        || names != next.outline.actor_fields(&next_slot.declaration)
+    {
         reasons.push(format!("the fields of {name} changed"));
     }
     for handler in handlers {
@@ -229,10 +267,7 @@ fn actor_reasons(
             reasons.push(format!("{label} was removed"));
             continue;
         };
-        if replacement.signature != handler.signature
-            || version.outline.shape(&handler.signature)
-                != next.outline.shape(&replacement.signature)
-        {
+        if replacement.signature != handler.signature {
             reasons.push(format!("the message or reply of {label} changed"));
         } else if replacement.message_id != handler.message_id {
             reasons.push(format!("{label} is addressed differently"));
@@ -284,6 +319,7 @@ mod tests {
         Version {
             outline: Outline::of(&parsed.program),
             slots,
+            metadata: BTreeMap::new(),
         }
     }
 
@@ -323,18 +359,50 @@ mod tests {
 
     #[test]
     fn a_function_whose_type_changed_keeps_its_earlier_callers() {
-        let slots = vec![function("f", "P Pointer")];
+        let slots = |digest: &str| vec![function("f", digest)];
         let history = History::started(version(
             "type P { x: i64; y: i64; } fn f(p: P) {} fn main() { f(P { x: 1, y: 2 }); }",
-            slots.clone(),
+            slots("P 1"),
         ));
         let next = version(
             "type P { y: i64; x: i64; } fn f(p: P) {} fn main() { f(P { x: 1, y: 2 }); }",
-            slots,
+            slots("P 2"),
         );
         let replacement = replacement(history.compare(&next));
         assert_eq!(replacement.redirects, []);
         assert_eq!(replacement.waiting, ["main's call to f"]);
+    }
+
+    #[test]
+    fn a_function_without_a_successor_keeps_its_earlier_callers() {
+        let history = History::started(version(
+            "fn f(n: i64) {} fn g() {} fn main() { f(1); g(); }",
+            vec![function("f", "i64"), function("g", "")],
+        ));
+        let generic = ReloadSlot {
+            key: "f[i64]".into(),
+            ..function("f", "i64")
+        };
+        let next = version(
+            "fn f<T>(n: T) {} fn g() {} fn main() { f(1); g(); }",
+            vec![generic],
+        );
+        let replacement = replacement(history.compare(&next));
+        assert_eq!(replacement.waiting, ["main's call to f"]);
+    }
+
+    #[test]
+    fn a_metadata_key_keeps_its_type() {
+        let keyed = |source: &str, schema| Version {
+            metadata: BTreeMap::from([(7, schema)]),
+            ..version(source, Vec::new())
+        };
+        let mut history = History::started(keyed("fn f() {}", 1));
+        history.push(version("fn g() {}", Vec::new()));
+        let same = history.compare(&keyed("fn h() {}", 1));
+        assert!(matches!(same, Change::Replace(_)), "{same:?}");
+        let other = history.compare(&keyed("fn h() {}", 2));
+        assert!(matches!(other, Change::Restart(_)), "{other:?}");
     }
 
     #[test]

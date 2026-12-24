@@ -12,7 +12,7 @@
 mod support;
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -31,8 +31,17 @@ struct Live {
 
 impl Live {
     fn start(files: &[(&str, &str)], arguments: &[&str]) -> Self {
+        Self::start_in(support::tempdir(), files, arguments, &std::env::temp_dir())
+    }
+
+    /// Start with `temporary` as the directory for temporary files.
+    fn start_in(
+        directory: tempfile::TempDir,
+        files: &[(&str, &str)],
+        arguments: &[&str],
+        temporary: &Path,
+    ) -> Self {
         require_codegen();
-        let directory = support::tempdir();
         for (name, text) in files {
             let path = directory.path().join(name);
             std::fs::create_dir_all(path.parent().expect("a file has a parent"))
@@ -45,6 +54,7 @@ impl Live {
             .arg("--opt-level=0")
             .arg("app.hew")
             .current_dir(directory.path())
+            .env("TMPDIR", temporary)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -119,6 +129,9 @@ impl Drop for Live {
         // Two interrupts: the program may be asleep in `main`, and the second
         // ends it at once. The command then removes its build directory.
         for _ in 0..2 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
             self.signal(libc::SIGINT);
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -698,6 +711,241 @@ fn main() {
         assert!(Instant::now() < limit, "{helper} still runs");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn a_metadata_key_of_another_type_waits_for_a_restart() {
+    let app = r#"const TENANT: MetaKey<i64> = MetaKey.new();
+
+actor Store {
+    #[intercept]
+    fn guard(call: Call<Self>) -> Outcome<Self> {
+        if let .Some(id) = call.meta(TENANT) {
+            println(f"tenant {id}");
+        }
+        call.proceed()
+    }
+
+    receive fn read() -> i64 { 42 }
+}
+
+fn ask(store: Store) {
+    let _ = with (TENANT: 7) { store.read() };
+}
+
+fn main() {
+    let store = spawn Store;
+    loop {
+        ask(store);
+        sleep(20ms);
+    }
+}
+"#;
+    let mut live = Live::start(&[("app.hew", app)], &[]);
+    live.wait("tenant 7");
+    let edited = app
+        .replace("MetaKey<i64>", "MetaKey<string>")
+        .replace("TENANT: 7", "TENANT: \"seven\"");
+    std::fs::write(live.path("app.hew"), edited).expect("save edit");
+    live.wait("hew live: not applied, because a metadata key now carries another type");
+    live.wait("tenant 7");
+    live.enter("r");
+    live.wait("tenant seven");
+}
+
+#[test]
+fn an_import_that_names_another_type_does_not_fit() {
+    let app = r#"import one as shop;
+
+actor Holder {
+    let point: shop.Point;
+    receive fn show() -> string { f"{point.x} {point.y}" }
+}
+
+fn main() {
+    let holder = spawn Holder { point: shop.Point { x: 1, y: 2 } };
+    loop {
+        if let .Ok(text) = holder.show() {
+            println(f"holds {text}");
+        }
+        sleep(20ms);
+    }
+}
+"#;
+    let mut live = Live::start(
+        &[
+            ("app.hew", app),
+            ("one.hew", "pub type Point { x: i64; y: i64; }\n"),
+            ("two.hew", "pub type Point { y: i64; x: i64; }\n"),
+        ],
+        &[],
+    );
+    live.wait("holds 1 2");
+    live.edit("app.hew", "import one", "import two");
+    live.wait("hew live: not applied, because the fields of Holder changed");
+    live.wait("holds 1 2");
+}
+
+#[test]
+fn an_edit_to_a_default_method_applies() {
+    let app = r#"trait Named {
+    fn title(self) -> string { "first title" }
+}
+
+type Page { n: i64; }
+
+impl Named for Page {}
+
+fn main() {
+    let page = Page { n: 1 };
+    loop {
+        println(page.title());
+        sleep(20ms);
+    }
+}
+"#;
+    let mut live = Live::start(&[("app.hew", app)], &[]);
+    live.wait("first title");
+    live.edit("app.hew", "first title", "second title");
+    live.wait("second title");
+}
+
+/// An interrupt while a compile waits for its source, which only this test
+/// ever supplies.
+#[test]
+fn an_interrupt_ends_a_compile() {
+    let directory = support::tempdir();
+    let pipe = directory.path().join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().expect("mkfifo");
+    assert!(made.success());
+    let mut live = Live::start_in(
+        directory,
+        &[("app.hew", "fn main() {}\n")],
+        &["--source-overlay", "app.hew=pipe"],
+        &std::env::temp_dir(),
+    );
+    // This returns once the compile has opened the other end.
+    let _held = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&pipe)
+        .expect("open the pipe");
+    live.signal(libc::SIGINT);
+    let status = live.child.wait().expect("wait for hew live");
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(libc::SIGINT)
+    );
+}
+
+#[test]
+fn an_edit_to_an_overlaid_source_applies() {
+    let mut live = Live::start(
+        &[("app.hew", "fn main() {}\n"), ("draft.txt", COUNTER)],
+        &["--source-overlay", "app.hew=draft.txt"],
+    );
+    live.wait("first ");
+    live.edit("draft.txt", "\"first\"", "\"second\"");
+    live.wait("hew live: applied label in");
+    live.wait("second ");
+}
+
+#[test]
+fn a_long_temporary_directory_works() {
+    let directory = support::tempdir();
+    let temporary = directory.path().join("t".repeat(120));
+    std::fs::create_dir(&temporary).expect("create the temporary directory");
+    let mut live = Live::start_in(directory, &[("app.hew", COUNTER)], &[], &temporary);
+    live.wait("first ");
+    live.edit("app.hew", "\"first\"", "\"second\"");
+    live.wait("hew live: applied label in");
+}
+
+#[test]
+fn restart_also_picks_up_an_edited_main() {
+    let mut live = Live::start(&[("app.hew", COUNTER)], &["--restart"]);
+    live.wait("first ");
+    let edited = COUNTER
+        .replace("\"first\"", "\"second\"")
+        .replace("{label()} ", "{label()} main ");
+    std::fs::write(live.path("app.hew"), edited).expect("save edit");
+    live.wait("hew live: restarting to pick up main");
+    live.wait("second main ");
+}
+
+#[test]
+fn c_code_that_does_not_compile_is_watched() {
+    let app = r#"extern "C" {
+    fn app_value() -> i32;
+}
+
+fn value() -> string { f"value {unsafe { app_value() }}" }
+
+fn main() {
+    loop {
+        println(value());
+        sleep(20ms);
+    }
+}
+"#;
+    let manifest = r#"[package]
+name = "app"
+version = "0.1.0"
+edition = "2026"
+description = "A package with C code"
+
+[native]
+sources = ["value.c"]
+"#;
+    let mut live = Live::start(
+        &[
+            ("app.hew", app),
+            ("hew.toml", manifest),
+            ("value.c", "int app_value(void) { return 1 }\n"),
+        ],
+        &[],
+    );
+    live.wait("hew live: waiting for a change that compiles");
+    live.edit("value.c", "return 1", "return 1;");
+    live.wait("value 1");
+
+    // Only the manifest's `[native]` section is about the C code.
+    live.edit("hew.toml", "A package with C code", "Renamed");
+    live.edit("app.hew", "\"value {", "\"edited {");
+    live.wait("hew live: applied value in");
+    live.wait("edited 1");
+}
+
+#[test]
+fn an_undeclared_generator_template_is_watched() {
+    let manifest = r#"[package]
+name = "app"
+version = "0.1.0"
+[[generate]]
+name = "text"
+run = "tools/text.hew"
+outputs = "out"
+"#;
+    let generator = r#"import std.fs;
+
+fn main() {
+    let text = fs.read("tools/text.txt").expect("template");
+    let header = "// @generated by hew generate (text) from ; do not edit\n";
+    fs.write("out/text.hew", header + "pub fn text() -> string { \"" + text + "\" }\n").expect("output");
+}
+"#;
+    let app = "import out.text;\nfn main() { loop { println(text.text()); sleep(20ms); } }\n";
+    let mut live = Live::start(
+        &[
+            ("app.hew", app),
+            ("hew.toml", manifest),
+            ("tools/text.txt", "first"),
+            ("tools/text.hew", generator),
+        ],
+        &[],
+    );
+    live.wait("first");
+    live.edit("tools/text.txt", "first", "second");
+    live.wait("second");
 }
 
 /// Whether the process has ended and only waits for its parent.

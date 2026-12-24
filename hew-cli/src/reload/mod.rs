@@ -25,8 +25,8 @@ pub struct LiveArgs {
     /// Optimization level: `2` (default) or `0`, which compiles fastest.
     #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "2", value_name = "LEVEL")]
     pub opt_level: String,
-    /// Restart the program by itself when a change cannot be applied while it
-    /// runs. Actors start again with fresh state.
+    /// Restart the program by itself when a change, or part of one, cannot be
+    /// applied while it runs. Actors start again with fresh state.
     #[arg(long)]
     pub restart: bool,
     /// Enable the built-in runtime profiler, as `hew run --profile` does.

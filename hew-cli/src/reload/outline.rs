@@ -1,9 +1,9 @@
 //! What a version of the source declares, independent of formatting.
 //!
-//! Code compiled from two versions of a program may run side by side, so a
-//! value may cross between them only when both declare its type alike. Storage
-//! alone does not show that: swapping two `i64` fields keeps it. Declarations
-//! are therefore compared as syntax, without spans and comments.
+//! This tells which declarations an edit touched and what else names them.
+//! Declarations are compared as syntax, without spans and comments. Whether a
+//! running value still fits the new code is a question about resolved types,
+//! which the compiler's slots answer.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -61,21 +61,22 @@ impl fmt::Display for Name {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct TypeOutline {
     module: String,
-    /// What a value of the type looks like to code compiled elsewhere.
+    /// The declaration without the code written inside it.
     shape: String,
     /// The whole declaration, with the code written inside it.
     text: String,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct ActorOutline {
+struct ActorOutline {
+    field_names: Vec<String>,
     /// Field names and types.
-    pub(super) fields: String,
+    fields: String,
     /// Everything fixed when an actor is spawned: initial values, mailbox,
     /// attributes, periodic handlers, and which lifecycle hooks exist.
-    pub(super) construction: String,
+    construction: String,
     /// Receive handlers in declaration order, with their written form.
-    pub(super) handlers: Vec<(String, String)>,
+    handlers: Vec<(String, String)>,
 }
 
 impl Outline {
@@ -96,15 +97,17 @@ impl Outline {
         outline
     }
 
-    /// The actor declared at `path`, such as `shop.Cart`.
-    pub(super) fn actor(&self, path: &str) -> Option<&ActorOutline> {
+    /// The names of the fields of the actor declared at `path`, such as
+    /// `shop.Cart`, in order.
+    pub(super) fn actor_fields(&self, path: &str) -> Option<&[String]> {
         let (module, item) = path.rsplit_once('.').unwrap_or(("", path));
-        self.actors.get(&Name::new(module, item))
+        let actor = self.actors.get(&Name::new(module, item))?;
+        Some(&actor.field_names)
     }
 
-    /// The declarations `text` depends on, for comparing two versions of a
-    /// type written the same way. Any word that names a declaration counts.
-    pub(super) fn shape(&self, text: &str) -> String {
+    /// The declarations `text` depends on, for comparing two versions of
+    /// code written the same way. Any name that some declaration has counts.
+    fn shape(&self, text: &str) -> String {
         let mut shape = String::new();
         let mut seen = BTreeSet::new();
         let mut pending = words(text);
@@ -157,6 +160,14 @@ impl Outline {
                 .map(move |(handler, body)| (format!("{name}.{handler}"), body.as_str()))
         });
         functions.chain(handlers)
+    }
+
+    /// The bodies of the functions and methods called `name`.
+    pub(super) fn bodies_of(&self, name: &str) -> Vec<&str> {
+        self.bodies()
+            .filter(|(known, _)| known.rsplit('.').next() == Some(name))
+            .map(|(_, body)| body)
+            .collect()
     }
 
     /// Display names of what `after` adds, edits or removes, apart from
@@ -251,6 +262,19 @@ impl Outline {
             Item::Function(function) => self.function(module, None, function),
             Item::Impl(implementation) => {
                 let owner = type_name(&implementation.target_type.0);
+                let implemented = implementation.trait_bound.as_ref();
+                let name = implemented.map_or_else(
+                    || format!("impl {owner}"),
+                    |bound| format!("impl {} for {owner}", bound.path),
+                );
+                let header = written(&(
+                    &implementation.type_params,
+                    &implementation.trait_bound,
+                    &implementation.target_type,
+                    &implementation.where_clause,
+                    &implementation.type_aliases,
+                ));
+                self.declare(module, &name, header.clone(), header);
                 for method in &implementation.methods {
                     self.function(module, Some(&owner), method);
                 }
@@ -353,11 +377,17 @@ impl ActorOutline {
             }
         }
         Self {
+            field_names: actor
+                .fields
+                .iter()
+                .map(|field| field.name.name.as_str().to_owned())
+                .collect(),
             fields: actor
                 .fields
                 .iter()
-                .map(|field| written(&(&field.name, &field.ty)))
-                .collect(),
+                .map(|field| syntax(&(&field.name, &field.ty)))
+                .collect::<Value>()
+                .to_string(),
             construction: Value::Array(construction).to_string(),
             handlers: actor
                 .receive_fns
@@ -447,12 +477,25 @@ fn remove_code(declaration: &mut Value) {
     }
 }
 
-/// The identifiers in a piece of syntax or a rendered type.
+/// The identifiers in a piece of written syntax.
 pub(super) fn words(text: &str) -> Vec<String> {
-    text.split(|character: char| !(character.is_alphanumeric() || character == '_'))
-        .filter(|word| !word.is_empty())
-        .map(str::to_owned)
-        .collect()
+    fn collect(value: &Value, names: &mut Vec<String>) {
+        match value {
+            Value::Array(values) => values.iter().for_each(|value| collect(value, names)),
+            Value::Object(object) => {
+                if let Some(Value::String(name)) = object.get("name") {
+                    names.push(name.clone());
+                }
+                object.values().for_each(|value| collect(value, names));
+            }
+            _ => {}
+        }
+    }
+    let mut names = Vec::new();
+    if let Ok(value) = serde_json::from_str(text) {
+        collect(&value, &mut names);
+    }
+    names
 }
 
 #[cfg(test)]
@@ -463,6 +506,11 @@ mod tests {
         let parsed = hew_parser::parse(source);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         Outline::of(&parsed.program)
+    }
+
+    /// The shape of code that names `name` and nothing else.
+    fn shape(outline: &Outline, name: &str) -> String {
+        outline.shape(&serde_json::json!({ "name": name }).to_string())
     }
 
     #[test]
@@ -478,8 +526,8 @@ mod tests {
     fn a_shape_covers_the_types_a_type_is_built_from() {
         let one = outline("type Inner { a: i64; b: i64; }\ntype Outer { inner: Vec<Inner>; }");
         let two = outline("type Inner { b: i64; a: i64; }\ntype Outer { inner: Vec<Inner>; }");
-        assert_ne!(one.shape("Outer"), two.shape("Outer"));
-        assert_eq!(one.shape("i64"), two.shape("i64"));
+        assert_ne!(shape(&one, "Outer"), shape(&two, "Outer"));
+        assert_eq!(shape(&one, "i64"), shape(&two, "i64"));
     }
 
     #[test]
@@ -487,16 +535,16 @@ mod tests {
         let one = outline("trait T { fn f(self) -> i64 { 1 } fn g(self); }");
         let body = outline("trait T { fn f(self) -> i64 { 2 } fn g(self); }");
         let order = outline("trait T { fn g(self); fn f(self) -> i64 { 1 } }");
-        assert_eq!(one.shape("T"), body.shape("T"));
-        assert_ne!(one.shape("T"), order.shape("T"));
+        assert_eq!(shape(&one, "T"), shape(&body, "T"));
+        assert_ne!(shape(&one, "T"), shape(&order, "T"));
     }
 
     #[test]
     fn an_initial_value_is_construction_and_not_a_field() {
         let one = outline("actor A { var n: i64 = 0; receive fn f() {} }");
         let two = outline("actor A { var n: i64 = 1; receive fn f() {} }");
-        let (before, after) = (one.actor("A").unwrap(), two.actor("A").unwrap());
-        assert_eq!(before.fields, after.fields);
+        let name = Name::new("", "A");
+        assert_eq!(one.actors[&name].fields, two.actors[&name].fields);
         assert_eq!(one.started_differently(&two), ["A"]);
     }
 
@@ -519,8 +567,8 @@ mod tests {
         let transition = source("n: i64;", "2");
         let state = source("n: i32;", "1");
         assert_eq!(one.changes(&transition), ["Light"]);
-        assert_eq!(one.shape("Light"), transition.shape("Light"));
-        assert_ne!(one.shape("Light"), state.shape("Light"));
+        assert_eq!(shape(&one, "Light"), shape(&transition, "Light"));
+        assert_ne!(shape(&one, "Light"), shape(&state, "Light"));
     }
 
     #[test]
@@ -534,8 +582,8 @@ mod tests {
         let argument = source("child a: A { n: 2 }; child b: B;");
         let order = source("child b: B; child a: A { n: 1 };");
         assert_eq!(one.changes(&argument), ["App"]);
-        assert_eq!(one.shape("App"), argument.shape("App"));
-        assert_ne!(one.shape("App"), order.shape("App"));
+        assert_eq!(shape(&one, "App"), shape(&argument, "App"));
+        assert_ne!(shape(&one, "App"), shape(&order, "App"));
     }
 
     #[test]
@@ -545,6 +593,28 @@ mod tests {
         let foreign = outline("import one as r; extern \"C\" { fn f(value: i32); }");
         assert_eq!(one.changes(&import), ["the imports"]);
         assert_eq!(one.changes(&foreign), ["f"]);
+    }
+
+    #[test]
+    fn what_an_implementation_is_for_is_compared() {
+        let source = |of: &str| {
+            outline(&format!(
+                "trait A {{ fn f(self) {{}} }} trait B {{ fn f(self) {{}} }} type P {{}} impl {of} for P {{}}"
+            ))
+        };
+        assert_eq!(source("A").changes(&source("B")), ["impl B for P"]);
+    }
+
+    #[test]
+    fn a_word_of_the_syntax_tree_is_not_a_name() {
+        let source = |field: &str| {
+            outline(&format!(
+                "type Named {{ n: {field}; }} fn f(p: i64) -> i64 {{ p }}"
+            ))
+        };
+        let (one, two) = (source("i64"), source("i32"));
+        let body = one.bodies_of("f")[0];
+        assert!(!one.differs(&two, body, body));
     }
 
     #[test]

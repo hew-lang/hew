@@ -1231,6 +1231,7 @@ fn refuse_dynamic_runtime(target: &TargetSpec) -> Result<(), String> {
 /// Link a patch for a program that `hew live` runs: a shared module whose own
 /// definitions bind to itself and whose runtime is the one the program loaded.
 /// Code from native packages stays in the program, which exports it.
+#[cfg(unix)]
 pub(crate) fn link_reload_patch(
     object: &Path,
     output: &Path,
@@ -1279,6 +1280,7 @@ pub(crate) fn link_reload_patch(
 }
 
 /// The flag that lets patches of a program use its native packages' code.
+#[cfg(unix)]
 pub(crate) fn export_program_symbols(target: &TargetSpec) -> &'static str {
     if target.os() == TargetOs::Darwin {
         "-Wl,-export_dynamic"

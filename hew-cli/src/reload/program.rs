@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use hew_cabi::reload::RELOAD_CONTROL_ENV;
-use hew_codegen_rs::physical::{reload_slots, ExecutableOptions, ReloadPlan};
+use hew_codegen_rs::physical::{metadata_schemas, reload_slots, ExecutableOptions, ReloadPlan};
 use notify::{RecursiveMode, Watcher};
 
 use super::change::{Change, History, Replacement, Version};
@@ -23,6 +23,9 @@ const SETTLE: Duration = Duration::from_millis(50);
 
 /// How long the program has to start or to load a patch.
 const REPLY_LIMIT: Duration = Duration::from_secs(10);
+
+/// After how many changes without effect a file no longer causes a compile.
+const IDLE_CHANGES: u32 = 3;
 
 pub(crate) fn run(args: &LiveArgs) {
     let selection = crate::members::MemberArgs {
@@ -64,6 +67,8 @@ struct Compiler {
     package: Option<PathBuf>,
     /// This package and those beside it that generate sources.
     generators: BTreeSet<PathBuf>,
+    /// Files a generator may read without its manifest saying so.
+    undeclared: BTreeSet<PathBuf>,
     /// Every file the last compile read or looked for, and what the native
     /// code of the program was built from.
     files: BTreeSet<PathBuf>,
@@ -74,17 +79,39 @@ struct Compiler {
 /// The native code linked into the program, which a patch cannot replace.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Native {
-    packages: Vec<PathBuf>,
-    /// Digests of the manifests and sources it was built from.
+    /// The packages it is from, each with its `[native]` section.
+    packages: Vec<(PathBuf, String)>,
+    /// Digests of the files it was built from.
     files: BTreeMap<PathBuf, Option<u64>>,
 }
 
 impl Native {
-    fn packages(inputs: &crate::native_link::ProgramInputs) -> Vec<PathBuf> {
+    fn packages(inputs: &crate::native_link::ProgramInputs) -> Vec<(PathBuf, String)> {
         inputs
             .native_packages()
-            .map(|(root, _)| root.to_path_buf())
+            .map(|(root, manifest)| (root.to_path_buf(), format!("{:?}", manifest.native)))
             .collect()
+    }
+
+    /// The files that may be at fault when the native code of `inputs` does
+    /// not build.
+    fn sources(inputs: &crate::native_link::ProgramInputs) -> BTreeSet<PathBuf> {
+        const EXTENSIONS: [&str; 16] = [
+            "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "inc", "m", "mm", "s", "S", "asm",
+            "rs", "toml",
+        ];
+        let mut sources = BTreeSet::new();
+        for (root, manifest) in inputs.native_packages() {
+            let declared = manifest.native.iter().flat_map(|native| &native.sources);
+            sources.extend(declared.map(|source| watched_path(&root.join(source))));
+            let files = hew_pkg::generate::package_files(root, &[]).unwrap_or_default();
+            sources.extend(files.into_iter().filter(|file| {
+                file.extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| EXTENSIONS.contains(&extension))
+            }));
+        }
+        sources
     }
 
     fn changed(&self, inputs: &crate::native_link::ProgramInputs) -> bool {
@@ -124,16 +151,32 @@ struct Lowered {
 }
 
 impl Compiler {
-    fn lower(&mut self, history: Option<&History>) -> Result<Lowered, DiagChannel> {
+    fn lower(
+        &mut self,
+        common: &crate::args::CommonBuildArgs,
+        history: Option<&History>,
+    ) -> Result<Lowered, DiagChannel> {
         let before = std::mem::take(&mut self.files);
         self.read_at = std::time::SystemTime::now();
         if let Some(package) = &self.package {
             let (prepared, generators) = crate::generate::refresh(package);
             self.generators = generators;
-            self.files.extend(crate::generate::inputs(&self.generators));
+            let inputs = crate::generate::inputs(&self.generators);
+            self.files.extend(inputs.declared);
+            self.undeclared = inputs.undeclared;
             if let Err(error) = prepared {
                 self.files.extend(before);
                 return Err(failure::report_channel(&command_failure(error)));
+            }
+        }
+        let overlays = common.source_overlay.iter();
+        self.files
+            .extend(overlays.map(|overlay| watched_path(&overlay.input)));
+        match common.overlaid_documents() {
+            Ok(documents) => self.options.documents = documents,
+            Err(error) => {
+                self.files.extend(before);
+                return Err(failure::report_channel(&Failure::new(Kind::File, error)));
             }
         }
         self.options.handler_order = history.map(History::handler_order).unwrap_or_default();
@@ -175,10 +218,15 @@ impl Compiler {
         outline.files = read;
         let slots = reload_slots(&physical)
             .map_err(|error| failure::report_channel(&command_failure(error)))?;
+        let metadata = metadata_schemas(&physical);
         Ok(Lowered {
             physical,
             inputs,
-            version: Version { outline, slots },
+            version: Version {
+                outline,
+                slots,
+                metadata,
+            },
         })
     }
 
@@ -236,11 +284,14 @@ impl Compiler {
             &self.options.link,
         )
         .map_err(|error| failure::report_channel(&error))?;
-        let files = packages
+        let files = native
+            .dependencies
             .iter()
-            .map(|package| package.join(hew_pkg::project::MANIFEST_FILE))
-            .chain(native.dependencies)
-            .map(|path| (watched_path(&path), digest(&path)))
+            .filter(|path| {
+                path.file_name()
+                    .is_none_or(|name| name != hew_pkg::project::MANIFEST_FILE)
+            })
+            .map(|path| (watched_path(path), digest(path)))
             .collect();
         Ok(Native { packages, files })
     }
@@ -318,6 +369,9 @@ struct Session<'a> {
     args: &'a LiveArgs,
     compiler: Compiler,
     directory: crate::run_temp::RunTempDir,
+    /// Where the programs' sockets are, when the names in `directory` are too
+    /// long for one.
+    sockets: Option<crate::run_temp::RunTempDir>,
     /// Programs and patches built so far, which names their directories. A
     /// loaded file is never written again.
     builds: u32,
@@ -332,6 +386,11 @@ struct Session<'a> {
     /// Whether a file changed after a compile read it and before its directory
     /// was watched.
     missed: bool,
+    /// The undeclared generator files that changed since the last compile.
+    suspects: BTreeSet<PathBuf>,
+    /// How many of their latest changes in a row made no difference. The
+    /// program itself may keep writing to such a file.
+    idle: BTreeMap<PathBuf, u32>,
     keys: mpsc::Receiver<String>,
     signals: crate::signal::RunSignals,
 }
@@ -345,7 +404,7 @@ impl<'a> Session<'a> {
                 runtime: link::RuntimeLink::Dynamic,
                 ..link::LinkOptions::default()
             },
-            ..args.common.base_compile_options()
+            ..args.common.options_before_overlays()
         };
         link::validate_link_options(&target, &options.link)
             .map_err(|error| Failure::new(Kind::Usage, error))?;
@@ -353,6 +412,15 @@ impl<'a> Session<'a> {
         let directory = crate::run_temp::create("live").map_err(|error| {
             Failure::new(Kind::File, format!("cannot create temp dir: {error}"))
         })?;
+        // The address of a socket holds about 100 bytes of path.
+        let sockets = if directory.path().as_os_str().len() > 80 {
+            let short = crate::run_temp::create_in(Path::new("/tmp"), "live");
+            Some(short.map_err(|error| {
+                Failure::new(Kind::File, format!("cannot create temp dir: {error}"))
+            })?)
+        } else {
+            None
+        };
         let (sender, events) = mpsc::channel();
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             if let Ok(event) = event {
@@ -375,10 +443,12 @@ impl<'a> Session<'a> {
                     .unwrap_or(hew_codegen_rs::OptLevel::O2),
                 package,
                 generators: BTreeSet::new(),
+                undeclared: BTreeSet::new(),
                 files,
                 read_at: std::time::SystemTime::now(),
             },
             directory,
+            sockets,
             builds: 0,
             running: None,
             behind: false,
@@ -387,6 +457,8 @@ impl<'a> Session<'a> {
             watched: BTreeSet::new(),
             watched_tree: None,
             missed: false,
+            suspects: BTreeSet::new(),
+            idle: BTreeMap::new(),
             keys,
             signals,
         })
@@ -451,7 +523,16 @@ impl<'a> Session<'a> {
         // A directory that is gone takes its watch with it.
         self.watched
             .retain(|directory| directory.is_dir() && !event.paths.contains(directory));
-        crate::watch::relevant_change(event, false).is_some()
+        let undeclared: Vec<_> = event
+            .paths
+            .iter()
+            .filter(|path| self.is_suspect(path))
+            .cloned()
+            .collect();
+        self.suspects.extend(undeclared.iter().cloned());
+        let roots: Vec<_> = self.watched_tree.iter().cloned().collect();
+        crate::watch::relevant_change(event, &roots, false).is_some()
+            || !undeclared.is_empty()
             || event.paths.iter().any(|path| {
                 self.compiler
                     .files
@@ -465,8 +546,19 @@ impl<'a> Session<'a> {
                 )
                 && {
                     let inputs = crate::generate::inputs(&self.compiler.generators);
-                    event.paths.iter().any(|path| inputs.contains(path))
+                    event.paths.iter().any(|path| {
+                        inputs.declared.contains(path)
+                            || (inputs.undeclared.contains(path)
+                                && !self.compiler.undeclared.contains(path))
+                    })
                 })
+    }
+
+    /// Whether a change to `path`, which a generator may read without its
+    /// manifest saying so, is worth a compile.
+    fn is_suspect(&self, path: &Path) -> bool {
+        self.compiler.undeclared.contains(path)
+            && self.idle.get(path).is_none_or(|idle| *idle < IDLE_CHANGES)
     }
 
     /// Watch the package, where a missing module may appear, and the directory
@@ -493,6 +585,7 @@ impl<'a> Session<'a> {
             .compiler
             .files
             .iter()
+            .chain(&self.compiler.undeclared)
             .filter_map(|file| file.ancestors().skip(1).find(|path| path.is_dir()))
             .collect();
         for directory in directories {
@@ -525,14 +618,26 @@ impl<'a> Session<'a> {
     /// now. A program that does not build replaces nothing.
     fn start(&mut self) -> Result<(), Failure> {
         let started = Instant::now();
-        let lowered = self.compiler.lower(None);
+        self.suspects.clear();
+        let building = self.building();
+        let lowered = self.compiler.lower(&self.args.common, None);
         self.watch();
         let directory = self.build_directory()?;
         let executable = directory.join(crate::run_temp::program_stem(&self.compiler.input));
-        let built = lowered.and_then(|lowered| {
-            let native = self.compiler.program(&lowered, &executable)?;
-            Ok((lowered.version, native))
-        });
+        let built =
+            lowered.and_then(
+                |lowered| match self.compiler.program(&lowered, &executable) {
+                    Ok(native) => Ok((lowered.version, native)),
+                    Err(error) => {
+                        self.compiler.files.extend(Native::sources(&lowered.inputs));
+                        Err(error)
+                    }
+                },
+            );
+        drop(building);
+        if crate::signal::pending_terminations().is_some() {
+            return Ok(());
+        }
         let Ok((version, native)) = built else {
             if self.running.is_some() {
                 self.behind = true;
@@ -540,12 +645,14 @@ impl<'a> Session<'a> {
             } else {
                 say("waiting for a change that compiles.");
             }
+            self.watch();
             return Ok(());
         };
         self.running = None;
         // Each program has its own socket, which goes away once it is used.
         // Copies the program starts of itself inherit the name.
-        let socket = self.directory.path().join(format!("c{}", self.builds));
+        let sockets = self.sockets.as_ref().unwrap_or(&self.directory);
+        let socket = sockets.path().join(format!("c{}", self.builds));
         let listener = UnixListener::bind(&socket)
             .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
             .map_err(|error| {
@@ -580,6 +687,20 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    /// Act on Ctrl-C while the caller compiles, until the result is dropped.
+    fn building(&self) -> Building {
+        let program = self.running.as_ref().map(|running| running.child.id());
+        Building::start(self.directories(), program)
+    }
+
+    fn directories(&self) -> Vec<PathBuf> {
+        [Some(&self.directory), self.sockets.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|directory| directory.path().to_path_buf())
+            .collect()
+    }
+
     fn build_directory(&mut self) -> Result<PathBuf, Failure> {
         self.builds += 1;
         let directory = self.directory.path().join(self.builds.to_string());
@@ -591,10 +712,19 @@ impl<'a> Session<'a> {
     fn update(&mut self) -> Result<(), Failure> {
         let started = Instant::now();
         let directory = self.build_directory()?;
+        let suspects = std::mem::take(&mut self.suspects);
+        let building = self.building();
         let Some(running) = &mut self.running else {
             return Ok(());
         };
-        let Ok(lowered) = self.compiler.lower(Some(&running.history)) else {
+        let lowered = self
+            .compiler
+            .lower(&self.args.common, Some(&running.history));
+        drop(building);
+        if crate::signal::pending_terminations().is_some() {
+            return Ok(());
+        }
+        let Ok(lowered) = lowered else {
             self.behind = true;
             say("not applied. The program keeps running its last version.");
             self.watch();
@@ -607,6 +737,9 @@ impl<'a> Session<'a> {
         };
         match change {
             Change::Nothing => {
+                for path in suspects {
+                    *self.idle.entry(path).or_default() += 1;
+                }
                 if std::mem::take(&mut self.behind) {
                     say("the source matches the running program again.");
                 }
@@ -623,48 +756,81 @@ impl<'a> Session<'a> {
                      Type r and Enter to restart it with fresh state."
                 ));
             }
+            Change::Replace(replacement)
+                if self.args.restart && !replacement.waiting.is_empty() =>
+            {
+                say(&format!(
+                    "restarting to pick up {}.",
+                    join(&replacement.waiting)
+                ));
+                return self.start();
+            }
             Change::Replace(replacement) => {
-                let generation = running.history.generation();
-                let plan = ReloadPlan {
-                    generation,
-                    redirects: replacement.redirects.clone(),
-                };
-                let path = directory.join("change");
-                let native = !running.native.packages.is_empty();
-                let loaded = match self.compiler.patch(&lowered, &path, &plan, native) {
-                    Ok(()) => running.load(&path),
-                    Err(_) => Err("the change could not be built".to_owned()),
-                };
-                match loaded {
-                    Ok(actors) => {
-                        running.history.push(lowered.version);
-                        self.behind = false;
-                        say(&report(&replacement, actors, started));
-                    }
-                    Err(error) if self.args.restart => {
-                        say(&format!("restarting, because {error}."));
-                        return self.start();
-                    }
-                    Err(error) => {
-                        if let Some(status) = running.ended()? {
-                            self.running = None;
-                            say(&format!(
-                                "the program ended ({status}) before it took the change."
-                            ));
-                            return self.start();
-                        }
-                        self.behind = true;
-                        let state = if running.control.is_some() {
-                            " The program keeps running its last version."
-                        } else {
-                            ""
-                        };
-                        say(&format!(
-                            "not applied: {error}.{state} \
-                             Type r and Enter to restart it with fresh state."
-                        ));
-                    }
+                for path in suspects {
+                    self.idle.remove(&path);
                 }
+                return self.apply(lowered, &replacement, &directory.join("change"), started);
+            }
+        }
+        self.watch();
+        Ok(())
+    }
+
+    /// Build the change that `replacement` describes at `path` and have the
+    /// running program load it.
+    fn apply(
+        &mut self,
+        lowered: Lowered,
+        replacement: &Replacement,
+        path: &Path,
+        started: Instant,
+    ) -> Result<(), Failure> {
+        let building = self.building();
+        let Some(running) = &mut self.running else {
+            return Ok(());
+        };
+        let plan = ReloadPlan {
+            generation: running.history.generation(),
+            redirects: replacement.redirects.clone(),
+        };
+        let native = !running.native.packages.is_empty();
+        let built = self.compiler.patch(&lowered, path, &plan, native);
+        drop(building);
+        if crate::signal::pending_terminations().is_some() {
+            return Ok(());
+        }
+        let loaded = match built {
+            Ok(()) => running.load(path),
+            Err(_) => Err("the change could not be built".to_owned()),
+        };
+        match loaded {
+            Ok(actors) => {
+                running.history.push(lowered.version);
+                self.behind = false;
+                say(&report(replacement, actors, started));
+            }
+            Err(error) if self.args.restart => {
+                say(&format!("restarting, because {error}."));
+                return self.start();
+            }
+            Err(error) => {
+                if let Some(status) = running.ended()? {
+                    self.running = None;
+                    say(&format!(
+                        "the program ended ({status}) before it took the change."
+                    ));
+                    return self.start();
+                }
+                self.behind = true;
+                let state = if running.control.is_some() {
+                    " The program keeps running its last version."
+                } else {
+                    ""
+                };
+                say(&format!(
+                    "not applied: {error}.{state} \
+                     Type r and Enter to restart it with fresh state."
+                ));
             }
         }
         self.watch();
@@ -708,6 +874,54 @@ impl<'a> Session<'a> {
                 running.child.signal(libc::SIGQUIT);
             }
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Watches for termination requests while a compile keeps the session busy.
+struct Building {
+    /// Dropping the sender ends the watch.
+    watch: Option<(mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
+}
+
+impl Building {
+    /// Without a `program`, a request ends the command at once, as nothing has
+    /// to shut down. With one, the session passes the first request on once
+    /// the compile is over, and a second ends both.
+    fn start(directories: Vec<PathBuf>, program: Option<u32>) -> Self {
+        let (busy, over) = mpsc::channel::<()>();
+        let watch = std::thread::spawn(move || {
+            let patience = usize::from(program.is_some());
+            while over.recv_timeout(Duration::from_millis(20))
+                == Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                let Some((_, signal)) =
+                    crate::signal::pending_terminations().filter(|(count, _)| *count > patience)
+                else {
+                    continue;
+                };
+                if let Some(program) = program {
+                    // SAFETY: the session reaps the program only after the
+                    // compile, so this still names its process group.
+                    unsafe { libc::killpg(program.cast_signed(), libc::SIGKILL) };
+                }
+                for directory in &directories {
+                    let _ = std::fs::remove_dir_all(directory);
+                }
+                crate::process::end_immediately(ProgramEnd::Signalled(signal));
+            }
+        });
+        Self {
+            watch: Some((busy, watch)),
+        }
+    }
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        if let Some((busy, watch)) = self.watch.take() {
+            drop(busy);
+            let _ = watch.join();
         }
     }
 }

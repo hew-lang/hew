@@ -716,7 +716,17 @@ pub unsafe extern "C" fn hew_vec_join_str(
     // SAFETY: `v` is a live string `HewVec` and `sep` is null or a live managed handle.
     unsafe {
         let parts = crate::vec::vec_as_str_slice(v);
-        string_join(parts, sep)
+        let joined = string_join(parts, sep);
+        // One part joins to itself when its storage can be shared.
+        if let [only] = parts {
+            if !joined.is_null()
+                && joined.cast_const() == *only
+                && !hew_cabi::string::string_is_immortal(joined)
+            {
+                crate::observe::record_string_retain();
+            }
+        }
+        joined
     }
 }
 

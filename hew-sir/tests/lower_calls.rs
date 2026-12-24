@@ -1057,3 +1057,41 @@ fn moved_resource_cleanup_has_no_fault_dispatch() {
         .iter()
         .all(|block| !matches!(block.terminator, SemTerminator::CleanupDispatch { .. })));
 }
+
+/// A generic match that turns out to need its scrutinee again lowers the body
+/// a second time. Facts recorded against operation ids must describe the
+/// lowering that was kept.
+#[test]
+fn a_body_lowered_again_keeps_no_facts_of_the_first_attempt() {
+    let module = lower_source(
+        "enum Slot<T> { Full(T, T); Half(T); Empty; }
+        fn apply(work: fn() -> i64) -> i64 { work() }
+        fn body<T>(consume slot: Slot<T>, consume other: T) -> (T, Slot<T>) {
+            let kept = match slot { .Full(a, _) => a, .Half(a) => a, .Empty => other };
+            var n = apply(|| { sleep(1ms); 1 });
+            n += apply(|| 1);
+            n += apply(|| 1);
+            println(n);
+            (kept, slot)
+        }
+        fn main() { let (kept, _) = body(.Full([1], [2]), [3]); println(kept.len()); }",
+    )
+    .module;
+    let body = module
+        .functions
+        .iter()
+        .find(|function| function.name.contains("body"))
+        .expect("the generic body");
+    let facts: Vec<_> = module
+        .nonwaiting_applications
+        .iter()
+        .filter(|(caller, ..)| *caller == body.callable)
+        .collect();
+    assert_eq!(facts.len(), 2, "{facts:?}");
+    for (_, operation, target) in facts {
+        assert!(body.blocks.iter().any(|block| matches!(
+            &block.terminator,
+            SemTerminator::Call { id, callee, .. } if id == operation && callee == target
+        )));
+    }
+}

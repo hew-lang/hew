@@ -1273,13 +1273,13 @@ impl<'a> InstanceService<'a> {
             .lower(input.source);
             // A loop header that a back edge widened is lowered again from
             // the joined state; the seat lattice is finite, so this settles.
-            if std::mem::take(&mut self.loop_header_widened) {
-                continue;
+            if !std::mem::take(&mut self.loop_header_widened) {
+                let function = result?;
+                if !self.loan_copied_matches(&function) {
+                    return Ok(function);
+                }
             }
-            let function = result?;
-            if !self.loan_copied_matches(&function) {
-                return Ok(function);
-            }
+            self.callable_facts.discard_body(callable);
         }
     }
 

@@ -13,8 +13,9 @@ use hew_runtime::{
         hew_string_append, hew_string_append_bool_checked, hew_string_append_f64_checked,
         hew_string_append_i64_checked, hew_string_append_literal_checked,
         hew_string_append_u64_checked, hew_string_clone, hew_string_concat, hew_string_drop,
-        hew_string_push, hew_string_push_checked, hew_string_trim,
+        hew_string_push, hew_string_push_checked, hew_string_trim, hew_vec_join_str,
     },
+    vec::{hew_vec_free, hew_vec_new_str, hew_vec_push_str},
 };
 
 fn copied_total() -> u64 {
@@ -44,6 +45,18 @@ unsafe fn assert_sharing_counts_retains(text: *const HewString) {
         hew_string_drop(trimmed);
     }
     assert_eq!(retains_total() - before, 2);
+
+    // SAFETY: the vector is owned here and the joined copy is released once.
+    unsafe {
+        let mut parts = hew_vec_new_str();
+        hew_vec_push_str(&raw mut parts, text);
+        let before = retains_total();
+        let joined = hew_vec_join_str(parts, ptr::null());
+        assert_eq!(joined.cast_const(), text);
+        assert_eq!(retains_total() - before, 1, "a lone part joins to itself");
+        hew_string_drop(joined);
+        hew_vec_free(parts);
+    }
 }
 
 #[test]

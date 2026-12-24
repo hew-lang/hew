@@ -165,7 +165,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   `move || match held { .Some(conn) => conn.fd, .None => 0 }`. A second call
   previously compiled if the arm only read the payload, and is now
   `E_OWN_USE_AFTER_MOVE`. To call the closure again, pass `held` to a function
-  that borrows it. An arm of `.Some(_)` does not take it.
+  that borrows it. An arm of `.Some(_)` does not take it. The same arm over a
+  captured `Option<T>` in a generic function follows the next entry.
 - A closure that takes a captured value of a generic type `T` and can run again
   needs a copy of it for each call. A generic function with such a closure is
   refused where it is instantiated with a type that has no copy

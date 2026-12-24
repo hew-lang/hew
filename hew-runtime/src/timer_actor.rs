@@ -191,7 +191,7 @@ impl OneShot {
             // SAFETY: this exact incarnation remains pinned through the
             // cooperative fault handoff; no callback touches its frame.
             unsafe {
-                crate::actor::hew_actor_trap(
+                crate::actor::trap_live_actor(
                     pin.as_ptr(),
                     crate::internal::types::HEW_TRAP_ACTOR_TIMER_OVERDUE,
                 );

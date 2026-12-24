@@ -157,7 +157,7 @@ impl ValueOwner {
         let _ = crate::lifetime::live_actors::with_live_incarnation(identity, |pin| {
             // SAFETY: the exact-incarnation pin outlives the external trap request.
             unsafe {
-                crate::actor::hew_actor_trap(
+                crate::actor::trap_live_actor(
                     pin.as_ptr(),
                     crate::internal::types::HEW_TRAP_HEAP_EXCEEDED,
                 );

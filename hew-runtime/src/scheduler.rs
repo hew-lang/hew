@@ -4580,6 +4580,13 @@ mod tests {
                 Some(2),
                 "the test needs exactly one worker besides the blocked one"
             );
+            // Publish the stubs as a spawn does, so held-pointer sends pin them.
+            for actor in WOKEN.iter().chain(&HANDOFF).chain([&BLOCKER]) {
+                // SAFETY: each stub is fully initialized and not yet tracked.
+                assert!(unsafe {
+                    crate::lifetime::live_actors::track_test_actor(actor.load(Ordering::Acquire))
+                });
+            }
             send(&BLOCKER);
             let blocker_running = wait_for(GUARD, |progress| progress.blocker_worker.is_some());
             // The blocked worker cannot run the handoff, so the other one does.
@@ -4593,6 +4600,12 @@ mod tests {
                 .lock_or_recover()
                 .take()
                 .expect("progress recorded");
+            // Untrack before cleanup, which would otherwise free the stubs.
+            for actor in WOKEN.iter().chain(&HANDOFF).chain([&BLOCKER]) {
+                assert!(crate::lifetime::live_actors::untrack_actor(
+                    actor.load(Ordering::Acquire)
+                ));
+            }
             drop(scheduler);
             for actor in WOKEN.iter().chain(&HANDOFF).chain([&BLOCKER]) {
                 actor.store(ptr::null_mut(), Ordering::Release);
@@ -5835,7 +5848,7 @@ mod tests {
         let actor = unsafe { (*ctx).actor };
         // SAFETY: `actor` is the live actor owning this activation.
         unsafe {
-            crate::actor::hew_actor_trap(actor, 1);
+            crate::actor::trap_live_actor(actor, 1);
             let a = &*actor;
             MID_DISPATCH_ACTIVE.store(a.dispatch_active.load(Ordering::Acquire), Ordering::SeqCst);
             MID_DISPATCH_STATE.store(a.actor_state.load(Ordering::Acquire), Ordering::SeqCst);

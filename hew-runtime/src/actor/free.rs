@@ -926,28 +926,13 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
     #[cfg(all(test, not(target_arch = "wasm32")))]
     run_registration_retirement_hook(&FREE_POST_RETIRE_REGISTRATION_HOOK, a.id);
 
-    // No new pins can be taken after untracking; drain those taken before it.
-    // LIVE_ACTORS is not held, so pinned senders can re-acquire it. The pin
-    // drain gets its own deadline, since the quiescence wait may have used
-    // most of `deadline`.
-    let drain_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        if lifetime_quiescent(a) {
-            break;
-        }
-        if std::time::Instant::now() >= drain_deadline {
-            // An outstanding pin may still insert a relationship, so no final
-            // scrub is safe on this fail-closed allocation leak.
-            crate::set_last_error(
-                "hew_actor_free: lifetime pins or dispatch ownership did not drain after timeout",
-            );
-            return -2;
-        }
-        if crate::driver::active() {
-            crate::driver::step();
-        } else {
-            std::thread::yield_now();
-        }
+    if !drain_lifetime_refs_after_untrack(a) {
+        // An outstanding pin may still insert a relationship, so no final
+        // scrub is safe on this fail-closed allocation leak.
+        crate::set_last_error(
+            "hew_actor_free: lifetime pins or dispatch ownership did not drain after timeout",
+        );
+        return -2;
     }
 
     // Actor retirement prevents new pins; the drain above waited out every
@@ -956,10 +941,37 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
     // SAFETY: actor is untracked, allocated, and has no remaining pins.
     unsafe { scrub_actor_relationships_after_pin_drain(actor) };
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    run_free_progress_hook(a.id, FreeProgress::Finalizing);
+
     // SAFETY: actor is quiescent (re-verified after detach), no longer tracked,
     // all send pins drained, and not being dispatched.
     unsafe { finalize_quiescent_actor_cleanup(actor, state) };
     0
+}
+
+/// Wait for the lifetime references taken before `a` was untracked: by-id and
+/// held-pointer pins, queue entries and a finishing activation. No new one can
+/// be taken. No registry lock is held, so pinned senders can take one. The
+/// wait has its own deadline, since the quiescence wait may have used most of
+/// the free's; false when it passes.
+fn drain_lifetime_refs_after_untrack(a: &HewActor) -> bool {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    if !lifetime_quiescent(a) {
+        run_free_progress_hook(a.id, FreeProgress::WaitingForReferences);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !lifetime_quiescent(a) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        if crate::driver::active() {
+            crate::driver::step();
+        } else {
+            std::thread::yield_now();
+        }
+    }
+    true
 }
 
 mod drain {
@@ -1485,13 +1497,19 @@ pub(crate) fn actor_send_is_terminal(a: &HewActor) -> bool {
     state == HewActorState::Crashed as i32 || state == HewActorState::Stopped as i32
 }
 
+/// Send from a held actor pointer (fire-and-forget).
+///
+/// # Safety
+///
+/// `actor` must be null or point to a live actor on entry; see
+/// [`actor_send_result_internal_reply`].
 pub(crate) unsafe fn actor_send_result_internal(
     actor: *mut HewActor,
     msg_type: i32,
     data: *mut c_void,
     size: usize,
 ) -> i32 {
-    // SAFETY: Caller guarantees `actor` is valid.
+    // SAFETY: forwarded from this function's contract.
     unsafe {
         actor_send_result_internal_reply(
             actor,
@@ -1504,8 +1522,19 @@ pub(crate) unsafe fn actor_send_result_internal(
     }
 }
 
-/// Like [`actor_send_result_internal`] but with an explicit reply channel
-/// that is set on the message node (for the ask pattern).
+/// Send through a held actor pointer, with an optional reply channel set on
+/// the message node (for the ask pattern).
+///
+/// The pointer is only guaranteed live on entry. Once a node is linked the
+/// actor can run it, end and be freed by its owner while this sender is still
+/// inside the mailbox call or its wake, so the send first pins the actor
+/// through its identity and runs under that pin ([`actor_send_pinned_reply`]).
+/// An actor that is no longer tracked under its id refuses as stopped.
+///
+/// # Safety
+///
+/// `actor` must be null or point to a live actor on entry. `data` must cover
+/// `size` readable bytes, and a non-null `reply_channel` must be live.
 pub(crate) unsafe fn actor_send_result_internal_reply(
     actor: *mut HewActor,
     msg_type: i32,
@@ -1515,8 +1544,63 @@ pub(crate) unsafe fn actor_send_result_internal_reply(
     caller: crate::actor_caller::HewCallerStamp,
 ) -> i32 {
     cabi_guard!(actor.is_null(), HewError::ErrActorStopped as i32);
-    // SAFETY: Caller guarantees `actor` is valid.
-    let a = unsafe { &*actor };
+    // A foreign actor is tracked by its own runtime, never this one's, so the
+    // routing check runs on the entry pointer before the pin.
+    // SAFETY: the caller guarantees `actor` is live on entry.
+    if !actor_runtime_matches(unsafe { &*actor }) {
+        return HewError::ErrForeignRuntime as i32;
+    }
+    // SAFETY: as above.
+    let Some(pin) = (unsafe { live_actors::pin_held_actor(actor) }) else {
+        return HewError::ErrActorStopped as i32;
+    };
+    // SAFETY: `pin` keeps the actor live; the rest is this function's contract.
+    unsafe { actor_send_pinned_reply(&pin, msg_type, data, size, reply_channel, caller) }
+}
+
+/// Fire-and-forget form of [`actor_send_pinned_reply`].
+///
+/// # Safety
+///
+/// `data` must cover `size` readable bytes, or be null when `size` is 0.
+pub(crate) unsafe fn actor_send_pinned(
+    pin: &live_actors::ActorPin,
+    msg_type: i32,
+    data: *mut c_void,
+    size: usize,
+) -> i32 {
+    // SAFETY: forwarded from this function's contract.
+    unsafe {
+        actor_send_pinned_reply(
+            pin,
+            msg_type,
+            data,
+            size,
+            ptr::null_mut(),
+            crate::actor_caller::local_sender(),
+        )
+    }
+}
+
+/// The one native send core. `pin` holds a lifetime reference across the
+/// enqueue and the wake, so the actor's reaction to this message (a crash and
+/// its supervisor's free included) cannot free it under the sender: a free
+/// untracks first and then waits for every reference to drain.
+///
+/// # Safety
+///
+/// `data` must cover `size` readable bytes, or be null when `size` is 0, and
+/// a non-null `reply_channel` must be live.
+pub(crate) unsafe fn actor_send_pinned_reply(
+    pin: &live_actors::ActorPin,
+    msg_type: i32,
+    data: *mut c_void,
+    size: usize,
+    reply_channel: *mut c_void,
+    caller: crate::actor_caller::HewCallerStamp,
+) -> i32 {
+    let actor = pin.as_ptr();
+    let a = pin.actor();
 
     // Fail closed if this actor belongs to a different runtime than the caller
     // (the single routing authority for held-pointer send/ask/by-id; by-id and
@@ -1551,13 +1635,13 @@ pub(crate) unsafe fn actor_send_result_internal_reply(
         // language sends can distinguish delivery from declared loss. A
         // DropNew outcome queued nothing and therefore must not wake the
         // actor; DropOld and Coalesce did leave runnable work behind.
-        // SAFETY: Mailbox is valid for the actor's lifetime; data/size from caller.
+        // SAFETY: the pin keeps the mailbox live; data/size from caller.
         return match unsafe {
             mailbox::hew_mailbox_send_fire_and_forget(mb, msg_type, data, size, caller)
         } {
             mailbox::SendOutcome::Enqueued => {
-                // SAFETY: `actor`/`a` valid; a node actually reached the
-                // queue, so the actor may be scheduled to run.
+                // SAFETY: the pin keeps `actor` live through the wake; a node
+                // actually reached the queue, so the actor may be scheduled.
                 unsafe { schedule_actor_after_enqueue(actor, a, msg_type) };
                 HewError::Ok as i32
             }
@@ -1585,7 +1669,7 @@ pub(crate) unsafe fn actor_send_result_internal_reply(
     // Ask (reply channel attached): every overflow outcome, including a
     // policy-drop, must stay caller-visible — a silently dropped ask would
     // leave the caller waiting forever for a reply that will never arrive.
-    // SAFETY: Mailbox is valid for the actor's lifetime; reply_channel is non-null and valid.
+    // SAFETY: the pin keeps the mailbox live; reply_channel is non-null and valid.
     // Suspending asks must not park a scheduler worker while waiting for
     // bounded `Block` capacity. A pending ask stays suspended on its reply
     // channel; mailbox admission transfers its queued node to the actor FIFO.
@@ -1603,8 +1687,8 @@ pub(crate) unsafe fn actor_send_result_internal_reply(
         return result;
     }
 
-    // SAFETY: `actor`/`a` valid; the message is enqueued so the actor
-    // may be scheduled to run.
+    // SAFETY: the pin keeps `actor` live through the wake; the message is
+    // enqueued so the actor may be scheduled to run.
     unsafe { schedule_actor_after_enqueue(actor, a, msg_type) };
 
     HewError::Ok as i32
@@ -1650,9 +1734,9 @@ unsafe fn reclaim_terminal_enqueue_if_unowned_inner(a: &HewActor, close_dispatch
     //
     // SAFETY: terminal state prevents a new activation from winning. A false
     // dispatch-active predicate proves no existing activation consumes the
-    // mailbox. The lock serializes other terminal helpers. By-ID callers hold a
-    // send pin through this point; held-pointer callers' public contract
-    // requires the actor allocation to remain live for the call.
+    // mailbox. The lock serializes other terminal helpers. Every producer holds
+    // a lifetime reference (a send pin, construction pin or activation) through
+    // this point.
     unsafe {
         mailbox::mailbox_reclaim_queued_terminal_if(a.mailbox.cast::<HewMailbox>(), || {
             !a.dispatch_active.load(Ordering::Acquire)
@@ -1883,11 +1967,9 @@ where
     send_result
 }
 
-/// Submit an ask with a caller-owned reply channel against an actor
-/// allocation whose liveness the CALLER pins (the owner-scoped stable-role
-/// path: `hew_supervisor_role_ask_with_channel` resolves the child slot and
-/// submits while holding the supervisor's `children_lock`, so the incarnation
-/// cannot be replaced or reclaimed across the submission).
+/// Submit an ask with a caller-owned reply channel to an actor the caller has
+/// pinned (the stable-role path: `hew_supervisor_role_ask_with_channel` pins
+/// the resolved incarnation).
 ///
 /// Channel-reference discipline is identical to
 /// [`hew_actor_ask_with_channel`]: the queued sender-side ref is retained here
@@ -1896,24 +1978,23 @@ where
 ///
 /// # Safety
 ///
-/// - `actor` must be a live `HewActor` the caller keeps live for the call.
-/// - `data` and `ch` must satisfy [`hew_actor_ask_with_channel`]'s contract.
+/// `data` and `ch` must satisfy [`hew_actor_ask_with_channel`]'s contract.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) unsafe fn ask_with_channel_pinned(
-    actor: *mut HewActor,
+    pin: &live_actors::ActorPin,
     msg_type: i32,
     data: *mut c_void,
     size: usize,
     ch: *mut c_void,
 ) -> i32 {
-    // SAFETY: the caller pins `actor`; channel/data follow this fn's contract.
+    // SAFETY: `pin` keeps the actor live; channel/data follow this fn's contract.
     unsafe {
         submit_ask_with_reply_channel(
             ch.cast(),
             AskReplyChannelFailureCleanup::KeepCreatorRef,
             |ch| {
-                actor_send_result_internal_reply(
-                    actor,
+                actor_send_pinned_reply(
+                    pin,
                     msg_type,
                     data,
                     size,
@@ -2139,8 +2220,8 @@ pub(crate) unsafe fn ask_incarnation(
                 // SAFETY: the pin keeps the allocation valid for the closure.
                 // `ch` is a live reply channel retained above. Same data/size
                 // preconditions as hew_actor_ask.
-                actor_send_result_internal_reply(
-                    pin.as_ptr(),
+                actor_send_pinned_reply(
+                    pin,
                     msg_type,
                     data,
                     size,
@@ -2219,8 +2300,8 @@ pub unsafe extern "C" fn hew_local_pid_ask_with_channel(
             ch.cast(),
             AskReplyChannelFailureCleanup::KeepCreatorRef,
             |ch| {
-                actor_send_result_internal_reply(
-                    pin.as_ptr(),
+                actor_send_pinned_reply(
+                    &pin,
                     msg_type,
                     data,
                     size,
@@ -2252,21 +2333,42 @@ pub(crate) fn notify_monitors_on_death(
 /// Trap (panic) an actor: store an error code, close the mailbox, and
 /// transition to a terminal state. If the actor has a supervisor, notify it.
 ///
+/// The trap pins the actor first: once it closes the mailbox or publishes the
+/// end, the actor's activation can finish and its owner free it while this
+/// call still reads it. An actor no longer tracked has already ended, so the
+/// trap does nothing.
+///
 /// # Safety
 ///
-/// `actor` must be a valid pointer returned by a spawn function.
+/// `actor` must be null or a live actor pointer on entry.
 pub unsafe extern "C" fn hew_actor_trap(actor: *mut HewActor, error_code: i32) {
+    cabi_guard!(actor.is_null());
+    // SAFETY: the caller guarantees `actor` is live on entry.
+    let Some(pin) = (unsafe { live_actors::pin_held_actor(actor) }) else {
+        return;
+    };
+    // SAFETY: the pin keeps the actor live for the whole trap.
+    unsafe { trap_live_actor(pin.as_ptr(), error_code) };
+}
+
+/// [`hew_actor_trap`] for a caller that already keeps the actor live for the
+/// whole call: a pin, or the activation that owns it.
+///
+/// # Safety
+///
+/// `actor` must stay live until this call returns.
+pub(crate) unsafe fn trap_live_actor(actor: *mut HewActor, error_code: i32) {
     // A checked turn owns its coroutine frame and state borrow while running
     // or parked. Drain it before publishing a terminal crash, so a
     // supervisor cannot reclaim an incarnation with a live invocation.
     if error_code != 0 {
-        // SAFETY: the public trap contract keeps `actor` valid throughout this
-        // terminal request.
+        // SAFETY: the caller keeps `actor` live throughout this terminal
+        // request.
         if unsafe { defer_external_trap_until_checked_drain(actor, error_code) } {
             return;
         }
     }
-    // SAFETY: forwarded public contract. An external trap may race a live
+    // SAFETY: the caller keeps the actor live. An external trap may race a live
     // activation, so it drains only when no scheduler frame owns the mailbox
     // consumer. Otherwise that frame observes the terminal state and performs
     // the deferred drain before releasing `dispatch_active`.

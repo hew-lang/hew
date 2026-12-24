@@ -1265,6 +1265,26 @@ pub(crate) fn pin_actor(token: HewLocalPidId) -> Option<ActorPin> {
     current()?.lease_token(token).map(pin_leased)
 }
 
+/// Pin the actor a held pointer names, through its identity.
+///
+/// A held pointer carries no lifetime reference: its holder only knows the
+/// actor is live when the call begins. Anything the call does that lets the
+/// actor run (an enqueue, a wake, closing its mailbox) can let it end and be
+/// freed before the call returns, so such a call pins first. `None` when the
+/// actor is no longer tracked under its id, which a caller reports as stopped.
+///
+/// # Safety
+///
+/// `actor` is non-null and live on entry.
+#[inline]
+pub(crate) unsafe fn pin_held_actor(actor: *mut HewActor) -> Option<ActorPin> {
+    // SAFETY: the caller guarantees the allocation is live on entry; ids
+    // never change after publication.
+    let actor_id = unsafe { (*actor).id };
+    // A pointer whose id names another live allocation is not that actor.
+    pin_actor_by_id(actor_id).filter(|pin| pin.as_ptr() == actor)
+}
+
 /// Pin one exact incarnation.
 #[inline]
 pub(crate) fn pin_incarnation(target: ActorIncarnation) -> Option<ActorPin> {

@@ -36,7 +36,7 @@ pub type Message {
 }
 
 /// Methods available on a protobuf `Message`.
-trait MessageMethods {
+pub trait MessageMethods {
     /// Set a string field by field number.
     fn set_string(self, field_number: i64, value: string);
 

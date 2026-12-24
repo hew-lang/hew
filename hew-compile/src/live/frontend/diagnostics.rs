@@ -144,17 +144,20 @@ pub(super) fn explain(
     }
 }
 
+fn is_warning(diagnostic: &FrontendDiagnostic) -> bool {
+    match &diagnostic.kind {
+        FrontendDiagnosticKind::Parse(error) => error.severity == hew_parser::Severity::Warning,
+        FrontendDiagnosticKind::Type(error) => {
+            error.severity == hew_types::error::Severity::Warning
+        }
+        FrontendDiagnosticKind::Hir(_) | FrontendDiagnosticKind::Message(_) => false,
+    }
+}
+
 /// Drop warnings about files whose warnings an earlier input showed.
 pub(super) fn keep_new(diagnostics: &mut Vec<FrontendDiagnostic>, warned: &BTreeSet<String>) {
     diagnostics.retain(|diagnostic| {
-        let warning = match &diagnostic.kind {
-            FrontendDiagnosticKind::Parse(error) => error.severity == hew_parser::Severity::Warning,
-            FrontendDiagnosticKind::Type(error) => {
-                error.severity == hew_types::error::Severity::Warning
-            }
-            FrontendDiagnosticKind::Hir(_) | FrontendDiagnosticKind::Message(_) => false,
-        };
-        !(warning
+        !(is_warning(diagnostic)
             && diagnostic
                 .filename
                 .as_ref()
@@ -171,19 +174,37 @@ pub(super) fn remap(
 }
 
 pub(super) fn remap_all(
-    mut diagnostics: Vec<FrontendDiagnostic>,
+    diagnostics: Vec<FrontendDiagnostic>,
     views: &BTreeMap<PathBuf, SourceView>,
 ) -> Vec<FrontendDiagnostic> {
-    for original in &mut diagnostics {
-        let mut mapped = original.clone();
-        // Generated scaffolding keeps its complete diagnostic context. Never
-        // pair original source with partially translated locations.
-        if diagnostic(&mut mapped, views).is_some() {
-            *original = mapped;
-        }
-        plain(original);
-    }
-    diagnostics
+    let mapped: Vec<_> = diagnostics
+        .into_iter()
+        .map(|original| {
+            let mut mapped = original.clone();
+            // Never pair original source with partially translated locations.
+            let in_input = diagnostic(&mut mapped, views).is_some();
+            (in_input, if in_input { mapped } else { original })
+        })
+        .collect();
+    let explained = mapped
+        .iter()
+        .any(|(in_input, diagnostic)| *in_input && !is_warning(diagnostic));
+    mapped
+        .into_iter()
+        // What the input did wrong can break the code generated around it. The
+        // author sees that code only when nothing else explains the failure.
+        .filter(|(in_input, original)| {
+            let generated = original
+                .filename
+                .as_deref()
+                .is_some_and(|file| views.contains_key(Path::new(file)));
+            *in_input || !(explained && generated)
+        })
+        .map(|(_, mut diagnostic)| {
+            plain(&mut diagnostic);
+            diagnostic
+        })
+        .collect()
 }
 
 pub(super) fn lowering(

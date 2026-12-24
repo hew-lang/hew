@@ -38,8 +38,8 @@
   and `cow` for ownership at actor sends and codec calls.
 - `hew agent context` prints the project's packages, dependencies and source
   files as JSON. `hew agent mcp` serves the commands as Model Context
-  Protocol tools. `hew agent init` adds a Hew section to AGENTS.md. `hew agent
-  schema` also says what each command writes, contacts and runs.
+  Protocol tools. `hew agent init` adds a Hew section to AGENTS.md.
+  `hew agent schema` also says what each command writes, contacts and runs.
 - `hew clean` removes build output, and `hew doctor` checks that the machine
   can build, run and debug Hew programs.
 - `hew -C DIR` runs a command in another directory. `check`, `fix`, `build`
@@ -208,6 +208,9 @@
 - `hew build`, `hew run` and `hew test` optimize by default. `-g` builds for a
   debugger, without optimization, and `--opt-level 0` compiles fastest.
   `--release` still trims paths and writes to `target/release`.
+- On Windows, starting a child with a missing working directory returns
+  `ProcessError.NotFound` rather than `LaunchFailed`, matching the other
+  hosts and the `ProcessError` documentation.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

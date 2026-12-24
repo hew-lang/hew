@@ -404,6 +404,18 @@ fn spawn_child(
             }))
         }
         Err(error) => {
+            // Windows refuses a missing working directory with the code it
+            // also gives a file (ERROR_DIRECTORY); report the missing one as
+            // not found, as POSIX hosts do.
+            let error = match command.get_current_dir() {
+                Some(directory) if error.kind() == std::io::ErrorKind::NotADirectory => {
+                    match std::fs::metadata(directory) {
+                        Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => missing,
+                        _ => error,
+                    }
+                }
+                _ => error,
+            };
             crate::file_io::set_file_io_error(
                 &format!("{context}: failed to execute '{program}'"),
                 &error,

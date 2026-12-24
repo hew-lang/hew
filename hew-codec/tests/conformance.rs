@@ -800,6 +800,12 @@ fn a_typed_value_is_refused_past_the_depth_its_document_may_have() {
             hew_codec::typed::encode(&shape, format, &chain(hew_codec::MAX_DEPTH + 1)),
             Err(DecodeError::Invalid { reason, .. }) if reason == hew_codec::ENCODE_TOO_DEEP
         ));
+        // The VM leaves out the container that has no room.
+        let cut = (0..hew_codec::MAX_DEPTH).fold(Bridge::Null, |next, _| json!([[next]]));
+        assert!(matches!(
+            hew_codec::typed::encode(&shape, format, &cut),
+            Err(DecodeError::Invalid { reason, .. }) if reason == hew_codec::ENCODE_TOO_DEEP
+        ));
     }
 }
 

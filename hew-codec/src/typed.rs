@@ -35,8 +35,8 @@ fn invalid(reason: impl Into<String>) -> DecodeError {
     }
 }
 
-/// Refuse a container past the depth limit before reading its contents, which
-/// the VM leaves out.
+/// Refuse a container past the depth limit before reading its contents. The VM
+/// passes `null` for a container that is itself past it.
 fn shallow(sink: &Sink<'_>) -> Result<(), DecodeError> {
     if sink.too_deep() {
         return Err(invalid(crate::ENCODE_TOO_DEEP));
@@ -149,9 +149,13 @@ impl<'a> Walk<'a> {
             id = *child;
         }
         let array = || {
-            value
-                .as_array()
-                .ok_or_else(|| invalid("typed value is not positional"))
+            value.as_array().ok_or_else(|| {
+                invalid(if value.is_null() {
+                    crate::ENCODE_TOO_DEEP
+                } else {
+                    "typed value is not positional"
+                })
+            })
         };
         let text = || {
             value

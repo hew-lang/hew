@@ -39,8 +39,8 @@ function fields(value: VmValue): VmValue[] {
   throw new Error(`codec aggregate received ${value.kind}`);
 }
 
-// The writer refuses a container nested deeper than this before it reads the
-// contents, so the walk leaves them out rather than exhaust the host's stack.
+// The writer refuses a container nested deeper than this, which the walk passes
+// as `null` rather than exhaust the host's stack.
 const MAX_DEPTH = 127;
 
 /** `depth` counts the containers around `value`. */

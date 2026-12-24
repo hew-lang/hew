@@ -1223,3 +1223,23 @@ fn machine_commands_cover_a_package_and_its_private_machines() {
     assert_eq!(json["machines"][0]["transitions"][0]["guard"], "key == 7");
     assert!(run(&["machine", "diagram"]).contains("stateDiagram-v2"));
 }
+
+#[test]
+fn machine_diagram_without_checks_reports_a_parse_error_as_a_diagnostic() {
+    let directory = support::tempdir();
+    std::fs::write(
+        directory.path().join("broken.hew"),
+        "machine Light {\n    state On\n",
+    )
+    .unwrap();
+    let output = Command::new(hew_binary())
+        .args(["machine", "diagram", "broken.hew", "--no-check"])
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    let stderr = support::strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.starts_with("broken.hew:"), "{stderr}");
+    assert!(stderr.contains(": error"), "{stderr}");
+    assert!(!stderr.contains("ParseError"), "{stderr}");
+}

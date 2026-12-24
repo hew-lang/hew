@@ -21,13 +21,17 @@ use support::{assert_success, hew_command, require_codegen, run_bounded_command}
 
 const SMALL_N: i64 = 64;
 const LARGE_N: i64 = 256;
-// A single cold actor send and reply from `main` uses 6–9 heap allocations
-// (first use of each thread's record caches plus the payload), well below
-// N = 64 and 4N = 256, with at most ±3 variance between `main` and the worker
-// thread. `actor_request_allocations_e2e` enforces the warmed §1.3 per-ask
-// budget of 2.
-const MAX_ACTOR_SEND_ALLOCS: i64 = 16;
-const MAX_ACTOR_ALLOC_DRIFT: u64 = 3;
+/// Times the driver of rows 6 and 7 repeats each send.
+///
+/// The driver is an actor on the only worker, so it runs in a fixed order with
+/// the actor it calls and a send costs the same however busy the host is. An
+/// ask from `main` does not: its cost depends on whether the reply is ready
+/// when `main` first looks. The allocation counter covers the whole process,
+/// and first uses add to it: the first round fills the record pools, `main`
+/// waits once for the driver and the output thread makes its one buffer. Those
+/// reach fewer rounds than there are, so the smallest count over the rounds is
+/// the send's own cost.
+const ACTOR_SEND_ROUNDS: usize = 8;
 
 const OBSERVE_PREAMBLE: &str = r#"import std.observe;
 import std.os;
@@ -99,6 +103,11 @@ fn report(label: string, before: Snap, after: Snap, checksum: i64) {
 fn parse_n() -> i64 {
     let args = os.args();
     (args[1]).to_int().expect("N argument")
+}
+
+fn parse_rounds() -> i64 {
+    let args = os.args();
+    (args[2]).to_int().expect("rounds argument")
 }
 
 fn make_vec(n: i64) -> Vec<i64> {
@@ -644,11 +653,6 @@ const ROW6_BODY: &str = r#"
 actor Inspector {
     var calls: i64;
 
-    receive fn ping() -> i64 {
-        calls += 1;
-        calls
-    }
-
     receive fn check_vec(v: Vec<i64>) -> i64 {
         calls += 1;
         let len = v.len();
@@ -669,61 +673,53 @@ actor Inspector {
     }
 }
 
+actor Driver {
+    receive fn run(inspector: Inspector, n: i64, rounds: i64) {
+        for _ in 0..rounds {
+            // 6a. Vec<i64> still used by sender
+            {
+                let v = make_vec(n);
+                let b = snap_before();
+                let reply = inspector.check_vec(v).expect("check_vec");
+                let a = snap_after();
+                let still_used = v.len() + v[n - 1];
+                report("send_used_vec", b, a, reply + still_used);
+            }
+
+            // 6b. HashMap<i64, i64> still used by sender
+            {
+                let m = make_map(n);
+                let b = snap_before();
+                let reply = inspector.check_map(m).expect("check_map");
+                let a = snap_after();
+                let still_used = m.len() + m[n - 1];
+                report("send_used_map", b, a, reply + still_used);
+            }
+
+            // 6c. string still used by sender
+            {
+                let s = make_str(n);
+                let b = snap_before();
+                let reply = inspector.check_str(s).expect("check_str");
+                let a = snap_after();
+                let still_used = s.len();
+                report("send_used_str", b, a, reply + still_used);
+            }
+        }
+    }
+}
+
 fn main() {
     let n = parse_n();
     let inspector = spawn Inspector { calls: 0 };
-    // Warm up scheduler, actor dispatch, and per-handler observe attribution.
-    let _ = inspector.ping().expect("warmup ping");
-    let _ = inspector.check_vec([0]).expect("warmup vec");
-    var warm_m: HashMap<i64, i64> = HashMap.new();
-    warm_m.insert(0, 1);
-    let _ = inspector.check_map(warm_m).expect("warmup map");
-    let _ = inspector.check_str("w").expect("warmup str");
-    let _ = observe.barrier().expect("warmup barrier");
-
-    // 6a. Vec<i64> still used by sender
-    {
-        let v = make_vec(n);
-        let b = snap_before();
-        let reply = inspector.check_vec(v).expect("check_vec");
-        let _ = observe.barrier().expect("barrier");
-        let a = snap_after();
-        let still_used = v.len() + v[n - 1];
-        report("send_used_vec", b, a, reply + still_used);
-    }
-
-    // 6b. HashMap<i64, i64> still used by sender
-    {
-        let m = make_map(n);
-        let b = snap_before();
-        let reply = inspector.check_map(m).expect("check_map");
-        let _ = observe.barrier().expect("barrier");
-        let a = snap_after();
-        let still_used = m.len() + m[n - 1];
-        report("send_used_map", b, a, reply + still_used);
-    }
-
-    // 6c. string still used by sender
-    {
-        let s = make_str(n);
-        let b = snap_before();
-        let reply = inspector.check_str(s).expect("check_str");
-        let _ = observe.barrier().expect("barrier");
-        let a = snap_after();
-        let still_used = s.len();
-        report("send_used_str", b, a, reply + still_used);
-    }
+    let driver = spawn Driver;
+    driver.run(inspector, n, parse_rounds()).expect("run");
 }
 "#;
 
 const ROW7_BODY: &str = r#"
 actor Mutator {
     var calls: i64;
-
-    receive fn ping() -> i64 {
-        calls += 1;
-        calls
-    }
 
     receive fn mutate_vec(v: Vec<i64>) -> i64 {
         calls += 1;
@@ -749,77 +745,71 @@ actor Mutator {
     }
 }
 
+actor Driver {
+    receive fn run(mutator: Mutator, n: i64, rounds: i64) {
+        for _ in 0..rounds {
+            // 7a. Last-use Vec<i64> transferred and mutated inside actor
+            {
+                let v = make_vec(n);
+                let b = snap_before();
+                let reply = mutator.mutate_vec(v).expect("mutate_vec");
+                let a = snap_after();
+                report("last_use_vec", b, a, reply);
+            }
+
+            // 7b. Last-use HashMap<i64, i64> transferred and mutated inside actor
+            {
+                let m = make_map(n);
+                let b = snap_before();
+                let reply = mutator.mutate_map(m).expect("mutate_map");
+                let a = snap_after();
+                report("last_use_map", b, a, reply);
+            }
+
+            // 7c. Last-use string transferred and appended inside actor.
+            // Build a string of length `n - 1` (63 / 255) so its doubling buffer has
+            // spare capacity; unique transfer appends in place (1 byte copied), while
+            // a spurious retain would detach and copy all `n` bytes.
+            {
+                let s = make_str(n - 1);
+                let b = snap_before();
+                let reply = mutator.mutate_str(s).expect("mutate_str");
+                let a = snap_after();
+                report("last_use_str", b, a, reply);
+            }
+
+            // 7d-f. Negative controls: sending to the exact same mutating handlers
+            // while the sender keeps a live reference MUST detach inside the actor.
+            {
+                let v = make_vec(n);
+                let b = snap_before();
+                let reply = mutator.mutate_vec(v).expect("mutate_vec shared");
+                let a = snap_after();
+                report("shared_ctrl_vec", b, a, reply + v.len());
+            }
+            {
+                let m = make_map(n);
+                let b = snap_before();
+                let reply = mutator.mutate_map(m).expect("mutate_map shared");
+                let a = snap_after();
+                report("shared_ctrl_map", b, a, reply + m.len());
+            }
+            {
+                let s = make_str(n - 1);
+                let b = snap_before();
+                let reply = mutator.mutate_str(s).expect("mutate_str shared");
+                let a = snap_after();
+                report("shared_ctrl_str", b, a, reply + s.len());
+            }
+        }
+    }
+}
+
 fn main() {
     let n = parse_n();
     let mutator = spawn Mutator { calls: 0 };
-    // Warm up scheduler, actor dispatch, and per-handler observe attribution.
-    let _ = mutator.ping().expect("warmup ping");
-    let _ = mutator.mutate_vec([0]).expect("warmup vec");
-    var warm_m: HashMap<i64, i64> = HashMap.new();
-    warm_m.insert(0, 1);
-    let _ = mutator.mutate_map(warm_m).expect("warmup map");
-    let _ = mutator.mutate_str("w").expect("warmup str");
-    let _ = observe.barrier().expect("warmup barrier");
-
-    // 7a. Last-use Vec<i64> transferred and mutated inside actor
-    {
-        let v = make_vec(n);
-        let b = snap_before();
-        let reply = mutator.mutate_vec(v).expect("mutate_vec");
-        let _ = observe.barrier().expect("barrier");
-        let a = snap_after();
-        report("last_use_vec", b, a, reply);
-    }
-
-    // 7b. Last-use HashMap<i64, i64> transferred and mutated inside actor
-    {
-        let m = make_map(n);
-        let b = snap_before();
-        let reply = mutator.mutate_map(m).expect("mutate_map");
-        let _ = observe.barrier().expect("barrier");
-        let a = snap_after();
-        report("last_use_map", b, a, reply);
-    }
-
-    // 7c. Last-use string transferred and appended inside actor.
-    // Build a string of length `n - 1` (63 / 255) so its doubling buffer has
-    // spare capacity; unique transfer appends in place (1 byte copied), while
-    // a spurious retain would detach and copy all `n` bytes.
-    {
-        let s = make_str(n - 1);
-        let b = snap_before();
-        let reply = mutator.mutate_str(s).expect("mutate_str");
-        let _ = observe.barrier().expect("barrier");
-        let a = snap_after();
-        report("last_use_str", b, a, reply);
-    }
-
-    // 7d-f. Negative controls: sending to the exact same mutating handlers
-    // while the sender keeps a live reference MUST detach inside the actor.
-    {
-        let v = make_vec(n);
-        let b = snap_before();
-        let reply = mutator.mutate_vec(v).expect("mutate_vec shared");
-        let _ = observe.barrier().expect("barrier");
-        let a = snap_after();
-        report("shared_ctrl_vec", b, a, reply + v.len());
-    }
-    {
-        let m = make_map(n);
-        let b = snap_before();
-        let reply = mutator.mutate_map(m).expect("mutate_map shared");
-        let _ = observe.barrier().expect("barrier");
-        let a = snap_after();
-        report("shared_ctrl_map", b, a, reply + m.len());
-    }
-    {
-        let s = make_str(n - 1);
-        let b = snap_before();
-        let reply = mutator.mutate_str(s).expect("mutate_str shared");
-        let _ = observe.barrier().expect("barrier");
-        let a = snap_after();
-        report("shared_ctrl_str", b, a, reply + s.len());
-    }
+    let driver = spawn Driver;
+    driver.run(mutator, n, parse_rounds()).expect("run");
 }
 "#;
 
@@ -854,9 +844,16 @@ fn compile_o2(name: &str, body: &str) -> (tempfile::TempDir, PathBuf) {
     (dir, bin_path)
 }
 
-fn run_at_size(bin_path: &Path, label: &str, size: i64) -> BTreeMap<String, CaseMetrics> {
+/// Run every case `rounds` times at `size`. The structural counters and the
+/// checksum must agree in every round; the allocation count is the smallest.
+fn run_at_size(
+    bin_path: &Path,
+    label: &str,
+    size: i64,
+    rounds: usize,
+) -> BTreeMap<String, CaseMetrics> {
     let mut cmd = Command::new(bin_path);
-    cmd.arg(size.to_string())
+    cmd.args([size.to_string(), rounds.to_string()])
         .env("HEW_OBSERVE", "1")
         .env("HEW_WORKERS", "1")
         .env_remove("HEW_DETERMINISTIC");
@@ -864,7 +861,7 @@ fn run_at_size(bin_path: &Path, label: &str, size: i64) -> BTreeMap<String, Case
     assert_success(&output, &format!("run {label} at N={size}"));
 
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
-    let mut cases = BTreeMap::new();
+    let mut samples = BTreeMap::<String, Vec<CaseMetrics>>::new();
     for line in stdout.lines() {
         let Some(rest) = line.strip_prefix("CASE ") else {
             continue;
@@ -891,25 +888,45 @@ fn run_at_size(bin_path: &Path, label: &str, size: i64) -> BTreeMap<String, Case
             allocs: fields["allocs"],
             checksum: fields["checksum"],
         };
-        assert!(
-            cases.insert(case_name.clone(), metrics).is_none(),
-            "duplicate case `{case_name}` in stdout:\n{stdout}"
-        );
+        samples.entry(case_name).or_default().push(metrics);
     }
     assert!(
-        !cases.is_empty(),
+        !samples.is_empty(),
         "no CASE lines emitted for {label} at N={size}; stdout:\n{stdout}"
     );
-    cases
+    samples
+        .into_iter()
+        .map(|(case, samples)| {
+            assert_eq!(
+                samples.len(),
+                rounds,
+                "{case} must report once a round; stdout:\n{stdout}"
+            );
+            let allocs = samples.iter().map(|sample| sample.allocs).min().unwrap();
+            let least = CaseMetrics {
+                allocs,
+                ..samples[0]
+            };
+            for sample in samples {
+                assert_eq!(
+                    CaseMetrics { allocs, ..sample },
+                    least,
+                    "{case} structural costs differ between rounds; stdout:\n{stdout}"
+                );
+            }
+            (case, least)
+        })
+        .collect()
 }
 
 fn run_pair(
     name: &str,
     body: &str,
+    rounds: usize,
 ) -> (BTreeMap<String, CaseMetrics>, BTreeMap<String, CaseMetrics>) {
     let (_dir, bin) = compile_o2(name, body);
-    let small = run_at_size(&bin, name, SMALL_N);
-    let large = run_at_size(&bin, name, LARGE_N);
+    let small = run_at_size(&bin, name, SMALL_N, rounds);
+    let large = run_at_size(&bin, name, LARGE_N, rounds);
     if std::env::var_os("HEW_COST_MODEL_DUMP").is_some() {
         for (case, small_m) in &small {
             let large_m = &large[case];
@@ -941,13 +958,9 @@ fn assert_zero_detach_copy_and_traversal(context: &str, metrics: CaseMetrics) {
 }
 
 fn assert_actor_allocs_o1(context: &str, small: CaseMetrics, large: CaseMetrics) {
-    assert!(
-        small.allocs <= MAX_ACTOR_SEND_ALLOCS && large.allocs <= MAX_ACTOR_SEND_ALLOCS,
-        "{context} heap allocs must stay O(1) <= {MAX_ACTOR_SEND_ALLOCS} (N={small:?}, 4N={large:?})"
-    );
-    assert!(
-        small.allocs.abs_diff(large.allocs) <= MAX_ACTOR_ALLOC_DRIFT,
-        "{context} heap allocs drifted with N beyond ±{MAX_ACTOR_ALLOC_DRIFT} (N={small:?}, 4N={large:?})"
+    assert_eq!(
+        small.allocs, large.allocs,
+        "{context} heap allocs must not depend on N (N={small:?}, 4N={large:?})"
     );
 }
 
@@ -990,7 +1003,7 @@ fn sum_map_vals(n: i64) -> i64 {
 /// holding `Vec`): 0 detaches, 0 copied elements, O(1) retains identical at N and 4N.
 #[test]
 fn row1_bind_pass_return_capture_and_for_iterate_are_o1() {
-    let (small_map, large_map) = run_pair("cost_row1", ROW1_BODY);
+    let (small_map, large_map) = run_pair("cost_row1", ROW1_BODY, 1);
 
     // Part A: bind, pass, return, capture — strictly 0 detaches, 0 copies, 0 slot traversals.
     for (label, expected_small, expected_large, expects_collection_retains) in [
@@ -1080,7 +1093,7 @@ fn row1_bind_pass_return_capture_and_for_iterate_are_o1() {
 /// 0 detaches, 0 retains, 0 copied elements, 0 slot traversals, 0 heap allocs at both N and 4N.
 #[test]
 fn row2_read_index_len_contains_have_zero_cost() {
-    let (small_map, large_map) = run_pair("cost_row2", ROW2_BODY);
+    let (small_map, large_map) = run_pair("cost_row2", ROW2_BODY, 1);
 
     let expected = |size: i64| -> i64 {
         let mut acc = 0;
@@ -1118,7 +1131,7 @@ fn row2_read_index_len_contains_have_zero_cost() {
 /// and spare-capacity `v.push(x)`.
 #[test]
 fn row3_unique_var_place_writes_do_not_detach() {
-    let (small_map, large_map) = run_pair("cost_row3", ROW3_BODY);
+    let (small_map, large_map) = run_pair("cost_row3", ROW3_BODY, 1);
 
     let expected_map_add = |size: i64| -> i64 {
         let mut sum = 0;
@@ -1305,7 +1318,7 @@ fn assert_row4_case(
 /// perform 0 detaches, 0 retains, 0 copies, and 0 traversals.
 #[test]
 fn row4_shared_first_write_detaches_linearly_then_unique() {
-    let (small_map, large_map) = run_pair("cost_row4", ROW4_BODY);
+    let (small_map, large_map) = run_pair("cost_row4", ROW4_BODY, 1);
 
     let vec_chk = |n: i64, extra: i64| (sum_0_to(n) + extra) * 1000 + sum_0_to(n);
     let map_chk = |n: i64, extra: i64| (sum_map_vals(n) + extra) * 1000 + sum_map_vals(n);
@@ -1379,7 +1392,7 @@ fn row4_shared_first_write_detaches_linearly_then_unique() {
 /// appends and 4-byte vs 16-byte suffixes (linear ~4x, NOT quadratic ~16x).
 #[test]
 fn row5_string_append_is_amortized_linear_not_quadratic() {
-    let (small_map, large_map) = run_pair("cost_row5", ROW5_BODY);
+    let (small_map, large_map) = run_pair("cost_row5", ROW5_BODY, 1);
 
     for (label, chunk_len, marks_per_chunk) in [
         ("str_concat_4", 4_i64, 1_i64),
@@ -1469,7 +1482,7 @@ fn row5_string_append_is_amortized_linear_not_quadratic() {
 /// traversals, and exact O(1) retain (`1` per collection buffer) at N and 4N.
 #[test]
 fn row6_actor_send_while_sender_still_uses_is_o1_retain() {
-    let (small_map, large_map) = run_pair("cost_row6", ROW6_BODY);
+    let (small_map, large_map) = run_pair("cost_row6", ROW6_BODY, ACTOR_SEND_ROUNDS);
 
     for (label, expected_small, expected_large, expected_retains) in [
         (
@@ -1510,7 +1523,7 @@ fn row6_actor_send_while_sender_still_uses_is_o1_retain() {
 /// 0 detaches (proving O(1) unique ownership transfer, not an extra retain).
 #[test]
 fn row7_actor_send_at_last_use_transfers_uniquely_without_detach() {
-    let (small_map, large_map) = run_pair("cost_row7", ROW7_BODY);
+    let (small_map, large_map) = run_pair("cost_row7", ROW7_BODY, ACTOR_SEND_ROUNDS);
 
     for (label, expected_small, expected_large) in [
         ("last_use_vec", (SMALL_N + 1) + 999, (LARGE_N + 1) + 999),
@@ -1560,6 +1573,18 @@ fn row7_actor_send_at_last_use_transfers_uniquely_without_detach() {
     }
 
     assert_row7_shared_controls(&small_map, &large_map);
+    // Each detach allocates its copy, so a counter that reads nothing fails.
+    for map in [&small_map, &large_map] {
+        for value in ["vec", "map", "str"] {
+            let moved = map[&format!("last_use_{value}")];
+            let shared = map[&format!("shared_ctrl_{value}")];
+            assert!(
+                shared.allocs > moved.allocs,
+                "row7/{value} detach must show in the allocation count \
+                 (moved={moved:?}, shared={shared:?})"
+            );
+        }
+    }
 }
 
 fn assert_row7_shared_controls(

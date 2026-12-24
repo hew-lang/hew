@@ -3,14 +3,14 @@
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
-    echo "usage: $0 <compiled-hew-linux.tar.gz>" >&2
+    echo "usage: $0 <compiled-hew-linux.tar.zst>" >&2
     exit 2
 fi
 
 archive="$1"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
-tar -xzf "$archive" -C "$stage"
+tar --zstd -xf "$archive" -C "$stage"
 mkdir -p target/debug target/wasm32-wasip1/debug
 install -m 755 "$stage/compiled-hew/debug/hew" target/debug/hew
 if [[ -f "$stage/compiled-hew/debug/xtask" ]]; then

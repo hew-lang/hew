@@ -561,10 +561,7 @@ test-debugger: require-host-cargo-target ## Test: run live debugger fixtures wit
 	$(TEST_RUN_ENV) cargo nextest run --profile ci --cargo-profile debugger -p hew-cli --test dwarf_debugger_locals_e2e $(DEBUGGER_TEST_ARGS)
 
 
-.PHONY: xtask-debug xtask-tool
-xtask-debug:
-	cargo build -p xtask $(CARGO_TARGET_FLAG)
-
+.PHONY: xtask-tool
 xtask-tool:
 	cargo build -p xtask --target-dir "$(XTASK_TARGET_DIR)"
 
@@ -1042,10 +1039,11 @@ PLAYGROUND_CHECK_TESTS := \
 # The local browser package supplies the same codec bridge used by the VM.
 SANDBOX_PARITY_SKIP_PLAYGROUND ?= 0
 SANDBOX_PARITY_ARGS ?= $(if $(filter 1,$(SANDBOX_PARITY_SKIP_PLAYGROUND)),$(addprefix --test ,$(filter-out $(PLAYGROUND_CHECK_TESTS),$(basename $(notdir $(wildcard hew-wasm/tests/*.rs))))),)
+SANDBOX_PARITY_FILTER ?=
 SANDBOX_PARITY_RUNNER ?= cargo test -p hew-wasm $(HOST_BUILD_ARGS)
 sandbox-parity: hew-native sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Test: native `hew run` against sandbox VM parity harness
 	npm --prefix hew-sandbox-vm run build
-	$(TEST_RUN_ENV) $(SANDBOX_PARITY_RUNNER) $(SANDBOX_PARITY_ARGS)
+	$(TEST_RUN_ENV) $(SANDBOX_PARITY_RUNNER) $(SANDBOX_PARITY_ARGS) $(SANDBOX_PARITY_FILTER)
 ifeq ($(strip $(SANDBOX_PARITY_SKIP_PLAYGROUND)),1)
 	$(TEST_RUN_ENV) $(SANDBOX_PARITY_RUNNER) --doc
 endif

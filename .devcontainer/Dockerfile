@@ -21,7 +21,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 
 COPY llvm-version.env rust-toolchain.toml /tmp/hew-dev/
 COPY tools/toolchain.env /tmp/hew-dev/tools/
-COPY scripts/dev-setup.sh /tmp/hew-dev/scripts/
+COPY scripts/dev-setup.sh scripts/llvm-files.sh /tmp/hew-dev/scripts/
 
 # A mounted checkout belongs to another uid (GitHub Actions, editors), and git
 # refuses to read it unless the directory is marked safe.

@@ -1487,7 +1487,8 @@ impl Checker {
                     .as_ref()
                     .is_some_and(|params| !params.is_empty())
                 || !impl_sig.params.is_empty()
-                || self.subst.resolve(&impl_sig.return_type) != self.subst.resolve(&receiver)
+                || self.normalize_for_use(&impl_sig.return_type)
+                    != self.normalize_for_use(&receiver)
             {
                 self.report_error(
                     TypeErrorKind::TraitImplSignatureMismatch {
@@ -1526,17 +1527,17 @@ impl Checker {
             let Some(receiver) = self.current_impl_target() else {
                 return true;
             };
-            let receiver = self.subst.resolve(&receiver);
+            let receiver = self.normalize_for_use(&receiver);
             let valid = !impl_sig.associated
                 && !impl_sig.requires_mutable_receiver
                 && !impl_sig.consumes_receiver
                 && method.type_params.as_ref().is_none_or(Vec::is_empty)
                 && impl_sig.params.len() == arity
                 && impl_sig.params.iter().all(|other| {
-                    self.subst.resolve(&other.ty) == receiver
+                    self.normalize_for_use(&other.ty) == receiver
                         && other.ownership == crate::ParameterOwnership::Borrow
                 })
-                && self.subst.resolve(&impl_sig.return_type) == result;
+                && self.normalize_for_use(&impl_sig.return_type) == result;
             if !valid {
                 let report_span = if method.decl_span.start == method.decl_span.end {
                     &method.fn_span
@@ -1799,6 +1800,28 @@ impl Checker {
                     "trait method `{trait_name}.{}` declared here",
                     method.name
                 ),
+            );
+            return;
+        }
+
+        let written =
+            |params: &Option<Vec<hew_parser::ast::TypeParam>>| params.as_ref().map_or(0, Vec::len);
+        let expected_type_params = written(&trait_method.type_params);
+        let actual_type_params = written(&method.type_params);
+        if expected_type_params != actual_type_params {
+            self.report_error_with_note(
+                TypeErrorKind::TraitImplSignatureMismatch {
+                    trait_name: trait_name.clone(),
+                    method_name: method.name.to_string(),
+                    detail: "type parameters",
+                },
+                &report_span,
+                format!(
+                    "impl method `{type_name}.{}` has {actual_type_params} type parameter(s) but trait `{trait_name}` declares {expected_type_params}",
+                    method.name,
+                ),
+                &trait_method.span,
+                format!("trait method `{trait_name}.{}` declared here", method.name),
             );
             return;
         }

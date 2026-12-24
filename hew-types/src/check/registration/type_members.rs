@@ -937,11 +937,7 @@ impl Checker {
         let return_ty = self.normalize_for_use(&sig.return_type);
         let shaped = sig.consumes_receiver
             && sig.params.is_empty()
-            && sig.type_params.len()
-                <= self
-                    .type_defs
-                    .get(&nominal)
-                    .map_or(0, |definition| definition.type_params.len())
+            && !self.method_declares_type_parameters(nominal, &sig)
             && return_ty == Ty::Unit
             && self.resource_close_covers_nominal(nominal, abandon_id, &sig.bounds);
         if shaped {
@@ -1018,6 +1014,20 @@ impl Checker {
         }
     }
 
+    /// Whether a method the compiler calls itself has type parameters beyond
+    /// its type's own. No such call can supply them.
+    fn method_declares_type_parameters(
+        &self,
+        nominal: crate::NominalId,
+        sig: &crate::check::FnSig,
+    ) -> bool {
+        let owned = self
+            .type_defs
+            .get(&nominal)
+            .map_or(0, |definition| definition.type_params.len());
+        sig.type_params.len() > owned
+    }
+
     fn validate_resource_close_method(
         &mut self,
         nominal: crate::NominalId,
@@ -1050,6 +1060,19 @@ impl Checker {
         }
 
         let mut valid = true;
+        if self.method_declares_type_parameters(nominal, &sig) {
+            valid = false;
+            let mut error = TypeError::new(
+                TypeErrorKind::ArityMismatch,
+                close_span.clone(),
+                format!(
+                    "`#[resource]` type `{decl_name}` declares `close` with type \
+                     parameters; `close` must take only `consume self`"
+                ),
+            );
+            error.source_module.clone_from(&close_source);
+            self.errors.push(error);
+        }
         if !sig.consumes_receiver {
             valid = false;
             let mut error = TypeError::new(

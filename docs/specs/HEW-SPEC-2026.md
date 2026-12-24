@@ -2934,7 +2934,7 @@ trait arguments by unification. Bounds do not establish disjointness. Thus
 `impl<T> Render for Wrapped<T>` conflicts with `impl Render for Wrapped<i64>`,
 while `impl Render for Wrapped<i64>` and `impl Render for Wrapped<string>` are
 permitted. Trait arguments that differ only in `instant` and `i64` overlap,
-because an `instant` is not told apart from an `i64` yet. Hew has no
+because impl selection treats the two as the same type. Hew has no
 specialization or declaration-order tie breaker.
 
 **Trait declaration:**
@@ -2992,6 +2992,10 @@ impl PointRenderer for Point {
 `Eq`, `Ord`, `PartialOrd`, and `Hash` are **derived by default**, and a user
 `impl` is allowed and is what `==`, the ordering operators, and hashing dispatch
 to for that type.
+
+An `Eq` override supplies `eq` with `(self, other: Self) -> bool`, and a `Hash`
+override supplies `hash` with `(self) -> i64`. Another signature is refused with
+`E_TRAIT_IMPL_SIGNATURE`.
 
 An `Ord` or `PartialOrd` override supplies `lt`, `le`, `gt`, and `ge`, each
 with `(self, other: Self) -> bool`. Keeping the four predicates explicit lets a

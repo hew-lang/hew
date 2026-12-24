@@ -34,16 +34,25 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
-- An `impl` for a tuple, an array, a function type, `()`, `dyn Trait` or
-  `instant` is refused with `E_IMPL_RECEIVER`, because these impls are not
-  supported yet. Most of them compiled before, but their methods could not be
-  called. Declare a record for the value, such as
-  `type Pair { a: i64; b: i64; }`, and write the impl for the record. The same
-  applies to a type that holds an `instant`, such as `Vec<instant>`.
+- An `impl` for `instant`, or for a type that holds one such as
+  `Vec<instant>`, is refused with `E_IMPL_RECEIVER`, because these impls are not
+  supported yet. An `impl` for `instant` compiled, but its methods could not be
+  called. An `impl` for `Vec<instant>` worked. Declare a record that holds the
+  value, such as `type Deadline { at: instant; }`, and write the impl for the
+  record. An `impl` for a tuple, an array, a function type, `()` or `dyn Trait`
+  was already refused and now reports the same error.
 - Two impls of one trait for one type conflict when their trait arguments
   differ only in `instant` and `i64`, as `From<instant>` and `From<i64>` do
-  (`E_CONFLICTING_IMPL`). A generic call ran the same impl for both. Keep one, or
-  wrap the `instant` in a record.
+  (`E_CONFLICTING_IMPL`). Direct calls such as `E.from(instant.now())` chose the
+  right impl, but a generic call ran the `i64` impl for both. Keep one impl, or
+  use a record that holds the `instant`, such as `type Deadline { at: instant; }`.
+- A type that contains itself by value through an associated type is refused with
+  `E_RECURSIVE_TYPE`, as in `type N { p: P<i64>; }` where `P<i64>` holds
+  `i64.Item` and that is `N`. No value of such a type could be built.
+- The `hash` of an `impl Hash` must be `(self) -> i64`, and the `eq` of an
+  `impl Eq` must be `(self, other: Self) -> bool` (`E_TRAIT_IMPL_SIGNATURE`).
+  Another signature compiled until a map or `==` used the impl, and then failed
+  inside the compiler.
 - Remove `#[returns_receiver]`. Use `var self` for a method that mutates
   its receiver in place. If the method consumes the receiver and returns
   an updated value, assign it back explicitly, as in `b = b.push(x);`.
@@ -172,7 +181,7 @@ Old spellings and layouts quoted below are history, not current guidance.
   (`E_NOT_COMPARABLE`). An impl for concrete types is checked where it is
   written, even when nothing calls the default, and a generic impl at the
   calls that reach it. Implement `Eq` for the type, or override the default
-  in the impl.
+  in the impl. A default with `where Self: Eq` is checked only at its calls.
 - A trait default declared `consume self` takes its receiver, so a default that
   only borrows `self` cannot call it on a type with no copy operation, such as
   a `#[resource]` (`E_OWN_CONSUME_BORROWED`):

@@ -117,9 +117,6 @@
   `where Self: PartialOrd`, for a type that does not meet the bound is refused
   with `E_TRAIT_BOUND` at the call, also through generic code. It was an
   internal compiler error.
-- An `impl Hash` whose `hash` does not return `i64`, or an `impl Eq` whose `eq`
-  is not `(self, other: Self) -> bool`, is refused with
-  `E_TRAIT_IMPL_SIGNATURE`, not with an internal compiler error.
 - A container of a `Clone` parameter, such as `Vec<T>` or a record, satisfies a
   `Clone` bound.
 - `Trait.method(value)` calls that trait's method on any receiver a dot call
@@ -190,7 +187,14 @@
   yet. Declare a named record that holds the value. A type that holds an
   `instant`, such as `Vec<instant>`, is refused too.
 - Two impls of one trait whose arguments differ only in `instant` and `i64`
-  conflict. A generic call ran the same impl for both.
+  conflict (`E_CONFLICTING_IMPL`). Direct calls chose the right impl, but a
+  generic call ran the `i64` impl for both. Use a record that holds the
+  `instant`.
+- A type that contains itself by value through an associated type is refused
+  with `E_RECURSIVE_TYPE`.
+- An `impl Hash` whose `hash` is not `(self) -> i64`, or an `impl Eq` whose `eq`
+  is not `(self, other: Self) -> bool`, is refused with
+  `E_TRAIT_IMPL_SIGNATURE`.
 - A trait default declared `consume self` takes its receiver. A borrowing
   default can no longer call it on a resource or another type that cannot be
   copied (`E_OWN_CONSUME_BORROWED`).

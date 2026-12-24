@@ -36,7 +36,7 @@ enum CallState {
 
 #[derive(Debug)]
 struct LocalCall {
-    joined: Option<Box<join::Call>>,
+    joined: Option<join::Call>,
     admission: Option<Box<HewNativeAsk>>,
     channel: *mut HewReplyChannel,
     timer: *mut HewCoroSleep,
@@ -148,14 +148,16 @@ impl HewActorCall {
     pub(crate) fn failure_snapshot(&self) -> Option<Arc<crate::failure_snapshot::FailureSnapshot>> {
         match &self.route {
             // SAFETY: the operation retains its waiter-side channel until cleanup.
-            CallRoute::Local(local) => local
-                .joined
-                .as_ref()
-                .and_then(|call| call.failure())
-                .or_else(|| {
-                    // SAFETY: the call retains the channel until its cleanup.
-                    unsafe { crate::reply_channel::published_failure(local.channel) }
-                }),
+            CallRoute::Local(local) => {
+                local
+                    .joined
+                    .as_ref()
+                    .and_then(join::Call::failure)
+                    .or_else(|| {
+                        // SAFETY: the call retains the channel until its cleanup.
+                        unsafe { crate::reply_channel::published_failure(local.channel) }
+                    })
+            }
             CallRoute::Imported(imported) => imported.failure_snapshot(),
         }
     }
@@ -500,6 +502,8 @@ impl Drop for HewActorCall {
             }
             match &mut self.route {
                 CallRoute::Local(local) => {
+                    // The graph reads the channel through this entry.
+                    local.joined = None;
                     if !clean {
                         hew_reply_channel_cancel(local.channel);
                         local.admission = None;
@@ -899,7 +903,7 @@ unsafe fn actor_call_resume_into(
             } else {
                 state
             }))
-        } else if deadline.raw() >= 0 || admission.is_some() || join::root_owner().is_some() {
+        } else if deadline.raw() >= 0 || admission.is_some() {
             crate::reply_channel::configure_native_request(channel, deadline, admission);
             crate::reply_channel::native_request_state(channel)
         } else {
@@ -1179,18 +1183,14 @@ pub unsafe extern "C" fn hew_actor_call_poll(operation: *mut HewActorCall) -> i3
     if local.joined.is_some() || local.channel.is_null() {
         return status;
     }
-    let (Some(owner), Some(request)) = (join::root_owner(), local.request.as_ref()) else {
+    let Some(owner) = join::root_owner() else {
         return status;
     };
     // SAFETY: this call pins the native channel for the borrow.
     let wake = unsafe { crate::reply_channel::native::call_waker(local.channel) };
     let Some(wake) = wake else { return status };
-    local.joined = Some(Box::new(join::Call::register(
-        owner,
-        target,
-        request.clone(),
-        wake,
-    )));
+    // SAFETY: the call keeps its channel until after it drops `joined`.
+    local.joined = Some(unsafe { join::Call::register(owner, target, local.channel, wake) });
     // SAFETY: registration may have settled this very call.
     unsafe { operation.poll() }
 }

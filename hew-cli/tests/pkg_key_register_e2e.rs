@@ -105,7 +105,7 @@ fn key_register_with_an_existing_key_registers_it_and_exits_zero() {
 }
 
 #[test]
-fn key_register_without_a_key_exits_one_and_names_generate() {
+fn key_register_without_a_key_names_generate() {
     let home = support::tempdir();
     // Credentials and a registry are present: the key is the only thing
     // missing, so a success here could only come from registering nothing.
@@ -115,8 +115,8 @@ fn key_register_without_a_key_exits_one_and_names_generate() {
 
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "expected exit 1\n{}",
+        Some(5),
+        "expected exit 5\n{}",
         support::describe_output(&output)
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -131,7 +131,7 @@ fn key_register_without_a_key_exits_one_and_names_generate() {
 }
 
 #[test]
-fn key_register_without_credentials_exits_one_and_names_login() {
+fn key_register_without_credentials_names_login() {
     let home = support::tempdir();
     generate_signing_key(home.path());
     // A configured registry with no token for it.
@@ -151,8 +151,8 @@ fn key_register_without_credentials_exits_one_and_names_login() {
 
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "expected exit 1\n{}",
+        Some(5),
+        "expected exit 5\n{}",
         support::describe_output(&output)
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -178,8 +178,8 @@ fn key_register_with_corrupt_credentials_surfaces_the_parse_error() {
 
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "expected exit 1\n{}",
+        Some(5),
+        "expected exit 5\n{}",
         support::describe_output(&output)
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -202,8 +202,8 @@ fn key_register_with_unknown_named_registry_surfaces_the_config_error() {
 
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "expected exit 1\n{}",
+        Some(2),
+        "expected exit 2\n{}",
         support::describe_output(&output)
     );
     let stderr = String::from_utf8_lossy(&output.stderr);

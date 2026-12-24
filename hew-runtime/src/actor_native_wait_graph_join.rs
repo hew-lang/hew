@@ -6,8 +6,9 @@ use super::TaskRoot;
 use super::{ActorIncarnation, Current, OwnedWaker};
 use crate::failure_snapshot::FailureSnapshot;
 use crate::program_end::observer::{observers, Owner};
-use crate::request_state::RequestState;
+use crate::reply_channel::HewReplyChannel;
 use std::collections::BTreeSet;
+use std::mem::ManuallyDrop;
 use std::sync::{Arc, OnceLock};
 
 pub(crate) struct Join {
@@ -42,54 +43,82 @@ pub(crate) fn root_owner() -> Option<Owner> {
 
 #[derive(Debug)]
 pub(crate) struct Pending {
+    id: u64,
     owner: Owner,
     target: ActorIncarnation,
-    request: Arc<RequestState>,
+    /// The call's reply channel, which carries its dispatch claim. It is read
+    /// only through the graph's entry, which the call removes before it
+    /// releases the channel.
+    channel: *mut HewReplyChannel,
     wake: OwnedWaker,
     #[cfg(not(target_arch = "wasm32"))]
     task: Option<TaskRoot>,
     failure: OnceLock<Arc<FailureSnapshot>>,
 }
 
-/// A strong reference belongs to the operation until it is taken or cancelled.
+// SAFETY: the dispatch claim behind `channel` is atomic, and the graph's lock
+// orders every read of it before the call that retains the channel leaves.
+unsafe impl Send for Pending {}
+// SAFETY: see the `Send` implementation above.
+unsafe impl Sync for Pending {}
+
+/// A waiting root call's place in the graph. A strong reference belongs to the
+/// operation until it is taken or cancelled.
 #[derive(Debug)]
-pub(crate) struct Call {
-    id: u64,
-    pending: Arc<Pending>,
+pub(crate) struct Call(ManuallyDrop<Arc<Pending>>);
+
+thread_local! {
+    /// Retired entries, reused by the next root call that waits on this thread.
+    static PENDING: crate::recycle::ArcCache<Pending> =
+        const { crate::recycle::ArcCache::new() };
 }
 
 impl Call {
-    pub(crate) fn register(
+    /// Enter a waiting root call in the graph.
+    ///
+    /// # Safety
+    /// The caller retains `channel` until this value drops.
+    pub(crate) unsafe fn register(
         owner: Owner,
         target: ActorIncarnation,
-        request: Arc<RequestState>,
+        channel: *mut HewReplyChannel,
         wake: OwnedWaker,
     ) -> Self {
-        let pending = Arc::new(Pending {
-            owner,
-            target,
-            request,
-            wake,
-            #[cfg(not(target_arch = "wasm32"))]
-            task: current_task(),
-            failure: OnceLock::new(),
-        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let task = current_task();
         let mut graph = observers();
         let id = graph.next_id();
+        let pending = crate::recycle::arc(
+            &PENDING,
+            Pending {
+                id,
+                owner,
+                target,
+                channel,
+                wake,
+                #[cfg(not(target_arch = "wasm32"))]
+                task,
+                failure: OnceLock::new(),
+            },
+        );
         graph.calls.insert(id, pending.clone());
         drop(graph);
         report_cycle(false);
-        Self { id, pending }
+        Self(ManuallyDrop::new(pending))
     }
 
     pub(crate) fn failure(&self) -> Option<Arc<FailureSnapshot>> {
-        self.pending.failure.get().cloned()
+        self.0.failure.get().cloned()
     }
 }
 
 impl Drop for Call {
     fn drop(&mut self) {
-        observers().calls.remove(&self.id);
+        let listed = observers().calls.remove(&self.0.id);
+        drop(listed);
+        // SAFETY: this is the only take, and the field is not used again.
+        let pending = unsafe { ManuallyDrop::take(&mut self.0) };
+        crate::recycle::release_arc(&PENDING, pending);
     }
 }
 
@@ -159,7 +188,9 @@ impl crate::program_end::observer::Observers {
                 // Until quiescence a sibling outside this path could still
                 // release a reader captured by a fork.
                 if (!idle && joined < crate::task_scope::checked::TaskExecution::live_count())
-                    || !call.request.try_withdraw()
+                    // SAFETY: a listed call retains its channel, and it leaves
+                    // the graph under the lock this borrow holds.
+                    || !unsafe { crate::reply_channel::withdraw_native_request(call.channel) }
                 {
                     continue;
                 }

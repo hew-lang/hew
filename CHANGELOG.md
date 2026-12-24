@@ -27,6 +27,27 @@
   prints the same command tree as JSON, or one command's subtree with
   `hew agent schema wire check`. Both are generated from the parser, so they
   list exactly what `hew` accepts.
+- `hew build`, `hew check`, `hew run` and `hew test` install missing
+  dependencies before they compile. `--locked` refuses to change `hew.lock`
+  and `--offline` refuses to use the network.
+- `hew explain` explains lints, keywords and the shipped standard library as
+  well as error codes, as in `hew explain select` and
+  `hew explain Vec.push`. `hew explain --search TEXT` searches all of them.
+- `hew query` answers an editor's questions from the shell: `hover`, `def`,
+  `refs` and `calls` at `FILE:LINE:COLUMN`, `symbols` for a file or a name,
+  and `cow` for ownership at actor sends and codec calls.
+- `hew agent context` prints the project's packages, dependencies and source
+  files as JSON. `hew agent mcp` serves the commands as Model Context
+  Protocol tools. `hew agent init` adds a Hew section to AGENTS.md. `hew agent
+  schema` also says what each command writes, contacts and runs.
+- `hew clean` removes build output, and `hew doctor` checks that the machine
+  can build, run and debug Hew programs.
+- `hew -C DIR` runs a command in another directory. `check`, `fix`, `build`
+  and `test` take `-p/--package` and `--workspace`, and `run` takes `-p`.
+- Every failure that is not a diagnostic has a code, such as
+  `error[E_NO_MANIFEST]`, that `hew explain` covers. With `--format json` it
+  is one `hew.error/1` object. `hew tree` and `hew pkg list`, `search`, `info`
+  and `outdated` take `--format json`.
 - `HEW_FORMAT=json` makes every command whose output is text or JSON print
   JSON, without passing `--format json` to each one. `hew explain` takes
   `--format json` for a page or for the list of codes.
@@ -70,6 +91,11 @@
   file and line.
 - `/api/actors` gives the state of an actor that waits inside a handler as
   `suspended`; it said `running` for a sleep or a call in progress.
+- A call to a local actor from `main` or a task stays within the budget of
+  two heap allocations. It made about four, and the number depended on
+  whether the reply was ready when the caller first looked for it.
+- On macOS, a call to an actor under a `scope within` deadline and a call
+  whose handler faults each make two fewer heap allocations.
 - `--trim-paths` and `hew pkg native build` no longer leave local
   directories in a `[native]` Rust crate's library. A `CARGO_TARGET_DIR`
   outside the package, or named through a link or Windows short name, was
@@ -140,8 +166,13 @@
 
 ### Changed (breaking)
 
-- Copying an `indirect enum` calls an authored `Clone` for a node's own
-  values before those of the nodes below it.
+- `hew build`, `hew check`, `hew run` and `hew test` install missing
+  dependencies. Pass `--locked` or `--offline` to forbid it.
+- `hew` exits with 5 when the machine, network or credentials are at fault,
+  and with 2 for every command-line mistake. Failures read
+  `error[CODE]: message` instead of `Error: message`.
+- `hew query cow` replaces `hew check --explain-cow`, and `hew -C DIR`
+  replaces `--project-dir`.
 - A call inside a trait's default method runs that trait's own method. It
   previously ran a same-named method from another trait the type implements,
   or the type's inherent method of that name.
@@ -162,6 +193,8 @@
   of encoded values traps with `TrapKind.MetadataLimit`. Rebuild for the
   changed native ABI and upgrade peers together for the extended wire
   version 15 envelope (keys 9 and 10).
+- Copying an `indirect enum` calls an authored `Clone` for a node's own
+  values before those of the nodes below it.
 - Interceptors may wait only through `call.proceed()`
   (`E_INTERCEPT_WAIT`). Inside an interceptor, a one-way `.Reject`
   submission reports acceptance or returns the unaccepted request at once.

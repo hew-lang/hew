@@ -186,8 +186,7 @@ pub(crate) fn hir_diagnostic_user_message(diagnostic: &hew_hir::HirDiagnostic) -
 /// `Unsupported`/`UnsupportedAt` are legal Hew
 /// this backend does not lower yet (Limitation). `Link`/`Io`/`TargetSetup`/
 /// `Llvm` are the build environment (a missing linker, a full disk, an
-/// unresolvable target triple) — nobody's channel but the user's, since
-/// there is no fourth channel for "the environment is wrong".
+/// unresolvable target triple).
 #[must_use]
 pub(crate) fn codegen_channel(
     error: &hew_codegen_rs::CodegenError,
@@ -202,7 +201,7 @@ pub(crate) fn codegen_channel(
         hew_codegen_rs::CodegenError::Link(_)
         | hew_codegen_rs::CodegenError::Io(_)
         | hew_codegen_rs::CodegenError::TargetSetup { .. }
-        | hew_codegen_rs::CodegenError::Llvm(_) => DiagChannel::User,
+        | hew_codegen_rs::CodegenError::Llvm(_) => DiagChannel::Environment,
     }
 }
 
@@ -217,7 +216,7 @@ pub(crate) fn codegen_error_code(error: &hew_codegen_rs::CodegenError) -> &'stat
     match codegen_channel(error) {
         DiagChannel::Internal => "E_CODEGEN_FAIL_CLOSED",
         DiagChannel::Limitation => "E_CODEGEN_UNSUPPORTED",
-        DiagChannel::User => "E_CODEGEN_ENV",
+        DiagChannel::Environment | DiagChannel::User => "E_CODEGEN_ENV",
     }
 }
 
@@ -266,7 +265,7 @@ struct DiagnosticPalette {
     reset: &'static str,
 }
 
-fn diagnostic_capture_active() -> bool {
+pub(crate) fn diagnostic_capture_active() -> bool {
     DIAG_CAPTURE.with(|c| c.borrow().is_some())
 }
 

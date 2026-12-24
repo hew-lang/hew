@@ -28,6 +28,8 @@ use tiny_http::{Header, Response, Server};
 const NAME: &str = "acme.widget";
 const VERSION: &str = "1.0.0";
 const CHILD_ARGS: &str = "HEW_PUBLISH_TEST_ARGS";
+/// Stands for the install that a build does on the way.
+const BUILD: &str = "build";
 
 // ── Loopback registry ───────────────────────────────────────────────────────
 
@@ -591,10 +593,32 @@ fn serve_archive(state: &mut State, path: &str) -> (u16, Vec<u8>) {
     }
 }
 
+/// `GET /packages/{name}`: every published version.
+fn serve_versions(state: &State, origin: &str, path: &str) -> (u16, Vec<u8>) {
+    let name = percent_decode(path.strip_prefix("/api/v1/packages/").unwrap_or_default());
+    let versions: Vec<Value> = state
+        .records
+        .iter()
+        .filter(|((package, _), _)| *package == name)
+        .map(|((_, version), record)| {
+            let mut record = record.clone();
+            record["dl"] = json!(format!("{origin}/tarballs/{name}/{version}.tar.zst"));
+            record
+        })
+        .collect();
+    if versions.is_empty() {
+        return not_found();
+    }
+    (
+        200,
+        serde_json::to_vec(&json!({ "metadata": { "name": name }, "versions": versions })).unwrap(),
+    )
+}
+
 /// `GET /packages/{name}/{version}`, with any tamper switch applied.
 fn serve_record(state: &State, registry_key: &KeyPair, origin: &str, path: &str) -> (u16, Vec<u8>) {
     let Some((name, version)) = package_version(path) else {
-        return not_found();
+        return serve_versions(state, origin, path);
     };
     let Some(record) = state.records.get(&(name.clone(), version.clone())) else {
         return not_found();
@@ -1028,6 +1052,15 @@ fn publish_command_child() {
         return;
     };
     let arguments: Vec<String> = serde_json::from_str(&arguments).unwrap();
+    if arguments == [BUILD] {
+        hew_pkg::cli::ensure_installed(
+            Path::new("."),
+            hew_pkg::cli::DependencyPolicy::default(),
+            &hew_pkg::native::embedded_rustc_identity().host,
+        )
+        .unwrap_or_else(|error| error.exit());
+        return;
+    }
     let command = FixtureCommand::parse_from(std::iter::once("hew".to_owned()).chain(arguments));
     hew_pkg::cli::dispatch(
         &command.command,
@@ -1099,9 +1132,9 @@ fn command_without_credentials_is_not_logged_in_and_uploads_nothing() {
     let output = hew_publish(&mock, project.path(), hew_home.path(), &[]);
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
     assert!(
-        stderr.contains("hew pkg publish: not logged in"),
+        stderr.contains("error[E_NOT_LOGGED_IN]: not logged in"),
         "{stderr}"
     );
     assert_eq!(mock.puts(), 0, "{:?}", mock.log());
@@ -2523,6 +2556,70 @@ fn local_publication_installs_locks_and_builds_retained_native_source() {
         String::from_utf8_lossy(&output.stderr).contains("invalid package provenance"),
         "{output:?}"
     );
+}
+
+#[test]
+fn a_build_pins_the_native_prebuilt_of_a_second_platform() {
+    let mock = MockRegistry::start();
+    let (dir, package) = native_package();
+    let host = hew_pkg::native::embedded_rustc_identity().host;
+    let built = hew_pkg::native_prebuilt::build(dir.path(), &host).unwrap();
+    let archives = [publish::NativeArchive::from_bytes(built.data).unwrap()];
+    let mut auth = NativeAuth {
+        mock: &mock,
+        keypair: KeyPair::generate(),
+        calls: 0,
+    };
+    let source = [package];
+    let plan = publish::prepare_with_native(&mock.client(), &source, &archives).unwrap();
+    publish::publish_prepared(
+        mock.client(),
+        &plan,
+        false,
+        &mut auth,
+        &no_sleep,
+        &mut |_, _| {},
+    )
+    .unwrap();
+
+    let home = tempfile::tempdir().unwrap();
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        home.path().join("config.toml"),
+        format!(
+            "[registries.fixture]\napi = '{}'\nindex = 'unused'\n",
+            mock.api()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("hew.toml"),
+        format!(
+            "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\n'{NAME}'={{version='{VERSION}',registry='fixture'}}\n"
+        ),
+    )
+    .unwrap();
+    let output = hew_command(&mock, app.path(), home.path(), &["install"]);
+    assert!(output.status.success(), "{output:?}");
+    let path = app.path().join("hew.lock");
+    let read = || -> toml::Value { toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap() };
+    let pinned = read();
+    assert_eq!(pinned["package"][0]["native"].as_array().unwrap().len(), 1);
+
+    // The lock as a colleague on another platform committed it.
+    let mut theirs = pinned.clone();
+    theirs["package"][0]
+        .as_table_mut()
+        .unwrap()
+        .remove("native");
+    fs::write(&path, toml::to_string(&theirs).unwrap()).unwrap();
+    fs::remove_dir_all(app.path().join(".hew")).unwrap();
+    let output = hew_command(&mock, app.path(), home.path(), &["install", "--locked"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let _ = fs::remove_dir_all(app.path().join(".hew"));
+    let output = hew_command(&mock, app.path(), home.path(), &[BUILD]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(read(), pinned);
 }
 
 #[test]

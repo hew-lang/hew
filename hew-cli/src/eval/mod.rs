@@ -94,8 +94,7 @@ fn resolve_eval_target(
 pub fn cmd_eval(args: &crate::args::EvalArgs) {
     let timeout = resolve_eval_timeout(&args.timeout);
     let target_spec = resolve_eval_target(args.target.as_deref()).unwrap_or_else(|e| {
-        eprintln!("Error: {e}");
-        std::process::exit(1);
+        crate::failure::exit(crate::failure::Kind::Usage, e);
     });
     let target = eval_target_arg(args.target.as_deref(), target_spec.as_ref());
 
@@ -122,8 +121,7 @@ pub fn cmd_eval(args: &crate::args::EvalArgs) {
 
 fn resolve_eval_timeout(raw: &str) -> std::time::Duration {
     crate::util::parse_timeout(raw).unwrap_or_else(|e| {
-        eprintln!("Error: {e}");
-        std::process::exit(1);
+        crate::failure::exit(crate::failure::Kind::Usage, e);
     })
 }
 
@@ -158,18 +156,25 @@ fn eval_target_arg<'a>(
 
 fn validate_eval_request(request: &EvalRequest, json: bool, target: Option<&str>) {
     if json && request.is_repl() {
-        eprintln!(
-            "Error: --format json (or HEW_FORMAT=json) requires -f <file> or an inline expression; it cannot be used with the interactive REPL."
-        );
-        std::process::exit(1);
+        crate::failure::exit(crate::failure::Kind::Usage, "--format json (or HEW_FORMAT=json) requires -f <file> or an inline expression; it cannot be used with the interactive REPL.");
     }
 
     if let Some(target) = target.filter(|_| request.is_repl()) {
-        eprintln!(
-            "Error: interactive REPL is not supported for --target {target}. \
-             Provide an inline expression or use -f <file>.",
+        crate::failure::exit(
+            crate::failure::Kind::Usage,
+            format!(
+                "interactive REPL is not supported for --target {target}. \
+                 Provide an inline expression or use -f <file>."
+            ),
         );
-        std::process::exit(1);
+    }
+    match request {
+        // `-` is standard input.
+        EvalRequest::File(path) if path != "-" => {
+            crate::package::require(std::path::Path::new(path))
+                .unwrap_or_else(|error| crate::failure::exit_with(&error));
+        }
+        _ => {}
     }
 }
 
@@ -217,8 +222,7 @@ fn execute_eval_request(
         }
         EvalRequest::Repl => {
             if let Err(e) = repl::run_interactive(timeout, target, quiet) {
-                eprintln!("Error: {e}");
-                std::process::exit(1);
+                crate::failure::exit(crate::failure::Kind::Command, e);
             }
         }
     }
@@ -300,8 +304,7 @@ fn eval_result_to_json(
 fn exit_eval_error(error: repl::CliEvalError) -> ! {
     match error {
         repl::CliEvalError::Message(message) => {
-            eprintln!("Error: {message}");
-            std::process::exit(1);
+            crate::failure::exit(crate::failure::Kind::Command, message);
         }
         repl::CliEvalError::RuntimeFailure {
             stdout,

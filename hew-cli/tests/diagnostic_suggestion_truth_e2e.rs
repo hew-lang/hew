@@ -117,3 +117,142 @@ borrows it
         );
     }
 }
+
+/// `hew check` output for `source`, which the check refuses.
+fn refusal(source: &str) -> String {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("program.hew"), source).expect("write program");
+    let output = Command::new(hew_binary())
+        .args(["check", "program.hew"])
+        .current_dir(dir.path())
+        .output()
+        .expect("hew check must run");
+    assert_eq!(output.status.code(), Some(1));
+    strip_ansi(&String::from_utf8_lossy(&output.stderr))
+}
+
+const LOCK: &str = "\
+#[resource]
+type Lock { n: i64; }
+impl Lock { fn close(consume self) { println(self.n); } }
+impl Eq for Lock { fn eq(self, other: Lock) -> bool { self.n == other.n } }
+impl Hash for Lock { fn hash(self) -> i64 { self.n } }
+";
+
+/// The refusal names the element with no copy, the operation that needs one,
+/// and the bound that would refuse the call at the declaration.
+#[test]
+fn a_generic_collection_copy_names_the_element_and_the_bound() {
+    let program = format!(
+        "{LOCK}fn dup<T>(v: Vec<T>) -> Vec<T> {{ v.clone() }}
+fn dup_map<K: Hash + Eq>(m: HashMap<K, i64>) -> HashMap<K, i64> {{ m.clone() }}
+fn main() {{
+    println(dup([Lock {{ n: 1 }}]).len());
+    var owners: HashMap<Lock, i64> = {{}};
+    owners.insert(Lock {{ n: 2 }}, 1);
+    println(dup_map(owners).len());
+}}
+"
+    );
+    assert_eq!(
+        refusal(&program),
+        "\
+program.hew:9:13: error[E_TRAIT_BOUND]: in this instantiation `Lock` has no copy, so `Vec.clone` \
+in `program.dup` cannot copy the vector's elements
+ 9 |     println(dup([Lock { n: 1 }]).len());
+   |             ^^^^^^^^^^^^^^^^^^^^
+program.hew:6:34: note: `Vec.clone` copies the vector's elements here
+ 6 | fn dup<T>(v: Vec<T>) -> Vec<T> { v.clone() }
+   |                                  ^^^^^^^^^
+  = help: bound `T: Clone` to accept only types with a copy
+program.hew:12:13: error[E_TRAIT_BOUND]: in this instantiation `Lock` has no copy, so \
+`HashMap.clone` in `program.dup_map` cannot copy the map's keys
+ 12 |     println(dup_map(owners).len());
+    |             ^^^^^^^^^^^^^^^
+program.hew:7:67: note: `HashMap.clone` copies the map's keys here
+ 7 | fn dup_map<K: Hash + Eq>(m: HashMap<K, i64>) -> HashMap<K, i64> { m.clone() }
+   |                                                                   ^^^^^^^^^
+  = help: bound `K: Clone` to accept only types with a copy
+"
+    );
+}
+
+/// A closure that takes its capture's payload on every pass of a loop gets the
+/// same note and help as a function that takes a local's.
+#[test]
+fn a_capture_taken_in_a_loop_names_the_earlier_iteration() {
+    let program = format!(
+        "{LOCK}fn drain(consume held: Option<Lock>) {{
+    let run = move || {{
+        while let .Some(lock) = held {{
+            lock.close();
+        }}
+    }};
+    run();
+}}
+fn main() {{ drain(.None); }}
+"
+    );
+    assert_eq!(
+        refusal(&program),
+        "\
+program.hew:8:33: error[E_OWN_USE_AFTER_MOVE]: use of moved value `held`
+ 8 |         while let .Some(lock) = held {
+   |                                 ^^^^
+program.hew:9:13: note: value was consumed here, in an earlier iteration of the loop
+ 9 |             lock.close();
+   |             ^^^^
+  = help: the loop runs again after consuming `held`; leave the loop after the consuming use \
+(`break` or `return`), or re-initialize it (`held = ...`) before the next iteration
+"
+    );
+}
+
+/// A lambda actor keeps its captures for the next message. The error names the
+/// capture, and the read it suggests compiles and answers every message.
+#[test]
+fn a_payload_taken_from_a_lambda_actor_names_the_read() {
+    let program = format!(
+        "{LOCK}fn main() {{
+    let held: Option<Lock> = .Some(Lock {{ n: 1 }});
+    let adder = actor move |x: i64| -> i64 {{
+        match held {{
+            .Some(lock) => {{
+                let kept = lock;
+                kept.n + x
+            }}
+            .None => x,
+        }}
+    }};
+    println(adder(3).expect(\"first\"));
+    println(adder(4).expect(\"second\"));
+}}
+"
+    );
+    assert_eq!(
+        refusal(&program),
+        "\
+program.hew:10:19: error[E_OWN_CONSUME_BORROWED]: actor state `held` is consumed here and is not \
+re-initialized on every exit
+ 10 |             .Some(lock) => {
+    |                   ^^^^
+  = help: the actor keeps `held` for its next message, and `Lock` has no copy to take; read `lock` \
+in place, as in `lock.n`, or pass it to a function that borrows it
+"
+    );
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let fixed = program.replace("let kept = lock;\n                kept.n", "lock.n");
+    std::fs::write(dir.path().join("program.hew"), fixed).expect("write program");
+    let output = Command::new(hew_binary())
+        .args(["run", "program.hew"])
+        .current_dir(dir.path())
+        .output()
+        .expect("hew must run");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "4\n5\n1\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

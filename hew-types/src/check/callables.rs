@@ -517,7 +517,7 @@ impl Checker {
             if owed.contains(&demand) {
                 continue;
             }
-            let bounded = self.capture_snapshot_support(&demand.1) != SnapshotSupport::Unavailable;
+            let bounded = self.promises_copy(&demand.1);
             self.record_owned_generic_requirement(
                 owner,
                 super::types::GenericRequirementKind::CaptureCopy {
@@ -774,10 +774,16 @@ impl Checker {
         if !self.pattern_takes_whole(&ty) {
             return;
         }
-        if let Some(binding) = self.env.lookup_ref(root).map(|binding| binding.id) {
+        // A closure that takes a capture owns it: a later use of the capture,
+        // in the next pass of a loop too, finds it moved.
+        let kept = self
+            .env
+            .lookup_ref(root)
+            .map(|binding| binding.id)
+            .filter(|binding| self.is_kept_by_closure(*binding));
+        if let Some(binding) = kept {
             self.consume_capture(binding, &ty, &scrutinee.1);
-        }
-        if !self.owns_scrutinee_place(root, &path) {
+        } else if !self.owns_scrutinee_place(root, &path) {
             return;
         }
         if path.is_empty() {
@@ -1311,6 +1317,11 @@ impl Checker {
 
     pub(super) fn capture_is_cloneable(&self, ty: &Ty) -> bool {
         self.capture_snapshot_support(ty) == SnapshotSupport::Proven
+    }
+
+    /// Whether `ty`, or a bound on the parameters it names, promises a copy.
+    pub(super) fn promises_copy(&self, ty: &Ty) -> bool {
+        self.capture_snapshot_support(ty) != SnapshotSupport::Unavailable
     }
 
     fn capture_snapshot_support(&self, ty: &Ty) -> SnapshotSupport {

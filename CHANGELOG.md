@@ -201,6 +201,15 @@
 - A generic body reached through a trait bound, an associated function or a
   trait object has its requirements checked for each instance. `==` on a type
   without `Eq` in such a body previously failed inside the compiler.
+- A generic body that copies a collection's elements, as in
+  `fn dup<T>(v: Vec<T>) -> Vec<T> { v.clone() }`, is refused at the call that
+  gives it an element type with no copy. The same holds for `HashMap` keys,
+  `HashSet` elements and pipelines such as `filter` and `map`. These calls
+  previously failed inside the compiler.
+- A lambda actor that takes a captured value with no copy, or the payload of a
+  captured enum, is refused with the state it would empty and how to read it in
+  place. `let kept = lock` in such an actor previously failed inside the
+  compiler.
 - A resource field of a borrowed value or a capture can be passed to a
   borrowing parameter, as in `peek(entry.lock)`.
 - The compiler checks reserved metric names against the same built-in

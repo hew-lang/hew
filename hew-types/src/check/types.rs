@@ -2878,6 +2878,13 @@ pub(super) enum GenericRequirementKind {
         name: String,
         bounded: bool,
     },
+    /// The collection operation `operation` copies each of the `part` of its
+    /// receiver, whose type this is. `bounded` is as for `CaptureCopy`.
+    ElementCopy {
+        operation: String,
+        part: &'static str,
+        bounded: bool,
+    },
     ResourceClose,
     /// The operand of a structural actor builtin, still an inference variable
     /// where the call was checked: a closure parameter passed to `monitor`,

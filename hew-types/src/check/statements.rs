@@ -628,14 +628,19 @@ impl Checker {
                 Ty::Named {
                     head: crate::TypeHead::Builtin(BuiltinType::VecIter),
                     args,
-                } if args.len() == 1 && self.borrows_vector_cursor(iterable, &args[0]) => (
-                    args[0].clone(),
-                    Kind::Sequence {
-                        length: RuntimeCallFamily::Vector(VecValueOp::Len),
-                        borrowed: true,
-                        iter_receiver: true,
-                    },
-                ),
+                } if args.len() == 1 && self.borrows_vector_cursor(iterable, &args[0]) => {
+                    // The loop runs over the vector itself, so the program
+                    // never instantiates the snapshot `iter` takes.
+                    self.forget_generic_instantiation(&iterable.1);
+                    (
+                        args[0].clone(),
+                        Kind::Sequence {
+                            length: RuntimeCallFamily::Vector(VecValueOp::Len),
+                            borrowed: true,
+                            iter_receiver: true,
+                        },
+                    )
+                }
                 Ty::Error => return Some(Ty::Error),
                 Ty::Never => (Ty::Never, Kind::Diverges),
                 _ => return self.check_iterator_loop(iterable, &receiver, span),

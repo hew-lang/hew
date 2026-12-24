@@ -1159,8 +1159,9 @@ fn vm_case_inputs(case: &ParityCase) -> hew_compile::SourceSet {
         };
         let module = import
             .path
+            .segments
             .iter()
-            .map(ToString::to_string)
+            .map(|(name, _)| name.to_string())
             .collect::<PathBuf>()
             .with_extension("hew");
         if let Ok(text) = std::fs::read_to_string(directory.join(&module)) {

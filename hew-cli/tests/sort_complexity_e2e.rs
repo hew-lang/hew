@@ -27,7 +27,7 @@ fn run_native(text: &str, opt_level: &str) -> Output {
     command
         .arg("run")
         .arg(&source)
-        .env("HEW_OPT_LEVEL", opt_level)
+        .args(["--opt-level", opt_level])
         .current_dir(repo_root());
     support::run_bounded_command(command, format!("sort authority native O{opt_level}"))
 }

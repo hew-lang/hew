@@ -22,7 +22,6 @@ def run(
     mode: str,
     *,
     emit_o0_outcomes: Path | None = None,
-    ambient_opt_level: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     command = [
         "bash",
@@ -41,8 +40,6 @@ def run(
         "HEW_TESTS_DIR": str(fixtures),
         "HEW_JUNIT_STUB_MODE": mode,
     }
-    if ambient_opt_level is not None:
-        environment["HEW_OPT_LEVEL"] = ambient_opt_level
     return subprocess.run(
         command,
         cwd=ROOT,
@@ -62,26 +59,26 @@ def make_fixture(work: Path) -> tuple[Path, Path]:
         "#!/bin/sh\n"
         'case "$HEW_JUNIT_STUB_MODE" in\n'
         "  pass|status-mismatch)\n"
-        '    printf \'%s\\n\' \'<testsuites tests="1" failures="0" skipped="0"><testsuite name="sample.hew" tests="1" failures="0" skipped="0"><testcase classname="sample.hew" name="sample"/></testsuite></testsuites>\'\n'
+        '    printf \'%s\\n\' \'<testsuites tests="1" failures="0" skipped="0"><testsuite name="sample.hew" tests="1" failures="0" skipped="0"><properties><property name="opt-level" value="0"/></properties><testcase classname="sample.hew" name="sample"/></testsuite></testsuites>\'\n'
         '    [ "$HEW_JUNIT_STUB_MODE" = pass ] && exit 0\n'
         "    exit 1\n"
         "    ;;\n"
         "  skipped)\n"
-        '    printf \'%s\\n\' \'<testsuites tests="1" failures="0" skipped="1"><testsuite name="sample.hew" tests="1" failures="0" skipped="1"><testcase classname="sample.hew" name="sample"><skipped/></testcase></testsuite></testsuites>\'\n'
+        '    printf \'%s\\n\' \'<testsuites tests="1" failures="0" skipped="1"><testsuite name="sample.hew" tests="1" failures="0" skipped="1"><properties><property name="opt-level" value="0"/></properties><testcase classname="sample.hew" name="sample"><skipped/></testcase></testsuite></testsuites>\'\n'
         "    exit 0\n"
         "    ;;\n"
         "  other-pass)\n"
-        '    printf \'%s\\n\' \'<testsuites tests="1" failures="0" skipped="0"><testsuite name="sample.hew" tests="1" failures="0" skipped="0"><testcase classname="sample.hew" name="other"/></testsuite></testsuites>\'\n'
+        '    printf \'%s\\n\' \'<testsuites tests="1" failures="0" skipped="0"><testsuite name="sample.hew" tests="1" failures="0" skipped="0"><properties><property name="opt-level" value="0"/></properties><testcase classname="sample.hew" name="other"/></testsuite></testsuites>\'\n'
         "    exit 0\n"
         "    ;;\n"
         "  failure)\n"
-        '    printf \'%s\\n\' \'<testsuites tests="1" failures="1" skipped="0"><testsuite name="sample.hew" tests="1" failures="1" skipped="0"><testcase classname="sample.hew" name="sample"><failure type="compile" message="assertion failed">diagnostic</failure></testcase></testsuite></testsuites>\'\n'
+        '    printf \'%s\\n\' \'<testsuites tests="1" failures="1" skipped="0"><testsuite name="sample.hew" tests="1" failures="1" skipped="0"><properties><property name="opt-level" value="0"/></properties><testcase classname="sample.hew" name="sample"><failure type="compile" message="assertion failed">diagnostic</failure></testcase></testsuite></testsuites>\'\n'
         "    exit 1\n"
         "    ;;\n"
         "  failure-kind-drift-runtime|failure-kind-drift-timeout|failure-kind-drift-launch)\n"
         '    kind="${HEW_JUNIT_STUB_MODE#failure-kind-drift-}"\n'
         "    cat <<XML\n"
-        '<testsuites tests="1" failures="1" skipped="0"><testsuite name="sample.hew" tests="1" failures="1" skipped="0"><testcase classname="sample.hew" name="sample"><failure type="$kind" message="assertion failed">diagnostic</failure></testcase></testsuite></testsuites>\n'
+        '<testsuites tests="1" failures="1" skipped="0"><testsuite name="sample.hew" tests="1" failures="1" skipped="0"><properties><property name="opt-level" value="0"/></properties><testcase classname="sample.hew" name="sample"><failure type="$kind" message="assertion failed">diagnostic</failure></testcase></testsuite></testsuites>\n'
         "XML\n"
         "    exit 1\n"
         "    ;;\n"
@@ -89,14 +86,15 @@ def make_fixture(work: Path) -> tuple[Path, Path]:
         '    alias="./sample.hew"\n'
         '    [ "$HEW_JUNIT_STUB_MODE" = identity-alias-absolute ] && alias="$PWD/sample.hew"\n'
         "    cat <<XML\n"
-        '<testsuites tests="2" failures="1" skipped="0"><testsuite name="sample.hew" tests="2" failures="1" skipped="0"><testcase classname="$alias" name="sample"/><testcase classname="sample.hew" name="sample"><failure type="runtime" message="same identity">same identity</failure></testcase></testsuite></testsuites>\n'
+        '<testsuites tests="2" failures="1" skipped="0"><testsuite name="sample.hew" tests="2" failures="1" skipped="0"><properties><property name="opt-level" value="0"/></properties><testcase classname="$alias" name="sample"/><testcase classname="sample.hew" name="sample"><failure type="runtime" message="same identity">same identity</failure></testcase></testsuite></testsuites>\n'
         "XML\n"
         "    exit 1\n"
         "    ;;\n"
-        "  opt-level)\n"
-        '    name="opt-${HEW_OPT_LEVEL:-unset}"\n'
+        "  opt-level|other-level)\n"
+        '    level="$4"\n'
+        '    [ "$HEW_JUNIT_STUB_MODE" = other-level ] && level=2\n'
         "    cat <<XML\n"
-        '<testsuites tests="1" failures="0" skipped="0"><testsuite name="sample.hew" tests="1" failures="0" skipped="0"><testcase classname="sample.hew" name="$name"/></testsuite></testsuites>\n'
+        '<testsuites tests="1" failures="0" skipped="0"><testsuite name="sample.hew" tests="1" failures="0" skipped="0"><properties><property name="opt-level" value="$level"/></properties><testcase classname="sample.hew" name="$3 $4"/></testsuite></testsuites>\n'
         "XML\n"
         "    exit 0\n"
         "    ;;\n"
@@ -224,7 +222,7 @@ def test_pass_and_failure_path_aliases_are_rejected() -> None:
             ), result.stdout + result.stderr
 
 
-def test_o0_handoff_ignores_ambient_optimization_level() -> None:
+def test_o0_handoff_requests_unoptimized_builds() -> None:
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         fixtures, compiler = make_fixture(work)
@@ -240,13 +238,24 @@ def test_o0_handoff_ignores_ambient_optimization_level() -> None:
             report,
             "opt-level",
             emit_o0_outcomes=outcomes,
-            ambient_opt_level="2",
         )
 
         assert result.returncode == 0, result.stdout + result.stderr
         rendered = outcomes.read_text(encoding="utf-8")
-        assert "sample.hew::opt-0" in rendered
-        assert "opt-2" not in rendered
+        assert "sample.hew::--opt-level 0" in rendered
+
+
+def test_report_from_another_optimization_level_is_refused() -> None:
+    with tempfile.TemporaryDirectory() as temp:
+        work = Path(temp)
+        fixtures, compiler = make_fixture(work)
+        expected = work / "expected.txt"
+        expected.write_text("", encoding="utf-8")
+
+        result = run(compiler, fixtures, expected, work / "report.xml", "other-level")
+
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "compiled at optimization level 2, expected 0" in result.stderr
 
 
 def test_runner_status_must_agree_before_report_is_published() -> None:
@@ -275,6 +284,7 @@ if __name__ == "__main__":
     test_skips_and_missing_identities_are_not_recoveries()
     test_duplicate_failure_identities_are_rejected()
     test_pass_and_failure_path_aliases_are_rejected()
-    test_o0_handoff_ignores_ambient_optimization_level()
+    test_o0_handoff_requests_unoptimized_builds()
+    test_report_from_another_optimization_level_is_refused()
     test_runner_status_must_agree_before_report_is_published()
     print("PASS: Hew-suite runner accepts complete failures and publishes atomically")

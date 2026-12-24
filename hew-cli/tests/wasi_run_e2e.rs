@@ -109,15 +109,12 @@ fn semaphore_owned_waits_match_on_native_and_wasi() {
     let source = source.to_str().expect("source path");
     for optimization in ["0", "2"] {
         for target in [None, Some("wasm32-wasi")] {
-            let mut args = vec!["run", source];
+            let mut args = vec!["run", source, "--opt-level", optimization];
             if let Some(target) = target {
                 args.extend(["--target", target]);
             }
             let mut command = support::hew_command();
-            command
-                .args(&args)
-                .current_dir(repo_root())
-                .env("HEW_OPT_LEVEL", optimization);
+            command.args(&args).current_dir(repo_root());
             let output = support::run_bounded_command(
                 command,
                 format!("semaphore {target:?} O{optimization}"),

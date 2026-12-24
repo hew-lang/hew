@@ -31,6 +31,7 @@ def write_junit(
     failed: set[str] | None = None,
     skipped: set[str] | None = None,
     failure_kind: str = "runtime",
+    opt_level: str | None = None,
 ) -> None:
     failed = failed or set()
     skipped = skipped or set()
@@ -47,6 +48,12 @@ def write_junit(
         tests=str(len(identities)),
         failures=str(len(failed)),
         skipped=str(len(skipped)),
+    )
+    ET.SubElement(
+        ET.SubElement(suite, "properties"),
+        "property",
+        name="opt-level",
+        value=opt_level or ("2" if "-o2-" in path.name else "0"),
     )
     for value in identities:
         classname, name = value.rsplit("::", 1)
@@ -349,6 +356,13 @@ class CompiledHewShardTests(unittest.TestCase):
     def test_complete_disjoint_union_passes_both_gates(self) -> None:
         self.aggregate("ratchet")
         self.aggregate("differential")
+
+    def test_two_reports_from_one_level_fail(self) -> None:
+        write_junit(
+            self.reports / "hew-o2-shard-2.xml", self.full[1::SHARDS], opt_level="0"
+        )
+        result = self.aggregate("differential", expect=1)
+        self.assertIn("compiled at optimization level 0, expected 2", result.stderr)
 
     def test_missing_identity_fails_union_assertion(self) -> None:
         path = self.reports / "hew-inventory-shard-1.txt"

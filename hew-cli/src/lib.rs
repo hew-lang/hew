@@ -1829,9 +1829,7 @@ fn compile_temp_wasi_module(
             &target_spec,
             false,
             false,
-            // The WASI `run`/`eval` path is debug-default O0; the `HEW_OPT_LEVEL`
-            // env floor lifts the whole corpus to O2 for the differential gate.
-            hew_codegen_rs::OptLevel::O0,
+            options.opt_level.unwrap_or(hew_codegen_rs::OptLevel::O0),
             false,
             None,
             Some(sources.root()),
@@ -1906,9 +1904,7 @@ fn compile_temp_artifact(
         artifact.path(),
         &target,
         debug,
-        // `hew run` is debug-default O0; the `HEW_OPT_LEVEL` env floor lifts the
-        // whole corpus to O2 for the differential-exec parity gate.
-        hew_codegen_rs::OptLevel::O0,
+        options.opt_level.unwrap_or(hew_codegen_rs::OptLevel::O0),
         false,
         extra_libs,
         options,

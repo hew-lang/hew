@@ -63,7 +63,10 @@ compiler produced a deployed binary. WebAssembly output carries no record.
 that `hew.toml` names and `.hew/packages` lacks. In CI, pass `--locked` to fail
 instead of changing `hew.lock`, or `--offline` to fail instead of using the
 network. In a workspace, `-p NAME` selects one member and `--workspace` all of
-them, and `hew -C DIR <command>` runs as if started in `DIR`. `hew clean`
+them. At its root, `hew build` and `hew check` cover every member, and `hew run`
+starts the only program. See
+[Local packages](package-manifest.md#local-packages) to build two packages
+together. Also, `hew -C DIR <command>` runs as if started in `DIR`. `hew clean`
 removes what builds wrote, and `hew doctor` checks that the machine has what
 building and debugging need.
 

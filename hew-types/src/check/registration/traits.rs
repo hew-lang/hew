@@ -2182,9 +2182,11 @@ impl Checker {
                 | crate::check::dispatch_table::MethodSelection::Missing => {}
             }
         }
+        self.prefer_visible_traits(&mut ambiguous);
         if ambiguous.len() > 1 {
             return Err(ambiguous);
         }
+        matches.retain(|(owner, ..)| ambiguous.iter().any(|(kept, _)| kept == owner));
         Ok(matches.pop())
     }
 }

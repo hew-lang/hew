@@ -126,7 +126,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let pending = self.ctx.append_basic_block(self.value, "select.pending");
         let completed = self.ctx.append_basic_block(self.value, "select.completed");
         let cancelled = self.ctx.append_basic_block(self.value, "select.cancelled");
-        let destroyed = self.ctx.append_basic_block(self.value, "select.destroyed");
         let failed = self.ctx.append_basic_block(self.value, "select.failed");
         let cycle = self.ctx.append_basic_block(self.value, "select.cycle");
         self.builder
@@ -201,12 +200,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            destroyed,
         )?;
-        self.builder.position_at_end(destroyed);
-        self.builder
-            .build_unconditional_branch(cancelled)
-            .llvm_ctx("run selection cancellation cleanup")?;
         self.builder.position_at_end(completed);
         self.free_handle("hew_checked_task_select_free", operation)?;
         self.store(result, index.into())?;

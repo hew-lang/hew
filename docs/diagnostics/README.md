@@ -53,6 +53,8 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_CODEGEN_ENV`](E_CODEGEN_ENV.md)                                                 | Code generation failed because of the build environment.                                                                  |
 | [`E_CODEGEN_FAIL_CLOSED`](E_CODEGEN_FAIL_CLOSED.md)                                 | Code generation reached a state the compiler does not expect.                                                             |
 | [`E_CODEGEN_UNSUPPORTED`](E_CODEGEN_UNSUPPORTED.md)                                 | The program uses a feature that this target does not support yet.                                                         |
+| [`E_COMMAND_FAILED`](E_COMMAND_FAILED.md)                                           | The command ran, but could not do what it was asked.                                                                      |
+| [`E_COMMAND_MOVED`](E_COMMAND_MOVED.md)                                             | The command has a new name.                                                                                               |
 | [`E_COMPILER_VERSION`](E_COMPILER_VERSION.md)                                       | The package needs a different version of Hew.                                                                             |
 | [`E_CONFINED_AUTHORITY`](E_CONFINED_AUTHORITY.md)                                   | A `#[confined]` function or actor acquires access to the outside world.                                                   |
 | [`E_CONFINED_INDIRECT_CALL`](E_CONFINED_INDIRECT_CALL.md)                           | A `#[confined]` body calls a function value whose target the compiler cannot see.                                         |
@@ -66,6 +68,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_DEFERRED_DECL_TYPE`](E_DEFERRED_DECL_TYPE.md)                                   | A declaration without a value did not name its type.                                                                      |
 | [`E_DEFER_ESCAPE`](E_DEFER_ESCAPE.md)                                               | `return`, `break`, `continue` or `?` tries to leave a `defer` body.                                                       |
 | [`E_DEFER_SUSPENDS`](E_DEFER_SUSPENDS.md)                                           | A `defer` body might suspend.                                                                                             |
+| [`E_DEPENDENCY_INSTALL`](E_DEPENDENCY_INSTALL.md)                                   | The package's dependencies could not be installed.                                                                        |
 | [`E_DETERMINISTIC_ENTRY`](E_DETERMINISTIC_ENTRY.md)                                 | The entry point selected for a deterministic run could not be found.                                                      |
 | [`E_DETERMINISTIC_HOST_OPERATION`](E_DETERMINISTIC_HOST_OPERATION.md)               | A program run with `--deterministic` uses an operation that cannot be replayed.                                           |
 | [`E_DETERMINISTIC_INDIRECT_CALL`](E_DETERMINISTIC_INDIRECT_CALL.md)                 | A program run with `--deterministic` calls a function value whose target the compiler cannot see.                         |
@@ -93,6 +96,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_EXTERN_RT_SYMBOL`](E_EXTERN_RT_SYMBOL.md)                                       | An `extern "rt"` block declares a runtime function that is not part of the runtime's stable interface.                    |
 | [`E_EXTERN_SYMBOL_TEMPLATE`](E_EXTERN_SYMBOL_TEMPLATE.md)                           | An `#[extern_symbol(...)]` attribute has a malformed symbol template.                                                     |
 | [`E_FAILS_UNIT_ARROW`](E_FAILS_UNIT_ARROW.md)                                       | A function that returns nothing but can fail wrote `-> ()` before `fails`.                                                |
+| [`E_FILE_ACCESS`](E_FILE_ACCESS.md)                                                 | A file or directory could not be read or written.                                                                         |
 | [`E_FIX_REFUSED`](E_FIX_REFUSED.md)                                                 | `hew fix` did not apply a change.                                                                                         |
 | [`E_FMT_FIDELITY`](E_FMT_FIDELITY.md)                                               | The formatter refused to rewrite a file.                                                                                  |
 | [`E_FORBIDDEN_SHADOWING`](E_FORBIDDEN_SHADOWING.md)                                 | A local binding reuses the name of an actor field or a module constant.                                                   |
@@ -149,6 +153,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_LINEAR_DUPLICATE_ABANDON`](E_LINEAR_DUPLICATE_ABANDON.md)                       | A `#[linear]` type marks more than one abandonment action.                                                                |
 | [`E_LINEAR_MISSING_ABANDON`](E_LINEAR_MISSING_ABANDON.md)                           | A `#[linear]` type does not mark its abandonment action.                                                                  |
 | [`E_LINEAR_NOT_RECORD`](E_LINEAR_NOT_RECORD.md)                                     | `#[linear]` is applied to something other than a record type.                                                             |
+| [`E_LINK`](E_LINK.md)                                                               | The linker could not produce the program.                                                                                 |
 | [`E_LIST_SEPARATOR`](E_LIST_SEPARATOR.md)                                           | Items of a list are not separated by commas.                                                                              |
 | [`E_LOCAL_CONDITIONAL_INIT`](E_LOCAL_CONDITIONAL_INIT.md)                           | A local declared without a value is assigned on only some paths before it is used.                                        |
 | [`E_LOCAL_UNINITIALIZED`](E_LOCAL_UNINITIALIZED.md)                                 | A local was used before it was given a value.                                                                             |
@@ -168,6 +173,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_MAILBOX_BOUND`](E_MAILBOX_BOUND.md)                                             | A mailbox declaration has a bound outside its allowed range.                                                              |
 | [`E_MAIN_SIGNATURE`](E_MAIN_SIGNATURE.md)                                           | `main` takes parameters or returns something other than `()`, an integer or `Result<(), E>`.                              |
 | [`E_MALFORMED_STD_SOURCE`](E_MALFORMED_STD_SOURCE.md)                               | The standard library source is missing a declaration the language needs.                                                  |
+| [`E_MANIFEST`](E_MANIFEST.md)                                                       | `hew.toml`, `hew.lock` or the workspace they describe is not valid.                                                       |
 | [`E_MEMBER_TERMINATOR`](E_MEMBER_TERMINATOR.md)                                     | A field or member declaration is missing its closing `;`.                                                                 |
 | [`E_MESSAGE`](E_MESSAGE.md)                                                         | A diagnostic that has no more specific code.                                                                              |
 | [`E_META_DUPLICATE`](E_META_DUPLICATE.md)                                           | A metadata scope binds the same key twice.                                                                                |
@@ -192,12 +198,14 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_NOT_COMPARABLE`](E_NOT_COMPARABLE.md)                                           | Two values are compared with `==`, `!=`, `<` or similar, but their type has no equality or ordering.                      |
 | [`E_NOT_INDEXABLE`](E_NOT_INDEXABLE.md)                                             | `[]` is used on a value that does not support indexing.                                                                   |
 | [`E_NOT_ITERABLE`](E_NOT_ITERABLE.md)                                               | A `for` loop runs over a value that cannot be iterated.                                                                   |
+| [`E_NOT_LOGGED_IN`](E_NOT_LOGGED_IN.md)                                             | The registry needs an account for this command.                                                                           |
 | [`E_NOT_MUTABLE`](E_NOT_MUTABLE.md)                                                 | A value was changed through a binding that was declared immutable.                                                        |
 | [`E_NOT_SEND`](E_NOT_SEND.md)                                                       | A value lacks the `Send` guarantee required at a transfer or call.                                                        |
 | [`E_NOT_SERIALIZABLE`](E_NOT_SERIALIZABLE.md)                                       | A value that is not plain data was used where data is required.                                                           |
 | [`E_NO_COMPILATION_ROOTS`](E_NO_COMPILATION_ROOTS.md)                               | There is nothing to compile: no `fn main` and no public function to export.                                               |
 | [`E_NO_FAILURE_EDGE`](E_NO_FAILURE_EDGE.md)                                         | `return error` or `?` was used in a function that does not declare `fails`.                                               |
 | [`E_NO_MAIN`](E_NO_MAIN.md)                                                         | The file has no `fn main`, so it cannot be built or run as a program.                                                     |
+| [`E_NO_MANIFEST`](E_NO_MANIFEST.md)                                                 | The command needs a package, and there is no `hew.toml` here.                                                             |
 | [`E_OFFLOAD_SIGNATURE`](E_OFFLOAD_SIGNATURE.md)                                     | An `#[offload]` extern function takes or returns a value that cannot be handed to a background job.                       |
 | [`E_OPAQUE_CONSTRUCT`](E_OPAQUE_CONSTRUCT.md)                                       | An opaque handle type was built with a record literal.                                                                    |
 | [`E_OPAQUE_MESSAGE_PAYLOAD`](E_OPAQUE_MESSAGE_PAYLOAD.md)                           | An opaque handle type was used in an actor message.                                                                       |
@@ -221,6 +229,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_OWN_UNSETTLED_SEAT`](E_OWN_UNSETTLED_SEAT.md)                                   | An actor state field may be left empty if a step fails or the handler suspends.                                           |
 | [`E_OWN_USE_AFTER_MOVE`](E_OWN_USE_AFTER_MOVE.md)                                   | A value is used after an earlier step moved it away.                                                                      |
 | [`E_PACKAGE_MANIFEST`](E_PACKAGE_MANIFEST.md)                                       | `hew.toml` could not be read or is not valid.                                                                             |
+| [`E_PACKAGE_NOT_FOUND`](E_PACKAGE_NOT_FOUND.md)                                     | No package, version or workspace member has that name.                                                                    |
 | [`E_PACKAGE_ROOT_MISSING`](E_PACKAGE_ROOT_MISSING.md)                               | An installed package has no root module file.                                                                             |
 | [`E_PATH_KIND_MISMATCH`](E_PATH_KIND_MISMATCH.md)                                   | An enum variant was built or matched with the wrong form.                                                                 |
 | [`E_PATH_LEGACY_SEPARATOR`](E_PATH_LEGACY_SEPARATOR.md)                             | A path used the removed `::` separator.                                                                                   |
@@ -250,6 +259,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_REFUTABLE_LET`](E_REFUTABLE_LET.md)                                             | A plain `let` uses a pattern that might not match.                                                                        |
 | [`E_REGEX_NOT_STRING`](E_REGEX_NOT_STRING.md)                                       | A regular-expression pattern was matched against a value that is not a string.                                            |
 | [`E_REGEX_OP_REMOVED`](E_REGEX_OP_REMOVED.md)                                       | A regular expression was matched with a removed operator such as `=~`.                                                    |
+| [`E_REGISTRY`](E_REGISTRY.md)                                                       | The package registry could not be reached, or it refused the request.                                                     |
 | [`E_RESERVED_NAME`](E_RESERVED_NAME.md)                                             | A reserved word was used as a name.                                                                                       |
 | [`E_RESERVED_NATIVE_SYMBOL`](E_RESERVED_NATIVE_SYMBOL.md)                           | Native code in a package defines a symbol with the runtime's reserved prefix.                                             |
 | [`E_RESERVED_TYPE_NAME`](E_RESERVED_TYPE_NAME.md)                                   | A type was declared with a name the language reserves.                                                                    |
@@ -307,6 +317,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_TEST_SIGNATURE`](E_TEST_SIGNATURE.md)                                           | A `#[test]` function has a shape the test runner cannot call.                                                             |
 | [`E_TIMER_TARGET`](E_TIMER_TARGET.md)                                               | A timer was set on another actor.                                                                                         |
 | [`E_TIMER_WAIT`](E_TIMER_WAIT.md)                                                   | A timer was told to wait when the mailbox is full.                                                                        |
+| [`E_TOOLCHAIN`](E_TOOLCHAIN.md)                                                     | A tool or file that `hew` needs is missing from this machine.                                                             |
 | [`E_TRACE_CONTEXT`](E_TRACE_CONTEXT.md)                                             | Trace contexts are read-only and their identifiers are opaque.                                                            |
 | [`E_TRAIT_BOUND`](E_TRAIT_BOUND.md)                                                 | A type was used where a trait it does not implement is required.                                                          |
 | [`E_TRAIT_IMPL_EXTRA_METHOD`](E_TRAIT_IMPL_EXTRA_METHOD.md)                         | An `impl Trait for Type` block defines a method the trait does not declare.                                               |
@@ -333,6 +344,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_UNRESOLVED_IMPORT`](E_UNRESOLVED_IMPORT.md)                                     | An import names an item the module does not have, or a module that could not be loaded.                                   |
 | [`E_UNSAFE_REQUIRED`](E_UNSAFE_REQUIRED.md)                                         | An operation that the compiler cannot check for safety was used outside an `unsafe` block.                                |
 | [`E_UNSUPPORTED_EDITION`](E_UNSUPPORTED_EDITION.md)                                 | `hew.toml` names a language edition this compiler does not support.                                                       |
+| [`E_USAGE`](E_USAGE.md)                                                             | The command line is not one that `hew` accepts.                                                                           |
 | [`E_USE_AFTER_CONSUME`](E_USE_AFTER_CONSUME.md)                                     | A resource or linear value was used after it had been consumed.                                                           |
 | [`E_VARIADIC_ARGUMENT`](E_VARIADIC_ARGUMENT.md)                                     | A value passed through the `...` of a variadic `extern` function has no C representation there.                           |
 | [`E_VISIBILITY_PACKAGE`](E_VISIBILITY_PACKAGE.md)                                   | A declaration marked `package` was used from outside its package.                                                         |
@@ -352,11 +364,12 @@ Every diagnostic belongs to one of three channels. The channel determines the
 exit code, the rendered text prefix, and the `channel` field of JSON, LSP and
 WASM output, so scripts and editors can classify diagnostics without parsing prose.
 
-| Channel    | JSON         | Exit | Prefix                     | Meaning                                                                                                        |
-| ---------- | ------------ | ---- | -------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| User       | `user`       | 1    | none                       | The source violates a language rule; the diagnostic gives the location and available fix.                      |
-| Limitation | `limitation` | 3    | `compiler limitation:`     | The source uses a specified form that this compiler build cannot lower or specialize within its finite budget. |
-| Internal   | `internal`   | 4    | `internal compiler error:` | Compiler stages disagree; the diagnostic includes a bug-report line.                                           |
+| Channel     | JSON          | Exit | Prefix                     | Meaning                                                                                                        |
+| ----------- | ------------- | ---- | -------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| User        | `user`        | 1    | none                       | The source violates a language rule; the diagnostic gives the location and available fix.                      |
+| Limitation  | `limitation`  | 3    | `compiler limitation:`     | The source uses a specified form that this compiler build cannot lower or specialize within its finite budget. |
+| Internal    | `internal`    | 4    | `internal compiler error:` | Compiler stages disagree; the diagnostic includes a bug-report line.                                           |
+| Environment | `environment` | 5    | none                       | A tool, file or service that Hew needs is missing or refused; the program itself may be fine.                  |
 
 Usage errors keep exit 2. These codes belong to `hew check`, `hew build`, and
 the compile phase of `hew test`. `hew run` exits with the program's own code

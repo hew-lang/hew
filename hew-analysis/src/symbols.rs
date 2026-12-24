@@ -150,9 +150,13 @@ fn item_to_symbol(source: &str, item: &Item, item_span: OffsetSpan) -> SymbolInf
             sym
         }
         Item::Impl(i) => {
+            let target = source
+                .get(i.target_type.1.clone())
+                .unwrap_or_default()
+                .trim_end();
             let name = match &i.trait_bound {
-                Some(tb) => format!("impl {} for ...", tb.path),
-                None => "impl".to_string(),
+                Some(tb) => format!("impl {} for {target}", tb.path),
+                None => format!("impl {target}"),
             };
             let mut sym = symbol_with_spans(
                 &name,

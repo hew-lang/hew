@@ -62,9 +62,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let cancelled = self
             .ctx
             .append_basic_block(self.value, "observation.cancelled");
-        let destroyed = self
-            .ctx
-            .append_basic_block(self.value, "observation.invalid");
         self.builder
             .build_unconditional_branch(poll)
             .llvm_ctx("poll actor observation")?;
@@ -102,10 +99,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            destroyed,
         )?;
-        self.builder.position_at_end(destroyed);
-        self.reject_invalid_task_state()?;
         self.builder.position_at_end(cancelled);
         self.free_handle("hew_native_actor_observe_free", operation)?;
         self.initialize_cancellation_fault()?;
@@ -176,9 +170,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let cancelled = self
             .ctx
             .append_basic_block(self.value, "restart.wait.cancelled");
-        let destroyed = self
-            .ctx
-            .append_basic_block(self.value, "restart.wait.invalid.destroy");
         self.builder
             .build_unconditional_branch(poll)
             .llvm_ctx("poll role restart")?;
@@ -219,10 +210,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            destroyed,
         )?;
-        self.builder.position_at_end(destroyed);
-        self.reject_invalid_task_state()?;
         self.builder.position_at_end(cancelled);
         self.free_handle("hew_supervisor_native_restart_wait_free", wait)?;
         self.initialize_cancellation_fault()?;
@@ -564,9 +552,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ctx
             .append_basic_block(self.value, "actor.wait.cancelled");
         let failed = self.ctx.append_basic_block(self.value, "actor.wait.failed");
-        let destroyed = self
-            .ctx
-            .append_basic_block(self.value, "actor.wait.invalid.destroy");
         self.builder
             .build_unconditional_branch(poll)
             .llvm_ctx("poll actor termination")?;
@@ -612,10 +597,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            destroyed,
         )?;
-        self.builder.position_at_end(destroyed);
-        self.reject_invalid_task_state()?;
         // The three failing exits record their fault and share one release.
         let mut join = self.exit_join("actor.wait.release");
         self.builder.position_at_end(failed);
@@ -960,9 +942,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let cancelled = self
             .ctx
             .append_basic_block(self.value, "submission.cancelled");
-        let destroyed = self
-            .ctx
-            .append_basic_block(self.value, "submission.invalid");
         self.builder
             .build_unconditional_branch(poll)
             .llvm_ctx("poll owned admission")?;
@@ -1010,10 +989,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            destroyed,
         )?;
-        self.builder.position_at_end(destroyed);
-        self.reject_invalid_task_state()?;
         let mut join = self.exit_join("submission.release");
         self.builder.position_at_end(cancelled);
         self.initialize_cancellation_fault()?;

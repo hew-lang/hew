@@ -1,0 +1,62 @@
+// A value still needed after a send is copied for the pipe. A refused copy
+// fails that send alone.
+
+import std.stream;
+
+type Item {
+    name: string;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        println(f"copy {self.name}");
+        if self.name == "bad" {
+            panic("copy refused");
+        }
+        Item { name: f"{self.name}'" }
+    }
+}
+
+type Box {
+    item: Item;
+    pad: string;
+}
+
+fn boxed(name: string) -> Box {
+    Box { item: Item { name: name }, pad: "x".repeat(1000) }
+}
+
+fn go(name: string) -> i64 {
+    let (tx, rx): (Sink<Box>, Stream<Box>) = stream.pipe(4).expect("pipe");
+    let one = boxed(name);
+    let r = scope {
+        let _ = tx.send(one);
+        0
+    } handle failure { 1 };
+    println(one.item.name);
+    let _ = tx.close();
+    for b in rx {
+        println(f"got {b.item.name}");
+    }
+    r
+}
+
+#[max_heap(20000)]
+actor Limited {
+    receive fn run(name: string) -> i64 {
+        go(name)
+    }
+}
+
+fn main() {
+    for name in ["good", "bad"] {
+        println(go(name));
+    }
+    let a = spawn Limited;
+    for name in ["good", "bad", "good", "bad", "good"] {
+        match a.run(name) {
+            .Ok(n) => println(n),
+            .Err(e) => println(f"{e}"),
+        }
+    }
+}

@@ -631,6 +631,7 @@ impl Checker {
                     &mut false,
                 );
                 self.check_builtin_impl_receiver_mutability(&call.receiver, &call.name, span);
+                self.check_trait_method_visible(&call.name, span);
                 result
             }
         };

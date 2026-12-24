@@ -56,7 +56,7 @@ impl Lease {
 }
 
 /// Methods available on a `Semaphore`.
-trait SemaphoreMethods {
+pub trait SemaphoreMethods {
     /// Block until a permit is available, then acquire it.
     fn acquire(self);
 

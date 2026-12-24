@@ -1,0 +1,22 @@
+[[case]]
+id = "clone-heap-bound"
+intent = "The heap limit bounds a copy while an authored Clone is still building it, and a copy that fits is never counted twice."
+source = "cases/clone-heap-bound.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+grows 3
+too_many -1
+huge -1
+fits 9000
+slices -1
+grows 3
+too_many -1
+huge -1
+fits 9000
+slices -1
+"""
+exit = 0

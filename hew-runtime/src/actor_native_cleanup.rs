@@ -68,6 +68,8 @@ pub(crate) struct Cleanup {
     state_release: AtomicPtr<c_void>,
     stop_release: AtomicPtr<c_void>,
     terminal: AtomicI32,
+    /// Task scopes the running turn has open.
+    pub(super) turn_scopes: std::sync::atomic::AtomicUsize,
     pub(crate) rc: std::sync::Arc<crate::rc::RcAllocations>,
     pub(crate) code: Option<crate::code_owner::CodeRoot>,
     pub(crate) value_owner: Option<crate::owned_value_budget::ValueOwner>,

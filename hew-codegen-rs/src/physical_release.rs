@@ -88,6 +88,7 @@ pub(super) fn custom<'ctx>(
         builder: &builder,
         value: function,
         fault_sink: Some((fault, status)),
+        node_walk: None,
     };
     emit(&values, &frame, source)?;
     publish_fault(&values, &frame)?;
@@ -232,6 +233,7 @@ fn combine<'ctx>(
             builder: &builder,
             value: thunk,
             fault_sink: None,
+            node_walk: None,
         };
         let param = |index| thunk.get_nth_param(index).unwrap();
         let failed = values.ctx.append_basic_block(thunk, "release.failed");
@@ -587,6 +589,7 @@ fn ready_release<'ctx>(
         builder: &builder,
         value: function,
         fault_sink: Some((param(2), param(3))),
+        node_walk: None,
     };
     let settled = values.ctx.append_basic_block(function, "settled");
     let pending = values.ctx.append_basic_block(function, "pending");
@@ -986,7 +989,7 @@ fn body<'ctx>(
             let done = values
                 .ctx
                 .append_basic_block(values.value, "release.variant.done");
-            let cases = glue
+            let mut cases = glue
                 .variants
                 .iter()
                 .enumerate()
@@ -999,11 +1002,17 @@ fn body<'ctx>(
                     )
                 })
                 .collect::<Vec<_>>();
+            // An unfilled node has no fields to release.
+            cases.extend(
+                values
+                    .unfilled_case(variant, tag, "release.variant.unfilled")
+                    .map(|(tag, _)| (tag, done)),
+            );
             values
                 .builder
                 .build_switch(tag, invalid, &cases)
                 .llvm_ctx("select consuming variant release")?;
-            for (index, (_, block)) in cases.iter().enumerate() {
+            for (index, (_, block)) in cases.iter().take(glue.variants.len()).enumerate() {
                 values.builder.position_at_end(*block);
                 {
                     let payload = values.variant_payload_ptr(node, variant)?;
@@ -1197,9 +1206,6 @@ fn drain_operation<'ctx>(
     let done = values
         .ctx
         .append_basic_block(values.value, "release.operation.done");
-    let invalid = values
-        .ctx
-        .append_basic_block(values.value, "release.operation.invalid");
     values
         .builder
         .build_unconditional_branch(poll)
@@ -1227,13 +1233,7 @@ fn drain_operation<'ctx>(
         values.builder,
         TurnWait::Named(HewTurnWait::Unnamed),
         poll,
-        invalid,
     )?;
-    values.builder.position_at_end(invalid);
-    values
-        .builder
-        .build_unreachable()
-        .llvm_ctx("refuse unfinished operation destruction")?;
     values.builder.position_at_end(done);
     if visit.is_some() {
         frame.clear_operation(values.ctx, values.builder)?;
@@ -1307,6 +1307,20 @@ fn cursor<'ctx>(
     drain_cursor_inline(values, frame, cursor)
 }
 
+fn release_displaced<'ctx>(
+    values: &ValueEmitter<'_, 'ctx>,
+    cursor: PointerValue<'ctx>,
+) -> CodegenResult<()> {
+    let run = external_drop(values.ctx, values.llvm, "hew_release_sync")?;
+    values.emit_release_in_sink(|| {
+        values
+            .builder
+            .build_call(run, &[cursor.into()], "")
+            .llvm_ctx("release synchronous displaced owners")?;
+        Ok(())
+    })
+}
+
 /// Drain detached owners using the caller's checked suspension capability.
 /// Nothing is started when no owner was displaced.
 pub(super) fn drain<'ctx>(
@@ -1314,6 +1328,7 @@ pub(super) fn drain<'ctx>(
     frame: Option<&coro::Frame<'ctx>>,
     cursor: PointerValue<'ctx>,
 ) -> CodegenResult<()> {
+    let pointer_ty = values.ctx.ptr_type(AddressSpace::default());
     let drain = values
         .ctx
         .append_basic_block(values.value, "release.cursor.drain");
@@ -1331,15 +1346,31 @@ pub(super) fn drain<'ctx>(
     values.builder.position_at_end(drain);
     if let Some(frame) = frame {
         handle(values, frame, cursor, Handle::Cursor)?;
+    } else if let Some((fault, status)) = values.fault_sink {
+        let helper = values.cold_helper(
+            "__hew_release_displaced",
+            &[pointer_ty.into(); 3],
+            |helper| {
+                let parameter = |index| {
+                    helper
+                        .value
+                        .get_nth_param(index)
+                        .unwrap()
+                        .into_pointer_value()
+                };
+                let sink = ValueEmitter {
+                    fault_sink: Some((parameter(1), parameter(2))),
+                    ..*helper
+                };
+                release_displaced(&sink, parameter(0))
+            },
+        )?;
+        values
+            .builder
+            .build_call(helper, &[cursor.into(), fault.into(), status.into()], "")
+            .llvm_ctx("release displaced owners into the frame's fault")?;
     } else {
-        let run = external_drop(values.ctx, values.llvm, "hew_release_sync")?;
-        values.emit_release_in_sink(|| {
-            values
-                .builder
-                .build_call(run, &[cursor.into()], "")
-                .llvm_ctx("release synchronous displaced owners")?;
-            Ok(())
-        })?;
+        release_displaced(values, cursor)?;
     }
     values
         .builder
@@ -1421,9 +1452,6 @@ fn generator<'ctx>(
     let done = values
         .ctx
         .append_basic_block(values.value, "release.generator.done");
-    let invalid = values
-        .ctx
-        .append_basic_block(values.value, "release.generator.invalid");
     values
         .builder
         .build_unconditional_branch(poll)
@@ -1455,13 +1483,7 @@ fn generator<'ctx>(
         values.builder,
         TurnWait::Named(HewTurnWait::Unnamed),
         poll,
-        invalid,
     )?;
-    values.builder.position_at_end(invalid);
-    values
-        .builder
-        .build_unreachable()
-        .llvm_ctx("refuse unfinished generator destruction")?;
     values.builder.position_at_end(done);
     let raised = values
         .builder

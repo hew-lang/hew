@@ -1,0 +1,46 @@
+//! Asks to a local actor that carry a deadline or end without a reply. Each
+//! case is one ask per round, made from an actor's turn.
+//!
+//! - `deadline_met`: the reply arrives within the caller's deadline.
+//! - `handler_trapped`: the handler faults. The round also spawns the actor and
+//!   waits for it to stop, because a fault ends it.
+import "probe.hew";
+
+actor Echo {
+    receive fn reply(value: i64) -> i64 {
+        value
+    }
+}
+
+actor Broken {
+    receive fn fail() -> i64 {
+        panic("expected failure")
+    }
+}
+
+actor Driver {
+    let echo: Echo;
+
+    receive fn run() {
+        probe.sample("deadline_met", || {
+            scope within 1m {
+                echo.reply(1).expect("a reply")
+            } handle failure { panic("the deadline expired") }
+        });
+        probe.sample("handler_trapped", || {
+            let broken = spawn Broken;
+            let outcome = match broken.fail() {
+                .Err(ActorError.Trapped(_)) => 1,
+                _ => 0,
+            };
+            stopped(broken);
+            outcome
+        });
+    }
+}
+
+fn main() {
+    let echo = spawn Echo;
+    let driver = spawn Driver { echo };
+    driver.run().expect("driver finishes");
+}

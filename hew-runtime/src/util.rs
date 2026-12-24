@@ -13,6 +13,8 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::LocalKey;
 use std::time::Duration;
 
+use crate::runtime_sync::InlineMutex;
+
 /// Aligns `T` to a cache line (128 bytes on aarch64/Apple Silicon where the L2
 /// prefetcher pairs 64-byte lines, 64 bytes elsewhere) to prevent false sharing.
 #[cfg_attr(target_arch = "aarch64", repr(align(128)))]
@@ -239,6 +241,59 @@ impl ShardedGauge {
     }
 }
 
+/// Batches a [`Depot`] holds at most.
+const DEPOT_BATCHES: usize = 4;
+
+/// Released blocks on their way between threads.
+///
+/// A block returns to the pool of the thread that releases it. A record one
+/// thread makes and another releases, such as the envelope and reply channel
+/// of a call from `main`, would leave the maker's pool always empty and the
+/// releaser's always full, so every call would reach the allocator. Pools of
+/// such records share a depot: a full pool leaves half its blocks there and
+/// an empty one takes such a batch, one short lock for each batch.
+///
+/// Batches a depot cannot hold go back to the allocator, so it bounds the
+/// memory it retains.
+pub(crate) struct Depot(InlineMutex<Batches>);
+
+struct Batches {
+    /// The first block of each batch, whose blocks stay linked.
+    heads: [*mut u8; DEPOT_BATCHES],
+    len: usize,
+}
+
+// SAFETY: a batch in the depot is owned by it alone, and only raw storage,
+// whose contents were already dropped, is handed over.
+unsafe impl Send for Batches {}
+
+impl Depot {
+    pub(crate) const fn new() -> Self {
+        Self(InlineMutex::new(Batches {
+            heads: [ptr::null_mut(); DEPOT_BATCHES],
+            len: 0,
+        }))
+    }
+
+    /// Keep the batch that starts at `head`, unless the depot is full.
+    fn put(&self, head: *mut u8) -> bool {
+        let mut batches = self.0.lock();
+        let len = batches.len;
+        let Some(slot) = batches.heads.get_mut(len) else {
+            return false;
+        };
+        *slot = head;
+        batches.len += 1;
+        true
+    }
+
+    fn take(&self) -> Option<*mut u8> {
+        let mut batches = self.0.lock();
+        batches.len = batches.len.checked_sub(1)?;
+        Some(batches.heads[batches.len])
+    }
+}
+
 /// One thread's cache of released blocks of a single layout, linked through
 /// each block's first word.
 ///
@@ -254,6 +309,7 @@ pub(crate) struct TlsPool {
     count: Cell<u32>,
     cap: u32,
     layout: Layout,
+    depot: Option<&'static Depot>,
 }
 
 impl TlsPool {
@@ -264,9 +320,64 @@ impl TlsPool {
             count: Cell::new(0),
             cap,
             layout: Layout::new::<*mut u8>(),
+            depot: None,
         };
         pool.hold(layout);
         pool
+    }
+
+    /// A pool for blocks that threads release for one another. Every pool
+    /// that shares `depot` has this `layout` and `cap`.
+    pub(crate) const fn sharing(layout: Layout, cap: u32, depot: &'static Depot) -> Self {
+        assert!(cap >= 2, "a shared pool moves half its blocks at a time");
+        let mut pool = Self::new(layout, cap);
+        pool.depot = Some(depot);
+        pool
+    }
+
+    /// Blocks in one batch of the depot.
+    const fn batch(&self) -> u32 {
+        self.cap / 2
+    }
+
+    /// Move the newest half of this full pool to the depot, or to the
+    /// allocator when the depot is full.
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "every pooled layout is aligned for a pointer"
+    )]
+    fn spill(&self, depot: &Depot) {
+        let head = self.head.get();
+        let mut last = head;
+        for _ in 1..self.batch() {
+            // SAFETY: a full pool links more blocks than one batch holds.
+            last = unsafe { last.cast::<*mut u8>().read() };
+        }
+        // SAFETY: as above; `last` is the batch's final block.
+        self.head.set(unsafe { last.cast::<*mut u8>().read() });
+        self.count.set(self.count.get() - self.batch());
+        // SAFETY: the detached batch is exclusively owned, and this ends it.
+        unsafe { last.cast::<*mut u8>().write(ptr::null_mut()) };
+        if !depot.put(head) {
+            let mut block = head;
+            while !block.is_null() {
+                // SAFETY: the refused batch still owns its linked blocks, all
+                // from the global allocator with this pool's layout.
+                unsafe {
+                    let next = block.cast::<*mut u8>().read();
+                    std::alloc::dealloc(block, self.layout); // ALLOCATOR-PAIRING: GlobalAlloc
+                    block = next;
+                }
+            }
+        }
+    }
+
+    /// Refill this empty pool with a batch from the depot.
+    fn refill(&self) {
+        if let Some(head) = self.depot.and_then(Depot::take) {
+            self.head.set(head);
+            self.count.set(self.batch());
+        }
     }
 
     /// One pool per layout, each retaining at most `cap` blocks.
@@ -312,7 +423,10 @@ impl TlsPool {
     )]
     fn push(&self, block: *mut u8) -> bool {
         if self.count.get() >= self.cap {
-            return false;
+            let Some(depot) = self.depot else {
+                return false;
+            };
+            self.spill(depot);
         }
         // SAFETY: the caller hands over an exclusively owned block of this
         // pool's layout, which holds at least one pointer.
@@ -347,7 +461,14 @@ pub(crate) fn alloc_block<K>(
     layout: Layout,
 ) -> *mut u8 {
     if !cfg!(hew_sanitized) {
-        if let Some(block) = key.try_with(|pools| select(pools).pop()).ok().flatten() {
+        let pooled = key.try_with(|pools| {
+            let pool = select(pools);
+            pool.pop().or_else(|| {
+                pool.refill();
+                pool.pop()
+            })
+        });
+        if let Ok(Some(block)) = pooled {
             return block;
         }
     }
@@ -743,6 +864,74 @@ mod tests {
             );
         }
         assert_eq!(cached(), kept);
+    }
+
+    /// Blocks one thread releases serve another thread's allocations through
+    /// the depot, and a batch the full depot refuses goes to the allocator.
+    #[test]
+    fn a_full_pool_hands_batches_to_other_threads_through_its_depot() {
+        /// A block on its way to the thread that releases it.
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+        struct Block(*mut u8);
+        // SAFETY: only one thread at a time uses the blocks of this test.
+        unsafe impl Send for Block {}
+
+        static DEPOT: Depot = Depot::new();
+        std::thread_local! {
+            static POOL: TlsPool =
+                const { TlsPool::sharing(TEARDOWN_BLOCK, TEST_POOL_CAP, &DEPOT) };
+        }
+
+        if cfg!(hew_sanitized) {
+            return;
+        }
+        let alloc = || Block(alloc_block(&POOL, |pool| pool, TEARDOWN_BLOCK));
+        // SAFETY: every block below came from `alloc` and is released once.
+        let free =
+            |block: Block| unsafe { free_block(&POOL, |pool| pool, block.0, TEARDOWN_BLOCK) };
+        let cap = TEST_POOL_CAP as usize;
+        let batch = cap / 2;
+
+        // Fill the depot and the pool, then release one block more.
+        let _watch = WATCH.lock_or_recover();
+        let mut blocks: Vec<_> = (0..cap + DEPOT_BATCHES * batch).map(|_| alloc()).collect();
+        let extra = alloc();
+        let mut handed_over = std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    for block in &blocks {
+                        free(*block);
+                    }
+                    assert_eq!(POOL.with(TlsPool::cached), TEST_POOL_CAP);
+                    let newest = blocks.split_off(blocks.len() - batch);
+                    test_allocator::watch_release(newest[0].0);
+                    free(extra);
+                    assert_eq!(
+                        test_allocator::watched_release(),
+                        Some(TEARDOWN_BLOCK),
+                        "a batch the depot refused was kept or leaked"
+                    );
+                    let own: Vec<_> = (0..POOL.with(TlsPool::cached)).map(|_| alloc()).collect();
+                    assert_eq!(own.len(), cap - batch + 1);
+                    for block in &own {
+                        free(*block);
+                    }
+                    blocks.retain(|block| !own.contains(block));
+                    blocks
+                })
+                .join()
+                .expect("the releasing thread finishes")
+        });
+
+        assert_eq!(handed_over.len(), DEPOT_BATCHES * batch);
+        let mut taken: Vec<_> = handed_over.iter().map(|_| alloc()).collect();
+        assert!(DEPOT.take().is_none(), "every batch was handed over");
+        taken.sort_unstable();
+        handed_over.sort_unstable();
+        assert_eq!(taken, handed_over, "each block is handed over once");
+        for block in taken {
+            free(block);
+        }
     }
 
     /// Pooled blocks the teardown tests watch; any layout a pool accepts.

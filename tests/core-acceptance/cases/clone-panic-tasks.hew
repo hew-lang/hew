@@ -1,0 +1,139 @@
+// A copy can be refused after its task or turn has waited, inside a generator,
+// and in a task a scope started. Each one ends the way a panic there would.
+
+type Item {
+    name: string;
+    bad: bool;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        if self.bad {
+            panic(f"copy {self.name}");
+        }
+        Item { name: self.name, bad: false }
+    }
+}
+
+enum Slot {
+    Full(string, Item);
+    Empty;
+}
+
+fn slots(bad: bool) -> Vec<Slot> {
+    [.Full(f"text {1}", Item { name: f"first {bad}", bad: false }), .Full("b", Item { name: f"second {bad}", bad: bad })]
+}
+
+gen fn copies(items: Vec<Slot>) -> Slot {
+    defer println("generator left");
+    yield items[0];
+    yield items[1];
+}
+
+trait Shelf {
+    fn add(var self, slot: Slot);
+    fn size(self) -> i64;
+}
+
+type Rack {
+    slots: Vec<Slot>;
+    spare: Slot;
+}
+
+impl Shelf for Rack {
+    fn add(var self, slot: Slot) {
+        self.slots.push(slot);
+    }
+    fn size(self) -> i64 {
+        self.slots.len()
+    }
+}
+
+actor Worker {
+    var kept: Vec<Slot> = [];
+
+    receive fn wait_then_copy() -> i64 {
+        defer println("turn left");
+        var items = slots(true);
+        let shared = items;
+        sleep(1ms);
+        items.push(.Empty);
+        items.len() + shared.len()
+    }
+
+    receive fn generate() -> i64 {
+        defer println("consumer left");
+        var seen = 0;
+        for slot in copies(slots(true)) {
+            seen += 1;
+            println(f"copy {seen}");
+        }
+        seen
+    }
+
+    receive fn start_tasks() -> i64 {
+        defer println("scope left");
+        let items = slots(true);
+        scope {
+            let first = fork {
+                items[0]
+            };
+            let second = fork {
+                sleep(1ms);
+                items[1]
+            };
+            let a = await first;
+            let b = await second;
+            match (a, b) {
+                (.Full(x, _), .Full(y, _)) => x.len() + y.len(),
+                _ => 0,
+            }
+        }
+    }
+
+    receive fn keep(bad: bool) -> i64 {
+        kept = slots(bad);
+        kept.len()
+    }
+
+    receive fn snapshot() -> i64 {
+        let before = kept;
+        kept.push(.Empty);
+        before.len() + kept.len()
+    }
+
+    receive fn through_dyn(bad: bool) -> i64 {
+        defer println("method left");
+        let rack: dyn (Shelf + Clone) = Rack { slots: [], spare: slots(bad)[1] };
+        var other = rack;
+        other.add(.Full("moved", Item { name: f"moved {bad}", bad: false }));
+        rack.size() * 10 + other.size()
+    }
+}
+
+fn show(name: string, worker: Worker, outcome: Result<i64, ActorError>) {
+    match outcome {
+        .Ok(n) => println(f"{name}: {n}"),
+        .Err(_) => {
+            stopped(worker);
+            println(f"{name}: failed");
+        }
+    }
+}
+
+fn main() {
+    let waiting = spawn Worker;
+    show("wait", waiting, waiting.wait_then_copy());
+    let generating = spawn Worker;
+    show("generate", generating, generating.generate());
+    let forking = spawn Worker;
+    show("fork", forking, forking.start_tasks());
+    let keeping = spawn Worker;
+    show("keep", keeping, keeping.keep(false));
+    show("snapshot", keeping, keeping.snapshot());
+    show("keep", keeping, keeping.keep(true));
+    show("snapshot", keeping, keeping.snapshot());
+    let calling = spawn Worker;
+    show("dyn", calling, calling.through_dyn(false));
+    show("dyn", calling, calling.through_dyn(true));
+}

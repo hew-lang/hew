@@ -707,7 +707,7 @@ fn check_append(same_header: bool, shared: bool) {
             source
         };
         let tail = if same_header || shared { a } else { b };
-        hew_vec_append(&mut dst, src);
+        try_append(&mut dst, src).unwrap();
         same(&mut *dst, &[a[0], a[1], a[2], tail[0], tail[1], tail[2]]);
         if !same_header {
             same(&mut *src, &tail);
@@ -752,7 +752,7 @@ fn vector_get_clone_rejects_all_invalid_signed_indices() {
         let mut vector = header(plain_layout());
         seed(&mut vector, &values);
         let mut output = sentinel;
-        let found = hew_vec_get_clone(&vector, index, (&raw mut output).cast());
+        let found = try_get_clone(&vector, index, (&raw mut output).cast()).unwrap();
         let valid = (0..3).contains(&index);
         assert_eq!(found, valid, "vector: wrong bounds decision");
         assert_eq!(
@@ -950,7 +950,7 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
         };
         let mut status = -99;
         let found = match operation {
-            0 => hew_vec_get_clone(&vector, index, (&raw mut out).cast()),
+            0 => try_get_clone(&vector, index, (&raw mut out).cast()).unwrap(),
             1 => hew_vec_borrow_owned(&vector, index, (&raw mut out).cast()),
             _ => hew_vec_get_clone_managed(
                 &vector,
@@ -1038,7 +1038,7 @@ fn vector_owned_copy_move_get_pop_preserve_ownership() {
             "vector: wrong clone policy"
         );
         let mut result = std::mem::MaybeUninit::<Element>::uninit();
-        assert!(hew_vec_get_clone(&vector, 0, result.as_mut_ptr().cast()));
+        assert!(try_get_clone(&vector, 0, result.as_mut_ptr().cast()).unwrap());
         let mut result = result.assume_init();
         assert_eq!(result.scalar, scalar, "vector: clone lost scalar fields");
         assert_eq!(

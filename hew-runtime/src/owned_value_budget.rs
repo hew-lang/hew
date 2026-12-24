@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 pub mod actor;
 mod collections;
+pub mod copying;
 pub mod frame;
 pub mod materialize;
 pub mod transfer;
@@ -21,8 +22,8 @@ mod transfer_histories;
 pub mod visit;
 mod walk;
 pub(crate) use collections::{
-    prepare_map_detach, prepare_shared_dyn_release, prepare_shared_map_release,
-    prepare_shared_vector_release, prepare_vector_detach, DetachPermit,
+    charge_built_map, charge_built_vector, prepare_map_detach, prepare_shared_dyn_release,
+    prepare_shared_map_release, prepare_shared_vector_release, prepare_vector_detach, DetachPermit,
 };
 
 mod account;

@@ -25,7 +25,7 @@ type Table {
 }
 
 /// Methods available on a CSV `Table`.
-trait TableMethods {
+pub trait TableMethods {
     /// Return the number of data rows (excluding the header row).
     fn rows(self) -> i64;
 

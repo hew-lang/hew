@@ -61,7 +61,5 @@ schemars = "1.2"
 ts-rs = { version = "12", features = ["serde-json-impl", "no-serde-warnings"] }
 
 [dev-dependencies]
-assert_cmd = "2"
 hew-testutil = { path = "../hew-testutil" }
 tempfile.workspace = true
-walkdir = "2"

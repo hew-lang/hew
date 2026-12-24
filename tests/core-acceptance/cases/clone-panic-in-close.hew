@@ -1,0 +1,73 @@
+// A close may copy values of its own while the copy that released it is
+// being given up.
+
+type Item {
+    bad: bool;
+    log: string;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        if self.bad {
+            panic("copy refused");
+        }
+        Item { bad: false, log: f"{self.log}+" }
+    }
+}
+
+#[resource]
+type Door {
+    items: Vec<Item>;
+}
+
+impl Door {
+    fn close(consume self) {
+        let copies = [self.items[0]; 2];
+        println(f"door {copies[1].log} {copies.len()}");
+        let refused = scope {
+            let _ = [Item { bad: true, log: "" }; 2];
+            false
+        } handle failure { true };
+        println(f"refused {refused}");
+    }
+}
+
+type Entry {
+    door: Rc<Door>;
+    item: Item;
+}
+
+fn run() -> i64 {
+    let entries = [Pair { entry: Entry { door: Rc.new(Door { items: [Item { bad: false, log: "first" }] }), item: Item { bad: false, log: "a" } }, item: Item { bad: true, log: "" } }];
+    scope {
+        let copy = entries[0..1];
+        copy.len()
+    } handle failure { -1 }
+}
+
+type Pair {
+    entry: Entry;
+    item: Item;
+}
+
+#[max_heap(8000)]
+actor Limited {
+    receive fn go() -> i64 {
+        run()
+    }
+}
+
+fn main() {
+    println(run());
+    for _ in 0..3 {
+        let limited = spawn Limited;
+        let outcome = limited.go();
+        // What the turn released has closed once the actor is gone.
+        stop(limited);
+        stopped(limited);
+        match outcome {
+            .Ok(n) => println(n),
+            .Err(e) => println(f"{e}"),
+        }
+    }
+}

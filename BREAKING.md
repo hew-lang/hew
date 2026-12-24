@@ -53,6 +53,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   `impl Eq` must be `(self, other: Self) -> bool` (`E_TRAIT_IMPL_SIGNATURE`).
   Another signature compiled until a map or `==` used the impl, and then failed
   inside the compiler.
+- Calling a method of another module's private trait is refused with
+  `E_VISIBILITY_PRIVATE`, and one of another package's `package trait` with
+  `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached
+  through a value, a bound or a trait object. Mark the trait `pub`, or add a
+  public function or method that makes the call.
 - Remove `#[returns_receiver]`. Use `var self` for a method that mutates
   its receiver in place. If the method consumes the receiver and returns
   an updated value, assign it back explicitly, as in `b = b.push(x);`.
@@ -373,6 +378,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   returns. It used to close when the caller's binding went out of scope, after
   the statements that follow the call. Move work that needs the resource open
   before the call or into the default.
+- Copying an `indirect enum` calls an authored `Clone` for the values in a
+  node before those in the nodes below it. It finished each inner node where
+  its field stood before. This matters only if your `clone` has effects that
+  depend on the order.
 - The browser and mobile sandbox ends a run with `budget_exhausted` and
   `allocation budget exhausted` once the program has allocated 512 MiB for
   strings, collections and output. The count includes memory the program has
@@ -406,6 +415,29 @@ Old spellings and layouts quoted below are history, not current guidance.
   Handle the cleanup failure even if the operation was cancelled.
   Programs that log node startup, WebSocket or TLS failures should log
   the returned diagnostic themselves.
+- **Commands install missing dependencies.** `hew build`, `hew check`,
+  `hew run` and `hew test` run what `hew pkg install` does when a dependency
+  is missing or `hew.lock` is out of date, and can then write `hew.lock` and
+  `.hew/packages` or use the network. Pass `--locked` in CI to fail when
+  `hew.lock` would change, or `--offline` to fail when the network is needed.
+  Packages placed by hand still build without a `hew.lock` when they satisfy
+  every requirement and Hew has never installed into that `.hew/packages`.
+- **Exit statuses.** A failure of the machine, the network, the registry or
+  credentials exits with 5; most of these exited with 1. A wrong command line
+  exits with 2 everywhere, including a source file that does not exist and a
+  missing `hew.toml`. 3 and 4 still mean a compiler limitation and a compiler
+  bug, and `hew run` still passes on the program's own status. A script that
+  tests for 1 should test for any non-zero status, or for the one it means.
+- **Failure messages.** A failure that is not a diagnostic starts with a code,
+  as in `error[E_USAGE]: ...`, instead of `Error: ...`. With `--format json`
+  or `HEW_FORMAT=json` it is one `hew.error/1` object on stdout, or an entry
+  in the array of diagnostics for the commands that print one. Match the code
+  rather than the text. A flag that does not parse keeps its `error: ...` line
+  in text output.
+- Replace `hew check --explain-cow FILE` with `hew query cow FILE`, and
+  `--project-dir DIR` with `hew -C DIR`.
+- `hew explain --format json` without a topic has the kind `index` instead of
+  `error-list`, and also lists lints, keywords and modules.
 - **Command-line output flags are one `--format`.** Replace
   `hew eval --json`, `hew node identity --json` and
   `hew tool expand --json` with `--format json`; replace

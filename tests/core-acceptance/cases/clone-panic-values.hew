@@ -1,0 +1,202 @@
+// Copying an element whose own Clone panics fails like any other call: the
+// handler's defers run, what was already copied is released, and the actor
+// stops. The value being copied is left as it was.
+
+type Item {
+    name: string;
+    bad: bool;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        if self.bad {
+            panic(f"copy {self.name}");
+        }
+        Item { name: self.name + "'", bad: false }
+    }
+}
+
+enum Slot {
+    Full(string, Item, Item);
+    Empty;
+}
+
+indirect enum List {
+    Cons(Item, List, Item);
+    Nil;
+}
+
+type Nested {
+    label: string;
+    slots: (Slot, Item);
+}
+
+fn good(n: i64) -> Item {
+    Item { name: f"good {n}", bad: false }
+}
+
+fn bad(n: i64) -> Item {
+    Item { name: f"bad {n}", bad: true }
+}
+
+fn copy_enum() -> i64 {
+    defer println("enum left");
+    let value: Slot = .Full(f"text {1}", good(1), bad(2));
+    let copy = value.clone();
+    match (value, copy) {
+        (.Full(_, a, _), .Full(_, b, _)) => a.name.len() + b.name.len(),
+        _ => 0,
+    }
+}
+
+fn copy_record() -> i64 {
+    defer println("record left");
+    let value = Nested { label: f"label {1}", slots: (.Full("text", good(1), good(2)), bad(3)) };
+    let copy = value.clone();
+    value.label.len() + copy.label.len()
+}
+
+fn copy_list() -> i64 {
+    defer println("list left");
+    var value: List = .Nil;
+    for n in 0..5 {
+        value = .Cons(good(n), value, if n == 1 { bad(n) } else { good(n) });
+    }
+    let copy = value.clone();
+    match (value, copy) {
+        (.Cons(a, _, _), .Cons(b, _, _)) => a.name.len() + b.name.len(),
+        _ => 0,
+    }
+}
+
+fn detach_vector(how: i64) -> i64 {
+    defer println(f"vector left {how}");
+    var items = [good(1), good(2), bad(3)];
+    let shared = items;
+    defer println(f"shared {shared.len()}");
+    match how {
+        0 => items.push(good(4)),
+        1 => {
+            let _ = items.pop();
+        }
+        2 => {
+            items[0] = good(5);
+        }
+        3 => {
+            let _ = items.remove(0);
+        }
+        4 => items.swap(0, 1),
+        5 => items.append(shared),
+        _ => {}
+    }
+    items.len() + shared.len()
+}
+
+fn read_vector(how: i64) -> i64 {
+    defer println(f"read left {how}");
+    let items = [good(1), good(2), bad(3)];
+    match how {
+        0 => {
+            let copy = items[2];
+            copy.name.len() + items.len()
+        }
+        1 => items[0..3].len() + items.len(),
+        2 => {
+            var kept: Vec<Item> = [];
+            for item in items {
+                kept.push(item);
+            }
+            kept.len() + items.len()
+        }
+        _ => match items.get(2) {
+            .Some(item) => item.name.len() + items.len(),
+            .None => 0,
+        }
+    }
+}
+
+fn detach_map(how: i64) -> i64 {
+    defer println(f"map left {how}");
+    var items: HashMap<string, Item> = HashMap.new();
+    items.insert("a", good(1));
+    items.insert("b", bad(2));
+    let shared = items;
+    defer println(f"shared {shared.len()}");
+    match how {
+        0 => {
+            items.insert("c", good(3));
+        }
+        1 => {
+            let _ = items.remove("a");
+        }
+        2 => {
+            if let .Some(item) = items.get("b") {
+                println(item.name);
+            }
+        }
+        3 => println(items.values().len()),
+        4 => println(items.entries().len()),
+        _ => {
+            for (name, item) in items {
+                println(f"{name.len()} {item.name}");
+            }
+        }
+    }
+    items.len() + shared.len()
+}
+
+fn copy_closure() -> i64 {
+    defer println("closure left");
+    let first = good(1);
+    let second = bad(2);
+    let size = || first.name.len() + second.name.len();
+    let again = size;
+    size() + again()
+}
+
+fn fill_array() -> i64 {
+    defer println("array left");
+    let items: [Item; 3] = [bad(1); 3];
+    items.len()
+}
+
+actor Copier {
+    receive fn run(shape: string, how: i64) -> i64 {
+        match shape {
+            "enum" => copy_enum(),
+            "record" => copy_record(),
+            "list" => copy_list(),
+            "detach" => detach_vector(how),
+            "read" => read_vector(how),
+            "map" => detach_map(how),
+            "closure" => copy_closure(),
+            "array" => fill_array(),
+            _ => 0,
+        }
+    }
+}
+
+fn attempt(shape: string, how: i64) {
+    let copier = spawn Copier;
+    let outcome = match copier.run(shape, how) {
+        .Ok(n) => f"returned {n}",
+        .Err(_) => "failed",
+    };
+    stopped(copier);
+    println(f"{shape} {how}: {outcome}");
+}
+
+fn main() {
+    for shape in ["enum", "record", "list", "closure", "array"] {
+        attempt(shape, 0);
+    }
+    for how in 0..6 {
+        attempt("detach", how);
+    }
+    for how in 0..4 {
+        attempt("read", how);
+    }
+    for how in 0..6 {
+        attempt("map", how);
+    }
+}

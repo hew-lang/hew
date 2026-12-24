@@ -6,7 +6,7 @@ use hew_sir::{SemModule, SemTerminator};
 use serde::Serialize;
 
 #[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
-struct Entry {
+pub struct Entry {
     offset: u32,
     detail: Detail,
 }
@@ -40,12 +40,11 @@ struct Presentation<'a> {
     entries: BTreeSet<Entry>,
 }
 
-pub fn print(
+/// The ownership decisions in the checked file, in source order.
+pub fn entries(
     module: &SemModule,
     boundary_sends: &[hew_compile::PhysicalBoundarySend],
-    path: &str,
-    source: &str,
-) {
+) -> BTreeSet<Entry> {
     let mut entries = BTreeSet::new();
     for function in &module.functions {
         for block in &function.blocks {
@@ -66,6 +65,75 @@ pub fn print(
             },
         });
     }
+    entries
+}
+
+/// The report as one JSON document, with the diagnostics collected so far.
+/// Ends JSON diagnostic collection, so nothing prints a second document.
+pub fn print_json(entries: &BTreeSet<Entry>, path: &str, source: &str) {
+    let diagnostics = crate::diagnostic_json::take_json_diagnostics_vec();
+    crate::diagnostic_json::set_output_format(crate::args::OutputFormat::Text);
+    let decisions: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|entry| {
+            let (line, column) =
+                crate::diagnostic::offset_to_line_col(source, entry.offset as usize);
+            let mut decision = match &entry.detail {
+                Detail::Codec {
+                    direction,
+                    format,
+                    ty,
+                    planned_types,
+                } => serde_json::json!({
+                    "kind": "codec",
+                    "direction": direction,
+                    "format": format,
+                    "type": ty,
+                    "planned_types": planned_types,
+                }),
+                Detail::CodecPlan {
+                    ty,
+                    key,
+                    tag,
+                    flags,
+                } => serde_json::json!({
+                    "kind": "codec_member",
+                    "type": ty,
+                    "key": key,
+                    "tag": tag,
+                    "flags": flags,
+                }),
+                Detail::Send {
+                    index,
+                    ty,
+                    action,
+                    preparation,
+                } => serde_json::json!({
+                    "kind": "send",
+                    "argument": index,
+                    "type": ty,
+                    "action": action,
+                    "preparation": preparation,
+                }),
+            };
+            decision["file"] = serde_json::json!(path);
+            decision["line"] = serde_json::json!(line);
+            decision["column"] = serde_json::json!(column);
+            decision
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::json!({
+            "schema": crate::query::QUERY_SCHEMA,
+            "kind": "cow",
+            "decisions": decisions,
+            "diagnostics": diagnostics,
+        })
+    );
+}
+
+pub fn print(entries: BTreeSet<Entry>, path: &str, source: &str) {
     if !entries.is_empty() {
         let input = serde_json::to_string(&Presentation {
             filename: path,

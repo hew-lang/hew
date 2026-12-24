@@ -1,0 +1,17 @@
+[[case]]
+id = "clone-authored-max-heap"
+intent = "An authored Clone is charged for the value it built, and a refused copy gives back every charge."
+source = "cases/clone-authored-max-heap.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+records 1000
+enums 1000
+lists 1000
+vectors 1000
+refused 1000
+"""
+exit = 0

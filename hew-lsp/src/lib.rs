@@ -17,6 +17,7 @@ pub mod server;
 
 use std::path::PathBuf;
 
+pub use server::query;
 use server::HewLanguageServer;
 use tower_lsp_server::{LspService, Server};
 

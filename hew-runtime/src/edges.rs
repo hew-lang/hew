@@ -262,6 +262,12 @@ pub(crate) fn register_reset_hook() {
 /// so no edge shows more messages ended than started.
 #[cfg(any(test, all(feature = "profiler", not(target_arch = "wasm32"))))]
 pub(crate) fn snapshot() -> Vec<(EdgeKey, EdgeCounts)> {
+    snapshot_with(|| {})
+}
+
+/// `between` runs after each shard is read, where workers may count on.
+#[cfg(any(test, all(feature = "profiler", not(target_arch = "wasm32"))))]
+fn snapshot_with(mut between: impl FnMut()) -> Vec<(EdgeKey, EdgeCounts)> {
     let mut merged: std::collections::BTreeMap<EdgeKey, EdgeCounts> =
         std::collections::BTreeMap::new();
     let mut read = |add: fn(&mut EdgeCounts, &EdgeCounts)| {
@@ -271,6 +277,7 @@ pub(crate) fn snapshot() -> Vec<(EdgeKey, EdgeCounts)> {
                     add(merged.entry(*key).or_default(), counts);
                 }
             });
+            between();
         }
     };
     read(|sum, counts| {
@@ -325,36 +332,22 @@ mod tests {
     #[test]
     fn a_reading_never_shows_more_turns_ended_than_started() {
         let to = std::ptr::from_ref(&SHARD_COUNT) as usize;
-        let rounds = if cfg!(miri) { 20 } else { 20_000 };
-        let (park, resume) = std::sync::mpsc::sync_channel::<OpenEdge>(1);
-        let ends = std::thread::spawn(move || {
-            crate::observe::set_current_worker_shard(2);
-            for edge in resume {
-                edge.end(true);
-            }
-        });
-        let starts = std::thread::spawn(move || {
+        // A turn starts on one worker and, once it has parked, ends on the next.
+        let turn = || {
+            let edge = OpenEdge::default();
             crate::observe::set_current_worker_shard(1);
-            for _ in 0..rounds {
-                let edge = OpenEdge::default();
-                edge.begin(Sent::at(100), HewCallerStamp::default(), to, 1, 150);
-                park.send(edge).unwrap();
-            }
-        });
-        let read = || {
-            let edges = snapshot();
-            let counts = edges.into_iter().find(|(key, _)| key.to == to);
-            counts.map_or((0, 0), |(_, counts)| {
-                (counts.started, counts.handled.count())
-            })
+            edge.begin(Sent::at(100), HewCallerStamp::default(), to, 1, 150);
+            crate::observe::set_current_worker_shard(2);
+            edge.end(true);
         };
-        while !ends.is_finished() {
-            let (started, ended) = read();
-            assert!(ended <= started, "{ended} ended of {started}");
-        }
-        starts.join().unwrap();
-        ends.join().unwrap();
-        assert_eq!(read(), (rounds, rounds));
+        turn();
+        let edges = snapshot_with(turn);
+        let (_, counts) = edges.iter().find(|(key, _)| key.to == to).unwrap();
+        let ended = counts.handled.count();
+        assert!(
+            ended > 0 && ended <= counts.started,
+            "{ended} of {counts:?}"
+        );
     }
 
     #[test]

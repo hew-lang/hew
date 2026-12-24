@@ -32,7 +32,7 @@ fn main() {
     )
     .unwrap();
     let output = std::process::Command::new(hew_binary())
-        .args(["check", "--explain-cow", file.to_str().unwrap()])
+        .args(["query", "cow", file.to_str().unwrap()])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -70,13 +70,13 @@ fn explain_cow_distinguishes_retained_transferred_and_bit_copy_arguments() {
     let fixture_str = fixture.to_str().expect("fixture path is valid UTF-8");
 
     let output = std::process::Command::new(hew_binary())
-        .args(["check", "--explain-cow", fixture_str])
+        .args(["query", "cow", fixture_str])
         .output()
         .expect("hew binary must run");
 
     assert!(
         output.status.success(),
-        "hew check --explain-cow must exit 0 on a valid file\nstdout: {}\nstderr: {}",
+        "hew query cow must exit 0 on a valid file\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
@@ -88,7 +88,7 @@ fn explain_cow_distinguishes_retained_transferred_and_bit_copy_arguments() {
     assert_eq!(
         send_lines.len(),
         4,
-        "expected exactly 4 send entries in --explain-cow output, got {}:\n{stdout}",
+        "expected exactly 4 send entries in the output, got {}:\n{stdout}",
         send_lines.len()
     );
 
@@ -137,7 +137,7 @@ fn explain_cow_distinguishes_retained_transferred_and_bit_copy_arguments() {
     }
 }
 
-/// `hew check --explain-cow` produces no send lines when the file has no
+/// `hew query cow` produces no send lines when the file has no
 /// actor sends.
 #[test]
 fn explain_cow_no_sends_produces_no_send_lines() {
@@ -146,13 +146,13 @@ fn explain_cow_no_sends_produces_no_send_lines() {
     std::fs::write(&file, "fn main() {\n    let x = 1 + 2;\n}\n").expect("write fixture");
 
     let output = std::process::Command::new(hew_binary())
-        .args(["check", "--explain-cow", file.to_str().unwrap()])
+        .args(["query", "cow", file.to_str().unwrap()])
         .output()
         .expect("hew binary must run");
 
     assert!(
         output.status.success(),
-        "hew check --explain-cow must succeed on a file with no actors\nstdout: {}\nstderr: {}",
+        "hew query cow must succeed on a file with no actors\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
@@ -163,4 +163,39 @@ fn explain_cow_no_sends_produces_no_send_lines() {
         send_lines.is_empty(),
         "no actor sends: expected no send lines in output, got: {send_lines:?}"
     );
+}
+
+#[test]
+fn json_lists_each_decision_with_its_position_and_no_second_document() {
+    let output = std::process::Command::new(hew_binary())
+        .args(["query", "cow", "--format", "json"])
+        .arg(fixture_path())
+        .output()
+        .expect("hew binary must run");
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("one document");
+    assert_eq!(report["schema"], "hew.query/1");
+    let sends: Vec<_> = report["decisions"]
+        .as_array()
+        .expect("decisions")
+        .iter()
+        .filter(|decision| decision["kind"] == "send")
+        .collect();
+    assert_eq!(sends.len(), 4, "{report}");
+    assert!(sends.iter().all(|send| send["line"].as_u64() > Some(1)));
+    assert!(sends.iter().any(|send| send["type"] == "string"
+        && send["action"] == "move"
+        && send["preparation"] == "retain"));
+
+    let dir = support::tempdir();
+    let broken = dir.path().join("broken.hew");
+    std::fs::write(&broken, "fn main() { let x: i64 = \"no\"; }\n").expect("write fixture");
+    let output = std::process::Command::new(hew_binary())
+        .args(["query", "cow", "--format", "json"])
+        .arg(&broken)
+        .output()
+        .expect("hew binary must run");
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("one document");
+    assert_eq!(report["diagnostics"][0]["code"], "E_TYPE_MISMATCH");
 }

@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::diagnostic::emit_plain_diagnostic_line;
+use crate::failure::{Failure, Kind};
 use crate::target::{DebugInfoLayout, EntryAlias, TargetArch, TargetOs, TargetSpec};
 use hew_mir::physical::debug_names::C_ENTRY_DEBUG_NAME;
 
@@ -144,6 +145,32 @@ pub struct LinkOptions {
 /// The Hew release this compiler is, which names its shared runtime.
 pub(crate) const HEW_RELEASE: &str = env!("CARGO_PKG_VERSION");
 
+/// The C driver and the runtime archive a native build links with, each found
+/// or explained.
+pub(crate) fn native_requirements() -> (Result<String, String>, Result<String, String>) {
+    let target = match TargetSpec::from_requested(None) {
+        Ok(target) => target,
+        Err(error) => return (Err(error.clone()), Err(error)),
+    };
+    let driver = select_native_compiler(&target).map(|compiler| compiler.program);
+    let runtime = find_hew_lib(target.hew_lib_name(), target.normalized_triple(), true);
+    (driver, runtime)
+}
+
+/// The linker a WASI build uses, when it and the wasm runtime are installed.
+pub(crate) fn wasm_requirements() -> Result<String, String> {
+    let linker = find_wasm_ld().map_err(|error| error.to_string())?;
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let directory = exe.parent().ok_or("the compiler has no directory")?;
+    find_wasm_link_libs(directory, "wasm32-wasip1")?;
+    Ok(linker)
+}
+
+/// Something the linker needs is not installed or does not run.
+fn missing_tool(message: impl std::fmt::Display) -> Failure {
+    Failure::new(Kind::Toolchain, message)
+}
+
 /// Link an object file with the combined Hew library into a native executable
 /// (or `.wasm` binary when the target triple indicates a WASM platform).
 ///
@@ -159,9 +186,9 @@ pub fn link_executable(
     target: &TargetSpec,
     extra_libs: &[String],
     debug: bool,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     link_executable_with_hew_lib(
-        object_path,
+        &[object_path.into()],
         output_path,
         target,
         extra_libs,
@@ -171,7 +198,7 @@ pub fn link_executable(
     )
 }
 
-/// Link a native object with an optional, already-resolved Hew runtime archive.
+/// Link a program's objects with an optional, already-resolved Hew runtime archive.
 ///
 /// Supplying `hew_lib` prevents in-process callers from accidentally resolving
 /// the archive relative to their host executable rather than the compiler
@@ -181,22 +208,25 @@ pub fn link_executable(
     reason = "the link plan is assembled and executed at one boundary"
 )]
 pub(crate) fn link_executable_with_hew_lib(
-    object_path: &str,
+    objects: &[std::path::PathBuf],
     output_path: &str,
     target: &TargetSpec,
     extra_libs: &[String],
     debug: bool,
     hew_lib: Option<&std::path::Path>,
     link: &LinkOptions,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     let dynamic = link.runtime == RuntimeLink::Dynamic;
-    validate_link_options(target, link)?;
+    validate_link_options(target, link).map_err(|error| Failure::new(Kind::Usage, error))?;
     if target.is_wasm() {
-        return link_wasm(object_path, output_path, target.normalized_triple());
+        return link_wasm(objects, output_path, target.normalized_triple());
     }
 
     if !target.can_link_with_host_tools() {
-        return Err(target.unsupported_native_link_error());
+        return Err(Failure::new(
+            Kind::Usage,
+            target.unsupported_native_link_error(),
+        ));
     }
 
     // Platform decisions below derive from the target's plan, not the host
@@ -212,7 +242,7 @@ pub(crate) fn link_executable_with_hew_lib(
 
     // Prefer clang; host-native Unix installs may only have GCC `cc`, which
     // works as long as no clang-only flag such as `-target` is passed.
-    let compiler = select_native_compiler(target)?;
+    let compiler = select_native_compiler(target).map_err(missing_tool)?;
 
     // An `instrument-coverage` libhew.a (`make coverage-runtime`) references
     // the profiler runtime as an undefined symbol: rustc bundles it only when
@@ -226,16 +256,19 @@ pub(crate) fn link_executable_with_hew_lib(
     );
 
     let sanitize_address = address_sanitizer_requested();
-    validate_address_sanitizer_linker(&compiler, sanitize_address)?;
+    validate_address_sanitizer_linker(&compiler, sanitize_address).map_err(missing_tool)?;
     if dynamic && (sanitize_address || coverage_instrument) {
-        return Err(format!(
-            "Error: --link=dynamic cannot be combined with {}; the instrumented runtime \
+        return Err(Failure::new(
+            Kind::Usage,
+            format!(
+                "--link=dynamic cannot be combined with {}; the instrumented runtime \
              is only built as a static archive",
-            if sanitize_address {
-                "HEW_SANITIZE_ADDRESS=1"
-            } else {
-                "HEW_COVERAGE=1"
-            }
+                if sanitize_address {
+                    "HEW_SANITIZE_ADDRESS=1"
+                } else {
+                    "HEW_COVERAGE=1"
+                }
+            ),
         ));
     }
 
@@ -245,20 +278,22 @@ pub(crate) fn link_executable_with_hew_lib(
     let hew_lib = match hew_lib {
         Some(path) if path.is_file() => path.display().to_string(),
         Some(path) => {
-            return Err(format!(
-                "Error: Hew runtime archive is missing at `{}`",
+            return Err(missing_tool(format!(
+                "Hew runtime archive is missing at `{}`",
                 path.display()
-            ));
+            )));
         }
-        None if dynamic => find_shared_hew_lib(target)?,
+        None if dynamic => find_shared_hew_lib(target).map_err(missing_tool)?,
         None => find_hew_lib(
             target.hew_lib_name(),
             target.normalized_triple(),
             target.can_run_on_host(),
-        )?,
+        )
+        .map_err(missing_tool)?,
     };
 
-    refuse_runtime_symbol_redefinitions(std::path::Path::new(&hew_lib), extra_libs)?;
+    refuse_runtime_symbol_redefinitions(std::path::Path::new(&hew_lib), extra_libs)
+        .map_err(|error| Failure::new(Kind::Link, error))?;
 
     let mut cmd = std::process::Command::new(&compiler.program);
 
@@ -297,7 +332,7 @@ pub(crate) fn link_executable_with_hew_lib(
     // libhew.a is the only provider of runtime and stdlib symbols. Any second
     // runtime-carrying archive (a staticlib bundles its transitive rlibs)
     // fails the link on duplicate `hew_*` symbols.
-    cmd.arg(object_path).arg(&hew_lib);
+    cmd.args(objects).arg(&hew_lib);
 
     cmd.arg("-o").arg(&safe_output);
 
@@ -376,7 +411,7 @@ pub(crate) fn link_executable_with_hew_lib(
 
     let output = cmd
         .output()
-        .map_err(|e| format!("Error: cannot invoke linker: {e}"))?;
+        .map_err(|e| missing_tool(format!("cannot invoke linker: {e}")))?;
 
     // `hew run` shares this stderr with the program it runs, so benign linker
     // warnings on success would look like program output. Linker stderr is
@@ -388,7 +423,7 @@ pub(crate) fn link_executable_with_hew_lib(
     }
 
     if !output.status.success() {
-        return Err("linking failed".into());
+        return Err(Failure::new(Kind::Link, "linking failed"));
     }
 
     if debug {
@@ -762,17 +797,20 @@ pub(crate) fn finish_debug_output(
     binary: &Path,
     target: &TargetSpec,
     split: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, Failure> {
     let layout = target.native_link_plan().debug_layout;
     if split && layout != DebugInfoLayout::ElfDwarf {
-        return Err(format!(
-            "Error: --split-debug applies to ELF targets; {} keeps its debug info in a {}",
-            target.normalized_triple(),
-            match layout {
-                DebugInfoLayout::DarwinDsym => ".dSYM beside the binary already",
-                DebugInfoLayout::WindowsPdb => ".pdb beside the executable already",
-                _ => "form no debugger reads",
-            }
+        return Err(Failure::new(
+            Kind::Usage,
+            format!(
+                "--split-debug applies to ELF targets; {} keeps its debug info in a {}",
+                target.normalized_triple(),
+                match layout {
+                    DebugInfoLayout::DarwinDsym => ".dSYM beside the binary already",
+                    DebugInfoLayout::WindowsPdb => ".pdb beside the executable already",
+                    _ => "form no debugger reads",
+                }
+            ),
         ));
     }
     match layout {
@@ -826,23 +864,33 @@ pub(crate) fn finish_debug_output(
 /// `--strip-debug` removes the DWARF from the binary while keeping its symbol
 /// table (in-process backtraces still name functions) and adds a
 /// `.gnu_debuglink` with the debug file's CRC beside the existing build-id.
-fn split_elf_debug_info(binary: &Path) -> Result<PathBuf, String> {
+fn split_elf_debug_info(binary: &Path) -> Result<PathBuf, Failure> {
     let objcopy = ["llvm-objcopy", "objcopy"]
         .into_iter()
         .find(|tool| has_tool(tool))
-        .ok_or("Error: --split-debug needs llvm-objcopy or objcopy on PATH")?;
+        .ok_or_else(|| {
+            Failure::new(
+                Kind::Toolchain,
+                "--split-debug needs llvm-objcopy or objcopy on PATH",
+            )
+        })?;
     let debug_file = PathBuf::from(format!("{}.debug", binary.display()));
-    let run = |args: &[&std::ffi::OsStr]| -> Result<(), String> {
+    let run = |args: &[&std::ffi::OsStr]| -> Result<(), Failure> {
         let output = std::process::Command::new(objcopy)
             .args(args)
             .output()
-            .map_err(|error| format!("Error: cannot run {objcopy}: {error}"))?;
+            .map_err(|error| {
+                Failure::new(Kind::Toolchain, format!("cannot run {objcopy}: {error}"))
+            })?;
         if output.status.success() {
             Ok(())
         } else {
-            Err(format!(
-                "Error: {objcopy} failed while splitting debug info: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
+            Err(Failure::new(
+                Kind::Toolchain,
+                format!(
+                    "{objcopy} failed while splitting debug info: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
             ))
         }
     };
@@ -1050,7 +1098,7 @@ fn validate_address_sanitizer_linker(
 ) -> Result<(), String> {
     if requested && !compiler.accepts_target_flag {
         return Err(format!(
-            "Error: AddressSanitizer requires a clang linker; selected driver is `{}`",
+            "AddressSanitizer requires a clang linker; selected driver is `{}`",
             compiler.program
         ));
     }
@@ -1141,12 +1189,15 @@ where
 pub(crate) fn validate_link_options(target: &TargetSpec, link: &LinkOptions) -> Result<(), String> {
     match link.runtime {
         RuntimeLink::Static if link.rpath.is_some() => {
-            Err("Error: --rpath applies only with --link=dynamic".into())
+            Err("--rpath applies only with --link=dynamic".into())
         }
         RuntimeLink::Static => Ok(()),
         RuntimeLink::Dynamic if target.is_wasm() && !target.is_wasm_freestanding() => {
             if link.rpath.is_some() {
-                Err("Error: --rpath does not apply to wasm modules: the host supplies the runtime module".into())
+                Err(
+                    "--rpath does not apply to wasm modules: the host supplies the runtime module"
+                        .into(),
+                )
             } else {
                 Ok(())
             }
@@ -1171,7 +1222,7 @@ fn refuse_dynamic_runtime(target: &TargetSpec) -> Result<(), String> {
         "Hew provides no shared runtime for this target"
     };
     Err(format!(
-        "Error: --link=dynamic is not supported for target {}: {reason}. \
+        "--link=dynamic is not supported for target {}: {reason}. \
          Use --link=static (the default).",
         target.normalized_triple()
     ))
@@ -1202,7 +1253,7 @@ fn find_shared_hew_lib(target: &TargetSpec) -> Result<String, String> {
             })
             .unwrap_or_default();
         format!(
-            "Error: the shared Hew runtime {name} is not installed beside this compiler, \
+            "the shared Hew runtime {name} is not installed beside this compiler, \
              so --link=dynamic cannot be used. Release packages include it; in a source \
              checkout, build it with `make hew`. Use --link=static (the default) to \
              link without it.\nSearched:\n  {searched}"
@@ -1362,12 +1413,13 @@ pub(crate) fn link_wasm_side_module(
     object_path: &str,
     output_path: &str,
     target: &str,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     use crate::side_module::{
         module_facts, unresolved_imports, with_custom_section, RUNTIME_MODULE, RUNTIME_SECTION,
     };
 
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find self: {e}"))?;
+    let exe =
+        std::env::current_exe().map_err(|e| missing_tool(format!("cannot find self: {e}")))?;
     let exe_dir = exe.parent().expect("exe should have a parent directory");
     let triple = wasm_runtime_target(target);
     let candidates = hew_wasm_lib_candidates(exe_dir, RUNTIME_MODULE, triple);
@@ -1375,28 +1427,28 @@ pub(crate) fn link_wasm_side_module(
         .iter()
         .find(|path| path.is_file())
         .ok_or_else(|| {
-            format!(
-                "Error: cannot find {RUNTIME_MODULE} for WASM target {triple}, which \
+            missing_tool(format!(
+                "cannot find {RUNTIME_MODULE} for WASM target {triple}, which \
              --link=dynamic programs run against. Build it with `make wasm-runtime`; tried: {}",
                 candidates
                     .iter()
                     .map(|path| path.display().to_string())
                     .collect::<Vec<_>>()
                     .join(", ")
-            )
+            ))
         })?;
     let runtime_bytes = std::fs::read(runtime_path)
-        .map_err(|e| format!("Error: cannot read {}: {e}", runtime_path.display()))?;
+        .map_err(|e| missing_tool(format!("cannot read {}: {e}", runtime_path.display())))?;
     let runtime = module_facts(&runtime_bytes)
-        .map_err(|e| format!("Error: {}: {e}", runtime_path.display()))?;
+        .map_err(|e| missing_tool(format!("{}: {e}", runtime_path.display())))?;
     let identity = runtime.identity.clone().ok_or_else(|| {
-        format!(
-            "Error: {} has no {RUNTIME_SECTION} section; rebuild it with `make wasm-runtime`",
+        missing_tool(format!(
+            "{} has no {RUNTIME_SECTION} section; rebuild it with `make wasm-runtime`",
             runtime_path.display()
-        )
+        ))
     })?;
 
-    let wasm_ld = find_wasm_ld().map_err(|e| format!("Error: {e}"))?;
+    let wasm_ld = find_wasm_ld().map_err(missing_tool)?;
     let output = std::process::Command::new(&wasm_ld)
         .args([
             "--experimental-pic",
@@ -1407,46 +1459,59 @@ pub(crate) fn link_wasm_side_module(
             output_path,
         ])
         .output()
-        .map_err(|e| format!("Error: cannot invoke wasm-ld: {e}"))?;
+        .map_err(|e| missing_tool(format!("cannot invoke wasm-ld: {e}")))?;
     let stderr_text = String::from_utf8_lossy(&output.stderr);
     if !stderr_text.is_empty() {
         eprint!("{stderr_text}");
     }
     if !output.status.success() {
-        return Err("WASM side-module linking failed".into());
+        return Err(Failure::new(Kind::Link, "WASM side-module linking failed"));
     }
 
-    let side_bytes = std::fs::read(output_path)
-        .map_err(|e| format!("Error: cannot read linked WASM `{output_path}`: {e}"))?;
-    let side = module_facts(&side_bytes).map_err(|e| format!("Error: {output_path}: {e}"))?;
+    let side_bytes = std::fs::read(output_path).map_err(|e| {
+        Failure::new(
+            Kind::File,
+            format!("cannot read linked WASM `{output_path}`: {e}"),
+        )
+    })?;
+    let side = module_facts(&side_bytes)
+        .map_err(|e| Failure::new(Kind::Link, format!("{output_path}: {e}")))?;
     let unresolved = unresolved_imports(&side, &runtime);
     if !unresolved.is_empty() {
         let _ = std::fs::remove_file(output_path);
-        return Err(format!(
-            "Error: {} does not provide imports this program needs: {}",
-            runtime_path.display(),
-            unresolved.join(", ")
+        return Err(Failure::new(
+            Kind::Link,
+            format!(
+                "{} does not provide imports this program needs: {}",
+                runtime_path.display(),
+                unresolved.join(", ")
+            ),
         ));
     }
     std::fs::write(
         output_path,
         with_custom_section(side_bytes, RUNTIME_SECTION, identity.as_bytes()),
     )
-    .map_err(|e| format!("Error: cannot write `{output_path}`: {e}"))
+    .map_err(|e| Failure::new(Kind::File, format!("cannot write `{output_path}`: {e}")))
 }
 
-fn link_wasm(object_path: &str, output_path: &str, target: &str) -> Result<(), String> {
-    let wasm_ld = find_wasm_ld().map_err(|e| format!("Error: {e}"))?;
+fn link_wasm(
+    objects: &[std::path::PathBuf],
+    output_path: &str,
+    target: &str,
+) -> Result<(), Failure> {
+    let wasm_ld = find_wasm_ld().map_err(missing_tool)?;
 
     let mut cmd = std::process::Command::new(&wasm_ld);
 
     // The program object file comes before libraries so its symbols (including
     // `main`) are visible and libraries can satisfy its undefined references.
-    cmd.arg(object_path);
+    cmd.args(objects);
 
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find self: {e}"))?;
+    let exe =
+        std::env::current_exe().map_err(|e| missing_tool(format!("cannot find self: {e}")))?;
     let exe_dir = exe.parent().expect("exe should have a parent directory");
-    cmd.args(find_wasm_link_libs(exe_dir, target)?);
+    cmd.args(find_wasm_link_libs(exe_dir, target).map_err(missing_tool)?);
 
     cmd.arg("-o")
         .arg(output_path)
@@ -1461,7 +1526,7 @@ fn link_wasm(object_path: &str, output_path: &str, target: &str) -> Result<(), S
 
     let output = cmd
         .output()
-        .map_err(|e| format!("Error: cannot invoke wasm-ld: {e}"))?;
+        .map_err(|e| missing_tool(format!("cannot invoke wasm-ld: {e}")))?;
 
     let stderr_text = String::from_utf8_lossy(&output.stderr);
     if !stderr_text.is_empty() {
@@ -1472,12 +1537,11 @@ fn link_wasm(object_path: &str, output_path: &str, target: &str) -> Result<(), S
         for hint in diagnose_linker_errors(&stderr_text) {
             eprintln!("{hint}");
         }
-        return Err("WASM linking failed".into());
+        return Err(Failure::new(Kind::Link, "WASM linking failed"));
     }
 
-    verify_no_unresolved_hew_wasm_imports(output_path)?;
-
-    Ok(())
+    verify_no_unresolved_hew_wasm_imports(output_path)
+        .map_err(|error| Failure::new(Kind::Link, error))
 }
 
 const WASM_RUNTIME_ARCHIVE: &str = "libhew_runtime.a";
@@ -1505,7 +1569,7 @@ fn find_wasm_link_libs(exe_dir: &Path, target: &str) -> Result<Vec<PathBuf>, Str
         libc
     } else {
         find_sysroot_wasi_libc(triple)
-            .map_err(|e| format!("Error: failed to locate WASI libc for target `{target}`: {e}"))?
+            .map_err(|e| format!("failed to locate WASI libc for target `{target}`: {e}"))?
     });
     Ok(archives)
 }
@@ -1520,7 +1584,7 @@ fn wasm_runtime_target(target: &str) -> &str {
 
 fn format_missing_wasm_runtime_error(triple: &str, candidates: &[std::path::PathBuf]) -> String {
     format!(
-        "Error: cannot find {WASM_RUNTIME_ARCHIVE} for WASM target {triple}. \
+        "cannot find {WASM_RUNTIME_ARCHIVE} for WASM target {triple}. \
          Build it with `make wasm-runtime` or \
          `cargo build -p hew-runtime --target {triple} --no-default-features`; tried: {}",
         candidates
@@ -1709,14 +1773,14 @@ fn hew_lib_candidates(
 
 fn verify_no_unresolved_hew_wasm_imports(output_path: &str) -> Result<(), String> {
     let bytes = std::fs::read(output_path)
-        .map_err(|e| format!("Error: cannot read linked WASM `{output_path}`: {e}"))?;
+        .map_err(|e| format!("cannot read linked WASM `{output_path}`: {e}"))?;
     let imports = unresolved_hew_wasm_imports(&bytes)?;
     if imports.is_empty() {
         return Ok(());
     }
 
     Err(format!(
-        "Error: WASM link left unresolved Hew runtime imports: {}. \
+        "WASM link left unresolved Hew runtime imports: {}. \
          Rebuild the wasm runtime archive with `make wasm-runtime` and retry.",
         imports.join(", ")
     ))
@@ -1726,12 +1790,10 @@ fn unresolved_hew_wasm_imports(bytes: &[u8]) -> Result<Vec<String>, String> {
     let mut imports = std::collections::BTreeSet::new();
 
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
-        let payload =
-            payload.map_err(|e| format!("Error: failed to parse linked WASM imports: {e}"))?;
+        let payload = payload.map_err(|e| format!("failed to parse linked WASM imports: {e}"))?;
         if let wasmparser::Payload::ImportSection(reader) = payload {
             for import in reader.into_imports() {
-                let import =
-                    import.map_err(|e| format!("Error: failed to parse WASM import: {e}"))?;
+                let import = import.map_err(|e| format!("failed to parse WASM import: {e}"))?;
                 if import.module == "env" && import.name.starts_with("hew_") {
                     imports.insert(format!("env::{}", import.name));
                 }
@@ -1765,7 +1827,7 @@ pub(crate) fn find_hew_lib(
         .collect::<Vec<_>>()
         .join("\n  ");
     Err(format!(
-        "Error: cannot find {name}. Build with: make stdlib\nSearched:\n  {searched}"
+        "cannot find {name}. Build with: make stdlib\nSearched:\n  {searched}"
     ))
 }
 
@@ -2696,7 +2758,7 @@ mod tests {
         for triple in ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"] {
             let target = TargetSpec::from_requested(Some(triple)).expect("target");
             let error = finish_debug_output(binary, &target, true).unwrap_err();
-            assert!(error.contains("--split-debug"), "{triple}: {error}");
+            assert_eq!(error.kind, Kind::Usage, "{triple}: {error}");
         }
     }
 

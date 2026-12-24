@@ -12,6 +12,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             builder: &self.builder,
             value: self.value,
             fault_sink: Some((self.active_fault, self.active_status)),
+            node_walk: None,
         }
     }
 
@@ -179,6 +180,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             builder: &builder,
             value,
             fault_sink: Some((active_fault, active_status)),
+            node_walk: None,
         };
         let mut param_index = 0u32;
         for ((parameter, storage_id), physical_param) in value
@@ -287,6 +289,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             stack_wait: std::cell::Cell::new(None),
             stack_call_slot: std::cell::Cell::new(None),
             stack_scopes: std::cell::RefCell::new(BTreeMap::new()),
+            fault_drains: std::cell::RefCell::new(BTreeMap::new()),
             chunk_invocation: None,
             task_scopes,
             debug,

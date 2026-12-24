@@ -125,12 +125,7 @@ fn show_stack_hints_omits_imported_module_bindings() {
     let (_fixture, path) = write_fixture(source);
 
     let output = Command::new(hew_binary())
-        .args([
-            "check",
-            "--show-stack-hints",
-            "--explain-cow",
-            path.to_str().unwrap(),
-        ])
+        .args(["check", "--show-stack-hints", path.to_str().unwrap()])
         .output()
         .expect("hew binary must run");
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));

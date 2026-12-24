@@ -41,8 +41,8 @@ pub type Limits {
 ///
 /// Created by calling `http.listen(addr)`, which returns `Err` when the
 /// address cannot be bound. Use `incoming()` to serve requests in a loop, or
-/// `accept()` to take one at a time. Closing the server stops it listening; requests it accepted, and their
-/// responses, go on.
+/// `accept()` to take one at a time. Closing the server stops it listening;
+/// requests it accepted, and their responses, go on.
 #[resource]
 #[opaque]
 pub type Server {
@@ -152,8 +152,9 @@ impl Server {
     /// owns the server and closes it when the stream closes.
     ///
     /// A shutdown request ends the stream, so on Ctrl-C or SIGTERM a loop over
-    /// it finishes the current request and `main` continues after the loop. Any
-    /// other accept failure traps. Read `port` before calling this.
+    /// it finishes the current request and `main` continues after the loop. When
+    /// the process runs out of descriptors, new clients wait until others close.
+    /// Any other accept failure traps. Read `port` before calling this.
     ///
     /// Handle each request in its own task when one slow response must not
     /// delay the next request.

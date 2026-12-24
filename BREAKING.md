@@ -42,6 +42,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   private to `shapes`, and with `E_VISIBILITY_PACKAGE` when it is
   `package`-visible in another package. Before, the import compiled and bound
   nothing. Mark the declaration `pub`, or remove the name from the import.
+- A `Result` that nothing uses is refused at the end of a loop body and of a
+  branch of an `if` or `match` statement too: `if ready { save() }` is
+  `E_RESULT_DROPPED`, as `save();` was. Handle the failure with `?`, `match`
+  or `handle`, or write `let _ = save();`.
 - `path.combine(a, b)` is now `path.join(a, b)`. Rename the calls; the result
   is the same.
 - `string.lines()` no longer adds an empty last line for text that ends in a

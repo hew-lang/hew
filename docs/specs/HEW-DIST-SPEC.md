@@ -296,11 +296,12 @@ closes its dependent logical sessions and pending admission attempts.
 
 One carrier can join every pair of a cluster at the design bound: a node holds
 up to 128 relayed sessions of its own, and forwards up to 128 circuits for each
-peer it is connected to. A node opens at most 16 relayed sessions at once and
-starts with one. The number grows while sessions open promptly and shrinks when
-they are slow or time out, so a cluster on busy hosts forms slowly instead of
-timing out together. A node whose connection or relayed session table is full
-says so once on standard error.
+peer it is connected to, at most 8 of them between the same two peers. A node
+opens at most 16 relayed sessions at once and starts with one. The number grows
+while sessions open about as fast as the fastest has, and shrinks when they are
+slower or time out, so a cluster on busy hosts forms slowly instead of timing
+out together. A node whose connection or relayed session table is full says so
+once on standard error.
 
 A new authenticated publication sends the origin's current local name snapshot,
 including names whose transition gossip has aged out. Name updates are accepted

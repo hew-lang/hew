@@ -1203,13 +1203,13 @@ impl HewCluster {
         let removed = publication_removed.load(Ordering::Acquire);
         if !removed && tokens.current.get(&transition.node_id) == Some(&publication_token) {
             // Membership may have moved on while this transition waited. A
-            // higher incarnation of the same state is still this session to
-            // announce. After any other change the queued successor speaks for
-            // the member, and the publication stays current: its connection is
-            // up, and a refutation over it must find the token to announce.
+            // member that is not buried is still this session to announce: a
+            // suspicion that follows clears on contact, with no transition of
+            // its own. After a burial the publication stays current: its
+            // connection is up, and a refutation over it announces the member.
             let holds = self.members.lock_or_recover().iter().any(|member| {
                 member.node_id == transition.node_id
-                    && member.state == transition.state
+                    && !member.is_buried()
                     && member.incarnation >= transition.incarnation
             });
             if !holds {
@@ -4976,6 +4976,7 @@ mod tests {
         for overtaken_by in [
             &[(MEMBER_DEAD, 1), (MEMBER_ALIVE, 2)][..],
             &[(MEMBER_ALIVE, 2)],
+            &[(MEMBER_SUSPECT, 1)],
         ] {
             let cluster = HewCluster::new(make_config(1));
             // Stand in for the thread that is still delivering.
@@ -4998,6 +4999,7 @@ mod tests {
                 cluster.apply_swim_gossip(&[(2, 7, state, incarnation)]);
             }
             cluster.drain_member_transitions();
+            cluster.receive_swim(SWIM_MSG_ACK, 2, 1, 0);
             assert_eq!(cluster.observation_members(), [(2, 7, MEMBER_ALIVE)]);
         }
     }

@@ -638,6 +638,10 @@ fn refuting_a_death_reannounces_local_names() {
 /// member. This node dropped the member's names with the burial, so it must
 /// tell the member, which otherwise never learns that they are missing here.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one member is buried and readmitted twice over the same fixture"
+)]
 fn readmission_by_gossip_tells_the_member_it_was_buried() {
     let sends = Box::into_raw(Box::new(Mutex::new(Vec::<(c_int, Vec<u8>)>::new())));
     let ops = Box::new(crate::transport::HewTransportOps {
@@ -678,29 +682,43 @@ fn readmission_by_gossip_tells_the_member_it_was_buried() {
             );
             tokens.push(token);
         }
-        // Member 2 reports member 3 in `state`; returns the frames it caused.
-        let report = |state: i32, incarnation: u64| {
+        // Deliver an ACK from `slot`; returns the frames it caused.
+        let deliver = |slot: u16, incarnation: u64, gossip: Vec<SwimGossipEntry>| {
             let frame = SwimControlPayload {
                 msg_type: crate::cluster::SWIM_MSG_ACK,
-                from: test_node_session(2),
-                incarnation: 1,
+                from: test_node_session(slot),
+                incarnation,
                 target: None,
-                gossip: vec![SwimGossipEntry {
-                    member: test_node_session(3),
-                    state,
-                    incarnation,
-                }],
+                gossip,
             };
             let WireFrame::Control(control) =
                 decode_wire_frame(&swim_control_frame_bytes(&frame)).expect("frame")
             else {
                 panic!("expected control frame");
             };
-            handle_swim_control_frame(mgr, HEW_FEATURE_SUPPORTS_GOSSIP, 10, tokens[0], &control);
+            let (conn, token) = if slot == 2 {
+                (10, tokens[0])
+            } else {
+                (11, tokens[1])
+            };
+            handle_swim_control_frame(mgr, HEW_FEATURE_SUPPORTS_GOSSIP, conn, token, &control);
             std::mem::take(
                 &mut *(*sends)
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        };
+        // Member 2 reports member 3 in `state`.
+        let report = |state: i32, incarnation: u64| {
+            let member = test_node_session(3);
+            deliver(
+                2,
+                1,
+                vec![SwimGossipEntry {
+                    member,
+                    state,
+                    incarnation,
+                }],
             )
         };
 
@@ -723,6 +741,17 @@ fn readmission_by_gossip_tells_the_member_it_was_buried() {
         );
         // A live member's new incarnation owes nothing.
         assert!(report(crate::cluster::MEMBER_ALIVE, 6).is_empty());
+
+        // The member is told over the connection it has while a redial of it is
+        // still authenticating: that redial may fail and leave this one.
+        assert!(report(crate::cluster::MEMBER_DEAD, 6).is_empty());
+        assert!(matches!(
+            reserve_claim(&*mgr, 3, None, 12, 900),
+            ClaimReservation::Reserved { .. }
+        ));
+        let sent = deliver(3, 7, Vec::new());
+        assert_eq!(sent.len(), 1, "told despite the reservation");
+        assert_eq!(sent[0].0, 11);
 
         hew_connmgr_free(mgr);
         crate::cluster::hew_cluster_free(cluster);

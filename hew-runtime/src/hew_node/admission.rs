@@ -757,11 +757,6 @@ mod tests {
         assert_eq!(fixture.events(), ["no_worker"]);
         fail(false);
         assert!(admit());
-        // The verdict arrives before its worker empties the queue, which is
-        // what ends the outage.
-        while fixture.pool.0.state.lock_or_recover().workers > 0 {
-            std::thread::yield_now();
-        }
         fixture.pool.0.state.lock_or_recover().fail_watchdog = true;
         assert!(!admit());
         assert!(!admit());

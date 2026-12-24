@@ -138,6 +138,10 @@ const FNV1A32_PRIME: u32 = 16_777_619;
 const RECONNECT_DEFAULT_MAX_RETRIES: u32 = 5;
 const RECONNECT_INITIAL_BACKOFF_MS: u64 = 1_000;
 const RECONNECT_MAX_BACKOFF_MS: u64 = 30_000;
+/// A seed is configured to be there, so its worker never gives up and never
+/// waits longer than this between attempts: the wait is what a cluster spends
+/// apart after its seed is back.
+const SEED_MAX_BACKOFF_MS: u64 = 2_000;
 const RECONNECT_SLEEP_SLICE_MS: u64 = 100;
 const RECONNECT_JITTER_MIN_PERCENT: u64 = 90;
 const RECONNECT_JITTER_MAX_PERCENT: u64 = 110;

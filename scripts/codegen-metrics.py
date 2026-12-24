@@ -99,7 +99,6 @@ def measure(
     ir_exe = work / f"{src.stem}-O{level}-ir"
     ll = ir_exe.with_suffix(".ll")
     env = dict(os.environ)
-    env.pop("HEW_OPT_LEVEL", None)
     result: dict = {}
 
     compile_times = []

@@ -2870,8 +2870,11 @@ pub(super) enum GenericRequirementKind {
         method: Option<crate::DefId>,
     },
     /// A closure that can run again takes this type out of its capture `name`.
+    /// `bounded` says a `Clone` bound already promises a copy, so an instance
+    /// that fails the bound is refused there.
     CaptureCopy {
         name: String,
+        bounded: bool,
     },
     ResourceClose,
     /// The operand of a structural actor builtin, still an inference variable

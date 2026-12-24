@@ -1,0 +1,7 @@
+[[case]]
+id = "generic-requirement-dispatch-reject"
+intent = "A requirement of a generic body holds through bounds, default methods and trait objects"
+source = "cases/generic-requirement-dispatch-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"

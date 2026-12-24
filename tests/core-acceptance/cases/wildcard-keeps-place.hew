@@ -1,6 +1,8 @@
 // `_` binds nothing. A place it is given keeps its value, which closes when
 // its owner goes; a temporary closes at the end of the statement.
 
+import std.stream;
+
 #[resource]
 type Lock {
     n: i64;
@@ -101,13 +103,20 @@ fn temporary() {
     }
 }
 
-fn report() {
-    println("reported");
+fn answer(consume gate: stream.Stream<i64>, consume done: stream.Sink<i64>) {
+    let got = gate.recv() ?? 0;
+    done.send(got + 1).expect("reply");
 }
 
+// A discarded task is not cancelled: it waits here until it is fed, and joins
+// at the end of its scope.
 fn task() {
+    let (feed, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    let (done, reply): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("reply");
     scope {
-        let _ = fork report();
+        let _ = fork answer(gate, done);
+        feed.send(12).expect("task still runs");
+        println(reply.recv() ?? 0);
     }
     println("joined");
 }

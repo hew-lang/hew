@@ -740,7 +740,7 @@ impl Builder<'_, '_> {
         if expr.intent == IntentKind::Consume
             && !matches!(self.ty(&expr.ty), ResolvedTy::Unit | ResolvedTy::Never)
         {
-            // `let _ = value` takes the value and releases it here.
+            // A consuming discard takes the value and releases it here.
             let value =
                 lower_initial_value_transfer(self, expr, "discarded value", OwnedBindingUse::Move)?;
             if self.owned_live.contains_key(&value) && !live_before_expression.contains(&value) {

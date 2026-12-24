@@ -423,10 +423,12 @@ impl Checker {
             if owed.contains(&demand) {
                 continue;
             }
+            let bounded = self.capture_snapshot_support(&demand.1) != SnapshotSupport::Unavailable;
             self.record_owned_generic_requirement(
                 owner,
                 super::types::GenericRequirementKind::CaptureCopy {
                     name: fact.name.clone(),
+                    bounded,
                 },
                 &demand.1,
                 &take.span,
@@ -1252,18 +1254,13 @@ impl Checker {
             "the closure takes its capture `{name}` of type `{}`, so it can be called only once; \
              to call it again, {}",
             ty.user_facing(),
-            self.capture_read_help(name, &ty)
+            Self::capture_read_help(name)
         ))
     }
 
-    /// How a closure body uses its capture `name` without taking it. A pattern
-    /// that names an enum's payload takes it, so a borrowing function reads it.
-    pub(super) fn capture_read_help(&self, name: &str, ty: &Ty) -> String {
-        if self.is_variant_ty(ty) {
-            format!("pass `{name}` to a function that borrows it instead of taking its payload")
-        } else {
-            format!("read `{name}` in the closure instead of taking it")
-        }
+    /// How a closure body uses its capture `name` without taking it.
+    pub(super) fn capture_read_help(name: &str) -> String {
+        format!("read `{name}` in place or pass it to a function that borrows it")
     }
 
     pub(super) fn check_callable_receiver(&mut self, ty: &Ty, callee: &Spanned<Expr>) {

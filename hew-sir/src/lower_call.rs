@@ -658,7 +658,7 @@ impl Builder<'_, '_> {
                     "the actor keeps this value for its next message, and `{ty}` has no copy \
                      to take; read it instead, or hold it in a `var` field and replace it"
                 ),
-                span: None,
+                span: Some(expression.span.clone()),
                 detail: None,
             });
         }

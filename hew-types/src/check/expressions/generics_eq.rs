@@ -986,10 +986,15 @@ impl Checker {
                     format!("capture `{root}` has no independent snapshot operation; use `move` to transfer it into the closure"))
                 }
             }
-            GenericRequirementKind::CaptureCopy { name }
-                if self.place_read_transfers_ownership(concrete) =>
+            GenericRequirementKind::CaptureCopy { name, bounded }
+                if self.place_read_transfers_ownership(concrete)
+                    && (!bounded
+                        || self.type_satisfies_trait(
+                            concrete,
+                            crate::DefTable::predicate(crate::Predicate::Clone),
+                        )) =>
             {
-                self.capture_copy_error(requirement, name, concrete, pending)
+                self.capture_copy_error(requirement, name, concrete, pending, *bounded)
             }
             GenericRequirementKind::Service(operation) => {
                 self.check_service_contract(concrete, *operation, span, service)?
@@ -1026,8 +1031,9 @@ impl Checker {
         name: &str,
         concrete: &Ty,
         pending: Option<&PendingInstantiation>,
+        bounded: bool,
     ) -> TypeError {
-        let read = self.capture_read_help(name, concrete);
+        let read = Self::capture_read_help(name);
         let concrete = concrete.user_facing();
         let once =
             format!("declare the closure's type `fn[once]`, so it takes `{name}` at most once");
@@ -1072,7 +1078,7 @@ impl Checker {
             requirement.source_module.clone(),
         );
         // An inferred closure parameter has no declaration to bound.
-        if !closure {
+        if !closure && !bounded {
             error =
                 error.with_suggestion(format!("bound {bounds} to accept only types with a copy"));
         }

@@ -1562,11 +1562,11 @@ fn check_closure_ownership_rejects_fail_closed() {
         (
             "tests/core-acceptance/cases/generic-capture-consumed-reject.hew",
             &[
-                "`T` is `Lock` here, which has no copy",
+                "in this instantiation `Lock` has no copy",
                 "the closure takes `value` here",
                 "bound `T: Clone`",
                 "declare the closure's type `fn[once]`",
-                "read `value` in the closure instead of taking it",
+                "read `value` in place or pass it to a function that borrows it",
             ],
             &[],
         ),

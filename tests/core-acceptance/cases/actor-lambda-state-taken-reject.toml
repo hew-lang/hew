@@ -1,0 +1,7 @@
+[[case]]
+id = "actor-lambda-state-taken-reject"
+intent = "A lambda actor cannot give away a captured value with no copy"
+source = "cases/actor-lambda-state-taken-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"

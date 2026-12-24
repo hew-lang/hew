@@ -1,0 +1,23 @@
+// A lambda actor keeps its captures between messages, so a handler cannot take
+// one that has no copy.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+fn give(consume value: Lock) -> i64 {
+    value.n
+}
+
+fn main() {
+    let lock = Lock { n: 1 };
+    let adder = actor move |x: i64| -> i64 { give(lock) + x };
+    println(adder(3).expect("answer"));
+}

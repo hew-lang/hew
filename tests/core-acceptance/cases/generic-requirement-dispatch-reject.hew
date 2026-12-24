@@ -1,0 +1,84 @@
+// A generic body's requirements hold however a program reaches the instance:
+// through a trait bound, a default method, an associated function or a trait
+// object. An instance that cannot meet one is refused where it is supplied.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+trait Check {
+    fn check(self) -> bool;
+}
+
+type Pair<T> {
+    left: T;
+    right: T;
+}
+
+impl<T> Check for Pair<T> {
+    fn check(self) -> bool {
+        self.left == self.right
+    }
+}
+
+fn check_of<C: Check>(value: C) -> bool {
+    value.check()
+}
+
+trait Repeat {
+    fn mark(self) -> i64;
+
+    fn repeat(consume self) -> i64 {
+        let run = move || {
+            let _owned = self;
+            1
+        };
+        run() + run()
+    }
+}
+
+impl Repeat for string {
+    fn mark(self) -> i64 {
+        1
+    }
+}
+
+impl Repeat for Lock {
+    fn mark(self) -> i64 {
+        2
+    }
+}
+
+fn repeat_of<R: Repeat>(consume value: R) -> i64 {
+    value.repeat()
+}
+
+fn cloned_twice<T: Clone>(consume value: T) -> i64 {
+    let run = move || {
+        let _owned = value;
+        1
+    };
+    run() + run()
+}
+
+fn slots() -> [i64; 2] {
+    [1, 2]
+}
+
+fn main() {
+    println(check_of(Pair { left: 1, right: 1 }));
+    println(check_of(Pair { left: slots(), right: slots() }));
+    let erased: dyn Check = Pair { left: slots(), right: slots() };
+    println(erased.check());
+    println("text".repeat());
+    println((Lock { n: 1 }).repeat());
+    println(repeat_of(Lock { n: 2 }));
+    println(cloned_twice(Lock { n: 3 }));
+}

@@ -4655,7 +4655,8 @@ and a `_` inside a pattern neither move nor copy the place they are given. Its
 owner keeps it: later code can use it, a `#[resource]` closes when that owner
 goes, and a `#[linear]` value must still be consumed. A temporary that `_`
 discards is cleaned up at the end of the statement, after the body that
-`match`, `if let` or `while let` chose; a linear temporary is rejected.
+`match`, `if let` or `while let` chose; a linear temporary is rejected. A
+discarded task still joins at the end of its scope, like any other fork.
 
 A repeatable closure may take a captured value of a generic type, which leaves
 a copy behind for the next call. The enclosing body then requires a copy

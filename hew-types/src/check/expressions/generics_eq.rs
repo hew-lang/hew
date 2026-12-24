@@ -1678,6 +1678,9 @@ impl Checker {
                     .substitution
                     .values()
                     .find_map(ty_specialization_bound_violation);
+                if let Some(reason) = limit.as_mut().filter(|_| pending.chain.len() > 1) {
+                    reason.push_str(": the type grows at each call");
+                }
                 if limit.is_none() {
                     let instance = (
                         pending.callee,
@@ -1773,7 +1776,7 @@ const MAX_INSTANTIATION_TYPE_NODES: usize = 1024;
     clippy::too_many_lines,
     reason = "exhaustive match over every Ty variant bounds specialization depth and node count"
 )]
-fn ty_specialization_bound_violation(ty: &Ty) -> Option<String> {
+pub(in crate::check) fn ty_specialization_bound_violation(ty: &Ty) -> Option<String> {
     let mut stack = vec![(ty, 0usize)];
     let mut nodes = 0usize;
     while let Some((node, depth)) = stack.pop() {

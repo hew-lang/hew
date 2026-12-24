@@ -3630,7 +3630,7 @@ pub(super) struct PrimitiveTraitMethod {
 
 /// A trait a generic binder is bounded by, resolved once where the bound is
 /// written: `F: From<Low>`, `I: Iterator<Item = A>`, `T: Send`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TraitRef {
     /// The declared trait, or the sourceless row of a compiler predicate.
     pub trait_id: crate::DefId,
@@ -4323,6 +4323,9 @@ pub struct Checker {
     pub(super) trait_selection: Option<crate::type_facts::TraitSelection>,
     /// Ordinary trait obligations currently being proven, with applied arguments.
     pub(super) active_trait_proofs: Vec<(TraitProofKind, Ty, TraitRef)>,
+    /// Types without inference variables that the current root proof has shown
+    /// to satisfy a bound. A type can repeat a member many times.
+    pub(super) proven_conformance: HashSet<(Ty, TraitRef)>,
     /// Abort remaining candidates after this root proof exhausts its budget.
     pub(super) trait_proof_limit_reached: bool,
     pub(super) source_impl_declarations:
@@ -5191,6 +5194,7 @@ impl Checker {
             trait_impls: BTreeMap::new(),
             trait_selection: None,
             active_trait_proofs: Vec::new(),
+            proven_conformance: HashSet::new(),
             trait_proof_limit_reached: false,
             source_impl_declarations: HashMap::new(),
             rejected_impl_declarations: HashSet::new(),

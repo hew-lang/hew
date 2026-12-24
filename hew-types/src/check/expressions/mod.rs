@@ -25,6 +25,7 @@ mod arithmetic;
 mod binary_chain;
 mod compile_time;
 mod generics_eq;
+pub(super) use generics_eq::ty_specialization_bound_violation;
 mod places_moves;
 mod stack_hints;
 pub(in crate::check) mod synthesize;

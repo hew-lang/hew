@@ -1600,12 +1600,27 @@ impl Checker {
         if marker.is_some() {
             return self.type_satisfies_registered_bound(ty, bound);
         }
-        self.with_trait_proof(
+        if self.active_trait_proofs.is_empty() {
+            self.proven_conformance.clear();
+        }
+        let settled = !ty.has_inference_var() && !bound.args.iter().any(Ty::has_inference_var);
+        let query = settled.then(|| (ty.clone(), bound.clone()));
+        if query
+            .as_ref()
+            .is_some_and(|query| self.proven_conformance.contains(query))
+        {
+            return true;
+        }
+        let satisfied = self.with_trait_proof(
             TraitProofKind::Conformance,
             ty,
             bound,
             Self::type_satisfies_registered_bound,
-        )
+        );
+        if satisfied {
+            self.proven_conformance.extend(query);
+        }
+        satisfied
     }
 
     fn type_satisfies_registered_bound(&mut self, ty: &Ty, bound: &TraitRef) -> bool {

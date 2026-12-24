@@ -7,6 +7,7 @@ use super::{
     SpanKey,
 };
 use crate::check::cleanup_effects::{CleanupSession, CleanupTarget};
+use crate::check::expressions::ty_specialization_bound_violation;
 use crate::{ParamHead, Ty};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -693,6 +694,17 @@ impl<'a> EffectSolver<'a> {
     }
 
     fn intern_dependency(&mut self, mut instance: Instance, parent: Option<usize>) -> usize {
+        // The program is refused for a type this large, and classifying it
+        // takes time that grows with it.
+        let oversized = instance
+            .arguments
+            .iter()
+            .any(|(_, ty)| ty_specialization_bound_violation(ty).is_some());
+        if oversized {
+            instance.arguments.clear();
+            instance.values = 0;
+            instance.unknown = true;
+        }
         instance.arguments.retain_mut(|(parameter, ty)| {
             match self
                 .parameters
@@ -734,7 +746,7 @@ impl<'a> EffectSolver<'a> {
         } else {
             None
         };
-        let mut expanding = false;
+        let mut expanding = oversized;
         // The sizes of this body's instances on the way here, newest first.
         let mut sizes = vec![self.instance_size(&instance)];
         while let Some(id) = ancestor {

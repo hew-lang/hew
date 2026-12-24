@@ -146,6 +146,19 @@ pub unsafe extern "C" fn hew_budget_clone_end(layout: *const HewValueLayout, slo
     });
 }
 
+/// Run code that is no part of the copy this thread is building, such as the
+/// closes of what the copy gives up.
+pub(crate) fn outside_copy<R>(run: impl FnOnce() -> R) -> R {
+    struct Resume(Option<Copying>);
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            COPYING.set(self.0.take());
+        }
+    }
+    let _resume = Resume(COPYING.take());
+    run()
+}
+
 /// Charge storage that copy glue built and is giving up, so that releasing it
 /// refunds exactly what the account paid. It stops counting as reserved.
 pub(super) fn charge_abandoned(owner: &ValueOwner, visit: impl FnOnce(&mut Walk) -> i32) {
@@ -173,7 +186,7 @@ pub(crate) unsafe fn abandon_value(slot: *const c_void, layout: HewValueLayout) 
         charge_abandoned(&owner, |walk| unsafe { walk.value(&layout, slot) });
     }
     // SAFETY: the account now holds the value the caller transferred.
-    unsafe { crate::vec::release_abandoned_value(slot, layout) };
+    outside_copy(|| unsafe { crate::vec::release_abandoned_value(slot, layout) });
 }
 
 /// [`abandon_value`] for the parts copy glue made before a later part refused.

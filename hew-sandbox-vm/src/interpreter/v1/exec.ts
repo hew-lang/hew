@@ -1578,6 +1578,10 @@ class ExecutorV1 {
             budget.checkMapMutation(value, type, staged, copiedKey)
         : undefined;
     } else if (value.kind === "vector") {
+      value.reserveBacking =
+        budget && !vectorStorage(value).bytes
+          ? (capacity) => this.reserveBacking(budget, type, capacity)
+          : undefined;
       value.prepareMutation = budget
         ? (capacity, detached, appended) => {
             const row = this.managed.row(type);
@@ -2350,23 +2354,19 @@ class ExecutorV1 {
         const count = this.arrayRepeatLength(op);
         const type = op.definitions?.[0]?.managed_type;
         const budget = act.context.actor?.budget;
-        if (budget && type != null) {
-          const items: VmValue[] = [];
-          const storage = { items, capacity: count, owners: 1, bytes: false };
-          this.building.push(
-            budget.retain({
-              value: { kind: "vector", elementType: "", items, storage },
-              type,
-            }),
-          );
-        }
-        this.define(act, op.dst, {
-          kind: "vector",
-          elementType: "",
-          items: count
+        const release =
+          budget && type != null
+            ? this.reserveBacking(budget, type, count)
+            : undefined;
+        let items: VmValue[];
+        try {
+          items = count
             ? cloneItems(count - 1, () => cloneValue(seed), [seed])
-            : [],
-        });
+            : [];
+        } finally {
+          release?.();
+        }
+        this.define(act, op.dst, { kind: "vector", elementType: "", items });
         this.invalidate(act, op.value);
         this.passOn(act, this.read(act, op.dst));
         return;
@@ -2912,6 +2912,21 @@ class ExecutorV1 {
   }
 
   // ── terminators ──────────────────────────────────────────────────────────
+
+  /** Count a sequence backing of `capacity` slots until the returned call. */
+  private reserveBacking(
+    budget: ManagedBudget,
+    type: number,
+    capacity: number,
+  ): () => void {
+    const items: VmValue[] = [];
+    const storage = { items, capacity, owners: 1, bytes: false };
+    const lease = budget.retain({
+      value: { kind: "vector", elementType: "", items, storage },
+      type,
+    });
+    return () => lease.release();
+  }
 
   private settleCopy(): void {
     if (!this.building.length) return;

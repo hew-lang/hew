@@ -960,6 +960,7 @@ pub unsafe extern "C-unwind" fn hew_vec_slice_range_owned(
             None => copy(),
         };
         if !finished {
+            drop(reservation);
             abandon_vector(out);
             return ptr::null_mut();
         }
@@ -978,8 +979,9 @@ unsafe fn slice_reservation(
     };
     // SAFETY: the caller lends `count` live elements of `layout` from `first`.
     unsafe {
-        let backing = crate::owned_value_budget::visit::slot_bytes(layout)?
-            .checked_mul(count as u64)
+        let width = crate::owned_value_budget::visit::slot_bytes(layout)?;
+        let backing = capacity_for(0, count)
+            .and_then(|capacity| width.checked_mul(capacity as u64))
             .ok_or(hew_cabi::managed::HEAP_EXCEEDED)?;
         let copies: Vec<_> = (0..count)
             .map(|i| (layout, first.add(i * layout.size).cast::<c_void>(), 1))
@@ -1499,12 +1501,14 @@ pub(crate) unsafe fn abandon_vector(vector: *mut HewVec) {
         if let Some(owner) = crate::owned_value_budget::current_owner() {
             crate::owned_value_budget::charge_built_vector(&owner, vector);
         }
-        if owned_descriptor(vector).release_start.is_some() {
-            let cursor = HewReleaseCursor::new(vec![ReleaseItem::Vector { vec: vector }]);
-            release_abandoned(cursor);
-        } else {
-            release_vector(vector, false);
-        }
+        crate::owned_value_budget::copying::outside_copy(|| {
+            if owned_descriptor(vector).release_start.is_some() {
+                let cursor = HewReleaseCursor::new(vec![ReleaseItem::Vector { vec: vector }]);
+                release_abandoned(cursor);
+            } else {
+                release_vector(vector, false);
+            }
+        });
     }
 }
 

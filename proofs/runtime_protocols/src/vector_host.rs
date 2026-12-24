@@ -46,6 +46,9 @@ pub mod owned_value_budget {
             assert!(permit.is_none(), "vector: quota path outside proof");
             copy()
         }
+        pub fn outside_copy<R>(run: impl FnOnce() -> R) -> R {
+            run()
+        }
         pub unsafe fn abandon_value(slot: *const c_void, layout: HewValueLayout) {
             crate::vec::release_abandoned_value(slot, layout);
         }

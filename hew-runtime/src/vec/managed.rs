@@ -35,6 +35,7 @@ pub(super) unsafe fn detach_prefix(
         let mut children = crate::owned_value_budget::prepare_vector_detach(owner, vector, len)?;
         let detached = children.copying(|| super::copy_vector(vector, len, capacity))?;
         if let Err(status) = children.commit_vector(detached) {
+            drop(backing);
             super::abandon_vector(detached);
             return Err(status);
         }

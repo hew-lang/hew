@@ -473,6 +473,7 @@ impl MapWrite {
             }?;
             if let Some(children) = self.children {
                 if let Err(status) = children.commit_map(detached) {
+                    drop(self.backing);
                     super::abandon_map(detached);
                     return Err(status);
                 }

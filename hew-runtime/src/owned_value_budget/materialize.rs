@@ -296,11 +296,13 @@ pub unsafe extern "C-unwind" fn hew_array_repeat_checked(
         let filled = copying(&mut permit, || {
             (1..length).try_for_each(|_| crate::vec::try_push_owned(&raw mut array, seed))
         });
-        let charged = filled.and_then(|()| {
-            permit.map_or(Ok(()), |permit| {
-                permit.commit_copy(&*array_layout, (&raw const array).cast())
-            })
-        });
+        // Either way the reservation ends here, before anything is released.
+        let charged = match permit {
+            Some(permit) => {
+                filled.and_then(|()| permit.commit_copy(&*array_layout, (&raw const array).cast()))
+            }
+            None => filled,
+        };
         if let Err(status) = charged {
             crate::vec::abandon_vector(array);
             return status;

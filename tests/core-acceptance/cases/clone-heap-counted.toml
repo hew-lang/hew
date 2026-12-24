@@ -1,6 +1,6 @@
 [[case]]
 id = "clone-heap-counted"
-intent = "A copy under construction counts its storage, its finished elements and the parts no Clone replaces, and stops counting each part it gives up."
+intent = "A copy under construction counts its storage, its finished elements and the parts no Clone replaces, each of them once."
 source = "cases/clone-heap-counted.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -22,10 +22,11 @@ copy i 6000
 copy i 6000
 copy i 6000
 vector -6
-copy i 9000
-copy i 90000
-close kept 9000
-closes -1
+copy i 5000
+copy i 5000
+copy i 5000
+wide_slice -1
+plain_array 1500
 copy i 6000
 copy i 6000
 nested 6001

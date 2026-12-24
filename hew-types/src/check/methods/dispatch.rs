@@ -2220,6 +2220,7 @@ impl Checker {
                                         &receiver.1,
                                         crate::env::PlaceUse::Release,
                                     );
+                                    self.give_up_payload_named(*receiver_name, &receiver.1);
                                     match self.env.mark_released(*receiver_name, receiver.1.clone())
                                     {
                                         Some(Some(prior)) => {

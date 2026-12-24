@@ -2894,6 +2894,18 @@ pub(super) struct CaptureTake {
     pub(super) span: Span,
 }
 
+/// Where a name an arm bound out of a captured enum comes from.
+#[derive(Debug, Clone)]
+pub(super) struct LentPayload {
+    /// The capture, or another lent name, the arm matched.
+    pub(super) owner: crate::env::TypeBindingId,
+    /// The matched part of the owner, when the owner tracks moves out of it.
+    pub(super) path: Option<crate::env::PlacePath>,
+    pub(super) ty: Ty,
+    /// The arm leaves that bind the name.
+    pub(super) leaves: Vec<SpanKey>,
+}
+
 /// One generic function call site, recorded so type obligations
 /// can be discharged per instantiation.
 ///
@@ -4365,6 +4377,9 @@ pub struct Checker {
     /// Takes out of a capture in the current closure body whose type leaves
     /// a copy behind in only some instances.
     pub(super) capture_takes: Vec<CaptureTake>,
+    /// Names an arm bound out of a captured enum, which keeps them until the
+    /// arm gives one away.
+    pub(super) lent_payloads: HashMap<crate::env::TypeBindingId, LentPayload>,
     /// User-written import declarations for unused-import detection; `Scope`
     /// records which of them a resolution went through.
     pub(super) reportable_imports: Vec<ReportableImport>,
@@ -5163,6 +5178,7 @@ impl Checker {
             lambda_captures: Vec::new(),
             lambda_capture_facts: Vec::new(),
             capture_takes: Vec::new(),
+            lent_payloads: HashMap::new(),
             reportable_imports: Vec::new(),
             protected_prelude_bindings: HashMap::new(),
             import_binding_spans: HashMap::new(),

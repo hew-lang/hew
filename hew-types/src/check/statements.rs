@@ -99,6 +99,7 @@ impl Checker {
     /// Mark `root` moved. Whether a failure can find it empty is decided
     /// by SIR, which knows which steps can fail.
     pub(in crate::check) fn move_binding(&mut self, root: Ident, span: &Span) {
+        self.give_up_payload_named(root, span);
         self.env.mark_moved(root, span.clone());
     }
 
@@ -109,6 +110,7 @@ impl Checker {
         path: crate::env::PlacePath,
         span: &Span,
     ) {
+        self.give_up_payload_named(root, span);
         self.env.mark_place_moved(root, path, span.clone());
     }
 

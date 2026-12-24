@@ -111,7 +111,7 @@ fn nested_variant(consume value: (Option<Lock>, i64)) -> i64 {
 fn variant_match(consume value: Option<Lock>) -> i64 {
     let run = move || {
         match value {
-            .Some(lock) => lock.n,
+            .Some(lock) => give(lock),
             .None => 0,
         }
     };

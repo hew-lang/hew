@@ -4647,10 +4647,12 @@ ownership. It does not itself require mutation or
 call-once invocation. A capture without an independent snapshot operation
 requires `move`. Consuming a captured owner during invocation, including
 returning it, transferring it into another value or binding it by name in a
-pattern, requires call-once. An enum's payload is part of its capture, so
-naming a payload with no snapshot operation takes the enum. A pattern that
-binds only values with a snapshot operation leaves the capture whole, so the
-closure stays repeatable; `_` and a field `..` leaves out take nothing.
+pattern, requires call-once. An enum lends its payload instead: a name an arm
+binds out of a captured enum reads the capture in place, and only an arm that
+transfers that name on some path takes the enum. The rest of the block after a
+`let ... else` is that pattern's arm. A pattern that binds only
+values with a snapshot operation leaves the capture whole, so the closure stays
+repeatable; `_` and a field `..` leaves out take nothing.
 
 `_` binds nothing, in a capture or any other place. `let _ = value`, a `_` arm
 and a `_` inside a pattern neither move nor copy the place they are given. Its

@@ -1,7 +1,8 @@
 //! Exit cleanup order. Every exit from a lexical region owes the same kinds of
 //! release in the same order: join task scopes, end argument loans, destroy
 //! temporaries, then per scope (innermost first) run its defers, end its scope
-//! loans and end its bindings. The `plan_*` functions compute that order from
+//! loans and end its bindings. An argument loan a pending defer can name counts
+//! as a loan of that defer's scope. The `plan_*` functions compute that order from
 //! the builder's lexical state without emitting; the emitters replay it.
 //!
 //! Ordinary exits have one continuation each and emit their steps inline.
@@ -119,6 +120,57 @@ impl Builder<'_, '_> {
             .filter(|loan| !self.ended_loans.contains(loan))
             .map(|&loan| ExitStep::EndLoan(loan))
             .collect()
+    }
+
+    /// End the argument and receiver loans opened since `depth` on an exit
+    /// that still owes its defers. A loan a pending defer can name moves to
+    /// the scope of the outermost such defer, whose drain ends it after the
+    /// defer has run.
+    pub(super) fn end_loans_before_drain(&mut self, depth: usize) -> Result<(), SirLoweringError> {
+        self.hold_loans_for_defers(depth);
+        self.end_loans_since(depth)
+    }
+
+    pub(super) fn hold_loans_for_defers(&mut self, depth: usize) {
+        // The outermost scope with a defer that can name each value.
+        let mut named = BTreeMap::<ValueId, usize>::new();
+        for action in &self.defers {
+            for binding in action.visible.iter() {
+                let Some(BindingTarget::Value(mut value)) = self.bindings.get(binding).copied()
+                else {
+                    continue;
+                };
+                loop {
+                    let scope = named.entry(value).or_insert(action.floor);
+                    *scope = (*scope).min(action.floor);
+                    let Some(crate::PlaceBase::Value(parent)) = self.borrow_parents.get(&value)
+                    else {
+                        break;
+                    };
+                    value = *parent;
+                }
+            }
+        }
+        // A loan may read through any opened before it, so those last as long.
+        let mut held = Vec::new();
+        let mut scope = None;
+        for index in (depth..self.argument_receiver_loans.len()).rev() {
+            let loan = self.argument_receiver_loans[index];
+            scope = scope.into_iter().chain(named.get(&loan).copied()).min();
+            if let Some(scope) = scope {
+                self.argument_receiver_loans.remove(index);
+                held.push((loan, scope));
+            }
+        }
+        // Each goes ahead of its scope's own loans, which end first; the
+        // latest opened is inserted first, so it ends before the earlier ones.
+        for (loan, scope) in held {
+            let start = self.scope_loan_floors[scope];
+            self.scope_loans.insert(start, loan);
+            for floor in &mut self.scope_loan_floors[scope + 1..] {
+                *floor += 1;
+            }
+        }
     }
 
     /// Destroy every live owner not in `baseline`, newest first.

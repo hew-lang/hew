@@ -144,6 +144,14 @@ fn literal_pattern_error(
     ))
 }
 
+/// The place an enum pattern tests, resolved before its binders are in scope.
+struct VariantPlace {
+    owner: crate::env::TypeBindingId,
+    path: crate::env::PlacePath,
+    /// Whether the owner tracks a move out of `path`.
+    tracked: bool,
+}
+
 impl Checker {
     fn check_literal_pattern(&mut self, literal: &Literal, scrutinee: &Ty, span: &Span) {
         let source_module = self.current_diagnostic_source_module();
@@ -1370,7 +1378,9 @@ impl Checker {
             .pattern_place
             .clone()
             .filter(|_| !matches!(pattern, Pattern::Wildcard))
-            .filter(|_| self.is_variant_ty(&self.normalize_for_use(ty)));
+            .filter(|_| self.is_variant_ty(&self.normalize_for_use(ty)))
+            // Name the owner now: a binder may shadow it.
+            .and_then(|(root, path)| self.variant_place(root, path));
         let bound_before: HashSet<crate::env::TypeBindingId> = if variant_place.is_some() {
             self.env
                 .current_scope_bindings()
@@ -1380,9 +1390,22 @@ impl Checker {
             HashSet::new()
         };
         self.bind_pattern_node(pattern, ty, is_mutable, span);
-        if let Some((root, path)) = variant_place {
-            self.take_variant_place(pattern, ty, span, root, path, &bound_before);
+        if let Some(place) = variant_place {
+            self.take_variant_place(pattern, ty, span, place, &bound_before);
         }
+    }
+
+    /// The place `root.path` an arm may take an enum out of.
+    fn variant_place(&self, root: Ident, path: crate::env::PlacePath) -> Option<VariantPlace> {
+        let owner = self.env.lookup_ref(root)?.id;
+        (self.is_kept_by_closure(owner) || self.owns_scrutinee_place(root, &path)).then(|| {
+            VariantPlace {
+                owner,
+                tracked: self.tracks_place_transfer(root, &path)
+                    && self.tracks_partial_transfer(root, &path),
+                path,
+            }
+        })
     }
 
     /// A variant node that bound a payload which may own takes the place it
@@ -1393,8 +1416,7 @@ impl Checker {
         pattern: &Pattern,
         ty: &Ty,
         span: &Span,
-        root: Ident,
-        path: crate::env::PlacePath,
+        place: VariantPlace,
         bound_before: &HashSet<crate::env::TypeBindingId>,
     ) {
         let bound: Vec<Ident> = self
@@ -1408,13 +1430,14 @@ impl Checker {
                 .lookup_ref(name)
                 .is_some_and(|binding| self.binder_may_own(&binding.ty))
         });
-        if !takes
-            || !(self.is_current_closure_capture(root) || self.owns_scrutinee_place(root, &path))
-        {
+        if !takes {
             return;
         }
-        if !matches!(pattern, Pattern::Identifier(_)) {
-            self.record_pattern_place_transfer(root, path, ty, span);
+        if !matches!(pattern, Pattern::Identifier(_))
+            && place.tracked
+            && self.place_read_transfers_ownership(ty)
+        {
+            self.move_owned_place(place.owner, place.path, span);
         }
         self.mark_arm_reads(pattern, span, ScrutineeRead::Take);
     }

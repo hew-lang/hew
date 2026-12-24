@@ -2352,6 +2352,8 @@ struct LoopScope {
     carried: Vec<BindingId>,
     preserved: BTreeSet<ValueId>,
     scope_floor: usize,
+    /// Loans held outside the loop, such as an enclosing match's scrutinee.
+    loan_depth: usize,
 }
 
 /// A checked local root and concrete aggregate projections. Resolving this

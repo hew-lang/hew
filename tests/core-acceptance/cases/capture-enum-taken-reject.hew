@@ -1,0 +1,139 @@
+// A closure that gives away the payload of a captured enum on any path takes
+// the enum, so a second call has nothing to match.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+
+    fn number(self) -> i64 {
+        self.n
+    }
+}
+
+type Entry {
+    slot: Option<Lock>;
+    count: i64;
+}
+
+enum Held {
+    Left(Lock);
+    Right(Lock);
+    Nested(Option<Lock>);
+    Text(string);
+    Empty;
+}
+
+fn give<T>(consume value: T) -> i64 {
+    1
+}
+
+fn one_branch(consume held: Option<Lock>, taken: bool) -> i64 {
+    let run = move || match held {
+        .Some(lock) => {
+            if taken {
+                give(lock)
+            } else {
+                lock.n
+            }
+        },
+        .None => 0,
+    };
+    run() + run()
+}
+
+fn nested(consume held: Held) -> i64 {
+    let run = move || match held {
+        .Nested(inner) => match inner {
+            .Some(lock) => give(lock),
+            .None => 0,
+        },
+        _ => 0,
+    };
+    run() + run()
+}
+
+fn closed(consume held: Option<Lock>) {
+    let run = move || {
+        if let .Some(held) = held {
+            held.close();
+        }
+    };
+    run();
+    run();
+}
+
+fn renamed(consume held: Option<Lock>) -> i64 {
+    let run = move || match held {
+        .Some(lock) => {
+            let other = lock;
+            other.n
+        },
+        .None => 0,
+    };
+    run() + run()
+}
+
+fn let_else(consume held: Option<Lock>) -> i64 {
+    let run = move || {
+        let .Some(lock) = held else {
+            return 0;
+        };
+        give(lock)
+    };
+    run() + run()
+}
+
+fn generic<T>(consume held: Option<T>) -> fn() -> i64 {
+    move || match held {
+        .Some(value) => give(value),
+        .None => 0,
+    }
+}
+
+fn matched_again(consume held: Option<Lock>) -> i64 {
+    let run = move || {
+        if let .Some(lock) = held {
+            lock.close();
+        }
+        if held.is_some() { 1 } else { 0 }
+    };
+    run()
+}
+
+fn in_a_loop(consume held: Option<Lock>) {
+    let run = move || {
+        while let .Some(lock) = held {
+            lock.close();
+        }
+    };
+    run();
+}
+
+fn shadowed_local(consume held: Option<Lock>) -> bool {
+    match held {
+        .Some(held) => println(held.n),
+        .None => {},
+    }
+    held.is_some()
+}
+
+fn main() {
+    println(one_branch(.Some(Lock { n: 1 }), true));
+    println(nested(.Nested(.Some(Lock { n: 2 }))));
+    closed(.Some(Lock { n: 3 }));
+    println(renamed(.Some(Lock { n: 4 })));
+    println(let_else(.Some(Lock { n: 9 })));
+    let text = generic(.Some("text"));
+    println(text() + text());
+    let run = generic(.Some(Lock { n: 5 }));
+    println(run());
+    println(matched_again(.Some(Lock { n: 6 })));
+    in_a_loop(.Some(Lock { n: 7 }));
+    println(shadowed_local(.Some(Lock { n: 8 })));
+}

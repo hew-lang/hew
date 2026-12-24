@@ -160,18 +160,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   framing.
 - A closure that takes a captured resource, or another value with no copy, out
   of its capture is call-once, whichever form takes it: a destructuring `let`,
-  a `match` arm that names it, `??`, `?`, a `spawn` field or a record update. A
-  second call is `E_OWN_USE_AFTER_MOVE`, and the closure no longer fits a plain
-  `fn` type (`E_TYPE_MISMATCH`). Write the type as `fn[once]`, or read the
-  value in place. A pattern that leaves the value out, as in
-  `let (_, n) = pair`, does not take it.
-- A closure that names the payload of a captured enum takes the enum, as naming
-  any other part of a capture does, when that payload has no copy:
-  `move || match held { .Some(conn) => conn.fd, .None => 0 }`. A second call
-  previously compiled if the arm only read the payload, and is now
-  `E_OWN_USE_AFTER_MOVE`. To call the closure again, pass `held` to a function
-  that borrows it. An arm of `.Some(_)` does not take it. The same arm over a
-  captured `Option<T>` in a generic function follows the next entry.
+  a `match` arm that names a field of it, `??`, `?`, a `spawn` field or a
+  record update. A second call is `E_OWN_USE_AFTER_MOVE`, and the closure no
+  longer fits a plain `fn` type (`E_TYPE_MISMATCH`). Write the type as
+  `fn[once]`, or read the value in place. A pattern that leaves the value out,
+  as in `let (_, n) = pair`, does not take it, and neither does an arm that
+  only reads the payload of a captured enum.
 - A closure that takes a captured value of a generic type `T` and can run again
   needs a copy of it for each call. A generic function with such a closure is
   refused where it is instantiated with a type that has no copy

@@ -177,6 +177,18 @@ fn loop_carried_moves(
     carried
 }
 
+/// Consume one strict sub-place of a binding.
+fn move_binding_place(binding: &mut Binding, path: PlacePath, span: Span) {
+    binding.capture_consumption = crate::ClosureCaptureConsumption::Consumed;
+    binding.consumed_at.get_or_insert_with(|| span.clone());
+    if !binding.moved_places.iter().any(|moved| moved.path == path) {
+        binding.moved_places.push(MovedPlace {
+            path,
+            moved_at: span,
+        });
+    }
+}
+
 /// Re-initialize `binding` at `path`: the place gets a fresh owner, which
 /// discharges every consumed place at or under it. The empty `path` also
 /// clears the whole-binding move and its close obligation.
@@ -1657,29 +1669,44 @@ impl TypeEnv {
     }
 
     /// Record that a closure body gives up the binding it captured.
-    pub(crate) fn mark_capture_consumed(&mut self, name: hew_parser::ast::Ident) {
-        if let Some(binding) = self
-            .scopes
-            .iter_mut()
-            .rev()
-            .find_map(|scope| scope.get_mut(&name))
-        {
+    pub(crate) fn mark_capture_consumed(&mut self, id: TypeBindingId) {
+        if let Some(binding) = self.binding_by_id_mut(id) {
             binding.capture_consumption = crate::ClosureCaptureConsumption::Consumed;
         }
     }
 
     /// Mark a binding as moved by its stable [`TypeBindingId`].
-    pub(crate) fn mark_moved_by_id(&mut self, id: TypeBindingId, span: Span) -> bool {
-        for scope in self.scopes.iter_mut().rev() {
-            if let Some(binding) = scope.values_mut().find(|binding| binding.id == id) {
-                binding.capture_consumption = crate::ClosureCaptureConsumption::Consumed;
-                binding.is_moved = true;
-                binding.consumed_at.get_or_insert_with(|| span.clone());
-                binding.moved_at = Some(span);
-                return true;
-            }
+    pub(crate) fn mark_moved_by_id(&mut self, id: TypeBindingId, span: Span) {
+        if let Some(binding) = self.binding_by_id_mut(id) {
+            binding.capture_consumption = crate::ClosureCaptureConsumption::Consumed;
+            binding.is_moved = true;
+            binding.consumed_at.get_or_insert_with(|| span.clone());
+            binding.moved_at = Some(span);
         }
-        false
+    }
+
+    /// Mark a place of the binding `id` moved: the whole for an empty path.
+    pub(crate) fn move_by_id(&mut self, id: TypeBindingId, path: PlacePath, span: Span) {
+        if path.is_empty() {
+            self.mark_moved_by_id(id, span);
+        } else if let Some(binding) = self.binding_by_id_mut(id) {
+            move_binding_place(binding, path, span);
+        }
+    }
+
+    fn binding_by_id_mut(&mut self, id: TypeBindingId) -> Option<&mut Binding> {
+        self.scopes
+            .iter_mut()
+            .rev()
+            .flat_map(IndexMap::values_mut)
+            .find(|binding| binding.id == id)
+    }
+
+    /// The scope depth `id` was defined at.
+    pub(crate) fn binding_depth(&self, id: TypeBindingId) -> Option<usize> {
+        self.scopes
+            .iter()
+            .position(|scope| scope.values().any(|binding| binding.id == id))
     }
 
     /// Snapshot and reset per-body capture observation state on all currently
@@ -1752,14 +1779,7 @@ impl TypeEnv {
         debug_assert!(!path.is_empty(), "empty place path is `mark_moved`");
         for scope in self.scopes.iter_mut().rev() {
             if let Some(binding) = scope.get_mut(&name) {
-                binding.capture_consumption = crate::ClosureCaptureConsumption::Consumed;
-                binding.consumed_at.get_or_insert_with(|| span.clone());
-                if !binding.moved_places.iter().any(|m| m.path == path) {
-                    binding.moved_places.push(MovedPlace {
-                        path,
-                        moved_at: span,
-                    });
-                }
+                move_binding_place(binding, path, span);
                 return true;
             }
         }

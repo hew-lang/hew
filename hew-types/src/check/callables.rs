@@ -358,8 +358,12 @@ impl Checker {
     /// Record that this closure body takes a `ty` out of the capture `expr`
     /// names.
     pub(super) fn consume_captured_operand(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
-        if let Some((root, _)) = self.expr_place(expr) {
-            self.consume_capture(root, ty, span);
+        let binding = self
+            .expr_place(expr)
+            .and_then(|(root, _)| self.env.lookup_ref(root))
+            .map(|binding| binding.id);
+        if let Some(binding) = binding {
+            self.consume_capture(binding, ty, span);
         }
     }
 
@@ -370,23 +374,88 @@ impl Checker {
     /// A type with no copy leaves nothing for another call, so the closure
     /// gives the capture up. A type parameter decides that for each instance,
     /// which [`Self::settle_capture_takes`] handles once the body is checked.
-    fn consume_capture(&mut self, root: Ident, ty: &Ty, span: &Span) {
-        if !self.is_current_closure_capture(root) {
+    ///
+    /// A name an arm bound out of a captured enum stays in the capture until
+    /// the body takes it, so reading it leaves the closure repeatable.
+    fn consume_capture(&mut self, binding: crate::env::TypeBindingId, ty: &Ty, span: &Span) {
+        if !self.is_kept_by_closure(binding) {
             return;
         }
         let ty = self.subst.resolve(ty);
-        match self.clone_kind(&ty) {
-            Some(crate::type_facts::CloneKind::None) => self.env.mark_capture_consumed(root),
-            Some(_) => {}
-            None => {
-                if let Some(binding) = self.env.lookup_ref(root) {
-                    self.capture_takes.push(super::types::CaptureTake {
-                        binding: binding.id,
-                        ty,
-                        span: span.clone(),
-                    });
+        let clone = self.clone_kind(&ty);
+        if clone.is_some_and(|clone| clone != crate::type_facts::CloneKind::None) {
+            return;
+        }
+        if clone.is_some() {
+            self.take_capture(binding, span);
+        } else {
+            let binding = self.give_up_payload(binding, span);
+            self.capture_takes.push(super::types::CaptureTake {
+                binding,
+                ty,
+                span: span.clone(),
+            });
+        }
+    }
+
+    /// Give up `binding`'s value whatever its type leaves behind.
+    fn take_capture(&mut self, binding: crate::env::TypeBindingId, span: &Span) {
+        let binding = self.give_up_payload(binding, span);
+        self.env.mark_capture_consumed(binding);
+    }
+
+    /// Whether the closure environment holds `binding`: a capture, or a name
+    /// an arm bound out of a captured enum.
+    pub(super) fn is_kept_by_closure(&self, binding: crate::env::TypeBindingId) -> bool {
+        self.is_capture_binding(binding) || self.lent_payloads.contains_key(&binding)
+    }
+
+    /// Take the enum an arm bound `binding` out of, since the body gives
+    /// `binding` away: the arm owns the payload, and every owner up to the
+    /// capture is moved. Returns the binding at the end of that chain, which
+    /// is `binding` itself when no arm lent it.
+    fn give_up_payload(
+        &mut self,
+        mut binding: crate::env::TypeBindingId,
+        span: &Span,
+    ) -> crate::env::TypeBindingId {
+        // A nested closure owns the names it captured.
+        while !self.is_capture_binding(binding) {
+            let Some(lent) = self.lent_payloads.get(&binding).cloned() else {
+                break;
+            };
+            for leaf in &lent.leaves {
+                if let Some(arm) = self.pending_pattern_resolutions.get_mut(leaf) {
+                    if arm.scrutinee_read == ScrutineeRead::Borrow {
+                        arm.scrutinee_read = ScrutineeRead::Take;
+                    }
                 }
             }
+            binding = lent.owner;
+            if let Some(path) = lent
+                .path
+                .filter(|_| self.place_read_transfers_ownership(&lent.ty))
+            {
+                self.env.move_by_id(binding, path, span.clone());
+            }
+        }
+        binding
+    }
+
+    /// Mark the place `path` of `owner` moved; an empty path is the whole.
+    pub(super) fn move_owned_place(
+        &mut self,
+        owner: crate::env::TypeBindingId,
+        path: crate::env::PlacePath,
+        span: &Span,
+    ) {
+        self.give_up_payload(owner, span);
+        self.env.move_by_id(owner, path, span.clone());
+    }
+
+    pub(super) fn give_up_payload_named(&mut self, root: Ident, span: &Span) {
+        if let Some(binding) = self.env.lookup_ref(root).map(|binding| binding.id) {
+            self.give_up_payload(binding, span);
         }
     }
 
@@ -514,11 +583,24 @@ impl Checker {
         }
         // A binder over a capture takes its own part out of the capture; what
         // the pattern leaves out stays. A machine step matches a staged copy.
+        // An enum lends its payload until the arm gives it away.
         let capture = place
             .as_ref()
-            .map(|(root, _)| *root)
-            .filter(|root| self.is_current_closure_capture(*root))
+            .and_then(|(root, _)| self.env.lookup_ref(*root))
+            .map(|binding| binding.id)
+            .filter(|binding| self.is_kept_by_closure(*binding))
             .filter(|_| !self.is_machine_ty(ty));
+        let lent = capture
+            .filter(|_| self.is_variant_ty(&self.subst.resolve(ty)))
+            .and_then(|owner| {
+                let (root, path) = place.clone()?;
+                Some(super::types::LentPayload {
+                    owner,
+                    path: self.tracks_partial_transfer(root, &path).then_some(path),
+                    ty: self.subst.resolve(ty),
+                    leaves: self.arm_leaves(&pattern.0, &pattern.1),
+                })
+            });
         let borrowed_place = capture.is_none()
             && place
                 .as_ref()
@@ -531,11 +613,15 @@ impl Checker {
         } else {
             std::collections::HashSet::new()
         };
-        self.pattern_place = if loan || borrowed_place { None } else { place };
+        self.pattern_place = if loan || borrowed_place || lent.is_some() {
+            None
+        } else {
+            place
+        };
         self.bind_pattern(&pattern.0, ty, is_mutable, &pattern.1);
         self.pattern_place = None;
-        if let Some(root) = capture {
-            let taken: Vec<_> = self
+        if let Some(owner) = capture {
+            let bound: Vec<_> = self
                 .env
                 .current_scope_bindings()
                 .filter(|(_, id)| !before.contains(id))
@@ -545,14 +631,19 @@ impl Checker {
                         .def_span
                         .clone()
                         .unwrap_or_else(|| pattern.1.clone());
-                    (binding.ty.clone(), span)
+                    (binding.id, binding.ty.clone(), span)
                 })
                 .collect();
-            for (ty, span) in taken {
-                self.consume_capture(root, &ty, &span);
+            for (name, ty, span) in bound {
+                match &lent {
+                    Some(lent) => {
+                        self.lent_payloads.insert(name, lent.clone());
+                    }
+                    None => self.consume_capture(owner, &ty, &span),
+                }
             }
             if self.pattern_opens_owner(pattern, ty) {
-                self.env.mark_capture_consumed(root);
+                self.take_capture(owner, &pattern.1);
             }
         }
         if !loan && !borrowed_place {
@@ -658,7 +749,9 @@ impl Checker {
         if !self.pattern_takes_whole(&ty) {
             return;
         }
-        self.consume_capture(root, &ty, &scrutinee.1);
+        if let Some(binding) = self.env.lookup_ref(root).map(|binding| binding.id) {
+            self.consume_capture(binding, &ty, &scrutinee.1);
+        }
         if !self.owns_scrutinee_place(root, &path) {
             return;
         }
@@ -721,7 +814,7 @@ impl Checker {
             && !binding.is_mutable
             && binding.parameter_ownership == crate::env::ParameterOwnership::Borrow;
         !(borrowed_receiver
-            || self.is_current_closure_capture(root)
+            || self.is_kept_by_closure(binding.id)
             || self.env.place_borrows_parameter(root, path))
     }
 
@@ -735,20 +828,25 @@ impl Checker {
         span: &Span,
         read: ScrutineeRead,
     ) {
+        for key in self.arm_leaves(pattern, span) {
+            if read == ScrutineeRead::Take {
+                if let Some(leaf) = self.pattern_reads.get_mut(&key) {
+                    *leaf = read;
+                }
+            } else {
+                self.pattern_reads.insert(key, read);
+            }
+        }
+    }
+
+    fn arm_leaves(&self, pattern: &hew_parser::ast::Pattern, span: &Span) -> Vec<super::SpanKey> {
         if let hew_parser::ast::Pattern::Or(alternatives) = pattern {
-            for (alternative, alternative_span) in alternatives {
-                self.mark_arm_reads(alternative, alternative_span, read);
-            }
-            return;
+            return alternatives
+                .iter()
+                .flat_map(|(alternative, span)| self.arm_leaves(alternative, span))
+                .collect();
         }
-        let key = super::SpanKey::in_module(span, self.current_module_idx);
-        if read == ScrutineeRead::Take {
-            if let Some(leaf) = self.pattern_reads.get_mut(&key) {
-                *leaf = read;
-            }
-        } else {
-            self.pattern_reads.insert(key, read);
-        }
+        vec![super::SpanKey::in_module(span, self.current_module_idx)]
     }
 
     /// A pattern binder takes one field out of the place it destructures.
@@ -1416,6 +1514,14 @@ impl Checker {
             self.env
                 .lookup_ref_with_depth(root)
                 .is_some_and(|(depth, _)| depth < capture_depth)
+        })
+    }
+
+    fn is_capture_binding(&self, binding: crate::env::TypeBindingId) -> bool {
+        self.lambda_capture_depth.is_some_and(|capture_depth| {
+            self.env
+                .binding_depth(binding)
+                .is_some_and(|depth| depth < capture_depth)
         })
     }
 

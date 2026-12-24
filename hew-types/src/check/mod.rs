@@ -3315,6 +3315,7 @@ impl Checker {
             lambda_captures: self.lambda_captures.clone(),
             lambda_capture_facts: self.lambda_capture_facts.clone(),
             capture_takes: self.capture_takes.clone(),
+            lent_payloads: self.lent_payloads.clone(),
             reportable_imports: self.reportable_imports.clone(),
             protected_prelude_bindings: self.protected_prelude_bindings.clone(),
             import_binding_spans: self.import_binding_spans.clone(),

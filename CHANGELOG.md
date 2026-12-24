@@ -171,6 +171,20 @@
   or were refused as a consume.
 - `let _ = value` leaves a place with its owner, as a `_` arm does, so the value
   stays usable. It previously counted as a move.
+- A `match`, `if let` or `let ... else` in a closure can give away the payload
+  of a captured enum, which makes the closure call-once. It was previously
+  refused even for one call. An arm that only reads the payload still leaves
+  the closure repeatable.
+- `let ... else` reads a borrowed or captured enum in place, as a `match` arm
+  does. Binding a payload that has no copy was previously refused.
+- A `defer` in a `match` arm or after a `let ... else` can read a payload the
+  pattern borrows when the function returns early or fails. It was previously
+  refused.
+- `break` out of a `match` arm that reads a captured record's enum field no
+  longer crashes the compiler.
+- A pattern can reuse the name of the value it matches, as in
+  `if let .Some(held) = held { ... }`, when the payload has no copy. The name
+  was previously reported as already moved.
 - `??` and `handle` inside a closure can return a captured resource as their
   fallback. The compiler previously failed.
 - `E_MUST_CONSUME` for a temporary points at the expression that made the value

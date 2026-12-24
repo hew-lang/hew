@@ -373,7 +373,7 @@ impl Builder<'_, '_> {
         }
         self.finish_recovery_scopes_at(0, &preserved, return_site)?;
         self.finish_task_scopes_at(0, return_site)?;
-        self.end_loans_since(0)?;
+        self.end_loans_before_drain(0)?;
         self.drain_exit_at(0, &preserved, return_site)?;
         // A seat the body owes back cannot be returned unsettled; a local's
         // storage has ended.
@@ -937,6 +937,7 @@ impl Builder<'_, '_> {
             .as_ref()
             .map(|b| b.preserved.clone())
             .unwrap_or_default();
+        self.hold_loans_for_defers(loan_floor);
         let mut steps = self.plan_task_joins(floor, true);
         // A constructor can fail while its caller is still collecting local
         // argument loans. Those loans are live, but have no lexical cleanup

@@ -55,17 +55,51 @@ impl LowerCtx<'_> {
         expected_ty: &ResolvedTy,
         close_span: Option<Span>,
     ) -> HirBlock {
+        self.lower_block_items(
+            &block.stmts,
+            block.trailing_expr.as_deref(),
+            expected_ty,
+            close_span,
+        )
+    }
+
+    /// Lower a block's statements and tail, or what is left of them after a
+    /// `let ... else` that lends its names to the rest of the block.
+    pub(super) fn lower_block_items(
+        &mut self,
+        stmts: &[Spanned<Stmt>],
+        tail: Option<&Spanned<Expr>>,
+        expected_ty: &ResolvedTy,
+        close_span: Option<Span>,
+    ) -> HirBlock {
+        let extent = items_extent(stmts, tail);
         self.push_scope();
         let scope = self.ids.scope();
         let prev_scope_id = std::mem::replace(&mut self.current_scope_id, scope);
         let mut statements = Vec::new();
-        for (stmt, span) in &block.stmts {
+        let mut rest = stmts;
+        let mut lent = None;
+        while let Some(((stmt, span), after)) = rest.split_first() {
+            rest = after;
+            lent =
+                self.lower_lent_let_else(stmt, span, after, tail, expected_ty, close_span.as_ref());
+            if lent.is_some() {
+                break;
+            }
             statements.extend(self.lower_stmt_multi(stmt, span.clone(), expected_ty.clone()));
         }
-        let tail = block
-            .trailing_expr
-            .as_ref()
-            .map(|expr| Box::new(self.lower_expr(expr, IntentKind::Read)));
+        let tail = match lent {
+            Some(expr) if matches!(expr.ty, ResolvedTy::Unit | ResolvedTy::Never) => {
+                statements.push(HirStmt {
+                    node: self.ids.node(),
+                    span: expr.span.clone(),
+                    kind: HirStmtKind::Expr(expr),
+                });
+                None
+            }
+            Some(expr) => Some(Box::new(expr)),
+            None => tail.map(|expr| Box::new(self.lower_expr(expr, IntentKind::Read))),
+        };
         // A tail-less block is `Never` when it diverges, as in the checker's
         // `check_block`; otherwise `Unit`.
         let ty = tail.as_ref().map_or_else(
@@ -92,7 +126,7 @@ impl LowerCtx<'_> {
             // is the extent of what it contains: every binding and statement
             // the scope owns lies inside it, which is what scope containment
             // asks. An empty block owns nothing and gets an empty extent.
-            span: block_extent(block),
+            span: extent,
             exit,
         }
     }
@@ -772,6 +806,92 @@ impl LowerCtx<'_> {
             kind,
             span,
         }
+    }
+
+    /// Lower a `let ... else` whose names read the scrutinee where it lies,
+    /// with the rest of its block, as the `match` it stands for:
+    /// `match scrutinee { PAT => { rest }, _ => <else> }`. The scrutinee stays
+    /// borrowed for as long as the names are in scope.
+    ///
+    /// Returns `None` for any other statement, including a `let ... else` that
+    /// takes what it binds; [`Self::lower_let_else`] lowers that one.
+    fn lower_lent_let_else(
+        &mut self,
+        stmt: &Stmt,
+        span: &Span,
+        rest: &[Spanned<Stmt>],
+        tail: Option<&Spanned<Expr>>,
+        expected_ty: &ResolvedTy,
+        close: Option<&Span>,
+    ) -> Option<HirExpr> {
+        let Stmt::Let {
+            pattern,
+            value: Some(scrutinee_expr),
+            else_block: Some(else_block),
+            ..
+        } = stmt
+        else {
+            return None;
+        };
+        let leaves = flatten_or_pattern(pattern);
+        let lends = leaves.iter().all(|leaf| {
+            self.pattern_resolutions
+                .get(&self.mk_key(&leaf.1))
+                .is_some_and(|arm| arm.scrutinee_read == hew_types::ScrutineeRead::Borrow)
+        });
+        if !lends {
+            return None;
+        }
+        let extent = items_extent(rest, tail);
+        let body_span = if extent.is_empty() {
+            span.end..span.end
+        } else {
+            extent
+        };
+        let arms: Vec<PatternArm<'_>> = leaves
+            .into_iter()
+            .map(|leaf| PatternArm {
+                pattern: leaf,
+                guard: None,
+                body: PatternArmBody::Rest {
+                    stmts: rest,
+                    tail,
+                    expected_ty,
+                    close: close.cloned(),
+                    span: body_span.clone(),
+                },
+            })
+            .collect();
+        let scrutinee_hir = self.lower_expr(scrutinee_expr, self.scrutinee_intent(&arms));
+        let lowered = self.lower_pattern_arms(&scrutinee_hir, &arms, expected_ty);
+        let whole = span.start..body_span.end;
+        let else_close = self.closing_brace_span(span);
+        let else_hir_block = self.lower_block_with_close(else_block, expected_ty, else_close);
+        let Some((hir_arms, result_ty)) = lowered else {
+            return Some(self.unsupported_expr(whole, "let-else lowering"));
+        };
+        let result_ty = result_ty.unwrap_or_else(|| {
+            if hir_arms.iter().all(|arm| arm.body.ty == ResolvedTy::Never) {
+                ResolvedTy::Never
+            } else {
+                ResolvedTy::Unit
+            }
+        });
+        let fallthrough = HirExpr {
+            node: self.ids.node(),
+            site: self.ids.site(),
+            ty: else_hir_block.ty.clone(),
+            intent: IntentKind::Read,
+            kind: HirExprKind::Block(else_hir_block),
+            span: span.clone(),
+        };
+        Some(self.pattern_conditional_match(
+            scrutinee_hir,
+            hir_arms,
+            fallthrough,
+            &result_ty,
+            &whole,
+        ))
     }
 
     /// Lower `let PAT = scrutinee else { .. };` as

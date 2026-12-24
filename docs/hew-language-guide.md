@@ -2704,6 +2704,66 @@ spec:
 Leave several seconds between the deadline and the grace period for the stop
 hooks that run after the cut. The specification is §5.9 of HEW-SPEC-2026.
 
+### Ship a service in a container
+
+A Hew program is one executable that needs only the C library, so its image
+can hold little else. This service reads its port from the environment,
+answers a health check, and leaves its loop when the platform sends SIGTERM:
+
+```hew,no_run
+import std.net;
+import std.net.http.server as http;
+import std.os;
+
+fn main() fails net.NetError {
+    let port = os.env("PORT") ?? "8080";
+    let server = http.listen(f"0.0.0.0:{port}")?;
+    println(f"listening on {port}");
+    for req in server.incoming() {
+        let reply = match req.path() {
+            "/healthz" => "ok",
+            path => f"hello from {path}",
+        };
+        // A client that has already gone is no reason to stop serving.
+        let _ = req.respond_text(200, reply);
+    }
+    println("stopped");
+}
+```
+
+Listen on `0.0.0.0`: a server on `127.0.0.1` cannot be reached from outside
+its container. The `Dockerfile` beside `hew.toml` builds the program in the Hew
+image and copies it into a small one:
+
+```text
+FROM ghcr.io/hew-lang/hew AS build
+COPY . .
+RUN ["hew", "build", "--release", "-o", "app"]
+
+FROM gcr.io/distroless/cc-debian13
+COPY --from=build /work/app /app
+ENV HEW_SHUTDOWN_WITHIN=8s
+EXPOSE 8080
+ENTRYPOINT ["/app"]
+```
+
+List `target`, `.hew` and `.git` in `.dockerignore`. Then build it, run it and
+stop it:
+
+```sh
+docker build -t hello .
+docker run -d --name hello -p 8080:8080 hello
+curl localhost:8080/healthz
+docker stop hello
+docker logs hello
+```
+
+The log ends with `stopped`: `docker stop` waits 10 seconds before it kills the
+program, and `HEW_SHUTDOWN_WITHIN` keeps the stop inside that. The second image
+must carry a glibc at least as new as the one in the image that built the
+program, which is Ubuntu 24.04. Debian 13 and Ubuntu 24.04 do, Debian 12 does
+not, and Alpine has no glibc.
+
 ### Own a resource with an actor
 
 Keep a file, socket, or other non-sendable value inside one actor. Open it in

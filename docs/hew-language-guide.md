@@ -82,6 +82,45 @@ is never used. See
 [Module search paths & stdlib discovery](../README.md#module-search-paths--stdlib-discovery)
 for the documented resolver precedence.
 
+## Edit a running program
+
+`hew live` runs a program and replaces its code each time you save. Start the
+[live counter](../examples/live_counter.hew), a small web server with one actor
+that counts visits:
+
+```sh
+hew live examples/live_counter.hew
+# open http://127.0.0.1:8080
+```
+
+Reload the page a few times, change the text in `page`, save, and reload again.
+The new text appears and the count carries on, because the actor that holds it
+never stopped. `hew live` reports each change:
+
+```text
+hew live: applied page in 0.63 s; 1 running actor kept its state.
+```
+
+Code that is already running finishes as it was. Each message an actor takes
+next, and each function called next, runs the new version. Closures and lambda
+actors that already exist keep the code they were made with.
+
+- **An edit that does not compile** changes nothing. The errors are printed and
+  the program keeps running its last version.
+- **An edit that changes an actor's fields, or the message or reply of a
+  handler,** does not fit the actors that are running. `hew live` says so, and
+  the program keeps running its last version until you type `r` and press Enter.
+  A restart begins again from `main`, with fresh state. `hew live --restart`
+  does this without asking.
+- **An edit to `main`,** to a supervisor or to an actor's initial values takes
+  effect at the next restart, because that code has already run.
+
+New functions, actors and handlers can be added at any time. If the program
+crashes or ends, the next save runs it again.
+
+`hew live` works on Linux with glibc, FreeBSD and macOS. Elsewhere,
+`hew run --watch` restarts the program on every save.
+
 ## Core idioms
 
 - Primitive types are lowercase: `i64`, `string`, `f64`, `bool`, `char` — never `Int`, `String`, `Float`.

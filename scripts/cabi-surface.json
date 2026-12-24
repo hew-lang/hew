@@ -17293,6 +17293,19 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_reload_start( *const HewReloadImage)"
+      },
+      "symbol": "hew_reload_start"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_remote_call_failure( *const HewRemoteCall) -> *const c_void"
       },
       "symbol": "hew_remote_call_failure"

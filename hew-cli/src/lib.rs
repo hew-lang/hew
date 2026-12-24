@@ -62,6 +62,7 @@ mod platform;
 mod playground;
 mod process;
 mod query;
+mod reload;
 mod router;
 mod run_temp;
 mod side_module;
@@ -303,6 +304,22 @@ fn lower_file_to_semantics(
     ),
     DiagChannel,
 > {
+    lower_file_observed(input_path, target, options, &mut |_| ())
+}
+
+fn lower_file_observed(
+    input_path: &Path,
+    target: &target::TargetSpec,
+    options: &compile::CompileOptions,
+    observe: ObserveProgram<'_>,
+) -> Result<
+    (
+        hew_compile::SessionOutput,
+        native_link::ProgramInputs,
+        std::sync::Arc<hew_compile::SourceSnapshot>,
+    ),
+    DiagChannel,
+> {
     let input = input_path.display().to_string();
     let fopts = compile::frontend_options(target, options);
     let state = hew_compile::run_file_frontend_to_typecheck(&input, &fopts).map_err(|failure| {
@@ -346,6 +363,7 @@ fn lower_file_to_semantics(
         native_link::ProgramInputs::collect(&state.program, input_path, &fopts.std_roots())
             .map_err(|error| failure::report_native(&error))?;
     source_paths::register_packages(inputs.packages.iter().map(|package| package.root.as_path()));
+    observe(&state.program);
     Ok((output, inputs, state.typecheck_result.sources))
 }
 
@@ -378,6 +396,10 @@ fn lower_file_to_physical_for_target(
     Ok((lower_session_to_physical(&output)?, inputs, sources))
 }
 
+/// The parsed, resolved program behind a lowering, as [`lower_file_observed`]
+/// shows it.
+type ObserveProgram<'a> = &'a mut dyn FnMut(&hew_parser::ast::Program);
+
 /// Lower a file that is built into an executable. An executable starts at
 /// `main`; without one the link would fail on the platform's start symbol
 /// instead of naming the program.
@@ -385,6 +407,7 @@ fn lower_program_to_physical(
     input_path: &Path,
     target: &target::TargetSpec,
     options: &compile::CompileOptions,
+    observe: ObserveProgram<'_>,
 ) -> Result<
     (
         hew_mir::VerifiedPhysicalModule,
@@ -393,7 +416,7 @@ fn lower_program_to_physical(
     ),
     DiagChannel,
 > {
-    let (output, inputs, sources) = lower_file_to_semantics(input_path, target, options)?;
+    let (output, inputs, sources) = lower_file_observed(input_path, target, options, observe)?;
     if output.semantics().module.entry_callable.is_none() && !target.is_wasm_freestanding() {
         return Err(emit_semantic_error(
             "E_NO_MAIN",
@@ -646,7 +669,7 @@ fn emit_module_with_triple(
     emit_llvm: bool,
     source_path: Option<&Path>,
     source: Option<(&str, &str)>,
-    emission: ExecutableOptions,
+    emission: ExecutableOptions<'_>,
 ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
     let display_source = source_path.map(compile::debug_source_path);
     let options = hew_codegen_rs::PhysicalEmitOptions {
@@ -705,7 +728,7 @@ fn emit_module_for_target(
     emit_llvm: bool,
     source_path: Option<&Path>,
     source: Option<(&str, &str)>,
-    emission: ExecutableOptions,
+    emission: ExecutableOptions<'_>,
 ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
     emit_module_with_triple(
         pipeline,
@@ -1145,7 +1168,8 @@ fn compile_build_binary_with_hew_lib(
 ) -> Result<Vec<PathBuf>, DiagChannel> {
     let wall_started = std::time::Instant::now();
     let lower_started = std::time::Instant::now();
-    let (physical, inputs, sources) = lower_program_to_physical(input, target, options)?;
+    let (physical, inputs, sources) =
+        lower_program_to_physical(input, target, options, &mut |_| ())?;
     if target.is_wasm() {
         refuse_native_for_wasm(&inputs)?;
     }
@@ -1158,6 +1182,7 @@ fn compile_build_binary_with_hew_lib(
     let emission = ExecutableOptions {
         link_units: true,
         node_support: options.node_support.mask(),
+        reload: None,
     };
     let artefacts = emit_module_for_target(
         &physical,
@@ -1810,7 +1835,7 @@ fn compile_temp_wasi_module(
 
     let result = (|| -> Result<Vec<PathBuf>, DiagChannel> {
         let (pipeline, inputs, sources) =
-            lower_program_to_physical(Path::new(input), &target_spec, options)?;
+            lower_program_to_physical(Path::new(input), &target_spec, options, &mut |_| ())?;
         refuse_native_for_wasm(&inputs)?;
         let emit_dir = tmp_dir_of_path(&wasm_path);
         // Emit the wasm object only — the WASI runtime link happens in
@@ -1969,6 +1994,20 @@ fn create_run_temp_artifact(
         prerequisites: Vec::new(),
         interrupts,
         _cleanup: TempExecutableCleanup::TempDir { _temp_dir: tmp_dir },
+    }
+}
+
+fn cmd_live(a: &reload::LiveArgs) {
+    #[cfg(unix)]
+    reload::run(a);
+    #[cfg(not(unix))]
+    {
+        let _ = a;
+        failure::exit(
+            Kind::Usage,
+            "`hew live` needs Linux, FreeBSD or macOS. \
+             `hew run --watch` restarts a program on every change here.",
+        );
     }
 }
 

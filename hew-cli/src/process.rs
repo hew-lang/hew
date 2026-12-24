@@ -865,6 +865,31 @@ impl ObservedChild {
     }
 }
 
+/// A program that `hew live` starts, watches and may replace. It writes to the
+/// terminal but does not read from it. Dropping it kills its process tree.
+#[cfg(unix)]
+pub(crate) struct LiveChild(BoundedChild);
+
+#[cfg(unix)]
+impl LiveChild {
+    pub(crate) fn spawn(command: &mut Command) -> Result<Self, String> {
+        command.stdin(Stdio::null());
+        spawn_test_child(command, false, false).map(Self)
+    }
+
+    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        self.0.child.try_wait()
+    }
+
+    /// Pass a termination request on, so that the program shuts down its own
+    /// way.
+    pub(crate) fn signal(&self, signal: i32) {
+        // SAFETY: the child has not been reaped, so its identifier still names
+        // its process group.
+        unsafe { libc::killpg(self.0.child.id().cast_signed(), signal) };
+    }
+}
+
 /// Ask the kernel to kill this (forked, not yet exec'd) child when `parent`
 /// exits. A parent that already died before the request took effect leaves
 /// the child reparented, so that case fails the spawn instead of running an

@@ -13,6 +13,7 @@ pub(crate) trait CommandDispatcher {
     fn live(&mut self, args: &args::LiveArgs);
     fn generate(&mut self, args: &args::GenerateArgs);
     fn run(&mut self, args: &args::RunArgs);
+    fn live_program(&mut self, args: &crate::reload::LiveArgs);
     fn debug(&mut self, args: &args::DebugArgs);
     fn debug_attach(&mut self, pid: u32);
     fn check(&mut self, args: &args::CheckArgs);
@@ -63,6 +64,10 @@ impl CommandDispatcher for MainCommandDispatcher {
 
     fn compile(&mut self, args: &args::CompileArgs) {
         crate::cmd_compile(args);
+    }
+
+    fn live_program(&mut self, args: &crate::reload::LiveArgs) {
+        crate::cmd_live(args);
     }
 
     fn run(&mut self, args: &args::RunArgs) {
@@ -308,6 +313,7 @@ fn command_index(args: &[OsString]) -> Option<usize> {
 pub(crate) fn dispatch_command(command: Option<&Command>, dispatcher: &mut impl CommandDispatcher) {
     match command {
         Some(Command::Run(args)) => dispatcher.run(args),
+        Some(Command::Live(args)) => dispatcher.live_program(args),
         Some(Command::Debug(args)) => match &args.action {
             Some(args::DebugSubcommand::Attach(attach)) => dispatcher.debug_attach(attach.pid),
             Some(args::DebugSubcommand::Symbolize(symbolize)) => dispatcher.symbolize(symbolize),
@@ -681,6 +687,10 @@ mod tests {
 
         fn compile(&mut self, args: &CompileArgs) {
             self.calls.push(format!("compile:{}", args.input.display()));
+        }
+
+        fn live_program(&mut self, _args: &crate::reload::LiveArgs) {
+            panic!("live_program should not be called");
         }
 
         fn run(&mut self, _args: &crate::args::RunArgs) {

@@ -4,6 +4,11 @@
 
 ### Added
 
+- `hew live app.hew` runs a program and replaces its code each time you save.
+  Running actors keep their state, open connections stay open, and an edit
+  that does not compile leaves the program as it was. An edit to an actor's
+  fields or messages offers a restart. Linux with glibc, FreeBSD and macOS.
+
 - `hew tool compile --deterministic` refuses a program whose host operations
   the deterministic scheduler cannot schedule, as `hew run --deterministic`
   does.

@@ -60,6 +60,13 @@ pub enum Command {
     /// the runner alone can leave the compiled program running and its
     /// temporary directory on disk.
     Run(RunArgs),
+    /// Run a program and replace its code each time you save.
+    ///
+    /// Actors keep their state and connections stay open: each message a
+    /// running actor takes next is handled by the new code. A change that does
+    /// not compile leaves the program as it was. A change to an actor's fields
+    /// or messages needs a restart, which `hew live` offers.
+    Live(crate::reload::LiveArgs),
     /// Debug a program, attach to a process or symbolize addresses.
     Debug(DebugArgs),
     /// Parse and typecheck only.

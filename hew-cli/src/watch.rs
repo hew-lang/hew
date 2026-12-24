@@ -189,7 +189,7 @@ fn report_rerun(message: &str) {
 /// The changed Hew source an event reports, ignoring build output and VCS
 /// metadata. `include_markdown` also accepts `.md` files, which
 /// `hew test --doc` reads.
-fn relevant_change(event: &notify::Event, include_markdown: bool) -> Option<PathBuf> {
+pub(crate) fn relevant_change(event: &notify::Event, include_markdown: bool) -> Option<PathBuf> {
     if !matches!(
         event.kind,
         EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)

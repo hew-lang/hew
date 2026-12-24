@@ -1,0 +1,56 @@
+//! Status: runnable
+//! Description: A web server to edit while it runs, with `hew live`
+
+// Start it, open the page, and keep reloading while you save edits here:
+//
+//   hew live examples/live_counter.hew
+//
+// Change the greeting in `page`, or how `visit` counts. The next request runs
+// the new code, and the count carries on.
+import std.net.http.server as http;
+
+actor Counter {
+    var visits: i64 = 0;
+
+    receive fn visit() -> i64 {
+        visits = visits + 1;
+        visits
+    }
+}
+
+fn page(visits: i64) -> string {
+    f"Hello! You are visitor {visits}.\n"
+}
+
+fn answer(consume request: http.Request, counter: Counter) {
+    let reply = match counter.visit() {
+        .Ok(visits) => request.respond_text(200, page(visits)),
+        .Err(error) => request.respond_text(500, f"counter failed: {error}\n"),
+    };
+    if let .Err(error) = reply {
+        println(f"reply failed: {error}");
+    }
+}
+
+fn main() {
+    let counter = spawn Counter;
+    let server = match http.listen("127.0.0.1:8080") {
+        .Ok(server) => server,
+        .Err(error) => panic(f"cannot listen: {error}"),
+    };
+    println("open http://127.0.0.1:8080");
+    scope {
+        loop {
+            match server.accept() {
+                .Ok(request) => {
+                    fork answer(request, counter);
+                }
+                .Err(.Cancelled(_)) => break,
+                .Err(error) => {
+                    println(f"accept failed: {error}");
+                    break;
+                }
+            }
+        }
+    }
+}

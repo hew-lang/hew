@@ -1,0 +1,243 @@
+//! Replacing the code of the running program (`hew live`).
+//!
+//! `hew live` starts a program with a Unix socket named in its environment and
+//! sends the path of one patch image per line. The image is loaded, checked
+//! against the images before it, and only then takes over their slots, so a
+//! refused patch changes nothing. The reply is `ok` and the number of live
+//! actors whose code changed, or `error` and the reason.
+//!
+//! An image is never unloaded: a turn that began in it finishes in it, and
+//! closures and destructors it handed out stay valid.
+
+use std::ffi::{c_void, CStr, CString};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicPtr, Ordering};
+
+use hew_cabi::reload::{HewReloadImage, RELOAD_CONTROL_ENV, SYMBOL_RELOAD_IMAGE};
+
+/// The images loaded so far, in generation order.
+struct Images(Vec<&'static HewReloadImage>);
+
+// SAFETY: the records are constant statics of images that stay loaded, and the
+// slots they point to are only accessed atomically.
+unsafe impl Send for Images {}
+
+/// Offer the program's own image and start receiving patches, when `hew live`
+/// started this process.
+///
+/// # Safety
+///
+/// `image` must point to the program's image record, which lives as long as the
+/// process.
+#[no_mangle]
+pub unsafe extern "C" fn hew_reload_start(image: *const HewReloadImage) {
+    let Some(address) = std::env::var_os(RELOAD_CONTROL_ENV) else {
+        return;
+    };
+    // SAFETY: guaranteed by the caller.
+    let image = unsafe { &*image };
+    let control = match UnixStream::connect(&address) {
+        Ok(control) => control,
+        Err(error) => {
+            eprintln!("hew live: cannot reach the command that started this program: {error}");
+            return;
+        }
+    };
+    let images = Images(vec![image]);
+    let started = std::thread::Builder::new()
+        .name("hew-reload".into())
+        .spawn(move || serve(control, images));
+    if let Err(error) = started {
+        eprintln!("hew live: cannot receive changes: {error}");
+    }
+}
+
+fn serve(control: UnixStream, mut images: Images) {
+    let Ok(mut replies) = control.try_clone() else {
+        return;
+    };
+    // The stream ends with the command, which also ends this program.
+    for line in BufReader::new(control).lines() {
+        let Ok(path) = line else { return };
+        let reply = match images.load(&path) {
+            Ok(actors) => format!("ok {actors}\n"),
+            Err(error) => format!("error {}\n", error.replace('\n', " ")),
+        };
+        if replies.write_all(reply.as_bytes()).is_err() {
+            return;
+        }
+    }
+}
+
+impl Images {
+    /// Load the image at `path` and give it the slots it names.
+    fn load(&mut self, path: &str) -> Result<usize, String> {
+        let path = CString::new(path).map_err(|error| error.to_string())?;
+        // SAFETY: `path` is a C string. The image's initializers register
+        // descriptors with this runtime and run no program code.
+        let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if handle.is_null() {
+            return Err(loader_error());
+        }
+        let symbol = CString::new(SYMBOL_RELOAD_IMAGE).map_err(|error| error.to_string())?;
+        // SAFETY: the handle is open and is never closed.
+        let image = unsafe { libc::dlsym(handle, symbol.as_ptr()) }.cast::<HewReloadImage>();
+        if image.is_null() {
+            return Err(loader_error());
+        }
+        // SAFETY: the compiler emits this record under this name, and the
+        // image stays loaded for the life of the process.
+        let image: &'static HewReloadImage = unsafe { &*image };
+        self.adopt(image)
+    }
+
+    fn adopt(&mut self, image: &'static HewReloadImage) -> Result<usize, String> {
+        if image.generation as usize != self.0.len() {
+            return Err(format!(
+                "change {} does not follow change {}",
+                image.generation,
+                self.0.len() - 1
+            ));
+        }
+        let redirects = if image.redirect_count == 0 {
+            &[][..]
+        } else {
+            // SAFETY: the record states the length of its own table.
+            unsafe { std::slice::from_raw_parts(image.redirects, image.redirect_count as usize) }
+        };
+        // Resolve every slot before storing into any.
+        let slots = redirects
+            .iter()
+            .map(|redirect| {
+                let owner = self
+                    .0
+                    .get(redirect.generation as usize)
+                    .filter(|owner| redirect.slot < owner.slot_count)
+                    .ok_or_else(|| {
+                        format!(
+                            "slot {} of change {} does not exist",
+                            redirect.slot, redirect.generation
+                        )
+                    })?;
+                let slot = redirect.slot as usize;
+                // SAFETY: the index is within the owner's tables, whose
+                // pointers name statics of an image that stays loaded.
+                let entry = unsafe { (*owner.slots.add(slot), *owner.entries.add(slot)) };
+                Ok(entry)
+            })
+            .collect::<Result<Vec<(*const AtomicPtr<c_void>, *const c_void)>, String>>()?;
+        if let Some(initialize) = image.initialize {
+            // SAFETY: the record names a registration function without
+            // preconditions, run once before any body of the image.
+            unsafe { initialize() };
+        }
+        for (redirect, (slot, _)) in redirects.iter().zip(&slots) {
+            // SAFETY: the slot is a live pointer-sized static that calls load
+            // atomically. Release publishes the image's initialized data.
+            unsafe { (**slot).store(redirect.body.cast_mut(), Ordering::Release) };
+        }
+        self.0.push(image);
+        let mut actors = 0;
+        crate::lifetime::live_actors::for_each_live(|actor| {
+            let dispatch = actor
+                .dispatch
+                .map_or(std::ptr::null(), |dispatch| dispatch as *const c_void);
+            actors += usize::from(slots.iter().any(|(_, entry)| *entry == dispatch));
+        });
+        Ok(actors)
+    }
+}
+
+fn loader_error() -> String {
+    // SAFETY: `dlerror` returns null or a C string valid until the next loader
+    // call on this thread.
+    let message = unsafe { libc::dlerror() };
+    if message.is_null() {
+        return "the loader gave no reason".into();
+    }
+    // SAFETY: checked non-null above.
+    unsafe { CStr::from_ptr(message) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hew_cabi::reload::HewReloadRedirect;
+
+    fn body(address: usize) -> *const c_void {
+        std::ptr::without_provenance(address)
+    }
+
+    /// An image with one slot that holds `current`, taking over `redirects`.
+    fn image(
+        generation: u32,
+        current: usize,
+        redirects: Vec<HewReloadRedirect>,
+    ) -> (&'static HewReloadImage, &'static AtomicPtr<c_void>) {
+        let slot: &'static _ = Box::leak(Box::new(AtomicPtr::new(body(current).cast_mut())));
+        let slots: &'static [*const AtomicPtr<c_void>] =
+            Box::leak(Box::new([std::ptr::from_ref(slot)]));
+        let entries: &'static [*const c_void] = Box::leak(Box::new([body(current)]));
+        let redirects = redirects.leak();
+        let image = Box::leak(Box::new(HewReloadImage {
+            generation,
+            slot_count: 1,
+            redirect_count: u32::try_from(redirects.len()).unwrap(),
+            slots: slots.as_ptr(),
+            entries: entries.as_ptr(),
+            redirects: redirects.as_ptr(),
+            initialize: None,
+        }));
+        (image, slot)
+    }
+
+    fn redirect(generation: u32, slot: u32, address: usize) -> HewReloadRedirect {
+        HewReloadRedirect {
+            generation,
+            slot,
+            body: body(address),
+        }
+    }
+
+    fn holds(slot: &AtomicPtr<c_void>) -> usize {
+        slot.load(Ordering::Acquire).addr()
+    }
+
+    #[test]
+    fn a_patch_takes_over_the_slots_of_every_earlier_image() {
+        let (program, first) = image(0, 0x10, Vec::new());
+        let (one, second) = image(1, 0x20, vec![redirect(0, 0, 0x20)]);
+        let (two, _) = image(2, 0x30, vec![redirect(0, 0, 0x30), redirect(1, 0, 0x30)]);
+        let mut images = Images(vec![program]);
+        images.adopt(one).unwrap();
+        assert_eq!((holds(first), holds(second)), (0x20, 0x20));
+        images.adopt(two).unwrap();
+        assert_eq!((holds(first), holds(second)), (0x30, 0x30));
+    }
+
+    #[test]
+    fn a_refused_patch_changes_no_slot() {
+        let (program, slot) = image(0, 0x10, Vec::new());
+        let mut images = Images(vec![program]);
+        let (unknown_slot, _) = image(1, 0x20, vec![redirect(0, 0, 0x20), redirect(0, 1, 0x20)]);
+        let (unknown_image, _) = image(1, 0x20, vec![redirect(0, 0, 0x20), redirect(1, 0, 0x20)]);
+        let (skipped, _) = image(2, 0x20, vec![redirect(0, 0, 0x20)]);
+        for refused in [unknown_slot, unknown_image, skipped] {
+            images.adopt(refused).unwrap_err();
+            assert_eq!(holds(slot), 0x10);
+            assert_eq!(images.0.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_no_patch_is_refused() {
+        let (program, _) = image(0, 0x10, Vec::new());
+        let error = Images(vec![program])
+            .load("/nonexistent/change")
+            .unwrap_err();
+        assert!(error.contains("/nonexistent/change"), "{error}");
+    }
+}

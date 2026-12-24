@@ -105,6 +105,11 @@ Run [the first lesson](examples/progressive/01_hello.hew) with `hew run examples
 - [15 quick examples](examples/ux/) answer focused questions, from printing a value to handling a missing map entry.
 - [Playground examples](examples/playground/) show expressions, pattern matching and concurrency.
 
+To see what sets Hew apart in five minutes, run
+`hew live examples/live_counter.hew`, open the page it prints, and edit the file
+while it runs: [the running server takes each change](docs/hew-language-guide.md#edit-a-running-program)
+and its counter carries on.
+
 See [`examples/README.md`](examples/README.md) for the complete directory guide.
 If you're looking specifically for multi-file/module layouts, start with
 [`examples/directory_module_demo/README.md`](examples/directory_module_demo/README.md)

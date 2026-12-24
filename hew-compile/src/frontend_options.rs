@@ -1,5 +1,6 @@
 //! Frontend configuration options and host-operation admission settings.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -113,6 +114,10 @@ pub struct FrontendOptions {
     /// Every source read the frontend performs consults this set first, so an
     /// unsaved buffer checks against its saved siblings. Empty for the CLI.
     pub documents: SourceSet,
+    /// Receive handlers to keep first and in this order, by actor name, for a
+    /// program whose earlier code already sends to them by position. Handlers
+    /// not listed follow in source order.
+    pub handler_order: BTreeMap<String, Vec<String>>,
 }
 
 impl FrontendOptions {
@@ -131,5 +136,49 @@ impl FrontendOptions {
                 vec![PathBuf::from(".")]
             }
         })
+    }
+}
+
+/// Apply [`FrontendOptions::handler_order`] to every actor of `program`.
+pub(crate) fn order_handlers(
+    program: &mut hew_parser::ast::Program,
+    order: &BTreeMap<String, Vec<String>>,
+) {
+    if order.is_empty() {
+        return;
+    }
+    order_item_handlers(&mut program.items, order);
+    if let Some(graph) = &mut program.module_graph {
+        for module in graph.modules.values_mut() {
+            order_item_handlers(&mut module.items, order);
+        }
+    }
+}
+
+fn order_item_handlers(
+    items: &mut [hew_parser::ast::Spanned<hew_parser::ast::Item>],
+    order: &BTreeMap<String, Vec<String>>,
+) {
+    use hew_parser::ast::Item;
+    for (item, _) in items {
+        match item {
+            Item::Actor(actor) => {
+                if let Some(known) = order.get(actor.name.name.as_str()) {
+                    actor.receive_fns.sort_by_key(|handler| {
+                        known
+                            .iter()
+                            .position(|name| name == handler.name.name.as_str())
+                            .unwrap_or(known.len())
+                    });
+                }
+            }
+            Item::Import(import) => {
+                if let Some(items) = &mut import.resolved_items {
+                    let items: &mut Vec<_> = Arc::make_mut(items);
+                    order_item_handlers(items, order);
+                }
+            }
+            _ => {}
+        }
     }
 }

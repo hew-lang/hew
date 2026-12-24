@@ -1,0 +1,7 @@
+actor A {
+    receive fn g<T>(t: T) {}
+}
+
+fn main() {
+    let a = spawn A;
+}

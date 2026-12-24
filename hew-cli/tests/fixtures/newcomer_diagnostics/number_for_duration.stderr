@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/number_for_duration.hew:2:11: error[E_TYPE_MISMATCH]: type mismatch: expected `duration`, found `i64`
+ 2 |     sleep(100);
+   |           ^^^
+  = help: write the unit, as in `100ms`, `5s` or `2m`

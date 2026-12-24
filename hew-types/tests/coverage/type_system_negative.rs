@@ -1415,20 +1415,6 @@ fn main() {}
 }
 
 #[test]
-fn inference_hole_generic_actor_receive_return_signature_is_resolved() {
-    assert_resolved_return_hole(
-        r"
-        actor Foo {
-            receive fn bar<T>(x: T) -> _ { x }
-        }
-        fn main() {}
-    ",
-        "Foo::bar",
-        "T",
-    );
-}
-
-#[test]
 fn inference_hole_generic_actor_method_return_signature_is_resolved() {
     assert_resolved_return_hole(
         r"

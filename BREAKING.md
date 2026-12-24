@@ -34,6 +34,14 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- A generic type in an annotation needs its type arguments: `fn f(v: Vec)`,
+  and `let b: Box = ...` for your own `type Box<T>`, are refused with
+  `E_ARGUMENT_COUNT`. Such a type matched no value, so a program could keep one
+  only where nothing used it. Write `Vec<i64>`, or leave out the annotation.
+- `import shapes.{area};` is refused with `E_VISIBILITY_PRIVATE` when `area` is
+  private to `shapes`, and with `E_VISIBILITY_PACKAGE` when it is
+  `package`-visible in another package. Before, the import compiled and bound
+  nothing. Mark the declaration `pub`, or remove the name from the import.
 - Calling a method of another module's private trait is refused with
   `E_VISIBILITY_PRIVATE`, and one of another package's `package trait` with
   `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached

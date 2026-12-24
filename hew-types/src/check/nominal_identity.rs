@@ -736,7 +736,16 @@ impl Checker {
             Resolution::Param(id) => {
                 crate::TypeHead::param(crate::ParamHead::new(id, path.segments.last()?.0.name))
             }
-            Resolution::Builtin(builtin) => crate::TypeHead::Builtin(builtin),
+            Resolution::Builtin(builtin) => {
+                use crate::BuiltinType::{HashMap, HashSet, Option, Result, Vec};
+                if matches!(builtin, Option | Result | Vec | HashMap | HashSet)
+                    && args.len() != builtin.arity()
+                {
+                    self.report_type_argument_count(path, builtin.arity(), args.len(), span);
+                    return Some(crate::Ty::Error);
+                }
+                crate::TypeHead::Builtin(builtin)
+            }
             Resolution::Nominal(id) => {
                 // A bare name reaches a declaration of its own module or one
                 // an import admitted; only a module-qualified path can name
@@ -752,20 +761,21 @@ impl Checker {
                         self.report_error(
                             super::TypeErrorKind::ArityMismatch,
                             span,
-                            format!(
-                                "type alias `{path}` expects {expected} type argument(s), found {}",
-                                args.len()
+                            crate::error::type_argument_count_message(
+                                &format!("type alias `{path}`"),
+                                expected,
+                                args.len(),
                             ),
                         );
                         return Some(crate::Ty::Error);
                     }
                 }
-                // Explicit type arguments must match the declaration's
-                // parameters. A bare name may still leave them to inference,
-                // and `ActorError` defaults its omitted trailing parameters.
-                if !args.is_empty() {
-                    let defaults_trailing =
-                        crate::KnownDecl::of(id) == Some(crate::KnownDecl::ActorError);
+                // `ActorError` defaults its omitted trailing parameters, and
+                // the bare name of a type the compiler supplies, such as
+                // `StartError`, takes them from the value.
+                let known = crate::KnownDecl::of(id);
+                if !args.is_empty() || known.is_none() {
+                    let defaults_trailing = known == Some(crate::KnownDecl::ActorError);
                     if let Some(expected) = self
                         .type_defs
                         .get(&id)
@@ -775,24 +785,7 @@ impl Checker {
                                 && !(defaults_trailing && args.len() < *expected)
                         })
                     {
-                        let key = super::types::SpanKey::in_module(span, self.current_module_idx);
-                        let reported = self.errors.iter().any(|error| {
-                            error.kind == super::TypeErrorKind::ArityMismatch
-                                && super::types::SpanKey::in_module(
-                                    &error.span,
-                                    self.current_module_idx,
-                                ) == key
-                        });
-                        if !reported {
-                            self.report_error(
-                                super::TypeErrorKind::ArityMismatch,
-                                span,
-                                format!(
-                                    "type `{path}` has {expected} type parameter(s) but {} type argument(s) were supplied",
-                                    args.len()
-                                ),
-                            );
-                        }
+                        self.report_type_argument_count(path, expected, args.len(), span);
                         return Some(crate::Ty::Error);
                     }
                 }
@@ -816,6 +809,40 @@ impl Checker {
             }
             head => crate::Ty::named_head(head, args.to_vec()),
         })
+    }
+
+    fn report_type_argument_count(
+        &mut self,
+        path: &hew_parser::ast::Path,
+        expected: usize,
+        found: usize,
+        span: &hew_parser::ast::Span,
+    ) {
+        let placeholders = ["T", "U", "V", "W"];
+        let help = (found == 0 && (1..=placeholders.len()).contains(&expected)).then(|| {
+            let parameters = placeholders[..expected].join(", ");
+            if let Some((_, implemented)) = self
+                .impl_target
+                .as_ref()
+                .filter(|(target, _)| target == span)
+            {
+                format!(
+                    "declare its type parameters on the `impl`, as in `impl<{parameters}> {implemented}{path}<{parameters}>`"
+                )
+            } else if path.to_string() == "HashMap" {
+                "write the types it holds, as in `HashMap<string, i64>`".to_string()
+            } else if expected == 1 {
+                format!("write the type it holds, as in `{path}<i64>`")
+            } else {
+                format!("write `{path}<{parameters}>` with a type for each")
+            }
+        });
+        self.report_error_with_suggestions(
+            super::TypeErrorKind::ArityMismatch,
+            span,
+            crate::error::type_argument_count_message(&format!("type `{path}`"), expected, found),
+            help.into_iter().collect(),
+        );
     }
 
     /// Check a field after resolving its nominal receiver, including imported
@@ -843,11 +870,7 @@ impl Checker {
         let owner = file.map_or("(root)", |id| {
             self.defs.module_path(self.scopes.namespace_of(id))
         });
-        let decl_file = file
-            .filter(|id| self.scopes.namespace_of(*id) != *id)
-            .and_then(|id| self.defs.module_source(id))
-            .and_then(std::path::Path::to_str)
-            .unwrap_or(owner);
+        let decl_file = self.declaring_file(file, owner);
         self.errors.push(super::TypeError::private_access_at(
             span.clone(),
             &format!("{}.{}", self.defs.name(declaration), field),
@@ -858,6 +881,31 @@ impl Checker {
             self.current_module.clone(),
         ));
         false
+    }
+
+    /// Where a declaration of `owner` is written, for a note that points at
+    /// it: a directory module's declaration may be in any of its files.
+    fn declaring_file<'a>(&'a self, file: Option<crate::ModuleId>, owner: &'a str) -> &'a str {
+        file.filter(|id| self.scopes.namespace_of(*id) != *id)
+            .and_then(|id| self.defs.module_source(id))
+            .and_then(std::path::Path::to_str)
+            .unwrap_or(owner)
+    }
+
+    /// Point the "declared here" note of `error` at the file that holds
+    /// `declaration`.
+    pub(super) fn note_declaring_file(
+        &self,
+        error: &mut crate::TypeError,
+        declaration: crate::DefId,
+    ) {
+        let Some(file) = self.defs.module(declaration) else {
+            return;
+        };
+        let owner = self.defs.module_path(self.scopes.namespace_of(file));
+        if let Some(note) = error.notes.first_mut() {
+            note.2 = Some(self.declaring_file(Some(file), owner).to_owned());
+        }
     }
 
     /// Whether a source file may name this declaration.
@@ -884,28 +932,66 @@ impl Checker {
         declaration: crate::DefId,
         span: &hew_parser::ast::Span,
     ) -> bool {
-        let (Some(site), Some(owner)) = (self.scope_site(), self.defs.module(declaration)) else {
+        let Some(site) = self.scope_site() else {
             return true;
         };
-        let owner = self.scopes.namespace_of(owner);
-        let visibility = self.defs.visibility(declaration);
         let visible = self.declaration_is_visible_from(declaration, site.file);
         if !visible && self.reported_type_visibility_violations.insert(declaration) {
-            let declaration_span = self.defs.site(declaration).map_or_else(
-                || span.clone(),
-                crate::def_table::DeclarationOccurrence::span,
-            );
-            self.errors.push(super::TypeError::visibility_violation(
-                visibility,
-                span.clone(),
-                self.defs.name(declaration).as_str(),
-                self.defs.module_path(owner),
-                self.current_module.as_deref().unwrap_or("(root)"),
-                declaration_span,
-                self.current_module.clone(),
-            ));
+            self.report_not_visible(declaration, span, self.current_module.clone().as_deref());
         }
         visible
+    }
+
+    /// Refuse the selection of `declaration` by an import of `file`, which is
+    /// not always the file being checked: a module's imports are bound while
+    /// its importer is.
+    pub(super) fn refuse_private_import(
+        &mut self,
+        file: crate::ModuleId,
+        declaration: crate::DefId,
+        bound: hew_parser::ast::Ident,
+        span: &hew_parser::ast::Span,
+    ) {
+        let importer = self.diagnostic_source(file);
+        self.report_not_visible(declaration, span, importer.as_deref());
+        self.refused_import_names
+            .insert((importer, bound.name.to_string()));
+    }
+
+    /// The `source_module` of an error in `file`: `None` for the root.
+    pub(super) fn diagnostic_source(&self, file: crate::ModuleId) -> Option<String> {
+        (self.defs.root_module() != Some(file)).then(|| {
+            let namespace = self.defs.module_path(self.scopes.namespace_of(file));
+            self.declaring_file(Some(file), namespace).to_owned()
+        })
+    }
+
+    /// Report a use of `declaration` in `user` (the root file when `None`),
+    /// which may not name it.
+    fn report_not_visible(
+        &mut self,
+        declaration: crate::DefId,
+        span: &hew_parser::ast::Span,
+        user: Option<&str>,
+    ) {
+        let Some(owner) = self.defs.module(declaration) else {
+            return;
+        };
+        let declaration_span = self.defs.site(declaration).map_or_else(
+            || span.clone(),
+            crate::def_table::DeclarationOccurrence::span,
+        );
+        let mut error = super::TypeError::visibility_violation(
+            self.defs.visibility(declaration),
+            span.clone(),
+            self.defs.name(declaration).as_str(),
+            self.defs.module_path(self.scopes.namespace_of(owner)),
+            user.unwrap_or("(root)"),
+            declaration_span,
+            user.map(str::to_owned),
+        );
+        self.note_declaring_file(&mut error, declaration);
+        self.errors.push(error);
     }
 
     /// Report a written type path `Scope` resolves to no type, and the
@@ -1039,12 +1125,17 @@ impl Checker {
                 return;
             }
             let help = foreign_type_name_hint(name).map(str::to_string);
+            let similar = if help.is_some() {
+                Vec::new()
+            } else {
+                self.similar_types(name)
+            };
             self.report_error_with_spelling_suggestions(
                 super::TypeErrorKind::UndefinedType,
                 span,
                 None,
                 format!("unknown type `{name}`"),
-                Vec::new(),
+                similar,
                 help.into_iter().collect(),
             );
             return;
@@ -1207,11 +1298,17 @@ fn foreign_type_name_hint(name: &str) -> Option<&'static str> {
         "Float" | "float" | "Double" | "double" | "Number" | "number" => {
             "use `f64` for floating-point numbers, or `f32` for single precision"
         }
-        "Integer" | "integer" | "Long" | "long" => "use `i64` for 64-bit integers",
+        "Integer" | "integer" | "Long" | "long" | "Int64" => "use `i64` for 64-bit integers",
+        "Int32" => "use `i32` for 32-bit integers",
+        "byte" | "Byte" => "use `u8` for one byte, or `bytes` for a sequence of them",
+        "Optional" | "Maybe" => "a value that may be absent is `Option<T>`",
+        "Box" => "Hew needs no `Box`: write the type itself, or `dyn Trait` for a trait object",
         "void" | "Void" => "a function that returns nothing omits `->`; the unit type is `()`",
-        "List" | "Array" | "ArrayList" | "Slice" => "Hew's growable list is `Vec<T>`",
-        "Map" | "Dict" | "Dictionary" => "Hew's hash map is `HashMap<K, V>`",
-        "Set" => "Hew's hash set is `HashSet<T>`",
+        "List" | "list" | "Array" | "ArrayList" | "Slice" | "vec" | "vector" => {
+            "Hew's growable list is `Vec<T>`"
+        }
+        "Map" | "map" | "Dict" | "dict" | "Dictionary" => "Hew's hash map is `HashMap<K, V>`",
+        "Set" | "set" => "Hew's hash set is `HashSet<T>`",
         _ => return None,
     })
 }

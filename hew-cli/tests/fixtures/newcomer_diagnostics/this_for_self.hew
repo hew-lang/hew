@@ -1,0 +1,11 @@
+actor A {
+    var n: i64 = 0;
+    receive fn inc() {
+        this.n += 1;
+    }
+}
+
+fn main() {
+    let a = spawn A;
+    let _ = a.inc();
+}

@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
+use crate::actor_native::wait_graph::TaskWait;
 use crate::coro_state::HewCoroState;
 use crate::runtime_sync::{InlineCondvar, InlineMutex};
 use crate::util::MutexExt;
@@ -69,16 +70,20 @@ enum Signal {
     Blocked,
 }
 
+/// A signal's state, and the task whose ordinary function parks or blocks
+/// on it with the token of that wait: the stall census counts the task as
+/// waiting until a wake withdraws exactly that token.
+struct State {
+    signal: Signal,
+    task: Option<(Arc<TaskWait>, u64)>,
+}
+
 /// The wake target of one wait in an ordinary function.
 pub(crate) struct WaitSignal {
-    state: InlineMutex<Signal>,
+    state: InlineMutex<State>,
     woken: InlineCondvar,
     /// The continuation whose wait the wake withdraws first.
     waiter: crate::actor_native::wait_graph::Waiter,
-    /// The task whose ordinary function waits here, if any: the stall census
-    /// counts it as waiting while the signal is parked or blocked.
-    #[cfg(not(target_arch = "wasm32"))]
-    task: Option<crate::actor_native::wait_graph::TaskRoot>,
 }
 
 impl std::fmt::Debug for WaitSignal {
@@ -95,23 +100,13 @@ impl WaitSignal {
 
     fn for_waiter(waiter: crate::actor_native::wait_graph::Waiter) -> Self {
         Self {
-            state: InlineMutex::new(Signal::Running),
+            state: InlineMutex::new(State {
+                signal: Signal::Running,
+                task: None,
+            }),
             woken: InlineCondvar::new(),
             waiter,
-            #[cfg(not(target_arch = "wasm32"))]
-            task: crate::actor_native::wait_graph::join::current_task(),
         }
-    }
-
-    /// Publish whether the signal's task waits on it. Callers hold the
-    /// signal's lock, so a census never reads a woken task as waiting.
-    fn task_waits(&self, waiting: bool) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(task) = self.task.as_ref().and_then(std::sync::Weak::upgrade) {
-            task.set_stackful_wait(waiting);
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _ = (self, waiting);
     }
 
     /// Wake the wait: resume the parked turn, release the blocked thread, or
@@ -122,8 +117,10 @@ impl WaitSignal {
         self.waiter.ready();
         let deliver = {
             let mut state = self.state.lock();
-            self.task_waits(false);
-            match std::mem::replace(&mut *state, Signal::Woken) {
+            if let Some((task, token)) = &state.task {
+                task.end_stackful_wait(*token);
+            }
+            match std::mem::replace(&mut state.signal, Signal::Woken) {
                 Signal::Armed(deliver) => Some(deliver),
                 Signal::Blocked => {
                     self.woken.notify_all();
@@ -142,8 +139,8 @@ impl WaitSignal {
     /// already arrived: the turn is ready to resume now.
     pub(crate) fn arm(&self, deliver: Deliver) -> bool {
         let mut state = self.state.lock();
-        if matches!(*state, Signal::Parking) {
-            *state = Signal::Armed(deliver);
+        if matches!(state.signal, Signal::Parking) {
+            state.signal = Signal::Armed(deliver);
             true
         } else {
             drop(state);
@@ -155,36 +152,60 @@ impl WaitSignal {
     /// Start parking, unless a wake already arrived.
     fn begin_park(&self) -> bool {
         let mut state = self.state.lock();
-        if matches!(*state, Signal::Woken) {
-            *state = Signal::Running;
+        if matches!(state.signal, Signal::Woken) {
+            state.signal = Signal::Running;
             return false;
         }
-        *state = Signal::Parking;
-        self.task_waits(true);
+        state.signal = Signal::Parking;
+        Self::task_waits(&mut state);
         true
     }
 
-    /// Consume a wake, if one arrived.
+    /// Consume a wake, if one arrived. The turn that resumes runs again, so
+    /// its task no longer waits here.
     fn take_wake(&self) -> bool {
         let mut state = self.state.lock();
-        let woken = matches!(*state, Signal::Woken);
+        let task = Self::task_runs(&mut state);
+        let woken = matches!(state.signal, Signal::Woken);
         if woken {
-            *state = Signal::Running;
+            state.signal = Signal::Running;
         }
+        drop(state);
+        drop(task);
         woken
     }
 
     /// Wait on this thread until a wake arrives.
     fn block(&self) {
         let mut state = self.state.lock();
-        if !matches!(*state, Signal::Woken) {
-            *state = Signal::Blocked;
-            self.task_waits(true);
-            while !matches!(*state, Signal::Woken) {
+        if !matches!(state.signal, Signal::Woken) {
+            state.signal = Signal::Blocked;
+            Self::task_waits(&mut state);
+            while !matches!(state.signal, Signal::Woken) {
                 self.woken.wait(&mut state);
             }
         }
-        *state = Signal::Running;
+        state.signal = Signal::Running;
+        let task = Self::task_runs(&mut state);
+        drop(state);
+        drop(task);
+    }
+
+    /// Count the task polling this code as waiting on the signal, under its
+    /// lock. Only a wait that parks or blocks pays for this.
+    fn task_waits(state: &mut State) {
+        if let Some(task) = crate::actor_native::wait_graph::polled_task() {
+            let token = task.begin_stackful_wait();
+            state.task = Some((task, token));
+        }
+    }
+
+    /// The task runs again: withdraw its wait if no wake did, and hand back
+    /// its record for the caller to release outside the lock.
+    fn task_runs(state: &mut State) -> Option<Arc<TaskWait>> {
+        let (task, token) = state.task.take()?;
+        task.end_stackful_wait(token);
+        Some(task)
     }
 
     /// A waker whose holders each keep a reference to `signal`.

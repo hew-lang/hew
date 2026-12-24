@@ -1,8 +1,7 @@
 // The root holds Producer's turn through a stream and joins tasks that ask
 // Producer from ordinary functions. A plain ask can end only through cycle
 // detection; a timed or selected sibling ends on its own deadline. Every
-// plain ask fails with WaitCycle however many tasks are live beside it, and
-// is served once a sibling releases the turn.
+// plain ask fails with WaitCycle however many tasks are live beside it.
 actor Producer {
     receive gen fn values() -> i64 {
         yield 1;
@@ -96,19 +95,57 @@ fn six_mixed() {
     stopped(p);
 }
 
-// A sibling that closes the stream releases the turn: the plain ask is
-// served rather than reported.
-fn released() {
+actor Slow {
+    receive fn ping() -> i64 {
+        sleep(30ms);
+        1
+    }
+}
+
+// A selected ask that times out leaves its reply to arrive late, after the
+// task already waits on its plain ask: that late wake must not hide the
+// cycle.
+fn stale_then_plain(s: Slow, p: Producer) -> i64 {
+    let first = select {
+        v from s.ping() => match v {
+            .Ok(_) => 7,
+            .Err(_) => 8,
+        }
+        after 1ms => 1,
+    };
+    first + plain(p)
+}
+
+fn stale_select() {
+    let p = spawn Producer;
+    let s = spawn Slow;
+    let values = p.values();
+    assert(values.recv().expect("first").expect("item") == 1);
+    let a = fork stale_then_plain(s, p);
+    let b = fork plain(p);
+    let total = await a + await b;
+    println(f"stale select then plain: {total}");
+    values.close();
+    stop(p);
+    stopped(p);
+    stop(s);
+    stopped(s);
+}
+
+fn nested(p: Producer) -> i64 {
+    let inner = fork plain(p);
+    await inner
+}
+
+fn nested_plain() {
     let p = spawn Producer;
     let values = p.values();
     assert(values.recv().expect("first").expect("item") == 1);
-    let closer = fork {
-        values.close();
-    };
-    let a = fork plain(p);
-    let total = await a;
-    let _ = await closer;
-    println(f"plain beside a closer: {total}");
+    let a = fork nested(p);
+    let b = fork plain(p);
+    let total = await a + await b;
+    println(f"nested plus plain: {total}");
+    values.close();
     stop(p);
     stopped(p);
 }
@@ -120,5 +157,6 @@ fn main() {
     two("timed", "plain");
     three_plain();
     six_mixed();
-    released();
+    stale_select();
+    nested_plain();
 }

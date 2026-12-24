@@ -15,8 +15,6 @@ use crate::wake::{HewWaker, OwnedWaker};
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::ptr;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -34,10 +32,6 @@ pub(crate) struct TaskExecution {
     transfer: Mutex<Option<Box<TransferGate>>>,
     /// What this task waits on as part of its actor's turn.
     wait: Arc<TaskWait>,
-    /// An ordinary function of this task waits in `hew_stackful_wait`: its
-    /// poll stays running on a parked or blocked stack until the wake.
-    #[cfg(not(target_arch = "wasm32"))]
-    stackful_wait: AtomicBool,
 }
 
 #[derive(Default)]
@@ -76,15 +70,7 @@ impl TaskExecution {
     /// pending, or it waits in an ordinary function.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn parked(&self) -> bool {
-        self.phase.parked() || self.stackful_wait.load(Ordering::Acquire)
-    }
-
-    /// Record whether the task waits in an ordinary function. The wait
-    /// signal sets and clears this under its own lock, so a wake retracts it
-    /// before the task can run again.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn set_stackful_wait(&self, waiting: bool) {
-        self.stackful_wait.store(waiting, Ordering::Release);
+        self.phase.parked() || self.wait.stackful_waiting()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -110,8 +96,6 @@ impl TaskExecution {
             phase: ReadyState::queued(),
             transfer: Mutex::new(None),
             wait: wait_graph::fork(actor_turn),
-            #[cfg(not(target_arch = "wasm32"))]
-            stackful_wait: AtomicBool::new(false),
             driver: UnsafeCell::new(Driver {
                 code: None,
                 task,

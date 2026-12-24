@@ -1,0 +1,13 @@
+[[case]]
+id = "extern-ownership-unaudited"
+intent = "An extern cannot move owned values through a runtime export with no audited ownership contract."
+source = "cases/extern-ownership-unaudited.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_EXTERN_OWNERSHIP"
+line = 2
+column = 43

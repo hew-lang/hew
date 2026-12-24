@@ -21,7 +21,8 @@ fn run_tcp(source: &str, expected: &str) {
         let output = run_bounded_command(build, format!("build native TCP O{opt}"));
         assert!(output.status.success(), "{}", describe_output(&output));
         let mut run = Command::new(binary);
-        run.env("HEW_WORKERS", "1");
+        // Sockets answer on the host clock.
+        run.env("HEW_WORKERS", "1").env_remove("HEW_DETERMINISTIC");
         let output = run_bounded_command(run, format!("run native TCP O{opt}"));
         assert!(output.status.success(), "{}", describe_output(&output));
         assert_eq!(

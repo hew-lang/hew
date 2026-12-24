@@ -212,7 +212,9 @@ routing aliases separately from identity.
 configured membership policy and starts the selected listeners. It supervises
 each configured seed while skipping its own listeners and duplicate targets.
 Seed discovery retries initial absence, refused authentication and later
-connection loss with capped exponential backoff and jitter until shutdown.
+connection loss with exponential backoff and jitter until shutdown. The wait
+between attempts never exceeds about 2 s, so a cluster rejoins soon after its
+seed returns.
 `Node.start` succeeds once the local node and seed supervision are running;
 seed availability is not a startup requirement. All node transports authenticate
 enrolled peers before publishing routes. Rejoin preserves cluster authority and

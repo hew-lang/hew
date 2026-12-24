@@ -5089,6 +5089,11 @@ acquires an independent owner for an ordinary value. An affine borrowed value
 has no copy operation and produces the same `E_OWN_CONSUME_BORROWED` diagnosis,
 fixed by declaring the forwarding parameter `consume`.
 
+A symbol the Hew runtime exports has a recorded ownership contract, and a
+declaration must agree with it: `consume` exactly where the runtime takes the
+value, and no owned result where the runtime hands none over. Calling through a
+declaration that disagrees produces `E_EXTERN_OWNERSHIP`.
+
 **Blocking calls (`#[offload]`).** A C function that can block in the
 operating system, with no readiness to wait on, is declared `#[offload]`. A
 call still reads as an ordinary call; it parks the calling task while the
@@ -9068,6 +9073,13 @@ test` uses unless a test is marked `#[real_time]` (§12.6), and in the
 sandbox, `instant.now()` and `timestamp.now()` advance together, so code that
 schedules by the calendar, such as a cron-style job, runs under a virtual
 clock exactly as code that schedules by `instant` does.
+
+Hew's own test tooling can ask the deterministic driver to model a slow host.
+At points the seed chooses, virtual time then moves on to the next timer while
+foreground turns are still ready, up to a fixed total for the run. A program
+can meet the same order of events on a real clock, where a deadline may pass
+before the work it bounds has started. This is off unless requested, and `hew
+test` never requests it.
 
 **Report format.** Every report goes to stderr. Each line, a continuation line
 included, begins `hew: `, and a continuation line adds two further spaces after

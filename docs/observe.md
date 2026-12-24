@@ -468,8 +468,10 @@ For the terminal UI, let it build and start the program, or attach to a running
 profiler:
 
 ```sh
+hew observe                       # the running program, or this package
 hew observe app.hew
 hew observe app.hew -- --port 8080
+hew observe -p shop               # a member of this workspace
 hew observe --list
 hew observe --pid 12345
 hew observe --pid 12345 --pid 23456
@@ -479,13 +481,25 @@ hew observe --addr https://profiler.example.com
 
 TCP endpoints use the system proxy settings. Set `NO_PROXY` to bypass the proxy for a particular host. HTTPS verifies the certificate of the profiler or its reverse proxy against the platform trust store.
 
+Inside a package, `hew observe` alone builds and starts the package, with the
+entry point `hew run` uses. If Hew programs that listen (`HEW_PPROF=auto` or
+`hew run --profile`) are already running, it lists them and the package to
+choose from. Outside a package it attaches to the only one running, lists
+several, or waits for one to start. The header says `started` or `attached`:
+`q` ends a program that the observer started and leaves an attached one
+running. A started program reads no standard input; to type into one, run it in
+its own terminal and attach.
+
 Repeat `--pid` (or use comma-separated PIDs) to watch several processes in one
 observer, and `[` and `]` to switch between them.
 
 The observer has five views: `1` actors in their supervision tree, `2` the map
 of who sends to whom, `3` waits (cycles first, then who waits for whom), `4`
 trace events, and `5` cluster state and every runtime series.
-`Enter` opens a row in place and `?` lists the keys. The last state stays on
+`Enter` opens a row in place and `?` lists the keys. In views `1`, `4` and `6`,
+`/` keeps the rows that hold every word typed, so `/crash payments` in the
+events finds that actor's crashes. The observer keeps the latest 4,000 events
+and drops sends before others. The last state stays on
 screen after the program ends. A program that the observer started has its
 output in view `6`, its exit status in the header and the source around each
 crash, and quitting the observer ends it.

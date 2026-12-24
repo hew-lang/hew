@@ -111,13 +111,16 @@ pub struct App {
     pub cursors: [Cursor; TABS.len()],
     pub expanded: BTreeSet<RowKey>,
     pub sort: Sort,
-    pub filter: String,
+    /// What each view is filtered by.
+    pub filters: [String; TABS.len()],
     pub filter_active: bool,
     /// Show only the events of this actor.
     pub events_of: Option<TraceActorKey>,
     pub help: bool,
     /// The rows of the last frame, in order.
     pub rows: Vec<RowKey>,
+    /// Lines the last frame had room for.
+    pub page: usize,
 }
 
 impl App {
@@ -129,12 +132,26 @@ impl App {
             cursors: Default::default(),
             expanded: BTreeSet::new(),
             sort: Sort::Tree,
-            filter: String::new(),
+            filters: Default::default(),
             filter_active: false,
             events_of: None,
             help: false,
             rows: Vec::new(),
+            page: 1,
         }
+    }
+
+    pub fn filter(&self) -> &str {
+        &self.filters[self.tab as usize]
+    }
+
+    pub fn filter_mut(&mut self) -> &mut String {
+        &mut self.filters[self.tab as usize]
+    }
+
+    /// Whether the open view is a list that a filter can shorten.
+    pub fn can_filter(&self) -> bool {
+        matches!(self.tab, Tab::Actors | Tab::Events | Tab::Output)
     }
 
     pub fn shown(&self) -> &Snapshot {
@@ -268,10 +285,10 @@ impl App {
     /// The actors to list: the tree, or a flat order by the sorted column.
     pub fn listed(&self) -> Vec<Listed<'_>> {
         let system = &self.shown().system;
-        if self.sort == Sort::Tree && self.filter.is_empty() {
+        let filter = &self.filters[Tab::Actors as usize];
+        if self.sort == Sort::Tree && filter.is_empty() {
             return system.tree.iter().map(Listed::Node).collect();
         }
-        let filter = self.filter.to_lowercase();
         let mut actors: Vec<&Actor> = system
             .tree
             .iter()
@@ -279,7 +296,7 @@ impl App {
                 Node::Actor { index, .. } => Some(&system.actors[*index]),
                 Node::Supervisor { .. } | Node::Vacant { .. } => None,
             })
-            .filter(|actor| matches(actor, &filter))
+            .filter(|actor| matches(actor, filter))
             .collect();
         let descending = |left: f64, right: f64| right.total_cmp(&left);
         match self.sort {
@@ -297,16 +314,26 @@ impl App {
 
 /// Whether the name, role, state, handler or wait of `actor` holds `filter`.
 fn matches(actor: &Actor, filter: &str) -> bool {
-    [
+    let texts = [
         Some(actor.name.as_str()),
         actor.role.as_deref(),
         Some(actor.phase.label()),
         actor.handler(),
         actor.wait(),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|text| text.to_lowercase().contains(filter))
+    ];
+    holds(texts.into_iter().flatten(), filter)
+}
+
+/// Whether each word of `filter` is in one of `texts`, in any case.
+pub fn holds<'a>(texts: impl IntoIterator<Item = &'a str>, filter: &str) -> bool {
+    if filter.is_empty() {
+        return true;
+    }
+    let texts: Vec<String> = texts.into_iter().map(str::to_lowercase).collect();
+    filter
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| texts.iter().any(|text| text.contains(word)))
 }
 
 #[cfg(test)]
@@ -335,8 +362,9 @@ mod tests {
             ("mailer", vec!["Mailer#3"]),
             ("reply", vec!["Orders#1", "Web#7", "Ledger#10", "Audit#11"]),
             ("charge", vec!["Payments#12"]),
+            ("WAITING ledger", vec!["Ledger#10"]),
         ] {
-            filter.clone_into(&mut app.filter);
+            filter.clone_into(app.filter_mut());
             assert_eq!(names(&app), expected, "{filter}");
         }
     }

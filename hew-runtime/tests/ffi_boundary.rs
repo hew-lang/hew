@@ -2142,39 +2142,44 @@ mod supervisor_escalation_tests {
             assert!(!child.is_null());
             let first_id = (*child).id;
 
+            // A child pointer is valid only until the incarnation it names
+            // crashes: the restart frees it. Read nothing through it after the
+            // trap; wait on the restart count, then look the role up again.
             hew_actor_trap(child, 1);
-
-            let first_deadline = Instant::now() + Duration::from_secs(5);
-            let restarted_once = loop {
-                let current = hew_supervisor_get_child(sup, 0);
-                if !current.is_null() && (*current).id != first_id {
-                    break current;
-                }
-                assert!(
-                    Instant::now() < first_deadline,
-                    "first restart never completed"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            };
+            assert!(
+                test_wait_for_restart(sup, 1, 10_000) >= 1,
+                "first restart never completed"
+            );
+            let restarted_once = hew_supervisor_get_child_wait(sup, 0, 10_000);
+            assert!(
+                !restarted_once.is_null(),
+                "get_child_wait lost the restarted role"
+            );
             let second_id = (*restarted_once).id;
+            assert_ne!(
+                second_id, first_id,
+                "the first restart reused the crashed child"
+            );
 
             hew_actor_trap(restarted_once, 1);
-
-            // Without a declared backoff the second restart is immediate, so
-            // the wait may observe the crashed incarnation or the replacement.
-            let second_deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                let current = hew_supervisor_get_child_wait(sup, 0, 10_000);
-                assert!(!current.is_null(), "get_child_wait lost the restarted role");
-                if (*current).id != second_id {
-                    break;
-                }
-                assert!(
-                    Instant::now() < second_deadline,
-                    "get_child_wait never published the second replacement"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            assert!(
+                test_wait_for_restart(sup, 2, 10_000) >= 2,
+                "second restart never completed"
+            );
+            let restarted_twice = hew_supervisor_get_child_wait(sup, 0, 10_000);
+            assert!(
+                !restarted_twice.is_null(),
+                "get_child_wait lost the twice-restarted role"
+            );
+            let third_id = (*restarted_twice).id;
+            assert_ne!(
+                third_id, second_id,
+                "the second restart reused the crashed child"
+            );
+            assert_ne!(
+                third_id, first_id,
+                "the second restart revived the first child"
+            );
 
             hew_supervisor_stop(sup);
         }

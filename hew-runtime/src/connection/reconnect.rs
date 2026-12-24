@@ -19,7 +19,7 @@ use super::manager::apply_reconnect;
 use super::{
     HewConnMgr, ReconnectOwner, ReconnectPlan, SendConnMgr, RECONNECT_DEFAULT_MAX_RETRIES,
     RECONNECT_INITIAL_BACKOFF_MS, RECONNECT_JITTER_MAX_PERCENT, RECONNECT_JITTER_MIN_PERCENT,
-    RECONNECT_MAX_BACKOFF_MS, RECONNECT_SLEEP_SLICE_MS,
+    RECONNECT_MAX_BACKOFF_MS, RECONNECT_SLEEP_SLICE_MS, SEED_MAX_BACKOFF_MS,
 };
 use crate::util::MutexExt;
 
@@ -560,7 +560,7 @@ fn seed_worker_loop(send: &SendConnMgr, target: &str) {
         if !sleep_until_retry(&mgr.reconnect_shutdown, jittered_backoff_ms(backoff)) {
             return;
         }
-        backoff = backoff.saturating_mul(2).min(RECONNECT_MAX_BACKOFF_MS);
+        backoff = backoff.saturating_mul(2).min(SEED_MAX_BACKOFF_MS);
     }
 }
 

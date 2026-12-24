@@ -385,7 +385,7 @@ impl Parser<'_> {
                     let type_args = if self.eat(&Token::Less) {
                         Some(self.parse_type_args_with_context(context)?)
                     } else {
-                        None
+                        self.refuse_bracketed_type_args(context)?
                     };
                     TypeExpr::Named { path, type_args }
                 }
@@ -567,7 +567,7 @@ impl Parser<'_> {
         context: TypeParseContext,
     ) -> Option<Option<Spanned<TypeExpr>>> {
         let arrow_start = self.peek_span().start;
-        if self.eat(&Token::Arrow) {
+        if self.refuse_foreign_return_mark() || self.eat(&Token::Arrow) {
             let success = self.parse_type_with_context(context)?;
             if matches!(self.peek(), Some(Token::Identifier("fails"))) {
                 if matches!(context, TypeParseContext::ExternSignature) {
@@ -926,12 +926,13 @@ impl Parser<'_> {
                 break;
             }
 
-            self.check_parameter_name(&mut names, name, &name_span);
-
-            if !self.eat(&Token::Colon) {
-                self.error(format!(
-                    "expected ':' and type annotation for parameter '{name}'"
-                ));
+            if self.eat(&Token::Colon) {
+                self.check_parameter_name(&mut names, name, &name_span);
+            } else {
+                self.refuse_untyped_parameter(name.name.as_str(), &name_span);
+                if self.eat(&Token::Comma) {
+                    continue;
+                }
                 break;
             }
 

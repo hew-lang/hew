@@ -2568,6 +2568,15 @@ fn check_source(
     if checked.is_ok() {
         measure_compile_phase("frontend", frontend_started.elapsed());
     }
+    let repairable = if json || a.dry_run {
+        0
+    } else {
+        let (diagnostics, inputs) = match &checked {
+            Ok((result, _)) => (&result.diagnostics, &result.inputs),
+            Err(failure) => (&failure.diagnostics, &failure.inputs),
+        };
+        fixes::repairable(source, frontend_options, diagnostics, inputs)
+    };
     let read = match &checked {
         Ok((result, _)) => &result.inputs,
         Err(failure) => &failure.inputs,
@@ -2591,6 +2600,10 @@ fn check_source(
             diagnostic::print_stack_hints(&result.source, &input, &result.stack_hints);
         }
     });
+    if repairable > 0 {
+        let fixes = if repairable == 1 { "fix" } else { "fixes" };
+        eprintln!("help: run `hew fix {input}` to apply {repairable} {fixes}");
+    }
     if exit_code != 0 {
         return (exit_code, read);
     }

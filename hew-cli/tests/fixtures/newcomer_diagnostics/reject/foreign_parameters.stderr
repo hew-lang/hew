@@ -1,0 +1,33 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_parameters.hew:1:16: error[E_SYNTAX]: a parameter is written `name: Type`
+ 1 | fn typed_first(i64 a, i64 b) -> i64 {
+   |                ^^^^^
+  = help: write `a: i64`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_parameters.hew:1:23: error[E_SYNTAX]: a parameter is written `name: Type`
+ 1 | fn typed_first(i64 a, i64 b) -> i64 {
+   |                       ^^^^^
+  = help: write `b: i64`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_parameters.hew:5:15: error[E_SYNTAX]: a parameter is written `name: Type`
+ 5 | fn typed_last(a i64, b i64) -> i64 {
+   |               ^^^^^
+  = help: write `a: i64`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_parameters.hew:5:22: error[E_SYNTAX]: a parameter is written `name: Type`
+ 5 | fn typed_last(a i64, b i64) -> i64 {
+   |                      ^^^^^
+  = help: write `b: i64`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_parameters.hew:9:12: error[E_SYNTAX]: parameter `a` needs a type
+ 9 | fn untyped(a, b) {}
+   |            ^
+  = help: write `a: Type`, as in `a: i64`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_parameters.hew:9:15: error[E_SYNTAX]: parameter `b` needs a type
+ 9 | fn untyped(a, b) {}
+   |               ^
+  = help: write `b: Type`, as in `b: i64`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_parameters.hew:11:20: error[E_SYNTAX]: type arguments are written `<...>`, not `[...]`
+ 11 | fn total(items: Vec[i64]) => i64 {
+    |                    ^^^^^
+  = help: write them as in `Vec<i64>`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_parameters.hew:11:27: error[E_SYNTAX]: a return type follows `->`, not `=>`
+ 11 | fn total(items: Vec[i64]) => i64 {
+    |                           ^^
+  = help: write `fn name(value: Type) -> Type`
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_parameters.hew` to apply 6 fixes

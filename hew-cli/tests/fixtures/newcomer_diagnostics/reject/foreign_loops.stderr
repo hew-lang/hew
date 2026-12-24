@@ -1,0 +1,13 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_loops.hew:2:9: error[E_SYNTAX]: a `for` loop is written `for item in items`
+ 2 |     for (var i = 0; i < 3; i += 1) {
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: count with a range: `for i in 0..n { ... }`; for any other step use `while`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_loops.hew:5:9: error[E_SYNTAX]: a `for` loop is written `for item in items`
+ 5 |     for (item of [1, 2]) {
+   |         ^^^^^^^^^^^^^^^^
+  = help: write `for item in items { ... }`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_loops.hew:8:5: error[E_SYNTAX]: Hew writes `for`, not `foreach`
+ 8 |     foreach item in [1, 2] {
+   |     ^^^^^^^
+  = help: write `for item in items { ... }`
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_loops.hew` to apply 1 fix

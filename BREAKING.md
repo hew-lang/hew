@@ -47,6 +47,15 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E.from(instant.now())` and `E.from(4)`, worked and is refused too. A generic
   call ran the `i64` impl for both. Keep one impl, or use a record that holds the
   `instant`, such as `type Deadline { at: instant; }`.
+- An impl for `i64` no longer serves an `instant`. With `impl Tag for i64`, a
+  call of `fn show<T: Tag>(t: T)` with `instant.now()`, and `type Item = instant`
+  under `type Item: Tag`, are refused with `E_TRAIT_BOUND`. Both compiled and ran
+  the `i64` impl, because impl selection treats `instant` and `i64` as the same
+  type. `impl<T: Tag> Tag for Wrapper<T>` no longer applies to
+  `Wrapper<instant>` either. Use a record that holds the `instant`, such as
+  `type Deadline { at: instant; }`, and write the impl for the record.
+  Displaying, comparing, hashing, copying and sending an `instant` through a
+  bound still work.
 - A type that contains itself by value through an associated type is refused with
   `E_RECURSIVE_TYPE`, as in `type N { p: P<i64>; }` where `P<i64>` holds
   `i64.Item` and that is `N`. The type has no finite size, so no value of it could
@@ -525,7 +534,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 - A user `impl Clone` now runs for every copy that clones: explicit
   `.clone()`, copies of values that hold the type, and the detach of a
   shared `dyn (Trait + Clone)`. Side effects in a `clone` body become
-  visible where they were skipped before.
+  visible where they were skipped before. `Vec`, `HashMap` and `HashSet` are
+  copy-on-write: a hand-written `Clone` for a plain-data record they hold runs
+  when a shared copy is first written, not at the `.clone()` call.
 - Calling an actor generator constructs a stream, and its first pull
   submits the request; closing an unopened stream discards the arguments
   without running the handler. Once started, the producer holds its actor

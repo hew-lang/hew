@@ -2936,8 +2936,10 @@ trait arguments by unification. Bounds do not establish disjointness. Thus
 `impl<T> Render for Wrapped<T>` conflicts with `impl Render for Wrapped<i64>`,
 while `impl Render for Wrapped<i64>` and `impl Render for Wrapped<string>` are
 permitted. Trait arguments that differ only in `instant` and `i64` overlap,
-because impl selection treats the two as the same type. Hew has no
-specialization or declaration-order tie breaker.
+because impl selection treats the two as the same type. An impl for `i64` does
+not serve an `instant`: a bound that only such an impl could meet is refused
+with `E_TRAIT_BOUND`. Hew has no specialization or declaration-order tie
+breaker.
 
 **Trait declaration:**
 
@@ -4404,8 +4406,9 @@ a type with `Eq`, and is refused otherwise.
 A `where` clause on a default can ask more of `Self` or of an associated type
 (`fn less(self, other: Self) -> bool where Self: PartialOrd`). A type that does
 not meet the bound can still implement the trait. A call of the default for that
-type is refused, also through generic code and in a coercion to `dyn Trait`. An
-impl that writes the method itself does not need the bound.
+type is refused, also through another default, through generic code and in a
+coercion to `dyn Trait`. An impl that writes the method itself does not need the
+bound.
 
 #### 3.8.3 Trait Bounds
 

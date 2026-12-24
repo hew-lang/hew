@@ -1,0 +1,65 @@
+// A default that calls a `where Self:` default of its supertrait may be
+// inherited by a type that does not meet the bound. Only a call needs it.
+trait Base {
+    fn key(self) -> i64;
+    fn twice(self) -> i64 where Self: Display {
+        println(f"twice {self}");
+        self.key() * 2
+    }
+}
+
+trait Sub: Base {
+    fn sub(self) -> i64 {
+        self.twice() + 1
+    }
+}
+
+trait Leaf: Sub {
+    fn leaf(self) -> i64 {
+        self.sub() + 1
+    }
+}
+
+type A {
+    n: i64;
+}
+
+impl Base for A {
+    fn key(self) -> i64 {
+        self.n
+    }
+}
+
+impl Sub for A {}
+
+impl Leaf for A {}
+
+type P {
+    n: i64;
+}
+
+impl Display for P {
+    fn fmt(self) -> string {
+        f"P{self.n}"
+    }
+}
+
+impl Base for P {
+    fn key(self) -> i64 {
+        self.n
+    }
+}
+
+impl Sub for P {}
+
+impl Leaf for P {}
+
+fn run<T: Leaf>(t: T) -> i64 {
+    t.leaf()
+}
+
+fn main() {
+    println(A { n: 2 }.key());
+    println(P { n: 3 }.sub());
+    println(run(P { n: 4 }));
+}

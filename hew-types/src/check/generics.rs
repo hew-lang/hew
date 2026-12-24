@@ -619,7 +619,10 @@ impl Checker {
             // the impl the program is missing rather than its absent methods.
             // `!` is the type of an expression that never produces a value;
             // no impl can be written for it, and the use never runs.
-            let mut suggestions = if matches!(resolved_arg, Ty::Never) {
+            let mut suggestions = if self.bound_needs_i64_impl(resolved_arg, bound) {
+                msg.push_str(super::types::INSTANT_SELECTION_REASON);
+                vec![super::types::INSTANT_SELECTION_HELP.to_string()]
+            } else if matches!(resolved_arg, Ty::Never) {
                 vec![
                     "this value comes from an expression that always leaves, through `return`, \
                      `break`, `continue` or a panic, so this use never runs; give the binding a \

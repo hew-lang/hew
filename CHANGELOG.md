@@ -143,8 +143,8 @@ schema` also says what each command writes, contacts and runs.
   `consume self` default owns its receiver, so a resource closes when the
   default returns.
 - Bounds on associated types and on a trait's own type parameters apply
-  everywhere the type is abstract: `S.Item: Clone + Ord + Hash` can be cloned,
-  compared and used as a map key in a generic function too.
+  everywhere the type is abstract: `S.Item: Clone + Ord + Eq + Hash` can be
+  cloned, compared and used as a map key in a generic function too.
 - A type without `Eq` that reaches an `==` in an impl method through a trait
   bound, `dyn`, a `for` loop or an interpolation is refused with
   `E_NOT_COMPARABLE` at the call, not with an internal compiler error.
@@ -169,6 +169,9 @@ schema` also says what each command writes, contacts and runs.
   internal compiler error.
 - A container of a `Clone` parameter, such as `Vec<T>` or a record, satisfies a
   `Clone` bound.
+- A container of an associated type meets a bound that its trait declares for
+  the associated type, so `type Item = Vec<W.Item>` can fill
+  `type Item: Clone`. The same applies to `Eq`, `Hash`, `PartialOrd` and `Send`.
 - `Trait.method(value)` calls that trait's method on any receiver a dot call
   accepts: records, built-in types, bounded parameters and `dyn` values. The
   message for an ambiguous method names this form.
@@ -256,6 +259,8 @@ schema` also says what each command writes, contacts and runs.
   conflict (`E_CONFLICTING_IMPL`). Direct calls chose the right impl, but a
   generic call ran the `i64` impl for both. Use a record that holds the
   `instant`.
+- An impl for `i64` no longer meets a bound for an `instant`, as a type argument
+  or an associated type (`E_TRAIT_BOUND`). The call ran the `i64` impl.
 - A type that contains itself by value through an associated type is refused
   with `E_RECURSIVE_TYPE`.
 - An `impl Hash` whose `hash` is not `(self) -> i64`, or an `impl Eq` whose `eq`

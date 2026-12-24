@@ -3971,40 +3971,19 @@ fn generic_forwarder_chain(hops: usize) -> String {
 }
 
 #[test]
-fn generic_instantiation_chain_within_the_hop_budget_still_checks_eq() {
-    let output = check_source(&generic_forwarder_chain(40));
-    assert!(
-        output.errors.iter().any(|e| {
-            e.kind == TypeErrorKind::NotComparable
-                && e.message.contains("has no selected Eq implementation")
-                && e.message.contains("[i64; 2]")
-        }),
-        "a chain inside the budget must be discharged normally; got: {:?}",
-        output.errors
-    );
-}
-
-#[test]
-fn generic_instantiation_chain_past_the_hop_budget_fails_closed_naming_the_chain() {
-    // Past the budget the obligation cannot be discharged. Dropping it would
-    // hand the un-analyzed instantiation to codegen, so the checker refuses and
-    // names the chain that hit the limit.
-    let output = check_source(&generic_forwarder_chain(70));
-    let depth_error = output.errors.iter().find(|e| {
-        e.message
-            .contains("generic instantiation chain exceeded 64 hops")
-    });
-    let depth_error = depth_error.unwrap_or_else(|| {
-        panic!(
-            "a chain past the hop budget must be refused, never silently dropped; got: {:?}",
+fn generic_instantiation_chain_of_any_length_checks_eq() {
+    for hops in [40, 300] {
+        let output = check_source(&generic_forwarder_chain(hops));
+        assert!(
+            output.errors.iter().any(|e| {
+                e.kind == TypeErrorKind::NotComparable
+                    && e.message.contains("has no selected Eq implementation")
+                    && e.message.contains("[i64; 2]")
+            }),
+            "a chain of {hops} forwarders must reach the comparison; got: {:?}",
             output.errors
-        )
-    });
-    assert!(
-        depth_error.message.contains("hop_70") && depth_error.message.contains("hop_6"),
-        "the diagnostic must name the chain that hit the budget; got: {}",
-        depth_error.message
-    );
+        );
+    }
 }
 
 #[test]
@@ -4690,9 +4669,10 @@ fn selected_eq_relevant_polymorphic_recursion_still_fails_closed() {
     ",
     );
     assert!(
-        output.errors.iter().any(|error| error
-            .message
-            .contains("generic instantiation chain exceeded 64 hops")),
+        output
+            .errors
+            .iter()
+            .any(|error| error.kind == TypeErrorKind::SpecializationLimit),
         "a growing relevant instantiation must still be refused: {:?}",
         output.errors
     );
@@ -5108,13 +5088,6 @@ fn main() {
         .unwrap_or_else(|| panic!("expected E_LIMIT_SPECIALIZATION, got: {:?}", output.errors));
     assert_eq!(error.kind.as_kind_str(), "E_LIMIT_SPECIALIZATION");
     assert_eq!(error.kind.channel(), crate::error::DiagChannel::Limitation);
-    assert!(
-        error
-            .message
-            .contains("exceeded 1024 concrete instantiations"),
-        "{}",
-        error.message
-    );
 }
 
 /// Explicit type arguments must match a nominal declaration's parameters. A

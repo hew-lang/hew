@@ -829,18 +829,31 @@ impl Checker {
                     continue;
                 }
                 let bound_display = self.trait_ref_display(&bound);
-                self.report_error(
+                let (reason, suggestions) = self.instant_bound_advice(argument, &bound);
+                self.report_error_with_suggestions(
                     TypeErrorKind::BoundsNotSatisfied,
                     span,
                     format!(
                         "type parameter `{}` of trait `{trait_display}` in impl for \
                          `{target_name}` is bound by trait `{bound_display}` but `{}` does not \
-                         implement `{bound_display}`",
+                         implement `{bound_display}`{reason}",
                         parameter.spelling,
                         argument.user_facing(),
                     ),
+                    suggestions,
                 );
             }
+        }
+    }
+
+    fn instant_bound_advice(&mut self, ty: &Ty, bound: &TraitRef) -> (&'static str, Vec<String>) {
+        if self.bound_needs_i64_impl(ty, bound) {
+            (
+                crate::check::types::INSTANT_SELECTION_REASON,
+                vec![crate::check::types::INSTANT_SELECTION_HELP.to_string()],
+            )
+        } else {
+            ("", Vec::new())
         }
     }
 
@@ -897,15 +910,17 @@ impl Checker {
                     continue;
                 }
                 let bound_display = self.trait_ref_display(&bound);
-                self.report_error(
+                let (reason, suggestions) = self.instant_bound_advice(&settled, &bound);
+                self.report_error_with_suggestions(
                     TypeErrorKind::BoundsNotSatisfied,
                     &entry_span,
                     format!(
                         "associated type `{trait_display}.{}` in impl for `{target_name}` is bound by trait \
-                         `{bound_display}` but `{}` does not implement `{bound_display}`",
+                         `{bound_display}` but `{}` does not implement `{bound_display}`{reason}",
                         assoc.name,
                         resolved.user_facing(),
                     ),
+                    suggestions,
                 );
             }
         }

@@ -2940,6 +2940,9 @@ pub(super) struct GenericCallEdge {
     pub(super) callee: crate::DefId,
     pub(super) dispatch: Dispatch,
     pub(super) substitution: HashMap<crate::ParamHead, Ty>,
+    /// The caller is a default inherited by an impl for concrete types, which
+    /// answers for the demands of this call where it is written.
+    pub(super) settled: bool,
 }
 
 /// The dependency prefix of a checkpoint's generic requirement discharge.
@@ -2999,9 +3002,14 @@ pub(super) struct PendingInstantiation {
     /// where the program pinned the type arguments.
     pub(super) report_span: Span,
     pub(super) report_module: Option<String>,
-    pub(super) depth: u32,
-    /// Callee declarations from the concrete root to here, so a chain that outruns the
-    /// hop budget can be named in the diagnostic instead of vanishing.
+    /// Reached from an impl that inherits a default rather than from a call,
+    /// so the conditional defaults on the way do not run.
+    pub(super) inherited: bool,
+    /// An impl answers for this instance's own demands. Only the conditional
+    /// defaults it reaches are still to be checked.
+    pub(super) settled: bool,
+    /// Callee declarations from the concrete root to here, so a chain that
+    /// outruns a specialization bound can be named in the diagnostic.
     pub(super) chain: Vec<crate::DefId>,
 }
 
@@ -3535,9 +3543,15 @@ pub(super) struct TraitImplArgs {
     pub(super) bounds: ParamBounds,
 }
 
+/// Why an impl for `i64` cannot serve an `instant`.
+pub(super) const INSTANT_SELECTION_REASON: &str =
+    "; impl selection treats `instant` and `i64` as the same type";
+pub(super) const INSTANT_SELECTION_HELP: &str =
+    "use a record that holds the `instant`, such as `type Deadline { at: instant; }`";
+
 /// `ty` with each `instant` as the `i64` it is once checked. Two impls whose
 /// trait arguments differ only there cannot be told apart at a call.
-fn lowered_instant(ty: &Ty) -> Ty {
+pub(super) fn lowered_instant(ty: &Ty) -> Ty {
     match ty {
         Ty::Named {
             head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),

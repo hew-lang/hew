@@ -6,8 +6,10 @@
 //! are therefore compared as syntax, without spans and comments.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::PathBuf;
 
-use hew_parser::ast::{ActorDecl, FnDecl, ImportDecl, Item, Program, Spanned, TypeExpr};
+use hew_parser::ast::{ActorDecl, FnDecl, Item, Program, Spanned, SupervisorDecl, TypeExpr};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -17,11 +19,51 @@ use serde_json::Value;
 pub(super) struct Outline {
     /// Every declaration a type can name, under its unqualified name. Two
     /// modules' declarations of one name are compared together.
-    types: BTreeMap<String, BTreeSet<String>>,
-    /// Functions and methods by display name.
-    pub(super) functions: BTreeMap<String, BTreeSet<String>>,
-    pub(super) actors: BTreeMap<String, ActorOutline>,
-    pub(super) supervisors: BTreeMap<String, String>,
+    types: BTreeMap<String, BTreeSet<TypeOutline>>,
+    /// Functions, methods and foreign functions.
+    pub(super) functions: BTreeMap<Name, BTreeSet<String>>,
+    actors: BTreeMap<Name, ActorOutline>,
+    pub(super) supervisors: BTreeMap<Name, String>,
+    /// What each module imports, which decides what its names mean.
+    imports: BTreeMap<String, Vec<String>>,
+    /// Digests of the files the program includes while it compiles.
+    pub(super) files: BTreeMap<PathBuf, Option<String>>,
+}
+
+/// A declaration's module, empty for the entry file, and its name there.
+/// People are shown the name alone.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Name {
+    module: String,
+    item: String,
+}
+
+impl Name {
+    fn new(module: &str, item: impl Into<String>) -> Self {
+        Self {
+            module: module.to_owned(),
+            item: item.into(),
+        }
+    }
+
+    pub(super) fn main() -> Self {
+        Self::new("", "main")
+    }
+}
+
+impl fmt::Display for Name {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.item)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct TypeOutline {
+    module: String,
+    /// What a value of the type looks like to code compiled elsewhere.
+    shape: String,
+    /// The whole declaration, with the code written inside it.
+    text: String,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -29,7 +71,7 @@ pub(super) struct ActorOutline {
     /// Field names and types.
     pub(super) fields: String,
     /// Everything fixed when an actor is spawned: initial values, mailbox,
-    /// attributes, and which lifecycle hooks exist.
+    /// attributes, periodic handlers, and which lifecycle hooks exist.
     pub(super) construction: String,
     /// Receive handlers in declaration order, with their written form.
     pub(super) handlers: Vec<(String, String)>,
@@ -38,7 +80,7 @@ pub(super) struct ActorOutline {
 impl Outline {
     pub(super) fn of(program: &Program) -> Self {
         let mut outline = Self::default();
-        outline.items(&program.items);
+        outline.items("", &program.items);
         if let Some(graph) = &program.module_graph {
             for (path, module) in &graph.modules {
                 let standard = path
@@ -46,11 +88,17 @@ impl Outline {
                     .first()
                     .is_some_and(|segment| segment.as_str() == "std");
                 if !standard && *path != graph.root {
-                    outline.items(&module.items);
+                    outline.items(&path.dotted(), &module.items);
                 }
             }
         }
         outline
+    }
+
+    /// The actor declared at `path`, such as `shop.Cart`.
+    pub(super) fn actor(&self, path: &str) -> Option<&ActorOutline> {
+        let (module, item) = path.rsplit_once('.').unwrap_or(("", path));
+        self.actors.get(&Name::new(module, item))
     }
 
     /// The declarations `text` depends on, for comparing two versions of a
@@ -67,93 +115,201 @@ impl Outline {
                 continue;
             }
             for declaration in declarations {
-                pending.extend(words(declaration));
+                pending.extend(words(&declaration.shape));
             }
         }
         for word in seen {
             for declaration in &self.types[&word] {
-                shape += declaration;
+                shape += &declaration.module;
+                shape += &declaration.shape;
                 shape.push('\n');
             }
         }
         shape
     }
 
-    /// Names of the types and constants `after` declares differently.
-    pub(super) fn changed_types(&self, after: &Self) -> Vec<String> {
-        after
-            .types
+    /// Whether the function or handler written as `text` may still be in a
+    /// loop it entered before a change.
+    pub(super) fn may_loop(text: &str) -> bool {
+        ["\"Loop\":", "\"While\":", "\"WhileLet\":"]
             .iter()
-            .filter(|(name, declarations)| self.types.get(*name) != Some(declarations))
-            .map(|(name, _)| name.clone())
+            .any(|statement| text.contains(statement))
+    }
+
+    /// Every body of this version, by the name people know it under.
+    pub(super) fn bodies(&self) -> impl Iterator<Item = (String, &str)> {
+        let functions = self.functions.iter().flat_map(|(name, bodies)| {
+            bodies
+                .iter()
+                .map(move |body| (name.to_string(), body.as_str()))
+        });
+        let handlers = self.actors.iter().flat_map(|(name, actor)| {
+            actor
+                .handlers
+                .iter()
+                .map(move |(handler, body)| (format!("{name}.{handler}"), body.as_str()))
+        });
+        functions.chain(handlers)
+    }
+
+    /// Display names of what `after` adds, edits or removes, apart from
+    /// `main`.
+    pub(super) fn changes(&self, after: &Self) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut add = |name: String| {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        };
+        for (name, function) in &after.functions {
+            if *name != Name::main() && self.functions.get(name) != Some(function) {
+                add(name.to_string());
+            }
+        }
+        for (name, actor) in &after.actors {
+            let Some(earlier) = self.actors.get(name) else {
+                add(name.to_string());
+                continue;
+            };
+            let mut edited = false;
+            for handler in &actor.handlers {
+                if !earlier.handlers.contains(handler) {
+                    add(format!("{name}.{}", handler.0));
+                    edited = true;
+                }
+            }
+            if !edited && earlier != actor {
+                add(name.to_string());
+            }
+        }
+        for (name, declarations) in &after.types {
+            if self.types.get(name) != Some(declarations) {
+                add(name.clone());
+            }
+        }
+        for (name, supervisor) in &after.supervisors {
+            if self.supervisors.get(name) != Some(supervisor) {
+                add(name.to_string());
+            }
+        }
+        for (path, digest) in &after.files {
+            if self.files.get(path) != Some(digest) {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                add(name.to_string_lossy().into_owned());
+            }
+        }
+        let functions = self
+            .functions
+            .keys()
+            .filter(|name| **name != Name::main() && !after.functions.contains_key(*name));
+        let actors = self
+            .actors
+            .keys()
+            .filter(|name| !after.actors.contains_key(*name));
+        for name in functions.chain(actors) {
+            add(format!("{name} (removed)"));
+        }
+        if names.is_empty() && self.imports != after.imports {
+            names.push("the imports".to_owned());
+        }
+        names
+    }
+
+    /// The actors `after` starts differently than this version does.
+    pub(super) fn started_differently(&self, after: &Self) -> Vec<String> {
+        self.actors
+            .iter()
+            .filter(|(name, actor)| {
+                after
+                    .actors
+                    .get(*name)
+                    .is_some_and(|after| after.construction != actor.construction)
+            })
+            .map(|(name, _)| name.to_string())
             .collect()
     }
 
-    fn items(&mut self, items: &[Spanned<Item>]) {
+    fn items(&mut self, module: &str, items: &[Spanned<Item>]) {
         for (item, _) in items {
-            self.item(item);
+            self.item(module, item);
         }
     }
 
-    fn item(&mut self, item: &Item) {
+    fn item(&mut self, module: &str, item: &Item) {
         match item {
-            Item::Import(import) => self.file_import(import),
-            Item::Function(function) => self.function(None, function),
+            Item::Import(import) => self
+                .imports
+                .entry(module.to_owned())
+                .or_default()
+                .push(written(import)),
+            Item::Function(function) => self.function(module, None, function),
             Item::Impl(implementation) => {
                 let owner = type_name(&implementation.target_type.0);
                 for method in &implementation.methods {
-                    self.function(Some(&owner), method);
+                    self.function(module, Some(&owner), method);
                 }
             }
-            Item::TypeDecl(ty) => self.ty(ty.name.name.as_str(), ty),
-            Item::TypeAlias(alias) => self.ty(alias.name.name.as_str(), alias),
-            Item::Record(record) => self.ty(record.name.name.as_str(), record),
-            Item::Machine(machine) => self.ty(machine.name.name.as_str(), machine),
-            Item::Const(constant) => self.ty(constant.name.name.as_str(), constant),
-            // A method table is laid out by the trait's methods, not by the
-            // default bodies.
-            Item::Trait(declaration) => self.ty(declaration.name.name.as_str(), declaration),
+            Item::TypeDecl(ty) => self.ty(module, ty.name.name.as_str(), ty),
+            Item::TypeAlias(alias) => self.ty(module, alias.name.name.as_str(), alias),
+            Item::Record(record) => self.ty(module, record.name.name.as_str(), record),
+            Item::Const(constant) => self.ty(module, constant.name.name.as_str(), constant),
+            Item::Machine(machine) => self.ty(module, machine.name.name.as_str(), machine),
+            Item::Trait(declaration) => {
+                self.ty(module, declaration.name.name.as_str(), declaration);
+            }
             Item::Actor(actor) => {
+                let name = actor.name.name.as_str();
                 self.actors
-                    .insert(actor.name.name.as_str().to_owned(), ActorOutline::of(actor));
+                    .insert(Name::new(module, name), ActorOutline::of(actor));
                 for method in &actor.methods {
-                    self.function(Some(actor.name.name.as_str()), method);
+                    self.function(module, Some(name), method);
                 }
             }
             Item::Supervisor(supervisor) => {
-                self.supervisors.insert(
-                    supervisor.name.name.as_str().to_owned(),
-                    written(supervisor),
-                );
+                let name = supervisor.name.name.as_str();
+                let text = written(supervisor);
+                self.supervisors
+                    .insert(Name::new(module, name), text.clone());
+                self.declare(module, name, supervisor_shape(supervisor), text);
+                for method in &supervisor.methods {
+                    self.function(module, Some(name), method);
+                }
             }
-            Item::Macro(_) | Item::MacroCall(_) | Item::ExternBlock(_) => {}
+            Item::ExternBlock(block) => {
+                for function in &block.functions {
+                    self.functions
+                        .entry(Name::new(module, function.name.name.as_str()))
+                        .or_default()
+                        .insert(written(&(&block.abi, function)));
+                }
+            }
+            Item::Macro(_) | Item::MacroCall(_) => {}
         }
     }
 
-    fn file_import(&mut self, import: &ImportDecl) {
-        if import.file_path.is_some() {
-            if let Some(items) = &import.resolved_items {
-                self.items(items);
-            }
-        }
+    fn ty(&mut self, module: &str, name: &str, declaration: &impl Serialize) {
+        let value = syntax(declaration);
+        let mut shape = value.clone();
+        remove_code(&mut shape);
+        self.declare(module, name, shape.to_string(), value.to_string());
     }
 
-    fn ty(&mut self, name: &str, declaration: &impl Serialize) {
-        let mut value = syntax(declaration);
-        remove_bodies(&mut value);
+    fn declare(&mut self, module: &str, name: &str, shape: String, text: String) {
         self.types
             .entry(name.to_owned())
             .or_default()
-            .insert(value.to_string());
+            .insert(TypeOutline {
+                module: module.to_owned(),
+                shape,
+                text,
+            });
     }
 
-    fn function(&mut self, owner: Option<&str>, function: &FnDecl) {
-        let name = owner.map_or_else(
-            || function.name.name.as_str().to_owned(),
-            |owner| format!("{owner}.{}", function.name.name.as_str()),
-        );
+    fn function(&mut self, module: &str, owner: Option<&str>, function: &FnDecl) {
+        let name = function.name.name.as_str();
+        let name = owner.map_or_else(|| name.to_owned(), |owner| format!("{owner}.{name}"));
         self.functions
-            .entry(name)
+            .entry(Name::new(module, name))
             .or_default()
             .insert(written(function));
     }
@@ -174,9 +330,18 @@ impl ActorOutline {
             if method
                 .attributes
                 .iter()
-                .any(|attribute| attribute.name.as_str() == "on")
+                .any(|attribute| attribute.name == "on")
             {
                 construction.push(syntax(&method.attributes));
+            }
+        }
+        for handler in &actor.receive_fns {
+            if handler
+                .attributes
+                .iter()
+                .any(|attribute| attribute.name == "every")
+            {
+                construction.push(syntax(&(&handler.name, &handler.attributes)));
             }
         }
         Self {
@@ -234,15 +399,39 @@ fn remove_positions(value: &mut Value) {
     }
 }
 
-/// Drop the default bodies of a trait's methods.
-fn remove_bodies(value: &mut Value) {
-    if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
-        for method in items.iter_mut().filter_map(|item| item.get_mut("Method")) {
-            if let Some(method) = method.as_object_mut() {
+/// The children a supervisor's handle reaches, by position.
+fn supervisor_shape(supervisor: &SupervisorDecl) -> String {
+    let children: Vec<_> = supervisor
+        .children
+        .iter()
+        .map(|child| {
+            syntax(&(
+                &child.name,
+                &child.actor_type,
+                &child.type_args,
+                &child.kind,
+            ))
+        })
+        .collect();
+    written(&(&supervisor.name, &supervisor.type_params, children))
+}
+
+/// Leave a declaration's data: drop the default bodies of a trait's methods,
+/// and what a machine does when it moves between states.
+fn remove_code(declaration: &mut Value) {
+    match declaration {
+        Value::Array(values) => values.iter_mut().for_each(remove_code),
+        Value::Object(object) => {
+            for code in ["transitions", "parent_transitions", "entry", "exit"] {
+                object.remove(code);
+            }
+            if let Some(method) = object.get_mut("Method").and_then(Value::as_object_mut) {
                 let has_default = method.remove("body").is_some_and(|body| !body.is_null());
                 method.insert("has_default".into(), has_default.into());
             }
+            object.values_mut().for_each(remove_code);
         }
+        _ => {}
     }
 }
 
@@ -270,7 +459,7 @@ mod tests {
         let two =
             outline("// note\ntype P {\n    x: i64;\n}\n\n/// Doc.\nfn f() -> i64 {\n    1\n}");
         assert_eq!(one.functions, two.functions);
-        assert!(one.changed_types(&two).is_empty());
+        assert!(one.changes(&two).is_empty());
     }
 
     #[test]
@@ -294,7 +483,55 @@ mod tests {
     fn an_initial_value_is_construction_and_not_a_field() {
         let one = outline("actor A { var n: i64 = 0; receive fn f() {} }");
         let two = outline("actor A { var n: i64 = 1; receive fn f() {} }");
-        assert_eq!(one.actors["A"].fields, two.actors["A"].fields);
-        assert_ne!(one.actors["A"].construction, two.actors["A"].construction);
+        let (before, after) = (one.actor("A").unwrap(), two.actor("A").unwrap());
+        assert_eq!(before.fields, after.fields);
+        assert_eq!(one.started_differently(&two), ["A"]);
+    }
+
+    #[test]
+    fn a_new_periodic_handler_changes_how_an_actor_starts() {
+        let one = outline("actor A { receive fn f() {} }");
+        let two = outline("actor A { receive fn f() {} #[every(1s)] receive fn tick() {} }");
+        assert_eq!(one.started_differently(&two), ["A"]);
+    }
+
+    #[test]
+    fn a_transition_is_code_and_a_state_is_data() {
+        let source = |fields: &str, next: &str| {
+            outline(&format!(
+                "machine Light {{ events {{ Go; }} state On {{ {fields} }} state Off; \
+                 on Go: On => Off; on Go: Off => On {{ n: {next} }} }}"
+            ))
+        };
+        let one = source("n: i64;", "1");
+        let transition = source("n: i64;", "2");
+        let state = source("n: i32;", "1");
+        assert_eq!(one.changes(&transition), ["Light"]);
+        assert_eq!(one.shape("Light"), transition.shape("Light"));
+        assert_ne!(one.shape("Light"), state.shape("Light"));
+    }
+
+    #[test]
+    fn a_supervisor_is_its_children_in_order() {
+        let source = |children: &str| {
+            outline(&format!(
+                "actor A {{ var n: i64; }} actor B {{ }} supervisor App {{ {children} }}"
+            ))
+        };
+        let one = source("child a: A { n: 1 }; child b: B;");
+        let argument = source("child a: A { n: 2 }; child b: B;");
+        let order = source("child b: B; child a: A { n: 1 };");
+        assert_eq!(one.changes(&argument), ["App"]);
+        assert_eq!(one.shape("App"), argument.shape("App"));
+        assert_ne!(one.shape("App"), order.shape("App"));
+    }
+
+    #[test]
+    fn foreign_functions_and_imports_are_compared() {
+        let one = outline("import one as r; extern \"C\" { fn f(); }");
+        let import = outline("import two as r; extern \"C\" { fn f(); }");
+        let foreign = outline("import one as r; extern \"C\" { fn f(value: i32); }");
+        assert_eq!(one.changes(&import), ["the imports"]);
+        assert_eq!(one.changes(&foreign), ["f"]);
     }
 }

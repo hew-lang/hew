@@ -1,7 +1,7 @@
 //! The running program, the compiler feeding it, and the loop between them.
 
-use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -60,8 +60,56 @@ struct Compiler {
     target: target::TargetSpec,
     options: compile::CompileOptions,
     opt_level: hew_codegen_rs::OptLevel,
-    /// Directories holding a source of the last version that compiled.
-    directories: BTreeSet<PathBuf>,
+    /// The package the program is in, whose generators run before a compile.
+    package: Option<PathBuf>,
+    /// Every file the last compile read or looked for, and what the native
+    /// code of the program was built from.
+    files: BTreeSet<PathBuf>,
+}
+
+/// The native code linked into the program, which a patch cannot replace.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Native {
+    packages: Vec<PathBuf>,
+    /// Digests of the manifests and sources it was built from.
+    files: BTreeMap<PathBuf, Option<u64>>,
+}
+
+impl Native {
+    fn packages(inputs: &crate::native_link::ProgramInputs) -> Vec<PathBuf> {
+        inputs
+            .native_packages()
+            .map(|(root, _)| root.to_path_buf())
+            .collect()
+    }
+
+    fn changed(&self, inputs: &crate::native_link::ProgramInputs) -> bool {
+        self.packages != Self::packages(inputs)
+            || self
+                .files
+                .iter()
+                .any(|(path, before)| digest(path) != *before)
+    }
+}
+
+fn digest(path: &Path) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let content = std::fs::read(path).ok()?;
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// `path` as file events name it, also when the file itself is missing.
+fn watched_path(path: &Path) -> PathBuf {
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    match (directory.canonicalize(), path.file_name()) {
+        (Ok(directory), Some(name)) => directory.join(name),
+        _ => path.to_path_buf(),
+    }
 }
 
 /// A program version lowered for this machine, before its objects exist.
@@ -73,28 +121,46 @@ struct Lowered {
 
 impl Compiler {
     fn lower(&mut self, history: Option<&History>) -> Result<Lowered, DiagChannel> {
+        self.files.clear();
+        if let Some(package) = &self.package {
+            let (prepared, inputs) = crate::generate::refresh(package);
+            self.files.extend(inputs);
+            prepared.map_err(|error| failure::report_channel(&command_failure(error)))?;
+        }
         self.options.handler_order = history.map(History::handler_order).unwrap_or_default();
+        let library: Vec<_> = compile::frontend_options(&self.target, &self.options)
+            .std_roots()
+            .iter()
+            .filter_map(|root| root.join("std").canonicalize().ok())
+            .collect();
         let mut outline = Outline::default();
-        let (physical, inputs, _) = crate::lower_program_to_physical(
+        let mut read = BTreeMap::new();
+        let lowered = crate::lower_program_to_physical(
             &self.input,
             &self.target,
             &self.options,
-            &mut |program| outline = Outline::of(program),
-        )?;
+            &mut |program, inputs| {
+                if let Some(program) = program {
+                    outline = Outline::of(program);
+                }
+                read = inputs
+                    .into_iter()
+                    .map(|input| (watched_path(&input.path), input.sha256))
+                    .filter(|(path, _)| !library.iter().any(|root| path.starts_with(root)))
+                    .collect();
+            },
+        );
+        self.files.extend(read.keys().cloned());
+        let (physical, inputs, _) = lowered?;
+        // The outline holds what Hew sources say, and `Native` what manifests
+        // do.
+        read.retain(|path, _| {
+            path.extension()
+                .is_none_or(|extension| extension != "hew" && extension != "toml")
+        });
+        outline.files = read;
         let slots = reload_slots(&physical)
             .map_err(|error| failure::report_channel(&command_failure(error)))?;
-        self.directories = inputs
-            .sources
-            .iter()
-            .filter_map(|source| source.parent())
-            .map(|parent| {
-                if parent.as_os_str().is_empty() {
-                    PathBuf::from(".")
-                } else {
-                    parent.to_path_buf()
-                }
-            })
-            .collect();
         Ok(Lowered {
             physical,
             inputs,
@@ -134,14 +200,13 @@ impl Compiler {
         })
     }
 
-    /// Link the program. Returns whether it holds code from native packages.
-    fn program(&self, lowered: &Lowered, output: &Path) -> Result<bool, DiagChannel> {
+    fn program(&self, lowered: &Lowered, output: &Path) -> Result<Native, DiagChannel> {
         let object = self.emit(lowered, output, &ReloadPlan::default())?;
         let native =
             crate::link_program_native(&lowered.inputs, &self.target, false, self.opt_level)?;
         let mut libraries = native.libraries(&[]);
-        let has_native_code = !libraries.is_empty();
-        if has_native_code {
+        let packages = Native::packages(&lowered.inputs);
+        if !packages.is_empty() {
             libraries.push(link::export_program_symbols(&self.target).to_owned());
         }
         let output = output.to_str().ok_or_else(|| {
@@ -157,7 +222,13 @@ impl Compiler {
             &self.options.link,
         )
         .map_err(|error| failure::report_channel(&error))?;
-        Ok(has_native_code)
+        let files = packages
+            .iter()
+            .map(|package| package.join(hew_pkg::project::MANIFEST_FILE))
+            .chain(native.dependencies)
+            .map(|path| (watched_path(&path), digest(&path)))
+            .collect();
+        Ok(Native { packages, files })
     }
 
     fn patch(
@@ -178,26 +249,54 @@ struct Running {
     child: LiveChild,
     control: Option<BufReader<UnixStream>>,
     history: History,
-    has_native_code: bool,
+    native: Native,
 }
 
 impl Running {
     /// Load the patch at `path`. Returns how many live actors it reached.
     fn load(&mut self, path: &Path) -> Result<usize, String> {
-        let control = self
+        let mut control = self
             .control
-            .as_mut()
-            .ok_or("the program did not start listening for changes")?;
-        writeln!(control.get_mut(), "{}", path.display()).map_err(|error| error.to_string())?;
+            .take()
+            .ok_or("the program no longer listens for changes")?;
         let mut reply = String::new();
-        control
-            .read_line(&mut reply)
-            .map_err(|error| error.to_string())?;
-        match reply.trim_end().split_once(' ') {
-            Some(("ok", actors)) => actors.parse().map_err(|_| reply.clone()),
-            Some((_, reason)) => Err(reason.to_owned()),
-            None => Err("the program ended".to_owned()),
+        let answered = writeln!(control.get_mut(), "{}", path.display())
+            .and_then(|()| control.read_line(&mut reply));
+        if let Err(error) = answered {
+            // A late answer would be taken for the next one, so the connection
+            // ends here.
+            return Err(match error.kind() {
+                ErrorKind::WouldBlock | ErrorKind::TimedOut => format!(
+                    "the program did not answer within {} s. It may still load this change, \
+                     and takes no more of them",
+                    REPLY_LIMIT.as_secs()
+                ),
+                _ => "the program stopped listening for changes".to_owned(),
+            });
         }
+        match reply.trim_end().split_once(' ') {
+            Some(("ok", actors)) => {
+                self.control = Some(control);
+                actors.parse().map_err(|_| reply.clone())
+            }
+            Some((_, reason)) => {
+                self.control = Some(control);
+                Err(reason.to_owned())
+            }
+            None => Err("the program stopped listening for changes".to_owned()),
+        }
+    }
+
+    /// Whether the program is ending, once it no longer listens.
+    fn ended(&mut self) -> Result<Option<std::process::ExitStatus>, Failure> {
+        let limit = Instant::now() + Duration::from_secs(1);
+        while self.control.is_none() && Instant::now() < limit {
+            if let Some(status) = self.child.try_wait().map_err(command_failure)? {
+                return Ok(Some(status));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(None)
     }
 }
 
@@ -205,7 +304,6 @@ struct Session<'a> {
     args: &'a LiveArgs,
     compiler: Compiler,
     directory: crate::run_temp::RunTempDir,
-    listener: UnixListener,
     /// Programs and patches built so far, which names their directories. A
     /// loaded file is never written again.
     builds: u32,
@@ -215,8 +313,10 @@ struct Session<'a> {
     events: mpsc::Receiver<notify::Event>,
     watcher: notify::RecommendedWatcher,
     watched: BTreeSet<PathBuf>,
+    /// The package directory, when everything below it is watched.
+    watched_tree: Option<PathBuf>,
     keys: mpsc::Receiver<String>,
-    _signals: crate::signal::RunSignals,
+    signals: crate::signal::RunSignals,
 }
 
 impl<'a> Session<'a> {
@@ -236,13 +336,6 @@ impl<'a> Session<'a> {
         let directory = crate::run_temp::create("live").map_err(|error| {
             Failure::new(Kind::File, format!("cannot create temp dir: {error}"))
         })?;
-        let listener = UnixListener::bind(directory.path().join("control")).map_err(|error| {
-            Failure::new(
-                Kind::File,
-                format!("cannot listen for the program: {error}"),
-            )
-        })?;
-        listener.set_nonblocking(true).map_err(command_failure)?;
         let (sender, events) = mpsc::channel();
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             if let Ok(event) = event {
@@ -259,10 +352,9 @@ impl<'a> Session<'a> {
                 }
             }
         });
-        let source_directory = input
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let package = crate::generate::package_root(Some(&input))
+            .map_err(|error| Failure::new(Kind::File, error))?;
+        let files = BTreeSet::from([watched_path(&input)]);
         Ok(Self {
             args,
             compiler: Compiler {
@@ -271,18 +363,19 @@ impl<'a> Session<'a> {
                 options,
                 opt_level: hew_codegen_rs::OptLevel::from_cli_str(&args.opt_level)
                     .unwrap_or(hew_codegen_rs::OptLevel::O2),
-                directories: BTreeSet::from([source_directory]),
+                package,
+                files,
             },
             directory,
-            listener,
             builds: 0,
             running: None,
             behind: false,
             events,
             watcher,
             watched: BTreeSet::new(),
+            watched_tree: None,
             keys,
-            _signals: signals,
+            signals,
         })
     }
 
@@ -291,8 +384,12 @@ impl<'a> Session<'a> {
         self.start()?;
         let mut changed: Option<Instant> = None;
         loop {
-            if let Some(end) = crate::process::take_pending_interrupt() {
-                return Ok(self.stop(end));
+            let requests = self.signals.take();
+            if requests.termination().is_some() {
+                return Ok(self.stop(requests));
+            }
+            if requests.quits > 0 {
+                self.ask_for_report();
             }
             if let Some(running) = &mut self.running {
                 if let Some(status) = running.child.try_wait().map_err(command_failure)? {
@@ -304,12 +401,12 @@ impl<'a> Session<'a> {
             }
             if let Ok(line) = self.keys.try_recv() {
                 if matches!(line.trim(), "r" | "restart") {
-                    self.restart()?;
+                    self.start()?;
                     changed = None;
                 }
             }
             match self.events.recv_timeout(SETTLE) {
-                Ok(event) if crate::watch::relevant_change(&event, false).is_some() => {
+                Ok(event) if self.is_change(&event) => {
                     changed = Some(Instant::now());
                 }
                 Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -329,10 +426,46 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Watch every directory the program's sources are in.
+    fn is_change(&self, event: &notify::Event) -> bool {
+        crate::watch::relevant_change(event, false).is_some()
+            || (matches!(
+                event.kind,
+                notify::EventKind::Create(_)
+                    | notify::EventKind::Modify(_)
+                    | notify::EventKind::Remove(_)
+            ) && event
+                .paths
+                .iter()
+                .any(|path| self.compiler.files.contains(path)))
+    }
+
+    /// Watch the package, where a missing module may appear, and the directory
+    /// of every file outside it that the program is built from.
     fn watch(&mut self) -> Result<(), Failure> {
-        for directory in &self.compiler.directories {
-            if self.watched.contains(directory) {
+        if let (Some(package), None) = (&self.compiler.package, &self.watched_tree) {
+            // A tree too large to watch leaves the directories below.
+            if self
+                .watcher
+                .watch(package, RecursiveMode::Recursive)
+                .is_ok()
+            {
+                self.watched_tree = Some(package.clone());
+            }
+        }
+        let native = self
+            .running
+            .iter()
+            .flat_map(|running| &running.native.files);
+        let files: Vec<_> = native.map(|(path, _)| path.clone()).collect();
+        self.compiler.files.extend(files);
+        for directory in self.compiler.files.iter().filter_map(|file| file.parent()) {
+            if self.watched.contains(directory)
+                || !directory.is_dir()
+                || self
+                    .watched_tree
+                    .as_ref()
+                    .is_some_and(|tree| directory.starts_with(tree))
+            {
                 continue;
             }
             self.watcher
@@ -343,30 +476,48 @@ impl<'a> Session<'a> {
                         format!("cannot watch {}: {error}", directory.display()),
                     )
                 })?;
-            self.watched.insert(directory.clone());
+            self.watched.insert(directory.to_path_buf());
         }
         Ok(())
     }
 
-    /// Compile the program and start it from `main`.
+    /// Compile the program and run it from `main`, in place of the one running
+    /// now. A program that does not build replaces nothing.
     fn start(&mut self) -> Result<(), Failure> {
         let started = Instant::now();
-        let Ok(lowered) = self.compiler.lower(None) else {
-            say("waiting for a change that compiles.");
-            return Ok(());
-        };
+        let lowered = self.compiler.lower(None);
         self.watch()?;
-        let executable = self
-            .build_directory()?
-            .join(crate::run_temp::program_stem(&self.compiler.input));
-        let Ok(has_native_code) = self.compiler.program(&lowered, &executable) else {
-            say("waiting for a change that builds.");
+        let directory = self.build_directory()?;
+        let executable = directory.join(crate::run_temp::program_stem(&self.compiler.input));
+        let built = lowered.and_then(|lowered| {
+            let native = self.compiler.program(&lowered, &executable)?;
+            Ok((lowered.version, native))
+        });
+        let Ok((version, native)) = built else {
+            if self.running.is_some() {
+                self.behind = true;
+                say("not restarted. The program keeps running its last version.");
+            } else {
+                say("waiting for a change that compiles.");
+            }
             return Ok(());
         };
+        self.running = None;
+        // Each program has its own socket, which goes away once it is used.
+        // Copies the program starts of itself inherit the name.
+        let socket = self.directory.path().join(format!("c{}", self.builds));
+        let listener = UnixListener::bind(&socket)
+            .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
+            .map_err(|error| {
+                Failure::new(
+                    Kind::File,
+                    format!("cannot listen for the program: {error}"),
+                )
+            })?;
         let mut command = std::process::Command::new(&executable);
         command
             .args(&self.args.program_args)
-            .env(RELOAD_CONTROL_ENV, self.directory.path().join("control"));
+            .env(RELOAD_CONTROL_ENV, &socket);
         if self.args.profile && std::env::var_os("HEW_PPROF").is_none() {
             command.env("HEW_PPROF", crate::default_profile_endpoint());
         }
@@ -376,15 +527,16 @@ impl<'a> Session<'a> {
             seconds(started)
         ));
         let mut child = LiveChild::spawn(&mut command).map_err(command_failure)?;
-        let control = self.accept(&mut child)?;
+        let control = accept(&listener, &mut child)?;
+        let _ = std::fs::remove_file(&socket);
         self.behind = false;
         self.running = Some(Running {
             child,
             control,
-            history: History::started(lowered.version),
-            has_native_code,
+            history: History::started(version),
+            native,
         });
-        Ok(())
+        self.watch()
     }
 
     fn build_directory(&mut self) -> Result<PathBuf, Failure> {
@@ -392,35 +544,6 @@ impl<'a> Session<'a> {
         let directory = self.directory.path().join(self.builds.to_string());
         std::fs::create_dir(&directory).map_err(|error| Failure::new(Kind::File, error))?;
         Ok(directory)
-    }
-
-    /// The program's connection, or none if it ended before making one.
-    fn accept(&self, child: &mut LiveChild) -> Result<Option<BufReader<UnixStream>>, Failure> {
-        let limit = Instant::now() + REPLY_LIMIT;
-        while Instant::now() < limit {
-            match self.listener.accept() {
-                Ok((control, _)) => {
-                    control
-                        .set_nonblocking(false)
-                        .and_then(|()| control.set_read_timeout(Some(REPLY_LIMIT)))
-                        .map_err(command_failure)?;
-                    return Ok(Some(BufReader::new(control)));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if child.try_wait().map_err(command_failure)?.is_some() {
-                        return Ok(None);
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Err(error) => return Err(command_failure(error)),
-            }
-        }
-        Ok(None)
-    }
-
-    fn restart(&mut self) -> Result<(), Failure> {
-        self.running = None;
-        self.start()
     }
 
     /// Bring the running program up to the sources on disk.
@@ -433,9 +556,14 @@ impl<'a> Session<'a> {
         let Ok(lowered) = self.compiler.lower(Some(&running.history)) else {
             self.behind = true;
             say("not applied. The program keeps running its last version.");
-            return Ok(());
+            return self.watch();
         };
-        match running.history.compare(&lowered.version) {
+        let change = if running.native.changed(&lowered.inputs) {
+            Change::Restart(vec!["its native code changed".to_owned()])
+        } else {
+            running.history.compare(&lowered.version)
+        };
+        match change {
             Change::Nothing => {
                 if std::mem::take(&mut self.behind) {
                     say("the source matches the running program again.");
@@ -446,7 +574,7 @@ impl<'a> Session<'a> {
                 let reasons = join(&reasons);
                 if self.args.restart {
                     say(&format!("restarting, because {reasons}."));
-                    return self.restart();
+                    return self.start();
                 }
                 say(&format!(
                     "not applied, because {reasons}. The program keeps running its last version. \
@@ -460,7 +588,7 @@ impl<'a> Session<'a> {
                     redirects: replacement.redirects.clone(),
                 };
                 let path = directory.join("change");
-                let native = running.has_native_code;
+                let native = !running.native.packages.is_empty();
                 let loaded = match self.compiler.patch(&lowered, &path, &plan, native) {
                     Ok(()) => running.load(&path),
                     Err(_) => Err("the change could not be built".to_owned()),
@@ -472,9 +600,21 @@ impl<'a> Session<'a> {
                         say(&report(&replacement, actors, started));
                     }
                     Err(error) => {
+                        if let Some(status) = running.ended()? {
+                            self.running = None;
+                            say(&format!(
+                                "the program ended ({status}) before it took the change."
+                            ));
+                            return self.start();
+                        }
                         self.behind = true;
+                        let state = if running.control.is_some() {
+                            " The program keeps running its last version."
+                        } else {
+                            ""
+                        };
                         say(&format!(
-                            "not applied: {error}. The program keeps running its last version. \
+                            "not applied: {error}.{state} \
                              Type r and Enter to restart it with fresh state."
                         ));
                     }
@@ -484,23 +624,72 @@ impl<'a> Session<'a> {
         self.watch()
     }
 
+    /// Pass on a request for what holds the program open, which it answers on
+    /// the terminal and keeps running.
+    fn ask_for_report(&self) {
+        if let Some(running) = &self.running {
+            running.child.signal(libc::SIGQUIT);
+        }
+    }
+
     /// Let the program shut down its own way, however long that takes, and end
     /// as it does. A second request kills it, as the program itself announces.
-    fn stop(&mut self, end: ProgramEnd) -> ProgramEnd {
-        let Some(mut running) = self.running.take() else {
+    fn stop(&mut self, requests: crate::signal::Requests) -> ProgramEnd {
+        let end = ProgramEnd::Signalled(requests.termination().unwrap_or(libc::SIGTERM));
+        let Some(running) = &mut self.running else {
             return end;
         };
-        if let ProgramEnd::Signalled(signal) = end {
+        for (signal, _) in requests.each_termination() {
             running.child.signal(signal);
         }
-        while crate::process::take_pending_interrupt().is_none() {
+        // Both may have arrived during a compile.
+        if requests.terminations.iter().sum::<usize>() > 1 {
+            self.running = None;
+            return end;
+        }
+        loop {
             if let Ok(Some(status)) = running.child.try_wait() {
+                self.running = None;
                 return ProgramEnd::of(status);
+            }
+            let requests = self.signals.take();
+            if requests.termination().is_some() {
+                self.running = None;
+                return end;
+            }
+            if requests.quits > 0 {
+                running.child.signal(libc::SIGQUIT);
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        end
     }
+}
+
+/// The program's connection, or none if it ended before making one.
+fn accept(
+    listener: &UnixListener,
+    child: &mut LiveChild,
+) -> Result<Option<BufReader<UnixStream>>, Failure> {
+    let limit = Instant::now() + REPLY_LIMIT;
+    while Instant::now() < limit {
+        match listener.accept() {
+            Ok((control, _)) => {
+                control
+                    .set_nonblocking(false)
+                    .and_then(|()| control.set_read_timeout(Some(REPLY_LIMIT)))
+                    .map_err(command_failure)?;
+                return Ok(Some(BufReader::new(control)));
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                if child.try_wait().map_err(command_failure)?.is_some() {
+                    return Ok(None);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => return Err(command_failure(error)),
+        }
+    }
+    Ok(None)
 }
 
 fn seconds(started: Instant) -> String {
@@ -530,8 +719,16 @@ fn report(replacement: &Replacement, actors: usize, started: Instant) -> String 
             join(&replacement.waiting)
         )
     };
+    let loops = if replacement.loops.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " A loop already running in {} keeps its earlier code until a restart.",
+            join(&replacement.loops)
+        )
+    };
     format!(
-        "applied {} in {}{kept}.{waiting}",
+        "applied {} in {}{kept}.{waiting}{loops}",
         join(&replacement.changed),
         seconds(started)
     )

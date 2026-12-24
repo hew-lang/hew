@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use hew_parser::ast::{Item, Spanned};
+
 use crate::diagnostics::FrontendFailure;
 use crate::source_set::SourceSet;
 
@@ -114,9 +116,10 @@ pub struct FrontendOptions {
     /// Every source read the frontend performs consults this set first, so an
     /// unsaved buffer checks against its saved siblings. Empty for the CLI.
     pub documents: SourceSet,
-    /// Receive handlers to keep first and in this order, by actor name, for a
-    /// program whose earlier code already sends to them by position. Handlers
-    /// not listed follow in source order.
+    /// Receive handlers to keep first and in this order, for a program whose
+    /// earlier code already sends to them by position. Handlers not listed
+    /// follow in source order. The key is the actor's declaration path, such
+    /// as `shop.Cart`, or its name alone in the entry file.
     pub handler_order: BTreeMap<String, Vec<String>>,
 }
 
@@ -147,38 +150,64 @@ pub(crate) fn order_handlers(
     if order.is_empty() {
         return;
     }
-    order_item_handlers(&mut program.items, order);
+    let mut modules = Vec::new();
     if let Some(graph) = &mut program.module_graph {
-        for module in graph.modules.values_mut() {
-            order_item_handlers(&mut module.items, order);
+        for (path, module) in &mut graph.modules {
+            let path = if *path == graph.root {
+                String::new()
+            } else {
+                path.dotted()
+            };
+            order_item_handlers(&mut module.items, &path, order);
+            modules.push((module.source_paths.clone(), path));
+        }
+    }
+    order_item_handlers(&mut program.items, "", order);
+    order_imported_handlers(&mut program.items, &modules, order);
+}
+
+fn order_item_handlers(
+    items: &mut [Spanned<Item>],
+    module: &str,
+    order: &BTreeMap<String, Vec<String>>,
+) {
+    for (item, _) in items {
+        let Item::Actor(actor) = item else { continue };
+        let name = actor.name.name.as_str();
+        let known = if module.is_empty() {
+            order.get(name)
+        } else {
+            order.get(&format!("{module}.{name}"))
+        };
+        if let Some(known) = known {
+            actor.receive_fns.sort_by_key(|handler| {
+                known
+                    .iter()
+                    .position(|name| name == handler.name.name.as_str())
+                    .unwrap_or(known.len())
+            });
         }
     }
 }
 
-fn order_item_handlers(
-    items: &mut [hew_parser::ast::Spanned<hew_parser::ast::Item>],
+/// An import carries its own copy of the module it resolved to.
+fn order_imported_handlers(
+    items: &mut [Spanned<Item>],
+    modules: &[(Vec<PathBuf>, String)],
     order: &BTreeMap<String, Vec<String>>,
 ) {
-    use hew_parser::ast::Item;
     for (item, _) in items {
-        match item {
-            Item::Actor(actor) => {
-                if let Some(known) = order.get(actor.name.name.as_str()) {
-                    actor.receive_fns.sort_by_key(|handler| {
-                        known
-                            .iter()
-                            .position(|name| name == handler.name.name.as_str())
-                            .unwrap_or(known.len())
-                    });
-                }
-            }
-            Item::Import(import) => {
-                if let Some(items) = &mut import.resolved_items {
-                    let items: &mut Vec<_> = Arc::make_mut(items);
-                    order_item_handlers(items, order);
-                }
-            }
-            _ => {}
+        let Item::Import(import) = item else { continue };
+        let Some((_, module)) = modules
+            .iter()
+            .find(|(sources, _)| *sources == import.resolved_source_paths)
+        else {
+            continue;
+        };
+        if let Some(items) = &mut import.resolved_items {
+            let items: &mut Vec<_> = Arc::make_mut(items);
+            order_item_handlers(items, module, order);
+            order_imported_handlers(items, modules, order);
         }
     }
 }

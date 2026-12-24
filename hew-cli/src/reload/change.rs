@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use hew_codegen_rs::physical::{ReloadKind, ReloadRedirect, ReloadSlot};
 
-use super::outline::{self, Outline};
+use super::outline::{self, Name, Outline};
 
 /// One version whose code is part of the running program.
 #[derive(Debug)]
@@ -32,8 +32,10 @@ pub(super) struct Replacement {
     pub(super) redirects: Vec<ReloadRedirect>,
     /// Display names of what was added or edited.
     pub(super) changed: Vec<String>,
-    /// Edits that code already running cannot pick up.
+    /// Edits that only a restart brings in.
     pub(super) waiting: Vec<String>,
+    /// Edited or outdated bodies with a loop, which may be running it now.
+    pub(super) loops: Vec<String>,
 }
 
 impl History {
@@ -61,7 +63,7 @@ impl History {
             let ReloadKind::Actor { handlers, .. } = &slot.kind else {
                 continue;
             };
-            let known = order.entry(actor_name(&slot.key)).or_default();
+            let known = order.entry(slot.declaration.clone()).or_default();
             for handler in handlers {
                 if !known.contains(&handler.name) {
                     known.push(handler.name.clone());
@@ -72,24 +74,34 @@ impl History {
     }
 
     pub(super) fn compare(&self, next: &Version) -> Change {
-        let changed = changed_names(&self.current().outline, &next.outline);
+        // `main` runs once, in the version the program started as.
+        let started = &self.0[0].outline;
+        let current = &self.current().outline;
+        let main = |outline: &Outline| outline.functions.get(&Name::main()).cloned();
+        let main_changed = main(started) != main(&next.outline);
+        let changed = current.changes(&next.outline);
         if changed.is_empty() {
-            return Change::Nothing;
+            return if main_changed && main(current) != main(&next.outline) {
+                Change::Restart(vec!["main has already started".to_owned()])
+            } else {
+                Change::Nothing
+            };
         }
         let mut reasons = Vec::new();
         let mut redirects = Vec::new();
         let mut waiting = Vec::new();
+        let mut loops = Vec::new();
         for (index, slot) in next.slots.iter().enumerate() {
-            let replacement = u32::try_from(index).unwrap_or(u32::MAX);
-            let earlier = self.0.iter().enumerate().flat_map(|(generation, version)| {
-                version
+            let replacement = number(index);
+            for (generation, version) in self.0.iter().enumerate() {
+                let Some(row) = version
                     .slots
                     .iter()
-                    .enumerate()
-                    .filter(|(_, earlier)| earlier.key == slot.key)
-                    .map(move |(row, earlier)| (generation, row, version, earlier))
-            });
-            for (generation, row, version, earlier) in earlier {
+                    .position(|earlier| earlier.key == slot.key)
+                else {
+                    continue;
+                };
+                let earlier = &version.slots[row];
                 let fits = match (&earlier.kind, &slot.kind) {
                     (ReloadKind::Actor { .. }, ReloadKind::Actor { .. }) => {
                         let found = actor_reasons((version, earlier), (next, slot));
@@ -105,70 +117,72 @@ impl History {
                                 == next.outline.shape(&slot.signature)
                     }
                 };
-                let name = function_name(&slot.key);
-                if !fits && generation + 1 == self.0.len() && main_names(version, name) {
-                    push_new(&mut waiting, format!("main's call to {name}"));
-                }
                 if fits {
                     redirects.push(ReloadRedirect {
-                        generation: u32::try_from(generation).unwrap_or(u32::MAX),
-                        slot: u32::try_from(row).unwrap_or(u32::MAX),
+                        generation: number(generation),
+                        slot: number(row),
                         replacement,
                     });
+                } else {
+                    for caller in callers(&version.outline, &slot.name) {
+                        if caller != "main" {
+                            push_new(&mut loops, caller);
+                        } else if generation == 0 {
+                            push_new(&mut waiting, format!("main's call to {}", slot.name));
+                        }
+                    }
                 }
             }
         }
         if !reasons.is_empty() {
             return Change::Restart(reasons);
         }
-        let current = &self.current().outline;
-        if current.functions.get("main") != next.outline.functions.get("main") {
+        if main_changed {
             waiting.push("main".to_owned());
         }
-        for (name, supervisor) in &current.supervisors {
-            if next.outline.supervisors.get(name) != Some(supervisor) {
-                waiting.push(name.clone());
-            }
-        }
-        for (name, actor) in &current.actors {
+        for (name, supervisor) in &started.supervisors {
             if next
                 .outline
-                .actors
+                .supervisors
                 .get(name)
-                .is_some_and(|next| next.construction != actor.construction)
+                .is_some_and(|next| next != supervisor)
             {
-                waiting.push(format!("how {name} starts"));
+                push_new(&mut waiting, name.to_string());
             }
         }
-        // `main` is running, and its part is listed as waiting.
-        let changed: Vec<_> = changed.into_iter().filter(|name| name != "main").collect();
-        if changed.is_empty() {
-            return Change::Restart(vec!["main has already started".to_owned()]);
+        for name in current.started_differently(&next.outline) {
+            push_new(&mut waiting, format!("how {name} starts"));
+        }
+        for (name, body) in current.bodies() {
+            if changed.contains(&name) && Outline::may_loop(body) {
+                push_new(&mut loops, name);
+            }
         }
         Change::Replace(Replacement {
             redirects,
             changed,
             waiting,
+            loops,
         })
     }
 }
 
-/// `app.page[i64]` is an instance of `page`.
-fn function_name(key: &str) -> &str {
-    key.split(['[', ' '])
-        .next()
-        .and_then(|path| path.rsplit(['.', ':']).next())
-        .unwrap_or(key)
+fn number(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
 }
 
-/// Whether `main`, which keeps running the code it started with, names
-/// `function`.
-fn main_names(version: &Version, function: &str) -> bool {
-    version.outline.functions.get("main").is_some_and(|bodies| {
-        bodies
-            .iter()
-            .any(|body| outline::words(body).iter().any(|word| word == function))
-    })
+/// The bodies that name `function` and may be running for as long as the
+/// program does: `main`, and any with a loop.
+fn callers(outline: &Outline, function: &str) -> Vec<String> {
+    outline
+        .bodies()
+        .filter(|(name, body)| {
+            name != function
+                && (name == "main" || Outline::may_loop(body))
+                && outline::words(body).iter().any(|word| word == function)
+        })
+        .map(|(name, _)| name)
+        .collect()
 }
 
 fn push_new(names: &mut Vec<String>, name: String) {
@@ -177,19 +191,12 @@ fn push_new(names: &mut Vec<String>, name: String) {
     }
 }
 
-/// `actor app.Counter<i64>` is an instance of `Counter`.
-fn actor_name(key: &str) -> String {
-    let path = key.trim_start_matches("actor ");
-    let path = path.split(['<', '[']).next().unwrap_or(path);
-    path.rsplit(['.', ':']).next().unwrap_or(path).to_owned()
-}
-
 /// Why actors of one version cannot run the next version's code.
 fn actor_reasons(
     (version, slot): (&Version, &ReloadSlot),
     (next, next_slot): (&Version, &ReloadSlot),
 ) -> Vec<String> {
-    let name = actor_name(&slot.key);
+    let name = &slot.name;
     let (
         ReloadKind::Actor { state, handlers },
         ReloadKind::Actor {
@@ -200,15 +207,13 @@ fn actor_reasons(
     else {
         return vec![format!("{name} is no longer an actor")];
     };
-    let fields = |version: &Version| {
-        version
-            .outline
-            .actors
-            .get(&name)
-            .map(|actor| (actor.fields.clone(), version.outline.shape(&actor.fields)))
+    let fields = |version: &Version, slot: &ReloadSlot| {
+        let actor = version.outline.actor(&slot.declaration)?;
+        Some((actor.fields.clone(), version.outline.shape(&actor.fields)))
     };
+    let (before, after) = (fields(version, slot), fields(next, next_slot));
     let mut reasons = Vec::new();
-    if state != next_state || fields(version) != fields(next) {
+    if state != next_state || before.is_none() || before != after {
         reasons.push(format!("the fields of {name} changed"));
     }
     for handler in handlers {
@@ -229,58 +234,6 @@ fn actor_reasons(
     reasons
 }
 
-fn changed_names(before: &Outline, after: &Outline) -> Vec<String> {
-    let mut names = Vec::new();
-    for (name, function) in &after.functions {
-        if before.functions.get(name) != Some(function) {
-            names.push(name.clone());
-        }
-    }
-    for (name, actor) in &after.actors {
-        let Some(earlier) = before.actors.get(name) else {
-            names.push(name.clone());
-            continue;
-        };
-        let count = names.len();
-        for (handler, written) in &actor.handlers {
-            if !earlier
-                .handlers
-                .iter()
-                .any(|(name, earlier)| name == handler && earlier == written)
-            {
-                names.push(format!("{name}.{handler}"));
-            }
-        }
-        if count == names.len()
-            && (earlier.fields != actor.fields
-                || earlier.construction != actor.construction
-                || earlier.handlers.len() != actor.handlers.len())
-        {
-            names.push(name.clone());
-        }
-    }
-    for (name, supervisor) in &after.supervisors {
-        if before.supervisors.get(name) != Some(supervisor) {
-            names.push(name.clone());
-        }
-    }
-    names.extend(before.changed_types(after));
-    names.extend(
-        before
-            .functions
-            .keys()
-            .filter(|name| !after.functions.contains_key(*name))
-            .chain(
-                before
-                    .actors
-                    .keys()
-                    .filter(|name| !after.actors.contains_key(*name)),
-            )
-            .map(|name| format!("{name} (removed)")),
-    );
-    names
-}
-
 #[cfg(test)]
 mod tests {
     use hew_codegen_rs::physical::ReloadHandler;
@@ -290,6 +243,8 @@ mod tests {
     fn function(key: &str, signature: &str) -> ReloadSlot {
         ReloadSlot {
             key: key.into(),
+            declaration: key.into(),
+            name: key.into(),
             signature: signature.into(),
             kind: ReloadKind::Function,
         }
@@ -297,7 +252,9 @@ mod tests {
 
     fn actor(handlers: &[&str]) -> ReloadSlot {
         ReloadSlot {
-            key: "actor app.A".into(),
+            key: "actor A".into(),
+            declaration: "A".into(),
+            name: "A".into(),
             signature: String::new(),
             kind: ReloadKind::Actor {
                 state: "A.State".into(),
@@ -332,12 +289,12 @@ mod tests {
 
     #[test]
     fn a_replacement_takes_the_slots_of_every_earlier_version() {
-        let slots = || vec![function("app.f", "-> i64"), function("app.g", "-> i64")];
+        let slots = || vec![function("f", "-> i64"), function("g", "-> i64")];
         let mut history = History::started(version("fn f() -> i64 { 1 }", slots()));
         let mut reversed = slots();
         reversed.reverse();
         history.push(version("fn f() -> i64 { 2 }", reversed));
-        let next = version("fn f() -> i64 { 3 }", vec![function("app.f", "-> i64")]);
+        let next = version("fn f() -> i64 { 3 }", vec![function("f", "-> i64")]);
         let replacement = replacement(history.compare(&next));
         assert_eq!(replacement.changed, ["f"]);
         assert_eq!(
@@ -359,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_function_whose_type_changed_keeps_its_earlier_callers() {
-        let slots = vec![function("app.f", "P Pointer")];
+        let slots = vec![function("f", "P Pointer")];
         let history = History::started(version(
             "type P { x: i64; y: i64; } fn f(p: P) {} fn main() { f(P { x: 1, y: 2 }); }",
             slots.clone(),
@@ -397,9 +354,61 @@ mod tests {
     }
 
     #[test]
-    fn an_actor_is_named_by_its_declaration() {
-        assert_eq!(actor_name("actor app.Counter<i64>"), "Counter");
-        assert_eq!(actor_name("actor Counter"), "Counter");
-        assert_eq!(function_name("app.page[i64]"), "page");
+    fn what_a_restart_brings_in_is_named_until_there_is_one() {
+        let slots = |ty: &str| vec![function("f", ty)];
+        let started = "fn f() -> i64 { 1 } fn main() { loop { println(f()); } }";
+        let called = "fn f(n: i64) -> i64 { n } fn main() { loop { println(f(1)); } }";
+        let edited = "fn f(n: i64) -> i64 { n + 1 } fn main() { loop { println(f(1)); } }";
+        let mut history = History::started(version(started, slots("")));
+        let first = version(called, slots("i64"));
+        assert_eq!(
+            replacement(history.compare(&first)).waiting,
+            ["main's call to f", "main"]
+        );
+        history.push(first);
+        assert_eq!(
+            replacement(history.compare(&version(edited, slots("i64")))).waiting,
+            ["main's call to f", "main"]
+        );
+        let back = version(started, slots(""));
+        assert_eq!(replacement(history.compare(&back)).waiting, [""; 0]);
+    }
+
+    #[test]
+    fn a_loop_that_may_be_running_is_named() {
+        let source = |page: &str, call: &str| {
+            format!(
+                "fn page{page} fn serve() {{ loop {{ println({call}); }} }} \
+                 fn main() {{ serve(); }}"
+            )
+        };
+        let slots = |ty: &str| vec![function("page", ty), function("serve", "")];
+        let mut history =
+            History::started(version(&source("() -> i64 { 1 }", "page()"), slots("")));
+        let first = version(&source("(n: i64) -> i64 { n }", "page(1)"), slots("i64"));
+        assert_eq!(replacement(history.compare(&first)).loops, ["serve"]);
+        history.push(first);
+        let second = version(&source("(n: i64) -> i64 { 7 }", "page(1)"), slots("i64"));
+        assert_eq!(replacement(history.compare(&second)).loops, ["serve"]);
+    }
+
+    #[test]
+    fn actors_of_one_name_are_told_apart() {
+        let order = History::started(version(
+            "",
+            vec![
+                ReloadSlot {
+                    declaration: "one.A".into(),
+                    ..actor(&["a", "b"])
+                },
+                ReloadSlot {
+                    declaration: "two.A".into(),
+                    ..actor(&["b", "a"])
+                },
+            ],
+        ))
+        .handler_order();
+        assert_eq!(order["one.A"], ["a", "b"]);
+        assert_eq!(order["two.A"], ["b", "a"]);
     }
 }

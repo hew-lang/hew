@@ -39,6 +39,16 @@ pub unsafe extern "C" fn hew_reload_start(image: *const HewReloadImage) {
     let image = unsafe { &*image };
     let control = match UnixStream::connect(&address) {
         Ok(control) => control,
+        // The command takes one connection. A program that starts a copy of
+        // itself hands the copy this variable too.
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            return;
+        }
         Err(error) => {
             eprintln!("hew live: cannot reach the command that started this program: {error}");
             return;

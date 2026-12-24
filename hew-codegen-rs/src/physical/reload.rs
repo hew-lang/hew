@@ -41,6 +41,10 @@ pub struct ReloadHandler {
 pub struct ReloadSlot {
     /// Identifies the same declaration and type arguments across images.
     pub key: String,
+    /// The declaration's path, such as `shop.Cart`, and the name it is
+    /// written with.
+    pub declaration: String,
+    pub name: String,
     /// The private ABI a replacement must match: types by name, with their
     /// storage. Two types of one name and storage may still differ in field
     /// names or order, which the caller compares from their declarations.
@@ -179,6 +183,8 @@ fn targets(module: &PhysicalModule) -> CodegenResult<Vec<(Target<'_>, ReloadSlot
             Target::Callable(callable),
             ReloadSlot {
                 key,
+                declaration: path.to_owned(),
+                name: module.defs.name(callable.declaration).to_string(),
                 signature,
                 kind: ReloadKind::Function,
             },
@@ -217,6 +223,8 @@ fn targets(module: &PhysicalModule) -> CodegenResult<Vec<(Target<'_>, ReloadSlot
             Target::Dispatch(actor),
             ReloadSlot {
                 key: format!("actor {}", actor_instance(actor)),
+                declaration: module.defs.path(actor.declaration).to_owned(),
+                name: module.defs.name(actor.declaration).to_string(),
                 signature: String::new(),
                 kind: ReloadKind::Actor {
                     state: storage(module, &actor.state_ty)?,

@@ -20,7 +20,7 @@ use std::time::Duration;
 use support::{hew_binary, require_codegen};
 
 /// Only a hang reaches this.
-const LIMIT: Duration = Duration::from_secs(120);
+const LIMIT: Duration = Duration::from_mins(2);
 
 struct Live {
     child: Child,
@@ -99,6 +99,12 @@ impl Live {
         std::fs::rename(saved, path).expect("save edit");
     }
 
+    fn signal(&self, signal: i32) {
+        // SAFETY: the child has not been waited for, so its identifier is
+        // still its own.
+        unsafe { libc::kill(self.child.id().cast_signed(), signal) };
+    }
+
     fn enter(&mut self, line: &str) {
         let input = self.child.stdin.as_mut().expect("piped stdin");
         writeln!(input, "{line}").expect("type a line");
@@ -110,9 +116,7 @@ impl Drop for Live {
         // Two interrupts: the program may be asleep in `main`, and the second
         // ends it at once. The command then removes its build directory.
         for _ in 0..2 {
-            // SAFETY: the child has not been waited for, so its identifier is
-            // still its own.
-            unsafe { libc::kill(self.child.id().cast_signed(), libc::SIGINT) };
+            self.signal(libc::SIGINT);
             std::thread::sleep(Duration::from_millis(100));
         }
         let _ = self.child.wait();
@@ -253,6 +257,7 @@ fn main() {
     live.wait("x=1 y=2");
     live.edit("app.hew", "x: i64;\n    y: i64;", "y: i64;\n    x: i64;");
     live.wait("hew live: restarting, because the fields of Keeper changed.");
+    live.wait("hew live: running app.hew");
     live.wait("x=1 y=2");
 }
 
@@ -298,7 +303,7 @@ fn main() {
 
 #[test]
 fn an_edit_to_an_imported_module_applies() {
-    let app = r#"import render;
+    let app = r"import render;
 
 fn main() {
     loop {
@@ -306,7 +311,7 @@ fn main() {
         sleep(20ms);
     }
 }
-"#;
+";
     let module = "pub fn line(n: i64) -> string {\n    f\"line {n}\"\n}\n";
     let mut live = Live::start(&[("app.hew", app), ("render.hew", module)], &[]);
     live.wait("line 1");
@@ -368,4 +373,214 @@ sources = ["scale.c"]
     live.edit("app.hew", "app_scale(1)", "app_scale(2)");
     live.wait("hew live: applied scaled in");
     live.wait("scaled 201");
+
+    // The C code itself is part of the program, not of a change to it.
+    live.edit("scale.c", "value * 100", "value * 1000");
+    live.wait("hew live: not applied, because its native code changed");
+    live.enter("r");
+    live.wait("scaled 2001");
+}
+
+/// Two modules with an actor of one name, whose handlers differ in order.
+fn worker(fields: &str, handlers: [&str; 2]) -> String {
+    let [first, second] = handlers
+        .map(|name| format!("    receive fn {name}() -> string {{ f\"{name} {{a}} {{b}}\" }}\n"));
+    format!("pub actor Worker {{\n{fields}\n{first}{second}}}\n")
+}
+
+const WORKERS: &str = r#"import one;
+import two;
+
+fn label() -> string {
+    "v0"
+}
+
+fn main() {
+    let first = spawn one.Worker { a: 1, b: 2 };
+    let second = spawn two.Worker { a: 3, b: 4 };
+    loop {
+        if let .Ok(left) = first.get() {
+            if let .Ok(right) = second.get() {
+                println(f"{label()} {left} {right}");
+            }
+        }
+        sleep(20ms);
+    }
+}
+"#;
+
+#[test]
+fn actors_of_one_name_in_two_modules_are_compared_apart() {
+    let fields = "    let a: i64;\n    let b: i64;";
+    let mut live = Live::start(
+        &[
+            ("app.hew", WORKERS),
+            ("one.hew", &worker(fields, ["get", "other"])),
+            ("two.hew", &worker(fields, ["other", "get"])),
+        ],
+        &[],
+    );
+    live.wait("v0 get 1 2 get 3 4");
+    live.edit("app.hew", "\"v0\"", "\"v1\"");
+    live.wait("hew live: applied label in");
+    live.wait("v1 get 1 2 get 3 4");
+
+    live.edit("one.hew", fields, "    let b: i64;\n    let a: i64;");
+    live.wait("hew live: not applied, because the fields of Worker changed");
+}
+
+#[test]
+fn a_supervisor_whose_children_moved_is_not_given_to_new_code() {
+    let app = r#"actor One {
+    receive fn who() -> string { "one" }
+}
+
+actor Two {
+    receive fn who() -> string { "two" }
+}
+
+supervisor App {
+    child one: One;
+    child two: Two;
+}
+
+fn step(app: App) {
+    if let .Ok(name) = app.two.who() {
+        println(f"v0 {name}");
+    }
+}
+
+fn main() {
+    let app = spawn App;
+    loop {
+        step(app);
+        sleep(20ms);
+    }
+}
+"#;
+    let mut live = Live::start(&[("app.hew", app)], &[]);
+    live.wait("v0 two");
+    let edited = app
+        .replace(
+            "one: One;\n    child two: Two",
+            "two: Two;\n    child one: One",
+        )
+        .replace("v0", "v1");
+    live.edit("app.hew", app, &edited);
+    let applied = live.wait("hew live: applied");
+    assert!(
+        applied.contains("A restart is needed to pick up main's call to step and App"),
+        "{applied}"
+    );
+    live.wait("v0 two");
+    live.enter("r");
+    live.wait("v1 two");
+    assert!(!live.seen.iter().any(|line| line.contains("v1 one")));
+}
+
+#[test]
+fn a_module_that_does_not_compile_is_watched() {
+    let app = "import util.render;\nfn main() { loop { println(render.page()); sleep(20ms); } }\n";
+    let mut live = Live::start(
+        &[
+            ("app.hew", app),
+            ("util/render.hew", "pub fn page() -> string { missing }\n"),
+        ],
+        &[],
+    );
+    live.wait("waiting for a change that compiles");
+    live.edit("util/render.hew", "missing", "\"found\"");
+    live.wait("found");
+
+    // A restart that does not build leaves the program running.
+    live.edit("util/render.hew", "\"found\"", "missing");
+    live.wait("hew live: not applied");
+    live.enter("r");
+    live.wait("hew live: not restarted");
+    live.wait("found");
+}
+
+#[test]
+fn an_edit_outside_a_function_applies() {
+    let app = r#"import one;
+import two;
+import one as chosen;
+
+fn name() -> string {
+    chosen.name()
+}
+
+fn page() -> string {
+    include_str!("page.txt")
+}
+
+fn main() {
+    loop {
+        println(f"{name()} {page()}");
+        sleep(20ms);
+    }
+}
+"#;
+    let mut live = Live::start(
+        &[
+            ("app.hew", app),
+            ("one.hew", "pub fn name() -> string { \"one\" }\n"),
+            ("two.hew", "pub fn name() -> string { \"two\" }\n"),
+            ("page.txt", "first"),
+        ],
+        &[],
+    );
+    live.wait("one first");
+    live.edit("page.txt", "first", "second");
+    live.wait("hew live: applied page.txt in");
+    live.wait("one second");
+    live.edit("app.hew", "import one as chosen", "import two as chosen");
+    live.wait("hew live: applied the imports in");
+    live.wait("two second");
+}
+
+#[test]
+fn a_report_request_leaves_the_program_taking_changes() {
+    let mut live = Live::start(&[("app.hew", COUNTER)], &[]);
+    live.wait("first ");
+    live.signal(libc::SIGQUIT);
+    live.wait("first ");
+    live.edit("app.hew", "\"first\"", "\"second\"");
+    live.wait("hew live: applied label in");
+    live.wait("second ");
+}
+
+#[test]
+fn an_edit_to_a_generator_input_applies() {
+    let manifest = r#"[package]
+name = "app"
+version = "0.1.0"
+[[generate]]
+name = "text"
+run = "tools/text.hew"
+inputs = ["text.txt"]
+outputs = "out"
+"#;
+    let generator = r#"import std.fs;
+
+fn main() {
+    let text = fs.read("text.txt").expect("declared input");
+    let header = "// @generated by hew generate (text) from text.txt; do not edit\n";
+    fs.write("out/text.hew", header + "pub fn text() -> string { \"" + text + "\" }\n").expect("output");
+}
+"#;
+    let app = "import out.text;\nfn main() { loop { println(text.text()); sleep(20ms); } }\n";
+    let mut live = Live::start(
+        &[
+            ("app.hew", app),
+            ("hew.toml", manifest),
+            ("text.txt", "first"),
+            ("tools/text.hew", generator),
+        ],
+        &[],
+    );
+    live.wait("first");
+    live.edit("text.txt", "first", "second");
+    live.wait("hew live: applied text in");
+    live.wait("second");
 }

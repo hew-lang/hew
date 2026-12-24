@@ -560,7 +560,6 @@ fn a_replaceable_body_is_entered_through_its_slot() {
         module.print_to_string().to_string()
     };
     let probe = symbol(&physical, "probe");
-    let main = entry_body_symbol_for_triple(&physical.target.triple);
 
     let program = build(&ReloadPlan::default());
     assert!(program.contains(&format!(
@@ -583,7 +582,6 @@ fn a_replaceable_body_is_entered_through_its_slot() {
         }],
     });
     assert!(patch.contains(&format!("{{ i32 0, i32 0, ptr @{probe} }}")));
-    assert!(!patch.contains(&format!("@{main}(")));
     assert!(!patch.contains("@hew_reload_start"));
 }
 

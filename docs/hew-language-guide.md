@@ -112,8 +112,14 @@ actors that already exist keep the code they were made with.
   the program keeps running its last version until you type `r` and press Enter.
   A restart begins again from `main`, with fresh state. `hew live --restart`
   does this without asking.
+- **An edit to a package's C, C++ or Rust code** also needs a restart.
 - **An edit to `main`,** to a supervisor or to an actor's initial values takes
-  effect at the next restart, because that code has already run.
+  effect at the next restart, because that code has already run. A loop that is
+  already running keeps its earlier code too. `hew live` names both when it
+  applies the rest of an edit.
+
+A file read by `include_str!` or `embed!` and the inputs of a source generator
+count as part of the program, so saving one of them applies it.
 
 New functions, actors and handlers can be added at any time. If the program
 crashes or ends, the next save runs it again.

@@ -304,7 +304,7 @@ fn lower_file_to_semantics(
     ),
     DiagChannel,
 > {
-    lower_file_observed(input_path, target, options, &mut |_| ())
+    lower_file_observed(input_path, target, options, &mut |_, _| ())
 }
 
 fn lower_file_observed(
@@ -323,12 +323,17 @@ fn lower_file_observed(
     let input = input_path.display().to_string();
     let fopts = compile::frontend_options(target, options);
     let state = hew_compile::run_file_frontend_to_typecheck(&input, &fopts).map_err(|failure| {
+        observe(None, failure.inputs);
         let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
         if failure.diagnostics.is_empty() {
             failure::report_frontend(&input, &failure.message);
         }
         channel.unwrap_or(DiagChannel::User)
     })?;
+    observe(
+        Some(&state.program),
+        state.typecheck_result.sources.inputs(),
+    );
     compile::render_frontend_diagnostics(&state.diagnostics);
     let tco = state.typecheck_result.tco.as_ref().ok_or_else(|| {
         emit_semantic_error(
@@ -363,7 +368,6 @@ fn lower_file_observed(
         native_link::ProgramInputs::collect(&state.program, input_path, &fopts.std_roots())
             .map_err(|error| failure::report_native(&error))?;
     source_paths::register_packages(inputs.packages.iter().map(|package| package.root.as_path()));
-    observe(&state.program);
     Ok((output, inputs, state.typecheck_result.sources))
 }
 
@@ -396,9 +400,12 @@ fn lower_file_to_physical_for_target(
     Ok((lower_session_to_physical(&output)?, inputs, sources))
 }
 
-/// The parsed, resolved program behind a lowering, as [`lower_file_observed`]
-/// shows it.
-type ObserveProgram<'a> = &'a mut dyn FnMut(&hew_parser::ast::Program);
+/// Receives the resolved program behind a lowering, or none when the frontend
+/// refused it, and every file the frontend read or looked for.
+type ObserveProgram<'a> = &'a mut dyn FnMut(
+    Option<&hew_parser::ast::Program>,
+    Vec<hew_types::compile_time::CompilationInput>,
+);
 
 /// Lower a file that is built into an executable. An executable starts at
 /// `main`; without one the link would fail on the platform's start symbol
@@ -1169,7 +1176,7 @@ fn compile_build_binary_with_hew_lib(
     let wall_started = std::time::Instant::now();
     let lower_started = std::time::Instant::now();
     let (physical, inputs, sources) =
-        lower_program_to_physical(input, target, options, &mut |_| ())?;
+        lower_program_to_physical(input, target, options, &mut |_, _| ())?;
     if target.is_wasm() {
         refuse_native_for_wasm(&inputs)?;
     }
@@ -1835,7 +1842,7 @@ fn compile_temp_wasi_module(
 
     let result = (|| -> Result<Vec<PathBuf>, DiagChannel> {
         let (pipeline, inputs, sources) =
-            lower_program_to_physical(Path::new(input), &target_spec, options, &mut |_| ())?;
+            lower_program_to_physical(Path::new(input), &target_spec, options, &mut |_, _| ())?;
         refuse_native_for_wasm(&inputs)?;
         let emit_dir = tmp_dir_of_path(&wasm_path);
         // Emit the wasm object only — the WASI runtime link happens in

@@ -82,7 +82,7 @@
 - On Windows a path dependency is linked into the project, as on other
   platforms, instead of copied. Importing a module of a package kept inside
   the project no longer fails with `E_IMPORT_AMBIGUOUS`.
-- On Windows `hew install` works when a package's cache path is longer than
+- On Windows `hew pkg install` works when a package's cache path is longer than
   260 characters.
 - `hew add --path` writes `/` in `hew.toml` on Windows, so the manifest works
   on every platform.

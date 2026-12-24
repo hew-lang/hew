@@ -499,3 +499,21 @@ fn a_dependency_path_is_taken_from_the_current_directory() {
     let manifest = std::fs::read_to_string(fixture.path("ws/demo/hew.toml")).unwrap();
     assert!(manifest.contains("\"../util\""), "{manifest}");
 }
+
+#[test]
+fn removing_a_path_dependency_leaves_its_package_alone() {
+    let fixture = Fixture::workspace();
+    let source = std::fs::read(fixture.path("ws/util/util.hew")).unwrap();
+    let installed = fixture.path("ws/app/.hew/packages/acme/util");
+    for _ in 0..2 {
+        fixture.succeed("ws/app", &["pkg", "install"]);
+        assert!(installed.join("util.hew").exists());
+        fixture.succeed("ws/app", &["remove", "acme.util"]);
+        assert!(std::fs::symlink_metadata(&installed).is_err());
+        assert_eq!(
+            std::fs::read(fixture.path("ws/util/util.hew")).unwrap(),
+            source
+        );
+        fixture.succeed("ws/app", &["add", "acme.util", "--path", "../util"]);
+    }
+}

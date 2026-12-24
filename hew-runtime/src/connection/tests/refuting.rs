@@ -426,12 +426,16 @@ fn reading_actor(
     actor.peer_session_incarnation = SESSION;
     actor.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
     actor.state.store(CONN_STATE_ACTIVE, Ordering::Release);
+    // SAFETY: the fixture owns the live manager and frees it only after the
+    // lifecycle guard below is dropped.
+    let reader_guard = unsafe { &*mgr }.reader_lifecycle.register();
     let mgr = SendConnMgr(mgr);
     let transport = ConnectionTransport::borrowed(transport);
     let stop = Arc::clone(&actor.reader_stop);
     let activity = Arc::clone(&actor.last_activity_ms);
     let channel = Arc::clone(&actor.channel);
     actor.reader_handle = Some(std::thread::spawn(move || {
+        let _reader_guard = reader_guard;
         super::super::reader::reader_loop(
             mgr,
             transport,

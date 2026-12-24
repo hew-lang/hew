@@ -599,11 +599,10 @@ impl Checker {
         let Some((root, path)) = self.expr_place(iterable) else {
             return false;
         };
-        if self
-            .current_actor_fields
-            .iter()
-            .any(|field| root.name.as_str() == field.name)
-        {
+        let Some(binding) = self.env.lookup_ref(root) else {
+            return false;
+        };
+        if self.actor_field_binding_ids.contains_key(&binding.id) {
             let mut state = StateReach {
                 checker: self,
                 field: root.name.as_str(),
@@ -612,11 +611,9 @@ impl Checker {
             super::lints::walk_block(body, &mut state);
             return !state.reached;
         }
-        self.env.lookup_ref(root).is_some_and(|binding| {
-            !binding.is_mutable
-                && !self.owns_scrutinee_place(root, &path)
-                && (!binding.is_param() || !path.is_empty())
-        })
+        !binding.is_mutable
+            && !self.owns_scrutinee_place(root, &path)
+            && (!binding.is_param() || !path.is_empty())
     }
 
     fn check_for_iterable(

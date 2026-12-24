@@ -202,7 +202,14 @@ fn a_loop_keeps_the_cursor_when_the_body_may_replace_actor_state() {
         "{ROW}
         actor Shelf {{
             var rows: Vec<Row>;
+            var _spare: Vec<Row>;
             fn reset() {{ rows = []; }}
+            receive fn shadowed(consume given: Vec<Row>) -> i64 {{
+                let _spare = given;
+                var kept: Vec<Row> = Vec.new();
+                for row in _spare {{ kept.push(row); }}
+                kept.len()
+            }}
             receive fn read() -> i64 {{
                 var total = 0;
                 for row in rows {{ total += row.name.len(); }}
@@ -219,16 +226,26 @@ fn a_loop_keeps_the_cursor_when_the_body_may_replace_actor_state() {
                 total
             }}
         }}
-        fn main() {{ let shelf = spawn Shelf {{ rows: rows() }}; let _ = shelf.read(); }}"
+        fn main() {{ let shelf = spawn Shelf {{ rows: rows(), _spare: [] }}; let _ = shelf.read(); }}"
     );
     assert_eq!(element_reads(&source, "read"), (0, 1));
     assert_eq!(element_reads(&source, "drain"), (0, 0));
     assert_eq!(element_reads(&source, "helped"), (0, 0));
+    assert_eq!(element_reads(&source, "shadowed"), (0, 0));
 }
 
 #[test]
-fn many_reads_are_lent_around_one_that_is_refused() {
-    let reads = "t += rows[k].name.len();\n".repeat(60);
+fn many_reads_are_lent_around_many_that_are_refused() {
+    let reads: String = (0..30)
+        .map(|n| {
+            format!(
+                "t += rows[k].name.len();
+                let kept{n} = names[k];
+                names[k] = \"b\".to_upper();
+                t += kept{n}.len();\n"
+            )
+        })
+        .collect();
     let source = format!(
         "{ROW}
         fn many(k: i64) -> i64 {{
@@ -236,11 +253,9 @@ fn many_reads_are_lent_around_one_that_is_refused() {
             var names = [\"a\".to_upper()];
             var t = 0;
             {reads}
-            let kept = names[0];
-            names[0] = \"b\".to_upper();
-            t + kept.len()
+            t
         }}
         fn main() {{ println(many(0)); }}"
     );
-    assert_eq!(element_reads(&source, "many"), (1, 60));
+    assert_eq!(element_reads(&source, "many"), (30, 30));
 }

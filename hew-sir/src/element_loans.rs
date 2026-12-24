@@ -74,9 +74,27 @@ pub fn lend_module_elements(module: &mut SemModule) {
     }
 }
 
-/// How many versions of one body are verified. Each refusal costs a few, and a
-/// body with more than this keeps the copies that are left.
-const MAX_ATTEMPTS: usize = 32;
+/// How many versions of one body are verified. Two or three settle almost any
+/// body, and one that needs more than this keeps the copies that are left.
+const MAX_ATTEMPTS: usize = 16;
+
+/// Blocks that write, release or move a local while a loan holds it.
+type Conflicts = BTreeSet<(BlockId, PlaceId)>;
+
+/// Where one proposed loan is live, and the locals it borrows from.
+struct Loan {
+    site: BlockId,
+    locals: BTreeSet<PlaceId>,
+    covered: BTreeSet<BlockId>,
+}
+
+impl Loan {
+    fn conflicts_with(&self, conflicts: &Conflicts) -> bool {
+        conflicts
+            .iter()
+            .any(|(block, local)| self.covered.contains(block) && self.locals.contains(local))
+    }
+}
 
 struct Pass<'a> {
     defs: &'a hew_types::DefTable,
@@ -106,7 +124,8 @@ impl Pass<'_> {
         self.lend_sites(function, &sites, &moved, &mut attempts);
     }
 
-    /// Lend every site that can be lent, halving a refused set to find the rest.
+    /// Lend every site that can be lent. The checks name the loans that stand in
+    /// the way of a write or a move, and halving finds any others.
     fn lend_sites(
         &mut self,
         function: &mut SemFunction,
@@ -114,56 +133,45 @@ impl Pass<'_> {
         moved: &[OpId],
         attempts: &mut usize,
     ) {
-        if *attempts == 0 {
-            return;
-        }
-        let mut proposed = function.clone();
-        let mut candidates = sites.to_vec();
-        candidates.retain(|&site| self.propose(&mut proposed, site));
-        if candidates.is_empty() {
-            return;
-        }
-        *attempts -= 1;
-        if self.keeps_moves(&proposed, moved) && self.verifies(&proposed) {
-            *function = proposed;
-        } else if candidates.len() > 1 {
-            let (first, second) = candidates.split_at(candidates.len() / 2);
-            self.lend_sites(function, first, moved, attempts);
-            self.lend_sites(function, second, moved, attempts);
+        let mut sites = sites.to_vec();
+        while *attempts > 0 {
+            *attempts -= 1;
+            let mut proposed = function.clone();
+            let loans: Vec<_> = sites
+                .iter()
+                .filter_map(|&site| self.propose(&mut proposed, site))
+                .collect();
+            if loans.is_empty() {
+                return;
+            }
+            let Some(conflicts) = self.conflicts(&proposed, moved) else {
+                *function = proposed;
+                return;
+            };
+            let kept: Vec<_> = loans
+                .iter()
+                .filter(|loan| !loan.conflicts_with(&conflicts))
+                .map(|loan| loan.site)
+                .collect();
+            if kept.len() == loans.len() {
+                if kept.len() > 1 {
+                    let (first, second) = kept.split_at(kept.len() / 2);
+                    self.lend_sites(function, first, moved, attempts);
+                    self.lend_sites(function, second, moved, attempts);
+                }
+                return;
+            }
+            sites = kept;
         }
     }
 
-    /// Whether every read that moved a local out still does. A loan held across
-    /// a collection's last use would make that use share the whole collection.
-    fn keeps_moves(&self, function: &SemFunction, moved: &[OpId]) -> bool {
-        let still =
-            crate::optimize::dead_local_reads(self.defs, function, self.aggregates, self.facts);
-        function
-            .blocks
-            .iter()
-            .flat_map(SemBlock::operations)
-            .filter(|op| matches!(op.kind, SemOpKind::LoadCopy { .. }))
-            .all(|op| moved.binary_search(&op.id).is_err() || still.binary_search(&op.id).is_ok())
-    }
-
-    fn propose(&mut self, function: &mut SemFunction, site: BlockId) -> bool {
-        let Some(proposal) = Proposal::new(function, site) else {
-            return false;
-        };
-        // Releasing a temporary collection later must not be observable.
-        if !proposal
-            .delayed_releases
-            .iter()
-            .all(|ty| self.is_silent(ty))
-        {
-            return false;
-        }
-        proposal.apply(function, self.facts);
-        true
-    }
-
-    fn verifies(&self, function: &SemFunction) -> bool {
-        crate::verify::verify_body(
+    /// Why a rewritten body is refused, or nothing when it is accepted: each
+    /// block that needs a local back while something borrows it.
+    ///
+    /// A local that moved out at its last use must still do so. A loan held
+    /// there would make that use share the whole collection.
+    fn conflicts(&self, function: &SemFunction, moved: &[OpId]) -> Option<Conflicts> {
+        let refused = crate::verify::verify_body(
             self.defs,
             function,
             self.context,
@@ -171,7 +179,52 @@ impl Pass<'_> {
             self.aggregates,
             self.variants,
             self.resources,
-        )
+        );
+        if !refused.is_empty() {
+            return Some(
+                refused
+                    .into_iter()
+                    .filter_map(|diagnostic| match diagnostic.kind {
+                        crate::SirDiagnosticKind::PlaceLifetime { block, place, .. } => {
+                            Some((block, root_local(function, place)?))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            );
+        }
+        let still =
+            crate::optimize::dead_local_reads(self.defs, function, self.aggregates, self.facts);
+        let mut lost = Conflicts::new();
+        for block in &function.blocks {
+            for op in block.operations() {
+                if let SemOpKind::LoadCopy { place } = op.kind {
+                    if moved.binary_search(&op.id).is_ok() && still.binary_search(&op.id).is_err() {
+                        lost.insert((block.id, place));
+                    }
+                }
+            }
+        }
+        (!lost.is_empty()).then_some(lost)
+    }
+
+    fn propose(&mut self, function: &mut SemFunction, site: BlockId) -> Option<Loan> {
+        let proposal = Proposal::new(function, site)?;
+        // Releasing a temporary collection later must not be observable.
+        if !proposal
+            .delayed_releases
+            .iter()
+            .all(|ty| self.is_silent(ty))
+        {
+            return None;
+        }
+        let loan = Loan {
+            site,
+            locals: proposal.locals.clone(),
+            covered: proposal.blocks.keys().copied().collect(),
+        };
+        proposal.apply(function, self.facts);
+        Some(loan)
     }
 
     fn copies_silent_element(&mut self, terminator: &SemTerminator) -> bool {
@@ -286,6 +339,8 @@ struct Proposal {
     /// Blocks on a path the loan covers, with their new operations.
     blocks: BTreeMap<BlockId, Vec<SemOp>>,
     delayed_releases: Vec<ResolvedTy>,
+    /// Locals the collection is borrowed from.
+    locals: BTreeSet<PlaceId>,
     next_value: u32,
     next_op: u32,
 }
@@ -322,6 +377,7 @@ impl Proposal {
             places: BTreeMap::new(),
             blocks: BTreeMap::new(),
             delayed_releases: Vec::new(),
+            locals: BTreeSet::new(),
             next_value,
             next_op,
         };
@@ -334,6 +390,17 @@ impl Proposal {
             return None;
         }
         let owners = collection_owners(function, collection);
+        proposal.locals = function
+            .blocks
+            .iter()
+            .flat_map(SemBlock::operations)
+            .filter_map(|op| match op.kind {
+                SemOpKind::LoadBorrow { place } if owners.contains_key(&op.results[0].id) => {
+                    root_local(function, place)
+                }
+                _ => None,
+            })
+            .collect();
         proposal.cover(function, normal.target, element.value, &owners)?;
         if !proposal.delayed_releases.is_empty() && proposal.outlives_expression(function) {
             return None;
@@ -873,6 +940,23 @@ fn copy_of(base: Operand, field: Option<(AggregateShapeRef, u32)>) -> SemOpKind 
             field,
         },
         None => SemOpKind::CopyValue { source: base },
+    }
+}
+
+/// The local that holds a place.
+fn root_local(function: &SemFunction, mut place: PlaceId) -> Option<PlaceId> {
+    loop {
+        let declared = function
+            .places
+            .get(place.0 as usize)
+            .filter(|declared| declared.id == place)?;
+        match declared.origin {
+            PlaceOrigin::Aggregate {
+                base: crate::PlaceBase::Place(base),
+                ..
+            } => place = base,
+            _ => return Some(place),
+        }
     }
 }
 

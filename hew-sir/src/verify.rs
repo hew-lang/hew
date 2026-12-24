@@ -1518,7 +1518,7 @@ pub(crate) fn verify_function_with_context(
     .0
 }
 
-/// Whether one rewritten body still passes every check of its module.
+/// Every check of its module that one rewritten body fails.
 pub(crate) fn verify_body(
     defs: &hew_types::DefTable,
     function: &SemFunction,
@@ -1527,8 +1527,8 @@ pub(crate) fn verify_body(
     aggregate_shapes: &[SemAggregateShape],
     variant_shapes: &[SemVariantShape],
     resources: &BTreeMap<ResolvedTy, crate::ResourceRelease>,
-) -> bool {
-    let (diagnostics, _) = check_function_with_context(
+) -> Vec<SirDiagnostic> {
+    check_function_with_context(
         defs,
         function,
         Some(callables),
@@ -1536,8 +1536,8 @@ pub(crate) fn verify_body(
         aggregate_shapes,
         variant_shapes,
         resources,
-    );
-    diagnostics.is_empty()
+    )
+    .0
 }
 
 #[allow(

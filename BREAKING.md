@@ -351,6 +351,14 @@ Old spellings and layouts quoted below are history, not current guidance.
 - `hew.lock` records a local package that a path dependency needs by a path
   relative to the lock. An older lock with an absolute path keeps working
   until the next `hew pkg install` rewrites it.
+- `hew add NAME` writes `^` and the newest version it finds, where it wrote
+  `*`. Pass `--version "*"` to accept every version. In a workspace, a member
+  called `NAME` comes before a registry package.
+- A `path` in the root package's `hew.toml` decides where every package of
+  that name comes from, also for dependencies that ask for it by version. Two
+  different sources for one name were refused before.
+- `hew test` leaves out the tests of a package nested in the one it tests,
+  unless their workspace lists it. Run `hew test DIR` for those.
 - Copying an `indirect enum` calls an authored `Clone` for the values in a
   node before those in the nodes below it. It finished each inner node where
   its field stood before. This matters only if your `clone` has effects that

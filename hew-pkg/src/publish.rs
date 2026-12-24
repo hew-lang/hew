@@ -440,6 +440,18 @@ pub fn validate(root: &Path, m: &manifest::HewManifest) -> Result<(), String> {
         }
         return Err(message);
     }
+    for (name, spec) in &m.dependencies {
+        if let manifest::DepSpec::Table(table) = spec {
+            if let (Some(path), "*") = (&table.path, table.version.as_str()) {
+                return Err(format!(
+                    "{}: `{name}` has a local path and no version, so nobody else could install \
+                     it; declare the version to publish against as well: {{ path = \"{path}\", \
+                     version = \"^1.0.0\" }}",
+                    m.package.name
+                ));
+            }
+        }
+    }
     crate::package_name::check_importable(&m.package.name)?;
     if semver::Version::parse(&m.package.version).is_err() {
         return Err(format!(
@@ -595,13 +607,23 @@ pub(crate) fn check_and_pack_with_dependencies(
     })
 }
 
-/// Pack the same source membership used by publish checks and uploads.
+/// Pack the same source membership used by publish checks and uploads, with
+/// a manifest that names no local path.
 pub(crate) fn pack(
     root: &Path,
     m: &manifest::HewManifest,
 ) -> Result<tarball::PackResult, PublishError> {
     let (exclude, include) = packed_patterns(m);
-    tarball::pack(root, &exclude, include).map_err(|error| PublishError::Invalid(error.to_string()))
+    tarball::pack_with_manifest(root, &exclude, include, |contents| {
+        let text = String::from_utf8_lossy(contents);
+        let published = manifest::without_dependency_paths(&text)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        if let Some(published) = published {
+            *contents = published.into_bytes();
+        }
+        Ok(())
+    })
+    .map_err(|error| PublishError::Invalid(error.to_string()))
 }
 
 /// The publish request the registry receives for `package`.

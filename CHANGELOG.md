@@ -4,6 +4,14 @@
 
 ### Added
 
+- Several packages work together with less setup. `hew add --path DIR` reads
+  the name from the package, `hew add NAME` finds a workspace member, and
+  `hew new` adds the package to the workspace around it. At a workspace root,
+  `hew build` and `hew check` cover every member and `hew run` starts the only
+  program.
+- A package with a local dependency can be published: give the dependency a
+  `version` beside its `path`, and the published package keeps the version.
+- `hew add` and `hew remove` keep the comments and layout of `hew.toml`.
 - `hew tool compile --deterministic` refuses a program whose host operations
   the deterministic scheduler cannot schedule, as `hew run --deterministic`
   does.
@@ -233,6 +241,11 @@ schema` also says what each command writes, contacts and runs.
 - `hew check` and `hew pkg publish` check every module of a package, including
   those its entry does not import. `hew check DIR` checks the modules in a
   directory of the package.
+- `hew add NAME` without `--version` requires `^` and the newest version found,
+  not `*`, and a path in the root `hew.toml` decides which package every
+  dependency of that name uses.
+- `hew test` in a package leaves out the tests of packages nested in it that
+  its workspace does not list.
 - A trait's methods are as visible as the trait. Another module can no longer
   call a private trait's methods, or another package a `package trait`'s
   (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).

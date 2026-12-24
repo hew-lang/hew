@@ -14,6 +14,12 @@ type Node {
 }
 
 #[wire]
+type Shelf {
+    id: i64;
+    inner: HashMap<string, Shelf>;
+}
+
+#[wire]
 enum Tree {
     Leaf;
     Branch(Vec<Tree>);
@@ -25,6 +31,16 @@ fn chain(length: i64) -> Node {
         node = Node { id: id, next: [node] };
     }
     node
+}
+
+fn shelf(length: i64) -> Shelf {
+    var shelf = Shelf { id: 0, inner: HashMap.new() };
+    for id in 1..length {
+        var inner: HashMap<string, Shelf> = HashMap.new();
+        inner.insert("in", shelf);
+        shelf = Shelf { id: id, inner: inner };
+    }
+    shelf
 }
 
 fn tree(depth: i64) -> Tree {
@@ -81,9 +97,10 @@ fn main() {
     println(yaml.decode<Node>(yaml.encode(fits)).expect("yaml").id);
     println(cbor.decode<Node>(cbor.encode(fits)).expect("cbor").id);
     println(msgpack.decode<Node>(msgpack.encode(fits)).expect("msgpack").id);
-    // TOML's own parser reads fewer levels.
-    println(toml.decode<Node>(toml.encode(chain(40))).expect("toml").id);
-    refuse("toml", || toml.encode(chain(41)).len());
+    println(toml.decode<Node>(toml.encode(fits)).expect("toml").id);
+    // TOML's parser also reads at most 80 tables, one in another.
+    println(toml.decode<Shelf>(toml.encode(shelf(40))).expect("toml tables").id);
+    refuse("toml tables", || toml.encode(shelf(41)).len());
     for length in [64, 100000] {
         let deep = chain(length);
         refuse("json", || json.encode(deep).len());

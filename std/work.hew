@@ -78,7 +78,8 @@ pub enum ServeError {
     NotRunning;
     /// The hub's node departed or its connection was lost.
     HubLost;
-    /// The hub offered a pool whose job or result type differs.
+    /// The hub offered a pool whose job or result type differs, or a job or
+    /// its result nests too deep to send.
     Refused;
 }
 
@@ -87,7 +88,7 @@ impl Display for ServeError {
         match self {
             .NotRunning => "no node is running",
             .HubLost => "the hub departed",
-            .Refused => "the hub offered a different job or result type",
+            .Refused => "the hub offered a different job or result type, or one too deep to send",
         }
     }
 }
@@ -218,12 +219,11 @@ actor Backlog<J: Send + Clone, R: Send> {
     }
 }
 
-/// A job's payload. One nested too deep to encode is sent empty, so its helper
-/// leaves as it does for any job it cannot decode, and the hub runs the job.
-fn packed<J: Serializable>(value: J) -> bytes {
+/// A job or result as it is sent, or `None` when it nests too deep to encode.
+fn packed<T: Serializable>(value: T) -> Option<bytes> {
     scope {
-        cbor.encode(value)
-    } handle _ { b"" }
+        Option.Some(cbor.encode(value))
+    } handle _ { .None }
 }
 
 /// One helper's door into the backlog. It is exported to exactly one helper,
@@ -236,7 +236,8 @@ actor Lane<J: Send + Clone + Serializable, R: Send + Serializable> {
     #[wire]
     receive fn take() -> Offer {
         match backlog.take(id, true) {
-            .Ok(.Work(job)) => .Work(Ticket { seq: job.seq, payload: packed(job.value) }),
+            // A helper that cannot decode its job leaves, and the hub runs it.
+            .Ok(.Work(job)) => .Work(Ticket { seq: job.seq, payload: packed(job.value) ?? b"" }),
             .Ok(.Idle) => .Idle,
             _ => .Closed,
         }
@@ -293,7 +294,8 @@ enum Drained {
     Withdrawn;
     /// The hub's node or the connection to it was lost.
     Lost;
-    /// A job did not decode as this helper's job type.
+    /// A job did not decode as this helper's job type, or its result nests too
+    /// deep to send.
     Mismatch;
 }
 
@@ -340,8 +342,11 @@ fn work_remotely<J: Send + Clone + Serializable, R: Send + Serializable>(lane: L
                     .Ok(value) => value,
                     .Err(_) => return .Mismatch,
                 };
-                let result = transform(value);
-                match lane.done(ticket.seq, cbor.encode(result)) {
+                let result = match packed(transform(value)) {
+                    .Some(result) => result,
+                    .None => return .Mismatch,
+                };
+                match lane.done(ticket.seq, result) {
                     .Ok(_) => {}
                     .Err(error) => return ended(error),
                 }

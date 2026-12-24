@@ -709,6 +709,47 @@ fn every_format_bounds_nesting_at_the_same_depth() {
     }
 }
 
+/// The TOML parser bounds header keys, the containers of one value and the whole
+/// document separately, so a depth alone doesn't say what it reads back.
+#[test]
+fn toml_is_refused_exactly_where_its_parser_stops() {
+    let table = |inner| Value::Map(vec![(Value::Str("a".into()), inner)]);
+    let list = |inner| Value::Seq(vec![inner]);
+    let mixed = |inner| Value::Seq(vec![Value::Int(1), inner]);
+    let wraps: [(&str, &dyn Fn(Value) -> Value); 5] = [
+        ("table", &table),
+        ("list", &list),
+        ("tables in a list", &|inner| list(table(inner))),
+        ("table in a mixed list", &|inner| mixed(table(inner))),
+        ("list in a table", &|inner| table(list(inner))),
+    ];
+    let nest = |wrap: &dyn Fn(Value) -> Value, count: usize, inner: Value| {
+        (0..count).fold(inner, |inner, _| wrap(inner))
+    };
+    let mut refused = 0;
+    for (outer, wrap_outer) in wraps {
+        for (inner, wrap_inner) in wraps {
+            for around in [0, 1, 39, 40, 41, 60, 78, 79, 80, 81] {
+                for within in [0, 1, 39, 40, 41, 46, 47, 60, 78, 79, 80, 81] {
+                    let value = nest(wrap_inner, within, Value::Int(1));
+                    let document = table(nest(wrap_outer, around, value));
+                    let mut sink = Sink::new(Format::Toml);
+                    sink.value(&document);
+                    let refusal = sink.refusal();
+                    let read = Source::new(Format::Toml, &sink.finish());
+                    assert_eq!(
+                        refusal.is_some(),
+                        read.is_err(),
+                        "{around} of {outer} around {within} of {inner}: {refusal:?}, {read:?}"
+                    );
+                    refused += usize::from(refusal.is_some());
+                }
+            }
+        }
+    }
+    assert!(refused > 0);
+}
+
 #[test]
 fn a_writer_counts_every_kind_of_container() {
     type Open = fn(&mut Sink<'static>);
@@ -826,7 +867,8 @@ fn a_typed_value_is_refused_past_the_depth_its_document_may_have() {
     for (format, limit) in [
         (Format::Json, hew_codec::MAX_DEPTH),
         (Format::Yaml, hew_codec::MAX_DEPTH),
-        (Format::Toml, hew_codec::MAX_TOML_DEPTH),
+        // The outermost record of a TOML document needs no header key.
+        (Format::Toml, hew_codec::MAX_TOML_DEPTH + 1),
         (Format::Msgpack, hew_codec::MAX_DEPTH),
         (Format::Cbor, hew_codec::MAX_DEPTH),
     ] {

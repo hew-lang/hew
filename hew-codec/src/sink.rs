@@ -54,7 +54,7 @@ impl<'t> TreeSink<'t> {
             format,
             stack: Vec::new(),
             root: None,
-            depth: Depth::new(format),
+            depth: Depth::default(),
         }
     }
 
@@ -70,6 +70,12 @@ impl<'t> TreeSink<'t> {
         match self.stack.last_mut() {
             None => {
                 assert!(self.root.is_none(), "hew-codec: a second root value");
+                if self.format == Format::Toml
+                    && self.depth.refusal.is_none()
+                    && !crate::formats::toml_reads(&value)
+                {
+                    self.depth.refusal = Some("cannot encode: nesting exceeds the limit of 80");
+                }
                 self.root = Some(value);
             }
             Some(Frame::Seq { items, .. }) => items.push(value),
@@ -342,7 +348,7 @@ impl<'t> Sink<'t> {
     pub fn refusal(&self) -> Option<&'static str> {
         match &self.0 {
             Writer::Json(s) => s.refusal(),
-            Writer::Tree(s) => s.depth.refusal(),
+            Writer::Tree(s) => s.depth.refusal,
         }
     }
     pub fn null(&mut self) {

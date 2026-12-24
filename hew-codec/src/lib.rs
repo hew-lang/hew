@@ -57,43 +57,24 @@ pub use value::Value;
 /// a document the codec or `msgpack.to_json` accepts is one `json.parse` reads.
 pub const MAX_DEPTH: usize = 127;
 
-/// The deepest nesting that TOML writes. Its parser bounds the keys of a table
-/// header and the arrays of one value each at 80, so it reads whatever fits.
+/// The most keys the TOML parser reads in one table header, and the deepest it
+/// reads the arrays and inline tables of one value, besides [`MAX_DEPTH`].
 pub const MAX_TOML_DEPTH: usize = 80;
 
 /// Counts the containers a writer has open, and latches when a document nests
 /// deeper than its parser would read back.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Depth {
     open: usize,
-    limit: usize,
-    exceeded: bool,
+    refusal: Option<&'static str>,
 }
 
 impl Depth {
-    fn new(format: Format) -> Self {
-        Self {
-            open: 0,
-            limit: if format == Format::Toml {
-                MAX_TOML_DEPTH
-            } else {
-                MAX_DEPTH
-            },
-            exceeded: false,
-        }
-    }
-
-    fn refusal(&self) -> Option<&'static str> {
-        self.exceeded.then_some(if self.limit == MAX_TOML_DEPTH {
-            "cannot encode: nesting exceeds the limit of 80"
-        } else {
-            "cannot encode: nesting exceeds the limit of 127"
-        })
-    }
-
     fn enter(&mut self, containers: usize) {
         self.open += containers;
-        self.exceeded |= self.open > self.limit;
+        if self.open > MAX_DEPTH {
+            self.refusal = Some("cannot encode: nesting exceeds the limit of 127");
+        }
     }
 
     /// A map written as `[key, value]` pairs takes a second level, but only

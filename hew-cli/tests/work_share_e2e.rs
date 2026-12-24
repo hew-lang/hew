@@ -184,3 +184,8 @@ fn work_serve_refuses_an_incompatible_result_before_dispatch() {
 fn work_map_runs_the_jobs_that_nest_too_deep_to_send() {
     assert_refused("deep_job");
 }
+
+#[test]
+fn work_map_runs_the_jobs_whose_results_nest_too_deep_to_send() {
+    assert_refused("deep_reply");
+}

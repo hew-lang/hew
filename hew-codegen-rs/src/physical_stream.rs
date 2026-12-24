@@ -349,9 +349,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ctx
             .append_basic_block(self.value, "stream.drain.pending");
         let drained = self.ctx.append_basic_block(self.value, "stream.drained");
-        let destroyed = self
-            .ctx
-            .append_basic_block(self.value, "stream.drain.invalid");
         self.builder
             .build_unconditional_branch(poll)
             .llvm_ctx("poll stream quiescence")?;
@@ -381,9 +378,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(ready, drained, pending)
             .llvm_ctx("wait for stream producer release")?;
         self.builder.position_at_end(pending);
-        self.wait_here(wait, TurnWait::Named(HewTurnWait::Stream), poll, destroyed)?;
-        self.builder.position_at_end(destroyed);
-        self.reject_invalid_task_state()?;
+        self.wait_here(wait, TurnWait::Named(HewTurnWait::Stream), poll)?;
         self.builder.position_at_end(drained);
         Ok(())
     }
@@ -789,7 +784,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let pending = self.ctx.append_basic_block(self.value, "stream.next.wait");
         let invalid = self
             .ctx
-            .append_basic_block(self.value, "stream.next.invalid.destroy");
+            .append_basic_block(self.value, "stream.next.invalid");
         let some = self.ctx.append_basic_block(self.value, "stream.next.some");
         let none = self.ctx.append_basic_block(self.value, "stream.next.none");
         let failed = self
@@ -824,7 +819,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("dispatch stream receive outcome")?;
         self.builder.position_at_end(pending);
-        self.wait_here(wait, TurnWait::Named(HewTurnWait::Stream), poll, invalid)?;
+        self.wait_here(wait, TurnWait::Named(HewTurnWait::Stream), poll)?;
         self.builder.position_at_end(invalid);
         self.reject_invalid_task_state()?;
         // Every exit converges on one release of the operation; its code
@@ -1072,9 +1067,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .ctx
             .append_basic_block(self.value, "stream.send.inspect");
         let pending = self.ctx.append_basic_block(self.value, "stream.send.wait");
-        let invalid = self
-            .ctx
-            .append_basic_block(self.value, "stream.send.invalid.destroy");
         let sent = self.ctx.append_basic_block(self.value, "stream.send.sent");
         let peer_closed = self
             .ctx
@@ -1111,9 +1103,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("dispatch stream send outcome")?;
         self.builder.position_at_end(pending);
-        self.wait_here(wait, TurnWait::Named(HewTurnWait::Stream), poll, invalid)?;
-        self.builder.position_at_end(invalid);
-        self.reject_invalid_task_state()?;
+        self.wait_here(wait, TurnWait::Named(HewTurnWait::Stream), poll)?;
         // Every exit converges on one release; peer closure reads the release
         // outcome only after it.
         const SENT: u64 = suspend::EXIT_NORMAL;

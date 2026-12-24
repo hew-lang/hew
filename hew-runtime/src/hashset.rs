@@ -219,7 +219,7 @@ pub unsafe extern "C-unwind" fn hew_hashset_new_with_layout_checked(
                     .ok_or(hew_cabi::managed::HEAP_EXCEEDED)?;
                 Ok((bytes, Vec::new()))
             },
-            || hew_hashset_new_with_layout(element),
+            || Ok(hew_hashset_new_with_layout(element)),
         )
     }
 }

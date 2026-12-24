@@ -17,7 +17,7 @@ hew-parser = { path = "../hew-parser" }
 hew-types = { path = "../hew-types" }
 
 [dev-dependencies]
-proptest = "1"
+proptest.workspace = true
 hew-types = { path = "../hew-types", features = ["test"] }
 
 [lints]

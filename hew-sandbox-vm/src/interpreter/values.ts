@@ -75,6 +75,8 @@ export interface VmVector {
     detached: boolean,
     appended?: readonly VmValue[],
   ) => void;
+  /** Count a new backing of this type until the returned call. */
+  reserveBacking?: (capacity: number) => () => void;
 }
 
 /** A set uses the same slot table with a unit value. Tombstones and
@@ -546,6 +548,21 @@ export function sliceByteVector(
 }
 
 /** Establish uniqueness before any mutation, preserving native capacity rules. */
+/** Copy elements of `source` while the backing they go into counts against
+ * its heap. */
+export function cloneIntoBacking<R>(
+  source: VmVector,
+  capacity: number,
+  copy: () => R,
+): R {
+  const release = source.reserveBacking?.(capacity);
+  try {
+    return copy();
+  } finally {
+    release?.();
+  }
+}
+
 export function mutableVector(
   value: VmVector,
   needed = vectorLength(value),
@@ -574,8 +591,10 @@ export function mutableVector(
   if (changed || appended?.length)
     value.prepareMutation?.(capacity, detached, appended);
   if (detached) {
-    const items = cloneItems(vectorLength(value), (i) =>
-      cloneValue(vectorElement(value, i)!),
+    const items = cloneIntoBacking(value, capacity, () =>
+      cloneItems(vectorLength(value), (i) =>
+        cloneValue(vectorElement(value, i)!),
+      ),
     );
     storage.owners--;
     const { observation } = storage;

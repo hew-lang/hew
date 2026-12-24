@@ -275,6 +275,7 @@ pub unsafe extern "C" fn hew_checked_scope_new(
         ),
         rc_owner: crate::rc::current_allocations(),
         value_owner: crate::owned_value_budget::current_owner(),
+        turn_scopes: crate::actor_native::open_turn_scope(),
     }))
 }
 
@@ -1240,6 +1241,9 @@ pub unsafe extern "C" fn hew_checked_scope_close(scope: *mut HewTaskScope) {
             task = (*task).next;
         }
         free_scope_tasks(&mut scope);
+        if let Some(open) = scope.turn_scopes.as_ref() {
+            open.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 

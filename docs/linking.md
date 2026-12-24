@@ -1,8 +1,9 @@
 # Linking Hew programs
 
 `hew build` produces a native executable from Hew source in two steps. The
-compiler, which embeds LLVM, turns the program into an object file. The
-system C compiler driver (`clang` or `cc`) then links that object with the
+compiler, which embeds LLVM, turns the program into an object file, or into
+several for a large program, which it compiles in parallel. The system C
+compiler driver (`clang` or `cc`) then links those objects with the
 Hew runtime and the platform's C library. This page covers what each step
 needs on your machine, the two ways the runtime can be linked, and how
 dynamically linked programs find their runtime.

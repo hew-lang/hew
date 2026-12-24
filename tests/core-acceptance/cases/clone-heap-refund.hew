@@ -1,0 +1,117 @@
+// An actor with a heap limit pays once for what a Clone builds and gets every
+// byte back, however many copies it makes or gives up.
+
+type Tag {
+    text: string;
+    count: i64;
+    made: Vec<string>;
+    refuse: i64;
+}
+
+impl Clone for Tag {
+    fn clone(self) -> Tag {
+        let fresh = ["y".repeat(300), "z".repeat(300)];
+        let count = self.count + 2;
+        if self.refuse == count {
+            panic("copy refused");
+        }
+        Tag { text: f"{self.text}'", count: count, made: fresh, refuse: self.refuse }
+    }
+}
+
+type Leaf {
+    pad: string;
+}
+
+impl Clone for Leaf {
+    fn clone(self) -> Leaf {
+        Leaf { pad: f"{self.pad}." }
+    }
+}
+
+// Copies of one node's parts may fail while those of another kind never do.
+indirect enum Tree {
+    Branch(Tag, Side, Tree);
+    End(Leaf);
+}
+
+indirect enum Side {
+    More(Leaf, Side);
+    Done;
+}
+
+fn tag(refuse: i64) -> Tag {
+    Tag { text: "t", count: 0, made: [], refuse: refuse }
+}
+
+fn tree(depth: i64, refuse_at: i64) -> Tree {
+    var out: Tree = .End(Leaf { pad: "end" });
+    for n in 0..depth {
+        let refuse = if n == refuse_at { 2 } else { -1 };
+        out = .Branch(tag(refuse), .More(Leaf { pad: "s" }, .More(Leaf { pad: "u" }, .Done)), out);
+    }
+    out
+}
+
+fn weigh(t: Tree) -> i64 {
+    var total = 0;
+    var rest = t;
+    loop {
+        match rest {
+            .Branch(tag, side, next) => {
+                total += tag.count * 100 + tag.text.len();
+                match side {
+                    .More(leaf, _) => {
+                        total += leaf.pad.len();
+                    }
+                    .Done => {}
+                }
+                rest = next;
+            }
+            .End(leaf) => {
+                return total + leaf.pad.len();
+            }
+        }
+    }
+}
+
+fn round(refuse_at: i64) -> i64 {
+    let one = tree(6, refuse_at);
+    let copied = scope {
+        weigh(one.clone())
+    } handle failure { -1 };
+    var table: HashMap<string, Tag> = HashMap.new();
+    let source = tag(if refuse_at < 0 { -1 } else { 2 });
+    let inserted = scope {
+        table.insert("a", source);
+        table.insert("a", source);
+        table.len()
+    } handle failure { table.len() - 10 };
+    copied + inserted + source.text.len()
+}
+
+fn many(refuse_at: i64) -> i64 {
+    var last = 0;
+    for _ in 0..200 {
+        last = round(refuse_at);
+    }
+    last
+}
+
+#[max_heap(12000)]
+actor Limited {
+    receive fn run(refuse_at: i64) -> i64 {
+        many(refuse_at)
+    }
+}
+
+fn main() {
+    println(f"free {many(-1)} {many(0)} {many(3)} {many(5)}");
+    let limited = spawn Limited;
+    for at in [-1, 0, 3, 5, -1] {
+        match limited.run(at) {
+            .Ok(n) => println(f"limited {n}"),
+            .Err(e) => println(f"limited {e}"),
+        }
+    }
+}

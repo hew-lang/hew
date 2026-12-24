@@ -175,10 +175,7 @@ impl Checker {
         {
             return;
         }
-        if self
-            .registry
-            .implements_marker(left_resolved, MarkerTrait::PartialOrd)
-        {
+        if self.type_has_marker(left_resolved, MarkerTrait::PartialOrd) {
             return;
         }
         let span = left_span.start..right_span.end;

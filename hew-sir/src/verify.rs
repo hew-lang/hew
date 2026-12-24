@@ -2068,6 +2068,7 @@ fn verify_callable_table<'a>(
             if actor_declarations.insert((
                 &actor.declaration,
                 &actor.handle_ty,
+                &actor.lambda_args,
                 &actor.interceptor_chain,
             )) {
                 Ok(())

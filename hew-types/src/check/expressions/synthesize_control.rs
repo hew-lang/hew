@@ -299,9 +299,7 @@ impl Checker {
                         if let Ty::Closure { captures, .. } = &lambda_ty {
                             let mut seen = HashSet::new();
                             for capture in captures {
-                                if !self.registry.implements_marker(capture, MarkerTrait::Send)
-                                    && seen.insert(capture.clone())
-                                {
+                                if !self.type_is_send(capture) && seen.insert(capture.clone()) {
                                     non_send_captures.push(capture.clone());
                                 }
                             }
@@ -387,10 +385,7 @@ impl Checker {
                             }
                         }
                         // Validate: ask-shaped reply must be Send (crosses actor boundary).
-                        if !self
-                            .registry
-                            .implements_marker(&resolved, MarkerTrait::Send)
-                        {
+                        if !self.type_is_send(&resolved) {
                             self.report_non_send(
                                 &resolved,
                                 span,
@@ -406,9 +401,7 @@ impl Checker {
                     Ty::Unit
                 };
                 // Msg type must also be Send (it crosses the actor boundary on call).
-                if !matches!(msg_ty, Ty::Unit | Ty::Var(_))
-                    && !self.registry.implements_marker(&msg_ty, MarkerTrait::Send)
-                {
+                if !matches!(msg_ty, Ty::Unit | Ty::Var(_)) && !self.type_is_send(&msg_ty) {
                     self.report_non_send(
                         &msg_ty,
                         span,

@@ -1,0 +1,10 @@
+[[case]]
+id = "generic-marker-bounds"
+intent = "`Copy`, `PartialOrd` and `Send` bounds on a type parameter admit `Rc` reads, tuple ordering and a captured stream."
+source = "cases/generic-marker-bounds.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "4\ntrue\nfalse\nclosed\n"
+exit = 0

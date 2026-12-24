@@ -1,4 +1,5 @@
-//! A seeded schedule can run the clock ahead of ready work, up to its `lag`.
+//! A seeded schedule can run the clock ahead of ready work, up to its `lag`, for
+//! the programs the compiler finds it can schedule.
 
 mod support;
 
@@ -67,4 +68,74 @@ fn a_seed_replays_a_deadline_that_passed_before_its_request_dispatched() {
         assert!(lagging.iter().any(|output| output == ANSWERED));
         assert_eq!(lagging, outcomes(10), "a seed names one run");
     }
+}
+
+#[test]
+fn a_wasi_program_replays_the_same_lagging_seeds() {
+    support::require_wasi_runner();
+    let directory = tempdir();
+    let input = directory.path().join("lag.hew");
+    std::fs::write(&input, PROGRAM).unwrap();
+    let module = directory.path().join("lag.wasm");
+    let mut build = Command::new(hew_binary());
+    build
+        .arg("build")
+        .arg(&input)
+        .args(["--target", "wasm32-wasi", "-o"])
+        .arg(&module);
+    let output = run_bounded_command(build, "build for WASI");
+    assert!(output.status.success(), "{}", describe_output(&output));
+
+    let outcomes = |lag_ms: u64| {
+        (1..=16)
+            .map(|seed| {
+                let mut run = support::wasmtime::run_command().unwrap();
+                run.arg("--env")
+                    .arg(format!(
+                        "HEW_DETERMINISTIC=schedule=random,seed={seed},lag={lag_ms}"
+                    ))
+                    .arg(&module);
+                let output = run_bounded_command(run, format!("run seed {seed} lag {lag_ms}"));
+                assert!(output.status.success(), "{}", describe_output(&output));
+                String::from_utf8(output.stdout).unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(outcomes(9).iter().all(|output| output == ANSWERED));
+    let lagging = outcomes(10);
+    assert!(lagging.iter().any(|output| output == WITHDRAWN));
+    assert_eq!(lagging, outcomes(10), "a seed names one run");
+}
+
+#[test]
+fn the_compiler_tool_refuses_a_program_no_seed_can_schedule() {
+    require_codegen();
+    let directory = tempdir();
+    let compile = |source: &str, flags: &[&str]| {
+        let input = directory.path().join("program.hew");
+        std::fs::write(&input, source).unwrap();
+        let mut compile = Command::new(hew_binary());
+        compile
+            .args(["tool", "compile", "--emit-dir"])
+            .arg(directory.path().join("out"))
+            .args(flags)
+            .arg(&input);
+        run_bounded_command(compile, "compile a program for the driver")
+    };
+    let reads_input =
+        "import std.io;\nfn main() { println(io.read_line().expect(\"in\") ?? \"\"); }\n";
+    assert!(compile(PROGRAM, &["--deterministic"]).status.success());
+    assert!(compile(reads_input, &[]).status.success());
+    let refused = compile(reads_input, &["--deterministic"]);
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "{}",
+        describe_output(&refused)
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("E_DETERMINISTIC_HOST_OPERATION"),
+        "{}",
+        describe_output(&refused)
+    );
 }

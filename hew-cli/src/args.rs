@@ -198,9 +198,31 @@ pub struct CompileArgs {
     /// `2` (the `default<O2>` release pipeline — inlining, SROA, GVN, loop opts).
     #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "0", value_name = "LEVEL")]
     pub opt_level: String,
+    /// Refuse a program that reaches host operations the deterministic driver
+    /// cannot schedule, as `hew run --deterministic` does.
+    #[arg(long)]
+    pub deterministic: bool,
     /// Diagnostic output format: `text` (default) or `json`.
     #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
     pub format: OutputFormat,
+}
+
+impl CompileArgs {
+    pub fn to_compile_options(&self) -> crate::compile::CompileOptions {
+        crate::compile::CompileOptions {
+            host_admission: process_entry_admission(self.deterministic),
+            ..Default::default()
+        }
+    }
+}
+
+/// What a program that starts at `main` may reach.
+fn process_entry_admission(deterministic: bool) -> hew_compile::HostAdmission {
+    if deterministic {
+        hew_compile::HostAdmission::ProcessEntry
+    } else {
+        hew_compile::HostAdmission::Off
+    }
 }
 
 /// `hew version` / `hew --version`.
@@ -569,11 +591,7 @@ impl RunArgs {
     pub fn to_compile_options(&self) -> crate::compile::CompileOptions {
         crate::compile::CompileOptions {
             target: self.target.clone(),
-            host_admission: if self.deterministic_env().is_some() {
-                hew_compile::HostAdmission::ProcessEntry
-            } else {
-                hew_compile::HostAdmission::Off
-            },
+            host_admission: process_entry_admission(self.deterministic_env().is_some()),
             link: self.linking.options(),
             node_support: self.linking.node_support,
             opt_level: hew_codegen_rs::OptLevel::from_cli_str(&self.opt_level),

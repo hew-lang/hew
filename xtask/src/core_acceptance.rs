@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use hew_testutil::schedule;
 use serde::Deserialize;
 
 use crate::command::{requests, run_command, CommandResult};
@@ -82,7 +83,7 @@ enum Engine {
 }
 
 const WORKERS_VARIABLE: &str = "HEW_WORKERS";
-const DETERMINISTIC_VARIABLE: &str = "HEW_DETERMINISTIC";
+const DETERMINISTIC_VARIABLE: &str = schedule::DETERMINISTIC_ENV;
 
 /// One native execution of a case: the scheduler it runs under.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +139,107 @@ impl Case {
             });
         }
         rows
+    }
+}
+
+/// What the runs of one repeat have in common.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Plan {
+    /// Every run takes the declared row.
+    Row(Row),
+    /// Run `n` takes the schedule of seed `first + n - 1`.
+    Seeds { first: u64, clock: schedule::Clock },
+}
+
+impl Plan {
+    /// How many of `repeat` runs can differ. A declared schedule gives the same
+    /// run every time.
+    fn runs(&self, repeat: usize) -> usize {
+        match self {
+            Self::Row(row) if row.driver => 1,
+            _ => repeat,
+        }
+    }
+
+    /// The row and the seed, when one drives it, of the `run`th run (from 1).
+    fn run(&self, run: usize) -> (Row, Option<u64>) {
+        match self {
+            Self::Row(row) => (row.clone(), None),
+            Self::Seeds { first, clock } => {
+                let seed = first.wrapping_add(run as u64 - 1);
+                let row = Row {
+                    driver: true,
+                    workers: None,
+                    schedule: Some(schedule::seeded(seed, *clock)),
+                };
+                (row, Some(seed))
+            }
+        }
+    }
+}
+
+impl Case {
+    /// The rows as declared, or their stand-ins under the seeds from `seed`.
+    ///
+    /// The threads rows share one stand-in, because a worker count means
+    /// nothing to a schedule, and its clock may lag as a host's does. A driver
+    /// row on the default schedule keeps its exact clock; one that names a
+    /// schedule expects that schedule's output, so it stays as declared. So do
+    /// the rows of a case that names only `threads`: it needs worker threads or
+    /// the host clock. `needs_host` says the compiler found host operations the
+    /// driver cannot schedule, which keeps the threads rows too.
+    fn plans(&self, seed: Option<u64>, needs_host: bool) -> Vec<Plan> {
+        let needs_threads = needs_host
+            || !self.engines.is_empty()
+                && !self
+                    .engines
+                    .iter()
+                    .any(|engine| matches!(engine, Engine::Driver | Engine::Wasi));
+        let mut plans = Vec::new();
+        for row in self.rows() {
+            let clock = match &row.schedule {
+                None if !needs_threads => Some(schedule::Clock::Lagging),
+                Some(schedule) if schedule.is_empty() => Some(schedule::Clock::Exact),
+                _ => None,
+            };
+            let plan = match (seed, clock) {
+                (Some(first), Some(clock)) => Plan::Seeds { first, clock },
+                _ => Plan::Row(row),
+            };
+            if !plans.contains(&plan) {
+                plans.push(plan);
+            }
+        }
+        plans
+    }
+}
+
+/// What compiling a case gave.
+enum Compiled {
+    Binary(PathBuf),
+    /// The program reaches, or may reach, host operations the driver cannot
+    /// schedule.
+    NeedsHost,
+    /// The log says why.
+    Failed,
+}
+
+/// How one execution of a compiled case ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Passed,
+    Failed,
+    /// The runner's own hang guard ended the program.
+    TimedOut,
+}
+
+impl Outcome {
+    fn of(passed: bool) -> Self {
+        if passed {
+            Self::Passed
+        } else {
+            Self::Failed
+        }
     }
 }
 
@@ -286,8 +388,11 @@ struct Options {
     list: bool,
     /// Keep only cases whose id contains one of these; empty keeps all.
     matching: Vec<String>,
-    /// Execute each run row this many times per profile, compiling once.
+    /// Execute each run case this many times per profile, compiling once.
     repeat: usize,
+    /// The first seed of the schedules explored, or none for the rows as
+    /// declared.
+    seed: Option<u64>,
     /// Optimization profiles each run case compiles at.
     profiles: Vec<Profile>,
 }
@@ -375,7 +480,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         selected = partition_cases(selected, partition);
     }
     if options.list {
-        list_rows(&selected, options.repeat, &options.profiles);
+        list_rows(&selected, &options);
         return Ok(());
     }
     let fingerprint = compiler_fingerprint(&options.hew_bin)?;
@@ -401,6 +506,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         options.jobs,
         options.repeat,
     );
+    print_schedules(&selected, &options);
 
     let runner = Runner {
         options: &options,
@@ -418,22 +524,47 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     report(&verdicts, &ratchet)
 }
 
+/// Say which schedules the run explores and which rows no seed drives.
+fn print_schedules(selected: &[&Case], options: &Options) {
+    if let Some(seed) = options.seed {
+        println!(
+            "core-acceptance schedules: seeds {seed:#x}..={:#x} on the deterministic driver; \
+             threads cases let the clock run up to {} ms ahead of ready work",
+            seed.wrapping_add(options.repeat as u64 - 1),
+            schedule::HOST_LAG_MS,
+        );
+        for case in selected {
+            if case.kind != CaseKind::Run {
+                continue;
+            }
+            for plan in case.plans(options.seed, false) {
+                if let Plan::Row(row) = plan {
+                    println!("UNSEEDED {} {}", case.id, row.label());
+                }
+            }
+        }
+    } else if options.repeat > 1 {
+        println!("core-acceptance schedules: no seed applies; rows repeat as declared");
+    }
+}
+
 /// Print one line per execution the selection would make, then the counts:
 /// a run case executes each of its rows at each selected profile (O0 and O2
 /// unless `--opt-level` narrows them), and a check case runs once.
-fn list_rows(selected: &[&Case], repeat: usize, profiles: &[Profile]) {
+fn list_rows(selected: &[&Case], options: &Options) {
     let mut executions = 0;
     for case in selected {
         if case.kind == CaseKind::Run {
-            for row in case.rows() {
-                for &profile in profiles {
+            for plan in case.plans(options.seed, false) {
+                let (row, _) = plan.run(1);
+                for &profile in &options.profiles {
                     println!(
                         "ROW {} profile={} {}",
                         case.id,
                         profile.label(),
                         row.label()
                     );
-                    executions += repeat;
+                    executions += plan.runs(options.repeat);
                 }
             }
         } else {
@@ -622,6 +753,7 @@ fn parse_options(args: &[String]) -> Result<Options> {
     let mut list = false;
     let mut matching = Vec::new();
     let mut repeat = 1;
+    let mut seed = None;
     let mut profiles = Vec::new();
     let mut index = 0;
 
@@ -647,16 +779,11 @@ fn parse_options(args: &[String]) -> Result<Options> {
             }
             "--jobs" => jobs = Some(positive_value(args, &mut index, "--jobs")?),
             "--timeout-seconds" => {
-                let value = required_value(args, &mut index, "--timeout-seconds")?;
-                timeout_seconds = Some(value.parse().map_err(|_| {
-                    format!("--timeout-seconds must be a positive integer, got {value:?}")
-                })?);
+                timeout_seconds = Some(positive_value(args, &mut index, "--timeout-seconds")?);
             }
             "--compile-timeout-seconds" => {
-                let value = required_value(args, &mut index, "--compile-timeout-seconds")?;
-                compile_timeout_seconds = value.parse().map_err(|_| {
-                    format!("--compile-timeout-seconds must be a positive integer, got {value:?}")
-                })?;
+                compile_timeout_seconds =
+                    positive_value(args, &mut index, "--compile-timeout-seconds")?;
             }
             "--partition" => {
                 let value = required_value(args, &mut index, "--partition")?;
@@ -667,6 +794,12 @@ fn parse_options(args: &[String]) -> Result<Options> {
                 matching.push(required_value(args, &mut index, "--match")?.to_string());
             }
             "--repeat" => repeat = positive_value(args, &mut index, "--repeat")?,
+            "--seed" => {
+                let value = required_value(args, &mut index, "--seed")?;
+                seed = Some(schedule::parse_seed(value).ok_or_else(|| {
+                    format!("--seed must be a decimal or 0x hexadecimal integer, got {value:?}")
+                })?);
+            }
             "--opt-level" => {
                 profiles.push(Profile::parse(required_value(
                     args,
@@ -690,13 +823,12 @@ fn parse_options(args: &[String]) -> Result<Options> {
             "unknown core-acceptance suite {suite:?}; expected acceptance or safety"
         ));
     }
-    if timeout_seconds == Some(0) {
-        return Err("--timeout-seconds must be positive".to_string());
-    }
-    if compile_timeout_seconds == 0 {
-        return Err("--compile-timeout-seconds must be positive".to_string());
-    }
     let jobs = jobs.unwrap_or_else(|| default_suite_jobs(&suite));
+    // Repeating the safety suite looks for unsynchronized memory accesses
+    // between worker threads, which a single-thread schedule cannot reach.
+    if repeat > 1 && suite == "acceptance" {
+        seed = seed.or(Some(1));
+    }
     Ok(Options {
         suite,
         cases,
@@ -709,17 +841,22 @@ fn parse_options(args: &[String]) -> Result<Options> {
         list,
         matching,
         repeat,
+        seed,
         profiles: Profile::selected(&profiles),
     })
 }
 
 /// The value after `flag`, which must be a positive integer.
-fn positive_value(args: &[String], index: &mut usize, flag: &str) -> Result<usize> {
+fn positive_value<T: std::str::FromStr + Default + PartialEq>(
+    args: &[String],
+    index: &mut usize,
+    flag: &str,
+) -> Result<T> {
     let value = required_value(args, index, flag)?;
     value
         .parse()
         .ok()
-        .filter(|count| *count > 0)
+        .filter(|count| *count != T::default())
         .ok_or_else(|| format!("{flag} must be a positive integer, got {value:?}"))
 }
 
@@ -770,6 +907,9 @@ const MAX_SAFETY_DEFAULT_JOBS: usize = 8;
 /// Failed runs of one row a `--repeat` run details before it only counts.
 const MAX_DETAILED_REPEAT_FAILURES: usize = 3;
 
+/// Runs of one row a `--repeat` run ends at the deadline before it gives up.
+const MAX_REPEAT_TIMEOUTS: usize = 3;
+
 /// Safety runs sanitizer-instrumented binaries, and each case has its own
 /// isolated temp directory; cap concurrency at 8 to keep memory pressure
 /// bounded while avoiding serial ~1.8h bottlenecks.
@@ -813,7 +953,8 @@ fn usage() -> String {
         "  --partition K/N                       run only shard K of N (0-based, stable by id)",
         "  --list                                print the selected executions and their count, run nothing",
         "  --match TEXT                          keep only cases whose id contains TEXT (repeatable)",
-        "  --repeat N                            execute each run row N times per profile, compiling once",
+        "  --repeat N                            run each case under N seeded schedules, compiling once; safety repeats its worker-thread rows",
+        "  --seed S                              run each case under the schedule of seed S, or of N seeds from S with --repeat N",
         "  --opt-level 0|2                       compile run cases only at this level (repeatable; default: 0 and 2)",
     ]
     .join("\n")
@@ -1323,76 +1464,122 @@ impl Runner<'_> {
     fn run_profile(&self, case: &Case, profile: Profile, log: &mut String) -> bool {
         let source = case_source(self.root, case);
         let emit_dir = self.run_dir.join(&case.id).join(profile.label());
-        let Some(binary) = self.compile(case, profile, &source, &emit_dir, log) else {
+        // Only a stand-in for worker threads puts a program on the driver that
+        // its case never ran there.
+        let stands_in = case.plans(self.options.seed, false) != case.plans(self.options.seed, true);
+        let (binary, needs_host) =
+            match self.compile(case, profile, &source, &emit_dir, stands_in, log) {
+                Compiled::NeedsHost => (
+                    self.compile(case, profile, &source, &emit_dir, false, log),
+                    true,
+                ),
+                compiled => (compiled, false),
+            };
+        let Compiled::Binary(binary) = binary else {
             return false;
         };
+        let plans = case.plans(self.options.seed, needs_host);
+        if needs_host {
+            for plan in &plans {
+                if let Plan::Row(row @ Row { driver: false, .. }) = plan {
+                    let _ = writeln!(
+                        log,
+                        "UNSEEDED {} {} may reach host operations",
+                        case.id,
+                        row.label()
+                    );
+                }
+            }
+        }
         let mut passed = true;
-        for row in case.rows().iter().enumerate() {
-            passed &= self.execute_repeated(case, profile, &binary, row, log);
+        for plan in plans.iter().enumerate() {
+            passed &= self.execute_repeated(case, profile, &binary, plan, log);
         }
         passed
     }
 
-    /// Execute one row `--repeat` times and pass only if every run passes.
+    /// Execute one plan `--repeat` times and pass only if every run passes.
     fn execute_repeated(
         &self,
         case: &Case,
         profile: Profile,
         binary: &Path,
-        (index, row): (usize, &Row),
+        (index, plan): (usize, &Plan),
         log: &mut String,
     ) -> bool {
-        let repeat = self.options.repeat;
-        let mut failures = 0;
+        let repeat = plan.runs(self.options.repeat);
+        let mut done = 0;
+        let mut failed = 0;
+        let mut timed_out = 0;
+        let mut detailed = 0;
         for run in 1..=repeat {
+            // Each run that never ends costs the whole deadline, and the first
+            // few already say so.
+            if timed_out == MAX_REPEAT_TIMEOUTS {
+                break;
+            }
+            done = run;
+            let (row, seed) = plan.run(run);
             let label = if repeat == 1 {
                 row.label()
             } else {
                 format!("{} run={run}/{repeat}", row.label())
             };
             let mut detail = String::new();
-            if !self.execute(case, profile, binary, (index, row), &label, &mut detail) {
-                failures += 1;
-                // A failure that recurs on every run would otherwise
-                // bury the report: detail the first few, count the rest.
-                if failures <= MAX_DETAILED_REPEAT_FAILURES {
-                    log.push_str(&detail);
+            match self.execute(case, profile, binary, (index, &row), &label, &mut detail) {
+                Outcome::Passed if repeat > 1 => continue,
+                Outcome::Passed => {}
+                Outcome::Failed => failed += 1,
+                Outcome::TimedOut => timed_out += 1,
+            }
+            // A failure that recurs on every run would otherwise
+            // bury the report: detail the first few, count the rest.
+            if detailed < MAX_DETAILED_REPEAT_FAILURES {
+                detailed += 1;
+                log.push_str(&detail);
+                if let Some(seed) = seed.filter(|_| failed + timed_out > 0) {
+                    let _ = writeln!(
+                        log,
+                        "REPLAY cargo xtask core-acceptance --suite {} --hew-bin {} --case {} --opt-level {} --seed {seed:#x}",
+                        self.options.suite,
+                        self.options.hew_bin.display(),
+                        case.id,
+                        profile.cli_level(),
+                    );
                 }
             }
         }
-        if repeat > 1 && failures > 0 {
+        if repeat > 1 && failed + timed_out > 0 {
+            let engine = match plan {
+                Plan::Row(row) => row.label(),
+                Plan::Seeds { first, clock } => {
+                    format!(
+                        "engine=driver seeds from {first:#x}, clock {}",
+                        clock.label()
+                    )
+                }
+            };
             let _ = writeln!(
                 log,
-                "STRESS {} profile={} {} failed={failures}/{repeat}",
+                "STRESS {} profile={} {engine} failed={failed}/{done} timed-out={timed_out}/{done} runs={done}/{repeat}",
                 case.id,
                 profile.label(),
-                row.label()
             );
         }
-        failures == 0
+        failed + timed_out == 0
     }
 
     fn timeout(&self, case: &Case) -> Duration {
         Duration::from_secs(self.options.timeout_seconds.unwrap_or(case.timeout_seconds))
     }
 
-    fn compile(
+    fn compile_command(
         &self,
-        case: &Case,
         profile: Profile,
         source: &Path,
         emit_dir: &Path,
-        log: &mut String,
-    ) -> Option<PathBuf> {
-        if let Err(err) = fs::create_dir_all(emit_dir) {
-            let _ = writeln!(
-                log,
-                "FAIL {} profile={} class=environment-failure detail=create emit directory: {err}",
-                case.id,
-                profile.label()
-            );
-            return None;
-        }
+        deterministic: bool,
+    ) -> Command {
         let mut command = Command::new(&self.options.hew_bin);
         command
             .args(["tool", "compile"])
@@ -1402,12 +1589,37 @@ impl Runner<'_> {
             .arg(profile.cli_level())
             .arg(source)
             .current_dir(self.root);
+        if deterministic {
+            command.arg("--deterministic");
+        }
         if self.instrumentation_request == "address" {
             command.arg("--emit-llvm").env("HEW_SANITIZE_ADDRESS", "1");
             configure_safety_environment(&mut command);
         } else {
             command.env_remove("HEW_SANITIZE_ADDRESS");
         }
+        command
+    }
+
+    fn compile(
+        &self,
+        case: &Case,
+        profile: Profile,
+        source: &Path,
+        emit_dir: &Path,
+        deterministic: bool,
+        log: &mut String,
+    ) -> Compiled {
+        if let Err(err) = fs::create_dir_all(emit_dir) {
+            let _ = writeln!(
+                log,
+                "FAIL {} profile={} class=environment-failure detail=create emit directory: {err}",
+                case.id,
+                profile.label()
+            );
+            return Compiled::Failed;
+        }
+        let mut command = self.compile_command(profile, source, emit_dir, deterministic);
         // Compilation includes LLVM optimization and linking under concurrent
         // runner load; a fixture's execution deadline does not bound that work.
         let timeout = Duration::from_secs(self.options.compile_timeout_seconds);
@@ -1420,7 +1632,7 @@ impl Runner<'_> {
                     case.id,
                     profile.label()
                 );
-                return None;
+                return Compiled::Failed;
             }
         };
         match result {
@@ -1434,13 +1646,16 @@ impl Runner<'_> {
                     summarise(&stdout),
                     summarise(&stderr)
                 );
-                None
+                Compiled::Failed
             }
             CommandResult::Completed {
                 status,
                 stdout,
                 stderr,
             } if !status.success() => {
+                if deterministic && schedule::refused(&stderr) {
+                    return Compiled::NeedsHost;
+                }
                 let class = if status.code().is_some() {
                     "source-diagnostic"
                 } else {
@@ -1456,7 +1671,7 @@ impl Runner<'_> {
                     summarise(&stdout),
                     summarise(&stderr)
                 );
-                None
+                Compiled::Failed
             }
             CommandResult::Completed { .. } => {
                 let binary = executable_path(emit_dir, source);
@@ -1469,11 +1684,11 @@ impl Runner<'_> {
                             case.id,
                             profile.label()
                         );
-                        return None;
+                        return Compiled::Failed;
                     }
                 }
                 if binary.is_file() {
-                    Some(binary)
+                    Compiled::Binary(binary)
                 } else {
                     let _ = writeln!(
                         log,
@@ -1482,7 +1697,7 @@ impl Runner<'_> {
                         profile.label(),
                         binary.display()
                     );
-                    None
+                    Compiled::Failed
                 }
             }
         }
@@ -1538,7 +1753,7 @@ impl Runner<'_> {
         (index, row): (usize, &Row),
         row_label: &str,
         log: &mut String,
-    ) -> bool {
+    ) -> Outcome {
         let mut command = Command::new(binary);
         command.args(&case.argv);
         for (name, value) in &case.env {
@@ -1559,7 +1774,7 @@ impl Runner<'_> {
                     "FAIL {} profile={} class=environment-failure detail={err}",
                     case.id, profile_label
                 );
-                return false;
+                return Outcome::Failed;
             }
         };
         command.current_dir(working_dir);
@@ -1574,7 +1789,7 @@ impl Runner<'_> {
                     "FAIL {} profile={} class=environment-failure detail={err}",
                     case.id, profile_label
                 );
-                return false;
+                return Outcome::Failed;
             }
         };
         match executed {
@@ -1588,7 +1803,7 @@ impl Runner<'_> {
                     summarise(&stdout),
                     summarise(&stderr)
                 );
-                false
+                Outcome::TimedOut
             }
             CommandResult::Completed {
                 status,
@@ -1603,7 +1818,7 @@ impl Runner<'_> {
                     summarise(&stdout),
                     summarise(&stderr)
                 );
-                false
+                Outcome::Failed
             }
             CommandResult::Completed {
                 status,
@@ -1611,7 +1826,14 @@ impl Runner<'_> {
                 stderr,
             } => {
                 let actual_exit = status.code().expect("checked above");
-                self.report_run(case, &profile_label, actual_exit, &stdout, &stderr, log)
+                Outcome::of(self.report_run(
+                    case,
+                    &profile_label,
+                    actual_exit,
+                    &stdout,
+                    &stderr,
+                    log,
+                ))
             }
         }
     }
@@ -2093,6 +2315,7 @@ mod tests {
             list: false,
             matching: Vec::new(),
             repeat: 1,
+            seed: None,
             profiles: Profile::ALL.to_vec(),
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,
@@ -2167,6 +2390,7 @@ mod tests {
             list: false,
             matching: Vec::new(),
             repeat: 7,
+            seed: None,
             profiles: Profile::ALL.to_vec(),
             hew_bin: binary.clone(),
             timeout_seconds: None,
@@ -2179,8 +2403,13 @@ mod tests {
             instrumentation_request: "none",
         };
         let mut log = String::new();
-        let passed =
-            runner.execute_repeated(&case, Profile::O0, &binary, (0, &case.rows()[0]), &mut log);
+        let passed = runner.execute_repeated(
+            &case,
+            Profile::O0,
+            &binary,
+            (0, &case.plans(None, false)[0]),
+            &mut log,
+        );
         assert!(!passed);
         let failed_runs: Vec<&str> = log
             .lines()
@@ -2193,6 +2422,142 @@ mod tests {
         assert_eq!(failed_runs, ["run=3/7", "run=6/7"]);
         assert!(log.contains("failed=2/7"), "{log}");
         assert_eq!(fs::read_to_string(&counter).unwrap().lines().count(), 7);
+    }
+
+    /// Seed 3 fails, seeds 5 to 7 hang, every other seed passes.
+    #[cfg(unix)]
+    #[test]
+    fn a_seeded_repeat_names_the_seed_that_replays_a_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("ordered");
+        fs::write(
+            &binary,
+            "#!/bin/sh\n\
+             case \"$HEW_DETERMINISTIC,\" in\n\
+             *seed=0x3,*) exit 1 ;;\n\
+             *seed=0x[567],*) exec sleep 60 ;;\n\
+             esac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut case = manifest().cases.remove(0);
+        case.workers = vec![1, 4];
+        case.engines = vec![Engine::Threads, Engine::Driver];
+        let run = |timeout_seconds: u64, arguments: &[&str]| {
+            let arguments: Vec<String> = arguments.iter().map(ToString::to_string).collect();
+            let mut options = parse_options(&arguments).unwrap();
+            options.timeout_seconds = Some(timeout_seconds);
+            let runner = Runner {
+                options: &options,
+                root: directory.path(),
+                run_dir: directory.path(),
+                instrumentation_request: "none",
+            };
+            let plans = case.plans(options.seed, false);
+            assert_eq!(
+                plans.len(),
+                2,
+                "one plan for the threads rows, one for the driver"
+            );
+            let mut log = String::new();
+            let passed =
+                runner.execute_repeated(&case, Profile::O0, &binary, (0, &plans[0]), &mut log);
+            (passed, log)
+        };
+
+        let (passed, log) = run(30, &["--repeat", "4"]);
+        assert!(!passed);
+        assert!(log.contains("failed=1/4 timed-out=0/4"), "{log}");
+        let replay = log
+            .lines()
+            .find(|line| line.starts_with("REPLAY "))
+            .and_then(|line| line.rsplit_once("--seed "))
+            .map(|(_, seed)| seed)
+            .expect("the failure names its seed");
+        assert!(
+            !run(30, &["--seed", replay]).0,
+            "the seed replays the failure"
+        );
+        assert!(run(30, &["--seed", "2"]).0);
+
+        let (passed, log) = run(1, &["--repeat", "5", "--seed", "5"]);
+        assert!(!passed);
+        assert!(log.contains("failed=0/3 timed-out=3/3 runs=3/5"), "{log}");
+    }
+
+    /// The compiler refuses to schedule the program, which itself fails if it
+    /// is ever put on the driver.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_needs_its_host_repeats_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = manifest_root_with_source("cases/probe.hew");
+        let fake_hew = directory.path().join("fake-hew");
+        fs::write(
+            &fake_hew,
+            r#"#!/bin/sh
+for argument in "$@"; do
+    if [ "$argument" = "--deterministic" ]; then
+        echo 'probe.hew:1:1: error[E_DETERMINISTIC_HOST_OPERATION]: reads a socket' >&2
+        exit 1
+    fi
+done
+while [ "$#" -ge 2 ]; do
+    if [ "$1" = "--emit-dir" ]; then
+        printf '#!/bin/sh\n[ -z "${HEW_DETERMINISTIC+set}" ]\n' > "$2/probe" || exit 1
+        exec chmod +x "$2/probe"
+    fi
+    shift
+done
+exit 1
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&fake_hew, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut options = parse_options(&["--repeat".into(), "3".into()]).unwrap();
+        options.hew_bin = fake_hew;
+        let mut case = make_case(
+            CaseKind::Run,
+            Vec::new(),
+            &["acceptance"],
+            "cases/probe.hew",
+        );
+        case.expected.stdout = Some(String::new());
+        case.expected.exit = Some(0);
+        let runner = Runner {
+            options: &options,
+            root: directory.path(),
+            run_dir: directory.path(),
+            instrumentation_request: "none",
+        };
+        let mut log = String::new();
+        assert!(runner.run_profile(&case, Profile::O0, &mut log), "{log}");
+        assert!(log.contains("UNSEEDED"), "{log}");
+    }
+
+    #[test]
+    fn repeating_keeps_the_rows_no_seed_can_stand_in_for() {
+        let mut case = manifest().cases.remove(0);
+        case.engines = vec![Engine::Threads, Engine::Vm];
+        case.workers = vec![1, 4];
+        assert_eq!(case.plans(Some(1), false).len(), 2);
+        assert!(case.plans(Some(1), false).iter().all(|plan| {
+            let (row, seed) = plan.run(1);
+            !row.driver && seed.is_none()
+        }));
+        case.engines = Vec::new();
+        assert!(case
+            .plans(Some(1), true)
+            .iter()
+            .all(|plan| plan.run(1).1.is_none()));
+        case.engines = vec![Engine::Driver];
+        case.workers = Vec::new();
+        case.deterministic = Some("schedule=random,seed=7".to_string());
+        assert_eq!(case.plans(Some(1), false), case.plans(None, false));
+
+        let safety = ["--suite", "safety", "--repeat", "10"].map(str::to_string);
+        assert_eq!(parse_options(&safety).unwrap().seed, None);
     }
 
     #[cfg(unix)]
@@ -2214,6 +2579,7 @@ mod tests {
             list: false,
             matching: Vec::new(),
             repeat: 1,
+            seed: None,
             profiles: Profile::ALL.to_vec(),
             hew_bin: binary.clone(),
             timeout_seconds: None,
@@ -2244,7 +2610,7 @@ mod tests {
                     &case.rows()[0].label(),
                     &mut String::new()
                 ),
-                accepted
+                Outcome::of(accepted)
             );
         }
     }
@@ -2862,6 +3228,7 @@ exit 1
             list: false,
             matching: Vec::new(),
             repeat: 1,
+            seed: None,
             profiles: Profile::ALL.to_vec(),
             hew_bin: fake_hew,
             timeout_seconds: None,
@@ -2948,6 +3315,7 @@ exit 1
             list: false,
             matching: Vec::new(),
             repeat: 1,
+            seed: None,
             profiles: Profile::ALL.to_vec(),
             hew_bin: fake_hew,
             timeout_seconds: None,
@@ -3125,6 +3493,7 @@ exit 1
             list: false,
             matching: Vec::new(),
             repeat: 1,
+            seed: None,
             profiles: Profile::ALL.to_vec(),
             hew_bin: directory.path().join("hew"),
             timeout_seconds: None,

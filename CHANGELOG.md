@@ -92,6 +92,8 @@
   still being made. The limit used to see only the size of the original.
 - Decoding a set or map moves each decoded key and value into it instead of
   copying the key and releasing the original.
+- `Rc.new(point.x)` and `rc.set(point.x)` compile when `point` holds only
+  plain data. They used to fail with an internal compiler error.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
 - Renaming a method, field, type or enum in the editor no longer changes only

@@ -238,6 +238,8 @@ interface FrameContext {
   pollSuppression?: number;
   /** Ready continuations inside one non-suspending Clone call. */
   copySteps?: Array<() => void>;
+  /** The activation whose copy this Clone call makes. */
+  copiedFor?: Activation;
   /// Constructs a replacement for a child whose supervisor already runs.
   restart?: boolean;
   /// The exact initial member whose evaluated keys this constructor saves.
@@ -4427,6 +4429,7 @@ class ExecutorV1 {
       // Complete only this call's work before publishing the new owner.
       const steps: Array<() => void> = [];
       context.copySteps = steps;
+      context.copiedFor = caller;
       this.runFrame(this.current);
       while (steps.length) steps.shift()!();
     } finally {
@@ -5415,7 +5418,7 @@ class ExecutorV1 {
           this.takeEdge(act, term.resumes[0]!);
           return;
         }
-        if (act.context.pollSuppression) {
+        if (this.pollsSuppressed(act)) {
           this.takeEdge(act, term.resumes[0]!);
           return;
         }
@@ -5427,8 +5430,7 @@ class ExecutorV1 {
         }
         countdown.remaining = budget;
         this.scheduler.advanceSlice();
-        const fault =
-          act.context.pendingCancellation ?? this.scopeDeadline(act);
+        const fault = this.observedCancellation(act);
         if (fault && cancel) {
           act.fault = fault;
           this.takeEdge(act, cancel);
@@ -8258,6 +8260,32 @@ class ExecutorV1 {
         throw new Error("unhandled actor operation: " + String(exhaustive));
       }
     }
+  }
+
+  /// A Clone that a copy runs belongs to the function that makes the copy, so
+  /// its polls answer to that function's deferred regions and cancellation.
+  private pollsSuppressed(act: Activation): boolean {
+    for (
+      let frame: Activation | undefined = act;
+      frame;
+      frame = frame.context.copiedFor
+    ) {
+      if (frame.context.pollSuppression) return true;
+    }
+    return false;
+  }
+
+  private observedCancellation(act: Activation): Fault | undefined {
+    for (
+      let frame: Activation | undefined = act;
+      frame;
+      frame = frame.context.copiedFor
+    ) {
+      const fault =
+        frame.context.pendingCancellation ?? this.scopeDeadline(frame);
+      if (fault) return fault;
+    }
+    return undefined;
   }
 
   private scopeDeadline(act: Activation, expected?: Fault): Fault | undefined {

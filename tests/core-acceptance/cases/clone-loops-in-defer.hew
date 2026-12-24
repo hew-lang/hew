@@ -1,0 +1,34 @@
+// A deferred copy runs the value's own Clone to its end, loops included,
+// although the deadline that unwound its function has passed.
+
+type Part {
+    turns: i64;
+}
+
+impl Clone for Part {
+    fn clone(self) -> Part {
+        var turns = 0;
+        while turns != self.turns {
+            turns += 1;
+        }
+        Part { turns: turns }
+    }
+}
+
+// Has no loop of its own: only the Clone it runs sees the deadline.
+fn copy(parts: Vec<Part>) -> i64 {
+    defer {
+        let last = parts[1..2];
+        println(f"deferred {last.len()}");
+    }
+    let endless = parts[0..1];
+    println("unreachable");
+    endless.len()
+}
+
+fn main() {
+    let outcome = scope within 50ms {
+        copy([Part { turns: -1 }, Part { turns: 100000 }])
+    } handle failure { -1 };
+    println(outcome);
+}

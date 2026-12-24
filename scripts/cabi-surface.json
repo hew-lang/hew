@@ -18765,6 +18765,21 @@
         "wasm32-wasip1"
       ],
       "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_stackful_suppress( i32)",
+        "wasm32-wasip1": "fn hew_stackful_suppress( i32)"
+      },
+      "symbol": "hew_stackful_suppress"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",

@@ -297,6 +297,13 @@ pub unsafe extern "C" fn hew_stackful_publish(state: *mut HewCoroState) -> *mut 
     super::publish_invocation(state)
 }
 
+/// Enter (`1`) or leave (`-1`) a deferred region of an ordinary function,
+/// where generated code has no poll slot of its own to count it in.
+#[no_mangle]
+pub extern "C" fn hew_stackful_suppress(change: i32) {
+    super::suppress(change);
+}
+
 /// Enter an authored `close` that runs as an ordinary function: its polls
 /// and waits belong to a cleanup invocation with its own cancellation, as a
 /// resumable close's do, so a cancelled owner still finishes its cleanup.

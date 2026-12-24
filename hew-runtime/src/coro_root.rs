@@ -192,6 +192,11 @@ pub unsafe extern "C" fn hew_coro_run_hook(
 ) -> i32 {
     // SAFETY: the frame is destroyed before its state.
     let drive = |state| unsafe {
+        // The caller's deferred region covers the hook, which it cannot leave
+        // before the hook ends.
+        if crate::turn_poll::suppressed() {
+            crate::coro_state::hew_coro_safepoint_suppress(state);
+        }
         let mut frame = start(arguments, result_out, fault_out, state);
         loop {
             if let Some(status) = poll_root(&mut frame, state, true) {

@@ -27,8 +27,8 @@ mod wait;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use wait::WorkerInbox;
 pub use wait::{
-    hew_stackful_close_enter, hew_stackful_close_leave, hew_stackful_publish, hew_stackful_wait,
-    hew_stackful_wait_begin, hew_stackful_wait_end,
+    hew_stackful_close_enter, hew_stackful_close_leave, hew_stackful_publish,
+    hew_stackful_suppress, hew_stackful_wait, hew_stackful_wait_begin, hew_stackful_wait_end,
 };
 pub(crate) use wait::{next_ticket, take_wait_park, wake_waiting_turn, Deliver, WaitSignal};
 #[cfg(all(test, hew_stack_switch))]
@@ -81,6 +81,19 @@ pub(crate) fn published_invocation() -> *mut HewCoroState {
 pub(crate) fn publish_invocation(state: *mut HewCoroState) -> *mut HewCoroState {
     // SAFETY: this thread's own slot.
     unsafe { std::mem::replace(&mut (*slots()).state, state.cast()).cast() }
+}
+
+/// Count a deferred region that ordinary code on this thread enters or leaves.
+fn suppress(change: i32) {
+    // SAFETY: this thread's own slot.
+    let slots = unsafe { &mut *slots() };
+    slots.suppressed = slots.suppressed.wrapping_add_signed(change);
+}
+
+/// Whether ordinary code on this thread is inside a deferred region.
+pub(crate) fn suppressed() -> bool {
+    // SAFETY: this thread's own slot.
+    unsafe { (*slots()).suppressed != 0 }
 }
 
 /// Clear the poll state a turn left behind, between turns.

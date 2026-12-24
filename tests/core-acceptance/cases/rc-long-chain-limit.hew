@@ -1,0 +1,28 @@
+// Charging a chain of `Rc` cells to an actor's heap limit takes no stack for
+// each cell, and releasing the chain gives all of it back.
+
+type Node {
+    id: i64;
+    children: Vec<Rc<Node>>;
+}
+
+const LENGTH: i64 = 100000;
+
+#[max_heap(8000000)]
+actor Limited {
+    receive fn run(length: i64) -> i64 {
+        var node = Rc.new(Node { id: 0, children: [] });
+        for id in 1..length {
+            node = Rc.new(Node { id: id, children: [node] });
+        }
+        node.strong_count()
+    }
+}
+
+fn main() {
+    let limited = spawn Limited;
+    // Each round fits only once the one before it was given back.
+    for _ in 0..3 {
+        println(limited.run(LENGTH).expect("the chain fits"));
+    }
+}

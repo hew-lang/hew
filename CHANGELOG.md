@@ -169,6 +169,11 @@ schema` also says what each command writes, contacts and runs.
   another actor, no longer overflows the stack.
 - Sending a value nested very deeply through vectors, maps, sets, tuples or
   closures no longer overflows the stack, on its way to an actor or back.
+- A very long chain of `Rc` values no longer overflows the stack when it is
+  released, or when an actor with a heap limit builds it.
+- What a `close` drops is released before the `close` goes on, also when the
+  closed value is an element of a collection. A loop in such a `close` could
+  exceed the actor's heap limit with values it had already dropped.
 - Encoding a value nested more than 127 levels deep, such as a linked list of
   a million nodes, fails with `cannot encode: nesting exceeds the limit of
   127`. TOML also refuses more than 80 nested tables or arrays, as its parser

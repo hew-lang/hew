@@ -26,6 +26,10 @@ static TYPE_NAMES: PoisonSafe<Option<HashMap<usize, String>>> = PoisonSafe::new(
 /// since actor types share message ids.
 static HANDLER_NAMES: PoisonSafe<Option<HashMap<(usize, i32), String>>> = PoisonSafe::new(None);
 
+/// Actor id to supervisor type name. Every supervisor's own actor runs the
+/// same dispatch, so its type cannot be keyed by that.
+static SUPERVISOR_NAMES: PoisonSafe<Option<HashMap<u64, String>>> = PoisonSafe::new(None);
+
 /// Dispatch function addresses of `#[background]` actor types (HEW-SPEC-2026
 /// §5.9.1).
 static BACKGROUND_TYPES: PoisonSafe<Option<HashSet<usize>>> = PoisonSafe::new(None);
@@ -96,6 +100,40 @@ fn copy_type(dispatch: usize, copy: impl FnOnce(&str) -> String) -> Option<Strin
     })
 }
 
+/// Names a supervisor's own actor until it is dropped.
+#[derive(Debug)]
+pub(crate) struct SupervisorName(u64);
+
+impl SupervisorName {
+    pub(crate) fn register(actor_id: u64, name: String) -> Self {
+        SUPERVISOR_NAMES.access(|guard| {
+            guard
+                .get_or_insert_with(HashMap::new)
+                .insert(actor_id, name);
+        });
+        Self(actor_id)
+    }
+}
+
+impl Drop for SupervisorName {
+    fn drop(&mut self) {
+        SUPERVISOR_NAMES.access(|guard| {
+            if let Some(names) = guard.as_mut() {
+                names.remove(&self.0);
+            }
+        });
+    }
+}
+
+/// The type name of `actor`: its actor type, or its supervisor's.
+#[must_use]
+pub(crate) fn type_of(actor: &crate::actor::HewActor) -> Option<String> {
+    match actor.dispatch {
+        Some(dispatch) => registered_type(dispatch as usize),
+        None => SUPERVISOR_NAMES.access(|guard| guard.as_ref()?.get(&actor.id).cloned()),
+    }
+}
+
 /// Mark the actor type of a dispatch function address `#[background]`.
 pub(crate) fn register_background_addr(key: usize) {
     if key == 0 {
@@ -160,6 +198,11 @@ pub(crate) fn clear() {
         }
     });
     HANDLER_NAMES.access(|guard| {
+        if let Some(map) = guard.as_mut() {
+            map.clear();
+        }
+    });
+    SUPERVISOR_NAMES.access(|guard| {
         if let Some(map) = guard.as_mut() {
             map.clear();
         }

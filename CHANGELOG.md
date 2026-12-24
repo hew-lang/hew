@@ -8,6 +8,11 @@
   the deterministic scheduler cannot schedule, as `hew run --deterministic`
   does.
 
+- `hew observe` alone, inside a package, builds and starts the package, and
+  lists running programs to choose from where there are any. `-p NAME` starts a
+  workspace member. The header says whether the program was started or
+  attached, and `/` filters events and output.
+
 - `hew run` and `hew test` take `--opt-level 0` or `--opt-level 2`, and
   `hew test --format junit` records the level in each `<testsuite>`.
 

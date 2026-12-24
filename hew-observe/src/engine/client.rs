@@ -272,7 +272,7 @@ impl std::fmt::Display for ClientError {
             Self::Build { base_url, source } => {
                 write!(f, "http client build failed for {base_url}: {source}")
             }
-            Self::Connect(e) => write!(f, "connect failed: {e}"),
+            Self::Connect(e) => write!(f, "connect failed: {}", root_cause(e)),
             #[cfg(unix)]
             Self::Timeout(e) => write!(f, "timeout configure failed: {e}"),
             #[cfg(unix)]
@@ -282,6 +282,18 @@ impl std::fmt::Display for ClientError {
             Self::Parse(e) => write!(f, "parse failed: {e}"),
         }
     }
+}
+
+/// The innermost error: the client's own layers only repeat the address.
+fn root_cause(error: &io::Error) -> String {
+    let mut cause: &dyn std::error::Error = match error.get_ref() {
+        Some(inner) => inner,
+        None => return error.to_string(),
+    };
+    while let Some(source) = cause.source() {
+        cause = source;
+    }
+    cause.to_string()
 }
 
 impl From<serde_json::Error> for ClientError {
@@ -370,6 +382,12 @@ impl ProfilerClient {
         let base = if address.contains("://") {
             address.to_owned()
         } else {
+            let port = address.rsplit_once(':').map(|(_, port)| port);
+            if port.is_none_or(|port| port.parse::<u16>().is_err()) {
+                return Err(ClientError::Endpoint(format!(
+                    "`{address}` is not host:port or an HTTP URL"
+                )));
+            }
             format!("http://{address}")
         };
         let url =
@@ -1527,6 +1545,41 @@ mod tests {
     }
 
     // ── connect error ─────────────────────────────────────────────────────
+
+    #[test]
+    fn a_failed_connection_shows_its_innermost_cause() {
+        #[derive(Debug)]
+        struct Layer(io::Error);
+        impl std::fmt::Display for Layer {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("error sending request for url (http://localhost:1/)")
+            }
+        }
+        impl std::error::Error for Layer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let refused = io::Error::from(io::ErrorKind::ConnectionRefused);
+        let expected = format!("connect failed: {refused}");
+        let error = ClientError::Connect(io::Error::other(Layer(refused)));
+        assert_eq!(error.to_string(), expected);
+    }
+
+    #[test]
+    fn an_address_without_a_port_is_refused() {
+        for address in ["banana", "banana:", "[::1]"] {
+            let error = ProfilerClient::new_tcp(address).expect_err(address);
+            assert!(error.to_string().contains("host:port"), "{error}");
+        }
+        for address in [
+            "localhost:6060",
+            "[::1]:6060",
+            "https://profiler.example.com",
+        ] {
+            ProfilerClient::new_tcp(address).expect(address);
+        }
+    }
 
     #[test]
     fn connect_error_surfaces_in_last_error() {

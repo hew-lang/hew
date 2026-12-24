@@ -1760,12 +1760,165 @@ public struct CrashEntry: Codable, Sendable {
     }
 }
 
+public struct DurationBucket: Codable, Sendable {
+    public let upToNs: UInt64
+    public let count: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case upToNs = "up_to_ns"
+        case count
+    }
+
+    public init(
+        upToNs: UInt64 = 0,
+        count: UInt64 = 0
+    ) {
+        self.upToNs = upToNs
+        self.count = count
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        upToNs = try decodeUInt64Decimal(from: values, forKey: .upToNs)
+        count = try decodeUInt64Decimal(from: values, forKey: .count)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(String(upToNs), forKey: .upToNs)
+        try values.encode(String(count), forKey: .count)
+    }
+}
+
+public struct Durations: Codable, Sendable {
+    public let totalNs: UInt64
+    public let maxNs: UInt64
+    public let buckets: [DurationBucket]
+
+    enum CodingKeys: String, CodingKey {
+        case totalNs = "total_ns"
+        case maxNs = "max_ns"
+        case buckets
+    }
+
+    public init(
+        totalNs: UInt64 = 0,
+        maxNs: UInt64 = 0,
+        buckets: [DurationBucket] = []
+    ) {
+        self.totalNs = totalNs
+        self.maxNs = maxNs
+        self.buckets = buckets
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        totalNs = try decodeUInt64Decimal(from: values, forKey: .totalNs)
+        maxNs = try decodeUInt64Decimal(from: values, forKey: .maxNs)
+        buckets = try values.decode([DurationBucket].self, forKey: .buckets)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(String(totalNs), forKey: .totalNs)
+        try values.encode(String(maxNs), forKey: .maxNs)
+        try values.encode(buckets, forKey: .buckets)
+    }
+}
+
+public struct MessageEdge: Codable, Sendable {
+    public let fromKind: String
+    public let fromType: String?
+    public let toType: String
+    public let handler: String?
+    public let msgType: Int32
+    public let started: UInt64
+    public let handled: UInt64
+    public let failed: UInt64
+    public let queued: Durations
+    public let handling: Durations
+
+    enum CodingKeys: String, CodingKey {
+        case fromKind = "from_kind"
+        case fromType = "from_type"
+        case toType = "to_type"
+        case handler
+        case msgType = "msg_type"
+        case started
+        case handled
+        case failed
+        case queued
+        case handling
+    }
+
+    public init(
+        fromKind: String = "",
+        fromType: String? = nil,
+        toType: String = "",
+        handler: String? = nil,
+        msgType: Int32 = 0,
+        started: UInt64 = 0,
+        handled: UInt64 = 0,
+        failed: UInt64 = 0,
+        queued: Durations = Durations(),
+        handling: Durations = Durations()
+    ) {
+        self.fromKind = fromKind
+        self.fromType = fromType
+        self.toType = toType
+        self.handler = handler
+        self.msgType = msgType
+        self.started = started
+        self.handled = handled
+        self.failed = failed
+        self.queued = queued
+        self.handling = handling
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        fromKind = try values.decode(String.self, forKey: .fromKind)
+        if values.contains(.fromType) {
+            fromType = try values.decode(String?.self, forKey: .fromType)
+        } else {
+            fromType = nil
+        }
+        toType = try values.decode(String.self, forKey: .toType)
+        if values.contains(.handler) {
+            handler = try values.decode(String?.self, forKey: .handler)
+        } else {
+            handler = nil
+        }
+        msgType = try values.decode(Int32.self, forKey: .msgType)
+        started = try decodeUInt64Decimal(from: values, forKey: .started)
+        handled = try decodeUInt64Decimal(from: values, forKey: .handled)
+        failed = try decodeUInt64Decimal(from: values, forKey: .failed)
+        queued = try values.decode(Durations.self, forKey: .queued)
+        handling = try values.decode(Durations.self, forKey: .handling)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(fromKind, forKey: .fromKind)
+        try values.encode(fromType, forKey: .fromType)
+        try values.encode(toType, forKey: .toType)
+        try values.encode(handler, forKey: .handler)
+        try values.encode(msgType, forKey: .msgType)
+        try values.encode(String(started), forKey: .started)
+        try values.encode(String(handled), forKey: .handled)
+        try values.encode(String(failed), forKey: .failed)
+        try values.encode(queued, forKey: .queued)
+        try values.encode(handling, forKey: .handling)
+    }
+}
+
 public struct Recording: Codable, Sendable {
     public let uptimeNs: UInt64
     public let metrics: Metrics
     public let actors: [ActorInfo]
     public let supervisors: [SupervisorRow]
     public let crashes: [CrashEntry]
+    public let edges: [MessageEdge]
     public let traces: [TraceBatch]
     public let members: [ClusterMember]
     public let connections: [ConnectionInfo]
@@ -1777,6 +1930,7 @@ public struct Recording: Codable, Sendable {
         case actors
         case supervisors
         case crashes
+        case edges
         case traces
         case members
         case connections
@@ -1789,6 +1943,7 @@ public struct Recording: Codable, Sendable {
         actors: [ActorInfo] = [],
         supervisors: [SupervisorRow] = [],
         crashes: [CrashEntry] = [],
+        edges: [MessageEdge] = [],
         traces: [TraceBatch] = [],
         members: [ClusterMember] = [],
         connections: [ConnectionInfo] = [],
@@ -1799,6 +1954,7 @@ public struct Recording: Codable, Sendable {
         self.actors = actors
         self.supervisors = supervisors
         self.crashes = crashes
+        self.edges = edges
         self.traces = traces
         self.members = members
         self.connections = connections
@@ -1812,6 +1968,7 @@ public struct Recording: Codable, Sendable {
         actors = try values.decode([ActorInfo].self, forKey: .actors)
         supervisors = try values.decode([SupervisorRow].self, forKey: .supervisors)
         crashes = try values.decode([CrashEntry].self, forKey: .crashes)
+        edges = try values.decode([MessageEdge].self, forKey: .edges)
         traces = try values.decode([TraceBatch].self, forKey: .traces)
         members = try values.decode([ClusterMember].self, forKey: .members)
         connections = try values.decode([ConnectionInfo].self, forKey: .connections)
@@ -1825,6 +1982,7 @@ public struct Recording: Codable, Sendable {
         try values.encode(actors, forKey: .actors)
         try values.encode(supervisors, forKey: .supervisors)
         try values.encode(crashes, forKey: .crashes)
+        try values.encode(edges, forKey: .edges)
         try values.encode(traces, forKey: .traces)
         try values.encode(members, forKey: .members)
         try values.encode(connections, forKey: .connections)

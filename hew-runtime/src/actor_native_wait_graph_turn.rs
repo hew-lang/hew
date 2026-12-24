@@ -67,6 +67,7 @@ pub(crate) struct ActorTurn {
     /// When the turn began its message, on the runtime clock; zero while
     /// nothing reads turn times.
     began_ns: AtomicU64,
+    pub(crate) edge: crate::edges::OpenEdge,
     pub(crate) handler: WaitSlot,
     /// While the reader holds an item, a new handler cannot start even
     /// if the current stream producer finishes computing.

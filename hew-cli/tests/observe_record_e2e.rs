@@ -5,11 +5,15 @@ mod support;
 
 use std::process::Command;
 
-use hew_observe_protocol::{decode_envelope, ActorInfo, Recording};
+use hew_observe_protocol::{decode_envelope, ActorInfo, MessageEdge, Recording};
 use support::{describe_output, hew_command, require_codegen, tempdir};
 
 /// Build `source`, run it to its end and read its recording.
 fn record(source: &str) -> (Option<i32>, Recording) {
+    record_with(source, &[])
+}
+
+fn record_with(source: &str, env: &[(&str, &str)]) -> (Option<i32>, Recording) {
     require_codegen();
     let dir = tempdir();
     let input = dir.path().join("recorded.hew");
@@ -28,6 +32,7 @@ fn record(source: &str) -> (Option<i32>, Recording) {
         .env("HEW_OBSERVE_RECORD", &recording)
         .env_remove("HEW_PPROF")
         .env_remove("HEW_OBSERVE")
+        .envs(env.iter().copied())
         .current_dir(dir.path())
         .output()
         .expect("run the program");
@@ -121,4 +126,107 @@ fn main() {
     assert_eq!(activity(db).wait.as_deref(), Some("sleep"));
     assert_eq!(activity(api).wait.as_deref(), Some("reply"));
     assert_eq!(activity(api).waiting_for[0].actor_id, db.id);
+}
+
+#[test]
+fn messages_are_counted_by_sender_receiver_and_handler() {
+    let (_, recording) = record(
+        r#"
+actor Db {
+    receive fn query(n: i64) -> i64 {
+        if n == 3 { sleep(20ms); }
+        n + 1
+    }
+    receive fn fail(items: Vec<i64>) -> i64 { items[9] }
+}
+
+actor Web {
+    let db: Db;
+    receive fn get(n: i64) -> i64 { db.query(n).expect("db") }
+    receive fn stick() { sleep(1h); }
+}
+
+fn main() {
+    let db = spawn Db;
+    let web = spawn Web { db: db };
+    for n in 0..5 { let _ = web.get(n); }
+    let _ = db.fail([1]);
+    let _ = mailbox(web).stick();
+    sleep(100ms);
+    shutdown(within: 1ms);
+}
+"#,
+    );
+    let edge = |from: Option<&str>, handler: &str| {
+        recording
+            .edges
+            .iter()
+            .find(|edge| {
+                edge.from_type.as_deref() == from && edge.handler.as_deref() == Some(handler)
+            })
+            .unwrap_or_else(|| panic!("no {from:?} to {handler} in {:?}", recording.edges))
+    };
+    let counts = |edge: &MessageEdge| (edge.started, edge.handled, edge.failed);
+
+    let query = edge(Some("Web"), "Db.query");
+    assert_eq!(counts(query), (5, 5, 0));
+    // The turn that slept counts once, from its start past its resume.
+    assert!(query.handling.max_ns >= 20_000_000, "{query:?}");
+    let timed: u64 = query
+        .handling
+        .buckets
+        .iter()
+        .map(|bucket| bucket.count)
+        .sum();
+    assert_eq!(timed, 5);
+
+    let get = edge(None, "Web.get");
+    assert_eq!((get.from_kind.as_str(), counts(get)), ("task", (5, 5, 0)));
+    assert!(get.handling.max_ns >= query.handling.max_ns);
+    assert_eq!(counts(edge(None, "Db.fail")), (1, 0, 1));
+    assert_eq!(counts(edge(None, "Web.stick")), (1, 0, 0));
+}
+
+#[test]
+fn a_forked_task_sends_for_its_actor_from_the_first_instant() {
+    let (_, recording) = record_with(
+        r#"
+actor Db {
+    receive fn query(n: i64) -> i64 { n + 1 }
+}
+
+actor Web {
+    let db: Db;
+    receive fn get(n: i64) -> i64 {
+        scope {
+            let t = fork { db.query(n).expect("db") };
+            await t
+        }
+    }
+}
+
+fn main() {
+    let web = spawn Web { db: spawn Db };
+    for n in 0..3 { let _ = web.get(n); }
+}
+"#,
+        &[("HEW_DETERMINISTIC", "seed=1")],
+    );
+    let edges: Vec<_> = recording
+        .edges
+        .iter()
+        .map(|edge| {
+            (
+                edge.from_type.as_deref(),
+                edge.handler.as_deref(),
+                edge.started,
+                edge.handled,
+            )
+        })
+        .collect();
+    assert!(
+        edges.contains(&(Some("Web"), Some("Db.query"), 3, 3)),
+        "{edges:?}"
+    );
+    assert!(edges.contains(&(None, Some("Web.get"), 3, 3)), "{edges:?}");
 }

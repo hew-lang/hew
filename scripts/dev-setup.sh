@@ -150,35 +150,15 @@ fi
 
 # ── LLVM ────────────────────────────────────────────────────────────────────
 llvm_root="${prefix}/llvm-${LLVM_VERSION}"
-# Hew links the LLVM core libraries (Polly included: llvm-config lists it) and
-# runs clang, lld and a handful of llvm-* utilities. The release also ships
-# MLIR, Flang, LLDB, BOLT, the clang tooling and statically linked copies of
-# ~200 tools: 10 of its 12 GB. Unpack only what the repository uses.
-llvm_bins=(
-    clang clang++ clang-cpp "clang-${LLVM_MAJOR}" clang-cl clang-format git-clang-format
-    lld ld.lld ld64.lld lld-link wasm-ld llvm-config opt llc lli
-    llvm-ar llvm-ranlib llvm-as llvm-dis llvm-link llvm-mc llvm-nm llvm-objcopy
-    llvm-objdump llvm-readobj llvm-readelf llvm-strip llvm-size llvm-strings
-    llvm-symbolizer llvm-addr2line llvm-cxxfilt llvm-dwarfdump llvm-dwarfutil
-    llvm-pdbutil llvm-cov llvm-profdata llvm-extract llvm-diff
-)
-llvm_excludes=(
-    'lib/libMLIR*' 'lib/libmlir*' 'lib/libFortran*' 'lib/libflang*' 'lib/libFlang*'
-    'lib/libFIR*' 'lib/libHLFIR*' 'lib/libCUF*' 'lib/libMIF*' 'lib/liblldb*' 'lib/libclang*.a'
-    'lib/libclang.so*' 'lib/libclang-cpp.so*' 'lib/liblld*.a' 'lib/libLTO.so*' 'lib/libbolt*'
-    'lib/libLLVMBOLT*' 'lib/libfindAllSymbols.a' 'lib/python3*' 'lib/objects-*' 'lib/libear'
-    'lib/libscanbuild' 'lib/cmake/mlir' 'lib/cmake/flang' 'lib/cmake/clang' 'lib/cmake/lld'
-    'include/mlir' 'include/mlir-c' 'include/flang' 'include/lldb' 'include/clang'
-    'include/clang-c' 'include/clang-tidy' 'include/lld'
-)
+# shellcheck source=scripts/llvm-files.sh
+. "${repo}/scripts/llvm-files.sh"
 install_llvm() {
-    local top="LLVM-${LLVM_VERSION}-Linux-${arch}" members=() b x
+    local top="LLVM-${LLVM_VERSION}-Linux-${arch}" members=()
     # Selecting members while unpacking keeps the peak disk use near the
     # final size, which matters on CI runners and in image builds.
     if [ "${prune_llvm}" = 1 ]; then
-        for x in "${llvm_excludes[@]}"; do members+=(--exclude "${top}/${x}"); done
-        members+=(--wildcards "${top}/lib" "${top}/include")
-        for b in "${llvm_bins[@]}"; do members+=("${top}/bin/${b}"); done
+        llvm_members "${top}"
+        members=("${LLVM_MEMBERS[@]}")
     fi
     fetch "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VERSION}/${top}.tar.xz" \
         "$(digest LLVM)" "${prefix}/.llvm-${LLVM_VERSION}.partial" "${members[@]}"

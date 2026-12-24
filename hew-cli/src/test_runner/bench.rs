@@ -34,6 +34,7 @@ pub fn cmd_bench(args: &BenchArgs) {
             BenchFormat::Json => TestFormat::Json,
         },
         engine: TestEngine::Native,
+        opt_level: "2".into(),
         timeout: "30s".into(),
         color: None,
         show_output: false,

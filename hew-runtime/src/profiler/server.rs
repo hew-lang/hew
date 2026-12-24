@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex};
 
 pub use hew_observe_protocol::OBSERVE_SCHEMA_VERSION;
 use hew_observe_protocol::{
-    envelope_json_raw, ActorIdentity, TraceBatch, TraceClockAnchor, TraceEvent, TraceOverrun,
-    TraceRequestError, TraceStreamMismatch, TraceSubject,
+    envelope_json_raw, ActorIdentity, DurationBucket, Durations, MessageEdge, TraceBatch,
+    TraceClockAnchor, TraceEvent, TraceOverrun, TraceRequestError, TraceStreamMismatch,
+    TraceSubject,
 };
 use http_body_util::Full;
 use hyper::body::Bytes;
@@ -247,6 +248,7 @@ fn handle_request(
         "/api/traces" => serve_traces(req.uri().query()),
         "/api/supervisors" => serve_supervisors(),
         "/api/crashes" => serve_crashes(),
+        "/api/edges" => json_response(&edges_json()),
         "/debug/pprof/heap" => serve_pprof_heap(),
         "/debug/pprof/profile" => serve_flat_profile(),
         _ => not_found_response(),
@@ -793,6 +795,38 @@ fn serve_supervisors() -> Response<Full<Bytes>> {
 fn serve_crashes() -> Response<Full<Bytes>> {
     let json = crate::crash::snapshot_crashes_json();
     json_response(&json)
+}
+
+/// `GET /api/edges` — messages by sender type, receiver type and handler.
+pub(super) fn edges_json() -> String {
+    let edges: Vec<MessageEdge> = crate::edges::snapshot()
+        .into_iter()
+        .map(|(key, counts)| MessageEdge {
+            from_kind: ["task", "actor", "timer", "peer"][usize::from(key.from_kind).min(3)]
+                .to_owned(),
+            from_type: crate::actor_names::registered_type(key.from),
+            to_type: crate::actor_names::type_name(key.to),
+            handler: crate::actor_names::handler_name(key.to, key.msg_type),
+            msg_type: key.msg_type,
+            started: counts.started,
+            handled: counts.handled.count(),
+            failed: counts.failed,
+            queued: durations_model(&counts.queued),
+            handling: durations_model(&counts.handled),
+        })
+        .collect();
+    serde_json::to_string(&edges).expect("MessageEdge must serialize")
+}
+
+fn durations_model(durations: &crate::edges::Durations) -> Durations {
+    Durations {
+        total_ns: durations.total_ns,
+        max_ns: durations.max_ns,
+        buckets: durations
+            .used()
+            .map(|(up_to_ns, count)| DurationBucket { up_to_ns, count })
+            .collect(),
+    }
 }
 
 #[cfg(test)]

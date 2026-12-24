@@ -421,7 +421,8 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
             },
             coverage: coverage.as_ref(),
             cases: args.cases.get(),
-            benchmark: benchmark.is_some(),
+            opt_level: hew_codegen_rs::OptLevel::from_cli_str(&args.opt_level)
+                .expect("the argument parser admits only known levels"),
         },
     );
     if let Some(coverage) = coverage {

@@ -123,6 +123,8 @@ impl Checker {
                 error.span.start,
                 error.span.end,
                 error.message.clone(),
+                // Two generators passed to one call differ only here.
+                error.notes.clone(),
             ))
         });
         // A refused machine leaves the program's machines without states or

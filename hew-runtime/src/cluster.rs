@@ -1036,6 +1036,12 @@ impl HewCluster {
     ) -> Option<MemberTransition> {
         if let Some(existing) = members.iter_mut().find(|m| m.node_id == node_id) {
             let existing_terminal = existing.state == MEMBER_DEAD || existing.state == MEMBER_LEFT;
+            // A buried member returns only by an ALIVE claim. A suspicion about its
+            // refuted incarnation would lift the burial without a readmission,
+            // and the member would never hear that its names were dropped here.
+            if existing_terminal && state == MEMBER_SUSPECT {
+                return None;
+            }
             if existing_terminal && state == MEMBER_ALIVE {
                 // Readmission is monotonic and fail-closed: a dead or gracefully
                 // left node returns ONLY when a peer announces a strictly higher

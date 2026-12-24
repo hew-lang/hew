@@ -657,6 +657,7 @@ fn readmission_by_gossip_tells_the_member_it_was_buried() {
         ops: &raw const *ops,
         r#impl: sends.cast(),
     }));
+    let registry = crate::hew_node::HewRegistry::default();
     let cfg = crate::cluster::ClusterConfig {
         local_node_id: 1,
         ..crate::cluster::ClusterConfig::default()
@@ -665,6 +666,7 @@ fn readmission_by_gossip_tells_the_member_it_was_buried() {
     unsafe {
         let cluster = crate::cluster::hew_cluster_new(&raw const cfg);
         let mgr = hew_connmgr_new(transport_ptr, None, std::ptr::null_mut(), cluster, 1);
+        (*mgr).registry = &raw const registry;
         let mut tokens = Vec::new();
         for (slot, conn_id) in [(2, 10), (3, 11)] {
             let mut peer = test_actor(conn_id);
@@ -742,16 +744,36 @@ fn readmission_by_gossip_tells_the_member_it_was_buried() {
         // A live member's new incarnation owes nothing.
         assert!(report(crate::cluster::MEMBER_ALIVE, 6).is_empty());
 
+        // A suspicion about the refuted incarnation can arrive before the
+        // refutation itself. It leaves the member buried, so its return is
+        // still a readmission that tells it.
+        assert!(report(crate::cluster::MEMBER_DEAD, 6).is_empty());
+        assert!(report(crate::cluster::MEMBER_SUSPECT, 7).is_empty());
+        assert_eq!((*cluster).member_state(3), crate::cluster::MEMBER_DEAD);
+        assert_eq!(deliver(3, 7, Vec::new()).len(), 1);
+        assert_eq!((*cluster).member_state(3), crate::cluster::MEMBER_ALIVE);
+
         // The member is told over the connection it has while a redial of it is
         // still authenticating: that redial may fail and leave this one.
-        assert!(report(crate::cluster::MEMBER_DEAD, 6).is_empty());
+        assert!(report(crate::cluster::MEMBER_DEAD, 7).is_empty());
         assert!(matches!(
             reserve_claim(&*mgr, 3, None, 12, 900),
             ClaimReservation::Reserved { .. }
         ));
-        let sent = deliver(3, 7, Vec::new());
+        let sent = deliver(3, 8, Vec::new());
         assert_eq!(sent.len(), 1, "told despite the reservation");
         assert_eq!(sent[0].0, 11);
+        // It answers over the same connection, and sends its names only once.
+        let location = test_location(3, 88);
+        let bytes = encode_registry_gossip_control("origin", location, true).unwrap();
+        let WireFrame::Control(name) = decode_wire_frame(&bytes).unwrap() else {
+            panic!("control frame");
+        };
+        handle_control_frame(mgr, HEW_FEATURE_SUPPORTS_GOSSIP, 11, tokens[1], &name);
+        assert_eq!(
+            registry.current_local_name(test_node_session(3), "origin"),
+            Some(location)
+        );
 
         hew_connmgr_free(mgr);
         crate::cluster::hew_cluster_free(cluster);

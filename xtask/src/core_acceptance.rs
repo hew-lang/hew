@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::command::{requests, run_command, CommandResult};
+use crate::package_copy;
 use crate::workspace_root;
 
 type Result<T> = std::result::Result<T, String>;
@@ -1044,6 +1045,18 @@ fn case_source(root: &Path, case: &Case) -> PathBuf {
     root.join("tests/core-acceptance").join(&case.source)
 }
 
+/// The source to hand to `hew`: a case inside a package runs from a fresh
+/// copy of it in `destination`, any other case where it is.
+fn staged_case_source(root: &Path, case: &Case, destination: &Path) -> Result<PathBuf> {
+    match fs::remove_dir_all(destination) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("clear package directory: {error}")),
+    }
+    let source = case_source(root, case);
+    Ok(package_copy::stage(root, &source, destination)?.map_or(source, |staged| staged.source))
+}
+
 /// Fold every case's `expected.stdout_file` into `expected.stdout` before
 /// validation, so the rest of the runner only ever sees one exact stdout
 /// string. Exclusivity (`stdout` xor `stdout_file`) is enforced here rather
@@ -1196,7 +1209,19 @@ impl Runner<'_> {
     /// `check` demands the exact set, `reject` demands the named ones are
     /// present and says nothing about the rest.
     fn run_check(&self, case: &Case, log: &mut String) -> bool {
-        let source = case_source(self.root, case);
+        let staging = self.run_dir.join(&case.id).join("check-package");
+        let source = match staged_case_source(self.root, case, &staging) {
+            Ok(source) => source,
+            Err(err) => {
+                let _ = writeln!(
+                    log,
+                    "FAIL {} profile={} class=environment-failure detail={err}",
+                    case.id,
+                    case.kind.label()
+                );
+                return false;
+            }
+        };
         let mut command = Command::new(&self.options.hew_bin);
         command
             .arg("check")
@@ -1321,8 +1346,21 @@ impl Runner<'_> {
     }
 
     fn run_profile(&self, case: &Case, profile: Profile, log: &mut String) -> bool {
-        let source = case_source(self.root, case);
-        let emit_dir = self.run_dir.join(&case.id).join(profile.label());
+        let case_dir = self.run_dir.join(&case.id);
+        let emit_dir = case_dir.join(profile.label());
+        let staging = case_dir.join(format!("{}-package", profile.label()));
+        let source = match staged_case_source(self.root, case, &staging) {
+            Ok(source) => source,
+            Err(err) => {
+                let _ = writeln!(
+                    log,
+                    "FAIL {} profile={} class=environment-failure detail={err}",
+                    case.id,
+                    profile.label()
+                );
+                return false;
+            }
+        };
         let Some(binary) = self.compile(case, profile, &source, &emit_dir, log) else {
             return false;
         };
@@ -1949,10 +1987,15 @@ fn host_case(
     }
     let staging = tempfile::tempdir_in(out).map_err(|e| format!("stage {name}: {e}"))?;
     let staged = staging.path().join(&name);
+    let package = tempfile::tempdir().map_err(|e| format!("stage {name}: {e}"))?;
     let mut command = Command::new(hew);
     command
         .arg("build")
-        .arg(case_source(root, case))
+        .arg(staged_case_source(
+            root,
+            case,
+            &package.path().join("package"),
+        )?)
         .args([
             "--opt-level",
             level,
@@ -2997,6 +3040,83 @@ exit 1
             !runner.run_check(&wrong_position_case, &mut String::new()),
             "a check case naming the wrong position must fail the runner, not pass it"
         );
+    }
+
+    #[test]
+    fn a_package_case_leaves_its_source_directory_unchanged() {
+        let directory = manifest_root_with_source("fixtures/app/main.hew");
+        let fixtures = directory.path().join("tests/core-acceptance/fixtures/app");
+        fs::write(
+            fixtures.join("hew.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n\
+             [dependencies]\ncards = { path = \"../cards\" }\n",
+        )
+        .unwrap();
+        let dependency = fixtures.with_file_name("cards");
+        fs::create_dir_all(&dependency).unwrap();
+        fs::write(
+            dependency.join("hew.toml"),
+            "[package]\nname = \"cards\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(dependency.join("cards.hew"), "pub fn one() -> i64 { 1 }\n").unwrap();
+        fs::write(
+            fixtures.join("main.hew"),
+            "import cards;\n\nfn main() {\n    println(cards.one());\n}\n",
+        )
+        .unwrap();
+        let before = tree(directory.path());
+
+        let options = Options {
+            suite: "acceptance".to_string(),
+            cases: Vec::new(),
+            kinds: Vec::new(),
+            jobs: 1,
+            partition: None,
+            list: false,
+            matching: Vec::new(),
+            repeat: 1,
+            profiles: Profile::ALL.to_vec(),
+            hew_bin: hew_testutil::ensure_hew_bin_built().unwrap(),
+            timeout_seconds: None,
+            compile_timeout_seconds: hew_testutil::DEFAULT_COMPILE_TIMEOUT.as_secs(),
+        };
+        let run_dir = tempfile::tempdir().unwrap();
+        let runner = Runner {
+            options: &options,
+            root: directory.path(),
+            run_dir: run_dir.path(),
+            instrumentation_request: "none",
+        };
+        let case = make_case(
+            CaseKind::Check,
+            Vec::new(),
+            &["acceptance"],
+            "fixtures/app/main.hew",
+        );
+        let mut log = String::new();
+
+        assert!(runner.run_case(&case, &mut log), "{log}");
+        assert_eq!(tree(directory.path()), before);
+    }
+
+    /// Every path under `root`, with the contents of each file.
+    fn tree(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut entries = BTreeMap::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path.clone());
+                    entries.insert(path, None);
+                } else {
+                    let contents = fs::read(&path).unwrap();
+                    entries.insert(path, Some(contents));
+                }
+            }
+        }
+        entries
     }
 
     // -----------------------------------------------------------------

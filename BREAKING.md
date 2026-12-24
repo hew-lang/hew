@@ -253,6 +253,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_TRAIT_BOUND`, even when nothing compares it. The same applies to a
   value that holds one. Write `impl PartialOrd` or `impl Ord` for the enum,
   or drop the bound if nothing compares.
+- `<`, `<=`, `>` and `>=` on values whose type settles after the comparison
+  need the same `PartialOrd` bound as any other type parameter
+  (`E_NOT_COMPARABLE`). With `var items = Vec.new();`, this used to run:
+  `fn f<T>(x: T) { ... let less = items[0] < items[1]; items.push(x); }`.
+  Add the bound the comparison needs:
+  `fn f<T: PartialOrd>(x: T) { ... let less = items[0] < items[1]; items.push(x); }`.
 - `nowait` is a callable qualifier and `#[nowait]` a declaration attribute.
   A `#[nowait]` function, a `fn[nowait]` parameter and an interceptor body
   outside its delegation must finish without waiting; move waiting work out

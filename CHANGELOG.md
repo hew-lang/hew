@@ -120,6 +120,10 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- An operand that never produces a value, as in `f(panic("p"))`, `f(return 1)`
+  or `[return 1]`, ends the expression around it after the operands before it
+  have run. It failed inside the compiler.
+- `()` can be compared with `<`, `<=`, `>` and `>=`.
 - A generator can yield an `#[opaque]` resource, such as an HTTP request. It
   stopped the compiler with an internal error.
 - A failed `hew test` shows each failure once. It used to print the message
@@ -181,7 +185,7 @@ schema` also says what each command writes, contacts and runs.
   exceed the actor's heap limit with values it had already dropped.
 - Encoding a value nested more than 127 levels deep, such as a linked list of
   a million nodes, fails with `cannot encode: nesting exceeds the limit of
-  127`. TOML also refuses more than 80 nested tables or arrays, as its parser
+127`. TOML also refuses more than 80 nested tables or arrays, as its parser
   does. Encoding used to overflow the stack, or to write a document that decoding
   refuses.
 - A `match` in generic code moves an owned payload out of a local at its last
@@ -388,10 +392,6 @@ schema` also says what each command writes, contacts and runs.
   such as `Vec.len`. Write `impl Trait for Type` to inherit the defaults. The
   error lists every method that is missing or takes another receiver, and the
   `impl` to write.
-- An operand that never produces a value, as in `f(panic("p"))`, `f(return 1)`
-  or `[return 1]`, ends the expression around it after the operands before it
-  have run. It failed inside the compiler.
-- `()` can be compared with `<`, `<=`, `>` and `>=`.
 - A call that leaves a type parameter open is refused with
   `E_TYPE_ANNOTATION_NEEDED` where it is written. It failed inside the
   compiler, or passed unnoticed in a function that was never called.
@@ -400,8 +400,12 @@ schema` also says what each command writes, contacts and runs.
   `E_TRAIT_BOUND` for `sort`, `vec.max` or any other call that needs the
   bound. It failed inside the compiler, or passed unnoticed when nothing ran
   the comparison. Every operand without an ordering now reports
-  `E_NOT_COMPARABLE`, including a type parameter without a `PartialOrd` bound
-  whose value is first used after the comparison.
+  `E_NOT_COMPARABLE`.
+- `<`, `<=`, `>` and `>=` need a `PartialOrd` bound also when the operands'
+  type settles to a type parameter after the comparison. In
+  `fn f<T>(x: T) { ... let less = items[0] < items[1]; items.push(x); }`,
+  where `items` starts as `Vec.new()`, the comparison was accepted. Write
+  `fn f<T: PartialOrd>(x: T)`.
 - A method that waits, called on a literal as in `21.run()`, is refused in a
   `#[nowait]` function. It was accepted.
 - `CrashInfo.stage` records where a delivery trapped, across suspension and

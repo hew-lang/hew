@@ -1,0 +1,5 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/field_visibility.hew:2:5: error[E_SYNTAX]: a field has no visibility of its own
+ 2 |     pub x: i64;
+   |     ^^^
+  = help: remove `pub`; the fields of `Point` are as visible as `Point`
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/field_visibility.hew` to apply 1 fix

@@ -1,0 +1,26 @@
+fn main() {
+    const limit = 5;
+    int count = 0;
+    var total := 1;
+    print "hello";
+    switch count {
+        case 1: println("one");
+    }
+    throw "failed";
+    try {
+        println("work");
+    } catch (error) {
+        println("failed");
+    } finally {
+        println("done");
+    }
+    do {
+        println(total);
+    } while (total < 3);
+    unless count > 3 {
+        println(limit);
+    }
+    fn inner() -> i64 { 1 }
+    let double = fn(x: i64) -> i64 { x * 2 };
+    println(double(2));
+}

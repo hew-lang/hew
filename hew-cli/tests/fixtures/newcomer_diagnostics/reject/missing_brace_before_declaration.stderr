@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/missing_brace_before_declaration.hew:4:1: error[E_UNEXPECTED_TOKEN]: expected `}`, found `fn`
+ 4 | fn second() -> i64 {
+   | ^^
+  = help: the `{` on line 1 is never closed

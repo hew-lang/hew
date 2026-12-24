@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/optional_type.hew:1:16: error[E_UNEXPECTED_TOKEN]: expected `)`, found `?`
+ 1 | fn find(id: i64?) {}
+   |                ^
+  = help: an optional type is written `Option<Type>`

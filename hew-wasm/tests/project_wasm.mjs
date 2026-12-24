@@ -344,8 +344,10 @@ test('browser parsing bounds malformed long prefix and legacy path inputs', () =
   assert.ok(prefix.diagnostics.some(d => d.message.includes('maximum nesting depth exceeded')));
   const path = JSON.parse(compiler.format_source(`fn main() { x${'::x'.repeat(20_000)} }`));
   assert.equal(path.formatted, null);
-  assert.ok(path.diagnostics.length >= 20_000);
-  assert.ok(path.diagnostics.reduce((total, d) => total + d.message.length, 0) < 20_000 * 600);
+  // One path is one mistake, however many separators it has.
+  assert.ok(path.diagnostics.some(d => d.message.includes('not `::`')));
+  assert.ok(path.diagnostics.length < 10);
+  assert.ok(path.diagnostics.reduce((total, d) => total + d.message.length, 0) < 10_000);
 });
 
 

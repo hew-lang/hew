@@ -449,10 +449,7 @@ fn machine_list_fails_closed_on_parse_error() {
         stderr.contains("parse_err.hew:2:10: error"),
         "stderr: {stderr}"
     );
-    assert!(
-        stderr.contains("a state declaration member ends with `;`"),
-        "stderr: {stderr}"
-    );
+    assert!(stderr.contains("a state ends with `;`"), "stderr: {stderr}");
     assert!(
         String::from_utf8_lossy(&output.stdout).is_empty(),
         "must not emit a fabricated inventory; stdout: {}",

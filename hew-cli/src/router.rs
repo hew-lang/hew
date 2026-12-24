@@ -636,6 +636,7 @@ mod tests {
                 dump_defs: false,
                 target: None,
                 opt_level: "0".to_string(),
+                deterministic: false,
                 format: crate::args::OutputFormat::Text,
             }),
         });

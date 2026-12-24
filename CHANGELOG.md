@@ -4,6 +4,10 @@
 
 ### Added
 
+- `hew tool compile --deterministic` refuses a program whose host operations
+  the deterministic scheduler cannot schedule, as `hew run --deterministic`
+  does.
+
 - `hew run` and `hew test` take `--opt-level 0` or `--opt-level 2`, and
   `hew test --format junit` records the level in each `<testsuite>`.
 

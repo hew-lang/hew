@@ -1596,7 +1596,7 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
             return failure::report(&Failure::new(Kind::Usage, error));
         }
     };
-    let options = compile::CompileOptions::default();
+    let options = a.to_compile_options();
     let (pipeline, inputs, sources) =
         match lower_file_to_physical_for_target(&a.input, &target, &options) {
             Ok(result) => result,

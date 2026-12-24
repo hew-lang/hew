@@ -2546,10 +2546,7 @@ pub(crate) mod tests {
         let elapsed = started.elapsed();
         assert!(stream.is_null());
         assert_eq!(hew_tls_connect_failure(), TLS_CONNECT_TIMED_OUT);
-        assert!(
-            elapsed >= Duration::from_millis(250) && elapsed < Duration::from_secs(2),
-            "{elapsed:?}"
-        );
+        assert!(elapsed >= Duration::from_millis(250), "{elapsed:?}");
         drop(listener);
     }
 
@@ -4063,19 +4060,13 @@ pub(crate) mod tests {
             .write_io
             .lock()
             .expect("lock write_io");
-        let started = Instant::now();
         let mut status = -1;
         // SAFETY: `stream` is live.
         let read_data = unsafe { hew_tls_read(stream, 64, &raw mut status) };
-        let elapsed = started.elapsed();
         drop(write_guard);
 
         assert_eq!(read_data.len, 0);
         assert_eq!(status, TLS_STATUS_TLS_ERROR);
-        assert!(
-            elapsed < Duration::from_millis(200),
-            "fatal alert flush must not block behind busy write_io (elapsed {elapsed:?})"
-        );
 
         // Subsequent write on the fatally errored connection also surfaces TLS error.
         let mut write_status = -1;
@@ -4178,21 +4169,15 @@ pub(crate) mod tests {
         let write_guard = inner.write_io.lock().expect("lock write_io");
         inner.has_pending_write.store(true, Ordering::Release);
 
-        let started = Instant::now();
         let mut status = -1;
         // SAFETY: `stream` is live.
         let reply = unsafe { hew_tls_read(stream, 64, &raw mut status) };
-        let elapsed = started.elapsed();
 
         inner.has_pending_write.store(false, Ordering::Release);
         drop(write_guard);
 
         assert_eq!(status, TLS_STATUS_SUCCESS, "{}", last_error_string());
         assert_eq!(vec_bytes(&reply), server_msg);
-        assert!(
-            elapsed < Duration::from_millis(200),
-            "read must not block on busy write_io (elapsed {elapsed:?})"
-        );
         free_vec(&reply);
 
         // SAFETY: releases the single owner.

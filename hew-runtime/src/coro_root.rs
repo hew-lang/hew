@@ -178,6 +178,9 @@ pub unsafe extern "C" fn hew_coro_run_root(
 /// at a poll and is resumed at once. It belongs to the invocation that is
 /// running on this thread, whose cancellation its polls observe.
 ///
+/// Nothing else runs meanwhile. The caller is in the middle of a copy, which
+/// another actor on this thread must not enter.
+///
 /// # Safety
 /// `start`, `arguments` and both outputs obey [`hew_coro_run_root`]'s contract.
 #[no_mangle]

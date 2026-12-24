@@ -1,5 +1,5 @@
-// `==` selects this impl, whose closure takes its capture on every call.
-// The instance has no copy to take.
+// Inside `same`, only `==` selects this impl, whose closure takes its capture
+// on every call. The instance has no copy to take.
 
 #[resource]
 type Lock {
@@ -28,8 +28,12 @@ impl<T> Eq for Maker<T> {
     }
 }
 
+fn same<E: Eq>(left: E, right: E) -> bool {
+    left == right
+}
+
 fn main() {
     let left = Maker { make: || Lock { n: 1 } };
     let right = Maker { make: || Lock { n: 2 } };
-    println(left == right);
+    println(same(left, right));
 }

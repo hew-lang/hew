@@ -35,7 +35,7 @@ fn check_of<C: Check>(value: C) -> bool {
 trait Repeat {
     fn mark(self) -> i64;
 
-    fn repeat(consume self) -> i64 {
+    fn twice(consume self) -> i64 {
         let run = move || {
             let _owned = self;
             1
@@ -56,8 +56,8 @@ impl Repeat for Lock {
     }
 }
 
-fn repeat_of<R: Repeat>(consume value: R) -> i64 {
-    value.repeat()
+fn twice_of<R: Repeat>(consume value: R) -> i64 {
+    value.twice()
 }
 
 fn cloned_twice<T: Clone>(consume value: T) -> i64 {
@@ -77,8 +77,8 @@ fn main() {
     println(check_of(Pair { left: slots(), right: slots() }));
     let erased: dyn Check = Pair { left: slots(), right: slots() };
     println(erased.check());
-    println("text".repeat());
-    println((Lock { n: 1 }).repeat());
-    println(repeat_of(Lock { n: 2 }));
+    println("text".twice());
+    println((Lock { n: 1 }).twice());
+    println(twice_of(Lock { n: 2 }));
     println(cloned_twice(Lock { n: 3 }));
 }

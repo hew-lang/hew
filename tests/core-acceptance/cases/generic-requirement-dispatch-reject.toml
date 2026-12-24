@@ -5,3 +5,28 @@ source = "cases/generic-requirement-dispatch-reject.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 77
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 78
+column = 29
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 81
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 82
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 83
+column = 13

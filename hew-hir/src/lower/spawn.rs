@@ -359,6 +359,9 @@ impl LowerCtx<'_> {
             exit: None,
         };
         let id = self.mint_body_item();
+        if self.current_module_idx == 0 && !self.lowering_injected_items {
+            self.root_item_ids.insert(id);
+        }
         self.pending_lambda_actors.push(HirActorDecl {
             id,
             node: self.ids.node(),

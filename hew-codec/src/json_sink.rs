@@ -3,7 +3,7 @@
 use std::io::Write as _;
 use std::ops::Range;
 
-use crate::{Member, Table};
+use crate::{Depth, Member, Table};
 
 /// A typed JSON writer. Only canonical maps and sets buffer encoded ranges;
 /// records, sequences and borrowed scalars write directly to the document.
@@ -12,6 +12,7 @@ pub struct JsonSink<'t> {
     out: Vec<u8>,
     stack: Vec<Frame<'t>>,
     started: bool,
+    depth: Depth,
 }
 
 #[derive(Debug)]
@@ -30,6 +31,7 @@ enum Frame<'t> {
         key: Option<Range<usize>>,
         entries: Vec<(Range<usize>, Range<usize>)>,
         pairs: bool,
+        levels: usize,
     },
     Record {
         table: Table<'t>,
@@ -48,6 +50,13 @@ impl<'t> JsonSink<'t> {
         Self::default()
     }
 
+    /// Why the document has no reader, once it nests too deep for its format.
+    /// Its walk can then write `null` for every further value and stop early.
+    #[must_use]
+    pub fn refusal(&self) -> Option<&'static str> {
+        self.depth.refusal
+    }
+
     // Prefix a value only once its nullness is known, so omitted fields never
     // need a temporary value or a repair pass over the record.
     fn begin(&mut self, null: bool) -> bool {
@@ -62,7 +71,16 @@ impl<'t> JsonSink<'t> {
                 }
                 *count += 1;
             }
-            Some(Frame::Set { item, .. } | Frame::Map { item, .. }) => *item = self.out.len(),
+            Some(Frame::Set { item, .. }) => *item = self.out.len(),
+            Some(Frame::Map {
+                item,
+                pairs,
+                levels,
+                ..
+            }) => {
+                *item = self.out.len();
+                self.depth.enter_entry(*pairs, levels);
+            }
             Some(Frame::Record {
                 table,
                 field,
@@ -164,11 +182,13 @@ impl<'t> JsonSink<'t> {
     }
     pub fn seq_begin(&mut self, _len: usize) {
         self.begin(false);
+        self.depth.enter(1);
         self.out.push(b'[');
         self.stack.push(Frame::Seq { count: 0 });
     }
     pub fn set_begin(&mut self, len: usize) {
         self.begin(false);
+        self.depth.enter(1);
         self.out.push(b'[');
         self.stack.push(Frame::Set {
             start: self.out.len(),
@@ -203,10 +223,12 @@ impl<'t> JsonSink<'t> {
             _ => panic!("hew-codec: sequence end without sequence"),
         }
         self.out.push(b']');
+        self.depth.leave(1);
         self.end();
     }
     pub fn map_begin(&mut self, len: usize, string_keys: bool) {
         self.begin(false);
+        self.depth.enter(1);
         self.out.push(if string_keys { b'{' } else { b'[' });
         self.stack.push(Frame::Map {
             start: self.out.len(),
@@ -214,6 +236,7 @@ impl<'t> JsonSink<'t> {
             key: None,
             entries: Vec::with_capacity(len),
             pairs: !string_keys,
+            levels: 1,
         });
     }
     pub fn map_end(&mut self) {
@@ -222,6 +245,7 @@ impl<'t> JsonSink<'t> {
             key: None,
             mut entries,
             pairs,
+            levels,
             ..
         }) = self.stack.pop()
         else {
@@ -246,10 +270,12 @@ impl<'t> JsonSink<'t> {
         self.out.truncate(start);
         self.out.extend_from_slice(&sorted);
         self.out.push(if pairs { b']' } else { b'}' });
+        self.depth.leave(levels);
         self.end();
     }
     pub fn record_begin(&mut self, table: Table<'t>) {
         self.begin(false);
+        self.depth.enter(1);
         self.out.push(b'{');
         self.stack.push(Frame::Record {
             table,
@@ -272,6 +298,7 @@ impl<'t> JsonSink<'t> {
             matches!(self.stack.pop(), Some(Frame::Record { field: None, .. })),
             "hew-codec: invalid record end"
         );
+        self.depth.leave(1);
         self.out.push(b'}');
         self.end();
     }
@@ -280,6 +307,7 @@ impl<'t> JsonSink<'t> {
         let member = &table.members()[index];
         let payload = member.has(Member::PAYLOAD);
         if payload {
+            self.depth.enter(1);
             self.out.push(b'{');
         }
         serde_json::to_writer(&mut self.out, member.key()).expect("JSON string");
@@ -299,6 +327,7 @@ impl<'t> JsonSink<'t> {
         );
         if payload {
             self.out.push(b'}');
+            self.depth.leave(1);
         }
         self.end();
     }

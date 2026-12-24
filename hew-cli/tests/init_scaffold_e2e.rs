@@ -16,6 +16,13 @@ fn run_hew(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+/// An empty directory whose name is a valid package name.
+fn project_dir(parent: &std::path::Path) -> std::path::PathBuf {
+    let dir = parent.join("project");
+    fs::create_dir(&dir).unwrap();
+    dir
+}
+
 /// Run `hew init <name>` in `dir` and return the output.
 fn run_init(dir: &std::path::Path, name: &str) -> std::process::Output {
     run_hew(dir, &["init", name])
@@ -88,60 +95,76 @@ fn init_scaffold_passes_hew_check() {
 }
 
 #[test]
-fn init_without_name_creates_project_in_cwd() {
-    let tmp = support::tempdir();
-    let out = run_hew(tmp.path(), &["init"]);
+fn init_names_the_project_after_the_current_directory() {
+    for args in [&["init"][..], &["init", "."]] {
+        let tmp = support::tempdir();
+        let project_dir = project_dir(tmp.path());
+        let out = run_hew(&project_dir, args);
 
-    assert!(
-        out.status.success(),
-        "hew init failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    assert!(
-        tmp.path().join("hew.toml").exists(),
-        "hew init should create hew.toml in the current directory"
-    );
-    assert!(
-        tmp.path().join("main.hew").exists(),
-        "hew init should create main.hew in the current directory"
-    );
-
-    let project_name = tmp
-        .path()
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap();
-    let manifest = fs::read_to_string(tmp.path().join("hew.toml")).unwrap();
-    assert!(
-        manifest.contains(&format!("name = \"{project_name}\"")),
-        "hew.toml should name the cwd project; got:\n{manifest}"
-    );
+        assert!(
+            out.status.success(),
+            "hew {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(project_dir.join("main.hew").exists());
+        assert!(project_dir.join("main_test.hew").exists());
+        let manifest = fs::read_to_string(project_dir.join("hew.toml")).unwrap();
+        assert!(
+            manifest.contains("name = \"project\""),
+            "hew {args:?} should name the package after its directory; got:\n{manifest}"
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("Next: `hew run`, then `hew test`"),
+            "no `cd` is needed here; got:\n{stdout}"
+        );
+    }
 }
 
 #[test]
-fn init_dot_and_no_arg_produce_the_same_project_name() {
+fn a_name_no_import_can_spell_is_refused_before_anything_is_created() {
     let tmp = support::tempdir();
-    let out = run_hew(tmp.path(), &["init", "."]);
+    for command in ["new", "init"] {
+        let out = run_hew(tmp.path(), &[command, "9lives"]);
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("`9lives`"), "got:\n{stderr}");
+        assert!(!tmp.path().join("9lives").exists());
+    }
+}
 
-    assert!(
-        out.status.success(),
-        "hew init . failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
+#[test]
+fn package_name_is_the_directory_name_as_an_import_spells_it() {
+    let tmp = support::tempdir();
+    let out = run_hew(tmp.path(), &["new", "My-App"]);
+    assert!(out.status.success());
+    let manifest = fs::read_to_string(tmp.path().join("My-App/hew.toml")).unwrap();
+    assert!(manifest.contains("name = \"my_app\""), "got:\n{manifest}");
+}
 
-    let project_name = tmp
-        .path()
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap();
-    let manifest = fs::read_to_string(tmp.path().join("hew.toml")).unwrap();
-    assert!(
-        manifest.contains(&format!("name = \"{project_name}\"")),
-        "hew init . should name the project after the target directory, matching `hew init` \
-         with no argument; got:\n{manifest}"
-    );
+/// Every template's test calls the code beside it and passes.
+#[test]
+fn scaffolded_tests_pass() {
+    require_codegen();
+    let tmp = support::tempdir();
+    for (name, flag) in [
+        ("app", None),
+        ("lib", Some("--lib")),
+        ("act", Some("--actor")),
+    ] {
+        let args: Vec<_> = ["new", name].into_iter().chain(flag).collect();
+        assert!(run_hew(tmp.path(), &args).status.success());
+        let project_dir = tmp.path().join(name);
+        let out = run_hew(&project_dir, &["test"]);
+        assert!(
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout).contains("1 passed, 0 failed"),
+            "`hew test` failed on the {name} scaffold:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(run_hew(&project_dir, &["fmt", "--check"]).status.success());
+    }
 }
 
 #[test]
@@ -176,9 +199,10 @@ fn init_dot_normalizes_hyphenated_package_name_without_renaming_directory() {
 #[test]
 fn init_refuses_existing_manifest_untouched() {
     let tmp = support::tempdir();
-    fs::write(tmp.path().join("hew.toml"), "sentinel manifest").unwrap();
+    let dir = project_dir(tmp.path());
+    fs::write(dir.join("hew.toml"), "sentinel manifest").unwrap();
 
-    let out = run_hew(tmp.path(), &["init"]);
+    let out = run_hew(&dir, &["init"]);
 
     assert_eq!(
         out.status.code(),
@@ -194,7 +218,7 @@ fn init_refuses_existing_manifest_untouched() {
         "stderr should name the conflicting manifest; got:\n{stderr}"
     );
     assert_eq!(
-        fs::read_to_string(tmp.path().join("hew.toml")).unwrap(),
+        fs::read_to_string(dir.join("hew.toml")).unwrap(),
         "sentinel manifest",
         "hew init must leave the pre-existing hew.toml untouched"
     );
@@ -203,9 +227,10 @@ fn init_refuses_existing_manifest_untouched() {
 #[test]
 fn init_preserves_existing_source_files() {
     let tmp = support::tempdir();
-    fs::write(tmp.path().join("main.hew"), "// existing\n").unwrap();
+    let dir = project_dir(tmp.path());
+    fs::write(dir.join("main.hew"), "// existing\n").unwrap();
 
-    let out = run_hew(tmp.path(), &["init"]);
+    let out = run_hew(&dir, &["init"]);
 
     assert!(
         out.status.success(),
@@ -214,29 +239,34 @@ fn init_preserves_existing_source_files() {
         String::from_utf8_lossy(&out.stderr),
     );
     assert_eq!(
-        fs::read_to_string(tmp.path().join("main.hew")).unwrap(),
+        fs::read_to_string(dir.join("main.hew")).unwrap(),
         "// existing\n",
         "hew init must never overwrite an existing source file"
     );
     assert!(
-        tmp.path().join("hew.toml").exists(),
+        dir.join("hew.toml").exists(),
         "hew init should still create the manifest beside the preserved source"
+    );
+    assert!(
+        !dir.join("main_test.hew").exists(),
+        "the starter test would not match a source file that is not the starter"
     );
 }
 
 #[test]
 fn init_merges_existing_gitignore() {
     let tmp = support::tempdir();
-    fs::write(tmp.path().join(".gitignore"), "*.o\n").unwrap();
+    let dir = project_dir(tmp.path());
+    fs::write(dir.join(".gitignore"), "*.o\n").unwrap();
 
-    let out = run_hew(tmp.path(), &["init"]);
+    let out = run_hew(&dir, &["init"]);
 
     assert!(
         out.status.success(),
         "hew init failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let gi = fs::read_to_string(tmp.path().join(".gitignore")).unwrap();
+    let gi = fs::read_to_string(dir.join(".gitignore")).unwrap();
     assert!(
         gi.contains("*.o"),
         "existing entries must be kept; got:\n{gi}"
@@ -395,7 +425,7 @@ fn init_actor_scaffold_with_let_field_fails_to_check() {
 
     let main_path = project_dir.join("main.hew");
     let original = fs::read_to_string(&main_path).unwrap();
-    let broken = original.replacen("var count: i32;", "let count: i32;", 1);
+    let broken = original.replacen("var count: i64", "let count: i64", 1);
     assert_ne!(
         original, broken,
         "the control must make the field immutable"

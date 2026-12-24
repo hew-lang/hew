@@ -18,7 +18,7 @@
 //! Production-registry safety: no test here ever writes a `[registry]`
 //! (default-registry) token into `credentials.toml`. Every test that
 //! supplies a token uses a **named** registry pinned to `127.0.0.1`, and
-//! every command points `HEW_REGISTRY` at a loopback server, because
+//! every command without `--local` points `HEW_REGISTRY` at a loopback server, because
 //! `hew pkg publish` queries the registry before it reads credentials. A bug
 //! here can never address `https://registry.hewpkg.com`.
 //!
@@ -106,15 +106,22 @@ fn write_named_registry_token(home: &Path, registry_name: &str, token: &str) {
     .expect("write credentials.toml");
 }
 
-/// Path the local registry would use if (and only if) a local publish wrote it.
+/// Where `hew pkg publish --local` puts the package: the default registry's
+/// namespaced slot, the one `--locked`/`--offline` resolution reads.
 fn local_package_dir(home: &Path) -> PathBuf {
-    // `hew pkg publish --local` writes into the default registry's namespaced
-    // slot, the one `--locked`/`--offline` resolution reads.
     hew_pkg::registry::Registry::with_root(home.join(".hew").join("packages")).package_dir_for(
         &hew_pkg::config::default_registry_identity(),
         PKG_NAME,
         PKG_VERSION,
     )
+}
+
+/// Whether the local cache holds the package under any registry's name.
+fn has_local_copy(home: &Path) -> bool {
+    fs::read_dir(home.join(".hew/packages/.registries"))
+        .into_iter()
+        .flatten()
+        .any(|scope| scope.unwrap().path().join(PKG_NAME).exists())
 }
 
 fn publish_command(project: &Path, home: &Path, args: &[&str]) -> Command {
@@ -127,8 +134,12 @@ fn publish_command(project: &Path, home: &Path, args: &[&str]) -> Command {
         .args(args)
         .current_dir(project)
         .env("HOME", home)
-        .env("USERPROFILE", home)
-        .env("HEW_REGISTRY", format!("http://127.0.0.1:{absent}/api/v1"));
+        .env("USERPROFILE", home);
+    if args.contains(&"--local") {
+        cmd.env_remove("HEW_REGISTRY");
+    } else {
+        cmd.env("HEW_REGISTRY", format!("http://127.0.0.1:{absent}/api/v1"));
+    }
     cmd
 }
 
@@ -172,7 +183,7 @@ fn publish_without_credentials_writes_no_local_copy() {
         "stderr missing --local hint:\n{stderr}"
     );
     assert!(
-        !local_package_dir(home.path()).exists(),
+        !has_local_copy(home.path()),
         "no local copy should be written when credentials are missing"
     );
 }
@@ -211,7 +222,7 @@ fn publish_corrupt_credentials_file_gives_parse_diagnostic() {
         "a corrupt credentials file must not be misreported as not-logged-in:\n{stderr}"
     );
     assert!(
-        !local_package_dir(home.path()).exists(),
+        !has_local_copy(home.path()),
         "no local copy should be written when credentials.toml is corrupt"
     );
 }
@@ -247,7 +258,7 @@ fn publish_named_registry_without_token_fails() {
         "stderr missing not-logged-in diagnostic:\n{stderr}"
     );
     assert!(
-        !local_package_dir(home.path()).exists(),
+        !has_local_copy(home.path()),
         "no local copy should be written when the named registry has no token"
     );
 }
@@ -292,7 +303,7 @@ fn publish_unknown_registry_name_gives_precise_diagnostic() {
         "unknown-registry diagnostic must not be shadowed by the not-logged-in message:\n{stderr}"
     );
     assert!(
-        !local_package_dir(home.path()).exists(),
+        !has_local_copy(home.path()),
         "no local copy should be written when the named registry is unknown"
     );
 }
@@ -333,7 +344,7 @@ fn publish_registry_error_writes_no_local_copy() {
         "stderr must not mention a local fallback:\n{stderr}"
     );
     assert!(
-        !local_package_dir(home.path()).exists(),
+        !has_local_copy(home.path()),
         "no local copy should be written when the remote publish fails"
     );
 }
@@ -369,7 +380,7 @@ fn publish_unreachable_registry_fails() {
         support::describe_output(&output)
     );
     assert!(
-        !local_package_dir(home.path()).exists(),
+        !has_local_copy(home.path()),
         "no local copy should be written when the registry is unreachable"
     );
 }
@@ -482,7 +493,7 @@ fn publish_local_with_registry_flag_is_usage_error() {
         support::describe_output(&output)
     );
     assert!(
-        !local_package_dir(home.path()).exists(),
+        !has_local_copy(home.path()),
         "a usage error must not write a local copy"
     );
 }

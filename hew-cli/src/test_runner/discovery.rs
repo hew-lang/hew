@@ -16,8 +16,6 @@ pub struct TestCase {
     pub file: String,
     /// Exact source declaration selected for process entry.
     pub occurrence: DeclarationOccurrence,
-    /// Canonical production peer matched to this test root.
-    pub companion: Option<String>,
     /// Whether the test has `#[ignore]`.
     pub ignored: bool,
     /// Optional reason attached to `#[ignore]`.
@@ -82,20 +80,8 @@ impl DiscoveredTestFile {
     }
 }
 
-fn test_companion(path: &std::path::Path) -> Option<std::path::PathBuf> {
-    hew_compile::module_membership(path, &hew_compile::FrontendOptions::default()).and_then(
-        |membership| {
-            membership
-                .test_companion(&path.canonicalize().ok()?)
-                .map(std::path::Path::to_path_buf)
-        },
-    )
-}
-
 fn discover_entries(program: &Program, file: &str, benchmark: bool) -> Vec<TestCase> {
     let mut tests = Vec::new();
-    let companion =
-        test_companion(std::path::Path::new(file)).map(|companion| companion.display().to_string());
     let declarations = if benchmark {
         hew_analysis::test_discovery::discover_benchmarks(program)
     } else {
@@ -112,7 +98,6 @@ fn discover_entries(program: &Program, file: &str, benchmark: bool) -> Vec<TestC
                 DeclarationKind::Function,
                 0,
             ),
-            companion: companion.clone(),
             ignored: declaration.ignored,
             ignore_reason: declaration.ignore_reason,
             should_panic: declaration.should_panic,
@@ -147,7 +132,6 @@ pub(super) fn discover_entries_in_file(
 ) -> Result<DiscoveredTestFile, String> {
     let source = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let mut options = hew_compile::FrontendOptions {
-        companion: test_companion(std::path::Path::new(path)),
         project_dir: project_dir.map(std::path::Path::to_path_buf),
         ..hew_compile::FrontendOptions::default()
     };

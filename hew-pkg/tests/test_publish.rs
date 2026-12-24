@@ -2528,7 +2528,7 @@ fn local_publication_installs_locks_and_builds_retained_native_source() {
         .contains("missing verified source provenance"));
     let cache = hew_pkg::registry::Registry::with_root(home.path().join("packages"));
     let metadata = cache
-        .package_dir_for(&hew_pkg::config::default_registry_identity(), NAME, VERSION)
+        .package_dir_for(mock.client().registry_identity(), NAME, VERSION)
         .join(".hew-registry-cache.toml");
     let original = fs::read_to_string(&metadata).unwrap();
     fs::remove_file(&metadata).unwrap();
@@ -2630,19 +2630,6 @@ fn local_cache_is_ignored_by_online_resolution() {
     hew_pkg::signing::save_keypair(&home.path().join("keys"), &KeyPair::generate()).unwrap();
     let output = hew_publish(&mock, dir.path(), home.path(), &["--local"]);
     assert!(output.status.success(), "{output:?}");
-    // Move the explicitly generated local fixture to a named loopback scope;
-    // the default cache scope deliberately keeps the official registry identity.
-    let cache = hew_pkg::registry::Registry::with_root(home.path().join("packages"));
-    let original =
-        cache.package_dir_for(&hew_pkg::config::default_registry_identity(), NAME, VERSION);
-    let selected = cache.package_dir_for(mock.client().registry_identity(), NAME, VERSION);
-    fs::create_dir_all(selected.parent().unwrap()).unwrap();
-    fs::rename(&original, &selected).unwrap();
-    let metadata_path = selected.join(".hew-registry-cache.toml");
-    let mut metadata: toml::Value =
-        toml::from_str(&fs::read_to_string(&metadata_path).unwrap()).unwrap();
-    metadata["registry"] = toml::Value::String(mock.client().registry_identity().to_string());
-    fs::write(metadata_path, toml::to_string(&metadata).unwrap()).unwrap();
     fs::write(
         home.path().join("config.toml"),
         format!(

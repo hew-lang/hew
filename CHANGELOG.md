@@ -4,6 +4,16 @@
 
 ### Added
 
+- The language server completes module names in `import` lines, lists members
+  after `value.` whatever follows on the next line, and shows the signature
+  and documentation of a called function or method on hover.
+- `hew fmt` without a path formats the package around the current directory.
+- `hew check` and the language server give `foo_test.hew` the `pub` items of
+  `foo.hew` beside it, as `hew test` does. A test file may also import the
+  file it tests, as in `import main;`, which used to be a name collision.
+- `hew new` and `hew init` write a test that calls the starter code, refuse a
+  name that no import can spell before creating anything, and turn a name
+  such as `My-App` into the package `my_app`.
 - Several packages work together with less setup. `hew add --path DIR` reads
   the name from the package, `hew add NAME` finds a workspace member, and
   `hew new` adds the package to the workspace around it. At a workspace root,
@@ -96,6 +106,8 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- A failed `hew test` shows each failure once. It used to print the message
+  again as output and a third time in the summary.
 - A syntax error names the mistake and the Hew spelling, and the rest of the
   file is still checked: a missing `;` points at the end of its own line, a
   missing `}` names the line of the `{` it belongs to, and habits from other
@@ -105,12 +117,13 @@ schema` also says what each command writes, contacts and runs.
   changes a `var` that code with a mistake in it still reassigns. It writes
   nothing when its fixes would leave a file that does not parse. `hew check`
   ends with the `hew fix` command when there are fixes to apply.
+- `HEW_REGISTRY` selects the registry for installs too. They failed with a
+  registry identity mismatch.
 - `hew.lock` holds no absolute paths, so `--locked` works in another checkout
   of packages that depend on each other by path. A copied project no longer
   builds against the dependencies of the original.
 - `--watch` follows local dependencies, `hew.toml` and, from a subdirectory,
   the whole package.
-- A test beside a module may import that module by name.
 - `hew tree` shows every level with resolved versions and local paths, and
   `hew pkg outdated` no longer calls local dependencies outdated.
 - A library without a `main` field starts in the file named after its package
@@ -136,6 +149,11 @@ schema` also says what each command writes, contacts and runs.
 - What a `close` drops is released before the `close` goes on, also when the
   closed value is an element of a collection. A loop in such a `close` could
   exceed the actor's heap limit with values it had already dropped.
+- Encoding a value nested more than 127 levels deep, such as a linked list of
+  a million nodes, fails with `cannot encode: nesting exceeds the limit of
+  127`. TOML also refuses more than 80 nested tables or arrays, as its parser
+  does. Encoding used to overflow the stack, or to write a document that decoding
+  refuses.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
@@ -272,6 +290,10 @@ schema` also says what each command writes, contacts and runs.
 - `hew add NAME` without `--version` requires `^` and the newest version found,
   not `*`, and a path in the root `hew.toml` decides which package every
   dependency of that name uses.
+- `hew update` moves `hew.lock` to the newest versions that `hew.toml` admits,
+  for all packages or one, and no longer edits `hew.toml`. An install keeps
+  the locked versions that still fit. `hew pkg outdated` asks the registry and
+  shows the locked, compatible and latest version of each dependency.
 - `hew test` in a package leaves out the tests of packages nested in it that
   its workspace does not list.
 - A trait's methods are as visible as the trait. Another module can no longer

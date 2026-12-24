@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1382u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1384u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1382] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1384] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -4254,6 +4254,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1382] = {
      "\"wasm32-wasip1\": \"fn hew_json_ser_record_end( *mut c_void)\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_json_ser_refused",
+     "{\"native\": \"fn hew_json_ser_refused( *const c_void) -> i8\", "
+     "\"wasm32-wasip1\": \"fn hew_json_ser_refused( *const c_void) -> i8\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_json_ser_seq_begin",
      "{\"native\": \"fn hew_json_ser_seq_begin( *mut c_void, i64)\", "
      "\"wasm32-wasip1\": \"fn hew_json_ser_seq_begin( *mut c_void, i64)\"}",
@@ -5961,6 +5966,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1382] = {
     {"hew_ser_record_end",
      "{\"native\": \"fn hew_ser_record_end( *mut c_void)\", \"wasm32-wasip1\": "
      "\"fn hew_ser_record_end( *mut c_void)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_ser_refused",
+     "{\"native\": \"fn hew_ser_refused( *const c_void) -> i8\", "
+     "\"wasm32-wasip1\": \"fn hew_ser_refused( *const c_void) -> i8\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_ser_seq_begin",

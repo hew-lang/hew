@@ -1347,6 +1347,8 @@ class ExecutorV1 {
           pendingCancellation: undefined,
           requestDeadline: undefined,
           ioDeadline: undefined,
+          copiedFor: undefined,
+          pollSuppression: this.pollsSuppressed(parentContext) ? 1 : 0,
         }
       : parentContext;
     const env = new Map<number, Ref>();
@@ -3570,7 +3572,8 @@ class ExecutorV1 {
         if (
           fault.kind === "panic" &&
           (fault.cancelled ||
-            (fault.deadline && this.scopeDeadline(act, fault.primary ?? fault)))
+            (fault.deadline &&
+              this.deadlineIsOpen(act, fault.primary ?? fault)))
         ) {
           this.raiseFault(act, fault, term.unwind);
           return;
@@ -5418,7 +5421,7 @@ class ExecutorV1 {
           this.takeEdge(act, term.resumes[0]!);
           return;
         }
-        if (this.pollsSuppressed(act)) {
+        if (this.pollsSuppressed(act.context)) {
           this.takeEdge(act, term.resumes[0]!);
           return;
         }
@@ -8264,28 +8267,33 @@ class ExecutorV1 {
 
   /// A Clone that a copy runs belongs to the function that makes the copy, so
   /// its polls answer to that function's deferred regions and cancellation.
-  private pollsSuppressed(act: Activation): boolean {
-    for (
-      let frame: Activation | undefined = act;
-      frame;
-      frame = frame.context.copiedFor
-    ) {
-      if (frame.context.pollSuppression) return true;
-    }
-    return false;
+  private pollsSuppressed(context: FrameContext): boolean {
+    if (context.pollSuppression) return true;
+    const maker = context.copiedFor;
+    return maker !== undefined && this.pollsSuppressed(maker.context);
   }
 
   private observedCancellation(act: Activation): Fault | undefined {
+    const maker = act.context.copiedFor;
+    return (
+      act.context.pendingCancellation ??
+      this.scopeDeadline(act) ??
+      (maker && this.observedCancellation(maker))
+    );
+  }
+
+  /// Whether a scope around `act`, or around the work it runs for, issued
+  /// this deadline and is still unwinding to it.
+  private deadlineIsOpen(act: Activation, deadline: Fault): boolean {
+    if (this.scopeDeadline(act, deadline)) return true;
     for (
-      let frame: Activation | undefined = act;
-      frame;
-      frame = frame.context.copiedFor
+      let maker = act.context.copiedFor;
+      maker;
+      maker = maker.context.copiedFor
     ) {
-      const fault =
-        frame.context.pendingCancellation ?? this.scopeDeadline(frame);
-      if (fault) return fault;
+      if (maker.context.pendingCancellation === deadline) return true;
     }
-    return undefined;
+    return false;
   }
 
   private scopeDeadline(act: Activation, expected?: Fault): Fault | undefined {
@@ -8298,7 +8306,8 @@ class ExecutorV1 {
         if (group.deadline && (!expected || group.deadline === expected))
           return group.deadline;
     }
-    return undefined;
+    const maker = act.context.copiedFor;
+    return maker && this.scopeDeadline(maker, expected);
   }
 
   private requestDeadline(act: Activation): number | undefined {

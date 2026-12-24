@@ -36,7 +36,7 @@ pub type Node {
 }
 
 /// Methods available on an XML `Node`.
-trait NodeMethods {
+pub trait NodeMethods {
     /// Serialize the node tree back to an XML string.
     fn to_string(self) -> string;
 

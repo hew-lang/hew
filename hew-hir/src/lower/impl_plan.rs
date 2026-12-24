@@ -31,11 +31,17 @@ pub(super) fn impl_method_symbol_collisions(
         let Some((_, declared_receiver)) = impl_name.split_once(" for ") else {
             continue;
         };
+        let origin = signatures
+            .get(&id)
+            .and_then(|signature| signature.impl_method.as_ref());
+        // An impl outside the receiver's package has its own module in the
+        // path, but its linker spelling still starts with the receiver.
+        let receiver = origin
+            .and_then(|origin| origin.receiver)
+            .map_or(receiver, |declaration| defs.path(declaration));
         // Only a concrete specialization with receiver arguments mangles the
         // owner. A generic impl and a monomorphic impl for Boxed both use Boxed.
-        let concrete_receiver = signatures
-            .get(&id)
-            .and_then(|signature| signature.impl_method.as_ref())
+        let concrete_receiver = origin
             .map_or(declared_receiver != receiver, |origin| {
                 origin.receiver_parameters.is_empty() && !origin.receiver_args.is_empty()
             })

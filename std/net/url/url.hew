@@ -84,7 +84,7 @@ impl Display for DecodeError {
 impl Error for DecodeError {}
 
 /// Methods available on a parsed `Url`.
-trait UrlMethods {
+pub trait UrlMethods {
     /// Return the URL scheme (e.g. `"https"`).
     fn scheme(self) -> string;
 

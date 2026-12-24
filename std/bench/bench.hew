@@ -13,7 +13,7 @@
 pub type Bencher {
 }
 
-trait BencherMethods {
+pub trait BencherMethods {
     /// Calibrate a batch, then measure 31 samples with automatic result cleanup.
     fn iter<T>(self, f: fn() -> T);
 }

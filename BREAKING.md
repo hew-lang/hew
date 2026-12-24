@@ -34,6 +34,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
+- Calling a method of another module's private trait is refused with
+  `E_VISIBILITY_PRIVATE`, and one of another package's `package trait` with
+  `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached
+  through a value, a bound or a trait object. Mark the trait `pub`, or add a
+  public function or method that makes the call.
 - Remove `#[returns_receiver]`. Use `var self` for a method that mutates
   its receiver in place. If the method consumes the receiver and returns
   an updated value, assign it back explicitly, as in `b = b.push(x);`.

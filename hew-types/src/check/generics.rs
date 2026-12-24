@@ -654,6 +654,10 @@ impl Checker {
             if marker == Some(MarkerTrait::Send) {
                 self.explain_written_generator(resolved_arg, &mut msg, &mut suggestions);
             }
+            let on_alias = self.alias_impls_of_bound(resolved_arg, bound);
+            if !on_alias.is_empty() {
+                suggestions = on_alias;
+            }
             self.report_error_with_suggestions(
                 TypeErrorKind::BoundsNotSatisfied,
                 span,

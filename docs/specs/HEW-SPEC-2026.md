@@ -2973,6 +2973,32 @@ No package owns a tuple or an array, whatever its elements. Three rules follow:
   the name, the call is `E_AMBIGUOUS_METHOD`; `Trait.method(value)` or a
   generic bound chooses.
 
+**Aliases.** A value declared with a type alias has the target's impls as well
+as those written on the alias:
+
+```hew
+type Point = (i64, i64);
+
+trait Named {
+    fn name(self) -> string;
+}
+
+impl Named for (i64, i64) {
+    fn name(self) -> string { f"{self.0}, {self.1}" }
+}
+
+fn main() {
+    let p: Point = (1, 2);
+    println(p.name()); // 1, 2
+}
+```
+
+An impl written on the alias itself answers method calls on values declared with
+the alias, ahead of the target's method of the same name. It does not apply to the target type, and it does not satisfy a bound
+or a `dyn Trait` conversion, because both see the target. An alias and its target
+are one type, so implementing a trait for both is `E_CONFLICTING_IMPL`. Write the
+impl on the target unless only the alias should have the methods.
+
 **Trait declaration:**
 
 ```hew

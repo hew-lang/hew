@@ -5161,7 +5161,9 @@ fn main() {
 ```
 
 `(1, true).area()` is refused, because `bool` has no `Area`. Write one impl for
-each arity or length you need.
+each arity or length you need. `[1, 2, 3]` alone is a `Vec`, so an array needs
+its type written, as `sides` has. A value declared with an alias, such as
+`type Sides = [i64; 3]`, has the same methods.
 
 Nobody owns these types, so only the package that declares the trait can
 implement it for them. To give a tuple methods of your own, declare a trait of

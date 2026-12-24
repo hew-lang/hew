@@ -63,6 +63,8 @@
 
 ### Fixed
 
+- A dot call on a value declared with an alias of a primitive, such as
+  `type Num = i64`, finds the trait methods of the primitive.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.

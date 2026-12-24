@@ -867,11 +867,15 @@ impl Checker {
         let resolved = self
             .register_projection_bound_subject(&resolved)
             .map_or(resolved, Ty::param);
-        if required_trait.is_some()
-            && Self::canonical_primitive_or_builtin_key(&dispatch_receiver).is_some()
+        let target = self.method_alias_target(&resolved, method, required_trait);
+        // An open literal must keep its inference variable, so only an alias
+        // replaces the receiver that the impl lookups below see.
+        let impl_receiver = target.clone().unwrap_or_else(|| receiver_ty.clone());
+        let resolved = target.unwrap_or(resolved);
+        if required_trait.is_some() && Self::canonical_primitive_or_builtin_key(&resolved).is_some()
         {
             if let Some(result) = self.dispatch_primitive_trait_with_types(
-                &receiver_ty,
+                &impl_receiver,
                 method,
                 required_trait,
                 explicit_type_args,
@@ -887,29 +891,6 @@ impl Checker {
             return result;
         }
 
-        let resolved = match &resolved {
-            Ty::Named {
-                head,
-                args: type_args,
-            } if crate::method_resolution::lookup_named_method_sig(
-                &self.defs,
-                &self.type_defs,
-                self.sigs(),
-                *head,
-                type_args,
-                method,
-            )
-            .is_none()
-                && !matches!(
-                    self.select_method(&resolved, method),
-                    crate::check::dispatch_table::MethodSelection::Unique(..)
-                ) =>
-            {
-                self.alias_target_for_instance(*head, type_args)
-                    .unwrap_or(resolved)
-            }
-            _ => resolved,
-        };
         if let Ty::Named {
             head: crate::TypeHead::Builtin(builtin),
             args: types,
@@ -2767,7 +2748,10 @@ impl Checker {
                         ],
                     )
                 } else {
-                    (self.similar_methods(&resolved, method), Vec::new())
+                    (
+                        self.similar_methods(&resolved, method),
+                        self.alias_impls_of_method(&resolved, method),
+                    )
                 };
                 self.report_error_with_spelling_suggestions(
                     TypeErrorKind::UndefinedMethod,
@@ -2938,7 +2922,7 @@ impl Checker {
                 // Bytes) consult the same table at their own not-found
                 // branches so dispatch is exhaustive.
                 if let Some(ret_ty) = self.dispatch_primitive_trait_with_types(
-                    &receiver_ty,
+                    &impl_receiver,
                     method,
                     None,
                     explicit_type_args,
@@ -3016,9 +3000,10 @@ impl Checker {
                 };
                 let errors = self.errors.len();
                 self.report_missing_method_with_shadow_note(receiver, method, span, message);
-                let unimported = self.unimported_trait_methods(&resolved, method);
+                let mut help = self.unimported_trait_methods(&resolved, method);
+                help.extend(self.alias_impls_of_method(&resolved, method));
                 if let Some(error) = self.errors.get_mut(errors) {
-                    error.suggestions.extend(unimported);
+                    error.suggestions.extend(help);
                 }
                 Ty::Error
             }

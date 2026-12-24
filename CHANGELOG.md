@@ -4,6 +4,17 @@
 
 ### Added
 
+- The `hew eval` prompt keeps values, including running actors, from one line
+  to the next. A crash, a timeout or Ctrl-C ends a line and not the prompt,
+  which says when a value is gone and why. Lines can import what the
+  enclosing package's `main` can, Tab completes names, and history lasts
+  between runs. A failure names the line that was running, but not yet the
+  position inside a function it called. On Windows and musl the prompt still
+  forgets values after each line, and nowhere can it load a package's
+  `[native]` code.
+- `hew eval script.hew` runs a file of definitions, statements and
+  expressions, with each expression's value printed. `hew eval -` reads one
+  from standard input. Scripts link a package's `[native]` code.
 - The language server completes module names in `import` lines, lists members
   after `value.` whatever follows on the next line, and shows the signature
   and documentation of a called function or method on hover.
@@ -295,6 +306,9 @@ schema` also says what each command writes, contacts and runs.
 - `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
   `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
   runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.
+- `hew eval` has no default time limit, prints output as the program writes it
+  and ends with the program's exit status. Its prompt keeps values, `:session`
+  replaces `:items`, and `hew tool live` is removed.
 - `hew check` and `hew pkg publish` check every module of a package, including
   those its entry does not import. `hew check DIR` checks the modules in a
   directory of the package.

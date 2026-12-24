@@ -137,7 +137,11 @@ fn build_outputs(root: &Path) -> Vec<PathBuf> {
         for suffix in [
             "", ".exe", ".wasm", ".o", ".obj", ".ll", ".debug", ".pdb", ".dSYM",
         ] {
-            found.push(target.join(profile).join(format!("{name}{suffix}")));
+            let path = target.join(profile).join(format!("{name}{suffix}"));
+            // Cargo's own `deps` is not the output of a package named `deps`.
+            if suffix == ".dSYM" || !is_directory(&path) {
+                found.push(path);
+            }
         }
     }
     found
@@ -188,4 +192,30 @@ fn human_size(bytes: u64) -> String {
         value /= 1024.0;
     }
     format!("{value:.1} GiB")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cargo_directories_named_like_the_package_stay() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = root.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("Cargo.toml", "");
+        write(
+            "hew.toml",
+            "[package]\nname = \"deps\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        );
+        write("target/debug/deps/library.rlib", "");
+        write("target/debug/deps.o", "");
+        assert_eq!(
+            outputs(root.path(), false),
+            [root.path().join("target/debug/deps.o")]
+        );
+    }
 }

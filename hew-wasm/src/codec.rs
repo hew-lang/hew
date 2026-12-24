@@ -19,6 +19,12 @@ struct Request {
     error_root: Option<usize>,
 }
 
+/// Reads one field of a request, skipping values without recursion.
+#[derive(Deserialize)]
+struct Kind {
+    direction: Option<String>,
+}
+
 /// Execute typed codec plans and ordinary Encoding Value text operations with the
 /// corresponding native format engines.
 #[wasm_bindgen(js_name = executeCodec)]
@@ -30,10 +36,13 @@ pub fn execute_codec(request: &str) -> String {
 }
 
 fn execute(request: &str) -> Result<Json, String> {
-    // The VM leaves out what a document has no room for, so its request nests a
-    // few levels for each one of the document's 127.
+    // Only the VM's typed values may nest deeper than the parser's own limit:
+    // they take a few levels for each of a document's 127, and it cuts the rest.
+    let kind: Kind = serde_json::from_str(request).map_err(|error| error.to_string())?;
     let mut request = serde_json::Deserializer::from_str(request);
-    request.disable_recursion_limit();
+    if kind.direction.as_deref() == Some("encode") {
+        request.disable_recursion_limit();
+    }
     let envelope = Json::deserialize(&mut request).map_err(|error| error.to_string())?;
     request.end().map_err(|error| error.to_string())?;
     if let Some(markdown) = envelope.get("markdown") {
@@ -109,5 +118,23 @@ fn execute(request: &str) -> Result<Json, String> {
             Ok(json!({"ok": true, "value": decoded.value, "error": error}))
         }
         Err(error) => Ok(json!({"ok": false, "value": typed_error(error)?})),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nested(depth: usize) -> String {
+        format!("{}{}", "[".repeat(depth), "]".repeat(depth))
+    }
+
+    #[test]
+    fn only_a_typed_encode_may_nest_past_the_parser_limit() {
+        let value = nested(400);
+        let refused = execute_codec(&format!(r#"{{"encoding_value":{{"value":{value}}}}}"#));
+        assert!(refused.contains("recursion limit exceeded"), "{refused}");
+        let read = execute_codec(&format!(r#"{{"direction":"encode","value":{value}}}"#));
+        assert!(read.contains("missing field"), "{read}");
     }
 }

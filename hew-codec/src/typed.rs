@@ -461,6 +461,7 @@ pub fn encode(shape: &Shape, format: Format, value: &Bridge) -> Result<Vec<u8>, 
     let walk = Walk::new(shape)?;
     let mut sink = Sink::new(format);
     walk.encode(&mut sink, shape.root, value)?;
+    shallow(&sink)?;
     Ok(sink.finish())
 }
 

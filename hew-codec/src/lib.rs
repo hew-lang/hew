@@ -74,6 +74,15 @@ impl Depth {
         self.exceeded |= self.open > MAX_DEPTH;
     }
 
+    /// A map written as `[key, value]` pairs takes a second level, but only
+    /// from its first entry: an empty one is a bare `[]`.
+    fn enter_entry(&mut self, pairs: bool, levels: &mut usize) {
+        if pairs && *levels == 1 {
+            *levels = 2;
+            self.enter(1);
+        }
+    }
+
     fn leave(&mut self, containers: usize) {
         self.open -= containers;
     }

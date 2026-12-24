@@ -711,14 +711,29 @@ fn a_writer_counts_every_kind_of_container() {
     type Close = fn(&mut Sink<'static>);
     static FIELD: Table<'static> = Table::new(&[m("next", 1, 0)], true);
     static CASE: Table<'static> = Table::new(&[m("Next", 1, Member::PAYLOAD)], true);
-    let containers: [(&str, Open, Close); 6] = [
-        ("sequence", |s| s.seq_begin(1), |s| s.seq_end()),
-        ("set", |s| s.set_begin(1), |s| s.seq_end()),
+    let containers: [(&str, Open, Close); 7] = [
+        (
+            "sequence",
+            |s| {
+                s.seq_begin(1);
+                s.i64(1);
+            },
+            |s| s.seq_end(),
+        ),
+        (
+            "set",
+            |s| {
+                s.set_begin(1);
+                s.i64(1);
+            },
+            |s| s.seq_end(),
+        ),
         (
             "object",
             |s| {
                 s.map_begin(1, true);
                 s.str("next");
+                s.i64(1);
             },
             |s| s.map_end(),
         ),
@@ -727,18 +742,28 @@ fn a_writer_counts_every_kind_of_container() {
             |s| {
                 s.map_begin(1, false);
                 s.i64(1);
+                s.i64(1);
             },
             |s| s.map_end(),
         ),
+        ("empty pairs", |s| s.map_begin(0, false), |s| s.map_end()),
         (
             "record",
             |s| {
                 s.record_begin(FIELD);
                 s.field(0);
+                s.i64(1);
             },
             |s| s.record_end(),
         ),
-        ("payload", |s| s.variant(CASE, 0), |s| s.variant_end()),
+        (
+            "payload",
+            |s| {
+                s.variant(CASE, 0);
+                s.i64(1);
+            },
+            |s| s.variant_end(),
+        ),
     ];
     for format in [Format::Json, Format::Yaml, Format::Msgpack, Format::Cbor] {
         for (name, open, close) in containers {
@@ -747,7 +772,6 @@ fn a_writer_counts_every_kind_of_container() {
                 let mut sink = Sink::new(format);
                 (0..around).for_each(|_| sink.seq_begin(1));
                 open(&mut sink);
-                sink.i64(1);
                 close(&mut sink);
                 (0..around).for_each(|_| sink.seq_end());
                 let levels = if name == "pairs" && format.is_text() {

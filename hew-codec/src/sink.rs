@@ -32,6 +32,7 @@ enum Frame<'t> {
         entries: Vec<(Value, Value)>,
         key: Option<Value>,
         pairs: bool,
+        levels: usize,
     },
     Record {
         table: Table<'t>,
@@ -57,6 +58,14 @@ impl<'t> TreeSink<'t> {
         }
     }
 
+    /// Open `containers` levels for the next value.
+    fn enter(&mut self, containers: usize) {
+        if let Some(Frame::Map { pairs, levels, .. }) = self.stack.last_mut() {
+            self.depth.enter_entry(*pairs, levels);
+        }
+        self.depth.enter(containers);
+    }
+
     fn emit(&mut self, value: Value) {
         match self.stack.last_mut() {
             None => {
@@ -64,10 +73,18 @@ impl<'t> TreeSink<'t> {
                 self.root = Some(value);
             }
             Some(Frame::Seq { items, .. }) => items.push(value),
-            Some(Frame::Map { entries, key, .. }) => match key.take() {
-                Some(key) => entries.push((key, value)),
-                None => *key = Some(value),
-            },
+            Some(Frame::Map {
+                entries,
+                key,
+                pairs,
+                levels,
+            }) => {
+                self.depth.enter_entry(*pairs, levels);
+                match key.take() {
+                    Some(key) => entries.push((key, value)),
+                    None => *key = Some(value),
+                }
+            }
             Some(Frame::Record { fields, field, .. }) => {
                 let index = field
                     .take()
@@ -135,7 +152,7 @@ impl<'t> TreeSink<'t> {
 
     /// A sequence of `len` values (tuple, array, `Vec`).
     pub fn seq_begin(&mut self, len: usize) {
-        self.depth.enter(1);
+        self.enter(1);
         self.stack.push(Frame::Seq {
             items: Vec::with_capacity(len),
             set: false,
@@ -144,7 +161,7 @@ impl<'t> TreeSink<'t> {
 
     /// A set: a sequence written in canonical order.
     pub fn set_begin(&mut self, len: usize) {
-        self.depth.enter(1);
+        self.enter(1);
         self.stack.push(Frame::Seq {
             items: Vec::with_capacity(len),
             set: true,
@@ -169,11 +186,12 @@ impl<'t> TreeSink<'t> {
     /// sequence of `[key, value]` pairs.
     pub fn map_begin(&mut self, len: usize, string_keys: bool) {
         let pairs = self.format.is_text() && !string_keys;
-        self.depth.enter(if pairs { 2 } else { 1 });
+        self.enter(1);
         self.stack.push(Frame::Map {
             entries: Vec::with_capacity(len),
             key: None,
             pairs,
+            levels: 1,
         });
     }
 
@@ -182,11 +200,12 @@ impl<'t> TreeSink<'t> {
             entries,
             key: None,
             pairs,
+            levels,
         }) = self.stack.pop()
         else {
             panic!("hew-codec: `map_end` without an open map or with a dangling key");
         };
-        self.depth.leave(if pairs { 2 } else { 1 });
+        self.depth.leave(levels);
         let entries = self.sorted(entries, |(key, _)| key);
         let value = if pairs {
             Value::Seq(
@@ -202,7 +221,7 @@ impl<'t> TreeSink<'t> {
     }
 
     pub fn record_begin(&mut self, table: Table<'t>) {
-        self.depth.enter(1);
+        self.enter(1);
         self.stack.push(Frame::Record {
             table,
             fields: Vec::with_capacity(table.members().len()),
@@ -257,8 +276,7 @@ impl<'t> TreeSink<'t> {
             index < table.members().len(),
             "hew-codec: variant index out of range"
         );
-        self.depth
-            .enter(usize::from(table.members()[index].has(Member::PAYLOAD)));
+        self.enter(usize::from(table.members()[index].has(Member::PAYLOAD)));
         self.stack.push(Frame::Variant {
             table,
             index,

@@ -26,5 +26,7 @@ tree: wrote 825
 tree: cannot encode: nesting exceeds the limit of 127
 cbor map: wrote 356
 json map: cannot encode: nesting exceeds the limit of 127
+empty cells: wrote 1092
+one cell: cannot encode: nesting exceeds the limit of 127
 """
 exit = 0

@@ -35,6 +35,26 @@ fn tree(depth: i64) -> Tree {
     tree
 }
 
+#[wire]
+type Grid {
+    rows: HashMap<i64, Grid>;
+    cells: HashMap<i64, i64>;
+}
+
+fn grid(length: i64, cell: Option<i64>) -> Grid {
+    var cells: HashMap<i64, i64> = HashMap.new();
+    if let .Some(value) = cell {
+        cells.insert(1, value);
+    }
+    var grid = Grid { rows: HashMap.new(), cells: cells };
+    for _ in 1..length {
+        var rows: HashMap<i64, Grid> = HashMap.new();
+        rows.insert(1, grid);
+        grid = Grid { rows: rows, cells: HashMap.new() };
+    }
+    grid
+}
+
 fn text(failure: ScopeFailure) -> string {
     match failure {
         .Fault { message } => message,
@@ -76,4 +96,7 @@ fn main() {
     keyed.insert(1, chain(63));
     refuse("cbor map", || cbor.encode(keyed).len());
     refuse("json map", || json.encode(keyed).len());
+    // A map with entries takes two levels in JSON, and an empty one takes one.
+    refuse("empty cells", || json.encode([[grid(42, .None)]]).len());
+    refuse("one cell", || json.encode([[grid(42, .Some(1))]]).len());
 }

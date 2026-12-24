@@ -31,6 +31,7 @@ enum Frame<'t> {
         key: Option<Range<usize>>,
         entries: Vec<(Range<usize>, Range<usize>)>,
         pairs: bool,
+        levels: usize,
     },
     Record {
         table: Table<'t>,
@@ -70,7 +71,16 @@ impl<'t> JsonSink<'t> {
                 }
                 *count += 1;
             }
-            Some(Frame::Set { item, .. } | Frame::Map { item, .. }) => *item = self.out.len(),
+            Some(Frame::Set { item, .. }) => *item = self.out.len(),
+            Some(Frame::Map {
+                item,
+                pairs,
+                levels,
+                ..
+            }) => {
+                *item = self.out.len();
+                self.depth.enter_entry(*pairs, levels);
+            }
             Some(Frame::Record {
                 table,
                 field,
@@ -218,7 +228,7 @@ impl<'t> JsonSink<'t> {
     }
     pub fn map_begin(&mut self, len: usize, string_keys: bool) {
         self.begin(false);
-        self.depth.enter(if string_keys { 1 } else { 2 });
+        self.depth.enter(1);
         self.out.push(if string_keys { b'{' } else { b'[' });
         self.stack.push(Frame::Map {
             start: self.out.len(),
@@ -226,6 +236,7 @@ impl<'t> JsonSink<'t> {
             key: None,
             entries: Vec::with_capacity(len),
             pairs: !string_keys,
+            levels: 1,
         });
     }
     pub fn map_end(&mut self) {
@@ -234,6 +245,7 @@ impl<'t> JsonSink<'t> {
             key: None,
             mut entries,
             pairs,
+            levels,
             ..
         }) = self.stack.pop()
         else {
@@ -258,7 +270,7 @@ impl<'t> JsonSink<'t> {
         self.out.truncate(start);
         self.out.extend_from_slice(&sorted);
         self.out.push(if pairs { b']' } else { b'}' });
-        self.depth.leave(if pairs { 2 } else { 1 });
+        self.depth.leave(levels);
         self.end();
     }
     pub fn record_begin(&mut self, table: Table<'t>) {

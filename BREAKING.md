@@ -42,6 +42,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   private to `shapes`, and with `E_VISIBILITY_PACKAGE` when it is
   `package`-visible in another package. Before, the import compiled and bound
   nothing. Mark the declaration `pub`, or remove the name from the import.
+- `path.combine` is now `path.join`. Rename the calls; the result is the same.
+- `string.lines()` no longer adds an empty last line for text that ends in a
+  newline, and an empty string has no lines. `"a\nb\n".lines()` is
+  `["a", "b"]`; it was `["a", "b", ""]`. Remove code that dropped the extra
+  entry, or call `split("\n")` to keep it.
 - Calling a method of another module's private trait is refused with
   `E_VISIBILITY_PRIVATE`, and one of another package's `package trait` with
   `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached

@@ -679,8 +679,8 @@ pub unsafe extern "C" fn hew_string_split(
     v
 }
 
-/// Split a string into lines (on `\n`), stripping `\r`. Returns a `HewVec` of
-/// strings. Caller must free the returned vec with [`crate::vec::hew_vec_free`].
+/// Split a string into lines (on `\n`), stripping `\r`. A final newline ends the
+/// last line, and an empty string has no lines. Returns a `HewVec` of strings. Caller must free the returned vec with [`crate::vec::hew_vec_free`].
 ///
 /// # Safety
 ///
@@ -690,7 +690,7 @@ pub unsafe extern "C" fn hew_string_lines(s: *const HewString) -> *mut crate::ve
     // SAFETY: hew_vec_new_str has no preconditions and returns a uniquely owned vec.
     let v = unsafe { crate::vec::hew_vec_new_str() };
     // SAFETY: `s` is a live managed handle; null is empty.
-    for line in unsafe { string_as_str(s) }.split('\n') {
+    for line in unsafe { string_as_str(s) }.split_terminator('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         let part = string_from_str(line);
         // SAFETY: `v` is uniquely owned and `part` transfers its sole owner directly.

@@ -83,6 +83,16 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- A syntax error names the mistake and the Hew spelling, and the rest of the
+  file is still checked: a missing `;` points at the end of its own line, a
+  missing `}` names the line of the `{` it belongs to, and habits from other
+  languages (`struct`, `func`, `elif`, `switch`, `try`, `:=`, `Vec[i64]`,
+  C `for` headers and others) each give one message with its replacement.
+- `hew fix` repairs only errors while a program has errors, so it no longer
+  changes a `var` that code with a mistake in it still reassigns. It writes
+  nothing when its fixes would leave a file that does not parse. `hew check`
+  ends with the `hew fix` command when there are fixes to apply.
+
 - Two packages can give one type a method of the same name through different
   traits. A trait the calling file cannot see no longer makes the call
   ambiguous, and calls through a bound no longer fail inside the compiler.

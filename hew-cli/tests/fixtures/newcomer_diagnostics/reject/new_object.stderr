@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/new_object.hew:4:17: error[E_UNEXPECTED_TOKEN]: expected `;`, found identifier `Point`
+ 4 |     let p = new Point(1);
+   |                 ^^^^^
+  = help: Hew has no `new`; build a record with `Name { field: value }`, or call its constructor, as in `Name.new(...)`

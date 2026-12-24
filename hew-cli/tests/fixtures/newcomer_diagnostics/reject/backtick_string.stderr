@@ -1,0 +1,8 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/backtick_string.hew:3:13: error[E_INVALID_TOKEN]: a string is not written with backticks
+ 3 |     println(`x = ${x}`);
+   |             ^
+  = help: write `"text"`, or `f"total: {value}"` to put values in it
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/backtick_string.hew:3:22: error[E_INVALID_TOKEN]: a string is not written with backticks
+ 3 |     println(`x = ${x}`);
+   |                      ^
+  = help: write `"text"`, or `f"total: {value}"` to put values in it

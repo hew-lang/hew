@@ -2421,6 +2421,15 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
     if checked.is_ok() {
         measure_compile_phase("frontend", frontend_started.elapsed());
     }
+    let repairable = if json || a.dry_run {
+        0
+    } else {
+        let (diagnostics, inputs) = match &checked {
+            Ok((result, _)) => (&result.diagnostics, &result.inputs),
+            Err(failure) => (&failure.diagnostics, &failure.inputs),
+        };
+        fixes::repairable(&resolved.source(), &frontend_options, diagnostics, inputs)
+    };
     // `--show-costs` and `hew query cow` read the optimized SIR; a plain check verifies once.
     let checks = if a.show_costs || a.explain_cow {
         hew_compile::CheckSet::Build
@@ -2435,6 +2444,10 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
             diagnostic::print_stack_hints(&result.source, &input, &result.stack_hints);
         }
     });
+    if repairable > 0 {
+        let fixes = if repairable == 1 { "fix" } else { "fixes" };
+        eprintln!("help: run `hew fix {input}` to apply {repairable} {fixes}");
+    }
     if exit_code != 0 {
         return exit_code;
     }

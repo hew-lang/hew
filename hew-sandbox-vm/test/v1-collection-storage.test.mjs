@@ -21,6 +21,7 @@ import {
   sliceByteVector,
   stringValue,
   takeVectorEnd,
+  toJsonValue,
   vectorElement,
   vectorItems,
   vectorLength,
@@ -686,4 +687,18 @@ test("hot observation counts actual retains, copies and cursor visits", () => {
     assert.equal(cold.read(name), -1n);
     assert.ok(!cold.scrape().includes("collection_" + key));
   }
+});
+
+test("a trace shows only the first levels of a deeply nested value", () => {
+  let tree = vector([int(7)]);
+  for (let level = 0; level < 100_000; level += 1) tree = vector([tree]);
+  let shown = toJsonValue(tree);
+  let levels = 0;
+  while (Array.isArray(shown)) {
+    shown = shown[0];
+    levels += 1;
+  }
+  assert.equal(shown, "...");
+  assert.equal(levels, 64);
+  assert.deepEqual(toJsonValue(vector([vector([int(7)])])), [[7]]);
 });

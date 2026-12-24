@@ -84,6 +84,8 @@ schema` also says what each command writes, contacts and runs.
   ambiguous, and calls through a bound no longer fail inside the compiler.
 - Copying a very long list built from an `indirect enum`, or sending one to
   another actor, no longer overflows the stack.
+- Sending a value nested very deeply through vectors, maps, sets, tuples or
+  closures no longer overflows the stack, on its way to an actor or back.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
@@ -99,6 +101,13 @@ schema` also says what each command writes, contacts and runs.
   plain data. They used to fail with an internal compiler error.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
+- A cluster whose nodes all use one seed converges up to the 64-node design
+  bound. It stopped at about 20 nodes, when the seed ran out of relayed
+  sessions, and printed nothing. A node whose connection table is full now
+  says so on standard error.
+- A node that restarts, or loses its seed for a while, gets back every peer's
+  published names and sees every connected peer as a member. Some names could
+  stay missing for as long as both nodes ran.
 - Renaming a method, field, type or enum in the editor no longer changes only
   some of its uses. A rename that would leave one behind is refused, with the
   file and line.
@@ -262,6 +271,9 @@ schema` also says what each command writes, contacts and runs.
   parameters is refused with `E_TRAIT_BOUND`. An impl that inherits a default
   using `==` must supply a type with `Eq`, or it is refused with
   `E_NOT_COMPARABLE`.
+- `hew build`, `hew run` and `hew test` optimize by default. `-g` builds for a
+  debugger, without optimization, and `--opt-level 0` compiles fastest.
+  `--release` still trims paths and writes to `target/release`.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

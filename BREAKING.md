@@ -393,6 +393,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   node before those in the nodes below it. It finished each inner node where
   its field stood before. This matters only if your `clone` has effects that
   depend on the order.
+- `hew build`, `hew run`, `hew test` and `hew run --watch` optimize. A plain
+  `hew build` used to need `--release` or `--opt-level 2` for that. Pass
+  `-g` for a debugger, or `--opt-level 0` for the fastest compile. `[native]`
+  C, C++ and assembly sources follow the same level.
 - The browser and mobile sandbox ends a run with `budget_exhausted` and
   `allocation budget exhausted` once the program has allocated 512 MiB for
   strings, collections and output. The count includes memory the program has
@@ -708,6 +712,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 - **Rust callers of `hew-runtime` and C embedders:** `hew_runtime::pool`
   (`HewActorPool`, `PoolStrategy` and `hew_pool_*`) has been removed. Use a
   supervisor or track worker actors in Hew instead.
+
+- **Rust callers of `hew-cabi`:** `HewManagedStorageVisitor` has a new
+  `pending` field. Set it to null when you build a visitor. A visitor that a
+  provider hands to `visit_value` still has everything below the slot visited
+  when the call returns.
 
 - **C embedders and `extern "rt"` declarations:** most per-element typed
   vector entry points are removed. The runtime no longer exports, and

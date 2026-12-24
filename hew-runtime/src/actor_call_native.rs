@@ -100,6 +100,10 @@ pub unsafe extern "C" fn hew_managed_visit_actor_call(
     slot: *const c_void,
     visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
 ) -> i32 {
+    // SAFETY: the walk retains this slot.
+    if unsafe { crate::owned_value_budget::postpone(hew_managed_visit_actor_call, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the select/invocation owner retains its affine operation.
     unsafe {
         let pointer = slot.cast::<*mut HewActorCall>().read();

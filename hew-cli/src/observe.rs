@@ -7,15 +7,59 @@ use std::rc::Rc;
 
 use hew_observe::engine::program::{Endpoint, Launch};
 use hew_pkg::cli::DependencyPolicy;
+use hew_pkg::project::{self, ResolveError};
 
-use crate::{args, compile, package, process, resolve_run_target};
+use crate::{args, compile, members, package, process, resolve_run_target};
 
-/// Build and start `path`, and show it until the person quits.
-pub(crate) fn run(a: &args::ObserveArgs, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+/// The name of the package around the current directory, if it has a program
+/// to start, or of the only program in the workspace. One whose manifest is
+/// broken counts, so that starting it says what is wrong.
+pub(crate) fn startable_package() -> Option<String> {
+    let directory = match members::MemberArgs::default().select_in(None, members::Scope::Program) {
+        Ok(Some(program)) => program.into_iter().next()?,
+        Ok(None) => std::env::current_dir().ok()?,
+        Err(_) => return None,
+    };
+    match project::resolve_package(&directory) {
+        Ok(package) => Some(package.manifest.package.name),
+        Err(ResolveError::Manifest { path, .. }) => {
+            Some(path.parent()?.file_name()?.to_string_lossy().into_owned())
+        }
+        Err(_) => None,
+    }
+}
+
+/// Build and start `path`, or the selected or enclosing package as `hew run`
+/// does, and show it until the person quits.
+pub(crate) fn run(
+    a: &args::ObserveArgs,
+    path: Option<&Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // A build is no use to an observer that cannot draw.
     hew_observe::require_terminal()?;
-    let resolved = package::resolve(Some(path), Some(DependencyPolicy::default()))
+    let selection = members::MemberArgs {
+        package: a.package.iter().cloned().collect(),
+        workspace: false,
+    };
+    let resolved = selection
+        .select_in(path, members::Scope::Program)
+        .and_then(|members| {
+            let member = members.and_then(|members| members.into_iter().next());
+            package::resolve(
+                member.as_deref().or(path),
+                Some(DependencyPolicy::default()),
+            )
+        })
         .unwrap_or_else(|failure| crate::failure::exit_with(&failure));
+    let name = match (resolved.package(), path) {
+        (Some(package), _) => package.manifest.package.name.clone(),
+        (None, Some(path)) => {
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            name.to_string_lossy().into_owned()
+        }
+        (None, None) => String::new(),
+    };
+    eprintln!("   Building {name}");
     let input = resolved.source().display().to_string();
     let options = compile::CompileOptions::default();
     let target = resolve_run_target(None);
@@ -47,11 +91,10 @@ pub(crate) fn run(a: &args::ObserveArgs, path: &Path) -> Result<(), Box<dyn std:
     // the observer first, which restores the terminal.
     let request = Rc::new(Cell::new(None));
     let asked = Rc::clone(&request);
-    let name = path.file_name().unwrap_or(path.as_os_str());
     let shown = hew_observe::run_launched(
         &a.options,
         Launch {
-            name: name.to_string_lossy().into_owned(),
+            name,
             pid: child.id(),
             endpoint,
             recording,

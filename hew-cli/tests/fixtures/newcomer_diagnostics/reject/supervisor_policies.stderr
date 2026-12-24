@@ -1,0 +1,8 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/supervisor_policies.hew:4:15: error[E_SYNTAX]: `one_for_al` is not a supervisor `strategy:` policy
+ 4 |     strategy: one_for_al;
+   |               ^^^^^^^^^^
+  = help: use `one_for_one`, `one_for_all` or `rest_for_one`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/supervisor_policies.hew:5:35: error[E_SYNTAX]: `always` is not a supervisor `restart:` policy
+ 5 |     child worker: Worker restart: always;
+   |                                   ^^^^^^
+  = help: use `permanent`, `transient` or `temporary`

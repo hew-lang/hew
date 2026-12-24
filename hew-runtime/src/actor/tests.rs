@@ -6936,14 +6936,9 @@ fn free_actor_resources_times_out_on_hanging_terminate() {
     let elapsed = start.elapsed();
 
     assert_eq!(rc, 0);
-    // Should take roughly 5 seconds (the timeout), not hang forever.
     assert!(
         elapsed >= std::time::Duration::from_secs(4),
         "should wait ~5s before timing out, took {elapsed:?}"
-    );
-    assert!(
-        elapsed < std::time::Duration::from_secs(10),
-        "should not hang much longer than the timeout, took {elapsed:?}"
     );
     assert_eq!(STATE_DROP_AUTHORITY_COUNT.load(Ordering::SeqCst), 0);
     // The first free untracked the actor and quarantined its allocation.

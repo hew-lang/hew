@@ -124,13 +124,13 @@ impl Parser<'_> {
                 }
                 let is_generator = if self.eat(&Token::Gen) {
                     if !self.eat(&Token::Fn) {
-                        self.error("expected 'fn' after 'receive gen'".to_string());
+                        self.error("expected `fn` after `receive gen`".to_string());
                         return None;
                     }
                     true
                 } else {
                     if !self.eat(&Token::Fn) {
-                        self.error("expected 'fn' after 'receive'".to_string());
+                        self.error("expected `fn` after `receive`".to_string());
                         return None;
                     }
                     false
@@ -294,12 +294,7 @@ impl Parser<'_> {
                     span: member_start..self.last_token_end,
                 });
             } else {
-                self.error(format!(
-                    "unexpected token in actor body: {}",
-                    self.peek()
-                        .map_or("end of file".to_string(), ToString::to_string)
-                ));
-                self.advance(); // error recovery
+                self.refuse_actor_member();
             }
         }
 
@@ -1473,7 +1468,13 @@ impl Parser<'_> {
                             self.advance();
                             None
                         }
-                        _ => None,
+                        _ => {
+                            self.refuse_policy_word(
+                                "strategy",
+                                "`one_for_one`, `one_for_all` or `rest_for_one`",
+                            );
+                            None
+                        }
                     };
                     self.expect_member_terminator("field");
                 }
@@ -1667,11 +1668,9 @@ impl Parser<'_> {
                                         Some(RestartPolicy::Temporary)
                                     }
                                     _ => {
-                                        self.error_with_hint(
-                                            "supervisor child `restart:` requires a policy"
-                                                .to_string(),
-                                            "write `restart: permanent` \
-                                             (or `transient` / `temporary`)",
+                                        self.refuse_policy_word(
+                                            "restart",
+                                            "`permanent`, `transient` or `temporary`",
                                         );
                                         None
                                     }

@@ -44,8 +44,10 @@ hew run hello.hew
 walking up from the current directory. You can also name a package directory,
 as in `hew build .` or `hew build path/to/package`. The optional
 `[package] main` field selects an entry point relative to the manifest and
-defaults to `main.hew`. A build writes the binary into the package root, named
-after the last dotted component of the package name; `-o PATH` overrides it.
+defaults to `main.hew`. `hew check` also checks the modules that the entry
+does not import. A build writes the binary to `target/debug`, or
+`target/release` with `--release`, named after the last dotted component of
+the package name; `-o PATH` overrides it.
 If the package declares `[native]` code (a Rust crate, C or C++ sources, or
 system libraries), Hew builds it and links it into every program that compiles
 the package; see the [package manifest reference](package-manifest.md).
@@ -61,7 +63,10 @@ compiler produced a deployed binary. WebAssembly output carries no record.
 that `hew.toml` names and `.hew/packages` lacks. In CI, pass `--locked` to fail
 instead of changing `hew.lock`, or `--offline` to fail instead of using the
 network. In a workspace, `-p NAME` selects one member and `--workspace` all of
-them, and `hew -C DIR <command>` runs as if started in `DIR`. `hew clean`
+them. At its root, `hew build` and `hew check` cover every member, and `hew run`
+starts the only program. See
+[Local packages](package-manifest.md#local-packages) to build two packages
+together. Also, `hew -C DIR <command>` runs as if started in `DIR`. `hew clean`
 removes what builds wrote, and `hew doctor` checks that the machine has what
 building and debugging need.
 
@@ -5635,6 +5640,11 @@ with `hew fix main.hew`. The compiler rechecks changed sources. Automatic
 application selects only a single `machine_applicable` alternative per diagnostic
 and stays within the selected package or loose module. Dependencies, the standard
 library and generated files are left for their owners.
+
+While a program has errors, `hew fix` applies the fixes for errors only: a
+warning may be wrong until the rest of the program compiles. Run it again to
+act on the warnings. `hew check` ends with the command when there are fixes to
+apply.
 
 `hew check --format json` includes each diagnostic's exact `source_hash` and
 `fixes`: a title, applicability and byte-range edits. Editors use the same

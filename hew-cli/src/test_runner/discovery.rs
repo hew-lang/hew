@@ -5,6 +5,7 @@ use hew_parser::ParseError;
 #[cfg(test)]
 use hew_parser::Severity;
 use hew_types::{DeclarationKind, DeclarationOccurrence};
+use std::path::Path;
 
 /// A discovered test case.
 #[derive(Debug, Clone)]
@@ -194,16 +195,29 @@ pub(super) fn discover_entries_in_file(
     })
 }
 
-/// Recursively discover Hew sources so inline tests are never missed.
+/// Recursively discover Hew sources so inline tests are never missed. A
+/// package nested in another has its own dependencies and tests, so its files
+/// count only from its own directory or from a workspace that lists it.
 ///
 /// # Errors
 ///
 /// Returns an error string if directory traversal fails.
 pub fn discover_test_files(dir: &str) -> Result<Vec<String>, String> {
-    hew_analysis::test_discovery::source_files(std::path::Path::new(dir))
+    let directory = Path::new(dir);
+    let packages = hew_pkg::project::packages_at(directory).map_err(|error| error.to_string())?;
+    let belongs = |file: &Path| {
+        packages.is_empty()
+            || file
+                .parent()
+                .and_then(|parent| parent.canonicalize().ok())
+                .and_then(|parent| hew_pkg::project::find_package_root(&parent))
+                .is_some_and(|package| packages.contains(&package))
+    };
+    hew_analysis::test_discovery::source_files(directory)
         .map(|files| {
             files
                 .iter()
+                .filter(|file| belongs(file))
                 .map(|path| path.display().to_string())
                 .collect()
         })

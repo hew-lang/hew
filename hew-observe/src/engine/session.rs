@@ -236,6 +236,12 @@ impl Session {
         self.configured_nodes() > 1
     }
 
+    /// Whether it reads a program that someone else started.
+    #[must_use]
+    pub fn is_attached(&self) -> bool {
+        self.program.is_none() && self.cluster.is_some()
+    }
+
     /// Whether the nodes are processes on this computer.
     #[must_use]
     pub fn is_multi_process(&self) -> bool {

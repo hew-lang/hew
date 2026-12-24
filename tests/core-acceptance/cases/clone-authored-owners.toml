@@ -1,0 +1,31 @@
+[[case]]
+id = "clone-authored-owners"
+intent = "A type's own Clone runs for every copy of it, in every container, whatever the type owns, loops included."
+source = "cases/clone-authored-owners.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+direct n' 101 1 1 1
+record n' 102 1 1 1
+enum n' 103 1 1 1
+list n' 104 1 1 1
+option n' 106 1 1 1
+tuple n' 107 1 1 1
+array n' 109 1 1 1
+generic n' 110 1 1 1
+nested n' 111 1 1 1
+original n 1 0 0 1
+vector n' 101 1 1 1
+1
+map n' 103 1 1 1
+1
+set true false true
+chain 101 1
+box true true
+dyn 1
+actor 120 1020
+"""
+exit = 0

@@ -16,20 +16,20 @@ impl Txn {
 
 actor Bank {
     receive fn open(id: i64) -> Txn {
-        sleep(300ms);
+        sleep(1500ms);
         Txn { id: id }
     }
 }
+
 fn main() {
     let bank = spawn Bank;
     select {
         r from bank.open(7) => match r {
             .Ok(t) => t.commit(),
             .Err(e) => abandon(e),
-        },
-        after 50ms => println("timeout"),
+        }
+        after 1s => println("timeout"),
     };
-    sleep(500ms);
     stop(bank);
     stopped(bank);
     println("end");

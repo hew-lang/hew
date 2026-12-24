@@ -5,10 +5,12 @@
 //! through [`resolve_package`] so the manifest is the single authority on where
 //! a package starts, what it compiles, and what the produced binary is called.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::manifest::{self, HewManifest, ManifestError};
+use crate::workspace::{self, WorkspaceError};
 
 /// The manifest file name that marks a package root.
 pub const MANIFEST_FILE: &str = "hew.toml";
@@ -29,10 +31,11 @@ pub struct ResolvedPackage {
 
 impl ResolvedPackage {
     /// Absolute-or-relative path to the entry-point source file named by
-    /// `[package] main` (default `main.hew`).
+    /// `[package] main`, or its default (see [`manifest::Package::entry_source`]).
     #[must_use]
     pub fn entry_path(&self) -> PathBuf {
-        self.root.join(self.manifest.package.main_source())
+        self.root
+            .join(self.manifest.package.entry_source(&self.root))
     }
 
     /// Path of the build artefact `hew build` writes by default, cargo-style:
@@ -119,8 +122,8 @@ impl fmt::Display for ResolveError {
             } => write!(
                 f,
                 "entry point {} does not exist\n  \
-                 hint: packages compile `{declared}` by default; set `[package] main` to name a \
-                 different entry point",
+                 hint: by default, a program starts in `{declared}` and a library in the file named after \
+                 its package; set `[package] main` to name a different entry point",
                 entry.display()
             ),
         }
@@ -136,6 +139,117 @@ pub fn find_package_root(start: &Path) -> Option<PathBuf> {
         .ancestors()
         .find(|dir| dir.join(MANIFEST_FILE).is_file())
         .map(Path::to_path_buf)
+}
+
+/// The packages whose files `directory` stands for: the one around it, or the
+/// workspace around it and its members. Empty outside any package.
+///
+/// # Errors
+///
+/// Returns why the workspace around `directory` does not load.
+pub fn packages_at(directory: &Path) -> Result<BTreeSet<PathBuf>, WorkspaceError> {
+    let Some(root) = directory
+        .canonicalize()
+        .ok()
+        .and_then(|directory| find_package_root(&directory))
+    else {
+        return Ok(BTreeSet::new());
+    };
+    let mut packages = BTreeSet::new();
+    if workspace::find_root(&root).as_ref() == Some(&root) {
+        packages.extend(workspace::load(&root)?.members.into_iter().map(|m| m.dir));
+    }
+    packages.insert(root);
+    Ok(packages)
+}
+
+/// Directories that hold a package's programs and tests rather than its
+/// modules. `hew test` checks what they contain.
+const NON_MODULE_DIRECTORIES: [&str; 3] = ["tests", "examples", "benches"];
+
+/// The source files at or below `directory` that belong to the modules of the
+/// package around it, in stable order. Leaves out tests, examples and
+/// benchmarks, build output, hidden directories and nested packages.
+///
+/// # Errors
+///
+/// Returns the first directory that cannot be read.
+pub fn module_files(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    collect_module_files(directory, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+fn collect_module_files(directory: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
+        if kind.is_dir() {
+            let skipped = NON_MODULE_DIRECTORIES.contains(&name.as_ref())
+                || matches!(name.as_ref(), "target" | "node_modules")
+                || path.join(MANIFEST_FILE).is_file();
+            if !skipped {
+                collect_module_files(&path, files)?;
+            }
+        } else if kind.is_file() && name.ends_with(".hew") && !name.ends_with("_test.hew") {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// The modules of a package that no check has read yet. Checking a module
+/// reads everything it imports, so a package whose entry reaches all of its
+/// modules is checked once.
+#[derive(Debug)]
+pub struct UnreadModules {
+    pending: std::collections::VecDeque<PathBuf>,
+    read: BTreeSet<PathBuf>,
+}
+
+impl UnreadModules {
+    /// Start with every module file at or below `directory`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first directory that cannot be read.
+    pub fn below(directory: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            pending: module_files(directory)?.into(),
+            read: BTreeSet::new(),
+        })
+    }
+
+    /// Leave out the files that `keep` refuses.
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&PathBuf) -> bool) {
+        self.pending.retain(keep);
+    }
+
+    /// Note the files that a check has read.
+    pub fn mark_read<'a>(&mut self, files: impl IntoIterator<Item = &'a Path>) {
+        self.read.extend(files.into_iter().map(canonical));
+    }
+
+    /// The next module file that nothing has read.
+    pub fn next_unread(&mut self) -> Option<PathBuf> {
+        loop {
+            let path = self.pending.pop_front()?;
+            if !self.read.contains(&canonical(&path)) {
+                return Some(path);
+            }
+        }
+    }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Resolve the package rooted at or above `start`, requiring its entry-point

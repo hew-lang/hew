@@ -497,13 +497,7 @@ impl Parser<'_> {
             None
         };
 
-        if self.peek() == Some(&Token::Equal) {
-            self.error_with_hint(
-                "expected '=>' in match arm, found '='".to_string(),
-                "use '=>' (fat arrow) to separate pattern from body",
-            );
-            self.advance();
-        } else {
+        if !self.refuse_foreign_arm_arrow() {
             self.expect(&Token::FatArrow)?;
         }
         // Decide block-ness from the source tokens, not the parsed AST:

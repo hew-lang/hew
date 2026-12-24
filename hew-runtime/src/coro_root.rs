@@ -173,6 +173,72 @@ pub unsafe extern "C" fn hew_coro_run_root(
     }
 }
 
+/// Run a hook body, such as an authored `clone`, to its end from code that
+/// cannot suspend. A hook never waits, so a body that suspends has only yielded
+/// at a poll and is resumed at once. It belongs to the invocation that is
+/// running on this thread, whose cancellation its polls observe.
+///
+/// Nothing else runs meanwhile. The caller is in the middle of a copy, which
+/// another actor on this thread must not enter.
+///
+/// # Safety
+/// `start`, `arguments` and both outputs obey [`hew_coro_run_root`]'s contract.
+#[no_mangle]
+pub unsafe extern "C" fn hew_coro_run_hook(
+    start: HewRootStart,
+    arguments: *mut c_void,
+    result_out: *mut c_void,
+    fault_out: *mut *mut HewFault,
+) -> i32 {
+    let deferred = crate::turn_poll::suppressed();
+    // SAFETY: the frame is destroyed before its state.
+    let drive = |state| unsafe {
+        if deferred {
+            crate::coro_state::hew_coro_safepoint_suppress(state);
+        }
+        let mut frame = start(arguments, result_out, fault_out, state);
+        loop {
+            if let Some(status) = poll_root(&mut frame, state, true) {
+                return status;
+            }
+        }
+    };
+    // SAFETY: a published invocation is live while its segment runs.
+    if let Some(parent) = unsafe { crate::turn_poll::published_invocation().as_ref() } {
+        if deferred {
+            // A deferred region runs its copies to their end although its
+            // function is unwinding, as a close does.
+            // SAFETY: as above; `drive` destroys the frame before the free.
+            return unsafe {
+                let state = crate::coro_state::hew_coro_state_cleanup_child(parent);
+                let execution = (*state).execution_mut();
+                execution.value_owner = crate::owned_value_budget::current_owner();
+                // The region itself still sees its function's deadline.
+                execution.request_deadline = crate::request_deadline::RequestDeadline::ambient();
+                execution
+                    .io_deadline
+                    .set(parent.execution().io_deadline.get());
+                let status = drive(state);
+                hew_coro_state_free(state);
+                status
+            };
+        }
+        // SAFETY: the parent stays live underneath this call.
+        let mut child = unsafe { crate::coro_state::operation_child(parent) };
+        // A release may run this for another account than its caller's.
+        child.execution_mut().value_owner = crate::owned_value_budget::current_owner();
+        return drive(&raw mut child);
+    }
+    let (_readiness, waker) = Readiness::new();
+    // SAFETY: the waker outlives the state, which `drive` finishes with.
+    unsafe {
+        let state = hew_coro_state_new(waker.descriptor(), std::ptr::null_mut());
+        let status = drive(state);
+        hew_coro_state_free(state);
+        status
+    }
+}
+
 /// Enter the shared host/root context until all invocation children are drained.
 /// # Safety
 /// `run` must finish all child frames before returning and must not unwind.
@@ -250,6 +316,7 @@ fn root_segment<R>(
         crate::turn_poll::publish_invocation(outer);
         result
     };
+    let outer = crate::turn_poll::enter_root();
     let yields = crate::driver::active();
     let mut result = None;
     let mut turn = if yields {
@@ -284,7 +351,7 @@ fn root_segment<R>(
         }
         turn = parked.resume();
     }
-    crate::turn_poll::settle();
+    crate::turn_poll::leave_root(outer);
     result.expect("a finished root segment stored its result")
 }
 

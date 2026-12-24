@@ -78,7 +78,7 @@ mod wasmtime;
 mod watch;
 mod wire;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -86,6 +86,7 @@ use args::Cli;
 use failure::{Failure, Kind};
 use hew_codegen_rs::physical::ExecutableOptions;
 use hew_types::error::DiagChannel;
+use members::Scope;
 
 pub(crate) use hew_compile::COMPILER_STACK_SIZE;
 
@@ -497,6 +498,29 @@ enum CheckOutcome {
         result: hew_compile::CheckOutput,
         semantics: Option<Box<hew_compile::SessionOutput>>,
     },
+}
+
+impl CheckOutcome {
+    /// Drop the diagnostics that an earlier source already reported. Returns
+    /// whether they were the whole reason for a frontend failure.
+    fn retain_unreported(&mut self, reported: &mut HashSet<ReportedDiagnostic>) -> bool {
+        match self {
+            Self::FrontendFailed(failure) => {
+                let explained = !failure.diagnostics.is_empty();
+                retain_unreported(&mut failure.diagnostics, reported);
+                return explained && failure.diagnostics.is_empty();
+            }
+            Self::DeepGateFailed {
+                result,
+                diagnostics,
+            } => {
+                retain_unreported(&mut result.diagnostics, reported);
+                retain_unreported(diagnostics, reported);
+            }
+            Self::Passed { result, .. } => retain_unreported(&mut result.diagnostics, reported),
+        }
+        false
+    }
 }
 
 fn collect_check_deep_gates(
@@ -1318,14 +1342,19 @@ fn emit_obj_only(
 
 fn cmd_build(a: &args::BuildArgs) {
     if a.watch {
-        watch::rerun_on_change(watched(a.input.as_deref(), &a.members).as_deref(), false);
+        watch::rerun_on_change(
+            || watched(a.input.as_deref(), &a.members, Scope::Every),
+            false,
+        );
         return;
     }
     diagnostic_json::set_output_format(a.format);
-    run_with_json_diagnostic_flush(|| match a.members.select(a.input.as_deref()) {
-        Ok(None) => build_one(a),
-        Ok(Some(members)) => build_members(a, &members),
-        Err(failure) => failure::report(&failure),
+    run_with_json_diagnostic_flush(|| {
+        match a.members.select_in(a.input.as_deref(), Scope::Every) {
+            Ok(None) => build_one(a),
+            Ok(Some(members)) => build_members(a, &members),
+            Err(failure) => failure::report(&failure),
+        }
     });
 }
 
@@ -1354,7 +1383,9 @@ fn build_members(a: &args::BuildArgs, members: &[PathBuf]) -> i32 {
             || build.emit_obj
             || !build.export_c.is_empty()
             || !build.export_c_async.is_empty();
-        if is_library(member) && !writes {
+        // A package that does not resolve is left for the build to explain.
+        let library = members::has_main(member) == Some(false);
+        if library && !writes {
             check_one(&build.to_check_args())
         } else {
             build_one(&build)
@@ -1362,26 +1393,12 @@ fn build_members(a: &args::BuildArgs, members: &[PathBuf]) -> i32 {
     })
 }
 
-/// Whether the package at `root` has an entry file without a `main`. A
-/// package that does not resolve is left for the build to explain.
-fn is_library(root: &Path) -> bool {
-    hew_pkg::project::resolve_package(root)
-        .ok()
-        .and_then(|package| std::fs::read_to_string(package.entry_path()).ok())
-        .is_some_and(|source| {
-            !hew_parser::parse(&source).program.items.iter().any(|(item, _)| {
-                matches!(item, hew_parser::ast::Item::Function(function) if function.name.name.as_str() == "main")
-            })
-        })
-}
-
-/// The directory `--watch` follows: the workspace when members are selected.
-fn watched(input: Option<&Path>, members: &members::MemberArgs) -> Option<PathBuf> {
-    if members.is_empty() {
-        return input.map(Path::to_path_buf);
-    }
-    match members::enclosing() {
-        Ok(workspace) => Some(workspace.root),
+/// The directories `--watch` follows: the selected members, or the input's
+/// package, each with the local packages it depends on.
+fn watched(input: Option<&Path>, members: &members::MemberArgs, scope: Scope) -> Vec<PathBuf> {
+    match members.select_in(input, scope) {
+        Ok(Some(members)) => watch::with_local_dependencies(members),
+        Ok(None) => watch::roots(input),
         Err(failure) => failure::exit_with(&failure),
     }
 }
@@ -1978,7 +1995,10 @@ fn cmd_run(a: &args::RunArgs) {
         workspace: false,
     };
     if a.watch {
-        watch::rerun_on_change(watched(a.input.as_deref(), &selection).as_deref(), true);
+        watch::rerun_on_change(
+            || watched(a.input.as_deref(), &selection, Scope::Program),
+            true,
+        );
         return;
     }
     // `--format=json` governs compile-time diagnostics. On a compile failure the
@@ -2027,7 +2047,7 @@ fn cmd_run(a: &args::RunArgs) {
     // happens before any path reaches the compiler, so a directory is never
     // read as source.
     let resolved = selection
-        .select(a.input.as_deref())
+        .select_in(a.input.as_deref(), Scope::Program)
         .and_then(|member| {
             let member = member.and_then(|members| members.into_iter().next());
             package::resolve(
@@ -2234,7 +2254,10 @@ fn check_manifest(root: &Path) -> Result<(), i32> {
 
 fn cmd_check(a: &args::CheckArgs) {
     if a.watch {
-        watch::rerun_on_change(watched(a.input.as_deref(), &a.members).as_deref(), false);
+        watch::rerun_on_change(
+            || watched(a.input.as_deref(), &a.members, Scope::Every),
+            false,
+        );
         return;
     }
     diagnostic_json::set_output_format(a.format);
@@ -2243,10 +2266,12 @@ fn cmd_check(a: &args::CheckArgs) {
     if let Some(input) = a.input.as_deref() {
         diagnostic::set_root_input(input);
     }
-    run_with_json_diagnostic_flush(|| match a.members.select(a.input.as_deref()) {
-        Ok(None) => check_one(a),
-        Ok(Some(members)) => check_members(a, &members),
-        Err(failure) => failure::report(&failure),
+    run_with_json_diagnostic_flush(|| {
+        match a.members.select_in(a.input.as_deref(), Scope::Every) {
+            Ok(None) => check_one(a),
+            Ok(Some(members)) => check_members(a, &members),
+            Err(failure) => failure::report(&failure),
+        }
     });
 }
 
@@ -2352,8 +2377,6 @@ fn render_fix_refusal(error: &str, json: bool) {
 /// Body of `hew check`. Returns the process exit code; MUST NOT call
 /// `std::process::exit` (bypasses the [`JsonDiagnosticFlush`] guard).
 fn cmd_check_run(a: &args::CheckArgs) -> i32 {
-    let json = a.format == args::OutputFormat::Json;
-
     // No input, or a directory: the manifest names the entry point. A package
     // is checked manifest-first — an unresolvable dependency or a malformed
     // package identity stops the check before type-checking runs.
@@ -2369,7 +2392,6 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
         }
     }
 
-    let input = resolved.source().display().to_string();
     let options = a.to_compile_options();
     let target = match target::TargetSpec::from_requested(options.target.as_deref()) {
         Ok(target) => target,
@@ -2381,10 +2403,144 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
     };
     let frontend_options = compile::frontend_options(&target, &options);
 
-    if !json {
-        if let Some(membership) =
-            hew_compile::module_membership(&resolved.source(), &frontend_options)
-                .filter(hew_types::module_registry::ModuleMembership::checks_as_directory_module)
+    let sources = match CheckSources::select(a, &resolved) {
+        Ok(sources) => sources,
+        Err(failure) => return failure::report(&failure),
+    };
+    check_sources(a, &frontend_options, sources)
+}
+
+/// The files `hew check` starts from: one that was named, or a package's entry
+/// followed by the modules nothing checked so far has read.
+struct CheckSources {
+    first: PathBuf,
+    rest: Option<hew_pkg::project::UnreadModules>,
+    /// What the closing `OK` line names.
+    label: String,
+}
+
+impl CheckSources {
+    fn select(a: &args::CheckArgs, resolved: &package::Input) -> Result<Self, Failure> {
+        let first = resolved.source();
+        let label = first.display().to_string();
+        let Some(package) = resolved.package() else {
+            return Ok(Self {
+                first,
+                rest: None,
+                label,
+            });
+        };
+        let unread = |directory: &Path| {
+            hew_pkg::project::UnreadModules::below(directory).map_err(|error| {
+                Failure::new(
+                    Kind::File,
+                    format!("cannot read {}: {error}", directory.display()),
+                )
+            })
+        };
+        // A directory inside the package selects the modules in it.
+        if let Some(directory) = a
+            .input
+            .as_deref()
+            .filter(|directory| !hew_compile::paths_name_same_file(directory, &package.root))
+        {
+            let mut rest = unread(directory)?;
+            let first = rest.next_unread().ok_or_else(|| {
+                Failure::new(
+                    Kind::Usage,
+                    format!("no modules in {}", directory.display()),
+                )
+                .help("`hew test` checks tests, examples and benchmarks")
+            })?;
+            return Ok(Self {
+                first,
+                rest: Some(rest),
+                label: directory.display().to_string(),
+            });
+        }
+        // The cost and copy reports describe one program. A target other than
+        // the host gets the program built for it: a module nothing reaches may
+        // be written for another one.
+        let one_program = a.show_costs || a.explain_cow || a.target.is_some();
+        let rest = if one_program {
+            None
+        } else {
+            Some(unread(&package.root)?)
+        };
+        Ok(Self { first, rest, label })
+    }
+}
+
+/// Check each source and return the most severe exit status.
+fn check_sources(
+    a: &args::CheckArgs,
+    frontend_options: &hew_compile::FrontendOptions,
+    sources: CheckSources,
+) -> i32 {
+    let CheckSources {
+        first,
+        mut rest,
+        label,
+    } = sources;
+    let mut reported = HashSet::new();
+    let mut worst = 0;
+    let mut next = Some(first);
+    while let Some(source) = next {
+        let (code, inputs) = check_source(a, frontend_options, &source, &mut reported);
+        worst = worst.max(code);
+        next = rest.as_mut().and_then(|rest| {
+            rest.mark_read(inputs.iter().map(PathBuf::as_path));
+            rest.mark_read([source.as_path()]);
+            rest.next_unread()
+        });
+    }
+    if worst == 0 && a.format != args::OutputFormat::Json {
+        eprintln!("{label}: OK");
+    }
+    // Clean program (warnings may still be in the array): the guard flushes the
+    // collected diagnostics — `[]` when none — and we exit 0.
+    worst
+}
+
+/// Identifies a diagnostic that two checks both reach through a shared module.
+type ReportedDiagnostic = (Option<String>, String, Option<(usize, usize)>, String);
+
+/// Drop the diagnostics that an earlier source already reported.
+fn retain_unreported(
+    diagnostics: &mut Vec<hew_compile::FrontendDiagnostic>,
+    reported: &mut HashSet<ReportedDiagnostic>,
+) {
+    let fresh = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.filename.clone(),
+                diagnostic.code().to_string(),
+                diagnostic.span().map(|span| (span.start, span.end)),
+                diagnostic.text().to_string(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut keys = fresh.iter();
+    diagnostics.retain(|_| keys.next().is_some_and(|key| !reported.contains(key)));
+    reported.extend(fresh);
+}
+
+/// Check `source` with everything it imports. Returns the exit status and the
+/// files read.
+fn check_source(
+    a: &args::CheckArgs,
+    frontend_options: &hew_compile::FrontendOptions,
+    source: &Path,
+    reported: &mut HashSet<ReportedDiagnostic>,
+) -> (i32, Vec<PathBuf>) {
+    let json = a.format == args::OutputFormat::Json;
+    let input = source.display().to_string();
+    // Only a peer that was named needs telling that its whole module is
+    // checked.
+    if !json && a.input.as_deref() == Some(source) {
+        if let Some(membership) = hew_compile::module_membership(source, frontend_options)
+            .filter(hew_types::module_registry::ModuleMembership::checks_as_directory_module)
         {
             eprintln!(
                 "note: {input} belongs to directory module `{}`; checking the entry and all its peers",
@@ -2394,40 +2550,52 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
     }
 
     let frontend_started = std::time::Instant::now();
-    let mut checked = hew_compile::check_file_with_state(&input, &frontend_options);
+    let mut checked = hew_compile::check_file_with_state(&input, frontend_options);
     if a.fix {
         let (diagnostics, inputs) = match &checked {
             Ok((result, _)) => (&result.diagnostics, &result.inputs),
             Err(failure) => (&failure.diagnostics, &failure.inputs),
         };
-        match fixes::apply(
-            &resolved.source(),
-            &frontend_options,
-            diagnostics,
-            inputs,
-            a.dry_run,
-        ) {
+        match fixes::apply(source, frontend_options, diagnostics, inputs, a.dry_run) {
             Ok(changed) if changed > 0 && !a.dry_run => {
-                checked = hew_compile::check_file_with_state(&input, &frontend_options);
+                checked = hew_compile::check_file_with_state(&input, frontend_options);
             }
             Ok(_) => {}
             Err(error) => {
                 compile::render_frontend_diagnostics(diagnostics);
                 render_fix_refusal(&error, json);
-                return 1;
+                return (1, inputs.iter().map(|input| input.path.clone()).collect());
             }
         }
     }
     if checked.is_ok() {
         measure_compile_phase("frontend", frontend_started.elapsed());
     }
+    let repairable = if json || a.dry_run {
+        0
+    } else {
+        let (diagnostics, inputs) = match &checked {
+            Ok((result, _)) => (&result.diagnostics, &result.inputs),
+            Err(failure) => (&failure.diagnostics, &failure.inputs),
+        };
+        fixes::repairable(source, frontend_options, diagnostics, inputs)
+    };
+    let read = match &checked {
+        Ok((result, _)) => &result.inputs,
+        Err(failure) => &failure.inputs,
+    };
+    let read = read.iter().map(|input| input.path.clone()).collect();
     // `--show-costs` and `hew query cow` read the optimized SIR; a plain check verifies once.
     let checks = if a.show_costs || a.explain_cow {
         hew_compile::CheckSet::Build
     } else {
         hew_compile::CheckSet::Check
     };
-    let outcome = finish_checked_program(&input, frontend_options.target.clone(), checked, checks);
+    let mut outcome =
+        finish_checked_program(&input, frontend_options.target.clone(), checked, checks);
+    if outcome.retain_unreported(reported) {
+        return (1, read);
+    }
     let exit_code = render_check_outcome(&outcome, &input, |result| {
         // Stack hints are a human-only diagnostic surface; suppress
         // them under JSON so stdout carries only the structured JSON payload.
@@ -2435,23 +2603,21 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
             diagnostic::print_stack_hints(&result.source, &input, &result.stack_hints);
         }
     });
+    if repairable > 0 {
+        let fixes = if repairable == 1 { "fix" } else { "fixes" };
+        eprintln!("help: run `hew fix {input}` to apply {repairable} {fixes}");
+    }
     if exit_code != 0 {
-        return exit_code;
+        return (exit_code, read);
     }
     if let CheckOutcome::Passed { result, semantics } = outcome {
         if let Some(code) =
             emit_check_reports(a, json, &input, &result.source, semantics.as_deref())
         {
-            return code;
+            return (code, read);
         }
     }
-
-    if !json {
-        eprintln!("{input}: OK");
-    }
-    // Clean program (warnings may still be in the array): the guard flushes the
-    // collected diagnostics — `[]` when none — and we exit 0.
-    0
+    (0, read)
 }
 
 fn emit_check_reports(
@@ -3316,7 +3482,12 @@ fn cmd_env() {
 
 fn cmd_observe(a: &args::ObserveArgs) {
     let shown = match a.program.as_deref() {
-        None => hew_observe::run(&a.options),
+        None if a.package.is_some() || !a.program_args.is_empty() => observe::run(a, None),
+        None => match hew_observe::run(&a.options, observe::startable_package().as_deref()) {
+            Ok(hew_observe::Outcome::StartPackage) => observe::run(a, None),
+            Ok(hew_observe::Outcome::Closed) => Ok(()),
+            Err(error) => Err(error),
+        },
         Some(path)
             if path
                 .extension()
@@ -3324,7 +3495,7 @@ fn cmd_observe(a: &args::ObserveArgs) {
         {
             hew_observe::run_recorded(&a.options, path)
         }
-        Some(path) => observe::run(a, path),
+        Some(path) => observe::run(a, Some(path)),
     };
     if let Err(error) = shown {
         failure::exit(Kind::Command, error);

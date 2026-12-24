@@ -1,0 +1,7 @@
+fn label(type: string, match: i64) -> string {
+    type
+}
+
+fn main() {
+    println(label("a", 1));
+}

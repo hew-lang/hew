@@ -40,6 +40,26 @@ fn rendered_check(relative: &Path) -> String {
         .replace(&written, &written.replace('\\', "/"))
 }
 
+/// Compare one fixture with its snapshot, or rewrite the snapshot.
+fn snapshot_mismatch(source: &Path, bless: bool) -> Option<String> {
+    let relative = source
+        .strip_prefix(repo_root())
+        .expect("fixture lies under the repository");
+    let actual = rendered_check(relative);
+    let snapshot = source.with_extension("stderr");
+    if bless {
+        fs::write(&snapshot, &actual).expect("write snapshot");
+        return None;
+    }
+    let expected = fs::read_to_string(&snapshot).unwrap_or_else(|_| {
+        panic!(
+            "missing snapshot {}; run with HEW_BLESS_DIAGNOSTICS=1 to create it",
+            snapshot.display()
+        )
+    });
+    (expected != actual).then(|| format!("--- {}\n+++ actual\n{actual}", snapshot.display()))
+}
+
 #[test]
 fn newcomer_diagnostics_match_their_snapshots() {
     let bless = std::env::var_os("HEW_BLESS_DIAGNOSTICS").is_some();
@@ -55,28 +75,24 @@ fn newcomer_diagnostics_match_their_snapshots() {
     sources.sort();
     assert!(!sources.is_empty(), "no fixtures in {FIXTURES}");
 
-    let mut mismatches = Vec::new();
-    for source in sources {
-        let relative = source
-            .strip_prefix(repo_root())
-            .expect("fixture lies under the repository")
-            .to_path_buf();
-        let actual = rendered_check(&relative);
-        let snapshot = source.with_extension("stderr");
-        if bless {
-            fs::write(&snapshot, &actual).expect("write snapshot");
-            continue;
-        }
-        let expected = fs::read_to_string(&snapshot).unwrap_or_else(|_| {
-            panic!(
-                "missing snapshot {}; run with HEW_BLESS_DIAGNOSTICS=1 to create it",
-                snapshot.display()
-            )
-        });
-        if expected != actual {
-            mismatches.push(format!("--- {}\n+++ actual\n{actual}", snapshot.display()));
-        }
-    }
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let mismatches: Vec<String> = std::thread::scope(|scope| {
+        let running: Vec<_> = sources
+            .chunks(sources.len().div_ceil(workers))
+            .map(|sources| {
+                scope.spawn(move || {
+                    sources
+                        .iter()
+                        .filter_map(|source| snapshot_mismatch(source, bless))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("snapshot worker"))
+            .collect()
+    });
     assert!(
         mismatches.is_empty(),
         "diagnostic snapshots differ (rerun with HEW_BLESS_DIAGNOSTICS=1 to accept):\n\n{}",

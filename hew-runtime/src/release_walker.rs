@@ -840,6 +840,16 @@ impl ReleaseDriver {
         }
     }
 
+    /// Hand back the owners this driver has yet to release while the next of
+    /// them waits for other work. Returns null while a callback runs.
+    pub(crate) fn take_waiting(&mut self) -> *mut HewReleaseCursor {
+        if self.done || !self.state.is_null() {
+            return ptr::null_mut();
+        }
+        self.done = true;
+        std::mem::take(&mut self.cursor)
+    }
+
     pub(crate) fn take_rc_sweep(&mut self) -> Option<hew_observe_protocol::RcSweep> {
         assert!(self.done);
         self.rc_sweep.take()

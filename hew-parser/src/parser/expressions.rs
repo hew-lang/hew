@@ -2214,6 +2214,21 @@ impl Parser<'_> {
             ));
         }
 
+        // `value.` with nothing after it is how a member is typed. The receiver
+        // stands, so an editor can offer its members.
+        let after_dot = self.peek_span();
+        if self.peek_fragment().is_none()
+            && self.peek_ends_member_access()
+            && (self.on_a_later_line(dot.end, after_dot.start)
+                || self
+                    .peek()
+                    .is_none_or(|token| token.keyword_str().is_none()))
+        {
+            self.error_at("expected a field or method name after `.`".to_string(), dot);
+            self.unfinished_expr = Some(self.pos);
+            return Some(lhs);
+        }
+
         let method = self.expect_ident_spanned()?;
 
         // Pure-dot nominal record/record-variant path: `wire.Message.Data { ... }`.
@@ -2466,7 +2481,7 @@ impl Parser<'_> {
         let mut args = Vec::new();
         let mut seen_named = false;
 
-        while self.peek() != Some(&Token::RightParen) && !self.peek_ends_open_call() {
+        while self.peek() != Some(&Token::RightParen) && !self.peek_ends_statement() {
             // Check for named arg: identifier followed by colon.
             // We peek at the current token AND the next one to distinguish
             // `name: expr` from a plain expression that starts with an identifier.
@@ -2476,7 +2491,7 @@ impl Parser<'_> {
             if is_named_arg {
                 let name = self.expect_ident_spanned()?;
                 self.advance(); // consume ':'
-                if self.peek_ends_open_call() {
+                if self.peek_ends_statement() {
                     break;
                 }
                 let Some(value) = self.parse_expr() else {
@@ -2511,20 +2526,42 @@ impl Parser<'_> {
         }
 
         if self.expect(&Token::RightParen).is_none() {
-            if !self.peek_ends_open_call() {
+            if !self.peek_ends_statement() {
                 return None;
             }
-            self.unfinished_call = Some(self.pos);
+            self.unfinished_expr = Some(self.pos);
         }
         Some(args)
     }
 
-    /// Whether the current token ends the statement or block an open call
-    /// stands in.
-    fn peek_ends_open_call(&self) -> bool {
+    /// Whether the current token ends the statement or block around an
+    /// expression.
+    fn peek_ends_statement(&self) -> bool {
         self.at_end()
             || matches!(self.peek(), Some(Token::RightBrace | Token::Semicolon))
             || self.peek_starts_statement_only()
+    }
+
+    /// Whether the current token, which cannot name a member, closes the
+    /// statement or list around a member access.
+    fn peek_ends_member_access(&self) -> bool {
+        self.peek_ends_statement()
+            || matches!(
+                self.peek(),
+                Some(Token::RightParen | Token::RightBracket | Token::Comma)
+            )
+            || self
+                .peek()
+                .is_some_and(|token| token.keyword_str().is_some() && !Self::is_ident_token(token))
+    }
+
+    /// Whether a line break separates two source positions.
+    fn on_a_later_line(&self, from: usize, to: usize) -> bool {
+        let start = from.saturating_sub(self.source_offset);
+        let end = to.saturating_sub(self.source_offset);
+        self.source
+            .get(start..end)
+            .is_some_and(|between| between.contains('\n'))
     }
 
     pub(crate) fn parse_call_postfix(&mut self, lhs: Spanned<Expr>) -> Option<Spanned<Expr>> {

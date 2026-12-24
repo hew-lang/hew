@@ -8,9 +8,8 @@ use crate::diagnostics::display_path;
 use crate::module_graph::attach_prelude_std_modules;
 use crate::module_loader::module_id_from_file;
 use crate::{
-    module_membership, parse_source, run_document_frontend, run_file_frontend_to_typecheck,
-    run_source_frontend, DiagnosticPolicy, FrontendDiagnosticKind, FrontendOptions, Session,
-    SessionTarget, SourceSet,
+    parse_source, run_document_frontend, run_file_frontend_to_typecheck, run_source_frontend,
+    DiagnosticPolicy, FrontendDiagnosticKind, FrontendOptions, Session, SessionTarget, SourceSet,
 };
 
 /// Lower `input` through the shared session and report, for each named
@@ -584,12 +583,6 @@ fn selected_occurrence_survives_directory_module_entry_import() {
         &FrontendOptions {
             project_dir: Some(dir.path().to_path_buf()),
             entry_selection: Some(selection),
-            companion: module_membership(Path::new(&input), &FrontendOptions::default()).and_then(
-                |membership| {
-                    let input = Path::new(&input).canonicalize().ok()?;
-                    membership.test_companion(&input).map(Path::to_path_buf)
-                },
-            ),
             ..FrontendOptions::default()
         },
     )

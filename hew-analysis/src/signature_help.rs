@@ -105,27 +105,12 @@ pub fn build_signature_help(
 ) -> Option<SignatureHelpResult> {
     let offset = crate::util::clamp_char_boundary(source, offset);
     let context = find_call_context(source, offset)?;
-    // Checked actor dispatch identifies the handler through mailbox and policy
-    // views. The checked call result is the value the caller receives.
-    let actor_call = tc
-        .actor_method_dispatch
-        .iter()
-        .filter(|(span, _)| {
-            span.module_idx == 0 && span.start == context.callee_start && span.end >= offset
-        })
-        .min_by_key(|(span, _)| span.end);
-    let sig = if let Some((span, dispatch)) = actor_call {
-        use hew_types::check::ActorMethodKind;
-        let method = match dispatch {
-            ActorMethodKind::Ask { method, .. }
-            | ActorMethodKind::Message { method, .. }
-            | ActorMethodKind::StreamProducer(method, _) => method,
-        };
-        let mut sig = tc.fn_sigs.get(method)?.clone();
-        sig.return_type = tc.expr_types.get(span)?.clone();
-        sig
-    } else {
-        find_call_sig(&context, tc)?
+    let actor_call = actor_call_signature(tc, |span| {
+        span.start == context.callee_start && span.end >= offset
+    });
+    let sig = match actor_call {
+        Some((_, sig)) => sig,
+        None => find_call_sig(&context, tc)?,
     };
     let active_param = context.active_param(&sig);
     let label = format_sig_label(&context.callee, &sig);
@@ -151,6 +136,31 @@ pub fn build_signature_help(
         active_signature: Some(0),
         active_parameter: Some(active_param as u32),
     })
+}
+
+/// The handler that the innermost actor call selected by `covers` reaches, and
+/// its signature as the caller sees it.
+///
+/// Checked actor dispatch identifies the handler through mailbox and policy
+/// views. The checked call result is the value the caller receives.
+pub(crate) fn actor_call_signature(
+    tc: &TypeCheckOutput,
+    covers: impl Fn(&hew_types::check::SpanKey) -> bool,
+) -> Option<(hew_types::DefId, FnSig)> {
+    use hew_types::check::ActorMethodKind;
+    let (span, dispatch) = tc
+        .actor_method_dispatch
+        .iter()
+        .filter(|(span, _)| span.module_idx == 0 && covers(span))
+        .min_by_key(|(span, _)| span.end - span.start)?;
+    let method = match dispatch {
+        ActorMethodKind::Ask { method, .. }
+        | ActorMethodKind::Message { method, .. }
+        | ActorMethodKind::StreamProducer(method, _) => *method,
+    };
+    let mut sig = tc.fn_sigs.get(&method)?.clone();
+    sig.return_type = tc.expr_types.get(span)?.clone();
+    Some((method, sig))
 }
 
 fn find_call_sig(context: &CallContext, tc: &TypeCheckOutput) -> Option<FnSig> {

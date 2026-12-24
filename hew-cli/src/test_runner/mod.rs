@@ -663,7 +663,6 @@ mod partition_tests {
                 hew_types::DeclarationKind::Function,
                 0,
             ),
-            companion: None,
             ignored: false,
             ignore_reason: None,
             should_panic: false,

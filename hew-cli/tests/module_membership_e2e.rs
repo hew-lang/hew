@@ -657,3 +657,48 @@ fn a_nested_file_reaches_package_modules_by_their_path_from_the_root() {
     let diagnostic = text(&ambiguous);
     assert!(diagnostic.contains("E_IMPORT_AMBIGUOUS"), "{diagnostic}");
 }
+
+/// `foo_test.hew` sees the public items of `foo.hew`, and `hew check` and
+/// `hew test` agree about it however the test names them.
+#[test]
+fn a_test_file_sees_the_file_it_tests_with_and_without_an_import() {
+    require_codegen();
+    let workspace = support::tempdir();
+    let root = workspace.path();
+    write(root, "hew.toml", &manifest("app"));
+    write(
+        root,
+        "main.hew",
+        "pub fn answer() -> i64 { hidden() }\nfn hidden() -> i64 { 42 }\nfn main() { println(answer()); }\n",
+    );
+    for (import, call) in [
+        ("", "answer()"),
+        ("import main;\n", "main.answer()"),
+        ("import main as tested;\n", "tested.answer()"),
+        ("import main.{answer};\n", "answer()"),
+        ("import \"main.hew\";\n", "answer()"),
+    ] {
+        write(
+            root,
+            "main_test.hew",
+            &format!("{import}#[test]\nfn answers() {{ assert({call} == 42); }}\n"),
+        );
+        for args in [&["check", "main_test.hew"][..], &["test"]] {
+            let output = hew_in(root, args);
+            assert!(
+                output.status.success() && !text(&output).contains("warning"),
+                "{args:?} with {import:?}: {}",
+                describe_output(&output)
+            );
+        }
+    }
+
+    write(
+        root,
+        "main_test.hew",
+        "#[test]\nfn answers() { assert(hidden() == 42); }\n",
+    );
+    for args in [&["check", "main_test.hew"][..], &["test"]] {
+        assert!(!hew_in(root, args).status.success(), "{args:?}");
+    }
+}

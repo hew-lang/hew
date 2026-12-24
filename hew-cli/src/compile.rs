@@ -47,8 +47,6 @@ pub struct CompileOptions {
     pub test_entry_selections: Vec<hew_types::DeclarationOccurrence>,
     /// Compile-time admission for entries run on the deterministic driver.
     pub host_admission: hew_compile::HostAdmission,
-    /// Canonical `<stem>.hew` production peer for a selected test root.
-    pub companion: Option<PathBuf>,
     /// Compile a synthetic `hew eval` REPL fragment rather than a finished
     /// program, suppressing the whole-program completeness lints. See
     /// [`hew_compile::FrontendOptions::repl_fragment`]. Only the eval paths
@@ -113,7 +111,6 @@ pub(crate) fn frontend_options(target: &TargetSpec, options: &CompileOptions) ->
         entry_selection: options.entry_selection,
         test_entry_selections: options.test_entry_selections.clone(),
         host_admission: options.host_admission.clone(),
-        companion: options.companion.clone(),
         repl_fragment: options.repl_fragment,
         lint_levels: options.lint_levels.clone(),
         ignore_lockfile: false,
@@ -140,7 +137,6 @@ pub(crate) fn frontend_options_for_check(options: &CompileOptions) -> FrontendOp
         entry_selection: options.entry_selection,
         test_entry_selections: options.test_entry_selections.clone(),
         host_admission: options.host_admission.clone(),
-        companion: options.companion.clone(),
         repl_fragment: options.repl_fragment,
         lint_levels: options.lint_levels.clone(),
         ignore_lockfile: false,

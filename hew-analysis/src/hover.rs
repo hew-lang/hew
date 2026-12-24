@@ -66,6 +66,10 @@ pub fn hover(
         return Some(result);
     }
 
+    if let Some(result) = hover_callee(source, type_output, offset) {
+        return Some(result);
+    }
+
     // Fall back to narrowest expression type that covers this offset.
     let mut best: Option<(&SpanKey, &Ty)> = None;
     for (span_key, ty) in &type_output.expr_types {
@@ -121,6 +125,46 @@ pub fn hover(
 
             hover_named_type(type_output, word)
         })
+    })
+}
+
+/// The signature and documentation of the function or method whose name is
+/// under the cursor in a call.
+fn hover_callee(source: &str, output: &TypeCheckOutput, offset: usize) -> Option<HoverResult> {
+    let (word, span) = crate::util::simple_word_at_offset(source, offset)?;
+    let after_fn = source[..span.start].trim_end().ends_with("fn");
+    if after_fn || !source[span.end..].trim_start().starts_with('(') {
+        return None;
+    }
+    let resolved = crate::identity::resolution_at(output, 0, offset);
+    let declared = match resolved {
+        Some((_, resolution @ (Resolution::Def(id) | Resolution::Member(id)))) => {
+            crate::identity::declaration_signature(output, resolution)
+                .filter(|_| output.defs.name(id).as_str() == word)
+        }
+        Some((found, _)) if found == span => return None,
+        _ => None,
+    };
+    let actor_call = crate::signature_help::actor_call_signature(output, |call| {
+        call.start <= span.start && span.end <= call.end
+    })
+    .filter(|(handler, _)| output.defs.name(*handler).as_str() == word);
+    let sig = match (actor_call, declared) {
+        (Some((_, sig)), _) => sig,
+        (None, Some(sig)) => sig.clone(),
+        (None, None) => match source[..span.start].strip_suffix('.') {
+            Some(receiver) => {
+                let ty = crate::method_lookup::find_receiver_type(output, receiver.len())?;
+                crate::method_lookup::collect_method_sigs_for_receiver(output, ty)
+                    .into_iter()
+                    .find_map(|(name, sig)| (name == word).then_some(sig))?
+            }
+            None => crate::identity::lexical_signature(output, None, &word, offset)?.clone(),
+        },
+    };
+    Some(HoverResult {
+        contents: format_fn_signature(&word, &sig),
+        span: Some(span),
     })
 }
 
@@ -1612,7 +1656,7 @@ pub fn format_fn_signature(name: &str, sig: &FnSig) -> String {
     let params = format_fn_hover_params(sig);
     let code = format!("```hew\n{}\n```", format_fn_sig_line(name, &params, sig));
     if let Some(doc) = &sig.doc_comment {
-        format!("{doc}\n\n---\n\n{code}")
+        format!("{code}\n\n---\n\n{doc}")
     } else {
         code
     }
@@ -1813,6 +1857,33 @@ mod tests {
         let registry = ModuleRegistry::new(vec![]);
         let mut checker = hew_types::Checker::new(registry);
         checker.check_program(&pr.program)
+    }
+
+    #[test]
+    fn a_called_name_shows_its_signature_and_documentation() {
+        let source = "/// Double `n`.\nfn twice(n: i64) -> i64 { n * 2 }\ntype Jar { size: i64; }\nimpl Jar {\n    /// Room left.\n    fn room(self) -> i64 { self.size }\n}\nfn main() {\n    let jar = Jar { size: twice(2) };\n    println(jar.room());\n}\n";
+        let parsed = hew_parser::parse(source);
+        let output = type_check(&parsed);
+        assert!(output.errors.is_empty(), "{:?}", output.errors);
+        for (call, signature, doc) in [
+            ("twice(2)", "fn twice(n: i64) -> i64", "Double `n`."),
+            ("room())", "fn room() -> i64", "Room left."),
+        ] {
+            let start = source.find(call).unwrap();
+            let result = hover(source, &parsed, Some(&output), start).expect("hover");
+            assert_eq!(
+                result.contents.trim(),
+                format!("```hew\n{signature}\n```\n\n---\n\n{doc}")
+            );
+            let name = call.find('(').unwrap();
+            assert_eq!(
+                result.span,
+                Some(OffsetSpan {
+                    start,
+                    end: start + name
+                })
+            );
+        }
     }
 
     #[test]

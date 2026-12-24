@@ -140,6 +140,12 @@ impl ByteChannel<'_> {
 /// Whether the selected operation can make progress. Does not transfer data.
 #[cfg(unix)]
 pub(crate) fn fd_ready(fd: std::os::fd::RawFd, direction: Direction) -> bool {
+    fd_ready_within(fd, direction, 0)
+}
+
+/// [`fd_ready`], waiting up to `timeout_ms` for it to become so.
+#[cfg(unix)]
+fn fd_ready_within(fd: std::os::fd::RawFd, direction: Direction, timeout_ms: c_int) -> bool {
     let mut poll = libc::pollfd {
         fd,
         events: match direction {
@@ -149,8 +155,8 @@ pub(crate) fn fd_ready(fd: std::os::fd::RawFd, direction: Direction) -> bool {
         revents: 0,
     };
     loop {
-        // SAFETY: one live descriptor in a local array, no wait.
-        let ready = unsafe { libc::poll(&raw mut poll, 1, 0) };
+        // SAFETY: one live descriptor in a local array.
+        let ready = unsafe { libc::poll(&raw mut poll, 1, timeout_ms) };
         if ready >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             // A poll failure supplies no readiness evidence. Descriptor errors
             // and hangups still count through the positive result.
@@ -159,10 +165,11 @@ pub(crate) fn fd_ready(fd: std::os::fd::RawFd, direction: Direction) -> bool {
     }
 }
 
-/// Whether an accept on `listener` would not wait. Accepts nothing.
+/// Whether an accept on `listener` would not wait, or stops waiting within
+/// `timeout_ms`. Accepts nothing.
 #[cfg(unix)]
-fn socket_readable(listener: &impl std::os::fd::AsRawFd) -> bool {
-    fd_ready(listener.as_raw_fd(), Direction::Read)
+pub(crate) fn socket_readable(listener: &impl std::os::fd::AsRawFd, timeout_ms: c_int) -> bool {
+    fd_ready_within(listener.as_raw_fd(), Direction::Read, timeout_ms)
 }
 
 /// The Winsock `SOCKET` behind `socket`.
@@ -176,7 +183,10 @@ fn raw_socket(socket: &impl std::os::windows::io::AsRawSocket) -> usize {
 }
 
 #[cfg(windows)]
-fn socket_readable(listener: &impl std::os::windows::io::AsRawSocket) -> bool {
+pub(crate) fn socket_readable(
+    listener: &impl std::os::windows::io::AsRawSocket,
+    timeout_ms: c_int,
+) -> bool {
     #[repr(C)]
     struct WsaPollFd {
         fd: usize,
@@ -194,8 +204,8 @@ fn socket_readable(listener: &impl std::os::windows::io::AsRawSocket) -> bool {
         events: POLL_READ_NORMAL,
         revents: 0,
     };
-    // SAFETY: one live socket in a local array, no wait.
-    let ready = unsafe { WSAPoll(&raw mut poll, 1, 0) };
+    // SAFETY: one live socket in a local array.
+    let ready = unsafe { WSAPoll(&raw mut poll, 1, timeout_ms) };
     ready != 0
 }
 
@@ -402,8 +412,8 @@ impl Slot {
         match &self.object {
             // Even MSG_PEEK can consume a pending reset. A losing select
             // must leave both data and errors for the winning receive.
-            IoObject::TcpStream(stream) => socket_readable(stream),
-            IoObject::TcpListener(listener) => socket_readable(listener),
+            IoObject::TcpStream(stream) => socket_readable(stream, 0),
+            IoObject::TcpListener(listener) => socket_readable(listener, 0),
             #[cfg(unix)]
             IoObject::Pipe(pipe) => {
                 use std::os::fd::AsRawFd;

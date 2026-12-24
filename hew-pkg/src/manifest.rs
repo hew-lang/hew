@@ -523,7 +523,12 @@ pub fn add_path_dependency(
             features: None,
             default_features: None,
             registry: None,
-            path: Some(dependency_path.to_string_lossy().into_owned()),
+            // A manifest is shared between platforms, and all of them read `/`.
+            path: Some(
+                dependency_path
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/"),
+            ),
         }),
     );
     save_manifest(path, &manifest)

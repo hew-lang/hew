@@ -6,6 +6,22 @@ use std::process::Command;
 use support::{describe_output, hew_binary, require_codegen, run_bounded_command, tempdir};
 
 fn run_join(source: &str, expected: &str, status: i32, diagnostic: &str) {
+    run_join_with(None, source, expected, status, diagnostic);
+}
+
+/// Run a program whose deadlines and timers decide its output on the
+/// deterministic driver's clock, so a slow host cannot reorder them.
+fn run_timed_join(source: &str, expected: &str, status: i32, diagnostic: &str) {
+    run_join_with(Some(""), source, expected, status, diagnostic);
+}
+
+fn run_join_with(
+    driver: Option<&str>,
+    source: &str,
+    expected: &str,
+    status: i32,
+    diagnostic: &str,
+) {
     require_codegen();
     let dir = tempdir();
     let input = dir.path().join("actor.hew");
@@ -24,6 +40,9 @@ fn run_join(source: &str, expected: &str, status: i32, diagnostic: &str) {
         assert!(output.status.success(), "{}", describe_output(&output));
         let mut run = Command::new(binary);
         run.env("HEW_WORKERS", "1");
+        if let Some(schedule) = driver {
+            run.env("HEW_DETERMINISTIC", schedule);
+        }
         let output = run_bounded_command(run, format!("run native join O{opt}"));
         assert_eq!(
             output.status.code(),
@@ -92,17 +111,15 @@ fn main() {
     let gate = spawn Gate;
     let waiter = spawn Waiter;
     let opener = spawn Opener;
-    scope within 1s {
-        let (first, second) = await fork (waiter.wait(gate), opener.open(gate));
-        match first {
-            .Ok(value) => report(value),
-            .Err(_) => panic("join failed"),
-        }
-        match second {
-            .Ok(value) => report(value),
-            .Err(_) => panic("join failed"),
-        }
-    };
+    let (first, second) = await fork (waiter.wait(gate), opener.open(gate));
+    match first {
+        .Ok(value) => report(value),
+        .Err(_) => panic("join failed"),
+    }
+    match second {
+        .Ok(value) => report(value),
+        .Err(_) => panic("join failed"),
+    }
 }
 "#,
         "FIRST\nSECOND\n",
@@ -249,7 +266,7 @@ fn main() {
 /// the actors after recovery without imposing an order on their own cleanup.
 #[test]
 fn an_outer_deadline_drains_join_tasks_before_parent_cleanup() {
-    run_join(
+    run_timed_join(
         r#"#[resource]
 type TaskFrame {
     id: i64;

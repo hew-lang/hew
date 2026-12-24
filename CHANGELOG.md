@@ -4,9 +4,23 @@
 
 ### Added
 
+- The `hew eval` prompt keeps values, including running actors, from one line
+  to the next. A crash, a timeout or Ctrl-C ends a line and not the prompt,
+  which says when a value is gone and why. Lines can import what the
+  enclosing package's `main` can, Tab completes names, and history lasts
+  between runs. A failure names the line that was running, but not yet the
+  position inside a function it called. On Windows and musl the prompt still
+  forgets values after each line, and nowhere can it load a package's
+  `[native]` code.
+- `hew eval script.hew` runs a file of definitions, statements and
+  expressions, with each expression's value printed. `hew eval -` reads one
+  from standard input. Scripts link a package's `[native]` code.
 - The language server completes module names in `import` lines, lists members
   after `value.` whatever follows on the next line, and shows the signature
   and documentation of a called function or method on hover.
+- `http.Server.incoming()` yields requests as a stream that ends on a shutdown
+  request, so `for req in server.incoming()` serves until Ctrl-C or SIGTERM.
+- `io.lines()` yields the lines of standard input as a stream.
 - `hew fmt` without a path formats the package around the current directory.
 - `hew check` and the language server give `foo_test.hew` the `pub` items of
   `foo.hew` beside it, as `hew test` does. A test file may also import the
@@ -106,6 +120,8 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- A generator can yield an `#[opaque]` resource, such as an HTTP request. It
+  stopped the compiler with an internal error.
 - A failed `hew test` shows each failure once. It used to print the message
   again as output and a third time in the summary.
 - A syntax error names the mistake and the Hew spelling, and the rest of the
@@ -158,6 +174,11 @@ schema` also says what each command writes, contacts and runs.
   another actor, no longer overflows the stack.
 - Sending a value nested very deeply through vectors, maps, sets, tuples or
   closures no longer overflows the stack, on its way to an actor or back.
+- A very long chain of `Rc` values no longer overflows the stack when it is
+  released, or when an actor with a heap limit builds it.
+- What a `close` drops is released before the `close` goes on, also when the
+  closed value is an element of a collection. A loop in such a `close` could
+  exceed the actor's heap limit with values it had already dropped.
 - Encoding a value nested more than 127 levels deep, such as a linked list of
   a million nodes, fails with `cannot encode: nesting exceeds the limit of
   127`. TOML also refuses more than 80 nested tables or arrays, as its parser
@@ -299,9 +320,14 @@ schema` also says what each command writes, contacts and runs.
   selective import of a private name is refused.
 - `HashSet.clone()` on a type parameter needs a `Clone` bound
   (`E_ELEMENT_NO_COPY`).
+- `path.combine` is now `path.join`, and `string.lines()` no longer adds an
+  empty last line for text that ends in a newline.
 - `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
   `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
   runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.
+- `hew eval` has no default time limit, prints output as the program writes it
+  and ends with the program's exit status. Its prompt keeps values, `:session`
+  replaces `:items`, and `hew tool live` is removed.
 - `hew check` and `hew pkg publish` check every module of a package, including
   those its entry does not import. `hew check DIR` checks the modules in a
   directory of the package.

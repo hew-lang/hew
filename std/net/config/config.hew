@@ -171,7 +171,7 @@ impl NodeConfig {
                 if file_key == ":ephemeral:" {
                     file_key
                 } else {
-                    path.combine(path.dirname(path.absolute(file)), file_key)
+                    path.join(path.dirname(path.absolute(file)), file_key)
                 }
             }
         };
@@ -182,7 +182,7 @@ impl NodeConfig {
             } else if file_cluster.starts_with("spiffe:") {
                 file_cluster
             } else {
-                path.combine(path.dirname(path.absolute(file)), file_cluster)
+                path.join(path.dirname(path.absolute(file)), file_cluster)
             }
         };
         let seeds = env_list("HEW_NODE_SEEDS", file_seeds, "cluster.seeds")?;

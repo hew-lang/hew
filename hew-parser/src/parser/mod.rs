@@ -1334,11 +1334,13 @@ pub fn parse(source: &str) -> ParseResult {
     }
 }
 
-/// Parse a Hew source file from an already-lexed token stream.
-pub(crate) fn parse_tokens(
-    source: &str,
-    raw_tokens: &[(Token<'_>, hew_lexer::Span)],
-) -> ParseResult {
+/// Parse a Hew program from an already-lexed token stream.
+///
+/// Every span indexes `source`, but the tokens need not follow its order: a
+/// host that runs a script as a program supplies the entry function around the
+/// author's statements while each of those keeps its own position.
+#[must_use]
+pub fn parse_tokens(source: &str, raw_tokens: &[(Token<'_>, hew_lexer::Span)]) -> ParseResult {
     let mut parser = Parser::from_tokens(source, 0, Arc::default(), raw_tokens);
     let program = parser.parse_program();
     ParseResult {

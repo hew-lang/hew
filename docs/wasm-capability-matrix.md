@@ -30,13 +30,13 @@ parity is established by source execution tests, not matching refusals.
 single-threaded cooperative actor scheduler and provides a meaningful subset of
 the native runtime capabilities.
 
-Native `hew eval` compiles each submission ahead of time and executes a child
-process. Hew supports native AOT, WASI runtime execution, and browser sandbox
+Native `hew eval` compiles an expression or script ahead of time and executes a
+child process; its prompt loads each line into one long-lived worker. Hew supports native AOT, WASI runtime execution, and browser sandbox
 execution.
 
 For CLI eval, `hew eval --target wasm32-wasi <expr>` and
-`hew eval --target wasm32-wasi -f <file>` run through Tier 2. Interactive REPL
-mode (`hew eval --target wasm32-wasi` with no file or expression) is rejected,
+`hew eval --target wasm32-wasi <file>` run through Tier 2. The interactive
+prompt (`hew eval --target wasm32-wasi` with no file or expression) is rejected,
 and `--format json` is supported only for those non-interactive eval modes.
 
 ---

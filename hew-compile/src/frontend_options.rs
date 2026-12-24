@@ -57,6 +57,10 @@ pub struct FrontendOptions {
     /// When unset, use the nearest manifest above the input file, or the
     /// input's directory when it belongs to no package.
     pub project_dir: Option<PathBuf>,
+    /// Directories, besides its own, where a source that is not a file on
+    /// disk finds what it imports. A line typed at a prompt has no place of
+    /// its own, so it sees the package's entry and the files loaded so far.
+    pub import_dirs: Vec<PathBuf>,
     /// Exact roots used to resolve `std.*` modules, and the only roots whose
     /// sources are the canonical standard library. File-backed runs default
     /// to `HEW_STD` or the toolchain. An in-memory run defaults to its own

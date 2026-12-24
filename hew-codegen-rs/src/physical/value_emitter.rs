@@ -1376,8 +1376,10 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             DestroyAction::RcRelease(_) | DestroyAction::WeakRelease => {
                 let symbol = if matches!(action, DestroyAction::WeakRelease) {
                     RuntimeCallFamily::WeakDropRc.row().symbol
-                } else {
+                } else if self.module.releases.runs_user_code(action) {
                     "hew_rc_drop_managed"
+                } else {
+                    "hew_rc_drop_walk"
                 };
                 let function = external_drop(self.ctx, self.llvm, symbol)?;
                 self.emit_release_in_sink(|| {

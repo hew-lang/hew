@@ -1105,7 +1105,9 @@ mod park_tests {
 
     /// Waiting turns cost the process mappings per reservation, not per
     /// stack, so the kernel's mapping limit does not bound how many wait.
-    #[cfg(target_os = "linux")]
+    /// Under `TSan` each announced fiber maps its own `ThreadState`, which says
+    /// nothing about the runtime's own mappings.
+    #[cfg(all(target_os = "linux", not(hew_tsan)))]
     #[test]
     fn many_parked_turns_share_a_few_mappings() {
         fn mappings() -> usize {

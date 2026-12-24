@@ -330,6 +330,7 @@ pub(super) fn bind_runtime<'ctx>(llvm: &Module<'ctx>, engine: &ExecutionEngine<'
         trait_object::hew_dyn_shared_drop,
         trait_object::hew_dyn_shared_release,
         trait_object::hew_dyn_shared_release_begin,
+        rc::hew_rc_drop_walk,
         rc::hew_rc_release_begin,
         hashmap::hew_hashmap_clear_release,
         hashset::hew_hashset_clear_release,

@@ -10,7 +10,9 @@
 # lib/libhew.so.<version> (lib/libhew.<version>.dylib on macOS). By default
 # (--shared-runtime auto) use this source release's library beside --native-lib.
 # A target built without one (a staticlib-only cross
-# build, Windows) ships without it and `--link=dynamic` reports that.
+# build, Windows) ships without it and `--link=dynamic` reports that. The
+# `hew eval` prompt keeps values in bin/hew-live-host, which loads the shared
+# runtime, so a package with one ships the other.
 set -eu
 
 usage() {
@@ -174,6 +176,12 @@ if [ -n "$shared_runtime" ]; then
     esac
 fi
 
+prompt_worker=
+if [ -n "$shared_runtime" ]; then
+    prompt_worker=$bin_dir/hew-live-host$bin_suffix
+    [ -f "$prompt_worker" ] || die "missing the hew eval prompt's worker: $prompt_worker"
+fi
+
 if [ -n "$debug_symbols" ]; then
     if [ -e "$debug_symbols" ] || [ -L "$debug_symbols" ]; then
         die "debug symbols destination already exists: $debug_symbols"
@@ -207,6 +215,8 @@ if [ -n "$shared_runtime" ]; then
     # `cp -L` resolves the versioned name to the library it names.
     cp -L "$shared_runtime" "$package_root/lib/$(basename "$shared_runtime")"
     chmod 755 "$package_root/lib/$(basename "$shared_runtime")"
+    cp "$prompt_worker" "$package_root/bin/"
+    chmod +x "$package_root/bin/$(basename "$prompt_worker")"
 fi
 if [ "$include_wasi" = true ]; then
     mkdir -p "$package_root/lib/wasm32-wasip1"

@@ -93,6 +93,8 @@ fn every_exit_path_removes_the_runs_own_directory() {
     assert!(!output.status.success(), "{}", describe_output(&output));
     assert_eq!(fixture.leftovers(), Vec::<String>::new(), "compile error");
 
+    // The one timeout case that computes: it never reaches a point where it
+    // could answer the runner's request for a report.
     let spin = fixture.source(
         "spin.hew",
         "fn main() {\n    var i: i64 = 0;\n    loop {\n        i += 1;\n    }\n}\n",
@@ -142,7 +144,7 @@ fn the_program_is_named_after_its_source() {
 /// A program that prints its process id, then waits forever.
 #[cfg(unix)]
 const REPORT_PID_AND_WAIT: &str = "import std.os;\n\nfn main() {\n    println(os.pid());\n    \
-                                   var i: i64 = 0;\n    loop {\n        i += 1;\n    }\n}\n";
+                                   sleep(1h);\n}\n";
 
 #[cfg(unix)]
 fn start_reporting(fixture: &Fixture) -> (Child, i32) {

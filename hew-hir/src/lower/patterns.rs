@@ -700,8 +700,8 @@ impl LowerCtx<'_> {
         let mut planned_fields: Vec<(String, ResolvedTy, Spanned<Pattern>)> =
             Vec::with_capacity(plan.fields.len());
         for field in plan.fields {
-            let field_ty = match ResolvedTy::from_ty(&field.ty) {
-                Ok(ty) => self.restore_type_declaration_facts(ty),
+            let field_ty = match self.checked_fact_type(&field.ty) {
+                Ok(ty) => ty,
                 Err(err) => {
                     self.diagnostics.push(HirDiagnostic::new(
                         HirDiagnosticKind::CheckerBoundaryViolation {
@@ -1371,8 +1371,8 @@ impl LowerCtx<'_> {
             let mut binding_specs = Vec::with_capacity(resolution.payload_bindings.len());
             let mut binding_error = false;
             for payload in &resolution.payload_bindings {
-                let ty = match ResolvedTy::from_ty(&payload.ty) {
-                    Ok(ty) => self.restore_type_declaration_facts(ty),
+                let ty = match self.checked_fact_type(&payload.ty) {
+                    Ok(ty) => ty,
                     Err(err) => {
                         self.missing_checked_fact(
                             pattern_span.clone(),
@@ -1815,8 +1815,8 @@ impl LowerCtx<'_> {
         pvp: &hew_types::PayloadVariantPattern,
         pattern_span: &Span,
     ) -> Option<HirPayloadVariantPredicate> {
-        let payload_ty = match ResolvedTy::from_ty(&pvp.payload_ty) {
-            Ok(ty) => self.restore_type_declaration_facts(ty),
+        let payload_ty = match self.checked_fact_type(&pvp.payload_ty) {
+            Ok(ty) => ty,
             Err(err) => {
                 self.missing_checked_fact(
                     pattern_span.clone(),
@@ -1852,8 +1852,8 @@ impl LowerCtx<'_> {
         };
         let mut bindings = Vec::with_capacity(pvp.bindings.len());
         for payload in &pvp.bindings {
-            let ty = match ResolvedTy::from_ty(&payload.ty) {
-                Ok(ty) => self.restore_type_declaration_facts(ty),
+            let ty = match self.checked_fact_type(&payload.ty) {
+                Ok(ty) => ty,
                 Err(err) => {
                     self.missing_checked_fact(
                         pattern_span.clone(),
@@ -1897,8 +1897,8 @@ impl LowerCtx<'_> {
                 );
                 return None;
             };
-            let ty = match ResolvedTy::from_ty(&predicate.ty) {
-                Ok(ty) => self.restore_type_declaration_facts(ty),
+            let ty = match self.checked_fact_type(&predicate.ty) {
+                Ok(ty) => ty,
                 Err(err) => {
                     self.missing_checked_fact(
                         pattern_span.clone(),

@@ -249,7 +249,7 @@ impl ParamHead {
 
     #[must_use]
     pub fn is_receiver(self) -> bool {
-        self.id.index == u16::MAX
+        self.id.is_receiver()
     }
 
     #[must_use]

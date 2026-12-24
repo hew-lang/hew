@@ -154,8 +154,8 @@ impl LowerCtx<'_> {
         };
         let mut type_args: Vec<ResolvedTy> = Vec::with_capacity(type_args_raw.len());
         for ty in &type_args_raw {
-            match ResolvedTy::from_ty(ty) {
-                Ok(resolved) => type_args.push(self.restore_type_declaration_facts(resolved)),
+            match self.checked_fact_type(ty) {
+                Ok(resolved) => type_args.push(resolved),
                 Err(err) => {
                     // Fail-closed: poisoned side-table for this call.
                     // Diagnose before publishing unresolved arguments to SIR.

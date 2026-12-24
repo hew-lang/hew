@@ -323,6 +323,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   the protected prelude types `MetaKey`, `TraceContext`, `TraceId` or
   `SpanId` (`E_PRELUDE_DECL_COLLISION`).
 - `TrapKind` gains `MetadataLimit`. Handle it when matching trap kinds.
+- A call inside a trait's default method now runs that trait's own method.
+  When a type implements two traits that each declare a method of the same
+  name, a default in trait `A` that calls `self.go()` runs `A`'s `go`, where
+  it previously ran the other trait's. When the type also has an inherent
+  method of that name, the default runs the trait's method, as a generic
+  function bounded by the trait already did; a direct `value.go()` still
+  takes the inherent method. To call the other method from a default, give
+  it a distinct name.
 
 ### Behaviour changes
 

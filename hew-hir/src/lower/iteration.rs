@@ -72,8 +72,8 @@ impl LowerCtx<'_> {
     }
 
     fn checked_for_type(&mut self, ty: &Ty, role: &str, span: &Span) -> Option<ResolvedTy> {
-        match ResolvedTy::from_ty(ty) {
-            Ok(resolved) => Some(self.restore_type_declaration_facts(resolved)),
+        match self.checked_fact_type(ty) {
+            Ok(resolved) => Some(resolved),
             Err(error) => {
                 self.diagnostics.push(HirDiagnostic::new(
                     HirDiagnosticKind::CheckerBoundaryViolation {

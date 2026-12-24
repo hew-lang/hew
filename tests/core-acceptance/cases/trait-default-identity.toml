@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-identity"
+intent = "Defaults of two traits with a same-named method each call their own, a generic impl's default calls its sibling, a concrete default returns `Self.Item`, and a default compares two `Self` values."
+source = "cases/trait-default-identity.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "AB\nrrrr\ns4\ntrue\nfalse\n"
+exit = 0

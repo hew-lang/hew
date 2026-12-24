@@ -1,0 +1,60 @@
+// An adaptor's associated type may project its own parameter. The defaults it
+// inherits still run when they never use that type.
+trait Walk {
+    type Item;
+    fn at(self) -> Self.Item;
+    fn size(self) -> i64 {
+        1
+    }
+    fn double(self) -> i64 {
+        self.size() + self.size()
+    }
+}
+
+impl Walk for i64 {
+    type Item = string;
+    fn at(self) -> string {
+        f"n{self}"
+    }
+}
+
+type Pass<W> {
+    inner: W;
+}
+
+impl<W: Walk> Walk for Pass<W> {
+    type Item = W.Item;
+    fn at(self) -> W.Item {
+        self.inner.at()
+    }
+}
+
+type Pair<W> {
+    inner: W;
+}
+
+impl<W: Walk> Walk for Pair<W> {
+    type Item = Vec<W.Item>;
+    fn at(self) -> Vec<W.Item> {
+        [self.inner.at(), self.inner.at()]
+    }
+}
+
+type Drain<I> {
+    inner: I;
+}
+
+impl<I: Iterator> Walk for Drain<I> {
+    type Item = I.Item;
+    fn at(self) -> I.Item {
+        panic("never read")
+    }
+}
+
+fn main() {
+    println(Pass { inner: 7 }.at());
+    println(Pass { inner: 7 }.size());
+    println(Pair { inner: 8 }.at()[1]);
+    println(Pair { inner: 8 }.double());
+    println(Drain { inner: [1, 2].into_iter() }.double());
+}

@@ -1,0 +1,17 @@
+[[case]]
+id = "trait-default-associated-type-reject"
+intent = "A trait default sees an associated type as abstract: an undeclared one and a concrete value for a declared one are both refused."
+source = "cases/trait-default-associated-type-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_UNDEFINED_TYPE"
+line = 6
+column = 17
+
+[[case.expected.diagnostics]]
+code = "E_TYPE_MISMATCH"
+line = 10
+column = 9

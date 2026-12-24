@@ -496,7 +496,7 @@ impl LowerCtx<'_> {
         let rewrite_key = self.mk_key(span);
         if let Some(MethodCallRewrite::RewriteModuleQualifiedToFunction {
             target, c_symbol, ..
-        }) = self.method_call_rewrites.get(&rewrite_key).cloned()
+        }) = self.checked_method_rewrite(&rewrite_key)
         {
             return self
                 .lower_module_qualified_direct_call_lowered(target, &c_symbol, args, span, site);
@@ -789,17 +789,6 @@ impl LowerCtx<'_> {
         false
     }
 
-    /// The target of a synthesized call to a registered impl symbol, from the
-    /// registry only; the symbol is never parsed back into a declaration.
-    pub(super) fn registered_symbol_target(&self, symbol: &str) -> CallTarget {
-        if let Some(declaration) = self.impl_method_declaration_ids.get(symbol) {
-            return CallTarget::ImplMethod(*declaration);
-        }
-        CallTarget::Unsupported {
-            reason: format!("synthetic call `{symbol}` has no checker-owned target"),
-        }
-    }
-
     /// Resolve a checked overloaded builtin over already-lowered arguments.
     /// Direct calls and compiler-generated callable adapters share this path.
     pub(super) fn lower_builtin_overload(
@@ -975,7 +964,7 @@ impl LowerCtx<'_> {
         let lowered = {
             let rewrite_key = self.mk_key(&span);
             if let Some(MethodCallRewrite::GenericMathIntrinsic { op }) =
-                self.method_call_rewrites.get(&rewrite_key).cloned()
+                self.checked_method_rewrite(&rewrite_key)
             {
                 return Ok(self.lower_generic_math_intrinsic(op, args, &span, "intrinsic"));
             }
@@ -1033,7 +1022,7 @@ impl LowerCtx<'_> {
                 }));
             }
             if let Some(MethodCallRewrite::Codec { codec, value_ty }) =
-                self.method_call_rewrites.get(&rewrite_key).cloned()
+                self.checked_method_rewrite(&rewrite_key)
             {
                 let checked_ty = self
                     .checked_expr_type(&rewrite_key)
@@ -1051,7 +1040,7 @@ impl LowerCtx<'_> {
             if let Some(MethodCallRewrite::RcIntrinsic {
                 op: RcIntrinsicOp::New,
                 payload_ty,
-            }) = self.method_call_rewrites.get(&rewrite_key).cloned()
+            }) = self.checked_method_rewrite(&rewrite_key)
             {
                 let result_ty = self.checked_resolved_type(&rewrite_key).map_or_else(
                     || ResolvedTy::Named {

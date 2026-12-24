@@ -146,7 +146,7 @@ impl LowerCtx<'_> {
                 args,
             } => {
                 if let Some(MethodCallRewrite::RecordFnFieldCall { field_ty }) =
-                    self.method_call_rewrites.get(&key).cloned()
+                    self.checked_method_rewrite(&key)
                 {
                     let object = self.lower_expr(receiver, IntentKind::Read);
                     let value = self.make_expr(

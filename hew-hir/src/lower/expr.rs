@@ -56,7 +56,7 @@ impl LowerCtx<'_> {
             if let Some(arguments) = self
                 .callable_value_specializations
                 .get(&self.mk_key(span))
-                .cloned()
+                .map(|arguments| self.bind_default_types(arguments))
             {
                 if let Some(ty) = lowered.ty.instantiate_callable(&arguments) {
                     return HirExpr {
@@ -1810,7 +1810,7 @@ impl LowerCtx<'_> {
         intent: IntentKind,
         span: Span,
     ) -> HirExpr {
-        let dyn_ty = coercion.target.clone();
+        let dyn_ty = self.bind_default_type(&coercion.target).into_owned();
         if self
             .trait_object_layouts
             .get(&dyn_ty)
@@ -1846,8 +1846,8 @@ impl LowerCtx<'_> {
             ));
             return self.unsupported_expr(span, "dyn-to-dyn trait adaptation");
         }
-        let concrete_resolved = match ResolvedTy::from_ty(&coercion.concrete_type) {
-            Ok(r) => self.restore_type_declaration_facts(r),
+        let concrete_resolved = match self.checked_fact_type(&coercion.concrete_type) {
+            Ok(r) => r,
             Err(err) => {
                 self.diagnostics.push(HirDiagnostic::new(
                     HirDiagnosticKind::CheckerBoundaryViolation {

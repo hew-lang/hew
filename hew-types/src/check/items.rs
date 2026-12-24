@@ -1654,41 +1654,15 @@ impl Checker {
                     };
                     let qualified = self.defs.path(declaration).to_string();
 
-                    // Bind the trait's own method-set to the abstract `Self`
-                    // receiver for the duration of this default-body check.
-                    //
-                    // Without this, `val.other_method()` inside a default body
-                    // resolves `val: Self` against an empty type-param-bounds map
-                    // and reports "no method `other_method` on `Self`".  The
-                    // fix mirrors the generic-bound dispatch path
-                    // (methods.rs: "Type-parameter method dispatch"): that path
-                    // reads the bounds on `T` to find which traits bound it,
-                    // then looks up the method in those traits.  We inject
-                    // `Self: Trait` into the
-                    // registered sig for `Trait::method` so the same path
-                    // resolves sibling trait-method calls on the `Self` receiver.
-                    let self_parameter = crate::ParamHead::receiver(trait_declaration);
-                    let prev_sig = self.fn_sigs.get(&declaration).cloned();
-                    if let Some(sig) = self.fn_sigs.get_mut(&declaration) {
-                        if !sig.type_params.contains(&self_parameter) {
-                            sig.type_params.push(self_parameter);
-                        }
-                        sig.bounds
-                            .push(self_parameter.id, TraitRef::bare(trait_declaration));
-                    }
-
+                    // `Self` and `Self.Item` in the body mean this trait's own
+                    // receiver, exactly as in its signatures.
                     let previous = self.checking_declaration.replace(declaration);
+                    let previous_trait = self
+                        .current_trait_for_self_projection
+                        .replace(trait_declaration);
                     self.check_function_as(&fn_decl, &qualified);
+                    self.current_trait_for_self_projection = previous_trait;
                     self.checking_declaration = previous;
-
-                    // Restore the original sig — the `Self` type-param is an
-                    // internal default-body-check artefact and must not persist
-                    // into the signature visible to call sites.
-                    if let (Some(original), Some(sig)) =
-                        (prev_sig, self.fn_sigs.get_mut(&declaration))
-                    {
-                        *sig = original;
-                    }
                 }
             }
         }

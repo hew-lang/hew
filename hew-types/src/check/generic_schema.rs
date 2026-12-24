@@ -428,7 +428,7 @@ impl Checker {
         else {
             return None;
         };
-        if !args.is_empty() || parameter.is_receiver() {
+        if !args.is_empty() {
             return None;
         }
         let owners = self.associated_type_owners(*trait_id, assoc_name);
@@ -436,6 +436,15 @@ impl Checker {
             return None;
         };
         Some(((*parameter, *owner, Symbol::intern(assoc_name)), trait_args))
+    }
+
+    /// Bind every projection in `ty`, minting the binders it still lacks.
+    pub(super) fn intern_associated_schema_type(&mut self, ty: &Ty) -> Ty {
+        let ty = self.normalize_preserving_aliases(ty);
+        let mut projections = CollectedProjections::new();
+        self.collect_associated_schema_projections(&ty, &mut projections);
+        self.intern_associated_schema_projections(projections);
+        self.bind_associated_schema_type(&ty)
     }
 
     pub(super) fn bind_associated_schema_type(&self, ty: &Ty) -> Ty {

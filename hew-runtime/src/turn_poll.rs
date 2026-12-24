@@ -96,6 +96,23 @@ pub(crate) fn suppressed() -> bool {
     unsafe { (*slots()).suppressed != 0 }
 }
 
+/// Clear the poll state a nested root left behind, and give the code that
+/// entered the root its own back.
+pub(crate) fn leave_root(outer: (u32, *mut HewCoroState)) {
+    settle();
+    // SAFETY: this thread's own slot.
+    let slots = unsafe { &mut *slots() };
+    slots.suppressed = outer.0;
+    slots.state = outer.1.cast();
+}
+
+/// The poll state of the code about to enter a root.
+pub(crate) fn enter_root() -> (u32, *mut HewCoroState) {
+    // SAFETY: this thread's own slot.
+    let slots = unsafe { &*slots() };
+    (slots.suppressed, slots.state.cast())
+}
+
 /// Clear the poll state a turn left behind, between turns.
 pub(crate) fn settle() {
     // SAFETY: this thread's own slot; no generated frame is live.

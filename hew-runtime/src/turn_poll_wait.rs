@@ -258,7 +258,9 @@ pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
     let waker = WaitSignal::descriptor(&signal);
     // SAFETY: the published invocation is live while code that belongs to it
     // runs; the state retains the waker, which keeps the signal.
-    unsafe { crate::coro_state::wait_child(super::published_invocation(), &waker) }
+    unsafe {
+        crate::coro_state::wait_child(super::published_invocation(), &waker, super::suppressed())
+    }
 }
 
 /// Whether the invocation ordinary code runs for is cancelled, as a wait
@@ -266,6 +268,9 @@ pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
 /// completes without waiting checks this instead of making a wait state.
 #[no_mangle]
 pub extern "C" fn hew_stackful_cancelled() -> i32 {
+    if super::suppressed() {
+        return 0;
+    }
     let parent = super::published_invocation();
     if !parent.is_null() {
         // SAFETY: the published invocation is live while code that belongs

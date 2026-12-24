@@ -1,5 +1,13 @@
-// A deferred copy runs the value's own Clone to its end, loops included,
-// although the deadline that unwound its function has passed.
+// A deferred copy runs the value's own Clone to its end, loops and scopes
+// included, although the deadline that unwound its function has passed.
+
+fn count(turns: i64) -> i64 {
+    var done = 0;
+    while done != turns {
+        done += 1;
+    }
+    done
+}
 
 type Part {
     turns: i64;
@@ -7,10 +15,9 @@ type Part {
 
 impl Clone for Part {
     fn clone(self) -> Part {
-        var turns = 0;
-        while turns != self.turns {
-            turns += 1;
-        }
+        let turns = scope {
+            count(self.turns)
+        } handle failure { 7 };
         Part { turns: turns }
     }
 }

@@ -192,11 +192,6 @@ pub unsafe extern "C" fn hew_coro_run_hook(
 ) -> i32 {
     // SAFETY: the frame is destroyed before its state.
     let drive = |state| unsafe {
-        // The caller's deferred region covers the hook, which it cannot leave
-        // before the hook ends.
-        if crate::turn_poll::suppressed() {
-            crate::coro_state::hew_coro_safepoint_suppress(state);
-        }
         let mut frame = start(arguments, result_out, fault_out, state);
         loop {
             if let Some(status) = poll_root(&mut frame, state, true) {
@@ -206,6 +201,19 @@ pub unsafe extern "C" fn hew_coro_run_hook(
     };
     // SAFETY: a published invocation is live while its segment runs.
     if let Some(parent) = unsafe { crate::turn_poll::published_invocation().as_ref() } {
+        // SAFETY: the parent stays live underneath this call.
+        if unsafe { crate::turn_poll::suppressed() || crate::coro_state::suppressed(parent) } {
+            // A deferred region runs its copies to their end although its
+            // function is unwinding, as a close does.
+            // SAFETY: as above; `drive` destroys the frame before the free.
+            return unsafe {
+                let state = crate::coro_state::hew_coro_state_cleanup_child(parent);
+                (*state).execution_mut().value_owner = crate::owned_value_budget::current_owner();
+                let status = drive(state);
+                hew_coro_state_free(state);
+                status
+            };
+        }
         // SAFETY: the parent stays live underneath this call.
         let mut child = unsafe { crate::coro_state::operation_child(parent) };
         // A release may run this for another account than its caller's.
@@ -299,6 +307,7 @@ fn root_segment<R>(
         crate::turn_poll::publish_invocation(outer);
         result
     };
+    let outer = crate::turn_poll::enter_root();
     let yields = crate::driver::active();
     let mut result = None;
     let mut turn = if yields {
@@ -333,7 +342,7 @@ fn root_segment<R>(
         }
         turn = parked.resume();
     }
-    crate::turn_poll::settle();
+    crate::turn_poll::leave_root(outer);
     result.expect("a finished root segment stored its result")
 }
 

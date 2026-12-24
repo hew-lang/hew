@@ -736,7 +736,8 @@ unsafe fn owned_child_context(
 /// waits on it: the context of `parent`, the published invocation the code
 /// belongs to, but woken through `waker`. Cancellation reaches it through the
 /// parent's token, which it shares; with no parent, it shares the running
-/// execution context's token, if any.
+/// execution context's token, if any. Work that a deferred region does is
+/// `uncancelled`: it runs to its end although its function is unwinding.
 ///
 /// # Safety
 /// `parent` is null or live through this call, and `waker` obeys the
@@ -744,10 +745,13 @@ unsafe fn owned_child_context(
 pub(crate) unsafe fn wait_child(
     parent: *const HewCoroState,
     waker: &HewWaker,
+    uncancelled: bool,
 ) -> *mut HewCoroState {
     // SAFETY: the caller keeps a non-null parent live through this call.
     let parent = unsafe { parent.as_ref() };
-    let token = if let Some(parent) = parent {
+    let token = if uncancelled {
+        std::ptr::null_mut()
+    } else if let Some(parent) = parent {
         parent.execution().token
     } else {
         let context = crate::execution_context::current_context();
@@ -773,8 +777,10 @@ pub(crate) unsafe fn wait_child(
         context.actor_caller = execution.actor_caller;
         context.incoming.clone_from(&execution.incoming);
         context.trace = execution.trace;
-        context.request_deadline = execution.request_deadline;
-        context.io_deadline.set(execution.io_deadline.get());
+        if !uncancelled {
+            context.request_deadline = execution.request_deadline;
+            context.io_deadline.set(execution.io_deadline.get());
+        }
     }
     // A report that faults this wait, such as a closed wait cycle, must wake
     // it through `waker`: resuming its actor's turn does not reach the stack.
@@ -1415,7 +1421,7 @@ mod tests {
             let parent = hew_coro_state_new(waker.descriptor(), std::ptr::null_mut());
             // Create children before parent ever touches safepoint budget.
             let cleanup = hew_coro_state_cleanup_child(parent);
-            let waiter = wait_child(parent, waker.descriptor());
+            let waiter = wait_child(parent, waker.descriptor(), false);
             let mut op = operation_child(&*parent);
 
             let parent_budget = hew_coro_safepoint_budget(parent, 100);
@@ -1445,7 +1451,7 @@ mod tests {
             hew_cancel_token_release(lex1);
 
             // Null-parent wait_child skips observer allocation when token is null.
-            let standalone = wait_child(std::ptr::null(), waker.descriptor());
+            let standalone = wait_child(std::ptr::null(), waker.descriptor(), false);
             assert_eq!(hew_coro_state_is_cancelled(standalone), 0);
             hew_coro_state_free(standalone);
         }

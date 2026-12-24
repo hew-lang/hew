@@ -1,6 +1,6 @@
 [[case]]
 id = "clone-loops-in-defer"
-intent = "A deferred block that copies a value runs its Clone to the end after a deadline unwound its function, loops included."
+intent = "A deferred block that copies a value runs its Clone to the end after a deadline unwound its function, loops and scopes included."
 source = "cases/clone-loops-in-defer.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30

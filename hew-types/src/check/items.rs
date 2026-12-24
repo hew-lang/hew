@@ -3306,6 +3306,61 @@ impl Checker {
     /// Refuse a `From` impl the failure-edge rule cannot use: the
     /// identity conversion, a trait-object target (erasure owns that edge)
     /// and a blanket impl over a bare type parameter.
+    /// Refuse an impl for a type that methods cannot be attached to yet: one
+    /// with no declaration of its own, or `instant`, which is an `i64` once
+    /// checked and so could not be told from it. Returns whether it was refused.
+    fn refuse_impl_receiver(&mut self, id: &ImplDecl) -> bool {
+        let resolved = self.resolve_impl_target(id);
+        let target = self.normalize_for_use(&resolved);
+        let shown = target.user_facing().to_string();
+        let (kind, record) = match &target {
+            Ty::Tuple(elements) if !elements.is_empty() => {
+                let fields: Vec<_> = elements
+                    .iter()
+                    .zip('a'..='z')
+                    .map(|(ty, name)| format!("{name}: {};", ty.user_facing()))
+                    .collect();
+                (
+                    "tuple types",
+                    format!("type Pair {{ {} }}", fields.join(" ")),
+                )
+            }
+            Ty::Array(..) | Ty::Slice(_) => {
+                ("array types", format!("type Row {{ items: {shown}; }}"))
+            }
+            Ty::Function { .. } | Ty::Closure { .. } | Ty::GenericCallable { .. } => (
+                "function types",
+                format!("type Callback {{ call: {shown}; }}"),
+            ),
+            Ty::TraitObject { .. } => (
+                "trait object types",
+                format!("type Holder {{ value: {shown}; }}"),
+            ),
+            Ty::Unit | Ty::Tuple(_) => ("the unit type", "type Marker {}".to_string()),
+            Ty::Named {
+                head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
+                ..
+            } if id.trait_bound.is_some() => {
+                ("`instant`", "type Moment { at: instant; }".to_string())
+            }
+            _ => return false,
+        };
+        let (subject, action) = if id.trait_bound.is_some() {
+            ("trait impls", "implement the trait for it")
+        } else {
+            ("impls", "write the impl for it")
+        };
+        self.report_error(
+            TypeErrorKind::ImplReceiver,
+            &id.target_type.1,
+            format!(
+                "{subject} for {kind} are not supported yet; declare a named record such as \
+                 `{record}` and {action}"
+            ),
+        );
+        true
+    }
+
     fn check_from_impl(&mut self, id: &ImplDecl, span: &Span) {
         if !id
             .trait_bound
@@ -3363,7 +3418,11 @@ impl Checker {
             // errors after its method symbols were deliberately withheld.
             return;
         }
+        let reported = self.errors.len();
         self.check_from_impl(id, span);
+        if self.errors.len() == reported && self.refuse_impl_receiver(id) {
+            return;
+        }
         if let TypeExpr::Named {
             path: named_path,
             type_args: _,

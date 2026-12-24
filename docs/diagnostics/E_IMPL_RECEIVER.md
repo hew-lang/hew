@@ -1,0 +1,37 @@
+# E_IMPL_RECEIVER
+
+An `impl` was written for a type that cannot have one yet.
+
+Impls for tuples, arrays, function types, `()` and `dyn Trait` are not
+supported yet. Neither is a trait impl for `instant`, which shares the impls of
+`i64`.
+
+## Example
+
+```hew,compile_fail
+trait Total { fn total(self) -> i64; }
+
+impl Total for (i64, i64) {
+    fn total(self) -> i64 { self.0 + self.1 }
+}
+
+fn main() {}
+```
+
+## How to fix
+
+Declare a record that holds the value and write the impl for the record.
+
+```hew
+trait Total { fn total(self) -> i64; }
+
+type Pair { a: i64; b: i64; }
+
+impl Total for Pair {
+    fn total(self) -> i64 { self.a + self.b }
+}
+
+fn main() {
+    println(Pair { a: 1, b: 2 }.total());
+}
+```

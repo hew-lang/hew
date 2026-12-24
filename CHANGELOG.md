@@ -88,11 +88,10 @@
   list item.
 - Trait default methods compile and dispatch correctly for every impl. A
   default that calls a sibling method works on a generic or specialized
-  receiver, and runs its own trait's method when another trait gives the type
-  one of the same name; it previously ran whichever impl came last. Defaults
-  can use `Self.Item` in signatures, annotations and bodies, along with its
-  declared bounds, and the trait's own type parameters. A `consume self`
-  default owns its receiver, so a resource closes when the default returns.
+  receiver. Defaults can use `Self.Item` in signatures, annotations and bodies,
+  along with its declared bounds, and the trait's own type parameters. A
+  `consume self` default owns its receiver, so a resource closes when the
+  default returns.
 - Bounds on associated types and on a trait's own type parameters apply
   everywhere the type is abstract: `S.Item: Clone + Ord + Hash` can be cloned,
   compared and used as a map key in a generic function too.
@@ -161,6 +160,9 @@ Pass<W>`), in a bound, in a signature or in a default. A default or impl that
 - A call inside a trait's default method runs that trait's own method. It
   previously ran a same-named method from another trait the type implements,
   or the type's inherent method of that name.
+- An `impl` for a tuple, an array, a function type, `()`, `dyn Trait` or
+  `instant` is refused with `E_IMPL_RECEIVER`: these impls are not supported
+  yet. Declare a named record that holds the value.
 - A trait default declared `consume self` takes its receiver. A borrowing
   default can no longer call it on a resource or another type that cannot be
   copied (`E_OWN_CONSUME_BORROWED`).

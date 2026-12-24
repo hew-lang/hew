@@ -2913,7 +2913,9 @@ match.
 Traits define shared behaviour that types can implement. Hew has built-in marker traits and supports user-defined traits.
 
 An explicit trait impl must belong to the package defining the trait or the
-outer receiver type. A local type argument does not make a foreign receiver
+outer receiver type. An impl for a tuple, an array, a function
+type, `()`, `dyn Trait` or `instant` is not supported yet and is refused with
+`E_IMPL_RECEIVER`; a named record holding the value can have one. A local type argument does not make a foreign receiver
 local: `Vec<Local>` still belongs to the standard library. Package identity is
 the canonical `hew.toml` anchor, independent of module depth or import aliases;
 sources without a manifest share the compilation package. The authenticated

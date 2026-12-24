@@ -12,7 +12,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use hew_runtime::actor::{
-    hew_actor_get_error, hew_actor_state_lock_acquire, hew_actor_state_lock_poison_after_panic,
+    hew_actor_state_lock_acquire, hew_actor_state_lock_poison_after_panic,
     hew_actor_state_lock_release, hew_actor_state_lock_release_after_panic,
     HEW_ACTOR_STATE_LOCK_ERR, HEW_ACTOR_STATE_LOCK_OK,
 };
@@ -289,44 +289,52 @@ fn scheduler_releases_state_lock_after_handler_panic() {
     );
 }
 
-static NULL_LOCK_SIGNAL: DispatchSignal = DispatchSignal::new();
+// The null lock seat is injected through a hook that release builds of the
+// runtime leave out.
+#[cfg(debug_assertions)]
+mod null_lock_seat {
+    use super::*;
+    use hew_runtime::actor::hew_actor_get_error;
 
-unsafe extern "C-unwind" fn null_lock_must_not_enter_dispatch(
-    _ctx: *mut hew_runtime::execution_context::HewExecutionContext,
-    _state: *mut c_void,
-    _msg_type: i32,
-    _data: *mut c_void,
-    _size: usize,
-    _borrow_mode: i32,
-) -> *mut c_void {
-    NULL_LOCK_SIGNAL.record();
-    std::ptr::null_mut()
-}
+    static NULL_LOCK_SIGNAL: DispatchSignal = DispatchSignal::new();
 
-#[test]
-fn dispatch_refuses_null_context_lock_seat() {
-    let _test_lock = TEST_LOCK.lock().unwrap();
-    ensure_scheduler();
-    NULL_LOCK_SIGNAL.reset();
-
-    let actor = TestActor::spawn(null_lock_must_not_enter_dispatch);
-    hew_runtime::scheduler::inject_null_lock_seat_once_for_test();
-    actor.send_empty(1);
-
-    while unsafe { hew_actor_get_error(actor.as_ptr()) } == 0 {
-        std::thread::sleep(Duration::from_millis(5));
+    unsafe extern "C-unwind" fn null_lock_must_not_enter_dispatch(
+        _ctx: *mut hew_runtime::execution_context::HewExecutionContext,
+        _state: *mut c_void,
+        _msg_type: i32,
+        _data: *mut c_void,
+        _size: usize,
+        _borrow_mode: i32,
+    ) -> *mut c_void {
+        NULL_LOCK_SIGNAL.record();
+        std::ptr::null_mut()
     }
-    // The refusal is decided before the dispatch body would run, so a body
-    // that ran would already have recorded.
-    assert_eq!(
-        NULL_LOCK_SIGNAL.current(),
-        0,
-        "dispatch body must not run when ctx->lock_seat is null"
-    );
-    assert_eq!(
-        unsafe { hew_actor_get_error(actor.as_ptr()) },
-        HEW_ACTOR_STATE_LOCK_ERR
-    );
+
+    #[test]
+    fn dispatch_refuses_null_context_lock_seat() {
+        let _test_lock = TEST_LOCK.lock().unwrap();
+        ensure_scheduler();
+        NULL_LOCK_SIGNAL.reset();
+
+        let actor = TestActor::spawn(null_lock_must_not_enter_dispatch);
+        hew_runtime::scheduler::inject_null_lock_seat_once_for_test();
+        actor.send_empty(1);
+
+        while unsafe { hew_actor_get_error(actor.as_ptr()) } == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The refusal is decided before the dispatch body would run, so a body
+        // that ran would already have recorded.
+        assert_eq!(
+            NULL_LOCK_SIGNAL.current(),
+            0,
+            "dispatch body must not run when ctx->lock_seat is null"
+        );
+        assert_eq!(
+            unsafe { hew_actor_get_error(actor.as_ptr()) },
+            HEW_ACTOR_STATE_LOCK_ERR
+        );
+    }
 }
 
 fn last_error_string() -> String {

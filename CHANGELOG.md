@@ -101,6 +101,8 @@ schema` also says what each command writes, contacts and runs.
   still being made. The limit used to see only the size of the original.
 - Decoding a set or map moves each decoded key and value into it instead of
   copying the key and releasing the original.
+- `HashMap.insert` takes a key its caller no longer uses instead of copying
+  it and releasing the original.
 - An authored `Clone` runs for every copy of a type that holds an `Rc`, a
   `Weak`, or a vector or enum of them. The compiler used to ignore it for
   explicit `.clone()` calls too, and shared the fields instead.

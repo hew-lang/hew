@@ -108,8 +108,7 @@ pub fn pack(
     include: &[String],
 ) -> Result<PackResult, TarballError> {
     let mut files = crate::package_fs::collect_package_snapshot(dir)?;
-    files.retain(|file| include.is_empty() || matches_any_glob(&file.path, include));
-    files.retain(|file| !matches_any_glob(&file.path, exclude));
+    files.retain(|file| is_packed(&file.path, exclude, include));
 
     if !files.iter().any(|file| file.path == "hew.toml") {
         return Err(TarballError::MissingManifest);
@@ -118,6 +117,11 @@ pub fn pack(
     crate::native_archive::prepare(dir, &mut files)?;
 
     pack_files(&files)
+}
+
+/// Whether the `exclude` and `include` patterns pack the file at `path`.
+pub(crate) fn is_packed(path: &str, exclude: &[String], include: &[String]) -> bool {
+    (include.is_empty() || matches_any_glob(path, include)) && !matches_any_glob(path, exclude)
 }
 
 pub(crate) fn pack_files(

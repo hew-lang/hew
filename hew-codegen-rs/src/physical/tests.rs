@@ -2068,7 +2068,7 @@ fn active_operation_root_uses_the_split_coroutine_owner_slot() {
             .unwrap();
         let done = ctx.append_basic_block(function, "done");
         frame
-            .suspend(&ctx, &builder, coro::TurnWait::Unchanged, done, done)
+            .suspend(&ctx, &builder, coro::TurnWait::Unchanged, done)
             .unwrap();
         builder.position_at_end(done);
         frame.clear_operation(&ctx, &builder).unwrap();

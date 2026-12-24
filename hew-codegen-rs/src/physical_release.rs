@@ -1197,9 +1197,6 @@ fn drain_operation<'ctx>(
     let done = values
         .ctx
         .append_basic_block(values.value, "release.operation.done");
-    let invalid = values
-        .ctx
-        .append_basic_block(values.value, "release.operation.invalid");
     values
         .builder
         .build_unconditional_branch(poll)
@@ -1227,13 +1224,7 @@ fn drain_operation<'ctx>(
         values.builder,
         TurnWait::Named(HewTurnWait::Unnamed),
         poll,
-        invalid,
     )?;
-    values.builder.position_at_end(invalid);
-    values
-        .builder
-        .build_unreachable()
-        .llvm_ctx("refuse unfinished operation destruction")?;
     values.builder.position_at_end(done);
     if visit.is_some() {
         frame.clear_operation(values.ctx, values.builder)?;
@@ -1421,9 +1412,6 @@ fn generator<'ctx>(
     let done = values
         .ctx
         .append_basic_block(values.value, "release.generator.done");
-    let invalid = values
-        .ctx
-        .append_basic_block(values.value, "release.generator.invalid");
     values
         .builder
         .build_unconditional_branch(poll)
@@ -1455,13 +1443,7 @@ fn generator<'ctx>(
         values.builder,
         TurnWait::Named(HewTurnWait::Unnamed),
         poll,
-        invalid,
     )?;
-    values.builder.position_at_end(invalid);
-    values
-        .builder
-        .build_unreachable()
-        .llvm_ctx("refuse unfinished generator destruction")?;
     values.builder.position_at_end(done);
     let raised = values
         .builder

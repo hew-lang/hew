@@ -567,9 +567,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .append_basic_block(self.value, "await.request.cancel");
         let inspect = self.ctx.append_basic_block(self.value, "await.inspect");
         let pending = self.ctx.append_basic_block(self.value, "await.pending");
-        let destroyed = self
-            .ctx
-            .append_basic_block(self.value, "await.invalid.destroy");
         let complete = self.ctx.append_basic_block(self.value, "await.complete");
         let take = self.ctx.append_basic_block(self.value, "await.take");
         let abandoned = self.ctx.append_basic_block(self.value, "await.abandoned");
@@ -615,9 +612,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("wait for task cleanup")?;
         self.builder.position_at_end(pending);
         self.confirm_turn_wait(parked.state(), None, armed)?;
-        self.wait_here(parked, TurnWait::Named(HewTurnWait::Task), poll, destroyed)?;
-        self.builder.position_at_end(destroyed);
-        self.reject_invalid_task_state()?;
+        self.wait_here(parked, TurnWait::Named(HewTurnWait::Task), poll)?;
         self.builder.position_at_end(complete);
         self.builder
             .build_conditional_branch(cancellation, abandoned, take)
@@ -751,9 +746,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .append_basic_block(self.value, "scope.request.cancel");
         let inspect = self.ctx.append_basic_block(self.value, "scope.inspect");
         let pending = self.ctx.append_basic_block(self.value, "scope.pending");
-        let destroyed = self
-            .ctx
-            .append_basic_block(self.value, "scope.invalid.destroy");
         let complete = self.ctx.append_basic_block(self.value, "scope.complete");
         self.builder
             .build_unconditional_branch(poll)
@@ -794,9 +786,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("wait for all child cleanup")?;
         self.builder.position_at_end(pending);
         self.confirm_turn_wait(parked.state(), Some(wait), armed)?;
-        self.wait_here(parked, TurnWait::Named(HewTurnWait::Task), poll, destroyed)?;
-        self.builder.position_at_end(destroyed);
-        self.reject_invalid_task_state()?;
+        self.wait_here(parked, TurnWait::Named(HewTurnWait::Task), poll)?;
         self.builder.position_at_end(complete);
         let take = get_or_declare_external(
             self.llvm,

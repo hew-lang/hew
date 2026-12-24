@@ -505,6 +505,7 @@ fn emit_physical_to_paths(
         }
     }
     let ctx = Context::create();
+    let started = std::time::Instant::now();
     let llvm_module = build_module_with_host(
         &ctx,
         verified.module(),
@@ -513,13 +514,16 @@ fn emit_physical_to_paths(
         host,
         debug_source,
     )?;
+    crate::llvm::measure("LLVM construction", started);
     if let Some(version) = build_info.filter(|_| !triple.starts_with("wasm32")) {
         build_info::emit_build_info(&llvm_module, version, triple);
     }
     if let (Some(dir), Some(_)) = (debug_script_dir, debug_source) {
         symtab::emit_gdb_script_section(&llvm_module, dir, triple);
     }
+    let started = std::time::Instant::now();
     crate::llvm::run_module_pipeline(&llvm_module, &machine, opt_level)?;
+    crate::llvm::measure("LLVM optimization", started);
     if host.is_none() && !triple.starts_with("wasm") {
         transports::register(&ctx, &llvm_module, verified, executable.node_support)?;
     }
@@ -564,9 +568,11 @@ fn emit_physical_to_paths(
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
     let _ = symbol_slots;
     if let Some(path) = object_path {
+        let started = std::time::Instant::now();
         machine
             .write_to_file(&llvm_module, FileType::Object, path)
             .llvm_ctx_with(|| format!("write physical object to {}", path.display()))?;
+        crate::llvm::measure("LLVM object emission", started);
     }
     Ok(())
 }

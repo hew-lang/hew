@@ -162,18 +162,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.check_actor_wait_cycle(wait_edge, cycle)?;
         match wait {
             suspend::Wait::Frame(frame) => {
-                let destroyed = self.ctx.append_basic_block(self.value, "ask.destroyed");
                 frame.suspend(
                     self.ctx,
                     &self.builder,
                     TurnWait::Named(HewTurnWait::Reply),
                     poll,
-                    destroyed,
                 )?;
-                self.builder.position_at_end(destroyed);
-                self.builder
-                    .build_unconditional_branch(cancelled)
-                    .llvm_ctx("abandon destroyed completion")?;
             }
             suspend::Wait::Stack(state) => {
                 self.stack_wait(state, TurnWait::Named(HewTurnWait::Reply), poll)?;

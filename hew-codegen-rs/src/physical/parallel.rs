@@ -16,7 +16,8 @@ use inkwell::values::FunctionValue;
 use object::{Object, ObjectSection, ObjectSymbol, RelocationFlags, RelocationTarget, SymbolKind};
 
 use crate::llvm::{
-    target_machine_for_triple_with_opt_level, CodegenError, CodegenResult, LlvmResultExt, OptLevel,
+    measure, target_machine_for_triple_with_opt_level, CodegenError, CodegenResult, LlvmResultExt,
+    OptLevel,
 };
 
 const PARTITIONS: usize = 8;
@@ -253,15 +254,6 @@ fn emit_parts(
         }
         Ok(())
     })
-}
-
-fn measure(phase: &str, start: Instant) {
-    if std::env::var_os("HEW_MEASURE_TIMINGS").is_some() {
-        eprintln!(
-            "hew measure: {phase} {:.3} ms",
-            start.elapsed().as_secs_f64() * 1_000.0
-        );
-    }
 }
 
 impl Emission {

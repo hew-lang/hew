@@ -1,0 +1,15 @@
+[[case]]
+id = "clone-loops-in-cleanup"
+intent = "A close that copies a value runs its Clone to the end after the owner was cancelled, loops included."
+source = "cases/clone-loops-in-cleanup.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+closing a
+closed a 1
+-1
+"""
+exit = 0

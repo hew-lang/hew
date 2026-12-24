@@ -215,10 +215,6 @@ pub mod fault {
     pub unsafe fn hew_fault_trap(_: i32, _: *mut HewFault) {
         panic!("blocking trap outside host")
     }
-    #[cfg(feature = "vector")]
-    pub unsafe fn hew_fault_drop(_: *mut HewFault) {
-        panic!("vector: asynchronous finalizer outside proof")
-    }
 
     pub use crate::fault_codes::*;
 }
@@ -228,17 +224,6 @@ pub mod coro_state {
     pub use crate::channel_host::ActorStreamCancellation;
     #[cfg(feature = "vector")]
     pub struct HewCoroState;
-    #[cfg(feature = "vector")]
-    pub unsafe fn hew_coro_state_new(
-        _: *const crate::wake::HewWaker,
-        _: *mut std::ffi::c_void,
-    ) -> *mut HewCoroState {
-        panic!("vector: asynchronous finalizer outside proof")
-    }
-    #[cfg(feature = "vector")]
-    pub unsafe fn hew_coro_state_free(_: *mut HewCoroState) {
-        panic!("vector: asynchronous finalizer outside proof")
-    }
     pub use crate::coro_status::CoroStatus;
     #[cfg(feature = "root_driver")]
     pub use crate::root_driver::{

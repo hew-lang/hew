@@ -238,6 +238,9 @@ interface FrameContext {
   pollSuppression?: number;
   /** Ready continuations inside one non-suspending Clone call. */
   copySteps?: Array<() => void>;
+  /** The activation whose copy this Clone call makes, or for a callback inside
+   * a Clone, the one that calls it. */
+  copiedFor?: Activation;
   /// Constructs a replacement for a child whose supervisor already runs.
   restart?: boolean;
   /// The exact initial member whose evaluated keys this constructor saves.
@@ -1345,6 +1348,8 @@ class ExecutorV1 {
           pendingCancellation: undefined,
           requestDeadline: undefined,
           ioDeadline: undefined,
+          copiedFor: undefined,
+          pollSuppression: this.pollsSuppressed(parentContext) ? 1 : 0,
         }
       : parentContext;
     const env = new Map<number, Ref>();
@@ -3326,6 +3331,8 @@ class ExecutorV1 {
               term.callbacks ?? [],
               term.result_member_shapes?.[1] ?? term.result_shape,
               receiverLayout,
+              registration.family === "Map" &&
+                term.args[1]?.decision === "borrow",
             );
             this.runValueProgram(act, term, args, iterator);
             return;
@@ -3568,7 +3575,8 @@ class ExecutorV1 {
         if (
           fault.kind === "panic" &&
           (fault.cancelled ||
-            (fault.deadline && this.scopeDeadline(act, fault.primary ?? fault)))
+            (fault.deadline &&
+              this.deadlineIsOpen(act, fault.primary ?? fault)))
         ) {
           this.raiseFault(act, fault, term.unwind);
           return;
@@ -4427,6 +4435,7 @@ class ExecutorV1 {
       // Complete only this call's work before publishing the new owner.
       const steps: Array<() => void> = [];
       context.copySteps = steps;
+      context.copiedFor = caller;
       this.runFrame(this.current);
       while (steps.length) steps.shift()!();
     } finally {
@@ -5415,7 +5424,7 @@ class ExecutorV1 {
           this.takeEdge(act, term.resumes[0]!);
           return;
         }
-        if (act.context.pollSuppression) {
+        if (this.pollsSuppressed(act.context)) {
           this.takeEdge(act, term.resumes[0]!);
           return;
         }
@@ -5427,8 +5436,7 @@ class ExecutorV1 {
         }
         countdown.remaining = budget;
         this.scheduler.advanceSlice();
-        const fault =
-          act.context.pendingCancellation ?? this.scopeDeadline(act);
+        const fault = this.observedCancellation(act);
         if (fault && cancel) {
           act.fault = fault;
           this.takeEdge(act, cancel);
@@ -6805,6 +6813,7 @@ class ExecutorV1 {
       actor,
       task: invoker?.context.task,
       copySteps: invoker?.context.copySteps,
+      copiedFor: invoker?.context.copySteps && invoker,
       incoming: invoker?.context.incoming,
       activeTrace: invoker?.context.activeTrace,
       stage: invoker?.context.stage,
@@ -8260,6 +8269,36 @@ class ExecutorV1 {
     }
   }
 
+  /// A Clone that a copy runs belongs to the function that makes the copy, so
+  /// its polls answer to that function's deferred regions and cancellation. So
+  /// do those of a callback that the Clone runs.
+  private pollsSuppressed(context: FrameContext): boolean {
+    if (context.pollSuppression) return true;
+    const maker = context.copiedFor;
+    return maker !== undefined && this.pollsSuppressed(maker.context);
+  }
+
+  private observedCancellation(act: Activation): Fault | undefined {
+    const maker = act.context.copiedFor;
+    return (
+      act.context.pendingCancellation ??
+      this.scopeDeadline(act) ??
+      (maker && this.observedCancellation(maker))
+    );
+  }
+
+  /// Whether a scope around `act`, or around the work it runs for, issued
+  /// this deadline and is still unwinding to it.
+  private deadlineIsOpen(act: Activation, deadline: Fault): boolean {
+    if (this.scopeDeadline(act, deadline)) return true;
+    const maker = act.context.copiedFor;
+    return (
+      maker !== undefined &&
+      (maker.context.pendingCancellation === deadline ||
+        this.deadlineIsOpen(maker, deadline))
+    );
+  }
+
   private scopeDeadline(act: Activation, expected?: Fault): Fault | undefined {
     for (
       let frame: Activation | null = act;
@@ -8274,7 +8313,10 @@ class ExecutorV1 {
   }
 
   private requestDeadline(act: Activation): number | undefined {
-    let deadline = act.context.requestDeadline;
+    const maker = act.context.copiedFor;
+    let deadline = maker
+      ? this.requestDeadline(maker)
+      : act.context.requestDeadline;
     for (
       let frame: Activation | null = act;
       frame?.context === act.context;

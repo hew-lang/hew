@@ -39,6 +39,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached
   through a value, a bound or a trait object. Mark the trait `pub`, or add a
   public function or method that makes the call.
+- `HashSet.clone()` on a type parameter needs a `Clone` bound, as
+  `HashMap.clone()` does for its values. Declare `T: Clone`; without it the
+  call is refused with `E_ELEMENT_NO_COPY`.
 - Remove `#[returns_receiver]`. Use `var self` for a method that mutates
   its receiver in place. If the method consumes the receiver and returns
   an updated value, assign it back explicitly, as in `b = b.push(x);`.
@@ -487,7 +490,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 - A user `impl Clone` now runs for every copy that clones: explicit
   `.clone()`, copies of values that hold the type, and the detach of a
   shared `dyn (Trait + Clone)`. Side effects in a `clone` body become
-  visible where they were skipped before.
+  visible where they were skipped before. This includes a type that holds an
+  `Rc` or a `Weak`, whose `clone` was never called: if yours makes a new
+  `Rc`, copies no longer share the original's.
 - Calling an actor generator constructs a stream, and its first pull
   submits the request; closing an unopened stream discards the arguments
   without running the handler. Once started, the producer holds its actor

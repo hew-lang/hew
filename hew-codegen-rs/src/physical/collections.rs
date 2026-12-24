@@ -1408,9 +1408,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             }
             PhysicalMapOp::Insert | PhysicalMapOp::Clear => {
                 let cursor = if operation == PhysicalMapOp::Insert {
-                    // The adopted value transfers into the slot; the key is
-                    // cloned in either entry point.
-                    let moved = matches!(transfers.get(2), Some(ArgumentTransfer::Move(_)));
+                    // An operand that does not move owns nothing, so the entry
+                    // that takes the other one may copy its bits.
+                    let moved = [1, 2].map(|index| {
+                        matches!(transfers.get(index), Some(ArgumentTransfer::Move(_)))
+                    });
                     let (_, cursor) = self.emit_collection_probe(
                         CollectionProbe {
                             key: &self.module.map_glue[glue.0 as usize].key.ty,
@@ -1418,7 +1420,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                             receiver: map,
                             input: self.slots[source(1)?.0 as usize],
                             inserting: true,
-                            commit: if moved {
+                            commit: if moved.contains(&true) {
                                 "hew_hashmap_probe_insert_take_checked"
                             } else {
                                 "hew_hashmap_probe_insert_clone_checked"
@@ -1433,8 +1435,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         },
                         failure,
                     )?;
-                    if moved {
-                        self.clear_owned(source(2)?)?;
+                    for (index, moved) in [1, 2].into_iter().zip(moved) {
+                        if moved {
+                            self.clear_owned(source(index)?)?;
+                        }
                     }
                     cursor.expect("map insertion detaches displaced owners")
                 } else {

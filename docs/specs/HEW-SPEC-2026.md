@@ -3039,6 +3039,10 @@ body calls an actor, awaits a task, waits on I/O or calls anything inferred
 as suspending (§4.0) is refused at the impl, with the suspending call named in
 the diagnostic. The same rule holds for the arithmetic traits below.
 
+On WASI a `clone` that the runtime calls runs to its end before anything else
+in the program does. A loop in it observes the cancellation of the code that
+asked for the copy, but other actors and deadlines wait for it.
+
 **Arithmetic traits (normative, experimental).** `+`, binary `-`, unary `-`,
 `*`, `/` and `%` dispatch to the traits `Add`, `Sub`, `Neg`, `Mul`, `Div` and
 `Rem`. This surface is experimental (§1.2) until a real numeric package, such

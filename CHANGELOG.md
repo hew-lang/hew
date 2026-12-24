@@ -125,6 +125,18 @@ schema` also says what each command writes, contacts and runs.
   still being made. The limit used to see only the size of the original.
 - Decoding a set or map moves each decoded key and value into it instead of
   copying the key and releasing the original.
+- `HashMap.insert` takes a key its caller no longer uses instead of copying
+  it and releasing the original.
+- An authored `Clone` runs for every copy of a type that holds an `Rc`, a
+  `Weak`, or a vector or enum of them. The compiler used to ignore it for
+  explicit `.clone()` calls too, and shared the fields instead.
+- A `Clone` may call `Rc.new`, and on WASI it may contain loops and
+  recovering scopes. Both used to fail with an internal compiler error.
+- `.clone()` accepts a type whose field, tuple element or enum payload is
+  declared through a type alias.
+- `HashSet.clone()` on elements that have no copy is refused with
+  `E_ELEMENT_NO_COPY`, as `HashMap.clone()` is, instead of failing with an
+  internal compiler error.
 - `Rc.new(point.x)` and `rc.set(point.x)` compile when `point` holds only
   plain data. They used to fail with an internal compiler error.
 - "Find references" in the editor finds qualified calls such as
@@ -227,6 +239,8 @@ schema` also says what each command writes, contacts and runs.
 
 ### Changed (breaking)
 
+- `HashSet.clone()` on a type parameter needs a `Clone` bound
+  (`E_ELEMENT_NO_COPY`).
 - `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
   `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
   runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.

@@ -791,9 +791,11 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         self.builder
             .build_store(fault, pointer.const_null())
             .llvm_ctx("clear clone fault")?;
+        let descriptor = self.managed_layout(&callee.params[0].ty)?;
+        self.store_value(result, layout, value)?;
         let begin = runtime_abi::declare(self.ctx, self.llvm, "hew_budget_clone_begin")?;
         self.builder
-            .build_call(begin, &[], "")
+            .build_call(begin, &[descriptor.into(), result.into()], "")
             .llvm_ctx("open the account to an authored clone")?;
         let status = self
             .builder
@@ -821,7 +823,11 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         self.builder
             .build_conditional_branch(ok, success, refused)
             .llvm_ctx("branch on clone status")?;
+        let end = runtime_abi::declare(self.ctx, self.llvm, "hew_budget_clone_end")?;
         self.builder.position_at_end(refused);
+        self.builder
+            .build_call(end, &[descriptor.into(), pointer.const_null().into()], "")
+            .llvm_ctx("return to the copy a clone refused")?;
         self.builder
             .build_store(failure.status, status)
             .llvm_ctx("transfer clone status")?;
@@ -836,16 +842,8 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             .build_unconditional_branch(failure.block)
             .llvm_ctx("abandon failed clone")?;
         self.builder.position_at_end(success);
-        let end = runtime_abi::declare(self.ctx, self.llvm, "hew_budget_clone_end")?;
         self.builder
-            .build_call(
-                end,
-                &[
-                    self.managed_layout(&callee.params[0].ty)?.into(),
-                    result.into(),
-                ],
-                "",
-            )
+            .build_call(end, &[descriptor.into(), result.into()], "")
             .llvm_ctx("make the cloned value part of this copy")?;
         self.load_value(result, layout, "clone.value")
     }

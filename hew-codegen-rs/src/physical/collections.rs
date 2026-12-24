@@ -1064,17 +1064,15 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     &[vector.into(), start.into(), end.into()],
                     "vector.slice",
                 )?;
-                if copies {
-                    let refused = self
-                        .builder
-                        .build_is_null(sliced.into_pointer_value(), "vector.slice.refused")
-                        .llvm_ctx("test the finished slice")?;
-                    let status = self
-                        .builder
-                        .build_int_z_extend(refused, self.ctx.i32_type(), "vector.slice.status")
-                        .llvm_ctx("classify the finished slice")?;
-                    self.check_budget_status(status, failure()?)?;
-                }
+                let refused = self
+                    .builder
+                    .build_is_null(sliced.into_pointer_value(), "vector.slice.refused")
+                    .llvm_ctx("test the finished slice")?;
+                let status = self
+                    .builder
+                    .build_int_z_extend(refused, self.ctx.i32_type(), "vector.slice.status")
+                    .llvm_ctx("classify the finished slice")?;
+                self.check_budget_status(status, failure()?)?;
                 self.store(result, sliced)?;
                 self.publish_managed_result(result, failure()?)?;
             }

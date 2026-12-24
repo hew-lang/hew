@@ -26,7 +26,7 @@ pub(super) struct Walk<'a> {
     pub(super) undo: Undo,
     edges: smallvec::SmallVec<[ManagedStorage; 1]>,
     pub(super) fresh: u64,
-    /// Charge storage that already exists whatever the limit says.
+    /// Count storage that is already paid for whatever the limit says.
     pub(super) over_limit: bool,
 }
 
@@ -82,7 +82,7 @@ impl<'a> Walk<'a> {
             let Some(fresh) = self.fresh.checked_add(bytes) else {
                 return HEAP_EXCEEDED;
             };
-            if self.owner.check(self.ledger, fresh).is_err() {
+            if !self.over_limit && self.owner.check(self.ledger, fresh).is_err() {
                 return HEAP_EXCEEDED;
             }
             self.fresh = fresh;

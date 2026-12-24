@@ -1,14 +1,15 @@
 //! Memory accounting while a copy is being built.
 //!
 //! Copy glue builds a value no account has paid for, and the operation that
-//! asked for the copy charges the finished result once. An authored `clone`
-//! inside it is ordinary code: it runs on the actor's account and returns a
-//! charged value. The glue hands that charge to the reservation of the copy in
-//! progress, so the memory stays counted until the whole copy is charged.
+//! asked for the copy charges the finished result once, against a reservation
+//! planned from the source. An authored `clone` inside it is ordinary code: it
+//! runs on the actor's account and returns a charged value. The glue swaps the
+//! part of the reservation planned for that value for what the clone charged,
+//! so everything the copy holds stays counted until the whole is charged.
 
 use super::materialize::MaterializationPermit;
 use super::walk::Walk;
-use super::{current_owner, StorageReservation, ValueOwner};
+use super::{current_owner, Ledger, StorageReservation, ValueOwner};
 use core::ffi::c_void;
 use hew_cabi::managed::HewManagedWalkKind;
 use hew_cabi::value::HewValueLayout;
@@ -18,13 +19,35 @@ use std::cell::RefCell;
 struct Copying {
     owner: ValueOwner,
     reserved: u64,
-    /// Whether `reserved` is still the size planned from the source.
-    planned: bool,
+    /// Whether an authored `clone` is running. Code in it has its own account
+    /// of what it does, which is not part of this copy.
+    paused: bool,
+}
+
+/// Run `update` on the copy this thread is building for `owner`, if any.
+fn with_copy(owner: &ValueOwner, paused: bool, update: impl FnOnce(&mut Copying)) {
+    COPYING.with_borrow_mut(|copying| {
+        let copying = copying
+            .as_mut()
+            .filter(|copying| copying.paused == paused && copying.owner.same_account(owner));
+        if let Some(copying) = copying {
+            update(copying);
+        }
+    });
+}
+
+impl Copying {
+    /// Give back up to `bytes` that this copy no longer needs reserved.
+    fn settle(&mut self, ledger: &mut Ledger, bytes: u64) {
+        let settled = bytes.min(self.reserved);
+        ledger.reserved -= settled;
+        self.reserved -= settled;
+    }
 }
 
 thread_local! {
-    /// The innermost copy this thread is building. Copy glue never parks, so
-    /// a copy starts and finishes on one thread.
+    /// The innermost copy this thread is building. The runtime frame that asked
+    /// for it keeps the turn from parking, so it finishes on this thread.
     static COPYING: RefCell<Option<Copying>> = const { RefCell::new(None) };
 }
 
@@ -45,7 +68,7 @@ impl StorageReservation {
         let outer = COPYING.replace(Some(Copying {
             owner: self.owner.clone(),
             reserved: self.bytes,
-            planned: true,
+            paused: false,
         }));
         let _finish = Finish {
             reservation: self,
@@ -66,24 +89,41 @@ pub(crate) fn copying<R>(
     }
 }
 
-/// Copy glue is about to run an authored `clone`, which charges what it
-/// builds. The size planned from its source must not be counted beside that.
+/// Copy glue is about to run an authored `clone` of the value in `slot`, which
+/// charges what it builds. What was planned for that value stops counting.
+///
+/// # Safety
+/// `slot` holds the bits of a live value of `layout`.
 #[no_mangle]
-pub extern "C" fn hew_budget_clone_begin() {
-    COPYING.with_borrow_mut(|copying| {
-        if let Some(copying) = copying.as_mut().filter(|copying| copying.planned) {
-            copying.owner.ledger().reserved -= copying.reserved;
-            copying.reserved = 0;
-            copying.planned = false;
+pub unsafe extern "C" fn hew_budget_clone_begin(
+    layout: *const HewValueLayout,
+    slot: *const c_void,
+) {
+    let Some(owner) = current_owner() else {
+        return;
+    };
+    let mut ledger = owner.ledger();
+    with_copy(&owner, false, |copying| {
+        copying.paused = true;
+        let mut walk = Walk::new(&owner, &mut ledger, HewManagedWalkKind::ClonePlan);
+        walk.over_limit = true;
+        let before = walk.ledger.live;
+        // SAFETY: the glue lends the source and its canonical descriptor.
+        if unsafe { walk.value(&*layout, slot) } != 0 {
+            std::process::abort();
         }
+        let planned = walk.ledger.live - before + walk.fresh;
+        walk.rollback();
+        copying.settle(&mut ledger, planned);
     });
 }
 
-/// Take back the charge of the value an authored `clone` returned, for the
-/// copy that value becomes a part of.
+/// An authored `clone` returned. Take back the charge of the value it put in
+/// `slot`, for the copy that value becomes a part of. A null slot says that it
+/// failed and returned nothing.
 ///
 /// # Safety
-/// `slot` holds the value of `layout` that `clone` just returned.
+/// A non-null `slot` holds the value of `layout` that `clone` just returned.
 #[no_mangle]
 pub unsafe extern "C" fn hew_budget_clone_end(layout: *const HewValueLayout, slot: *const c_void) {
     let Some(owner) = current_owner() else {
@@ -91,20 +131,34 @@ pub unsafe extern "C" fn hew_budget_clone_end(layout: *const HewValueLayout, slo
     };
     let mut ledger = owner.ledger();
     let before = ledger.live;
-    let mut walk = Walk::new(&owner, &mut ledger, HewManagedWalkKind::Release);
-    // SAFETY: the glue lends the returned value and its canonical descriptor.
-    if unsafe { walk.value(&*layout, slot) } != 0 {
-        std::process::abort();
+    if !slot.is_null() {
+        let mut walk = Walk::new(&owner, &mut ledger, HewManagedWalkKind::Release);
+        // SAFETY: the glue lends the returned value and its canonical descriptor.
+        if unsafe { walk.value(&*layout, slot) } != 0 {
+            std::process::abort();
+        }
     }
     let built = before - ledger.live;
-    COPYING.with_borrow_mut(|copying| {
-        let copying = copying
-            .as_mut()
-            .filter(|copying| copying.owner.same_account(&owner));
-        if let Some(copying) = copying {
-            ledger.reserved += built;
-            copying.reserved += built;
-        }
+    with_copy(&owner, true, |copying| {
+        copying.paused = false;
+        ledger.reserved += built;
+        copying.reserved += built;
+    });
+}
+
+/// Charge storage that copy glue built and is giving up, so that releasing it
+/// refunds exactly what the account paid. It stops counting as reserved.
+pub(super) fn charge_abandoned(owner: &ValueOwner, visit: impl FnOnce(&mut Walk) -> i32) {
+    let mut ledger = owner.ledger();
+    let before = ledger.live;
+    let mut walk = Walk::new(owner, &mut ledger, HewManagedWalkKind::Retain);
+    walk.over_limit = true;
+    if visit(&mut walk) != 0 {
+        std::process::abort();
+    }
+    let charged = ledger.live - before;
+    with_copy(owner, false, |copying| {
+        copying.settle(&mut ledger, charged);
     });
 }
 
@@ -115,13 +169,8 @@ pub unsafe extern "C" fn hew_budget_clone_end(layout: *const HewValueLayout, slo
 /// `slot` transfers one initialized, uncharged value of `layout`.
 pub(crate) unsafe fn abandon_value(slot: *const c_void, layout: HewValueLayout) {
     if let Some(owner) = current_owner() {
-        let mut ledger = owner.ledger();
-        let mut walk = Walk::new(&owner, &mut ledger, HewManagedWalkKind::Retain);
-        walk.over_limit = true;
         // SAFETY: the caller transfers the initialized value.
-        if unsafe { walk.value(&layout, slot) } != 0 {
-            std::process::abort();
-        }
+        charge_abandoned(&owner, |walk| unsafe { walk.value(&layout, slot) });
     }
     // SAFETY: the account now holds the value the caller transferred.
     unsafe { crate::vec::release_abandoned_value(slot, layout) };

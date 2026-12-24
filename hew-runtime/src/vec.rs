@@ -930,29 +930,61 @@ pub unsafe extern "C-unwind" fn hew_vec_slice_range_owned(
         if count == 0 {
             return out;
         }
-        ensure_cap_raw(out, count);
-        let mut reservation =
-            crate::owned_value_budget::current_owner().map(|owner| owner.reserve_unplanned());
         let elem_size = layout.size;
-        for i in 0..count {
-            let src = (*v).data.add((start_u + i) * elem_size);
-            let dst = (*out).data.add(i * elem_size);
-            core::ptr::copy_nonoverlapping(src, dst, elem_size);
-            // The caller charges the finished slice.
-            let status = clone_fn.map_or(0, |clone_fn| {
-                let copy = || clone_fn(src.cast(), dst.cast());
-                match &mut reservation {
-                    Some(reservation) => reservation.copying(copy),
-                    None => copy(),
-                }
-            });
-            if status != 0 {
-                abandon_vector(out);
-                return ptr::null_mut();
-            }
-            (*out).len = i + 1;
+        let first = (*v).data.add(start_u * elem_size);
+        let Some(clone_fn) = clone_fn else {
+            ensure_cap_raw(out, count);
+            core::ptr::copy_nonoverlapping(first, (*out).data, count * elem_size);
+            (*out).len = count;
+            return out;
+        };
+        // The caller charges the finished slice. Until then this reservation
+        // covers its backing and its elements.
+        let Ok(mut reservation) = slice_reservation(layout, first, count) else {
+            abandon_vector(out);
+            return ptr::null_mut();
+        };
+        ensure_cap_raw(out, count);
+        let copy = || {
+            (0..count).all(|i| {
+                let src = first.add(i * elem_size);
+                let dst = (*out).data.add(i * elem_size);
+                core::ptr::copy_nonoverlapping(src, dst, elem_size);
+                let copied = clone_fn(src.cast(), dst.cast()) == 0;
+                (*out).len += usize::from(copied);
+                copied
+            })
+        };
+        let finished = match &mut reservation {
+            Some(reservation) => reservation.copying(copy),
+            None => copy(),
+        };
+        if !finished {
+            abandon_vector(out);
+            return ptr::null_mut();
         }
         out
+    }
+}
+
+/// Reserve the backing of a slice and copies of its `count` elements.
+unsafe fn slice_reservation(
+    layout: &HewValueLayout,
+    first: *const u8,
+    count: usize,
+) -> Result<Option<crate::owned_value_budget::StorageReservation>, i32> {
+    let Some(owner) = crate::owned_value_budget::current_owner() else {
+        return Ok(None);
+    };
+    // SAFETY: the caller lends `count` live elements of `layout` from `first`.
+    unsafe {
+        let backing = crate::owned_value_budget::visit::slot_bytes(layout)?
+            .checked_mul(count as u64)
+            .ok_or(hew_cabi::managed::HEAP_EXCEEDED)?;
+        let copies: Vec<_> = (0..count)
+            .map(|i| (layout, first.add(i * layout.size).cast::<c_void>(), 1))
+            .collect();
+        owner.reserve_materialization(backing, &copies).map(Some)
     }
 }
 

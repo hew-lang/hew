@@ -1115,10 +1115,11 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1378] = {
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_budget_clone_begin",
-     "{\"native\": \"fn hew_budget_clone_begin()\", \"wasm32-wasip1\": \"fn "
-     "hew_budget_clone_begin()\"}",
+     "{\"native\": \"fn hew_budget_clone_begin( *const HewValueLayout, *const "
+     "c_void, )\", \"wasm32-wasip1\": \"fn hew_budget_clone_begin( *const "
+     "HewValueLayout, *const c_void, )\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
-     "not-applicable", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_budget_clone_end",
      "{\"native\": \"fn hew_budget_clone_end( *const HewValueLayout, *const "
      "c_void)\", \"wasm32-wasip1\": \"fn hew_budget_clone_end( *const "

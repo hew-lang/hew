@@ -172,7 +172,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_bool_to_string", Some(Abi::Scalar("bp", "")), Some(Abi::Scalar("bp", ""))),
     ("hew_budget_abandon_copy", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
     ("hew_budget_acquire_alias", Some(Abi::Scalar("pppi", "")), Some(Abi::Scalar("pppi", ""))),
-    ("hew_budget_clone_begin", Some(Abi::Scalar("v", "")), Some(Abi::Scalar("v", ""))),
+    ("hew_budget_clone_begin", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
     ("hew_budget_clone_end", Some(Abi::Scalar("ppv", "")), Some(Abi::Scalar("ppv", ""))),
     ("hew_budget_materialize_abort", Some(Abi::Scalar("pv", "")), Some(Abi::Scalar("pv", ""))),
     ("hew_budget_materialize_begin", Some(Abi::Scalar("plpwpi", "")), Some(Abi::Scalar("plpwpi", ""))),

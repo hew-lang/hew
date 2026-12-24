@@ -1831,7 +1831,72 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             node_walk: None,
         };
         let status = values.copy_checked(state, ty, source, output)?;
+        let status = self.name_refused_copy(builder, status, fault_out)?;
         Ok((output, status))
+    }
+
+    /// A `clone` that failed has put its fault in `fault_out`. A copy refused
+    /// without one does not fit the heap, which this makes a fault too.
+    fn name_refused_copy(
+        &self,
+        builder: &Builder<'ctx>,
+        status: IntValue<'ctx>,
+        fault_out: PointerValue<'ctx>,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let i32_ty = self.ctx.i32_type();
+        let entry = builder
+            .get_insert_block()
+            .ok_or_else(|| CodegenError::FailClosed("receiver copy has no block".into()))?;
+        let function = entry
+            .get_parent()
+            .ok_or_else(|| CodegenError::FailClosed("receiver copy has no function".into()))?;
+        let quota = self.ctx.append_basic_block(function, "receiver.quota");
+        let named = self.ctx.append_basic_block(function, "receiver.named");
+        let fault = builder
+            .build_load(
+                self.ctx.ptr_type(AddressSpace::default()),
+                fault_out,
+                "receiver.fault",
+            )
+            .llvm_ctx("read staged receiver fault")?;
+        let absent = builder
+            .build_is_null(fault.into_pointer_value(), "receiver.no.fault")
+            .llvm_ctx("inspect staged receiver fault")?;
+        let refused = builder
+            .build_int_compare(
+                IntPredicate::NE,
+                status,
+                i32_ty.const_zero(),
+                "receiver.refused",
+            )
+            .and_then(|refused| builder.build_and(refused, absent, "receiver.over.quota"))
+            .llvm_ctx("classify a refused receiver copy")?;
+        builder
+            .build_conditional_branch(refused, quota, named)
+            .llvm_ctx("branch on an unnamed refusal")?;
+        builder.position_at_end(quota);
+        let code = i32_ty.const_int(
+            hew_runtime::internal::types::HEW_TRAP_HEAP_EXCEEDED as u64,
+            true,
+        );
+        let fault = suspend::call_value(
+            builder,
+            external_fault_new(self.ctx, &self.llvm)?,
+            &[code.into()],
+            "receiver.heap.fault",
+        )?;
+        builder
+            .build_store(fault_out, fault)
+            .llvm_ctx("name the refused receiver copy")?;
+        builder
+            .build_unconditional_branch(named)
+            .llvm_ctx("leave the refused receiver copy")?;
+        builder.position_at_end(named);
+        let outcome = builder
+            .build_phi(i32_ty, "receiver.status")
+            .llvm_ctx("join staged receiver outcomes")?;
+        outcome.add_incoming(&[(&status, entry), (&code, quota)]);
+        Ok(outcome.as_basic_value().into_int_value())
     }
 
     /// Release the arguments a body would have consumed. The caller already

@@ -2488,12 +2488,12 @@
         "wasm32-wasip1"
       ],
       "classification": "non-declarable",
-      "extent": "not-applicable",
+      "extent": "no-in-signature-extent",
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
-        "native": "fn hew_budget_clone_begin()",
-        "wasm32-wasip1": "fn hew_budget_clone_begin()"
+        "native": "fn hew_budget_clone_begin( *const HewValueLayout, *const c_void, )",
+        "wasm32-wasip1": "fn hew_budget_clone_begin( *const HewValueLayout, *const c_void, )"
       },
       "symbol": "hew_budget_clone_begin"
     },

@@ -178,13 +178,8 @@ impl StorageReservation {
 }
 
 unsafe fn charge_built(owner: &ValueOwner, built: Collection) {
-    let mut ledger = owner.ledger();
-    let mut walk = Walk::new(owner, &mut ledger, HewManagedWalkKind::Retain);
-    walk.over_limit = true;
     // SAFETY: the caller exclusively holds this uncharged collection.
-    if unsafe { built.visit(&mut walk, true) } != 0 {
-        std::process::abort();
-    }
+    super::copying::charge_abandoned(owner, |walk| unsafe { built.visit(walk, true) });
 }
 
 /// Charge an abandoned vector and its elements, so that releasing it refunds

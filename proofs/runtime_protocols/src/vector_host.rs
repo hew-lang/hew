@@ -77,6 +77,7 @@ pub mod owned_value_budget {
         }
     }
     pub struct ClonePermit;
+    pub type StorageReservation = ClonePermit;
     pub fn current_owner() -> Option<ValueOwner> {
         None
     }
@@ -90,9 +91,6 @@ pub mod owned_value_budget {
             panic!("vector: quota path outside proof")
         }
         pub fn release_backing(&self, _: *mut c_void, _: u64) {
-            panic!("vector: quota path outside proof")
-        }
-        pub fn reserve_unplanned(&self) -> ClonePermit {
             panic!("vector: quota path outside proof")
         }
         pub unsafe fn reserve_materialization(

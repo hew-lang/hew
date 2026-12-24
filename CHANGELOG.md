@@ -51,6 +51,8 @@
 
 ### Fixed
 
+- Copying a very long list built from an `indirect enum`, or sending one to
+  another actor, no longer overflows the stack.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
 - `/api/actors` gives the state of an actor that waits inside a handler as
@@ -120,6 +122,8 @@
 
 ### Changed (breaking)
 
+- Copying an `indirect enum` calls an authored `Clone` for a node's own
+  values before those of the nodes below it.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

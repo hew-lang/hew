@@ -1,0 +1,39 @@
+// A list whose elements write their own Clone copies the elements of a node in
+// field order, and then those of the node below it.
+
+type Item {
+    name: string;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        println(f"copy {self.name}");
+        Item { name: self.name }
+    }
+}
+
+indirect enum List {
+    Cons(Item, List, Item);
+    Nil;
+}
+
+fn list() -> List {
+    var made: List = .Nil;
+    for i in 0..3 {
+        made = .Cons(Item { name: f"front {i}" }, made, Item { name: f"back {i}" });
+    }
+    made
+}
+
+fn names(value: List) -> string {
+    match value {
+        .Cons(front, rest, back) => f"{front.name}, {names(rest)}{back.name}; ",
+        .Nil => "",
+    }
+}
+
+fn main() {
+    let made = list();
+    let copy = made.clone();
+    println(f"{names(made)}| {names(copy)}");
+}

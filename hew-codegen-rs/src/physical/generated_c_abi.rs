@@ -1261,6 +1261,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_uuid_v4", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
     ("hew_uuid_v7", Some(Abi::Scalar("p", "")), Some(Abi::Scalar("p", ""))),
     ("hew_variant_free_walk", Some(Abi::Scalar("pppv", "u")), Some(Abi::Scalar("pppv", "u"))),
+    ("hew_variant_walk", Some(Abi::Scalar("ppppi", "u")), Some(Abi::Scalar("ppppi", "u"))),
     ("hew_vec_append_managed", Some(Abi::Scalar("pppi", "")), Some(Abi::Scalar("pppi", ""))),
     ("hew_vec_borrow_owned", Some(Abi::Scalar("plpb", "")), Some(Abi::Scalar("plpb", ""))),
     ("hew_vec_clear", Some(Abi::Scalar("pv", "u")), Some(Abi::Scalar("pv", "u"))),

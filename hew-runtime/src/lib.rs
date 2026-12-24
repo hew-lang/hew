@@ -487,6 +487,7 @@ pub(crate) mod recycle;
 pub mod release_walker;
 pub mod string;
 pub mod trait_object;
+pub mod variant_walk;
 pub mod vec;
 pub mod vecdeque;
 

@@ -259,6 +259,40 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             .into_pointer_value())
     }
 
+    /// Run `step` on one indirect enum node, or queue it on `walk` when that is
+    /// not null. A null walk returns the status of the whole subtree.
+    pub(super) fn walk_node(
+        &self,
+        step: FunctionValue<'ctx>,
+        node: PointerValue<'ctx>,
+        other: PointerValue<'ctx>,
+        walk: PointerValue<'ctx>,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let run = get_or_declare_external(
+            self.llvm,
+            "hew_variant_walk",
+            self.ctx.i32_type().fn_type(&[pointer.into(); 4], false),
+        )?;
+        Ok(self
+            .builder
+            .build_call(
+                run,
+                &[
+                    walk.into(),
+                    step.as_global_value().as_pointer_value().into(),
+                    node.into(),
+                    other.into(),
+                ],
+                "variant.walk.status",
+            )
+            .llvm_ctx("walk indirect variant node")?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| CodegenError::FailClosed("variant walk returned no status".into()))?
+            .into_int_value())
+    }
+
     pub(super) fn free_variant_node(
         &self,
         node: PointerValue<'ctx>,
@@ -339,6 +373,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             builder: &builder,
             value: function,
             fault_sink: None,
+            node_walk: None,
         };
         body(&emitter, function)?;
         Ok(function)
@@ -534,6 +569,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 builder: &builder,
                 value: thunk,
                 fault_sink: None,
+                node_walk: None,
             };
             values.fold_release_fault(
                 thunk.get_nth_param(0).unwrap().into_pointer_value(),
@@ -1344,32 +1380,31 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         let variant_layout = self.variant_layout(&glue.ty)?;
         if variant_layout.is_indirect {
             let pointer = self.ctx.ptr_type(AddressSpace::default());
-            let clone = self.glue_function(
-                &format!("__hew_variant_clone_{}", id.0),
-                pointer.fn_type(&[pointer.into()], false),
+            // The step fills a node whose storage already exists, so a parent
+            // can hold its child before the child's own fields are copied and
+            // a value of any depth copies in constant native stack.
+            let fill = self.glue_function(
+                &format!("__hew_variant_fill_{}", id.0),
+                self.ctx.i32_type().fn_type(&[pointer.into(); 3], false),
                 |emitter, function| {
-                    let source = function
-                        .get_nth_param(0)
-                        .ok_or_else(|| {
-                            CodegenError::FailClosed("variant clone lacks its node".into())
-                        })?
-                        .into_pointer_value();
-                    let destination = emitter.alloc_variant_node(variant_layout)?;
+                    let [source, destination, walk] = [0, 1, 2]
+                        .map(|at| function.get_nth_param(at).unwrap().into_pointer_value());
+                    let emitter = ValueEmitter {
+                        node_walk: Some(walk),
+                        ..*emitter
+                    };
                     emitter.clone_variant_object(source, destination, glue, variant_layout)?;
                     emitter
                         .builder
-                        .build_return(Some(&destination))
+                        .build_return(Some(&emitter.ctx.i32_type().const_zero()))
                         .llvm_ctx("finish indirect variant clone")?;
                     Ok(())
                 },
             )?;
-            return self
-                .builder
-                .build_call(clone, &[value.into()], "variant.clone.node")
-                .llvm_ctx("clone indirect variant")?
-                .try_as_basic_value()
-                .basic()
-                .ok_or_else(|| CodegenError::FailClosed("variant clone returned void".into()));
+            let destination = self.alloc_variant_node(variant_layout)?;
+            let walk = self.node_walk.unwrap_or_else(|| pointer.const_null());
+            self.walk_node(fill, value.into_pointer_value(), destination, walk)?;
+            return Ok(destination.into());
         }
         let object_ty = llvm_type(self.ctx, &variant_layout.object.repr)?.into_struct_type();
         let source = self.entry_scratch(object_ty.into(), "variant.clone.source")?;
@@ -1387,8 +1422,12 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             let pointer = self.ctx.ptr_type(AddressSpace::default());
             let clone = self.glue_function(
                 &format!("__hew_variant_copy_{}", id.0),
-                self.ctx.void_type().fn_type(&[pointer.into(); 2], false),
+                self.ctx.void_type().fn_type(&[pointer.into(); 3], false),
                 |emitter, function| {
+                    let emitter = ValueEmitter {
+                        node_walk: Some(function.get_nth_param(2).unwrap().into_pointer_value()),
+                        ..*emitter
+                    };
                     emitter.clone_variant_object(
                         function.get_nth_param(0).unwrap().into_pointer_value(),
                         function.get_nth_param(1).unwrap().into_pointer_value(),
@@ -1409,8 +1448,9 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     0,
                 ),
             );
+            let walk = self.node_walk.unwrap_or_else(|| pointer.const_null());
             self.builder
-                .build_call(clone, &[source.into(), destination.into()], "")
+                .build_call(clone, &[source.into(), destination.into(), walk.into()], "")
                 .llvm_ctx("copy variant through its shared recipe")?;
         }
         self.builder

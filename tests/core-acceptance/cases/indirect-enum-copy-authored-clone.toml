@@ -1,0 +1,19 @@
+[[case]]
+id = "indirect-enum-copy-authored-clone"
+intent = "An indirect enum whose elements implement Clone copies the elements of a node in field order, then those of the node below it."
+source = "cases/indirect-enum-copy-authored-clone.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+copy front 2
+copy back 2
+copy front 1
+copy back 1
+copy front 0
+copy back 0
+front 2, front 1, front 0, back 0; back 1; back 2; | front 2, front 1, front 0, back 0; back 1; back 2; 
+"""
+exit = 0

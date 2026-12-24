@@ -13,22 +13,7 @@ column = 13
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
-line = 49
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
 line = 57
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 57
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 66
 column = 13
 
 [[case.expected.diagnostics]]
@@ -43,22 +28,7 @@ column = 13
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
-line = 75
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
 line = 83
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 83
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 90
 column = 13
 
 [[case.expected.diagnostics]]
@@ -73,22 +43,7 @@ column = 13
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
-line = 98
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
 line = 106
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 106
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 114
 column = 13
 
 [[case.expected.diagnostics]]
@@ -103,22 +58,7 @@ column = 13
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
-line = 123
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
 line = 132
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 132
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 140
 column = 13
 
 [[case.expected.diagnostics]]
@@ -133,32 +73,12 @@ column = 13
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
-line = 147
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 155
-column = 21
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
 line = 155
 column = 21
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
 line = 165
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 165
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 173
 column = 13
 
 [[case.expected.diagnostics]]

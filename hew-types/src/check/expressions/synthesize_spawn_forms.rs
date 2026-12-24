@@ -568,7 +568,12 @@ impl Checker {
 
         let scrutinee_place = self.expr_place(&scrutinee.0);
         let scrutinee_loan = self.reads_affine_loan(&scrutinee.0, &scrutinee.1);
-        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan);
+        self.record_scrutinee_take(
+            scrutinee,
+            scrutinee_ty,
+            scrutinee_loan,
+            arms.iter().map(|arm| &arm.pattern),
+        );
         // If the enclosing context supplies a concrete expected type (e.g. the
         // function's declared return type), pre-seed result_ty so every arm body
         // is checked with check_against rather than having the first arm's

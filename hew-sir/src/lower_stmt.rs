@@ -106,7 +106,7 @@ impl Builder<'_, '_> {
         tail_binding_use: OwnedBindingUse,
         release_temporaries: bool,
     ) -> Result<Option<Operand>, SirLoweringError> {
-        for statement in &block.statements {
+        for (index, statement) in block.statements.iter().enumerate() {
             if !self.is_open() {
                 break;
             }
@@ -144,7 +144,7 @@ impl Builder<'_, '_> {
                     self.current_span = outer;
                 }
                 HirStmtKind::Destructure { value, fields } => {
-                    self.lower_destructure(value, fields)?;
+                    self.lower_destructure(value, fields, &block.statements[index + 1..])?;
                 }
                 HirStmtKind::Defer {
                     body,

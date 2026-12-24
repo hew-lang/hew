@@ -111,6 +111,14 @@
   the OS error code when one is available.
 - `fs.list_dir` reports failures even when the OS supplies no error
   number. Confined code can format file, network and process errors.
+- A `match`, `if let` or `while let` whose arm is `_` no longer skips a
+  resource's `close`.
+- A pattern that leaves out a resource, as in `let (_, n) = pair` or
+  `Entry { count, .. }`, reads a captured value, a borrowed parameter or actor
+  state without taking it. These forms previously failed inside the compiler
+  or were refused as a consume.
+- A resource field of a borrowed value or a capture can be passed to a
+  borrowing parameter, as in `peek(entry.lock)`.
 - The compiler checks reserved metric names against the same built-in
   series as the runtime. Glob errors are classified by cause, independently
   of the host's wording.
@@ -132,7 +140,7 @@
   captured resource exactly once, whichever form takes it. Destructuring,
   matching, recovering, spawning with or updating such a capture previously
   failed inside the compiler. Bound a generic parameter with `T: Clone` to
-  call the closure again.
+  call the closure again. The error names the capture and the remedy.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

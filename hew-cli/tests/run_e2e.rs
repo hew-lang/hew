@@ -1560,9 +1560,15 @@ fn check_closure_ownership_rejects_fail_closed() {
         ),
         (
             "tests/vertical-slice/reject/closure_move_then_invoke.hew",
+            &["use of moved value `f`", "value was consumed here"],
+            &[],
+        ),
+        (
+            "tests/core-acceptance/cases/generic-capture-consumed-reject.hew",
             &[
-                "use of moved value `f`",
-                "cannot invoke consumed callable `f`",
+                "use of moved value `run`",
+                "the closure takes its capture `value` of type `T`, so it can be called only once",
+                "bound its type parameter with `Clone`",
             ],
             &[],
         ),

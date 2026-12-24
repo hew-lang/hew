@@ -2448,6 +2448,10 @@ struct Builder<'hir, 'service> {
     /// A terminating path must end these loans before owner cleanup; a probe
     /// loan also ends before its candidate fails or its owner transfers.
     argument_receiver_loans: Vec<ValueId>,
+    /// Loans a destructure holds for the patterns nested in it, and the
+    /// carriers of those patterns that are still to be read.
+    pattern_loans: Vec<ValueId>,
+    pattern_carriers: std::collections::HashSet<BindingId>,
     /// Names a guard binds that its arm would own once selected. A guard
     /// that consumes one meets the guard rule, not the loan it reads through.
     guard_owners: HashSet<BindingId>,

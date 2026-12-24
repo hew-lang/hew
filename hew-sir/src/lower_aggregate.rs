@@ -1,12 +1,14 @@
 //! Array, tuple and aggregate construction/projection lowering.
 
+use hew_hir::HirStmt;
+
 use crate::{SirLoweringError, SirOwnershipError};
 
 use super::{
     is_initial_value_type, lower_initial_value_transfer, require_initial_value_transfer,
     AggregateFieldRecipe, AggregateShapeRef, BindingTarget, Builder, HirDestructureField,
-    HirDestructureSelector, HirExpr, HirExprKind, IntentKind, OpId, Operand, OwnKind,
-    OwnedBindingUse, PlaceId, Provenance, ResolvedRef, ResolvedTy, SemOp, SemOpKind,
+    HirDestructureSelector, HirExpr, HirExprKind, HirStmtKind, IntentKind, OpId, Operand, OwnKind,
+    OwnedBindingUse, PlaceId, PlaceOrigin, Provenance, ResolvedRef, ResolvedTy, SemOp, SemOpKind,
     TypeInstanceKey, ValueDef, ValueId,
 };
 
@@ -334,6 +336,7 @@ impl Builder<'_, '_> {
         &mut self,
         value: &HirExpr,
         fields: &[HirDestructureField],
+        following: &[HirStmt],
     ) -> Result<(), SirLoweringError> {
         let aggregate_ty = self.ty(&value.ty);
         if is_initial_value_type(&aggregate_ty) {
@@ -412,7 +415,9 @@ impl Builder<'_, '_> {
             }
         }
 
-        if self.destructure_in_place(value, shape, &recipes, fields)? {
+        if self.destructure_in_place(value, shape, &recipes, fields)?
+            || self.destructure_kept_elsewhere(value, shape, &recipes, fields, following)?
+        {
             return Ok(());
         }
 
@@ -476,6 +481,170 @@ impl Builder<'_, '_> {
             self.bind_source_value(binding, result)?;
         }
         Ok(true)
+    }
+
+    /// Copy the named fields of an aggregate another owner keeps, such as a
+    /// closure environment, when the pattern takes none that has no copy. A
+    /// nested pattern reads its own part through a loan, and the loans end once
+    /// its last part is read.
+    ///
+    /// Returns `false` when the pattern needs the value itself.
+    fn destructure_kept_elsewhere(
+        &mut self,
+        source: &HirExpr,
+        shape: AggregateShapeRef,
+        recipes: &[AggregateFieldRecipe],
+        fields: &[HirDestructureField],
+        following: &[HirStmt],
+    ) -> Result<bool, SirLoweringError> {
+        let ty = self.ty(&source.ty);
+        if self.destructure_takes_field(fields, following)?
+            || !self.aggregate_kept_elsewhere(source, shape, &ty)?
+        {
+            return Ok(false);
+        }
+        if let HirExprKind::BindingRef {
+            resolved: ResolvedRef::Binding(carrier),
+            ..
+        } = &source.kind
+        {
+            self.pattern_carriers.remove(carrier);
+        }
+        let mut loans = Vec::new();
+        let aggregate = self.lower_borrowed_read(source, &mut loans)?;
+        self.pattern_loans.append(&mut loans);
+        let provenance = Provenance::Site(source.site);
+        for (index, (field, recipe)) in fields.iter().zip(recipes).enumerate() {
+            let Some(binding) = &field.binding else {
+                continue;
+            };
+            let field = u32::try_from(index)
+                .map_err(|_| SirLoweringError::from("aggregate field exceeds u32"))?;
+            let aggregate = aggregate.clone();
+            if recipe.own != OwnKind::Owned {
+                let kind = SemOpKind::AggregateProjectCopy {
+                    shape,
+                    aggregate,
+                    field,
+                };
+                let value = self.emit_typed(provenance.clone(), &recipe.ty, kind)?;
+                self.bind_source_value(binding, value)?;
+                continue;
+            }
+            let kind = SemOpKind::AggregateProjectBorrow {
+                shape,
+                aggregate,
+                field,
+            };
+            let loan = self.emit_typed(provenance.clone(), &recipe.ty, kind)?;
+            if recipe.clone == hew_types::CloneKind::None {
+                self.pattern_loans.push(loan);
+                self.pattern_carriers.insert(binding.id);
+                self.bind_source_target(binding, BindingTarget::Value(loan))?;
+                continue;
+            }
+            let kind = SemOpKind::CopyValue {
+                source: Operand { value: loan },
+            };
+            let value = self.emit_typed(provenance.clone(), &recipe.ty, kind)?;
+            self.end_call_loans(&[loan])?;
+            self.bind_source_value(binding, value)?;
+        }
+        if self.pattern_carriers.is_empty() {
+            let loans = std::mem::take(&mut self.pattern_loans);
+            self.end_call_loans(&loans)?;
+        }
+        Ok(true)
+    }
+
+    /// Whether `source` names an aggregate with no copy whose fields are not
+    /// places of this body: a capture, a borrowed parameter or actor state. A
+    /// resource or linear value is never read apart; a pattern takes it.
+    pub(super) fn aggregate_kept_elsewhere(
+        &mut self,
+        source: &HirExpr,
+        shape: AggregateShapeRef,
+        ty: &ResolvedTy,
+    ) -> Result<bool, SirLoweringError> {
+        if self.never_read_apart(shape) || !self.has_no_copy(ty) {
+            return Ok(false);
+        }
+        let Some(place) = self.resolve_binding_place(source)? else {
+            return Ok(false);
+        };
+        Ok(match self.binding_target(place.binding)? {
+            BindingTarget::Value(root) => self.value_own_kind(root) == Some(OwnKind::Guaranteed),
+            BindingTarget::Place(root) => matches!(
+                self.places[root.0 as usize].origin,
+                PlaceOrigin::Capture { .. } | PlaceOrigin::ActorState { .. }
+            ),
+        })
+    }
+
+    fn never_read_apart(&self, shape: AggregateShapeRef) -> bool {
+        matches!(shape, AggregateShapeRef::Record(id) if crate::projection::keeps_whole_owner(
+            self.service.aggregate_shapes[id.0 as usize].marker,
+            false,
+        ))
+    }
+
+    /// Whether a destructure names a field that has no copy. The statements
+    /// after it hold the patterns nested in it.
+    fn destructure_takes_field(
+        &mut self,
+        fields: &[HirDestructureField],
+        following: &[HirStmt],
+    ) -> Result<bool, SirLoweringError> {
+        for field in fields {
+            let Some(binding) = &field.binding else {
+                continue;
+            };
+            let takes = if field.nested {
+                self.name_takes_field(binding.id, &binding.ty, following)?
+            } else {
+                self.has_no_copy(&self.ty(&binding.ty))
+            };
+            if takes {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether a pattern's name takes a value with no copy. A name that only
+    /// carries a nested pattern takes what that pattern's names take, or the
+    /// whole of a resource or linear value the pattern opens.
+    pub(super) fn name_takes_field(
+        &mut self,
+        name: hew_hir::BindingId,
+        ty: &ResolvedTy,
+        following: &[HirStmt],
+    ) -> Result<bool, SirLoweringError> {
+        let ty = self.ty(ty);
+        if !self.has_no_copy(&ty) {
+            return Ok(false);
+        }
+        let nested = following.iter().enumerate().find_map(|(index, statement)| {
+            let HirStmtKind::Destructure { value, fields } = &statement.kind else {
+                return None;
+            };
+            matches!(
+                &value.kind,
+                HirExprKind::BindingRef {
+                    resolved: ResolvedRef::Binding(source),
+                    ..
+                } if *source == name
+            )
+            .then(|| (fields, &following[index + 1..]))
+        });
+        match nested {
+            Some((fields, following)) => {
+                let shape = self.service.require_aggregate_shape(&ty)?;
+                Ok(self.never_read_apart(shape)
+                    || self.destructure_takes_field(fields, following)?)
+            }
+            None => Ok(true),
+        }
     }
 
     /// The ordered field places of an aggregate expression this body owns in

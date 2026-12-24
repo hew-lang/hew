@@ -321,15 +321,18 @@ impl Checker {
     /// of a place is a transfer rather than a copy. The single class-fact
     /// authority SIR's own take/copy decision reads.
     pub(super) fn place_read_transfers_ownership(&self, ty: &Ty) -> bool {
-        let Ok(resolved) = ResolvedTy::from_ty(&ty.materialize_literal_defaults()) else {
-            return false;
-        };
+        self.clone_kind(ty) == Some(crate::type_facts::CloneKind::None)
+    }
+
+    /// How a `ty` is copied, or `None` when that depends on a type parameter
+    /// or the type is unresolved.
+    fn clone_kind(&self, ty: &Ty) -> Option<crate::type_facts::CloneKind> {
+        let resolved = ResolvedTy::from_ty(&ty.materialize_literal_defaults()).ok()?;
         let declarations = self.class_declarations();
         let context = crate::value_class::ClassContext::new(&declarations);
-        matches!(
-            crate::value_class::classify_ty(&resolved, &context),
-            Ok((_, crate::type_facts::CloneKind::None))
-        )
+        crate::value_class::classify_ty(&resolved, &context)
+            .ok()
+            .map(|(_, clone)| clone)
     }
 
     /// Record a value transfer using the shared clone classification.
@@ -346,10 +349,17 @@ impl Checker {
     /// Projected callable receivers already have a resolved type even when
     /// their field access was resolved directly rather than synthesized alone.
     fn record_typed_value_transfer(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
+        self.record_discard(expr, span, ty);
+        self.consume_captured_operand(expr, ty);
+    }
+
+    /// Record `let _ = expr`. The value stays in the place `expr` names until
+    /// its owner goes, so a closure whose capture is of an unbounded generic
+    /// type can run again; a value with no copy counts as given up.
+    pub(super) fn record_discard(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
         if self.place_read_transfers_ownership(ty) || self.close_receiver_handle_transfer(expr) {
             self.mark_expr_moved(expr, span);
         }
-        self.consume_captured_operand(expr, ty);
     }
 
     /// Record that this closure body gives up the capture `expr` names, when
@@ -368,13 +378,23 @@ impl Checker {
     /// closure gives it up whatever the instance. SIR decides per instance
     /// whether the body's later uses are legal.
     pub(super) fn consume_capture(&mut self, root: hew_parser::ast::Ident, ty: &Ty) {
-        let ty = self.subst.resolve(ty);
-        if self.is_current_closure_capture(root)
-            && (self.place_read_transfers_ownership(&ty)
-                || (ty.has_type_parameters()
-                    && self.capture_snapshot_support(&ty) == SnapshotSupport::Unavailable))
-        {
+        if self.is_current_closure_capture(root) && self.take_leaves_nothing(ty) {
             self.env.mark_capture_consumed(root);
+        }
+    }
+
+    /// Whether taking a `ty` leaves no copy behind: it has none, or it may
+    /// have none in an instance of this body and no bound promises one. A
+    /// type that only names a parameter, such as a tag, has the same copy in
+    /// every instance.
+    fn take_leaves_nothing(&self, ty: &Ty) -> bool {
+        let ty = self.subst.resolve(ty);
+        match self.clone_kind(&ty) {
+            Some(clone) => clone == crate::type_facts::CloneKind::None,
+            None => {
+                ty.has_type_parameters()
+                    && self.capture_snapshot_support(&ty) == SnapshotSupport::Unavailable
+            }
         }
     }
 
@@ -453,23 +473,18 @@ impl Checker {
         if place.is_some() && self.borrows_variant_place(ty) {
             self.mark_arm_reads(&pattern.0, &pattern.1, ScrutineeRead::Borrow);
         }
-        // A tuple, record or whole binder takes the value out of a capture,
-        // whose fields are not places of the body. An enum is lent.
-        let taken_capture = place
+        // A binder over a captured tuple or record takes its own field out of
+        // the capture; a field the pattern leaves out stays. An enum is lent.
+        let capture = place
             .as_ref()
             .map(|(root, _)| *root)
             .filter(|root| self.is_current_closure_capture(*root))
             .filter(|_| !self.is_variant_ty(ty) && !self.is_machine_ty(ty));
-        if let Some(root) =
-            taken_capture.filter(|_| !matches!(pattern.0, hew_parser::ast::Pattern::Wildcard))
-        {
-            self.consume_capture(root, ty);
-        }
-        let borrowed_place = taken_capture.is_none()
+        let borrowed_place = capture.is_none()
             && place
                 .as_ref()
                 .is_some_and(|(root, path)| !self.owns_scrutinee_place(*root, path));
-        let before: std::collections::HashSet<_> = if loan || borrowed_place {
+        let before: std::collections::HashSet<_> = if loan || borrowed_place || capture.is_some() {
             self.env
                 .current_scope_bindings()
                 .map(|(_, id)| id)
@@ -480,6 +495,17 @@ impl Checker {
         self.pattern_place = if loan || borrowed_place { None } else { place };
         self.bind_pattern(&pattern.0, ty, is_mutable, &pattern.1);
         self.pattern_place = None;
+        if let Some(root) = capture {
+            let takes = self
+                .env
+                .current_scope_bindings()
+                .filter(|(_, id)| !before.contains(id))
+                .filter_map(|(_, id)| self.env.binding_by_id(id))
+                .any(|binding| self.take_leaves_nothing(&binding.ty));
+            if takes || self.pattern_opens_owner(pattern, ty) {
+                self.env.mark_capture_consumed(root);
+            }
+        }
         if !loan && !borrowed_place {
             return;
         }
@@ -499,6 +525,60 @@ impl Checker {
         }
     }
 
+    /// Whether a pattern nested in `pattern` opens a value kept whole, such as
+    /// a resource, which takes that value.
+    fn pattern_opens_owner(&self, pattern: &Spanned<hew_parser::ast::Pattern>, ty: &Ty) -> bool {
+        use hew_parser::ast::{NominalPatternPayload, Pattern};
+        let opens = |pattern: &Spanned<Pattern>, ty: &Ty| {
+            let ty = self.subst.resolve(ty);
+            let is_record = matches!(
+                pattern.0,
+                Pattern::RecordShorthand { .. }
+                    | Pattern::NominalPath {
+                        payload: Some(NominalPatternPayload::Record { .. }),
+                        ..
+                    }
+            );
+            (is_record && self.pattern_takes_whole(&ty)) || self.pattern_opens_owner(pattern, &ty)
+        };
+        match &pattern.0 {
+            Pattern::Tuple(parts) => match self.subst.resolve(ty) {
+                Ty::Tuple(types) => parts.iter().zip(&types).any(|(part, ty)| opens(part, ty)),
+                _ => false,
+            },
+            Pattern::RecordShorthand { fields, .. }
+            | Pattern::NominalPath {
+                payload: Some(NominalPatternPayload::Record { fields, .. }),
+                ..
+            } => {
+                let key = super::SpanKey::in_module(&pattern.1, self.current_module_idx);
+                self.pending_pattern_plans.get(&key).is_some_and(|plan| {
+                    fields.iter().any(|field| {
+                        let Some(part) = &field.pattern else {
+                            return false;
+                        };
+                        plan.fields
+                            .iter()
+                            .find(|planned| planned.name == field.name.name.as_str())
+                            .is_some_and(|planned| opens(part, &planned.ty))
+                    })
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a pattern that opens a `ty` takes the whole value: it has no
+    /// copy, its fields are not places of their own, and it is not an enum. A
+    /// machine with no copy is refused where a step stages it, naming the
+    /// payload at fault; its generated step matches the staged copy.
+    fn pattern_takes_whole(&self, ty: &Ty) -> bool {
+        self.place_read_transfers_ownership(ty)
+            && !self.has_independent_fields(ty)
+            && !self.is_variant_ty(ty)
+            && !self.is_machine_ty(ty)
+    }
+
     /// A pattern over a value kept whole that is not an enum - a resource or
     /// another record whose fields are not places of their own - takes the
     /// value out of the place it names once, before any arm, since the
@@ -506,22 +586,27 @@ impl Checker {
     /// gives up only the fields its binders take, and an enum is borrowed to
     /// test it (`bind_scrutinee_pattern`). A scrutinee read through a loan
     /// gives up nothing: a collection element, a borrowed parameter or
-    /// receiver, an actor state field or a closure capture.
-    pub(super) fn record_scrutinee_take(&mut self, scrutinee: &Spanned<Expr>, ty: &Ty, loan: bool) {
-        if loan {
+    /// receiver, an actor state field or a closure capture. Nor does one no
+    /// arm looks into: `_` leaves the value where it is.
+    pub(super) fn record_scrutinee_take<'pattern>(
+        &mut self,
+        scrutinee: &Spanned<Expr>,
+        ty: &Ty,
+        loan: bool,
+        patterns: impl IntoIterator<Item = &'pattern Spanned<hew_parser::ast::Pattern>>,
+    ) {
+        if loan
+            || patterns
+                .into_iter()
+                .all(|(pattern, _)| matches!(pattern, hew_parser::ast::Pattern::Wildcard))
+        {
             return;
         }
         let Some((root, path)) = self.expr_place(&scrutinee.0) else {
             return;
         };
         let ty = self.subst.resolve(ty);
-        // A machine with no copy is refused where a step stages it, naming
-        // the payload at fault; its generated step matches the staged copy.
-        if !self.place_read_transfers_ownership(&ty)
-            || self.has_independent_fields(&ty)
-            || self.is_variant_ty(&ty)
-            || self.is_machine_ty(&ty)
-        {
+        if !self.pattern_takes_whole(&ty) {
             return;
         }
         self.consume_capture(root, &ty);
@@ -1091,6 +1176,43 @@ impl Checker {
         }
     }
 
+    /// How to call a closure again after its call gives up a capture, or
+    /// `None` for a callable that can already be called again.
+    pub(super) fn call_once_help(&self, callable: &Ty) -> Option<String> {
+        let callable = self.subst.resolve(callable);
+        let (capabilities, _, _) = callable.callable_signature()?;
+        if capabilities.call != CallableCallMode::Once {
+            return None;
+        }
+        let Ty::Closure {
+            identity: super::effects::EffectBody::Closure(key),
+            ..
+        } = callable.callable_body()
+        else {
+            return None;
+        };
+        let capture = self
+            .closure_capture_facts
+            .get(key)?
+            .iter()
+            .find(|capture| {
+                capture.consumption == ClosureCaptureConsumption::Consumed
+                    && self.take_leaves_nothing(&capture.ty)
+            })?;
+        let name = &capture.name;
+        let ty = self.subst.resolve(&capture.ty);
+        let remedy = if self.place_read_transfers_ownership(&ty) {
+            format!("read `{name}` in the closure instead of taking it")
+        } else {
+            "bound its type parameter with `Clone`, which leaves a copy behind".to_string()
+        };
+        Some(format!(
+            "the closure takes its capture `{name}` of type `{}`, so it can be called only once; \
+             to call it again, {remedy}",
+            ty.user_facing()
+        ))
+    }
+
     pub(super) fn check_callable_receiver(&mut self, ty: &Ty, callee: &Spanned<Expr>) {
         let normalized = self.normalize_for_use(ty);
         let Some((capabilities, _, _)) = normalized.callable_signature() else {
@@ -1098,16 +1220,33 @@ impl Checker {
         };
         let place = self.expr_place(&callee.0);
         if let Some((root, path)) = &place {
-            if self
+            let moved = self
                 .env
                 .lookup_ref(*root)
-                .is_some_and(|binding| binding.is_moved)
-            {
-                self.report_error(
-                    TypeErrorKind::UseAfterMove,
-                    &callee.1,
-                    format!("cannot invoke consumed callable `{root}`"),
-                );
+                .filter(|binding| binding.is_moved)
+                .map(|binding| binding.moved_at.clone());
+            if let Some(moved_at) = moved {
+                // Reading the callee reported an earlier move. A move by one of
+                // the call's own arguments shows only here.
+                let reported = self.errors.iter().any(|error| {
+                    error.span == callee.1
+                        && matches!(
+                            error.kind,
+                            TypeErrorKind::UseAfterMove | TypeErrorKind::UseAfterConsume
+                        )
+                });
+                if !reported {
+                    let mut error = self.use_after_move_error(
+                        root.name.as_str(),
+                        &normalized,
+                        &callee.1,
+                        moved_at.as_ref(),
+                    );
+                    if let Some(moved_at) = moved_at {
+                        error = error.with_note(moved_at, "value was consumed here");
+                    }
+                    self.errors.push(error);
+                }
             } else {
                 self.report_place_use_after_move(*root, path, &callee.1);
             }

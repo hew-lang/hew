@@ -601,6 +601,12 @@ impl Checker {
     fn mismatch_help(&self, expected: &Ty, actual: &Ty) -> Option<String> {
         let expected = self.subst.resolve(expected);
         let actual = self.subst.resolve(actual);
+        if expected
+            .callable_signature()
+            .is_some_and(|(required, _, _)| required.call != crate::CallableCallMode::Once)
+        {
+            return self.call_once_help(&actual);
+        }
         if let Some((ok, error)) = actual.as_result() {
             let missing_request = matches!(
                 expected.as_result(),

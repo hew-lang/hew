@@ -154,11 +154,16 @@ Old spellings and layouts quoted below are history, not current guidance.
 - A `move` closure that takes a captured value out of its capture is
   call-once when the value has no copy to leave behind: a resource, or a value
   of an unbounded generic type for every type the function is used with. This
-  holds for every form that takes the value, such as a destructuring `let`, a
-  `match` binder, `??`, a `spawn` field and a record update. A second call is
-  `E_OWN_USE_AFTER_MOVE`, and the closure no longer fits a plain `fn() -> T`
-  (`E_TYPE_MISMATCH`). Call it once and write the type as `fn[once]() -> T`,
-  or bound a generic parameter with `T: Clone`.
+  holds for every form that takes the value, such as a name in a destructuring
+  `let` or a `match` arm, `??`, a `spawn` field and a record update. A second
+  call is `E_OWN_USE_AFTER_MOVE`, and the closure no longer fits a plain
+  `fn() -> T` (`E_TYPE_MISMATCH`), so `fn konst<T>(consume x: T) -> fn() -> T
+{ move || x }` stops compiling. Bound the parameter with `T: Clone`, write
+  the type as `fn[once]() -> T`, or read the value's fields in place. A
+  pattern that leaves the value out, as in `let (_, n) = pair`, does not take
+  it.
+- A `match` arm of `_` closes a resource it ignores. `match open() { _ => 0 }`
+  previously dropped the value without running its `close`.
 - Named regex groups no longer introduce locals. Bind one match object
   with `as` and read groups as its fields: change
   `re"^(?P<x>a*)$" => x` to `re"^(?P<x>a*)$" as m => m.x`, in guards as

@@ -2278,7 +2278,7 @@ impl Checker {
                     let scrutinee_ty = self.synthesize(&expr.0, &expr.1);
                     let place = self.expr_place(&expr.0);
                     let loan = self.reads_affine_loan(&expr.0, &expr.1);
-                    self.record_scrutinee_take(expr, &scrutinee_ty, loan);
+                    self.record_scrutinee_take(expr, &scrutinee_ty, loan, [pattern]);
                     failures.push(self.env.ownership_snapshot());
                     self.bind_scrutinee_pattern(pattern, &scrutinee_ty, false, place, loan);
                     // Record the pattern resolution so HIR lowering consumes the

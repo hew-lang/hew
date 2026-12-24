@@ -1574,7 +1574,8 @@ impl Checker {
                 }
                 if matches!(pattern.0, Pattern::Wildcard) && !borrowed_value {
                     if let Some((value, span)) = value {
-                        self.record_value_transfer(value, span);
+                        let ty = self.subst.resolve(&val_ty);
+                        self.record_discard(value, span, &ty);
                         self.record_expression_cleanup_effect(value, span, &val_ty);
                     }
                 }
@@ -1633,12 +1634,13 @@ impl Checker {
                     // skip the gate when the value type is unresolved — the root
                     // error has already fired and cascades would obscure it.
                     let resolved_val_ty = self.subst.resolve(&val_ty);
-                    // A wildcard took the whole initializer above.
-                    if let Some(value) = value
-                        .as_ref()
-                        .filter(|_| !matches!(pattern.0, Pattern::Wildcard))
-                    {
-                        self.record_scrutinee_take(value, &resolved_val_ty, borrowed_value);
+                    if let Some(value) = value.as_ref() {
+                        self.record_scrutinee_take(
+                            value,
+                            &resolved_val_ty,
+                            borrowed_value,
+                            [pattern],
+                        );
                     }
                     let maybe_refutable_kind =
                         self.binding_refutable_kind(&pattern.0, &resolved_val_ty);
@@ -2482,7 +2484,12 @@ impl Checker {
     ) {
         let scrutinee_place = self.expr_place(&scrutinee.0);
         let scrutinee_loan = self.reads_affine_loan(&scrutinee.0, &scrutinee.1);
-        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan);
+        self.record_scrutinee_take(
+            scrutinee,
+            scrutinee_ty,
+            scrutinee_loan,
+            arms.iter().map(|arm| &arm.pattern),
+        );
         let ownership_entry = self.env.ownership_snapshot();
         let mut fall_through = ownership_entry.clone();
         let mut arm_exits = Vec::with_capacity(arms.len());

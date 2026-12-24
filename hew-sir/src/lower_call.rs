@@ -4,12 +4,12 @@ use crate::{SirLoweringError, SirOwnershipError};
 
 use super::{
     collection_type_arguments, dyn_boundary_passing, evaluation_sequence, is_initial_value_type,
-    lower_initial_value_transfer, positional_call_target, require_initial_scalar_read,
-    require_type_facts, BindingTarget, BlockArg, Builder, CallResult, CallTarget, CallUnwind,
-    DefId, Edge, FaultHandback, HirExpr, HirExprKind, IntentKind, OpId, Operand, OwnKind,
-    OwnedBindingUse, PlaceId, PlaceOrigin, PreparedCallee, Provenance, ResolvedRef, ResolvedTy,
-    SemAbiParam, SemCallable, SemCallableKind, SemOpKind, SemParamPassing, SemSignature,
-    SemTerminator, TypeInstanceKey, ValueDef, ValueId, WritableRoot,
+    lower_initial_value_transfer, positional_call_target, require_type_facts, BindingTarget,
+    BlockArg, Builder, CallResult, CallTarget, CallUnwind, DefId, Edge, FaultHandback, HirExpr,
+    HirExprKind, IntentKind, OpId, Operand, OwnKind, OwnedBindingUse, PlaceId, PlaceOrigin,
+    PreparedCallee, Provenance, ResolvedRef, ResolvedTy, SemAbiParam, SemCallable, SemCallableKind,
+    SemOpKind, SemParamPassing, SemSignature, SemTerminator, TypeInstanceKey, ValueDef, ValueId,
+    WritableRoot,
 };
 
 enum ReceiverCall {
@@ -294,16 +294,10 @@ impl Builder<'_, '_> {
         }
         let (object, shape, field) = match &expr.kind {
             HirExprKind::FieldAccess { object, field } => {
-                if !exclusive {
-                    require_initial_scalar_read(expr.intent)?;
-                }
                 let (shape, field) = self.aggregate_projection_shape(expr, object, field)?;
                 (object.as_ref(), shape, field)
             }
             HirExprKind::TupleIndex { tuple, index } => {
-                if !exclusive {
-                    require_initial_scalar_read(expr.intent)?;
-                }
                 let field = self.tuple_projection_index(expr, tuple, *index)?;
                 let ty = self.ty(&tuple.ty);
                 if is_initial_value_type(&ty) && !exclusive {

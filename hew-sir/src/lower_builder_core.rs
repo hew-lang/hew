@@ -154,6 +154,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             capture_places: HashMap::new(),
             session_places: HashMap::new(),
             argument_receiver_loans: Vec::new(),
+            pattern_loans: Vec::new(),
+            pattern_carriers: std::collections::HashSet::new(),
             guard_owners: std::collections::HashSet::new(),
             defers: Vec::new(),
             defer_bodies: Vec::new(),

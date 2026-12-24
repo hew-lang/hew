@@ -411,6 +411,9 @@ fixed, four to each power of two, so a percentile read from them is at most a
 quarter too high, and two readings subtract into the distribution between them.
 The runtime counts edges while `HEW_PPROF`, `HEW_PROF_OUTPUT` or
 `HEW_OBSERVE_RECORD` is set.
+Each new sender, receiver and message id adds an entry that stays until the
+program ends. Compiled Hew programs have a fixed set of handlers; a C embedder
+that keeps inventing message ids grows the table while it is observed.
 
 JSON endpoints are wrapped as:
 

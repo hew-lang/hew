@@ -85,6 +85,8 @@ impl Kind {
 pub struct Failure {
     pub kind: Kind,
     pub message: String,
+    /// The source file it is about, if there is one.
+    pub file: Option<String>,
     /// What to do about it, one step per entry.
     pub help: Vec<String>,
 }
@@ -107,8 +109,15 @@ impl Failure {
         Self {
             kind,
             message: message.to_string(),
+            file: None,
             help: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn file(mut self, file: impl fmt::Display) -> Self {
+        self.file = Some(file.to_string());
+        self
     }
 
     #[must_use]

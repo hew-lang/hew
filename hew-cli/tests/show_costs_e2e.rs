@@ -1441,7 +1441,7 @@ fn missing_source_reports_a_json_error_with_and_without_costs() {
             .unwrap();
         assert_eq!(
             output.status.code(),
-            Some(1),
+            Some(2),
             "{}",
             describe_output(&output)
         );

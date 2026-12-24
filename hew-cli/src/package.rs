@@ -80,6 +80,7 @@ pub fn require(input: &Path) -> Result<(), Failure> {
             Kind::Usage,
             format!("cannot read {}: {error}", input.display()),
         )
+        .file(input.display())
     })
 }
 

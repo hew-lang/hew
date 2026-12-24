@@ -21,6 +21,7 @@ pub(crate) fn report(failure: &Failure) -> i32 {
             channel(failure),
         );
         diagnostic.help.clone_from(&failure.help);
+        diagnostic.file = failure.file.clone().unwrap_or_default();
         diagnostic_json::push_json_diagnostic(diagnostic);
     } else if hew_pkg::failure::json() && !diagnostic::diagnostic_capture_active() {
         failure.report();

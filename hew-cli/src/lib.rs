@@ -1990,20 +1990,7 @@ fn cmd_run(a: &args::RunArgs) {
     // empty array is emitted so program output is never corrupted.
     diagnostic_json::set_output_format(a.format);
 
-    // No input, or a directory: the manifest names the entry point. Resolution
-    // happens before any path reaches the compiler, so a directory is never
-    // read as source.
-    let resolved = selection
-        .select(a.input.as_deref())
-        .and_then(|member| {
-            let member = member.and_then(|members| members.into_iter().next());
-            package::resolve(
-                member.as_deref().or(a.input.as_deref()),
-                a.common.dependency_policy(),
-            )
-        })
-        .unwrap_or_else(|failure| failure::exit_with(&failure));
-    let input = resolved.source().display().to_string();
+    // The flags are checked before resolving the input, which may install.
     let options = a.to_compile_options();
     let target = resolve_run_target(options.target.as_deref());
 
@@ -2038,6 +2025,21 @@ fn cmd_run(a: &args::RunArgs) {
             failure::exit(Kind::Usage, e);
         })
     });
+
+    // No input, or a directory: the manifest names the entry point. Resolution
+    // happens before any path reaches the compiler, so a directory is never
+    // read as source.
+    let resolved = selection
+        .select(a.input.as_deref())
+        .and_then(|member| {
+            let member = member.and_then(|members| members.into_iter().next());
+            package::resolve(
+                member.as_deref().or(a.input.as_deref()),
+                a.common.dependency_policy(),
+            )
+        })
+        .unwrap_or_else(|failure| failure::exit_with(&failure));
+    let input = resolved.source().display().to_string();
 
     // When --show-stack-hints is set, run the frontend early to collect and
     // print the escape-analysis hints before the program executes. Suppressed

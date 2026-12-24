@@ -1579,7 +1579,8 @@ class ExecutorV1 {
         : undefined;
     } else if (value.kind === "map") {
       value.prepareMutation = budget
-        ? (staged) => budget.checkMapMutation(value, type, staged)
+        ? (staged, copiedKey) =>
+            budget.checkMapMutation(value, type, staged, copiedKey)
         : undefined;
     } else if (value.kind === "vector") {
       value.reserveBacking =
@@ -3330,6 +3331,8 @@ class ExecutorV1 {
               term.callbacks ?? [],
               term.result_member_shapes?.[1] ?? term.result_shape,
               receiverLayout,
+              registration.family === "Map" &&
+                term.args[1]?.decision === "borrow",
             );
             this.runValueProgram(act, term, args, iterator);
             return;

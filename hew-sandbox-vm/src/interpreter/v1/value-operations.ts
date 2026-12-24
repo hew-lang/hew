@@ -308,10 +308,14 @@ function emptyTable(capacity: number): MapStorage {
 
 /** Grow by moving a unique table's slots, or copy just this level of a
  * shared table. Callbacks and quota admission finish before ownership moves. */
-function publishTable(receiver: VmMap, staged: MapStorage): MapStorage {
+function publishTable(
+  receiver: VmMap,
+  staged: MapStorage,
+  copiedKey?: VmValue,
+): MapStorage {
   const old = receiver.storage;
   const detached = old.owners > 1;
-  receiver.prepareMutation?.(staged);
+  receiver.prepareMutation?.(staged, copiedKey);
   if (detached) {
     chargeAllocation(staged.entries.size * 2 * ELEMENT_BYTES);
     const result = emptyTable(staged.capacity);
@@ -498,7 +502,8 @@ export function* sharedOperation(
 
 /** Open-addressed collection operations preserve native callback ordering:
  * growth hashes occupied slots before probing the incoming key. Staged slots
- * borrow their owners until every fallible callback has completed. */
+ * borrow their owners until every fallible callback has completed. A map takes
+ * the key it inserts unless `keyLent`, as in older v1 packages, which borrow it. */
 export function* collectionOperation(
   pkg: PackageV1,
   request: Extract<RuntimeContinuation, { handler: "collection" }>,
@@ -506,6 +511,7 @@ export function* collectionOperation(
   callbacks: number[],
   shape: number | null | undefined,
   layout?: ManagedType,
+  keyLent = false,
 ): ValueProgram {
   const { family, operation } = request;
   if (family === "Vector") {
@@ -729,7 +735,11 @@ export function* collectionOperation(
     );
   }
   if (operation === "Insert" || operation === "InsertVacant") {
-    const target = publishTable(receiver, staged);
+    const target = publishTable(
+      receiver,
+      staged,
+      keyLent && !entry ? args[1]! : undefined,
+    );
     // Reload after a detach. The probe referenced the source's children.
     const prior = target.entries.get(result.slot);
     if (family === "Set") {
@@ -738,10 +748,12 @@ export function* collectionOperation(
       else yield { kind: "release", value: args[1]!, retainedType: keyType };
     } else {
       target.entries.set(result.slot, {
-        key: prior?.key ?? args[1]!,
+        key: prior?.key ?? (keyLent ? cloneValue(args[1]!) : args[1]!),
         value: args[2]!,
       });
-      if (prior) {
+      if (prior && keyLent)
+        yield { kind: "release", value: prior.value, retainedType: valueType };
+      else if (prior) {
         const displaced = [prior.value, args[1]!];
         yield {
           kind: "release",

@@ -777,7 +777,12 @@ export class ManagedBudget {
 
   /** Stored inputs remain live across the call. An insertion only needs
    * additional storage for a copied key, growth, or the detached level. */
-  checkMapMutation(value: VmMap, type: number, staged: MapStorage): void {
+  checkMapMutation(
+    value: VmMap,
+    type: number,
+    staged: MapStorage,
+    copiedKey?: VmValue,
+  ): void {
     const detached = value.storage.owners > 1;
     const { capacity } = staged;
     const row = this.layouts.row(type);
@@ -785,6 +790,8 @@ export class ManagedBudget {
       throw new Error("map has no canonical entry descriptor");
     const key = row.kind === "map" ? row.key : row.element;
     const children: ManagedRoot[] = [];
+    if (copiedKey)
+      children.push({ value: this.layouts.copy(copiedKey, key), type: key });
     if (detached) {
       // The staged table contains exactly the entries that survive the
       // mutation. In particular a shared clear has no children to copy.

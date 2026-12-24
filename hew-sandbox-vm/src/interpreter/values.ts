@@ -91,7 +91,7 @@ export interface VmMap {
   storage: MapStorage;
   closed?: boolean;
   storageChanged?: () => void;
-  prepareMutation?: (staged: MapStorage) => void;
+  prepareMutation?: (staged: MapStorage, copiedKey?: VmValue) => void;
 }
 
 /** Scan in native slot order, without sorting on each insertion. */

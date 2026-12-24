@@ -1,0 +1,10 @@
+[[case]]
+id = "move-after-arguments"
+intent = "A call takes the values it consumes after its other arguments, so functions, methods, generics, function values, generators, actor sends and forked calls can read a value in the arguments beside it, and each value still closes once."
+source = "cases/move-after-arguments.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "1 answers /\nclose 1\nfirst\nsecond\n2 /#2 /\nclose 2\n3 /#3\nclose 3\n4 /#4\nclose 4\n5\n6 /#7\nclose 7\nclose 6\n8 handled /#8\nclose 8\n9 /#9\nclose 9\n10 yields /#10\nclose 10\nfiled /#11\nclose 11\n11\n12 /#12\nclose 12\n13 answers /#13\nclose 13\n16 /#16\nclose 16\nclose 17\nrefused 17\n14 /#15\nclose 14\n15\nclose 15\nclose 5\n"
+exit = 0

@@ -1499,6 +1499,9 @@ without requiring an immediate storage copy. Affine values have no copy
 operation and must move. This is the same rule for parameters, consuming method
 receivers and cloneable once-callables.
 
+A call takes what it consumes after its other arguments are evaluated, so they
+can read the same value: `req.respond_text(200, req.path())`.
+
 A borrowed ordinary value can supply an independent copy to an owning call,
 record, escaping closure, generator or return. A borrowed affine value cannot:
 declare its forwarding parameter `consume` to transfer ownership. Clone-free

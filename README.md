@@ -72,8 +72,7 @@ fn main() fails net.NetError {
     let server = http.listen("127.0.0.1:8080")?;
     println("listening on http://127.0.0.1:8080");
     for req in server.incoming() {
-        let path = req.path();
-        let _ = req.respond_text(200, f"hello from {path}");
+        let _ = req.respond_text(200, f"hello from {req.path()}");
     }
 }
 ```

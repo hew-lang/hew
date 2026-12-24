@@ -21,8 +21,7 @@ fn main() fails net.NetError {
     let server = http.listen(":8080")?;
     println("Listening on http://localhost:8080");
     for req in server.incoming() {
-        let path = req.path();
-        req.respond_text(200, f"Hello from {path}") handle error {
+        req.respond_text(200, f"Hello from {req.path()}") handle error {
             println(f"could not reply: {error}");
         };
     }

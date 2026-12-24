@@ -50,7 +50,10 @@ impl LowerCtx<'_> {
             let intent = intent(self, slot, arg);
             placed[slot] = Some(self.lower_expr(arg, intent));
         }
-        let mut evaluation_order: Vec<_> = (0..args.len())
+        let mut written: Vec<_> = (0..args.len()).collect();
+        written.sort_by_key(|index| self.moves_after_arguments(&args[*index].expr().1));
+        let mut evaluation_order: Vec<_> = written
+            .into_iter()
             .map(|index| slots.get(index).copied().unwrap_or(index))
             .collect();
         for default in defaults {
@@ -72,6 +75,12 @@ impl LowerCtx<'_> {
                 .collect(),
             evaluation_order,
         }
+    }
+
+    /// Whether the place at `span` moves into its call after the call's other
+    /// arguments, because one of them reads it.
+    pub(super) fn moves_after_arguments(&self, span: &Span) -> bool {
+        self.moves_after_arguments.contains(&self.mk_key(span))
     }
 
     pub(super) fn lower_default_argument(
@@ -1262,14 +1271,18 @@ pub(super) struct LoweredCallArgs {
 }
 
 impl LoweredCallArgs {
-    /// The evaluation order once a receiver evaluated first is prepended to
-    /// `args`.
-    pub(super) fn order_after_receiver(&self) -> Vec<usize> {
-        if self.evaluation_order.is_empty() {
+    /// The evaluation order once a receiver is prepended to `args`. The
+    /// receiver is evaluated first unless its move waits for the arguments.
+    pub(super) fn order_with_receiver(&self, receiver_moves_late: bool) -> Vec<usize> {
+        if self.evaluation_order.is_empty() && !receiver_moves_late {
             return Vec::new();
         }
-        std::iter::once(0)
-            .chain(self.evaluation_order.iter().map(|slot| slot + 1))
-            .collect()
+        let mut order: Vec<_> = if self.evaluation_order.is_empty() {
+            (1..=self.args.len()).collect()
+        } else {
+            self.evaluation_order.iter().map(|slot| slot + 1).collect()
+        };
+        order.insert(if receiver_moves_late { order.len() } else { 0 }, 0);
+        order
     }
 }

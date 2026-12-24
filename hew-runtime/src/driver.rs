@@ -18,6 +18,12 @@
 //! virtual: it starts at 0, advances a millisecond per spent compute budget,
 //! and jumps to the earliest pending timer when nothing is ready. Nothing ready,
 //! no timer pending and no host operation in flight is a deadlock, reported at once.
+//!
+//! `lag=MS` models a host that is slow to run ready work: at seeded points the
+//! clock jumps to the next timer while participants still wait, up to `MS`
+//! milliseconds in all. It reaches the orders only a loaded host shows on the
+//! threaded runtime, such as a deadline passing before its request dispatches,
+//! and a seed names the same run every time.
 
 use std::collections::VecDeque;
 use std::ptr;
@@ -50,6 +56,8 @@ struct Config {
     step_budget: u64,
     /// Whether time is the driver's virtual clock or the host clock.
     virtual_clock: bool,
+    /// Virtual milliseconds the clock may run ahead of ready work, in all.
+    lag_ms: u64,
 }
 
 /// Default step budget for a deterministic run (§5.9 rule 9).
@@ -67,14 +75,16 @@ fn parse_number(text: &str) -> Option<u64> {
         )
 }
 
-/// Parse `HEW_DETERMINISTIC=schedule=random,seed=0x..,budget=N`. Every field is
-/// optional; an empty value selects `fifo`, seed 0 and the default budget.
+/// Parse `HEW_DETERMINISTIC=schedule=random,seed=0x..,budget=N,lag=MS`. Every
+/// field is optional; an empty value selects `fifo`, seed 0, the default budget
+/// and no lag.
 fn parse_config(text: &str) -> Result<Config, String> {
     let mut config = Config {
         schedule: Schedule::Fifo,
         seed: 0,
         step_budget: DEFAULT_STEP_BUDGET,
         virtual_clock: true,
+        lag_ms: 0,
     };
     for field in text.split(',').map(str::trim).filter(|f| !f.is_empty()) {
         let (key, value) = field
@@ -94,6 +104,9 @@ fn parse_config(text: &str) -> Result<Config, String> {
             "budget" => {
                 config.step_budget =
                     parse_number(value).ok_or_else(|| format!("bad budget `{value}`"))?;
+            }
+            "lag" => {
+                config.lag_ms = parse_number(value).ok_or_else(|| format!("bad lag `{value}`"))?;
             }
             _ => return Err(format!("unknown field `{key}`")),
         }
@@ -120,6 +133,7 @@ fn config() -> Option<&'static Config> {
                     seed: 0,
                     step_budget: u64::MAX,
                     virtual_clock: false,
+                    lag_ms: 0,
                 }),
                 None => None,
             };
@@ -294,6 +308,41 @@ impl SplitMix64 {
         self.next_u32() as usize % len
     }
 }
+
+/// How far the clock may still run ahead of ready work, and when it does.
+///
+/// It draws from its own sequence, so a seed picks the same participants at
+/// each step with or without lag until the first jump.
+struct Lag {
+    prng: SplitMix64,
+    /// One pick in `period` is preceded by a jump. The seed chooses it, so some
+    /// runs lag early and others deep into the program.
+    period: usize,
+    left_ms: u64,
+}
+
+impl Lag {
+    fn new(config: &Config) -> Self {
+        let mut prng = SplitMix64::new(!config.seed);
+        let period = 4 << prng.next_index(8);
+        Self {
+            prng,
+            period,
+            left_ms: config.lag_ms,
+        }
+    }
+
+    /// Whether the clock jumps `distance_ms` ahead before the next pick.
+    fn take(&mut self, distance_ms: u64) -> bool {
+        let jumps = distance_ms <= self.left_ms && self.prng.next_index(self.period) == 0;
+        if jumps {
+            self.left_ms -= distance_ms;
+        }
+        jumps
+    }
+}
+
+static LAG: Mutex<Option<Lag>> = Mutex::new(None);
 
 struct ReadyList {
     entries: VecDeque<Participant>,
@@ -472,6 +521,7 @@ fn run_next() -> bool {
         // it.
         fire_due_timers();
     }
+    lag_behind_clock();
     if crate::program_end::deadline_due() {
         fire_due_timers();
         if crate::program_end::cut_if_due() {
@@ -618,6 +668,24 @@ fn advance_to_next_timer(max_wait: Duration) -> bool {
     true
 }
 
+/// Under `lag`, let the next timer come due while the program's work waits.
+fn lag_behind_clock() {
+    let config = active_config();
+    if config.lag_ms == 0 || !has_queued_foreground_work() {
+        return;
+    }
+    let Some(due_ms) = next_timer().and_then(crate::timer_deadline::Deadline::ceil_millis) else {
+        return;
+    };
+    let jumps = LAG
+        .lock_or_recover()
+        .get_or_insert_with(|| Lag::new(config))
+        .take(due_ms.saturating_sub(now_ms()));
+    if jumps {
+        advance_to_next_timer(Duration::MAX);
+    }
+}
+
 /// What one step of the program's end loop did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Advance {
@@ -686,8 +754,12 @@ fn fail(reason: &str) -> ! {
         Schedule::Fifo => "fifo",
         Schedule::Random => "random",
     };
+    let lag = match config.lag_ms {
+        0 => String::new(),
+        ms => format!(", lag {ms} ms"),
+    };
     eprintln!(
-        "hew: {reason} after {} steps at virtual time {} ms (schedule {schedule}, seed {:#x})",
+        "hew: {reason} after {} steps at virtual time {} ms (schedule {schedule}, seed {:#x}{lag})",
         STEPS.load(Ordering::Relaxed),
         now_ms(),
         config.seed,
@@ -910,12 +982,14 @@ mod tests {
 
     #[test]
     fn config_parses_every_field() {
-        let config = parse_config("schedule=random,seed=0x2a,budget=7").expect("valid");
+        let config = parse_config("schedule=random,seed=0x2a,budget=7,lag=9").expect("valid");
         assert_eq!(config.schedule, Schedule::Random);
         assert_eq!(config.seed, 42);
         assert_eq!(config.step_budget, 7);
+        assert_eq!(config.lag_ms, 9);
         let default = parse_config("").expect("empty is valid");
         assert_eq!(default.schedule, Schedule::Fifo);
+        assert_eq!(default.lag_ms, 0);
         assert!(parse_config("schedule=chaos").is_err());
         assert!(parse_config("seed").is_err());
     }

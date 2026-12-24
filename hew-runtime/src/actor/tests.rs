@@ -5925,7 +5925,7 @@ fn released_raw_actor_that_crashes_is_freed_by_its_crash() {
 /// retires it and releases the last other reference in between.
 #[test]
 fn an_end_that_retires_a_handed_back_actor_waits_for_the_hand_back() {
-    use crate::util::test_allocator;
+    use crate::util::{test_allocator, MutexExt};
     let _guard = crate::runtime_test_guard();
     let _scheduler = NativeSchedulerGuard::new();
     let _watch = test_allocator::WATCH.lock_or_recover();

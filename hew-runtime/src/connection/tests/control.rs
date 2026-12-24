@@ -745,12 +745,13 @@ fn readmission_by_gossip_tells_the_member_it_was_buried() {
         assert!(report(crate::cluster::MEMBER_ALIVE, 6).is_empty());
 
         // A suspicion about the refuted incarnation can arrive before the
-        // refutation itself. It leaves the member buried, so its return is
-        // still a readmission that tells it.
+        // refutation itself, and lifts the burial. The member is told then: the
+        // contact that clears the suspicion is no readmission.
         assert!(report(crate::cluster::MEMBER_DEAD, 6).is_empty());
-        assert!(report(crate::cluster::MEMBER_SUSPECT, 7).is_empty());
-        assert_eq!((*cluster).member_state(3), crate::cluster::MEMBER_DEAD);
-        assert_eq!(deliver(3, 7, Vec::new()).len(), 1);
+        let sent = report(crate::cluster::MEMBER_SUSPECT, 7);
+        assert_eq!(sent.len(), 1, "one obituary, to the suspected member");
+        assert_eq!(sent[0].0, 11);
+        assert!(deliver(3, 7, Vec::new()).is_empty());
         assert_eq!((*cluster).member_state(3), crate::cluster::MEMBER_ALIVE);
 
         // The member is told over the connection it has while a redial of it is

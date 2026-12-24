@@ -1048,9 +1048,9 @@ becomes DEAD at the first period strictly past `suspect_timeout_ms` after its
 last contact, and never in the period that suspected it.
 
 A DEAD or LEFT member is buried. Within its durable session it returns only
-through its own SWIM traffic, or gossip that it is ALIVE, at a strictly higher
-incarnation. A reconnect, a suspicion at any incarnation, or any claim at or
-below the buried incarnation cannot revive it.
+through its own SWIM traffic or gossip at a strictly higher incarnation, which
+may report it ALIVE or SUSPECT; a reconnect, or any claim at or below the
+buried incarnation, cannot revive it.
 A strictly higher durable session can be admitted. Either readmission clears
 quarantine and then resumes registry and routing publication.
 

@@ -806,7 +806,7 @@ fn eval_timeout_exit_code_is_non_zero() {
     let path = dir.path().join("timeout_eval.hew");
     std::fs::write(
         &path,
-        "fn spin_forever() {\n    var i = 0;\n    loop {\n        i = i + 1;\n    }\n}\n\nspin_forever()\n",
+        "fn wait_long() {\n    sleep(1h);\n}\n\nwait_long()\n",
     )
     .unwrap();
 
@@ -899,7 +899,7 @@ fn eval_repl_timeout_is_reported_and_quit_still_works() {
 
     let output = run_eval_with_stdin(
         &["eval", "--timeout", "1"],
-        "scope {\n    loop {\n        println(\"spin\");\n    }\n}\n:quit\n",
+        "scope {\n    loop {\n        println(\"tick\");\n        sleep(10ms);\n    }\n}\n:quit\n",
     );
 
     assert!(

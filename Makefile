@@ -377,6 +377,17 @@ define STAGE_STD
 	fi
 endef
 
+# Link the shared runtime for --link=dynamic, under its versioned name, and the
+# prompt's worker that loads it. The macOS compiler looks for both beside its
+# link in BUILD_DIR. Usage: $(call STAGE_SHARED_RUNTIME,<worker's directory>)
+define STAGE_SHARED_RUNTIME
+	@for runtime in "$(RELEASE_LIB_DIR)"/libhew.so.* "$(RELEASE_LIB_DIR)"/libhew.*.dylib; do \
+		[ -e "$$runtime" ] || continue; \
+		ln -sfn "$(LINK_UP2)$$runtime" "$(BUILD_DIR)/lib/$$(basename "$$runtime")"; \
+		ln -sfn "$(LINK_UP2)$(1)/hew-live-host" "$(BUILD_DIR)/bin/hew-live-host"; \
+	done
+endef
+
 # ── The combined runtime + stdlib archive ───────────────────────────────────
 #
 # `cargo build -p hew-cli` produces the compiler DRIVER only; linking a compiled
@@ -545,6 +556,7 @@ hew: require-host-cargo-target ## Build: build the release-lib compiler and nati
 	$(call STAGE_DROP_UNSUFFIXED,hew)
 	@ln -sfn "$(LINK_UP2)$(RELEASE_LIB_HEW)" "$(BUILD_DIR)/bin/hew$(EXE_SUFFIX)"
 	@ln -sfn "$(LINK_UP2)$(RELEASE_LIBHEW)" "$(BUILD_DIR)/lib/$(LIBHEW_NAME)"
+	$(call STAGE_SHARED_RUNTIME,$(RELEASE_LIB_DIR))
 	$(STAGE_STD)
 
 hew-debug: hew-native ## Build: build and stage the debug compiler
@@ -1266,12 +1278,7 @@ assemble: require-host-cargo-target | hew assemble-host-debug libhew-cross-relea
 	@ln -sfn "$(LINK_UP2)$(DEBUG_HEW)"                    "$(BUILD_DIR)/bin/hew-debug$(EXE_SUFFIX)"
 	@# Combined Hew library (runtime + all stdlib packages)
 	@ln -sfn "$(LINK_UP2)$(RELEASE_LIBHEW)"     "$(BUILD_DIR)/lib/$(LIBHEW_NAME)"
-	@# Shared runtime for --link=dynamic, under its versioned name.
-	@for runtime in "$(RELEASE_LIB_DIR)"/libhew.so.* "$(RELEASE_LIB_DIR)"/libhew.*.dylib; do \
-		[ -e "$$runtime" ] || continue; \
-		ln -sfn "$(LINK_UP2)$$runtime" "$(BUILD_DIR)/lib/$$(basename "$$runtime")"; \
-		ln -sfn "$(LINK_UP2)$(RELEASE_DIR)/hew-live-host" "$(BUILD_DIR)/bin/hew-live-host"; \
-	done
+	$(call STAGE_SHARED_RUNTIME,$(RELEASE_LIB_DIR))
 	@# WASM runtime, standard library and WASI libc (symlink if built)
 	@for lib in $(WASI_SDK_FILES); do \
 		if [ -f "$(WASM_DEBUG_DIR)/$$lib" ]; then \
@@ -1395,11 +1402,7 @@ assemble-release: require-host-cargo-target release-host libhew-cross-release-li
 	@# Combined Hew library (runtime + all stdlib packages), from the non-LTO
 	@# release-lib profile — never the fat-LTO target/release archive.
 	@ln -sfn "$(LINK_UP2)$(RELEASE_LIBHEW)"     "$(BUILD_DIR)/lib/$(LIBHEW_NAME)"
-	@# Shared runtime for --link=dynamic, under its versioned name.
-	@for runtime in "$(RELEASE_LIB_DIR)"/libhew.so.* "$(RELEASE_LIB_DIR)"/libhew.*.dylib; do \
-		[ -e "$$runtime" ] || continue; \
-		ln -sfn "$(LINK_UP2)$$runtime" "$(BUILD_DIR)/lib/$$(basename "$$runtime")"; \
-	done
+	$(call STAGE_SHARED_RUNTIME,$(RELEASE_DIR))
 	@for lib in $(WASI_SDK_FILES); do \
 		if [ -f "$(WASM_RELEASE_DIR)/$$lib" ]; then \
 			mkdir -p "$(BUILD_DIR)/lib/wasm32-wasip1"; \

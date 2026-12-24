@@ -7,8 +7,11 @@ use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
+mod edit;
 mod native;
 
+pub(crate) use edit::{add_workspace_member, without_dependency_paths};
+pub use edit::{remove_dependency, set_dependency};
 pub use native::{LinkLib, NativeInputs, NativeLib, NativeOs, RustCrate, SourceLanguage};
 
 // ── Shared manifest schema (single authority in `hew-compile`) ──────────────
@@ -24,7 +27,8 @@ pub const DEFAULT_MAIN: &str = "main.hew";
 #[derive(Debug)]
 pub enum ManifestError {
     Io(std::io::Error),
-    Parse(toml::de::Error),
+    Parse(Box<toml::de::Error>),
+    Edit(Box<toml_edit::TomlError>),
     Serialize(toml::ser::Error),
     /// The manifest declares an edition this build does not support.
     UnsupportedEdition {
@@ -48,6 +52,7 @@ impl fmt::Display for ManifestError {
         match self {
             Self::Io(e) => write!(f, "cannot read manifest: {e}"),
             Self::Parse(e) => write!(f, "invalid manifest: {e}"),
+            Self::Edit(e) => write!(f, "invalid manifest: {e}"),
             Self::Serialize(e) => write!(f, "cannot serialize manifest: {e}"),
             Self::UnsupportedEdition {
                 edition,
@@ -80,6 +85,7 @@ impl std::error::Error for ManifestError {
         match self {
             Self::Io(e) => Some(e),
             Self::Parse(e) => Some(e),
+            Self::Edit(e) => Some(e),
             Self::Serialize(e) => Some(e),
             Self::UnsupportedEdition { .. }
             | Self::InvalidNative(_)
@@ -99,7 +105,13 @@ impl From<std::io::Error> for ManifestError {
 
 impl From<toml::de::Error> for ManifestError {
     fn from(e: toml::de::Error) -> Self {
-        Self::Parse(e)
+        Self::Parse(Box::new(e))
+    }
+}
+
+impl From<toml_edit::TomlError> for ManifestError {
+    fn from(e: toml_edit::TomlError) -> Self {
+        Self::Edit(Box::new(e))
     }
 }
 
@@ -485,69 +497,6 @@ pub fn save_manifest(path: &Path, manifest: &HewManifest) -> Result<(), Manifest
     Ok(())
 }
 
-/// Add or update a dependency in the `hew.toml` at `path`.
-///
-/// Reads the existing manifest, inserts `name = version` into `[dependencies]`,
-/// then writes the manifest back.
-///
-/// # Errors
-///
-/// Returns [`ManifestError`] when the manifest cannot be read, parsed,
-/// serialized, or written.
-pub fn add_dependency(
-    path: &Path,
-    name: &str,
-    version: &str,
-    registry: Option<&str>,
-) -> Result<(), ManifestError> {
-    let mut manifest = parse_manifest(path)?;
-    let dep_spec = match registry {
-        Some(registry) => DepSpec::Table(DepTable {
-            version: version.to_string(),
-            optional: None,
-            features: None,
-            default_features: None,
-            registry: Some(registry.to_string()),
-            path: None,
-        }),
-        None => DepSpec::Version(version.to_string()),
-    };
-    manifest.dependencies.insert(name.to_string(), dep_spec);
-    save_manifest(path, &manifest)
-}
-
-/// Add or update a local path dependency in the `hew.toml` at `path`.
-///
-/// # Errors
-///
-/// Returns [`ManifestError`] when the manifest cannot be read, parsed,
-/// serialized, or written.
-pub fn add_path_dependency(
-    path: &Path,
-    name: &str,
-    version: &str,
-    dependency_path: &Path,
-) -> Result<(), ManifestError> {
-    let mut manifest = parse_manifest(path)?;
-    manifest.dependencies.insert(
-        name.to_string(),
-        DepSpec::Table(DepTable {
-            version: version.to_string(),
-            optional: None,
-            features: None,
-            default_features: None,
-            registry: None,
-            // A manifest is shared between platforms, and all of them read `/`.
-            path: Some(
-                dependency_path
-                    .to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/"),
-            ),
-        }),
-    );
-    save_manifest(path, &manifest)
-}
-
 /// Check a package's `[package] hew` range against the running compiler.
 /// A package without a range supports every compiler.
 ///
@@ -604,33 +553,7 @@ pub fn validate_for_publish(manifest: &HewManifest) -> Vec<&'static str> {
     if manifest.package.authors.as_ref().is_none_or(Vec::is_empty) {
         missing.push("authors");
     }
-    // Path dependencies are not publishable.
-    for (name, spec) in &manifest.dependencies {
-        if matches!(spec, DepSpec::Table(t) if t.path.is_some()) {
-            missing.push("dependencies: path deps not publishable");
-            let _ = name; // used for error context in future
-            break;
-        }
-    }
     missing
-}
-
-/// Remove a dependency from the `hew.toml` at `path`.
-///
-/// Returns `true` if the dependency was present and removed, `false` if it
-/// was not found.
-///
-/// # Errors
-///
-/// Returns [`ManifestError`] when the manifest cannot be read, parsed,
-/// serialized, or written.
-pub fn remove_dependency(path: &Path, name: &str) -> Result<bool, ManifestError> {
-    let mut manifest = parse_manifest(path)?;
-    let removed = manifest.dependencies.remove(name).is_some();
-    if removed {
-        save_manifest(path, &manifest)?;
-    }
-    Ok(removed)
 }
 
 #[cfg(test)]
@@ -769,48 +692,6 @@ mod tests {
     }
 
     #[test]
-    fn add_dependency_to_manifest() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hew.toml");
-        write_default_manifest(&path, "myproject").unwrap();
-        add_dependency(&path, "ecosystem::db::postgres", "1.0", None).unwrap();
-        let m = parse_manifest(&path).unwrap();
-        assert_eq!(
-            m.dependencies["ecosystem::db::postgres"].version_req(),
-            "1.0"
-        );
-    }
-
-    #[test]
-    fn add_dependency_updates_existing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hew.toml");
-        write_default_manifest(&path, "myproject").unwrap();
-        add_dependency(&path, "std::net::http", "1.0", None).unwrap();
-        add_dependency(&path, "std::net::http", "2.0", None).unwrap();
-        let m = parse_manifest(&path).unwrap();
-        assert_eq!(m.dependencies["std::net::http"].version_req(), "2.0");
-        assert_eq!(m.dependencies.len(), 1);
-    }
-
-    #[test]
-    fn add_dependency_persists_named_registry() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hew.toml");
-        write_default_manifest(&path, "myproject").unwrap();
-        add_dependency(&path, "corp::auth", "1.0", Some("internal")).unwrap();
-
-        let manifest = parse_manifest(&path).unwrap();
-        match &manifest.dependencies["corp::auth"] {
-            DepSpec::Table(table) => {
-                assert_eq!(table.version, "1.0");
-                assert_eq!(table.registry.as_deref(), Some("internal"));
-            }
-            DepSpec::Version(_) => panic!("expected table dependency"),
-        }
-    }
-
-    #[test]
     fn path_dependency_defaults_to_any_version() {
         let file = write_temp(concat!(
             "[package]\n",
@@ -826,23 +707,6 @@ mod tests {
         };
         assert_eq!(dependency.version, "*");
         assert_eq!(dependency.path.as_deref(), Some("../local"));
-    }
-
-    #[test]
-    fn add_path_dependency_persists_local_source() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hew.toml");
-        write_default_manifest(&path, "myproject").unwrap();
-
-        add_path_dependency(&path, "local", "*", Path::new("../local")).unwrap();
-
-        let manifest = parse_manifest(&path).unwrap();
-        let DepSpec::Table(dependency) = &manifest.dependencies["local"] else {
-            panic!("expected path dependency table");
-        };
-        assert_eq!(dependency.version, "*");
-        assert_eq!(dependency.path.as_deref(), Some("../local"));
-        assert!(dependency.registry.is_none());
     }
 
     #[test]
@@ -1301,49 +1165,6 @@ mod tests {
         assert!(missing.contains(&"description"));
         assert!(missing.contains(&"license"));
         assert!(missing.contains(&"authors"));
-    }
-
-    #[test]
-    fn validate_publish_rejects_path_deps() {
-        let mut deps = BTreeMap::new();
-        deps.insert(
-            "local::dep".to_string(),
-            DepSpec::Table(DepTable {
-                version: "^1.0".to_string(),
-                optional: None,
-                features: None,
-                default_features: None,
-                registry: None,
-                path: Some("../local".to_string()),
-            }),
-        );
-        let m = HewManifest {
-            package: Package {
-                name: "pathdep".to_string(),
-                version: "1.0.0".to_string(),
-                description: Some("Has path dep".to_string()),
-                authors: Some(vec!["Alice".to_string()]),
-                license: Some("MIT".to_string()),
-                keywords: None,
-                categories: None,
-                homepage: None,
-                repository: None,
-                documentation: None,
-                readme: None,
-                exclude: None,
-                include: None,
-                edition: default_edition(),
-                hew: None,
-                main: None,
-            },
-            dependencies: deps,
-            dev_dependencies: BTreeMap::new(),
-            features: BTreeMap::new(),
-            native: None,
-            generate: Vec::new(),
-        };
-        let missing = validate_for_publish(&m);
-        assert!(!missing.is_empty());
     }
 
     fn pkg_validate_manifest_text(text: &str) -> Result<(), String> {

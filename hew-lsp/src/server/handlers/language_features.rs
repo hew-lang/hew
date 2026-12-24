@@ -16,6 +16,7 @@ use tower_lsp_server::ls_types::{
 };
 use tracing::warn;
 
+use super::super::uri::FileUriExt as _;
 use super::super::{
     analysis_tokens_to_lsp, build_document_links, internal_error, non_empty, offset_range_to_lsp,
     offset_to_line_col, position_to_offset, symbol_info_to_doc_symbol, to_lsp_completion,
@@ -219,6 +220,9 @@ pub(crate) fn completion(
     let items = match server.documents.get(uri) {
         Some(doc) => {
             let offset = position_to_offset(&doc.source, &doc.line_offsets, position);
+            if let Some(items) = import_completions(server, uri, &doc.source, offset) {
+                return CompletionResponse::Array(items);
+            }
             let analysis_items = hew_analysis::completions::complete(
                 &doc.source,
                 &doc.parse_result,
@@ -232,6 +236,46 @@ pub(crate) fn completion(
         None => vec![],
     };
     CompletionResponse::Array(items)
+}
+
+/// The modules that can continue the import path being typed at `offset`.
+fn import_completions(
+    server: &HewLanguageServer,
+    uri: &Url,
+    source: &str,
+    offset: usize,
+) -> Option<Vec<CompletionItem>> {
+    let line = source[..offset].rsplit('\n').next()?.trim_start();
+    let typed = line
+        .strip_prefix("pub ")
+        .unwrap_or(line)
+        .trim_start()
+        .strip_prefix("import ")?
+        .trim_start();
+    if !typed
+        .chars()
+        .all(|character| character.is_alphanumeric() || matches!(character, '_' | '.'))
+    {
+        return None;
+    }
+    let prefix = typed
+        .rsplit_once('.')
+        .map_or_else(Vec::new, |(prefix, _)| prefix.split('.').collect());
+    let importer = uri.to_checked_file_path()?;
+    let options = hew_compile::FrontendOptions {
+        pkg_path: server.extra_pkg_paths.first().cloned(),
+        ..hew_compile::FrontendOptions::default()
+    };
+    Some(
+        hew_compile::importable_segments(&importer, &prefix, &options)
+            .into_iter()
+            .map(|label| CompletionItem {
+                label,
+                kind: Some(CompletionItemKind::MODULE),
+                ..CompletionItem::default()
+            })
+            .collect(),
+    )
 }
 
 pub(super) fn append_concurrency_snippets(

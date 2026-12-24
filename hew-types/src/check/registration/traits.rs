@@ -1123,7 +1123,7 @@ impl Checker {
                 stmts: vec![],
                 trailing_expr: None,
             },
-            doc_comment: None,
+            doc_comment: method.doc_comment.clone(),
             decl_span: span.clone(),
             fn_span: method.span.clone(),
             intrinsic: None,

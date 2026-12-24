@@ -196,11 +196,8 @@ fn assert_init_lib_path_dependency_first_run(package: &str, root_source: &str) {
     assert!(stdout.contains("hew.toml"), "{stdout}");
     assert!(stdout.contains(root_source), "{stdout}");
     let next_step = stdout.lines().last().expect("init suggests a next step");
-    assert!(next_step.contains(&format!("`{package}`")), "{stdout}");
-    assert!(
-        next_step.contains(&format!("`hew check {root_source}`")),
-        "{stdout}"
-    );
+    assert!(next_step.contains(&format!("`cd {package}`")), "{stdout}");
+    assert!(next_step.contains("`hew test`"), "{stdout}");
     assert_eq!(stderr, "");
 
     let library = workspace.path().join(package);

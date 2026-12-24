@@ -16,6 +16,7 @@ clap.workspace = true
 cargo-config2 = "0.1.45"
 semver = "1"
 toml.workspace = true
+toml_edit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

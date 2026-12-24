@@ -328,13 +328,15 @@ fn wire_check_compares_service_operations_and_generic_binders() {
     }
 }
 
+const UNREACHABLE_REGISTRY: &str = "http://127.0.0.1:9";
+
 fn contract_command(home: &Path, dir: &Path, args: &[&str]) -> Output {
     let mut cmd = support::hew_command();
     cmd.current_dir(dir)
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("HEW_HOME", home)
-        .env("HEW_REGISTRY", "http://127.0.0.1:9")
+        .env("HEW_REGISTRY", UNREACHABLE_REGISTRY)
         .args(args);
     support::run_bounded_command(cmd, "service package handoff")
 }
@@ -392,7 +394,7 @@ actor Private: Store {
 
     let registry = hew_pkg::registry::Registry::with_root(home.join("packages"));
     let cached = registry.package_dir_for(
-        &hew_pkg::config::default_registry_identity(),
+        &hew_pkg::config::registry_identity(UNREACHABLE_REGISTRY),
         "store",
         "0.1.0",
     );

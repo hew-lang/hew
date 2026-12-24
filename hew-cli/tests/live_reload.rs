@@ -569,6 +569,45 @@ fn main() {
 }
 
 #[test]
+fn a_file_written_in_place_applies() {
+    let mut live = Live::start(&[("app.hew", COUNTER)], &[]);
+    live.wait("first ");
+    let source = COUNTER.replace("\"first\"", "\"second\"");
+    std::fs::write(live.path("app.hew"), source).expect("save edit");
+    live.wait("second ");
+}
+
+#[test]
+fn a_save_beside_new_files_applies() {
+    let mut live = Live::start(&[("app.hew", COUNTER)], &[]);
+    live.wait("first ");
+    for name in ["a.txt", "b.txt", "z.txt"] {
+        std::fs::write(live.path(name), "notes").expect("write notes");
+    }
+    std::fs::create_dir(live.path("aside")).expect("create directory");
+    live.edit("app.hew", "\"first\"", "\"second\"");
+    live.wait("second ");
+}
+
+#[test]
+fn a_missing_module_applies_once_it_is_there() {
+    let mut live = Live::start(
+        &[(
+            "app.hew",
+            "import text;\n\nfn main() {\n    println(text.word());\n}\n",
+        )],
+        &[],
+    );
+    live.wait("hew live: waiting for a change that compiles");
+    std::fs::write(
+        live.path("text.hew"),
+        "pub fn word() -> string {\n    \"found\"\n}\n",
+    )
+    .expect("write module");
+    live.wait("found");
+}
+
+#[test]
 fn a_report_request_leaves_the_program_taking_changes() {
     let mut live = Live::start(&[("app.hew", COUNTER)], &[]);
     live.wait("first ");

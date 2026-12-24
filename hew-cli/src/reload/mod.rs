@@ -11,6 +11,8 @@ mod change;
 mod outline;
 #[cfg(unix)]
 mod program;
+#[cfg(unix)]
+mod saves;
 
 use std::path::PathBuf;
 

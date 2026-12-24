@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 
 use hew_cabi::reload::RELOAD_CONTROL_ENV;
 use hew_codegen_rs::physical::{metadata_schemas, reload_slots, ExecutableOptions, ReloadPlan};
-use notify::{RecursiveMode, Watcher};
+use notify::event::{CreateKind, ModifyKind};
+use notify::{EventKind, RecursiveMode, Watcher};
 
 use super::change::{Change, History, Replacement, Version};
 use super::outline::Outline;
+use super::saves::Saves;
 use super::LiveArgs;
 use crate::failure::{self, Failure, Kind};
 use crate::process::{LiveChild, ProgramEnd};
@@ -69,11 +71,11 @@ struct Compiler {
     generators: BTreeSet<PathBuf>,
     /// Files a generator may read without its manifest saying so.
     undeclared: BTreeSet<PathBuf>,
-    /// Every file the last compile read or looked for, and what the native
-    /// code of the program was built from.
+    /// Every file the last compile read or looked for.
     files: BTreeSet<PathBuf>,
-    /// When the last compile began to read them.
-    read_at: std::time::SystemTime,
+    /// What the native code of the running program was built from.
+    native: BTreeSet<PathBuf>,
+    saves: Saves,
 }
 
 /// The native code linked into the program, which a patch cannot replace.
@@ -156,8 +158,9 @@ impl Compiler {
         common: &crate::args::CommonBuildArgs,
         history: Option<&History>,
     ) -> Result<Lowered, DiagChannel> {
+        let known = [&self.files, &self.native, &self.undeclared];
+        self.saves.begin(known.into_iter().flatten());
         let before = std::mem::take(&mut self.files);
-        self.read_at = std::time::SystemTime::now();
         if let Some(package) = &self.package {
             let (prepared, generators) = crate::generate::refresh(package);
             self.generators = generators;
@@ -202,6 +205,9 @@ impl Compiler {
                     .collect();
             },
         );
+        for (path, _) in read.iter().filter(|(_, digest)| digest.is_some()) {
+            self.saves.found(path);
+        }
         self.files.extend(read.keys().cloned());
         if lowered.is_err() {
             // The compile may have stopped before it came to a file that is
@@ -395,13 +401,8 @@ struct Session<'a> {
     /// Whether the sources on disk are ahead of the program.
     behind: bool,
     events: mpsc::Receiver<notify::Event>,
-    watcher: notify::RecommendedWatcher,
-    watched: BTreeSet<PathBuf>,
-    /// The package directory, when everything below it is watched.
-    watched_tree: Option<PathBuf>,
-    /// Whether a file changed after a compile read it and before its directory
-    /// was watched.
-    missed: bool,
+    /// Reports the files that appear anywhere in the package.
+    _watcher: notify::RecommendedWatcher,
     /// The undeclared generator files that changed since the last compile.
     suspects: BTreeSet<PathBuf>,
     /// How many of their latest changes in a row made no difference. The
@@ -438,16 +439,21 @@ impl<'a> Session<'a> {
             None
         };
         let (sender, events) = mpsc::channel();
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            if let Ok(event) = event {
-                let _ = sender.send(event);
-            }
-        })
-        .map_err(|error| Failure::new(Kind::File, format!("cannot watch files: {error}")))?;
+        let mut watcher =
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                if let Ok(event) = event {
+                    let _ = sender.send(event);
+                }
+            })
+            .map_err(|error| Failure::new(Kind::File, format!("cannot watch files: {error}")))?;
         let (typed, keys) = mpsc::channel();
         std::thread::spawn(move || read_keys(&typed));
         let package = crate::generate::package_root(Some(&input))
             .map_err(|error| Failure::new(Kind::File, error))?;
+        if let Some(package) = &package {
+            // Without it, a file is still noticed beside those already there.
+            let _ = watcher.watch(package, RecursiveMode::Recursive);
+        }
         let files = BTreeSet::from([watched_path(&input)]);
         Ok(Self {
             args,
@@ -461,7 +467,8 @@ impl<'a> Session<'a> {
                 generators: BTreeSet::new(),
                 undeclared: BTreeSet::new(),
                 files,
-                read_at: std::time::SystemTime::now(),
+                native: BTreeSet::new(),
+                saves: Saves::new(),
             },
             directory,
             sockets,
@@ -469,10 +476,7 @@ impl<'a> Session<'a> {
             running: None,
             behind: false,
             events,
-            watcher,
-            watched: BTreeSet::new(),
-            watched_tree: None,
-            missed: false,
+            _watcher: watcher,
             suspects: BTreeSet::new(),
             idle: BTreeMap::new(),
             keys,
@@ -481,7 +485,6 @@ impl<'a> Session<'a> {
     }
 
     fn run(&mut self) -> Result<ProgramEnd, Failure> {
-        self.watch();
         self.start()?;
         let mut changed: Option<Instant> = None;
         loop {
@@ -506,16 +509,24 @@ impl<'a> Session<'a> {
                     changed = None;
                 }
             }
-            match self.events.recv_timeout(SETTLE) {
-                Ok(event) if self.is_change(&event) => {
-                    changed = Some(Instant::now());
+            let mut candidates = match self.events.recv_timeout(SETTLE) {
+                Ok(event)
+                    if matches!(
+                        event.kind,
+                        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
+                    ) =>
+                {
+                    event.paths
                 }
-                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(Failure::new(Kind::File, "the file watcher stopped"));
                 }
-            }
-            if std::mem::take(&mut self.missed) {
+            };
+            let compiler = &mut self.compiler;
+            let known = [&compiler.files, &compiler.native, &compiler.undeclared];
+            candidates.extend(compiler.saves.appeared(known.into_iter().flatten()));
+            if self.is_saved() | self.is_input(candidates) {
                 changed = Some(Instant::now());
             }
             // Other files in the directory may change without a pause.
@@ -530,103 +541,40 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Whether `event` is about something the program is built from.
-    fn is_change(&mut self, event: &notify::Event) -> bool {
-        use notify::EventKind::{Create, Modify, Remove};
-        if !matches!(event.kind, Create(_) | Modify(_) | Remove(_)) {
+    /// Whether a file the program is built from was saved, added or removed.
+    fn is_saved(&mut self) -> bool {
+        let compiler = &mut self.compiler;
+        let known = [&compiler.files, &compiler.native, &compiler.undeclared];
+        let mut saved = false;
+        for path in compiler.saves.changed(known.into_iter().flatten()) {
+            if compiler.files.contains(&path) || compiler.native.contains(&path) {
+                saved = true;
+            } else if self.idle.get(&path).is_none_or(|idle| *idle < IDLE_CHANGES) {
+                self.suspects.insert(path);
+                saved = true;
+            }
+        }
+        saved
+    }
+
+    /// Whether the program may be built from one of `candidates`, which
+    /// appeared since the last compile.
+    fn is_input(&self, mut candidates: Vec<PathBuf>) -> bool {
+        let compiler = &self.compiler;
+        let known = [&compiler.files, &compiler.native, &compiler.undeclared];
+        candidates.retain(|path| !known.iter().any(|known| known.contains(path)));
+        if candidates.is_empty() {
             return false;
         }
-        // A directory that is gone takes its watch with it.
-        self.watched
-            .retain(|directory| directory.is_dir() && !event.paths.contains(directory));
-        let undeclared: Vec<_> = event
-            .paths
-            .iter()
-            .filter(|path| self.is_suspect(path))
-            .cloned()
-            .collect();
-        self.suspects.extend(undeclared.iter().cloned());
-        let roots: Vec<_> = self.watched_tree.iter().cloned().collect();
-        crate::watch::relevant_change(event, &roots, false).is_some()
-            || !undeclared.is_empty()
-            || event.paths.iter().any(|path| {
-                self.compiler
-                    .files
-                    .iter()
-                    .any(|file| file == path || (path.is_dir() && file.starts_with(path)))
-            })
-            || (!self.compiler.generators.is_empty()
-                && matches!(
-                    event.kind,
-                    Create(_) | Modify(notify::event::ModifyKind::Name(_))
-                )
-                && {
-                    let inputs = crate::generate::inputs(&self.compiler.generators);
-                    event.paths.iter().any(|path| {
-                        inputs.declared.contains(path)
-                            || (inputs.undeclared.contains(path)
-                                && !self.compiler.undeclared.contains(path))
-                    })
-                })
-    }
-
-    /// Whether a change to `path`, which a generator may read without its
-    /// manifest saying so, is worth a compile.
-    fn is_suspect(&self, path: &Path) -> bool {
-        self.compiler.undeclared.contains(path)
-            && self.idle.get(path).is_none_or(|idle| *idle < IDLE_CHANGES)
-    }
-
-    /// Watch the package, where a missing module may appear, and the directory
-    /// of every file outside it that the program is built from.
-    fn watch(&mut self) {
-        if let (Some(package), None) = (&self.compiler.package, &self.watched_tree) {
-            // A tree too large to watch leaves the directories below.
-            if self
-                .watcher
-                .watch(package, RecursiveMode::Recursive)
-                .is_ok()
-            {
-                self.watched_tree = Some(package.clone());
-            }
-        }
-        let native = self
-            .running
-            .iter()
-            .flat_map(|running| &running.native.files);
-        let files: Vec<_> = native.map(|(path, _)| path.clone()).collect();
-        self.compiler.files.extend(files);
-        // A directory that does not exist yet appears in one that does.
-        let directories: BTreeSet<_> = self
-            .compiler
-            .files
-            .iter()
-            .chain(&self.compiler.undeclared)
-            .filter_map(|file| file.ancestors().skip(1).find(|path| path.is_dir()))
-            .collect();
-        for directory in directories {
-            if self.watched.contains(directory)
-                || self
-                    .watched_tree
-                    .as_ref()
-                    .is_some_and(|tree| directory.starts_with(tree))
-            {
-                continue;
-            }
-            if let Err(error) = self.watcher.watch(directory, RecursiveMode::NonRecursive) {
-                say(&format!(
-                    "cannot watch {}: {error}. Save a file elsewhere to apply an edit there.",
-                    directory.display()
-                ));
-            }
-            self.watched.insert(directory.to_path_buf());
-            self.missed |= self.compiler.files.iter().any(|file| {
-                file.starts_with(directory)
-                    && file
-                        .metadata()
-                        .and_then(|file| file.modified())
-                        .is_ok_and(|modified| modified >= self.compiler.read_at)
-            });
+        let mut event = notify::Event::new(EventKind::Create(CreateKind::Any));
+        event.paths = candidates;
+        let roots: Vec<_> = self.compiler.package.iter().cloned().collect();
+        crate::watch::relevant_change(&event, &roots, false).is_some() || {
+            let inputs = crate::generate::inputs(&self.compiler.generators);
+            event
+                .paths
+                .iter()
+                .any(|path| inputs.declared.contains(path) || inputs.undeclared.contains(path))
         }
     }
 
@@ -637,7 +585,6 @@ impl<'a> Session<'a> {
         self.suspects.clear();
         let building = self.building();
         let lowered = self.compiler.lower(&self.args.common, None);
-        self.watch();
         let directory = self.build_directory()?;
         let executable = directory.join(crate::run_temp::program_stem(&self.compiler.input));
         let built =
@@ -661,7 +608,6 @@ impl<'a> Session<'a> {
             } else {
                 say("waiting for a change that compiles.");
             }
-            self.watch();
             return Ok(());
         };
         self.running = None;
@@ -693,13 +639,13 @@ impl<'a> Session<'a> {
         let control = accept(&listener, &mut child)?;
         let _ = std::fs::remove_file(&socket);
         self.behind = false;
+        self.compiler.native = native.files.keys().cloned().collect();
         self.running = Some(Running {
             child,
             control,
             history: History::started(version),
             native,
         });
-        self.watch();
         Ok(())
     }
 
@@ -743,7 +689,6 @@ impl<'a> Session<'a> {
         let Ok(lowered) = lowered else {
             self.behind = true;
             say("not applied. The program keeps running its last version.");
-            self.watch();
             return Ok(());
         };
         let change = if running.native.changed(&lowered.inputs) {
@@ -788,7 +733,6 @@ impl<'a> Session<'a> {
                 return self.apply(lowered, &replacement, &directory.join("change"), started);
             }
         }
-        self.watch();
         Ok(())
     }
 
@@ -862,7 +806,6 @@ impl<'a> Session<'a> {
                 ));
             }
         }
-        self.watch();
         Ok(())
     }
 

@@ -312,6 +312,14 @@ impl Checker {
     /// and the signature whose body is being checked.
     pub(in crate::check) fn active_bounds_of(&self, param: crate::TypeParamId) -> Vec<TraitRef> {
         let mut found: Vec<TraitRef> = Vec::new();
+        // A trait's `Self` satisfies the trait at its own parameters.
+        if param.is_receiver() {
+            found.extend(
+                param
+                    .declaration_owner()
+                    .map(|trait_id| self.trait_self_application(trait_id)),
+            );
+        }
         let frames = self.current_type_param_bounds.iter();
         let signature = self.checking_signature().map(|sig| &sig.bounds);
         // The binder's own declaration: a function's signature, or a type

@@ -100,9 +100,9 @@ impl LowerCtx<'_> {
         };
         let mut resolved = Vec::with_capacity(arguments.len());
         for argument in &arguments {
-            match ResolvedTy::from_ty(argument) {
+            match self.checked_fact_type(argument) {
                 Ok(argument) => {
-                    resolved.push(self.restore_type_declaration_facts(argument));
+                    resolved.push(argument);
                 }
                 Err(error) => {
                     self.diagnostics.push(HirDiagnostic::new(
@@ -130,18 +130,13 @@ impl LowerCtx<'_> {
         ret_ty: ResolvedTy,
         span: &Span,
     ) -> HirExprKind {
-        let self_ty = match &self.current_impl_self_ty {
-            Some(impl_self) if call.self_param.is_receiver() => impl_self.clone(),
-            _ => ResolvedTy::param(call.self_param),
-        };
-        let binder = HashMap::from([(call.self_param, self_ty.clone())]);
+        let self_ty = self
+            .bind_default_type(&ResolvedTy::param(call.self_param))
+            .into_owned();
         let mut trait_args = Vec::with_capacity(call.trait_args.len());
         for arg in &call.trait_args {
-            match ResolvedTy::from_ty(arg) {
-                Ok(arg) => trait_args.push(substitute_ty(
-                    &self.restore_type_declaration_facts(arg),
-                    &binder,
-                )),
+            match self.checked_fact_type(arg) {
+                Ok(arg) => trait_args.push(arg),
                 Err(error) => {
                     self.diagnostics.push(HirDiagnostic::new(
                         HirDiagnosticKind::CheckerBoundaryViolation {
@@ -919,7 +914,7 @@ impl LowerCtx<'_> {
                     let dispatch_ty = self
                         .interpolation_display_types
                         .get(&self.mk_key(expr_span))
-                        .and_then(|ty| ResolvedTy::from_ty(ty).ok());
+                        .and_then(|ty| self.checked_fact_type(ty).ok());
                     let segment = if let Some(dispatch_ty) = dispatch_ty {
                         if segments.is_empty() {
                             HirInterpolationSegment::Append {

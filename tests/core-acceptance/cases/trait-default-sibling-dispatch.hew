@@ -1,0 +1,129 @@
+// A trait default reaches its sibling methods through the trait, so the
+// receiver's own implementation runs whatever the receiver's type arguments.
+trait Run {
+    fn run(self) -> string;
+    fn both(self) -> string {
+        self.run() + self.run()
+    }
+    fn nested(self) -> string {
+        self.both() + "."
+    }
+    fn echo<U>(self, u: U) -> U;
+    fn answer(self) -> i64 {
+        self.echo(41) + 1
+    }
+    fn through(self) -> string {
+        shown(self)
+    }
+}
+
+fn shown<X: Run>(x: X) -> string {
+    x.run()
+}
+
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Display> Run for Wrap<T> {
+    fn run(self) -> string {
+        f"<{self.v}>"
+    }
+    fn echo<U>(self, u: U) -> U {
+        u
+    }
+}
+
+type Only<T> {
+    v: T;
+}
+
+impl Run for Only<i64> {
+    fn run(self) -> string {
+        f"i{self.v}"
+    }
+    fn echo<U>(self, u: U) -> U {
+        u
+    }
+}
+
+impl Run for Only<string> {
+    fn run(self) -> string {
+        f"s{self.v}"
+    }
+    fn echo<U>(self, u: U) -> U {
+        u
+    }
+}
+
+trait Again: Run {
+    fn again(self) -> string {
+        self.nested() + self.run()
+    }
+}
+
+impl<T: Display> Again for Wrap<T> {}
+
+trait Bump {
+    fn bump(var self);
+    fn twice(var self) {
+        self.bump();
+        self.bump();
+    }
+}
+
+type Tally<T> {
+    label: T;
+    n: i64;
+}
+
+impl<T> Bump for Tally<T> {
+    fn bump(var self) {
+        self.n = self.n + 1;
+    }
+}
+
+// Two traits may give one type a method of the same name.
+trait Left {
+    fn side(self) -> string;
+    fn left(self) -> string {
+        self.side()
+    }
+}
+
+trait Right {
+    fn side(self) -> string;
+    fn right(self) -> string {
+        self.side()
+    }
+}
+
+type Both {
+}
+
+impl Left for Both {
+    fn side(self) -> string {
+        "left"
+    }
+}
+
+impl Right for Both {
+    fn side(self) -> string {
+        "right"
+    }
+}
+
+fn main() {
+    println(Wrap { v: 1 }.both());
+    println(Wrap { v: "w" }.nested());
+    println(Wrap { v: true }.answer());
+    println(Wrap { v: 2 }.through());
+    println(Wrap { v: 3 }.again());
+    println(Only { v: 4 }.both());
+    println(Only { v: "x" }.both());
+    var tally = Tally { label: "t", n: 1 };
+    tally.twice();
+    println(tally.n);
+    println(Both {}.left());
+    println(Both {}.right());
+}

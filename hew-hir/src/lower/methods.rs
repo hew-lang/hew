@@ -47,7 +47,7 @@ impl LowerCtx<'_> {
                 ActorMethodKind::Ask { method: handler, .. } | ActorMethodKind::Message { method: handler, .. }
                     if self.is_lambda_actor_method(*handler))
         {
-            match self.method_call_rewrites.get(&key).cloned() {
+            match self.checked_method_rewrite(&key) {
                 Some(MethodCallRewrite::RecordFnFieldCall { field_ty }) => self.make_expr(
                     HirExprKind::FieldAccess {
                         object: Box::new(lowered_receiver),
@@ -153,7 +153,7 @@ impl LowerCtx<'_> {
                         ResolvedTy::Unit,
                     );
                 };
-                match ResolvedTy::from_ty(&reply_ty) {
+                match self.checked_fact_type(&reply_ty) {
                     Ok(reply_ty) => (
                         HirExprKind::ActorAsk {
                             receiver: Box::new(lowered_receiver),
@@ -184,7 +184,7 @@ impl LowerCtx<'_> {
                 }
             }
             ActorMethodKind::StreamProducer(handler, elem_ty) => {
-                match ResolvedTy::from_ty(&elem_ty) {
+                match self.checked_fact_type(&elem_ty) {
                     Ok(elem_ty) => {
                         let stream_ty = ResolvedTy::named_builtin(
                             hew_types::BuiltinType::Stream,
@@ -561,7 +561,7 @@ impl LowerCtx<'_> {
         }
         // Carrier copies use the checked copy recipe. Only calls through
         // a slot require an entry in the dynamic dispatch table.
-        let rewrite = self.method_call_rewrites.get(&key).cloned();
+        let rewrite = self.checked_method_rewrite(&key);
         if let Some(receiver_ty) = self.checked_expr_type(&self.mk_key(&receiver.1)) {
             let carrier_copy = receiver_ty.is_shared_trait_object()
                 && matches!(rewrite, Some(MethodCallRewrite::RecordCloneInplace { .. }));
@@ -971,121 +971,10 @@ impl LowerCtx<'_> {
                     );
                 };
 
-                // In a trait default body lowered for a concrete impl, the
-                // checker recorded `self.sibling()` as static dispatch on
-                // `Self`, which has no substitution in a concrete function.
-                // The receiver type is known here, so emit a direct call.
-                let trait_method_leaf = match &target {
-                    CallTarget::StaticTraitMethod { method, .. } => {
-                        Some(self.defs.name(*method).to_string())
-                    }
-                    _ => None,
-                };
-                if let (true, Some(method_leaf)) =
-                    (receiver_type_param.is_receiver(), trait_method_leaf)
-                {
-                    if let Some(self_ty) = self.current_impl_self_ty.clone() {
-                        if let Some(self_type) = self_ty.impl_receiver_instance() {
-                            let c_symbol = crate::node::HirImplBlock::method_symbol(
-                                self_type.head.receiver_path(&self.defs),
-                                &method_leaf,
-                            );
-                            let concrete_target = self.registered_symbol_target(&c_symbol);
-                            if !self.ensure_executable_target(&concrete_target, &c_symbol, &span) {
-                                return (
-                                    HirExprKind::Unsupported(format!(
-                                        "trait default call `{c_symbol}` has no concrete target"
-                                    )),
-                                    ret_ty,
-                                );
-                            }
-                            // The emitted symbol can differ from the identity
-                            // path (`impl Tagged for json.Value`), so project
-                            // it from the declaration.
-                            let c_symbol = match &concrete_target {
-                                CallTarget::ImplMethod(declaration) => {
-                                    let Some(symbol) =
-                                        self.registered_impl_method_symbol(*declaration)
-                                    else {
-                                        self.diagnostics.push(HirDiagnostic::new(
-                                            HirDiagnosticKind::CallableUnsupportedInMir {
-                                                name: self.defs.path(*declaration).to_string(),
-                                            },
-                                            span.clone(),
-                                            "checker selected an implementation declaration whose                                              HIR body was not registered; a trait default body                                              cannot dispatch to it",
-                                        ));
-                                        return (
-                                            HirExprKind::Unsupported(
-                                                "trait default call has no registered HIR body"
-                                                    .to_string(),
-                                            ),
-                                            ret_ty,
-                                        );
-                                    };
-                                    symbol
-                                }
-                                _ => c_symbol,
-                            };
-
-                            if matches!(concrete_target, CallTarget::ImplMethod(_)) {
-                                self.record_call_type_args(&span, site);
-                            }
-                            if requires_mutable_receiver {
-                                return self.lower_mutable_method(
-                                    receiver,
-                                    args,
-                                    &span,
-                                    ret_ty,
-                                    hew_types::ReceiverUpdate::Replace,
-                                    (concrete_target, HirVarSelfMethodTarget::Direct),
-                                );
-                            }
-                            let receiver_intent =
-                                self.method_receiver_intent(&key, consumes_receiver);
-                            let lowered_receiver = self.lower_expr(receiver, receiver_intent);
-                            let method_args = self.lower_call_args(args, &span);
-                            let evaluation_order = method_args.order_after_receiver();
-                            let mut lowered_args = vec![lowered_receiver];
-                            lowered_args.extend(method_args.args);
-                            let callee_ty = ResolvedTy::Function {
-                                capabilities: hew_types::CallableCapabilities::FUNCTION_ITEM,
-                                params: Vec::new(),
-                                ret: Box::new(ret_ty.clone()),
-                            };
-                            let resolved_ref = self
-                                .fn_registry
-                                .get(&c_symbol)
-                                .map_or(ResolvedRef::Unresolved, |entry| {
-                                    ResolvedRef::Item(entry.id)
-                                });
-                            let callee = HirExpr {
-                                node: self.ids.node(),
-                                site: self.ids.site(),
-                                ty: callee_ty,
-                                intent: IntentKind::Read,
-                                kind: HirExprKind::BindingRef {
-                                    name: c_symbol,
-                                    resolved: resolved_ref,
-                                },
-                                span: span.clone(),
-                            };
-                            return (
-                                HirExprKind::Call {
-                                    target: concrete_target,
-                                    callee: Box::new(callee),
-                                    args: lowered_args,
-                                    evaluation_order,
-                                },
-                                ret_ty,
-                            );
-                        }
-                    }
-                }
-
                 self.record_call_type_args(&span, site);
                 let Ok(trait_args) = trait_args
                     .iter()
-                    .map(ResolvedTy::from_ty)
+                    .map(|argument| self.checked_fact_type(argument))
                     .collect::<Result<Vec<_>, _>>()
                 else {
                     self.diagnostics.push(HirDiagnostic::new(

@@ -35,9 +35,9 @@
   same report for hover details and opt-in cost inlay hints.
 - `std.observe` exposes the hot-tier collection counters
   `collection.retains_total`, `collection.copied_elements_total`,
-  `collection.copied_bytes_total` and `collection.traversed_slots_total`, and
-  a deterministic `N` versus `4N` end-to-end suite checks the normative
-  cost-model guarantees.
+  `collection.copied_bytes_total` and `collection.traversed_slots_total`, the
+  string counter `string.retains_total`, and a deterministic `N` versus `4N`
+  end-to-end suite checks the normative cost-model guarantees.
 - `/api/actors` reports each actor's `activity`: the handler its turn runs,
   what a waiting turn waits on and for which actors, how long a sleep has
   left, and how long the turn has taken.
@@ -58,8 +58,14 @@
 
 ### Fixed
 
+- A `match` in generic code moves an owned payload out of a local at its last
+  use, as it does in other code. It used to copy the payload.
+  Encoding dynamic JSON makes about half as many allocations as before.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
+- Renaming a method, field, type or enum in the editor no longer changes only
+  some of its uses. A rename that would leave one behind is refused, with the
+  file and line.
 - `/api/actors` gives the state of an actor that waits inside a handler as
   `suspended`; it said `running` for a sleep or a call in progress.
 - A call to a local actor from `main` or a task stays within the budget of
@@ -85,6 +91,11 @@
   supervisor clause (`supervisor App() { }`) is kept, and a `///` comment
   inside a function body no longer moves past an operator, method call or
   list item.
+- A trait default that calls a sibling method works on a generic or
+  specialized receiver. Defaults can use the trait's own type parameters,
+  and `Self.Item` in signatures, annotations and bodies when the impl's
+  associated type does not itself project a type parameter, as
+  `type Item = W.Item` does.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A completion call to a local actor makes at most 2 heap allocations end
@@ -132,6 +143,9 @@
 
 ### Changed (breaking)
 
+- A call inside a trait's default method runs that trait's own method. It
+  previously ran a same-named method from another trait the type implements,
+  or the type's inherent method of that name.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could
@@ -339,7 +353,7 @@
   matches and struct literals for new variants across `TypeErrorKind`,
   `SupervisorErrorKind`, `ParseErrorKind`, `ActorDecl`, `ChildClause`,
   `ActorDeliveryCall`, `SendPolicy`, `BuiltinType`, SIR/MIR enums and
-  `HotCounterSnapshot`'s nine new fields. See
+  `HotCounterSnapshot`'s ten new fields. See
   [the migration guide](BREAKING.md#unreleased).
 - A plain `fn(...)` parameter is transparent: a call waits only when the
   callback passed to it waits, so one higher-order function serves waiting

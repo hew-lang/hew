@@ -98,19 +98,19 @@ prove-linear-cleanup: ## Prove: kernel-check exactly-once finalization of linear
 
 prove-linear-conformance: hew-native sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Prove: run each linear cleanup rule as a program on native O0/O2 and the sandbox VM
 	npm --prefix hew-sandbox-vm run build
-	python3 proofs/linear_cleanup/run.py --hew "$(abspath $(DEBUG_HEW))"
+	python3 proofs/linear_cleanup/run.py --hew "$(call _abspath,$(DEBUG_HEW))"
 
 prove-pipeline: hew-native wasm-runtime ## Prove: check compiled timer, mailbox, restart and cleanup histories
 	@status=0; \
 	python3 proofs/runtime_protocols/run.py pipeline || status=1; \
-	cargo run --manifest-path proofs/runtime_protocols/Cargo.toml --locked --features pipeline --bin pipeline -- "$(abspath $(DEBUG_HEW))" || status=1; \
+	cargo run --manifest-path proofs/runtime_protocols/Cargo.toml --locked --features pipeline --bin pipeline -- "$(call _abspath,$(DEBUG_HEW))" || status=1; \
 	exit $$status
 
 prove-machines: ## Prove: validate machine charts, dispatch, reaction progress and commit structure (Z3)
 	HEW_MACHINE_MUTATIONS=1 HEW_MACHINE_PROOF_DIR="$(CURDIR)/proofs/target/machines" cargo run --locked -p hew-types --example verify_machines --features verify-machines
 
 prove-machine-codegen: hew-native wasm-runtime ## Prove: compare actual machine outcomes across native/WASI and O0/O2
-	HEW_MACHINE_PROOF_DIR="$(CURDIR)/proofs/target/machines" cargo run --locked -p hew-types --example verify_machines --features verify-machines -- --compiler "$(abspath $(DEBUG_HEW))"
+	HEW_MACHINE_PROOF_DIR="$(CURDIR)/proofs/target/machines" cargo run --locked -p hew-types --example verify_machines --features verify-machines -- --compiler "$(call _abspath,$(DEBUG_HEW))"
 
 prove-one-shot: ## Prove: verify production one-shot custody, consuming dispatch and terminal states
 	@status=0; \
@@ -264,6 +264,12 @@ include $(dir $(firstword $(MAKEFILE_LIST)))scripts/build-source-identity.mk
 TARGET_TRIPLE ?=
 CARGO_TARGET_FLAG = $(if $(TARGET_TRIPLE),--target $(TARGET_TRIPLE),)
 _decode_make_token = $(subst %25,%,$(subst %20, ,$(1)))
+_empty :=
+_space := $(_empty) $(_empty)
+_encode_make_token = $(subst $(_space),%20,$(subst %,%25,$(1)))
+# Make's path functions split their argument on spaces. Use this in place of
+# $(abspath) on any path under Cargo's target directory.
+_abspath = $(call _decode_make_token,$(abspath $(call _encode_make_token,$(1))))
 _CARGO_OUT_INIT = $(if $(_CARGO_OUT_DONE),,$(eval _CARGO_OUT_RAW := $(shell $(PYTHON) "$(MAKEFILE_ROOT)/scripts/cargo-output-dir.py" --vars $(CARGO_TARGET_FLAG)))$(if $(_CARGO_OUT_RAW),,$(error scripts/cargo-output-dir.py could not resolve Cargo's output directory))$(eval _CARGO_TARGET_ROOT := $(call _decode_make_token,$(patsubst root:%,%,$(word 1,$(_CARGO_OUT_RAW)))))$(eval _CARGO_NATIVE_OUT := $(call _decode_make_token,$(patsubst native:%,%,$(word 2,$(_CARGO_OUT_RAW)))))$(eval _EFFECTIVE_CARGO_TARGET := $(call _decode_make_token,$(patsubst triple:%,%,$(word 3,$(_CARGO_OUT_RAW)))))$(eval _CARGO_OUT_DONE := 1))
 CARGO_TARGET_ROOT = $(_CARGO_OUT_INIT)$(_CARGO_TARGET_ROOT)
 CARGO_NATIVE_OUT = $(_CARGO_OUT_INIT)$(_CARGO_NATIVE_OUT)
@@ -275,7 +281,7 @@ ifneq ($(strip $(TMPDIR)),)
 _tmpdir_resolved := $(or $(realpath $(TMPDIR)),$(abspath $(TMPDIR)))
 _curdir_resolved := $(or $(realpath $(CURDIR)),$(abspath $(CURDIR)))
 ifneq ($(filter $(_curdir_resolved) $(_curdir_resolved)/%,$(_tmpdir_resolved)),)
-export TMPDIR := $(abspath $(CARGO_TARGET_ROOT)/tmp)
+export TMPDIR := $(call _abspath,$(CARGO_TARGET_ROOT)/tmp)
 ifeq ($(findstring n,$(firstword -$(MAKEFLAGS))),)
 _ := $(shell mkdir -p "$(TMPDIR)")
 endif
@@ -322,7 +328,7 @@ WASM_RELEASE_DIR = $(CARGO_TARGET_ROOT)/wasm32-wasip1/release
 # checkout keeps working; an out-of-tree CARGO_TARGET_DIR resolves to an
 # absolute path, which must not have `../` hops prepended to it. Normalize
 # Windows separators here so UNC and drive-qualified paths use the same test.
-target_root_slashes = $(subst \,/,$(CARGO_TARGET_ROOT))
+target_root_slashes = $(call _encode_make_token,$(subst \,/,$(CARGO_TARGET_ROOT)))
 CARGO_TARGET_ROOT_ABSOLUTE = $(or $(filter /%,$(target_root_slashes)),$(and $(findstring :/,$(target_root_slashes)),$(filter %:,$(firstword $(subst /, ,$(target_root_slashes))))))
 # The `../` hops assume the default build/ directory; any other BUILD_DIR
 # (out of tree, or nested) links into the checkout by absolute path. Staged
@@ -572,8 +578,8 @@ shared-host-debug:
 
 .PHONY: test-live-native
 test-live-native: hew-native ## Test: load native generations sharing one runtime
-	HEW_LIVE_COMPILER="$(abspath $(DEBUG_HEW))" \
-	HEW_LIVE_RUNTIME_DIR="$(abspath $(DEBUG_DIR))" \
+	HEW_LIVE_COMPILER="$(call _abspath,$(DEBUG_HEW))" \
+	HEW_LIVE_RUNTIME_DIR="$(call _abspath,$(DEBUG_DIR))" \
 		$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-live $(CARGO_TARGET_FLAG) --test native
 
 .PHONY: live-host
@@ -597,7 +603,7 @@ live-component-bindings: ## Generate: C, Hew and TypeScript bindings for the por
 	npm --prefix hew-live/typescript run generate -- "$(abspath $(COMPONENT_BINDINGS_DIR))/typescript" $(if $(COMPONENT_FILE),"$(abspath $(COMPONENT_FILE))")
 
 .PHONY: test-live-typescript
-HEW_LIVE_NODE ?= $(abspath $(DEBUG_DIR)/hew-live-node)
+HEW_LIVE_NODE ?= $(call _abspath,$(DEBUG_DIR)/hew-live-node)
 test-live-typescript: ## Test: typecheck and execute generated bindings with the preview router component
 	HEW_LIVE_NODE="$(HEW_LIVE_NODE)" npm --prefix hew-live/typescript test $(if $(COMPONENT_FILE),-- "$(abspath $(COMPONENT_FILE))")
 
@@ -658,27 +664,27 @@ live-processor-filter:
 	cargo build -p hew-live --features component --example local_filter
 
 live-processor test-live-processor: hew-native live-node wasm-runtime-debug
-	HEW_LIVE_COMPILER="$(abspath $(DEBUG_HEW))" \
-	HEW_LIVE_RUNTIME="$(abspath $(LIVE_SDK_RUNTIME))" \
-	HEW_LIVE_WASM_LIB_DIR="$(abspath $(WASM_DEBUG_DIR))" \
-	HEW_LIVE_NODE="$(abspath $(HEW_LIVE_NODE))" \
-	HEW_LIVE_FILTER="$(abspath $(DEBUG_DIR))/examples/local_filter$(EXE_SUFFIX)" \
+	HEW_LIVE_COMPILER="$(call _abspath,$(DEBUG_HEW))" \
+	HEW_LIVE_RUNTIME="$(call _abspath,$(LIVE_SDK_RUNTIME))" \
+	HEW_LIVE_WASM_LIB_DIR="$(call _abspath,$(WASM_DEBUG_DIR))" \
+	HEW_LIVE_NODE="$(call _abspath,$(HEW_LIVE_NODE))" \
+	HEW_LIVE_FILTER="$(call _abspath,$(DEBUG_DIR))/examples/local_filter$(EXE_SUFFIX)" \
 		python3 hew-live/examples/processor/run.py $(if $(filter test-live-processor,$@),--check,$(LIVE_PROCESSOR_ARGS))
 
 .PHONY: test-live-network
 LIVE_NETWORK_TEST_ARGS ?=
 test-live-network: hew-native live-node wasm-runtime-debug ## Test: source replacement through authenticated QUIC nodes
 	cargo build -p hew-live --features component --example transform_pool
-	HEW_LIVE_JOINER="$(abspath $(DEBUG_DIR))/examples/transform_pool$(EXE_SUFFIX)" \
-	HEW_LIVE_COMPILER="$(abspath $(DEBUG_HEW))" \
-	HEW_LIVE_RUNTIME_DIR="$(abspath $(DEBUG_DIR))" \
-	HEW_LIVE_WASM_LIB_DIR="$(abspath $(WASM_DEBUG_DIR))" \
+	HEW_LIVE_JOINER="$(call _abspath,$(DEBUG_DIR))/examples/transform_pool$(EXE_SUFFIX)" \
+	HEW_LIVE_COMPILER="$(call _abspath,$(DEBUG_HEW))" \
+	HEW_LIVE_RUNTIME_DIR="$(call _abspath,$(DEBUG_DIR))" \
+	HEW_LIVE_WASM_LIB_DIR="$(call _abspath,$(WASM_DEBUG_DIR))" \
 		$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-live --features component --test network $(LIVE_NETWORK_TEST_ARGS)
 
 .PHONY: test-live-source
 test-live-source: hew-native live-node wasm-runtime-debug ## Test: portable source builds preserve project and diagnostic context
-	HEW_LIVE_COMPILER="$(abspath $(DEBUG_HEW))" \
-	HEW_LIVE_WASM_LIB_DIR="$(abspath $(WASM_DEBUG_DIR))" \
+	HEW_LIVE_COMPILER="$(call _abspath,$(DEBUG_HEW))" \
+	HEW_LIVE_WASM_LIB_DIR="$(call _abspath,$(WASM_DEBUG_DIR))" \
 		$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-live --features component --test source_build
 
 .PHONY: test-live-component live-component-foreign
@@ -688,15 +694,15 @@ live-component-foreign:
 	cargo build --manifest-path hew-live/tests/fixtures/foreign-router/Cargo.toml --target wasm32-wasip1
 
 test-live-component: hew-native wasm-runtime-debug live-component-foreign ## Test: execute the portable Hew reference component
-	HEW_LIVE_COMPILER="$(abspath $(DEBUG_HEW))" \
-	HEW_LIVE_WASM_LIB_DIR="$(abspath $(WASM_DEBUG_DIR))" \
-	HEW_LIVE_FOREIGN_COMPONENT="$(abspath $(WASM_DEBUG_DIR))/hew_foreign_router.wasm" \
-	HEW_LIVE_FOREIGN_ROLLBACK_COMPONENT="$(abspath $(WASM_DEBUG_DIR))/hew_foreign_router_rollback.wasm" \
+	HEW_LIVE_COMPILER="$(call _abspath,$(DEBUG_HEW))" \
+	HEW_LIVE_WASM_LIB_DIR="$(call _abspath,$(WASM_DEBUG_DIR))" \
+	HEW_LIVE_FOREIGN_COMPONENT="$(call _abspath,$(WASM_DEBUG_DIR))/hew_foreign_router.wasm" \
+	HEW_LIVE_FOREIGN_ROLLBACK_COMPONENT="$(call _abspath,$(WASM_DEBUG_DIR))/hew_foreign_router_rollback.wasm" \
 		$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-live --features component --lib --test component --test telemetry
 
 test-live-code-ownership: hew-native ## Test: retain native code through typed ownership and cleanup
 	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-runtime --no-default-features --lib -E 'test(code_owner)'
-	HEW_LIVE_COMPILER="$(abspath $(DEBUG_HEW))" HEW_LIVE_RUNTIME_DIR="$(abspath $(DEBUG_DIR))" \
+	HEW_LIVE_COMPILER="$(call _abspath,$(DEBUG_HEW))" HEW_LIVE_RUNTIME_DIR="$(call _abspath,$(DEBUG_DIR))" \
 		$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-live --lib --test native
 
 # Human-facing compiler alias. The shared host transaction is also the
@@ -789,14 +795,14 @@ endef
 wasm-runtime-debug: $(XTASK_PREREQ)
 	$(WASM_UNINSTRUMENTED_ENV) cargo build -p hew-runtime -p hew-std --target wasm32-wasip1 --no-default-features
 	$(call stage_wasi_libc,$(WASM_DEBUG_DIR))
-	$(XTASK) wasm-runtime-module --lib-dir $(WASM_DEBUG_DIR)
+	"$(XTASK)" wasm-runtime-module --lib-dir "$(WASM_DEBUG_DIR)"
 
 wasm-runtime-release: $(XTASK_PREREQ)
 	@# The release profile's line tables serve the native compiler; the
 	@# portable WASI archives have no debugger path and ship without them.
 	$(WASM_UNINSTRUMENTED_ENV) CARGO_PROFILE_RELEASE_DEBUG=0 cargo build -p hew-runtime -p hew-std --target wasm32-wasip1 --no-default-features --release
 	$(call stage_wasi_libc,$(WASM_RELEASE_DIR))
-	$(XTASK) wasm-runtime-module --lib-dir $(WASM_RELEASE_DIR)
+	"$(XTASK)" wasm-runtime-module --lib-dir "$(WASM_RELEASE_DIR)"
 
 # Stage the platform-independent release libraries for packaging/CI transfer.
 # Make owns product membership; callers choose only the destination.
@@ -898,17 +904,17 @@ playground-manifest-check: wasm-capability-check ## Check: verify examples/playg
 
 .PHONY: syntax-data syntax-data-check editor-syntax editor-syntax-check diagnostics-docs diagnostics-docs-check
 syntax-data: $(XTASK_PREREQ)
-	$(XTASK) syntax-data --write
+	"$(XTASK)" syntax-data --write
 
 syntax-data-check: $(XTASK_PREREQ)
-	$(XTASK) syntax-data --check
+	"$(XTASK)" syntax-data --check
 
 diagnostics-docs: $(XTASK_PREREQ) ## Generate: docs/diagnostics/README.md from compiler diagnostic enums
-	$(XTASK) diagnostics-docs --write
+	"$(XTASK)" diagnostics-docs --write
 
 LINT_GATES += diagnostics-docs-check
 diagnostics-docs-check: $(XTASK_PREREQ) ## Check: docs/diagnostics/README.md matches compiler diagnostic enums
-	$(XTASK) diagnostics-docs --check
+	"$(XTASK)" diagnostics-docs --check
 
 editor-syntax: syntax-data
 	node tools/downstream/generate-nano.mjs
@@ -922,17 +928,17 @@ editor-syntax-check: ## Check: verify editor syntax definitions match docs/synta
 	$(PYTHON) scripts/check-editor-syntax.py
 
 sandbox-fixtures: $(XTASK_PREREQ)
-	$(XTASK) sandbox-fixtures
+	"$(XTASK)" sandbox-fixtures
 
 sandbox-fixtures-check: $(XTASK_PREREQ) ## Check: verify sandbox VM fixture sources compile
-	$(XTASK) sandbox-fixtures --check
+	"$(XTASK)" sandbox-fixtures --check
 
 # Regenerate fixture bytecode and its golden trace by running the VM. Goldens
 # are never hand-edited; a review reads the trace family sequence and the final
 # state. The recorder runs bridged calls with the browser WebAssembly package.
 sandbox-fixtures-record: sandbox-vm-deps $(XTASK_PREREQ) $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Generate: regenerate sandbox fixture bytecode and golden traces
 	npm --prefix hew-sandbox-vm run build
-	$(XTASK) sandbox-fixtures --record
+	"$(XTASK)" sandbox-fixtures --record
 
 # Release dependency tools: cargo-deny 0.19.6 and cargo-about 0.9.0.
 # Duplicate crate versions are not a release defect. Enforce only actionable
@@ -1018,12 +1024,12 @@ wasm-host-test: ## Test: unit-test the browser host for compiled programs
 	node --test hew-wasm-host/test/*.test.mjs
 
 wasm-host-cases: hew-native wasm-runtime-debug $(XTASK_PREREQ)
-	$(XTASK) wasm-host-cases --hew $(DEBUG_HEW) --out $(WASM_HOST_CASES_DIR) $(WASM_HOST_CASES_ARGS)
+	"$(XTASK)" wasm-host-cases --hew "$(DEBUG_HEW)" --out $(WASM_HOST_CASES_DIR) $(WASM_HOST_CASES_ARGS)
 
 wasm-host-browser-test: wasm-host-cases ## Test: run every wasi acceptance case as a side module in browsers (opt-in; needs Playwright)
 	npm --prefix hew-wasm-host ci --ignore-scripts
 	@set -e; for browser in $(WASM_HOST_BROWSERS); do \
-		$(WASM_HOST_NODE) hew-wasm-host/test/browser.mjs --runtime $(WASM_DEBUG_DIR)/hew_runtime.wasm \
+		$(WASM_HOST_NODE) hew-wasm-host/test/browser.mjs --runtime "$(WASM_DEBUG_DIR)/hew_runtime.wasm" \
 			--cases $(WASM_HOST_CASES_DIR)/cases.json --browser $$browser; \
 	done
 
@@ -1474,7 +1480,7 @@ test: test-artifacts ## Test: run the ratcheted Rust workspace test suite
 		$(NEXTEST_PREPARE_SELECTED_INVENTORY) || exit $$?; \
 		status=0; \
 		$(TEST_RUN_ENV) cargo nextest run $(NEXTEST_WORKSPACE_ARGS) || status=$$?; \
-		$(XTASK) ratchet check \
+		"$(XTASK)" ratchet check \
 			--suite nextest \
 			--junit "$(NEXTEST_JUNIT)" \
 			--output "$(NEXTEST_RATCHET_JUNIT)" \
@@ -1540,29 +1546,29 @@ test-compiler-pipeline: test-artifacts $(if $(filter Linux Darwin,$(UNAME_S)),li
 # edge; xtask only drives that already-built binary for its O0 and O2 outcomes.
 CORE_ACCEPTANCE_ARGS ?=
 core-acceptance: hew-native $(XTASK_PREREQ) ## Test: run audited native core acceptance cases
-	$(XTASK) core-acceptance --suite acceptance --hew-bin "$(DEBUG_HEW)" $(CORE_ACCEPTANCE_ARGS)
+	"$(XTASK)" core-acceptance --suite acceptance --hew-bin "$(DEBUG_HEW)" $(CORE_ACCEPTANCE_ARGS)
 
 .PHONY: test-blocking-on
 test-blocking-on: hew-native core-safety-build ## Test: resource pool latency, isolation and cancellation under ASan
-	python3 tests/host/blocking-on/run.py "$(abspath $(DEBUG_HEW))" \
-		"$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew"
+	python3 tests/host/blocking-on/run.py "$(call _abspath,$(DEBUG_HEW))" \
+		"$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew"
 
 HOST_CLIENT_ARGS ?=
 EXTERN_BYTES_ARGS ?=
 .PHONY: test-extern-bytes test-extern-bytes-safety
 test-extern-bytes: hew-native ## Test: compare C byte return ABIs and execute owned results
-	python3 tests/extern-bytes/run.py --hew-bin "$(abspath $(DEBUG_HEW))" \
-		--out-dir "$(abspath $(DEBUG_DIR))/extern-bytes" $(EXTERN_BYTES_ARGS)
+	python3 tests/extern-bytes/run.py --hew-bin "$(call _abspath,$(DEBUG_HEW))" \
+		--out-dir "$(call _abspath,$(DEBUG_DIR))/extern-bytes" $(EXTERN_BYTES_ARGS)
 
 test-extern-bytes-safety: core-safety-build ## Test: instrument C and Hew extern byte ownership
 	python3 tests/extern-bytes/run.py \
-		--hew-bin "$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
-		--out-dir "$(abspath $(CORE_SAFETY_TARGET_DIR))/extern-bytes" --sanitize $(EXTERN_BYTES_ARGS)
+		--hew-bin "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
+		--out-dir "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/extern-bytes" --sanitize $(EXTERN_BYTES_ARGS)
 
 .PHONY: test-host-client test-host-client-c
 test-host-client-c: hew-native ## Test: execute C11 and C++17 clients calling compiled Hew
-	python3 tests/host/run.py --hew-bin "$(abspath $(DEBUG_HEW))" --hew-lib "$(abspath $(LIBHEW))" \
-		--out-dir "$(abspath $(DEBUG_DIR))/host-client" $(HOST_CLIENT_ARGS)
+	python3 tests/host/run.py --hew-bin "$(call _abspath,$(DEBUG_HEW))" --hew-lib "$(call _abspath,$(LIBHEW))" \
+		--out-dir "$(call _abspath,$(DEBUG_DIR))/host-client" $(HOST_CLIENT_ARGS)
 
 test-host-client: test-host-client-c ## Test: execute C11 and C++17 clients and host_export_e2e
 	HEW_BIN="$(DEBUG_HEW)" cargo test -p hew-cli --test host_export_e2e
@@ -1579,7 +1585,7 @@ CORE_SAFETY_TARGET_DIR ?= $(CARGO_TARGET_ROOT)/core-safety
 core-safety-build:
 	@test "$$(uname -s)" = Linux || { echo "core-safety requires Linux ASan/LSan" >&2; exit 1; }
 	$(MAKE) hew-native TARGET_TRIPLE="$(SANITIZER_RUST_TARGET)" \
-		RUSTUP_TOOLCHAIN=nightly CARGO_TARGET_DIR="$(abspath $(CORE_SAFETY_TARGET_DIR))" \
+		RUSTUP_TOOLCHAIN=nightly CARGO_TARGET_DIR="$(call _abspath,$(CORE_SAFETY_TARGET_DIR))" \
 		RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes -Cunsafe-allow-abi-mismatch=sanitizer"
 
 # The safety compiler is itself a debug build under ASan, and it instruments
@@ -1589,8 +1595,8 @@ core-safety-build:
 # is there to catch a hung compiler, so give this suite 300 seconds.
 CORE_SAFETY_COMPILE_TIMEOUT ?= 300
 core-safety: core-safety-build $(XTASK_PREREQ) ## Test: run native ownership cases with generated and runtime ASan/LSan
-	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" $(XTASK) core-acceptance --suite safety \
-		--hew-bin "$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
+	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" "$(XTASK)" core-acceptance --suite safety \
+		--hew-bin "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
 		--compile-timeout-seconds $(CORE_SAFETY_COMPILE_TIMEOUT) $(CORE_ACCEPTANCE_ARGS)
 
 # Race stress: run each matching case many times under ASan/LSan, with twice
@@ -1602,8 +1608,8 @@ STRESS_REPEAT ?= 50
 STRESS_JOBS ?= $(shell echo $$(( $$(nproc) * 2 )))
 .PHONY: core-safety-stress
 core-safety-stress: core-safety-build $(XTASK_PREREQ) ## Test: repeat runtime cases under ASan/LSan to catch races
-	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" $(XTASK) core-acceptance --suite safety --kind run \
-		--hew-bin "$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
+	ASAN_SYMBOLIZER_PATH="$(ASAN_SYMBOLIZER)" "$(XTASK)" core-acceptance --suite safety --kind run \
+		--hew-bin "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
 		--compile-timeout-seconds $(CORE_SAFETY_COMPILE_TIMEOUT) \
 		$(foreach part,$(STRESS_MATCH),--match $(part)) --repeat $(STRESS_REPEAT) \
 		--jobs $(STRESS_JOBS) $(CORE_ACCEPTANCE_ARGS)
@@ -1611,9 +1617,9 @@ core-safety-stress: core-safety-build $(XTASK_PREREQ) ## Test: repeat runtime ca
 .PHONY: test-host-safety
 test-host-safety: core-safety-build ## Test: instrument compiled Hew, C/C++ clients and Rust host runtime
 	python3 tests/host/run.py \
-		--hew-bin "$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
-		--hew-lib "$(abspath $(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/libhew_native.a" \
-		--out-dir "$(abspath $(CORE_SAFETY_TARGET_DIR))/host-client" --sanitize $(HOST_CLIENT_ARGS)
+		--hew-bin "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/hew" \
+		--hew-lib "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/$(SANITIZER_RUST_TARGET)/debug/libhew_native.a" \
+		--out-dir "$(call _abspath,$(CORE_SAFETY_TARGET_DIR))/host-client" --sanitize $(HOST_CLIENT_ARGS)
 
 # Cross-module package-import oracle: fixtures importing the in-tree
 # `hew::testffi` package through `hew run --pkg-path` — imported-actor value
@@ -1630,7 +1636,7 @@ test-package-install: hew-native ## Test: prove installed packages import and ex
 .PHONY: test-native-prebuilt-sqlite
 test-native-prebuilt-sqlite: hew-native ## Test: install signed SQLite without Cargo
 	@test -n "$(HEW_ECOSYSTEM_SOURCE)" || { echo "set HEW_ECOSYSTEM_SOURCE to the ecosystem checkout"; exit 2; }
-	HEW_BIN="$(abspath $(DEBUG_DIR)/hew)" HEW_ECOSYSTEM_SOURCE="$(abspath $(HEW_ECOSYSTEM_SOURCE))" cargo test -p hew-pkg --test test_registry_wire_install native_prebuilt_sqlite_without_cargo -- --ignored --nocapture
+	HEW_BIN="$(call _abspath,$(DEBUG_DIR)/hew)" HEW_ECOSYSTEM_SOURCE="$(abspath $(HEW_ECOSYSTEM_SOURCE))" cargo test -p hew-pkg --test test_registry_wire_install native_prebuilt_sqlite_without_cargo -- --ignored --nocapture
 
 # Repeated-compile determinism over the LL-oracle corpus: the same input
 # compiled several times must produce the same exit status, the same
@@ -1660,10 +1666,10 @@ perf-verify-linear: hew ## Test: physical lowering stays linear in awaits per fu
 
 BENCH_CALIBRATION_ARGS ?=
 bench-calibration: ## Measure: compare primitive, scheduling and application build costs
-	$(MAKE) -C examples/benchmarks/calibration run HEW="$(abspath $(HEW_BIN))" ARGS="$(BENCH_CALIBRATION_ARGS)"
+	$(MAKE) -C examples/benchmarks/calibration run HEW="$(call _abspath,$(HEW_BIN))" ARGS="$(BENCH_CALIBRATION_ARGS)"
 
 bench-calibration-smoke: ## Test: execute the calibration workloads with checked results
-	$(MAKE) -C examples/benchmarks/calibration smoke HEW="$(abspath $(HEW_BIN))" ARGS="$(BENCH_CALIBRATION_ARGS)"
+	$(MAKE) -C examples/benchmarks/calibration smoke HEW="$(call _abspath,$(HEW_BIN))" ARGS="$(BENCH_CALIBRATION_ARGS)"
 
 test-bench-calibration: ## Test: reject invalid calibration measurements and failed commands
 	$(MAKE) -C examples/benchmarks/calibration check PYTHON="$(PYTHON)"
@@ -1674,7 +1680,7 @@ test-bench-calibration: ## Test: reject invalid calibration measurements and fai
 CODEGEN_METRICS_OUT ?= $(BUILD_DIR)/codegen-metrics.json
 CODEGEN_METRICS_ARGS ?=
 codegen-metrics: hew ## Measure: O0/O2 run time, compile time and emitted IR for the algorithm programs
-	$(PYTHON) scripts/codegen-metrics.py --hew "$(abspath $(HEW_BIN))" --out "$(CODEGEN_METRICS_OUT)" $(CODEGEN_METRICS_ARGS)
+	$(PYTHON) scripts/codegen-metrics.py --hew "$(call _abspath,$(HEW_BIN))" --out "$(CODEGEN_METRICS_OUT)" $(CODEGEN_METRICS_ARGS)
 
 # Test the TCP/TLS runtime without optional QUIC and profiler features.
 RUNTIME_TEST_ARGS ?=
@@ -1792,7 +1798,7 @@ ASAN_TEST_FILTER ?=
 ASAN_LSAN_OPTIONS ?= suppressions=lsan.supp
 ASAN_TEST_ARGS ?= --lib
 asan: ## Test: the nightly Rust runtime ASan command
-	CARGO_TARGET_DIR=$(RUNTIME_ASAN_TARGET_DIR) \
+	CARGO_TARGET_DIR="$(RUNTIME_ASAN_TARGET_DIR)" \
 	RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes -Cunsafe-allow-abi-mismatch=sanitizer" \
 	ASAN_OPTIONS="detect_leaks=1:use_sigaltstack=0" \
 	ASAN_SYMBOLIZER_PATH=$(ASAN_SYMBOLIZER) \
@@ -1802,7 +1808,9 @@ asan: ## Test: the nightly Rust runtime ASan command
 # Local runtime TSan requires nightly rust-src to instrument std and libtest.
 # No current CI workflow executes this target.
 # Override TSAN_TEST_ARGS for optional features or integration tests, and
-# TSAN_TEST_FILTER for libtest name filters.
+# TSAN_TEST_FILTER for libtest name filters. The suppressions stay in force
+# when a caller overrides TSAN_OPTIONS; cargo runs the test binary from
+# hew-runtime/, so the relative path resolves there (see the ASan note above).
 TSAN_TEST_ARGS ?= --lib
 TSAN_TEST_FILTER ?=
 tsan: ## Test: the nightly Rust runtime TSan command
@@ -1811,7 +1819,7 @@ tsan: ## Test: the nightly Rust runtime TSan command
 	else \
 		CARGO_TARGET_DIR="$(RUNTIME_TSAN_TARGET_DIR)" \
 		RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes -Cdebuginfo=1" \
-		TSAN_OPTIONS="$${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
+		TSAN_OPTIONS="suppressions=tsan.supp $${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
 		cargo +nightly test \
 			--target $(SANITIZER_RUST_TARGET) \
 			-Zbuild-std=std,test \
@@ -1852,7 +1860,7 @@ MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vecdeque:: vec:: cont:: mailbox:
 	owned_value_budget::transfer_histories::unchanged_or_unbounded_ownership_does_not_read_value_metadata \
 	util::tests::a_full_pool_hands_batches_to_other_threads_through_its_depot
 miri: ## Test: the curated Rust runtime Miri allowlist
-	CARGO_TARGET_DIR=$(RUNTIME_MIRI_TARGET_DIR) \
+	CARGO_TARGET_DIR="$(RUNTIME_MIRI_TARGET_DIR)" \
 	MIRIFLAGS="-Zmiri-disable-isolation" \
 	scripts/miri-tests.sh $(MIRI_TOOLCHAIN) $(MIRI_JOBS) $(MIRI_ALLOWLIST)
 
@@ -2032,7 +2040,7 @@ stdlib-errno-gate:
 # auto-discovers version-matched llvm-profdata/llvm-cov from the rust sysroot).
 
 COV_DIR := coverage-out
-COV_TARGET_DIR = $(abspath $(or $(CARGO_LLVM_COV_TARGET_DIR),$(CARGO_TARGET_ROOT)/llvm-cov-target))
+COV_TARGET_DIR = $(call _abspath,$(or $(CARGO_LLVM_COV_TARGET_DIR),$(CARGO_TARGET_ROOT)/llvm-cov-target))
 
 # Nextest isolates process-global runtime tests. Build the shared SDK archives
 # after llvm-cov's clean, beside the instrumented compiler that consumes them.
@@ -2078,7 +2086,7 @@ test-extern-string-abi:
 
 # Generate declaration-owned metadata before projecting the complete C ABI.
 cabi-surface: $(XTASK_PREREQ)
-	$(XTASK) runtime-declarations --write
+	"$(XTASK)" runtime-declarations --write
 	$(PYTHON) scripts/generate-cabi-surface.py --write
 
 
@@ -2093,7 +2101,7 @@ hash-policy-check:
 
 LINT_GATES += cabi-surface-check
 cabi-surface-check: $(XTASK_PREREQ)
-	$(XTASK) runtime-declarations --check
+	"$(XTASK)" runtime-declarations --check
 	$(PYTHON) scripts/generate-cabi-surface.py --check
 
 # Python only; no artifacts.
@@ -2127,7 +2135,7 @@ define require_release_artifacts
 	@test -x "$(RELEASE_HEW)" \
 		|| { echo "Error: release hew not built. Run 'make release' first."; exit 1; }
 	@test -f "$(RELEASE_LIBHEW)" \
-		|| { echo "Error: $(notdir $(RELEASE_LIBHEW)) not built. Run 'make release' first."; exit 1; }
+		|| { echo "Error: $(CARGO_LIBHEW_NAME) not built. Run 'make release' first."; exit 1; }
 	@for file in $(WASI_SDK_FILES); do \
 		test -f "$(WASM_RELEASE_DIR)/$$file" \
 			|| { echo "Error: missing WASI $$file. Run 'make release' first."; exit 1; }; \
@@ -2215,17 +2223,17 @@ clean: ## Develop: remove generated build and test artifacts
 .PHONY: sandbox-bytecode sandbox-bytecode-check
 LINT_GATES += sandbox-bytecode-check
 sandbox-bytecode: sandbox-vm-deps $(XTASK_PREREQ) ## Generate: Rust-owned sandbox instruction types and schema
-	$(XTASK) sandbox-bytecode --write
+	"$(XTASK)" sandbox-bytecode --write
 	node hew-sandbox-vm/scaffolding/scripts/generate-bytecode-validator.mjs --write
 
 sandbox-bytecode-check: sandbox-vm-deps $(XTASK_PREREQ) ## Check: generated sandbox instruction types and schema
-	$(XTASK) sandbox-bytecode --check
+	"$(XTASK)" sandbox-bytecode --check
 	node hew-sandbox-vm/scaffolding/scripts/generate-bytecode-validator.mjs --check
 
 .PHONY: node-protocol node-protocol-check
 node-protocol: $(XTASK_PREREQ) ## Generate: checked internal node control bindings and CDDL
-	$(XTASK) node-protocol --write
+	"$(XTASK)" node-protocol --write
 
 LINT_GATES += node-protocol-check
 node-protocol-check: $(XTASK_PREREQ) ## Check: internal node control bindings match checked Hew plans
-	$(XTASK) node-protocol --check
+	"$(XTASK)" node-protocol --check

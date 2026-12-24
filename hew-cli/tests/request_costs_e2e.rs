@@ -2,8 +2,10 @@
 //!
 //! The corpus in `fixtures/request_costs` holds complete steady-state loops:
 //! JSON parse and transform, HTTP routing, frame relay between actors, a
-//! database-shaped query loop, and asks with a deadline or a failing handler. Each test holds one workload to counts per
-//! round, where a round is the fixed request mix its fixture documents.
+//! database-shaped query loop, loops that read, move and edit rows, and
+//! asks with a deadline or a failing handler. Each test holds one workload to
+//! counts per round, where a round is the fixed request mix its fixture
+//! documents.
 //!
 //! The runtime counts come from the difference between a long and a short
 //! window, so start-up cost cancels. A driver actor on one worker measures
@@ -17,8 +19,9 @@
 //! allocator, including those inside the JSON and URL helpers.
 //! `string.copied_bytes_total` covers concatenation and every append,
 //! including the literal and number segments of an f-string. It does not
-//! cover slices, splits or text a codec writes. No runtime counter sees a
-//! string or handle retain, so the copy and detach sites reported by
+//! cover slices, splits or text a codec writes. `string.retains_total` counts
+//! copies that share a string's text. No runtime counter sees a bytes or
+//! handle retain, so the copy and detach sites reported by
 //! `hew check --show-costs` are held to a budget too.
 //!
 //! A change that lowers a count should lower its budget. The tests print every
@@ -50,6 +53,7 @@ struct RoundBudget {
     /// at O2.
     allocations: [i64; 2],
     string_bytes: i64,
+    string_retains: i64,
     slots: i64,
     retains: i64,
     detaches: i64,
@@ -173,6 +177,7 @@ fn assert_rounds(name: &str, cases: &[(&str, i64, RoundBudget)]) {
             for (key, limit) in [
                 ("allocations", budget.allocations[level]),
                 ("string_bytes", budget.string_bytes),
+                ("string_retains", budget.string_retains),
                 ("slots", budget.slots),
                 ("retains", budget.retains),
                 ("detaches", budget.detaches),
@@ -253,6 +258,10 @@ fn known_operations_move_every_counter() {
     for opt_level in ["0", "2"] {
         let counts = &measure("calibration", opt_level)["calibration"];
         assert_eq!(counts["string_bytes"], 8, "one eight-byte join: {counts:?}");
+        assert_eq!(
+            counts["string_retains"], 1,
+            "one string held twice: {counts:?}"
+        );
         assert_eq!(counts["detaches"], 1, "one shared write: {counts:?}");
         assert_eq!(
             counts["element_bytes"], 32,
@@ -279,6 +288,7 @@ fn json_transform_stays_within_its_budget() {
                 RoundBudget {
                     allocations: [63, 63],
                     string_bytes: 0,
+                    string_retains: 9,
                     slots: 0,
                     retains: 1,
                     detaches: 0,
@@ -288,8 +298,9 @@ fn json_transform_stays_within_its_budget() {
                 "json_dynamic",
                 268,
                 RoundBudget {
-                    allocations: [330, 330],
+                    allocations: [173, 173],
                     string_bytes: 0,
+                    string_retains: 0,
                     slots: 0,
                     retains: 0,
                     detaches: 0,
@@ -300,7 +311,7 @@ fn json_transform_stays_within_its_budget() {
     assert_sites(
         "json_transform",
         &SiteBudget {
-            copies: 13,
+            copies: 4,
             detaches: 18,
         },
     );
@@ -319,6 +330,7 @@ fn http_routing_stays_within_its_budget() {
                 // Includes the formatted appends the counter covers since #4307:
                 // the f-string segments, and the text they move when they grow it.
                 string_bytes: 2030,
+                string_retains: 247,
                 slots: 0,
                 retains: 92,
                 detaches: 0,
@@ -328,7 +340,7 @@ fn http_routing_stays_within_its_budget() {
     assert_sites(
         "http_routing",
         &SiteBudget {
-            copies: 39,
+            copies: 35,
             detaches: 41,
         },
     );
@@ -345,6 +357,7 @@ fn frame_relay_stays_within_its_budget() {
             RoundBudget {
                 allocations: [195, 191],
                 string_bytes: 0,
+                string_retains: 23,
                 slots: 0,
                 retains: 7,
                 detaches: 0,
@@ -354,7 +367,7 @@ fn frame_relay_stays_within_its_budget() {
     assert_sites(
         "frame_relay",
         &SiteBudget {
-            copies: 28,
+            copies: 19,
             detaches: 16,
         },
     );
@@ -371,6 +384,7 @@ fn query_loop_stays_within_its_budget() {
             RoundBudget {
                 allocations: [84, 84],
                 string_bytes: 0,
+                string_retains: 9,
                 slots: 0,
                 retains: 147,
                 detaches: 0,
@@ -380,7 +394,7 @@ fn query_loop_stays_within_its_budget() {
     assert_sites(
         "query_loop",
         &SiteBudget {
-            copies: 26,
+            copies: 19,
             detaches: 20,
         },
     );
@@ -410,4 +424,26 @@ fn asks_with_a_deadline_or_a_trapped_handler_stay_within_their_budgets() {
             );
         }
     }
+}
+
+#[test]
+fn row_loops_stay_within_their_budgets() {
+    // Sixteen rows per round. A loop that reads, moves or edits rows must not
+    // pay for either of the other two.
+    let budget = |allocations, retains| RoundBudget {
+        allocations: [allocations, allocations],
+        string_bytes: 0,
+        string_retains: 0,
+        slots: 0,
+        retains,
+        detaches: 0,
+    };
+    assert_rounds(
+        "row_loops",
+        &[
+            ("read_rows", 48, budget(0, 17)),
+            ("move_rows", 16, budget(40, 0)),
+            ("edit_rows", 4, budget(40, 1)),
+        ],
+    );
 }

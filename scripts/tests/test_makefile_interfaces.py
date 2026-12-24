@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -144,6 +145,27 @@ def with_shellcheck_or_stub():
         mock.patch.object(shell_lint.subprocess, "run", side_effect=fake_run),
     ):
         yield
+
+
+def test_spaced_cargo_target_dir_stays_one_word() -> None:
+    env = dict(os.environ)
+    env["CARGO_TARGET_DIR"] = "target/two qzwords"
+    env.setdefault("HOST_TRIPLE", "x86_64-unknown-linux-gnu")
+    env.pop("XTASK_BIN", None)
+    targets = ["test-artifacts", "core-acceptance", "core-safety", "asan"]
+    result = subprocess.run(
+        [gnu_make(), "--no-print-directory", "-n", *targets],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    commands = result.stdout.replace("\\\n", " ").splitlines()
+    words = [w for line in commands for w in shlex.split(line, comments=True)]
+    split = [w for w in words if "qzwords" in w and "two qzwords" not in w]
+    assert any("two qzwords" in w for w in words), result.stdout
+    assert not split, split
 
 
 def test_shell_lint_discovers_tracked_nested_scripts_only() -> None:

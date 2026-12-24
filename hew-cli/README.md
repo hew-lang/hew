@@ -25,6 +25,7 @@ hew machine list file.hew         # List machines with states/events/transition 
 hew machine diagram file.hew      # Emit Mermaid state diagram to stdout
 hew machine diagram file.hew --format dot
                                   # Emit Graphviz DOT to stdout
+hew fmt                           # Format every source in the package
 hew fmt file.hew                  # Format source file in-place
 hew fmt --stdin < file.hew       # Format source from stdin to stdout
 hew fmt --check file.hew         # Check formatting (CI mode)
@@ -33,9 +34,8 @@ hew build file.hew --format json  # Structured build diagnostics
 hew tool compile file.hew --dump-sir # Inspect verified ownership IR
 hew observe                       # Launch the built-in actor observer TUI
 hew lsp                           # Serve the built-in language server
-hew init [name]                   # Scaffold a package in a new directory
-hew init                          # Scaffold a package in the current directory
-hew init [name] --force           # Overwrite existing scaffold files
+hew new <name>                    # Create a package in a new directory
+hew init                          # Create a package in the current directory
 hew completions <shell>           # Generate shell completions
 hew version                       # Print version info
 ```
@@ -55,9 +55,8 @@ wasm-runtime`).
 
 ## Formatting
 
-`hew fmt` supports five common workflows:
-
 ```sh
+hew fmt                                       # Rewrite the sources of the enclosing package
 hew fmt myapp                                 # Rewrite project sources recursively
 hew fmt myapp/main.hew                        # Rewrite a file in-place
 hew fmt --stdin < myapp/main.hew              # Read stdin, write formatted source to stdout
@@ -269,39 +268,27 @@ If the file has no machine declarations, `hew machine diagram` exits non-zero.
 
 ## Scaffolding a new project
 
-`hew init` is manifest-first: it writes `hew.toml`, the starter source
-file (`main.hew`, or `lib.hew` with `--lib`), and a merged `.gitignore`.
-It is never destructive — an existing `hew.toml` is a hard error,
-existing source files are always preserved, and `.gitignore` entries are
-merged rather than replaced. There is no overwrite flag.
-
-**Create a new directory:**
-
 ```sh
-hew init myapp        # creates myapp/ with hew.toml + main.hew + .gitignore
+hew new myapp             # a program: main.hew and main_test.hew
+hew new mylib --lib       # a library: mylib.hew and mylib_test.hew
+hew new myactor --actor   # a program built around an actor
 ```
 
-**Initialise the current directory:**
+Each also gets a `hew.toml` and a `.gitignore`, and a git repository unless it
+already sits inside one. The package takes the directory's name in lower case,
+with `-` and spaces as `_`. A name that no `import` could spell is refused.
 
-```sh
-cd myapp
-hew init              # writes hew.toml + main.hew + .gitignore here
-```
-
-**Templates:**
-
-```sh
-hew init mylib --lib      # library scaffold (lib.hew)
-hew init myactor --actor  # actor scaffold
-```
+`hew init` creates the same files in the current directory and leaves git
+alone. It keeps source files that are already there, adds its entries to an
+existing `.gitignore`, and refuses a directory that has a `hew.toml`.
 
 ### After scaffolding
 
 ```sh
-hew check main.hew      # parse and typecheck
-hew run   main.hew      # compile and run
+hew run                 # compile and run main.hew
+hew test                # run the tests
+hew check               # typecheck without building
 hew add <package>       # add a dependency to hew.toml
-hew pkg install         # install dependencies into .hew/packages/
 ```
 
 ## Multi-file projects

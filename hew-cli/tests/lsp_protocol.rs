@@ -2950,3 +2950,46 @@ fn lsp_refreshes_importer_inlays_on_edit_close_and_watched_change() {
     );
     acknowledge(&mut session);
 }
+
+/// Completing an import path offers the modules the import resolver would find.
+#[test]
+fn lsp_completes_import_paths_with_importable_modules() {
+    let project = TestProject::new("import-completion");
+    project.write(
+        "hew.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+    );
+    project.write("routes.hew", "pub fn count() -> i64 { 1 }\n");
+    project.write(
+        "routes_test.hew",
+        "#[test]\nfn counts() { assert(count() == 1); }\n",
+    );
+    project.write("store/store.hew", "pub fn open() {}\n");
+    project.write("store/index.hew", "pub fn find() {}\n");
+    project.write("notes/readme.txt", "no modules here\n");
+    let source = "import std.net.\nimport \nimport store.\nfn main() {}\n";
+    let main = project.write("main.hew", source);
+    let mut session = RenameSession::new(Some(&project), &[]);
+    session.open(&main, source, 1);
+    let mut offered = |line: usize| {
+        let character = source.lines().nth(line).unwrap().len();
+        let response = session.request(
+            "textDocument/completion",
+            json!({"textDocument":{"uri":file_uri(&main)},
+                "position":{"line":line,"character":character}}),
+        );
+        response["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let net = offered(0);
+    for module in ["dns", "http", "url"] {
+        assert!(net.iter().any(|label| label == module), "{net:?}");
+    }
+    assert!(!net.iter().any(|label| label == "fn"), "{net:?}");
+    assert_eq!(offered(1), ["routes", "std", "store"]);
+    assert_eq!(offered(2), Vec::<String>::new());
+}

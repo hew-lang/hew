@@ -54,7 +54,7 @@ impl Checker {
             .collect()
     }
 
-    pub(super) fn inherit_default_parameters(
+    pub(super) fn inherit_trait_declaration(
         &self,
         sig: &mut FnSig,
         implemented_trait: Option<crate::DefId>,
@@ -72,6 +72,9 @@ impl Checker {
         let Some(declaration) = self.fn_sigs.get(&method_id) else {
             return;
         };
+        if sig.doc_comment.is_none() {
+            sig.doc_comment.clone_from(&declaration.doc_comment);
+        }
         let mut substitutions =
             HashMap::from([(crate::ParamHead::receiver(declaring), receiver.clone())]);
         if let Some(bound) = self

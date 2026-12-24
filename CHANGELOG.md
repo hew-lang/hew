@@ -4,6 +4,16 @@
 
 ### Added
 
+- The language server completes module names in `import` lines, lists members
+  after `value.` whatever follows on the next line, and shows the signature
+  and documentation of a called function or method on hover.
+- `hew fmt` without a path formats the package around the current directory.
+- `hew check` and the language server give `foo_test.hew` the `pub` items of
+  `foo.hew` beside it, as `hew test` does. A test file may also import the
+  file it tests, as in `import main;`, which used to be a name collision.
+- `hew new` and `hew init` write a test that calls the starter code, refuse a
+  name that no import can spell before creating anything, and turn a name
+  such as `My-App` into the package `my_app`.
 - Several packages work together with less setup. `hew add --path DIR` reads
   the name from the package, `hew add NAME` finds a workspace member, and
   `hew new` adds the package to the workspace around it. At a workspace root,
@@ -96,6 +106,8 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- A failed `hew test` shows each failure once. It used to print the message
+  again as output and a third time in the summary.
 - A syntax error names the mistake and the Hew spelling, and the rest of the
   file is still checked: a missing `;` points at the end of its own line, a
   missing `}` names the line of the `{` it belongs to, and habits from other
@@ -112,7 +124,6 @@ schema` also says what each command writes, contacts and runs.
   builds against the dependencies of the original.
 - `--watch` follows local dependencies, `hew.toml` and, from a subdirectory,
   the whole package.
-- A test beside a module may import that module by name.
 - `hew tree` shows every level with resolved versions and local paths, and
   `hew pkg outdated` no longer calls local dependencies outdated.
 - A library without a `main` field starts in the file named after its package

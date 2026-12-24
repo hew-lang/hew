@@ -545,42 +545,32 @@ mod tests {
     }
 
     #[test]
-    fn build_release_selects_o2_by_default() {
-        let cli = try_parse_cli(
-            ["hew", "build", "sample.hew", "--release"]
-                .into_iter()
-                .map(OsString::from),
-        )
-        .expect("release build should parse");
-
-        match cli.command {
-            Some(crate::args::Command::Build(args)) => {
-                assert!(args.release);
-                assert_eq!(args.opt_level, "2");
-            }
-            other => panic!("expected build command, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn explicit_build_opt_level_overrides_release_default() {
-        let cli = try_parse_cli(
-            [
-                "hew",
-                "build",
-                "sample.hew",
-                "--release",
-                "--opt-level",
-                "0",
-            ]
-            .into_iter()
-            .map(OsString::from),
-        )
-        .expect("explicit optimization level should parse");
-
-        match cli.command {
-            Some(crate::args::Command::Build(args)) => assert_eq!(args.opt_level, "0"),
-            other => panic!("expected build command, got {other:?}"),
+    fn builds_are_optimized_unless_they_are_for_a_debugger() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["build", "a.hew"], "2"),
+            (&["build", "a.hew", "--release"], "2"),
+            (&["build", "a.hew", "-g"], "0"),
+            (&["build", "a.hew", "--release", "-g"], "2"),
+            (&["build", "a.hew", "-g", "--opt-level", "2"], "2"),
+            (&["build", "a.hew", "--release", "--opt-level", "0"], "0"),
+            (&["run", "a.hew"], "2"),
+            (&["run", "a.hew", "-g"], "0"),
+            (&["run", "a.hew", "--opt-level", "0"], "0"),
+            (&["run", "a.hew", "-g", "--opt-level", "2"], "2"),
+            (&["test", "a.hew"], "2"),
+            (&["test", "a.hew", "--opt-level", "0"], "0"),
+        ];
+        for (words, expected) in cases {
+            let command_line = std::iter::once(&"hew").chain(*words);
+            let cli = try_parse_cli(command_line.map(OsString::from))
+                .unwrap_or_else(|error| panic!("{words:?}: {error}"));
+            let level = match cli.command {
+                Some(crate::args::Command::Build(args)) => args.opt_level,
+                Some(crate::args::Command::Run(args)) => args.opt_level,
+                Some(crate::args::Command::Test(args)) => args.opt_level,
+                other => panic!("unexpected command {other:?}"),
+            };
+            assert_eq!(level, *expected, "{words:?}");
         }
     }
 

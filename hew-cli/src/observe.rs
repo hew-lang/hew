@@ -19,7 +19,7 @@ pub(crate) fn run(a: &args::ObserveArgs, path: &Path) -> Result<(), Box<dyn std:
     let input = resolved.source().display().to_string();
     let options = compile::CompileOptions::default();
     let target = resolve_run_target(None);
-    let artifact = crate::compile_temp_run_artifact(&input, &options, &target, &[])
+    let artifact = crate::compile_temp_run_artifact(&input, &options, &target, false, &[])
         .unwrap_or_else(|channel| std::process::exit(channel.exit_code()));
     let files = tempfile::Builder::new().prefix("hew-observe").tempdir()?;
     let recording = files.path().join("recording.json");

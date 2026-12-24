@@ -1767,6 +1767,37 @@ mod tests {
     }
 
     #[test]
+    fn a_debug_run_builds_a_different_executable() {
+        if !require_codegen() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("create source directory");
+        let source = dir.path().join("greeter.hew");
+        std::fs::write(&source, "fn main() {\n    println(1);\n}\n").expect("write source");
+        let options = crate::compile::CompileOptions {
+            opt_level: Some(hew_codegen_rs::OptLevel::O0),
+            module_search_paths: Some(cargo_test_compile_paths().paths.module_search_paths.clone()),
+            ..crate::compile::CompileOptions::default()
+        };
+        let target = crate::resolve_run_target(None);
+        let executable = |debug| {
+            let artifact = crate::compile_temp_run_artifact(
+                source.to_str().expect("utf-8 path"),
+                &options,
+                &target,
+                debug,
+                &[],
+            )
+            .unwrap_or_else(|_| panic!("compile with debug={debug}"));
+            std::fs::read(artifact.path()).expect("read executable")
+        };
+        assert!(
+            executable(false) != executable(true),
+            "-g added no debug information"
+        );
+    }
+
+    #[test]
     fn passing_test() {
         if !require_codegen() {
             return;

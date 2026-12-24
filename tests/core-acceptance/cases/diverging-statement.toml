@@ -8,3 +8,4 @@ engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "say 0\n1\nsay 0\n2\n3\n4\n5\n6\nsay 0\n7\nsay 0\nsay 1\n8\n9\n10\n11\n12\n13\nsay 1\n14\nsay 1\n15\n16\n17\nleft\nright\nneither\nshort\nstopped\n"
+exit = 0

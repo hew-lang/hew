@@ -3,7 +3,7 @@
 //! may nest to any depth.
 
 use core::ffi::c_void;
-use hew_cabi::managed::{HewManagedStorageVisitor, UNDESCRIBED};
+use hew_cabi::managed::{HewManagedStorageVisitor, HewManagedValueVisit, UNDESCRIBED};
 use hew_cabi::value::HewValueLayout;
 
 /// What is left to visit of one container.
@@ -22,9 +22,42 @@ pub(super) enum Nested {
         layout: *const HewValueLayout,
         slot: *const c_void,
     },
+    Slot {
+        visit: HewManagedValueVisit,
+        slot: *const c_void,
+    },
 }
 
-type Pending = smallvec::SmallVec<[Nested; 4]>;
+#[derive(Default)]
+struct Pending {
+    /// The next one to visit is last.
+    nested: smallvec::SmallVec<[Nested; 4]>,
+    /// Where those found inside the slot now being visited begin.
+    slot: usize,
+}
+
+/// Put off a slot that follows an unvisited container inside the same value.
+/// A value's parts are visited in the order it declares them: a transfer has
+/// to withdraw a suspended writer before it freezes the stream written to.
+///
+/// # Safety
+/// The walk retains the slot, which `visit` accepts.
+pub(crate) unsafe fn postpone(
+    visit: HewManagedValueVisit,
+    slot: *const c_void,
+    visitor: *const HewManagedStorageVisitor,
+) -> bool {
+    // SAFETY: a non-null list belongs to the enclosing `descend`, which holds
+    // no borrow of it while a slot is visited.
+    let Some(pending) = (unsafe { (*visitor).pending.cast::<Pending>().as_mut() }) else {
+        return false;
+    };
+    if pending.nested.len() == pending.slot {
+        return false;
+    }
+    pending.nested.push(Nested::Slot { visit, slot });
+    true
+}
 
 /// Visit a container's contents now, or when the container they are part of
 /// has been read this far.
@@ -37,17 +70,17 @@ pub(super) unsafe fn descend(nested: Nested, visitor: *const HewManagedStorageVi
     unsafe {
         let pending = (*visitor).pending.cast::<Pending>();
         if !pending.is_null() {
-            (*pending).push(nested);
+            (*pending).nested.push(nested);
             return 0;
         }
-        let mut storage = Pending::new();
-        storage.push(nested);
+        let mut storage = Pending::default();
+        storage.nested.push(nested);
         let pending = &raw mut storage;
         let visitor = HewManagedStorageVisitor {
             pending: pending.cast(),
             ..*visitor
         };
-        while let Some(nested) = (*pending).pop() {
+        while let Some(nested) = (*pending).nested.pop() {
             let status = visit(nested, pending, &visitor);
             if status != 0 {
                 return status;
@@ -60,9 +93,12 @@ pub(super) unsafe fn descend(nested: Nested, visitor: *const HewManagedStorageVi
 /// Visit one container's slots until one of them holds another container, then
 /// put the rest back beneath it.
 unsafe fn visit(nested: Nested, pending: *mut Pending, visitor: &HewManagedStorageVisitor) -> i32 {
-    // SAFETY: the walk retains the container; `pending` is not borrowed here.
+    // SAFETY: the walk retains the container; `pending` is not borrowed while
+    // a slot is visited.
     unsafe {
-        let depth = (*pending).len();
+        let depth = (*pending).nested.len();
+        (*pending).slot = depth;
+        let mut rest = None;
         match nested {
             Nested::Vector { vector, next, end } => {
                 let value = &*vector;
@@ -73,11 +109,9 @@ unsafe fn visit(nested: Nested, pending: *mut Pending, visitor: &HewManagedStora
                     if status != 0 {
                         return status;
                     }
-                    if (*pending).len() != depth {
-                        if index + 1 < end {
-                            let next = index + 1;
-                            (*pending).insert(depth, Nested::Vector { vector, next, end });
-                        }
+                    if (*pending).nested.len() != depth {
+                        let next = index + 1;
+                        rest = (next < end).then_some(Nested::Vector { vector, next, end });
                         break;
                     }
                 }
@@ -96,14 +130,32 @@ unsafe fn visit(nested: Nested, pending: *mut Pending, visitor: &HewManagedStora
                             return status;
                         }
                     }
-                    if (*pending).len() != depth {
-                        let next = index + 1;
-                        (*pending).insert(depth, Nested::Map { map, next });
+                    if (*pending).nested.len() != depth {
+                        rest = Some(Nested::Map {
+                            map,
+                            next: index + 1,
+                        });
                         break;
                     }
                 }
             }
-            Nested::Value { layout, slot } => return visit_slot(&*layout, slot, visitor),
+            Nested::Value { layout, slot } => {
+                let status = visit_slot(&*layout, slot, visitor);
+                if status != 0 {
+                    return status;
+                }
+            }
+            Nested::Slot { visit, slot } => {
+                let status = visit(slot, visitor);
+                if status != 0 {
+                    return status;
+                }
+            }
+        }
+        let nested = &mut (*pending).nested;
+        nested[depth..].reverse();
+        if let Some(rest) = rest {
+            nested.insert(depth, rest);
         }
         0
     }
@@ -228,5 +280,87 @@ mod tests {
     fn a_provider_returns_with_everything_below_it_visited() {
         let seen = walk(&chain(8, Some(3)));
         assert_eq!((seen.entered, seen.finished), (8, 1));
+    }
+
+    struct Node {
+        name: u8,
+        /// Not a container: a stream or a generator, say.
+        provider: bool,
+        parts: Vec<Node>,
+    }
+
+    static NODE: HewValueLayout = HewValueLayout {
+        size: size_of::<Node>(),
+        align: align_of::<Node>(),
+        managed: &HewManagedValueDescriptor {
+            slot_bytes: 8,
+            visit: Some(visit_node),
+        },
+        ..LINK
+    };
+
+    unsafe extern "C" fn visit_node(
+        slot: *const c_void,
+        visitor: *const HewManagedStorageVisitor,
+    ) -> i32 {
+        // SAFETY: the test lends a live tree and one exclusive list of names.
+        unsafe {
+            if postpone(visit_node, slot, visitor) {
+                return 0;
+            }
+            let node = &*slot.cast::<Node>();
+            (*(*visitor).context.cast::<Vec<u8>>()).push(node.name);
+            for part in &node.parts {
+                let slot = core::ptr::from_ref(part).cast();
+                let status = if part.provider {
+                    visit_node(slot, visitor)
+                } else {
+                    let layout = &raw const NODE;
+                    descend(Nested::Value { layout, slot }, visitor)
+                };
+                if status != 0 {
+                    return status;
+                }
+            }
+            0
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_value_are_visited_in_order() {
+        let node = |name, provider, parts| Node {
+            name,
+            provider,
+            parts,
+        };
+        let inner = vec![
+            node(b'c', false, vec![node(b'd', true, vec![])]),
+            node(b'e', true, vec![node(b'f', false, vec![])]),
+            node(b'g', false, vec![]),
+        ];
+        let root = node(
+            b'a',
+            false,
+            vec![
+                node(b'b', false, inner),
+                node(b'h', true, vec![]),
+                node(b'i', false, vec![node(b'j', false, vec![])]),
+            ],
+        );
+        let mut seen = Vec::<u8>::new();
+        let visitor = HewManagedStorageVisitor {
+            context: (&raw mut seen).cast(),
+            storage: no_storage,
+            kind: HewManagedWalkKind::PrepareTransfer,
+            leaf_edges: None,
+            pending: core::ptr::null_mut(),
+        };
+        let nested = Nested::Value {
+            layout: &raw const NODE,
+            slot: (&raw const root).cast(),
+        };
+        // SAFETY: the tree matches its layout and outlives the walk.
+        assert_eq!(unsafe { descend(nested, &raw const visitor) }, 0);
+        assert_eq!(seen, b"abcdefghij");
     }
 }

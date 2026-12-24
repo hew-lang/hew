@@ -1,7 +1,7 @@
 //! Concrete storage visits for canonical value descriptors. Container
 //! algorithms and allocation capacities remain with their existing owners.
 
-use super::descend::{descend, Nested};
+use super::descend::{descend, postpone, Nested};
 use core::ffi::c_void;
 use hew_cabi::managed::{
     HewManagedStorageVisitor, HewManagedWalkKind, DESCEND, HEAP_EXCEEDED, SKIP_DESCENDANTS,
@@ -133,6 +133,10 @@ pub unsafe extern "C" fn hew_managed_visit_vector(
 ) -> i32 {
     cabi_guard!(visitor.is_null(), UNDESCRIBED);
     cabi_guard!(slot.is_null(), 0);
+    // SAFETY: the walk retains this slot.
+    if unsafe { postpone(hew_managed_visit_vector, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the descriptor supplies the live container handle.
     let pointer = unsafe { slot.cast::<*const hew_cabi::vec::HewVec>().read() };
     // SAFETY: the slot owner retains this immutable header throughout the visit.
@@ -236,6 +240,10 @@ pub unsafe extern "C" fn hew_managed_visit_map(
 ) -> i32 {
     cabi_guard!(visitor.is_null(), UNDESCRIBED);
     cabi_guard!(slot.is_null(), 0);
+    // SAFETY: the walk retains this slot.
+    if unsafe { postpone(hew_managed_visit_map, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the descriptor supplies the live container handle.
     let pointer = unsafe {
         slot.cast::<*const crate::hashmap::HewLayoutHashMap>()
@@ -333,6 +341,10 @@ pub unsafe extern "C" fn hew_managed_visit_shared(
     slot: *const c_void,
     visitor: *const HewManagedStorageVisitor,
 ) -> i32 {
+    // SAFETY: the walk retains this slot.
+    if unsafe { postpone(hew_managed_visit_shared, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the strong reference retains this exact cell throughout the typed walk.
     unsafe { crate::rc::visit_managed(slot.cast::<*mut u8>().read(), visitor) }
 }
@@ -344,6 +356,10 @@ pub unsafe extern "C" fn hew_managed_visit_callable(
     slot: *const c_void,
     visitor: *const HewManagedStorageVisitor,
 ) -> i32 {
+    // SAFETY: the walk retains this slot.
+    if unsafe { postpone(hew_managed_visit_callable, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the carrier retains its environment and exact masked descriptor.
     unsafe {
         let value = &*slot.cast::<hew_cabi::callable::HewCallableValue>();
@@ -387,6 +403,10 @@ pub unsafe extern "C" fn hew_managed_visit_dynamic(
     slot: *const c_void,
     visitor: *const HewManagedStorageVisitor,
 ) -> i32 {
+    // SAFETY: the walk retains this slot.
+    if unsafe { postpone(hew_managed_visit_dynamic, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: forwarded live slot and visitor.
     unsafe { visit_dynamic(slot, visitor, false) }
 }
@@ -399,6 +419,10 @@ pub unsafe extern "C" fn hew_managed_visit_shared_dynamic(
     slot: *const c_void,
     visitor: *const HewManagedStorageVisitor,
 ) -> i32 {
+    // SAFETY: the walk retains this slot.
+    if unsafe { postpone(hew_managed_visit_shared_dynamic, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: forwarded live slot and visitor.
     unsafe { visit_dynamic(slot, visitor, true) }
 }

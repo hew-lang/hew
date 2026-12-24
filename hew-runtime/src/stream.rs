@@ -3062,6 +3062,10 @@ pub unsafe extern "C" fn hew_managed_visit_stream(
 ) -> i32 {
     cabi_guard!(slot.is_null(), 0);
     cabi_guard!(visitor.is_null(), hew_cabi::managed::UNDESCRIBED);
+    // SAFETY: the walk retains this slot.
+    if unsafe { crate::owned_value_budget::postpone(hew_managed_visit_stream, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the compiler's Stream descriptor supplies its exact handle slot.
     let stream = unsafe { *slot.cast::<*mut HewStream>() };
     // SAFETY: the enclosing descriptor retains this optional live handle.

@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
-#[cfg(unix)]
 use hew_wasm::sandbox::{compile_to_sandbox_bytecode_with_inputs, Diagnostic};
 
 const SANDBOX_PROFILE: &str = "sandbox-vm-export";

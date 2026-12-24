@@ -339,6 +339,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- `encode` in `std.encoding.json`, `yaml`, `toml`, `cbor` and `msgpack` faults
+  for a value nested more than 127 levels deep, the limit that `decode` and the
+  parsers already had. JSON, CBOR and MessagePack used to write such a document
+  while the stack lasted. Encode a long chain as a list, or its parts one by
+  one.
 - Copying an `indirect enum` calls an authored `Clone` for the values in a
   node before those in the nodes below it. It finished each inner node where
   its field stood before. This matters only if your `clone` has effects that

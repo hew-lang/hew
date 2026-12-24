@@ -3,7 +3,7 @@
 use std::io::Write as _;
 use std::ops::Range;
 
-use crate::{Member, Table};
+use crate::{Depth, Member, Table};
 
 /// A typed JSON writer. Only canonical maps and sets buffer encoded ranges;
 /// records, sequences and borrowed scalars write directly to the document.
@@ -12,6 +12,7 @@ pub struct JsonSink<'t> {
     out: Vec<u8>,
     stack: Vec<Frame<'t>>,
     started: bool,
+    depth: Depth,
 }
 
 #[derive(Debug)]
@@ -46,6 +47,13 @@ impl<'t> JsonSink<'t> {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether the document has nested deeper than [`crate::MAX_DEPTH`]. Its
+    /// walk can then write `null` for every further value and stop early.
+    #[must_use]
+    pub fn too_deep(&self) -> bool {
+        self.depth.exceeded
     }
 
     // Prefix a value only once its nullness is known, so omitted fields never
@@ -164,11 +172,13 @@ impl<'t> JsonSink<'t> {
     }
     pub fn seq_begin(&mut self, _len: usize) {
         self.begin(false);
+        self.depth.enter(1);
         self.out.push(b'[');
         self.stack.push(Frame::Seq { count: 0 });
     }
     pub fn set_begin(&mut self, len: usize) {
         self.begin(false);
+        self.depth.enter(1);
         self.out.push(b'[');
         self.stack.push(Frame::Set {
             start: self.out.len(),
@@ -203,10 +213,12 @@ impl<'t> JsonSink<'t> {
             _ => panic!("hew-codec: sequence end without sequence"),
         }
         self.out.push(b']');
+        self.depth.leave(1);
         self.end();
     }
     pub fn map_begin(&mut self, len: usize, string_keys: bool) {
         self.begin(false);
+        self.depth.enter(if string_keys { 1 } else { 2 });
         self.out.push(if string_keys { b'{' } else { b'[' });
         self.stack.push(Frame::Map {
             start: self.out.len(),
@@ -246,10 +258,12 @@ impl<'t> JsonSink<'t> {
         self.out.truncate(start);
         self.out.extend_from_slice(&sorted);
         self.out.push(if pairs { b']' } else { b'}' });
+        self.depth.leave(if pairs { 2 } else { 1 });
         self.end();
     }
     pub fn record_begin(&mut self, table: Table<'t>) {
         self.begin(false);
+        self.depth.enter(1);
         self.out.push(b'{');
         self.stack.push(Frame::Record {
             table,
@@ -272,6 +286,7 @@ impl<'t> JsonSink<'t> {
             matches!(self.stack.pop(), Some(Frame::Record { field: None, .. })),
             "hew-codec: invalid record end"
         );
+        self.depth.leave(1);
         self.out.push(b'}');
         self.end();
     }
@@ -280,6 +295,7 @@ impl<'t> JsonSink<'t> {
         let member = &table.members()[index];
         let payload = member.has(Member::PAYLOAD);
         if payload {
+            self.depth.enter(1);
             self.out.push(b'{');
         }
         serde_json::to_writer(&mut self.out, member.key()).expect("JSON string");
@@ -299,6 +315,7 @@ impl<'t> JsonSink<'t> {
         );
         if payload {
             self.out.push(b'}');
+            self.depth.leave(1);
         }
         self.end();
     }

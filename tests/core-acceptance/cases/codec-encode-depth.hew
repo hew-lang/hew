@@ -1,0 +1,79 @@
+// A value nested deeper than a document may be is refused with an ordinary
+// failure in every format, at the depth where decoding would refuse it.
+
+import std.encoding.cbor;
+import std.encoding.json;
+import std.encoding.msgpack;
+import std.encoding.toml;
+import std.encoding.yaml;
+
+#[wire]
+type Node {
+    id: i64;
+    next: Vec<Node>;
+}
+
+#[wire]
+enum Tree {
+    Leaf;
+    Branch(Vec<Tree>);
+}
+
+fn chain(length: i64) -> Node {
+    var node = Node { id: 0, next: [] };
+    for id in 1..length {
+        node = Node { id: id, next: [node] };
+    }
+    node
+}
+
+fn tree(depth: i64) -> Tree {
+    var tree = Tree.Leaf;
+    for _ in 0..depth {
+        tree = .Branch([tree]);
+    }
+    tree
+}
+
+fn text(failure: ScopeFailure) -> string {
+    match failure {
+        .Fault { message } => message,
+        _ => "another failure",
+    }
+}
+
+fn refuse(name: string, encode: fn() -> i64) {
+    let written = scope {
+        encode()
+    } handle failure {
+        println(f"{name}: {text(failure)}");
+        -1
+    };
+    if written >= 0 {
+        println(f"{name}: wrote {written}");
+    }
+}
+
+fn main() {
+    // Each node takes two levels, its record and its list.
+    let fits = chain(63);
+    println(json.decode<Node>(json.encode(fits)).expect("json").id);
+    println(yaml.decode<Node>(yaml.encode(fits)).expect("yaml").id);
+    println(cbor.decode<Node>(cbor.encode(fits)).expect("cbor").id);
+    println(msgpack.decode<Node>(msgpack.encode(fits)).expect("msgpack").id);
+    for length in [64, 100000] {
+        let deep = chain(length);
+        refuse("json", || json.encode(deep).len());
+        refuse("yaml", || yaml.encode(deep).len());
+        refuse("toml", || toml.encode(deep).len());
+        refuse("cbor", || cbor.encode(deep).len());
+        refuse("msgpack", || msgpack.encode(deep).len());
+    }
+    refuse("tree", || json.encode(tree(63)).len());
+    refuse("tree", || json.encode(tree(64)).len());
+    // The levels around the value count too.
+    var keyed: HashMap<i64, Node> = HashMap.new();
+    keyed.insert(1, chain(63));
+    refuse("cbor map", || cbor.encode(keyed).len());
+    refuse("json map", || json.encode(keyed).len());
+}

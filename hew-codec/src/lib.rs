@@ -57,6 +57,28 @@ pub use value::Value;
 /// document the codec or `msgpack.to_json` accepts is one `json.parse` reads.
 pub const MAX_DEPTH: usize = 127;
 
+/// The reason a writer refuses a value whose document no parser would read back.
+pub const ENCODE_TOO_DEEP: &str = "cannot encode: nesting exceeds the limit of 127";
+
+/// Counts the containers a writer has open, and latches when a document nests
+/// deeper than any parser would read back.
+#[derive(Debug, Default)]
+struct Depth {
+    open: usize,
+    exceeded: bool,
+}
+
+impl Depth {
+    fn enter(&mut self, containers: usize) {
+        self.open += containers;
+        self.exceeded |= self.open > MAX_DEPTH;
+    }
+
+    fn leave(&mut self, containers: usize) {
+        self.open -= containers;
+    }
+}
+
 /// A serialization format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {

@@ -35,6 +35,15 @@ fn invalid(reason: impl Into<String>) -> DecodeError {
     }
 }
 
+/// Refuse a container past the depth limit before reading its contents, which
+/// the VM leaves out.
+fn shallow(sink: &Sink<'_>) -> Result<(), DecodeError> {
+    if sink.too_deep() {
+        return Err(invalid(crate::ENCODE_TOO_DEEP));
+    }
+    Ok(())
+}
+
 struct Walk<'a> {
     shape: &'a Shape,
     tables: Vec<Vec<Member<'a>>>,
@@ -99,10 +108,8 @@ impl<'a> Walk<'a> {
         Ok(Self { shape, tables })
     }
 
-    fn node(&self, id: usize, depth: usize) -> Result<&Node, DecodeError> {
-        if depth > crate::MAX_DEPTH {
-            return Err(invalid("typed value exceeds nesting limit"));
-        }
+    // A document's own depth limit bounds both walks: only a container recurses.
+    fn node(&self, id: usize) -> Result<&Node, DecodeError> {
         self.shape
             .nodes
             .get(id)
@@ -126,10 +133,21 @@ impl<'a> Walk<'a> {
     fn encode<'w>(
         &'w self,
         sink: &mut Sink<'w>,
-        id: usize,
-        value: &Bridge,
-        depth: usize,
+        mut id: usize,
+        mut value: &Bridge,
     ) -> Result<(), DecodeError> {
+        // An `Option` opens no container, so it must not cost a stack frame.
+        while let Node::Option(child) = self.node(id)? {
+            if value.is_null() {
+                sink.null();
+                return Ok(());
+            }
+            value = value
+                .as_array()
+                .and_then(|values| values.first())
+                .ok_or_else(|| invalid("Option payload absent"))?;
+            id = *child;
+        }
         let array = || {
             value
                 .as_array()
@@ -140,7 +158,7 @@ impl<'a> Walk<'a> {
                 .as_str()
                 .ok_or_else(|| invalid("typed scalar is not text"))
         };
-        match self.node(id, depth)? {
+        match self.node(id)? {
             Node::Unit => sink.null(),
             Node::Bool => sink.bool(
                 value
@@ -187,8 +205,9 @@ impl<'a> Walk<'a> {
                     return Err(invalid("typed tuple length mismatch"));
                 }
                 sink.seq_begin(values.len());
+                shallow(sink)?;
                 for (child, value) in children.iter().zip(values) {
-                    self.encode(sink, *child, value, depth + 1)?;
+                    self.encode(sink, *child, value)?;
                 }
                 sink.seq_end();
             }
@@ -198,8 +217,9 @@ impl<'a> Walk<'a> {
                     return Err(invalid("typed array length mismatch"));
                 }
                 sink.seq_begin(values.len());
+                shallow(sink)?;
                 for value in values {
-                    self.encode(sink, *element, value, depth + 1)?;
+                    self.encode(sink, *element, value)?;
                 }
                 sink.seq_end();
             }
@@ -210,6 +230,7 @@ impl<'a> Walk<'a> {
                 } else {
                     sink.seq_begin(values.len());
                 }
+                shallow(sink)?;
                 for value in values {
                     let value = if matches!(self.shape.nodes[id], Node::Set(_)) {
                         value
@@ -219,7 +240,7 @@ impl<'a> Walk<'a> {
                     } else {
                         value
                     };
-                    self.encode(sink, *element, value, depth + 1)?;
+                    self.encode(sink, *element, value)?;
                 }
                 sink.seq_end();
             }
@@ -229,13 +250,14 @@ impl<'a> Walk<'a> {
                     entries.len(),
                     matches!(self.shape.nodes[*key], Node::String),
                 );
+                shallow(sink)?;
                 for entry in entries {
                     let pair = entry
                         .as_array()
                         .filter(|p| p.len() >= 2)
                         .ok_or_else(|| invalid("invalid map pair"))?;
-                    self.encode(sink, *key, &pair[0], depth + 1)?;
-                    self.encode(sink, *item, &pair[1], depth + 1)?;
+                    self.encode(sink, *key, &pair[0])?;
+                    self.encode(sink, *item, &pair[1])?;
                 }
                 sink.map_end();
             }
@@ -245,12 +267,13 @@ impl<'a> Walk<'a> {
                     return Err(invalid("typed record length mismatch"));
                 }
                 sink.record_begin(self.table(id));
+                shallow(sink)?;
                 for (index, ((key, child), value)) in fields.iter().zip(values).enumerate() {
                     if key.flags & Member::SKIP != 0 {
                         continue;
                     }
                     sink.field(index);
-                    self.encode(sink, *child, value, depth + 1)?;
+                    self.encode(sink, *child, value)?;
                 }
                 sink.record_end();
             }
@@ -268,32 +291,18 @@ impl<'a> Walk<'a> {
                     .get(tag)
                     .ok_or_else(|| invalid("variant index out of range"))?;
                 sink.variant(self.table(id), tag);
+                shallow(sink)?;
                 if let Some(child) = child {
                     self.encode(
                         sink,
                         *child,
                         pair.get(1)
                             .ok_or_else(|| invalid("variant payload absent"))?,
-                        depth + 1,
                     )?;
                 }
                 sink.variant_end();
             }
-            Node::Option(child) => {
-                if value.is_null() {
-                    sink.null();
-                } else {
-                    let values = array()?;
-                    self.encode(
-                        sink,
-                        *child,
-                        values
-                            .first()
-                            .ok_or_else(|| invalid("Option payload absent"))?,
-                        depth + 1,
-                    )?;
-                }
-            }
+            Node::Option(_) => unreachable!("an Option was read above"),
         }
         Ok(())
     }
@@ -301,17 +310,28 @@ impl<'a> Walk<'a> {
     fn decode<'w>(
         &'w self,
         source: &mut Source<'w>,
-        id: usize,
-        depth: usize,
+        mut id: usize,
         error: &mut Option<DecodeError>,
     ) -> Bridge {
-        match self.decode_inner(source, id, depth, error) {
-            Ok(value) => value,
-            Err(failure) => {
-                *error = Some(failure);
-                json!({"decode_error": true})
+        let mut options = 0;
+        let decoded = loop {
+            let Ok(Node::Option(child)) = self.node(id) else {
+                break self.decode_inner(source, id, error);
+            };
+            match source.is_null() {
+                Ok(false) => {
+                    options += 1;
+                    id = *child;
+                }
+                Ok(true) => break Ok(Bridge::Null),
+                Err(failure) => break Err(failure),
             }
-        }
+        };
+        let value = decoded.unwrap_or_else(|failure| {
+            *error = Some(failure);
+            json!({"decode_error": true})
+        });
+        (0..options).fold(value, |value, _| Bridge::Array(vec![value]))
     }
 
     #[expect(
@@ -322,10 +342,9 @@ impl<'a> Walk<'a> {
         &'w self,
         source: &mut Source<'w>,
         id: usize,
-        depth: usize,
         error: &mut Option<DecodeError>,
     ) -> Result<Bridge, DecodeError> {
-        Ok(match self.node(id, depth)? {
+        Ok(match self.node(id)? {
             Node::Unit => {
                 source.read_unit()?;
                 Bridge::Null
@@ -342,7 +361,7 @@ impl<'a> Walk<'a> {
                 let mut values = Vec::with_capacity(children.len());
                 for child in children {
                     source.seq_next()?;
-                    values.push(self.decode(source, *child, depth + 1, error));
+                    values.push(self.decode(source, *child, error));
                     if error.is_some() {
                         break;
                     }
@@ -356,7 +375,7 @@ impl<'a> Walk<'a> {
                 source.tuple_begin(*len)?;
                 let mut values = Vec::with_capacity(*len);
                 while error.is_none() && source.seq_next()? {
-                    values.push(self.decode(source, *element, depth + 1, error));
+                    values.push(self.decode(source, *element, error));
                 }
                 Bridge::Array(values)
             }
@@ -369,7 +388,7 @@ impl<'a> Walk<'a> {
                 }
                 let mut values = Vec::new();
                 while error.is_none() && source.seq_next()? {
-                    let value = self.decode(source, *element, depth + 1, error);
+                    let value = self.decode(source, *element, error);
                     values.push(if set {
                         json!([value, duplicate(source)])
                     } else {
@@ -382,9 +401,9 @@ impl<'a> Walk<'a> {
                 source.map_begin(matches!(self.shape.nodes[*key], Node::String))?;
                 let mut pairs = Vec::new();
                 while error.is_none() && source.map_next()? {
-                    let key = self.decode(source, *key, depth + 1, error);
+                    let key = self.decode(source, *key, error);
                     let value = if error.is_none() {
-                        self.decode(source, *value, depth + 1, error)
+                        self.decode(source, *value, error)
                     } else {
                         Bridge::Null
                     };
@@ -401,7 +420,7 @@ impl<'a> Walk<'a> {
                         values.push(json!({"decode_error": true}));
                         break;
                     }
-                    values.push(self.decode(source, *child, depth + 1, error));
+                    values.push(self.decode(source, *child, error));
                     if error.is_some() {
                         break;
                     }
@@ -416,7 +435,7 @@ impl<'a> Walk<'a> {
                 let payload = if tag == cases.len() {
                     json!(source.read_bytes()?)
                 } else if let Some(child) = cases.get(tag).and_then(|case| case.1) {
-                    self.decode(source, child, depth + 1, error)
+                    self.decode(source, child, error)
                 } else {
                     Bridge::Null
                 };
@@ -425,13 +444,7 @@ impl<'a> Walk<'a> {
                 }
                 json!([tag, payload])
             }
-            Node::Option(child) => {
-                if source.is_null()? {
-                    Bridge::Null
-                } else {
-                    json!([self.decode(source, *child, depth + 1, error)])
-                }
-            }
+            Node::Option(_) => unreachable!("`decode` reads an Option"),
         })
     }
 }
@@ -443,7 +456,7 @@ impl<'a> Walk<'a> {
 pub fn encode(shape: &Shape, format: Format, value: &Bridge) -> Result<Vec<u8>, DecodeError> {
     let walk = Walk::new(shape)?;
     let mut sink = Sink::new(format);
-    walk.encode(&mut sink, shape.root, value, 0)?;
+    walk.encode(&mut sink, shape.root, value)?;
     Ok(sink.finish())
 }
 
@@ -464,7 +477,7 @@ pub struct Decoded {
 pub fn decode(shape: &Shape, format: Format, bytes: &[u8]) -> Result<Decoded, DecodeError> {
     let walk = Walk::new(shape)?;
     let mut error = None;
-    let value = walk.decode(&mut Source::new(format, bytes)?, shape.root, 0, &mut error);
+    let value = walk.decode(&mut Source::new(format, bytes)?, shape.root, &mut error);
     Ok(Decoded { value, error })
 }
 
@@ -482,7 +495,6 @@ pub fn decode_value(
     let value = walk.decode(
         &mut Source::from_value(format, value),
         shape.root,
-        0,
         &mut error,
     );
     Ok(Decoded { value, error })

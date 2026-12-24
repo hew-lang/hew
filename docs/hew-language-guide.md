@@ -6038,7 +6038,9 @@ wire behaviour, so `hew wire check` rejects the change in either direction.
 JSON. Every format module (`cbor`, `json`, `yaml`, `toml`, `msgpack`) offers the
 same pair, and `decode` returns `Result<T, wire.DecodeError>` whose error names
 the path of the value that did not fit; the type is named at the call, and an
-unannotated `json.decode(text)` is `E_TYPE_ANNOTATION_NEEDED`. Bare values that
+unannotated `json.decode(text)` is `E_TYPE_ANNOTATION_NEEDED`. A document may
+nest 127 levels deep: `decode` returns an error past that, and `encode` faults
+with `cannot encode: nesting exceeds the limit of 127`. Bare values that
 implement `Serializable`, including admitted `HashMap` and `HashSet` shapes, use
 the same functions. Ordinary records, enums and tuples are also data when
 their members are data, as are admitted `Vec`, `HashMap`, `HashSet`, `Option`

@@ -68,20 +68,50 @@ pub(crate) unsafe fn bytes_of<'a>(bytes: *const BytesTriple) -> &'a [u8] {
 
 // ── Encode ──────────────────────────────────────────────────────────────────
 
-// Nested callbacks share one encoder. Latch an unknown variant until
-// the outermost walk can unwind without publishing a partial document.
-struct Encoder<T> {
-    writer: T,
-    refused: bool,
+trait Writer {
+    fn too_deep(&self) -> bool;
 }
 
-impl<T> Encoder<T> {
+impl Writer for Sink<'_> {
+    fn too_deep(&self) -> bool {
+        Sink::too_deep(self)
+    }
+}
+
+impl Writer for hew_codec::JsonSink<'_> {
+    fn too_deep(&self) -> bool {
+        hew_codec::JsonSink::too_deep(self)
+    }
+}
+
+// Nested callbacks share one encoder. Latch the first refusal until the
+// outermost walk can unwind without publishing a partial document.
+struct Encoder<T> {
+    writer: T,
+    unknown_variant: bool,
+}
+
+impl<T: Writer> Encoder<T> {
     fn start(writer: T) -> *mut c_void {
         Box::into_raw(Box::new(Self {
             writer,
-            refused: false,
+            unknown_variant: false,
         }))
         .cast()
+    }
+
+    fn refuse_variant(&mut self) {
+        self.unknown_variant |= !self.writer.too_deep();
+    }
+
+    fn refusal(&self) -> Option<&'static str> {
+        if self.unknown_variant {
+            Some("cannot encode an unknown wire variant")
+        } else if self.writer.too_deep() {
+            Some(hew_codec::ENCODE_TOO_DEEP)
+        } else {
+            None
+        }
     }
 }
 
@@ -100,23 +130,48 @@ pub unsafe extern "C" fn hew_ser_take_fault(
 ) -> *mut crate::fault::HewFault {
     // SAFETY: the caller supplies the matching encoder and transfers it
     // only when the walk has refused the value.
-    unsafe {
+    let refusal = unsafe {
         if json != 0 {
-            if !(*s.cast::<Json>()).refused {
-                return core::ptr::null_mut();
+            let refusal = (*s.cast::<Json>()).refusal();
+            if refusal.is_some() {
+                drop(Box::from_raw(s.cast::<Json>()));
             }
-            drop(Box::from_raw(s.cast::<Json>()));
+            refusal
         } else {
-            if !(*s.cast::<General>()).refused {
-                return core::ptr::null_mut();
+            let refusal = (*s.cast::<General>()).refusal();
+            if refusal.is_some() {
+                drop(Box::from_raw(s.cast::<General>()));
             }
-            drop(Box::from_raw(s.cast::<General>()));
+            refusal
         }
-    }
-    Box::into_raw(Box::new(crate::fault::HewFault::with_message(
-        crate::internal::types::HEW_TRAP_USER_PANIC,
-        "cannot encode an unknown wire variant".into(),
-    )))
+    };
+    refusal.map_or(core::ptr::null_mut(), |message| {
+        Box::into_raw(Box::new(crate::fault::HewFault::with_message(
+            crate::internal::types::HEW_TRAP_USER_PANIC,
+            message.into(),
+        )))
+    })
+}
+
+/// Whether the walk has refused its value. The callback of a type that contains
+/// itself asks before it descends, so a refused value costs no more stack.
+///
+/// # Safety
+/// `s` is a live handle from `hew_ser_new`.
+#[no_mangle]
+pub unsafe extern "C" fn hew_ser_refused(s: *const c_void) -> i8 {
+    // SAFETY: the caller supplies the live handle.
+    i8::from(unsafe { &*s.cast::<General>() }.refusal().is_some())
+}
+
+/// As [`hew_ser_refused`], for a JSON walk.
+///
+/// # Safety
+/// `s` is a live handle from `hew_json_ser_new`.
+#[no_mangle]
+pub unsafe extern "C" fn hew_json_ser_refused(s: *const c_void) -> i8 {
+    // SAFETY: the caller supplies the live handle.
+    i8::from(unsafe { &*s.cast::<Json>() }.refusal().is_some())
 }
 
 /// # Safety
@@ -280,7 +335,7 @@ pub unsafe extern "C" fn hew_ser_variant(s: *mut c_void, t: *const Table<'static
         if table.open && index as usize == table.members().len() {
             // Complete one slot so enclosing containers can finish normally.
             // No bytes from this walk will be returned.
-            encoder.refused = true;
+            encoder.refuse_variant();
             encoder.writer.null();
         } else {
             encoder.writer.variant(table, index as usize);
@@ -325,7 +380,7 @@ pub unsafe extern "C" fn hew_ser_finish_bytes(s: *mut c_void, out: *mut BytesTri
 pub(crate) unsafe fn finish_wire(s: *mut c_void) -> Option<Vec<u8>> {
     // SAFETY: the caller transfers its sole handle here.
     let encoder = unsafe { Box::from_raw(s.cast::<General>()) };
-    (!encoder.refused).then(|| encoder.writer.finish())
+    encoder.refusal().is_none().then(|| encoder.writer.finish())
 }
 
 /// Consume the sink and return its document in a runtime buffer (freed by
@@ -524,7 +579,7 @@ pub unsafe extern "C" fn hew_json_ser_variant(
         if table.open && index as usize == table.members().len() {
             // Complete one slot so enclosing containers can finish normally.
             // No bytes from this walk will be returned.
-            encoder.refused = true;
+            encoder.refuse_variant();
             encoder.writer.null();
         } else {
             encoder.writer.variant(table, index as usize);

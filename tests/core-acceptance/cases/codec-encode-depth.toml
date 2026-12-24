@@ -1,0 +1,30 @@
+[[case]]
+id = "codec-encode-depth"
+intent = "Encoding a value nested deeper than a document may be fails in every format, where decoding would refuse it, instead of exhausting the stack."
+source = "cases/codec-encode-depth.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+62
+62
+62
+62
+json: cannot encode: nesting exceeds the limit of 127
+yaml: cannot encode: nesting exceeds the limit of 127
+toml: cannot encode: nesting exceeds the limit of 127
+cbor: cannot encode: nesting exceeds the limit of 127
+msgpack: cannot encode: nesting exceeds the limit of 127
+json: cannot encode: nesting exceeds the limit of 127
+yaml: cannot encode: nesting exceeds the limit of 127
+toml: cannot encode: nesting exceeds the limit of 127
+cbor: cannot encode: nesting exceeds the limit of 127
+msgpack: cannot encode: nesting exceeds the limit of 127
+tree: wrote 825
+tree: cannot encode: nesting exceeds the limit of 127
+cbor map: wrote 356
+json map: cannot encode: nesting exceeds the limit of 127
+"""
+exit = 0

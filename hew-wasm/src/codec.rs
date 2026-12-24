@@ -30,7 +30,12 @@ pub fn execute_codec(request: &str) -> String {
 }
 
 fn execute(request: &str) -> Result<Json, String> {
-    let envelope: Json = serde_json::from_str(request).map_err(|error| error.to_string())?;
+    // The VM leaves out what a document has no room for, so its request nests a
+    // few levels for each one of the document's 127.
+    let mut request = serde_json::Deserializer::from_str(request);
+    request.disable_recursion_limit();
+    let envelope = Json::deserialize(&mut request).map_err(|error| error.to_string())?;
+    request.end().map_err(|error| error.to_string())?;
     if let Some(markdown) = envelope.get("markdown") {
         let source = markdown["source"]
             .as_str()

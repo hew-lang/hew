@@ -693,6 +693,7 @@ fn every_format_bounds_nesting_at_the_same_depth() {
         ] {
             let mut sink = Sink::new(format);
             sink.value(&nested(depth));
+            assert_eq!(sink.too_deep(), !accepted, "{format:?} at depth {depth}");
             let bytes = sink.finish();
             let result = Source::new(format, &bytes);
             assert_eq!(
@@ -701,6 +702,104 @@ fn every_format_bounds_nesting_at_the_same_depth() {
                 "{format:?} at depth {depth}: {result:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_writer_counts_every_kind_of_container() {
+    type Open = fn(&mut Sink<'static>);
+    type Close = fn(&mut Sink<'static>);
+    static FIELD: Table<'static> = Table::new(&[m("next", 1, 0)], true);
+    static CASE: Table<'static> = Table::new(&[m("Next", 1, Member::PAYLOAD)], true);
+    let containers: [(&str, Open, Close); 6] = [
+        ("sequence", |s| s.seq_begin(1), |s| s.seq_end()),
+        ("set", |s| s.set_begin(1), |s| s.seq_end()),
+        (
+            "object",
+            |s| {
+                s.map_begin(1, true);
+                s.str("next");
+            },
+            |s| s.map_end(),
+        ),
+        (
+            "pairs",
+            |s| {
+                s.map_begin(1, false);
+                s.i64(1);
+            },
+            |s| s.map_end(),
+        ),
+        (
+            "record",
+            |s| {
+                s.record_begin(FIELD);
+                s.field(0);
+            },
+            |s| s.record_end(),
+        ),
+        ("payload", |s| s.variant(CASE, 0), |s| s.variant_end()),
+    ];
+    for format in [Format::Json, Format::Yaml, Format::Msgpack, Format::Cbor] {
+        for (name, open, close) in containers {
+            // The container under test is the innermost of a deep document.
+            for around in hew_codec::MAX_DEPTH - 3..=hew_codec::MAX_DEPTH {
+                let mut sink = Sink::new(format);
+                (0..around).for_each(|_| sink.seq_begin(1));
+                open(&mut sink);
+                sink.i64(1);
+                close(&mut sink);
+                (0..around).for_each(|_| sink.seq_end());
+                let levels = if name == "pairs" && format.is_text() {
+                    2
+                } else {
+                    1
+                };
+                let fits = around + levels <= hew_codec::MAX_DEPTH;
+                assert_eq!(sink.too_deep(), !fits, "{format:?} {name} in {around}");
+                if fits {
+                    let read = Source::new(format, &sink.finish());
+                    assert!(read.is_ok(), "{format:?} {name} in {around}: {read:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_typed_value_is_refused_past_the_depth_its_document_may_have() {
+    use hew_codec::property::{Key, Node, Shape as Typed};
+    use serde_json::{json, Value as Bridge};
+
+    // type Link { next: Option<Link>; }
+    let shape = Typed {
+        root: 0,
+        nodes: vec![
+            Node::Record(vec![(
+                Key {
+                    name: "next".into(),
+                    tag: Some(1),
+                    flags: 0,
+                },
+                1,
+            )]),
+            Node::Option(0),
+        ],
+        names: vec!["Link".into(), String::new()],
+        aggregates: vec![Some(0), None],
+        variants: vec![None, Some(0)],
+        grouped_payloads: vec![false, false],
+    };
+    let chain = |length: usize| (1..length).fold(json!([null]), |next, _| json!([[next]]));
+    for format in [Format::Json, Format::Yaml, Format::Msgpack, Format::Cbor] {
+        let deepest: Bridge = chain(hew_codec::MAX_DEPTH);
+        let bytes = hew_codec::typed::encode(&shape, format, &deepest).unwrap();
+        let decoded = hew_codec::typed::decode(&shape, format, &bytes).unwrap();
+        assert_eq!((decoded.value, decoded.error), (deepest, None));
+        assert!(matches!(
+            hew_codec::typed::encode(&shape, format, &chain(hew_codec::MAX_DEPTH + 1)),
+            Err(DecodeError::Invalid { reason, .. }) if reason == hew_codec::ENCODE_TOO_DEEP
+        ));
     }
 }
 

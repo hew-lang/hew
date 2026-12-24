@@ -196,7 +196,10 @@ impl CommandDispatcher for MainCommandDispatcher {
     }
 
     fn dependency(&mut self, cmd: &hew_pkg::cli::DependencyCommand) {
-        hew_pkg::cli::dispatch_dependency(cmd);
+        let host = crate::target::TargetSpec::from_requested(None).unwrap_or_else(|error| {
+            crate::failure::exit(crate::failure::Kind::Toolchain, error);
+        });
+        hew_pkg::cli::dispatch_dependency(cmd, host.normalized_triple());
     }
 
     fn pkg(&mut self, cmd: &hew_pkg::cli::PkgCommand) {

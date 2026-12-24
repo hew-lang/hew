@@ -350,6 +350,25 @@ build/broker: broker_main.hew
 -include build/broker.d
 ```
 
+## Versions and the lock
+
+`hew add NAME` finds the newest version in the registry and requires `^` and
+that version. `^1.4.0` admits every later version below 2.0.0, and `^0.3.1`
+every later one below 0.4.0. `--version REQ` asks for something else. A bare version, such as `"1.4.0"`,
+admits only itself.
+
+`hew.lock` records the version chosen for every package in the program. Builds
+and `hew pkg install` keep it, also after a change to `hew.toml`, unless a
+requirement excludes it. Two commands move on from there:
+
+- `hew pkg outdated` compares each dependency with the registry: the locked
+  version, the newest one that its requirement admits, and the newest of all.
+- `hew update` moves every package to the newest version admitted, and
+  `hew update NAME` only that one. It changes `hew.lock` and never `hew.toml`.
+
+To move to a new major version, run `hew add NAME` again. Commit `hew.lock`
+with a program, and build with `--locked` in CI.
+
 ## Local packages
 
 Two packages in two directories work together as soon as one names the other:
@@ -418,8 +437,9 @@ still says `"hew.db.sql" = "0.4.0"`.
 At the workspace root, `hew build` and `hew check` work on every member, and
 `hew run` starts the only member with a `main`. If several have one, choose with
 `-p NAME`. A directory between the root and its members stands for the members
-below it. Commands about one package, such as `hew add` and `hew tree`, need a
-member: run them there, or pass `-C DIR`.
+below it. `hew pkg install` and `hew update` also work on every member. Commands
+about one package, such as `hew add` and `hew tree`, need a member: run them
+there, or pass `-C DIR`.
 
 ## Publishing
 

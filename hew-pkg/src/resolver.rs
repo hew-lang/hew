@@ -481,6 +481,9 @@ pub struct RegistrySources {
     /// The local packages that the root manifest names by path. They stand in
     /// for packages of their name throughout the graph.
     root_paths: BTreeMap<String, PathBuf>,
+    /// The version to keep of each registry package, by registry and name,
+    /// for as long as every requirement admits it.
+    kept: BTreeMap<(String, String), semver::Version>,
 }
 
 /// A workspace member as the resolver sees it.
@@ -507,6 +510,7 @@ impl RegistrySources {
             named,
             workspace_members: BTreeMap::new(),
             root_paths: BTreeMap::new(),
+            kept: BTreeMap::new(),
         }
     }
 
@@ -529,6 +533,58 @@ impl RegistrySources {
             })
             .collect();
         self
+    }
+
+    /// Keep the registry packages of `lock` at their versions, except
+    /// `updated`, for as long as every requirement admits them.
+    #[must_use]
+    pub fn keeping(mut self, lock: &crate::lockfile::LockFile, updated: Option<&str>) -> Self {
+        self.kept = lock
+            .packages
+            .iter()
+            .filter(|package| Some(package.name.as_str()) != updated)
+            .filter_map(|package| {
+                let version = semver::Version::parse(&package.version).ok()?;
+                Some(((package.registry.clone()?, package.name.clone()), version))
+            })
+            .collect();
+        self
+    }
+
+    /// The version of `package` that this graph keeps, if there is one.
+    fn kept(&self, registry: &str, package: &str) -> Option<&semver::Version> {
+        self.kept.get(&(registry.to_owned(), package.to_owned()))
+    }
+
+    /// The entry in `registry` that a graph takes for `package`: the version
+    /// it keeps, also if that was yanked since, or else the best one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ResolveError`] when a requirement does not parse or every
+    /// version that they admit excludes this compiler.
+    pub(crate) fn select_entry(
+        &self,
+        registry: &str,
+        package: &str,
+        entries: &[IndexEntry],
+        requirements: &[String],
+    ) -> Result<Option<ResolvedEntry>, ResolveError> {
+        let kept = self.kept(registry, package).and_then(|kept| {
+            let entry = entries
+                .iter()
+                .find(|entry| semver::Version::parse(&entry.vers).is_ok_and(|v| v == *kept))?;
+            let admitted = std::iter::once((kept.clone(), ()));
+            best_compatible(package, requirements, admitted, |_, ()| {
+                Ok(entry.hew.clone())
+            })
+            .ok()??;
+            Some(resolved_entry(entry.vers.clone(), entry))
+        });
+        if kept.is_some() {
+            return Ok(kept);
+        }
+        resolve_version_from_entries_with_requirements(entries, requirements)
     }
 
     /// Use the packages that `manifest`, the root's at `root`, names by path
@@ -911,16 +967,27 @@ impl<'a> ResolverPass<'a> {
             .get(&(registry.to_owned(), package.to_owned()))
             .cloned()
             .unwrap_or_default();
-        let selected = best_compatible(
-            package,
-            requirements,
-            versions.into_iter().map(|v| (v, ())),
-            |version, ()| {
-                let cached = self.load_manifest(package, &version.to_string(), source)?;
-                Ok(cached.manifest.package.hew.clone())
-            },
-        )?;
-        Ok(selected.map(|(version, ())| version.to_string()))
+        let kept = self
+            .registry_sources
+            .kept(registry, package)
+            .filter(|kept| versions.contains(kept))
+            .cloned();
+        let mut select = |versions: Vec<semver::Version>| {
+            let selected = best_compatible(
+                package,
+                requirements,
+                versions.into_iter().map(|version| (version, ())),
+                |version, ()| {
+                    let cached = self.load_manifest(package, &version.to_string(), source)?;
+                    Ok(cached.manifest.package.hew.clone())
+                },
+            )?;
+            Ok(selected.map(|(version, ())| version.to_string()))
+        };
+        if let Some(Ok(Some(version))) = kept.map(|kept| select(vec![kept])) {
+            return Ok(Some(version));
+        }
+        select(versions)
     }
 
     fn load_manifest(

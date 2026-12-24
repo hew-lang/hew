@@ -12,10 +12,11 @@
 # missed lifetime marker, a wrong ABI attribute, an aliasing violation), NEVER
 # weaken the pipeline.
 #
-# HOW: runs `hew test tests/hew/` twice over the same binary — once at the O0
-# default, once with `HEW_OPT_LEVEL=2` forcing the whole corpus through the O2
-# pipeline (the env FLOOR that raises O0->O2 without a per-subcommand flag). The
-# two complete per-test outcome sets must be identical.
+# HOW: runs `hew test tests/hew/` twice over the same binary, with
+# `--opt-level 0` and `--opt-level 2`. Each report names the level its tests were
+# compiled at; a report from the wrong level fails the gate, because two runs at
+# one level always agree. The two complete per-test outcome sets must be
+# identical.
 #
 # Optimization work (PGO, LTO, target-cpu) relies on this gate to show
 # behaviour did not change.
@@ -114,15 +115,15 @@ fi
 # or changes which test fails is caught, including swaps between same-named
 # tests in different source files.
 run_outcomes() {
-    local opt_env="$1"
+    local opt_level="$1"
     local label="$2"
     local report="$OUTCOME_TMP/$label.xml"
     local stderr="$OUTCOME_TMP/$label.stderr"
     local parsed=""
     local rc=0
-    env HEW_OPT_LEVEL="$opt_env" "$HEW_BIN" test "$TESTS_DIR" --format junit \
+    "$HEW_BIN" test "$TESTS_DIR" --opt-level "$opt_level" --format junit \
         >"$report" 2>"$stderr" || rc=$?
-    if ! parsed="$("${PYTHON:-python3}" "$HEW_JUNIT_PY" --runner-exit "$rc" "$report")"; then
+    if ! parsed="$("${PYTHON:-python3}" "$HEW_JUNIT_PY" --opt-level "$opt_level" --runner-exit "$rc" "$report")"; then
         echo "__INVALID_REPORT__"
         cat "$stderr" >&2
         return
@@ -152,10 +153,10 @@ if [[ -n "$O0_OUTCOMES_FILE" ]]; then
     fi
     O0_OUTCOMES="$(sort "$O0_OUTCOMES_FILE")"
 else
-    echo "--> baseline run (O0, default)"
+    echo "--> baseline run (O0)"
     O0_OUTCOMES="$(run_outcomes 0 o0)"
 fi
-echo "--> optimized run (O2, HEW_OPT_LEVEL=2)"
+echo "--> optimized run (O2)"
 O2_OUTCOMES="$(run_outcomes 2 o2)"
 
 if [[ "$O0_OUTCOMES" == "__INVALID_REPORT__" || "$O2_OUTCOMES" == "__INVALID_REPORT__" ]]; then

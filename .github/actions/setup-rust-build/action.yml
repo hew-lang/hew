@@ -38,6 +38,13 @@ inputs:
       Rust toolchain and LLVM pin changes already change the cache key.
     required: false
     default: "v2-deps"
+  cache-dependencies:
+    description: >
+      Also keep the compiled third-party crates, keyed by Cargo.lock, the
+      toolchain and the build environment. For the jobs that the others wait
+      for; elsewhere the restore costs disk space for little time.
+    required: false
+    default: "false"
 
 runs:
   using: composite
@@ -66,11 +73,10 @@ runs:
       with:
         prefix-key: ${{ inputs.cache-prefix-key }}
         shared-key: ${{ inputs.cache-shared-key }}
-        # Cache Cargo downloads only. Restoring target/ would retain compiled
-        # outputs across clean hosted runners and increase disk pressure.
-        add-rust-environment-hash-key: "false"
+        # Hew's own crates are always compiled.
+        add-rust-environment-hash-key: ${{ inputs.cache-dependencies }}
         key: deps-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'llvm-version.env', '.cargo/config.toml') }}
-        cache-targets: "false"
+        cache-targets: ${{ inputs.cache-dependencies }}
         cache-all-crates: "false"
         cache-workspace-crates: "false"
         cache-bin: "false"

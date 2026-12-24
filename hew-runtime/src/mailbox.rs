@@ -792,6 +792,7 @@ unsafe fn msg_node_alloc_with_trace(
         (*node).trace_context = trace_context;
         (*node).payload_class = 0;
         (*node).caller = caller;
+        (*envelope).sent.stamp(caller);
         (*node).cancel_token_handle = 0;
         crate::request_state::bind_reply(envelope, reply_channel.cast());
     }
@@ -834,7 +835,9 @@ unsafe fn msg_node_init_owned(
         };
         // Explicit zero-init for the mailbox-envelope ABI fields.
         (*node).payload_class = 0;
-        (*node).caller = crate::actor_caller::local_sender();
+        let caller = crate::actor_caller::local_sender();
+        (*node).caller = caller;
+        (*envelope).sent.stamp(caller);
         (*node).cancel_token_handle = 0;
     }
 
@@ -2623,6 +2626,8 @@ unsafe fn send_with_overflow(
                     if non_blocking || mb.overflow != HewOverflowPolicy::Block {
                         return SendOutcome::WouldWait;
                     }
+                    let mut sent = crate::edges::Sent::default();
+                    sent.stamp(caller);
                     let id = next_blocked_sender_id();
                     {
                         let mut waiters = mb.waiters.lock_or_recover();
@@ -2673,6 +2678,8 @@ unsafe fn send_with_overflow(
                         mb.advance_waiters();
                         return SendOutcome::Oom;
                     }
+                    // SAFETY: the fresh node is unqueued and owned here.
+                    unsafe { (*(*node).envelope).sent = sent };
                     enqueue_bounded_slow_path_node(mb, &mut q, node);
                     drop(q);
                     update_high_water_mark(mb);
@@ -3098,6 +3105,7 @@ pub(crate) unsafe fn reserve_registered_request<'a>(
     unsafe {
         (*node).obligated = obligated;
         (*node).caller = caller;
+        (*envelope).sent.stamp(caller);
     }
     let mut reservation = NativeReservation {
         mailbox: mb,

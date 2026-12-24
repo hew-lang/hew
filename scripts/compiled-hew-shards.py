@@ -23,6 +23,7 @@ from hew_junit import (  # noqa: E402
     JUnitError,
     JUnitReport,
     parse as parse_hew_junit,
+    require_opt_level,
 )
 
 
@@ -68,9 +69,10 @@ def normalized_identity(classname: str, name: str) -> str:
     return f"{file.as_posix()}::{name}"
 
 
-def parse_junit(path: Path) -> dict[str, str]:
+def parse_junit(path: Path, opt_level: str) -> dict[str, str]:
     try:
         report = parse_hew_junit(path, REPO_ROOT)
+        require_opt_level(report, path, opt_level)
     except JUnitError as error:
         die(str(error))
     outcomes: dict[str, str] = {}
@@ -293,9 +295,7 @@ def finalize_reports(
     return 0
 
 
-def run_command(
-    command: list[str], output: Path, stderr: Path, environment: dict[str, str]
-) -> int:
+def run_command(command: list[str], output: Path, stderr: Path) -> int:
     with (
         output.open("w", encoding="utf-8") as stdout_handle,
         stderr.open("w", encoding="utf-8") as stderr_handle,
@@ -303,7 +303,6 @@ def run_command(
         result = subprocess.run(
             command,
             cwd=REPO_ROOT,
-            env=environment,
             stdout=stdout_handle,
             stderr=stderr_handle,
         )
@@ -332,13 +331,13 @@ def run_shard(compiler: Path, partition: str, output_dir: Path) -> None:
     for optimization, label in (("0", "o0"), ("2", "o2")):
         report = output_dir / f"hew-{label}-shard-{shard}.xml"
         stderr = output_dir / f"hew-{label}-shard-{shard}.stderr.log"
-        environment = dict(os.environ)
-        environment["HEW_OPT_LEVEL"] = optimization
         returncode = run_command(
             [
                 str(compiler),
                 "test",
                 "tests/hew",
+                "--opt-level",
+                optimization,
                 "--partition",
                 partition,
                 "--format",
@@ -346,7 +345,6 @@ def run_shard(compiler: Path, partition: str, output_dir: Path) -> None:
             ],
             report,
             stderr,
-            environment,
         )
         if report.stat().st_size == 0:
             diagnostic = stderr.read_text(encoding="utf-8", errors="replace").strip()
@@ -354,7 +352,7 @@ def run_shard(compiler: Path, partition: str, output_dir: Path) -> None:
                 f"{label.upper()} runner exited {returncode} without a JUnit report "
                 f"for {partition}:\n{diagnostic or '(no stderr output)'}"
             )
-        outcomes = parse_junit(report)
+        outcomes = parse_junit(report, optimization)
         if set(outcomes) != expected:
             print_failures(parse_hew_junit(report, REPO_ROOT), shard, label)
             missing = sorted(expected - set(outcomes))
@@ -484,8 +482,8 @@ def load_shards(
                     f"{owner[identity]} and {shard}"
                 )
             owner[identity] = shard
-        o0 = parse_junit(reports_dir / f"hew-o0-shard-{shard}.xml")
-        o2 = parse_junit(reports_dir / f"hew-o2-shard-{shard}.xml")
+        o0 = parse_junit(reports_dir / f"hew-o0-shard-{shard}.xml", "0")
+        o2 = parse_junit(reports_dir / f"hew-o2-shard-{shard}.xml", "2")
         if set(o0) != inventory:
             die(f"O0 report for shard {shard} differs from its inventory")
         if set(o2) != inventory:

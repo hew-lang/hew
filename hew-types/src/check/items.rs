@@ -3341,7 +3341,7 @@ impl Checker {
                 head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
                 ..
             } if id.trait_bound.is_some() => {
-                ("`instant`", "type Moment { at: instant; }".to_string())
+                ("`instant`", "type Deadline { at: instant; }".to_string())
             }
             _ => return false,
         };

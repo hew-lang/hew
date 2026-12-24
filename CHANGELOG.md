@@ -105,11 +105,25 @@
 Pass<W>`), in a bound, in a signature or in a default. A default or impl that
   calls a method of an associated type can fill a `dyn` slot and run in a
   `#[nowait]` function when that method does not wait.
+- An associated type can be an enum payload, an actor field, a message, an
+  element of a generic alias such as `type Items<S: Source> = Vec<S.Item>` and
+  part of a value rendered with `:?`. These failed inside the compiler or were
+  refused.
+- A container of a `Clone` parameter, such as `Vec<T>` or a record, satisfies a
+  `Clone` bound.
+- `Trait.method(value)` calls that trait's method on any receiver a dot call
+  accepts: records, built-in types, bounded parameters and `dyn` values. The
+  message for an ambiguous method names this form.
+- A trait implemented for `Option`, `Result`, `Range`, `Rc`, `Weak` or
+  `duration` can be called on a value of the type and through a bound. Calling
+  a trait's `var self` method on a built-in value bound with `let` is
+  `E_NOT_MUTABLE`, not an internal compiler error.
 - A closure in a trait default or a generic impl can compare, copy or render a
   captured value when the type each call supplies allows it.
-- A generic function that recurses on its argument's associated type is refused
-  with `E_LIMIT_SPECIALIZATION`. An uncalled one failed inside the compiler, and
-  one with two associated types never finished compiling.
+- A generic function whose recursion needs a longer associated type at every
+  call is refused with `E_LIMIT_SPECIALIZATION`, also when each call wraps the
+  type in another one. These failed inside the compiler or never finished
+  compiling.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A completion call to a local actor makes at most 2 heap allocations end

@@ -3143,7 +3143,7 @@ fn local_trait_implemented_for_an_imported_type_dispatches() {
         .collect();
     assert_eq!(
         called,
-        ["pkg.thing.Thing::<impl Tagged for pkg.thing.Thing>::tag"],
+        ["main.pkg.thing.Thing::<impl Tagged for pkg.thing.Thing>::tag"],
         "the call must select the impl's declaration"
     );
 }

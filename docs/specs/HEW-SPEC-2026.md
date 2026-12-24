@@ -2903,7 +2903,11 @@ semantics from their spelling.
 
 For `value.method()`, an inherent method takes precedence. Otherwise exactly
 one applicable trait method must be available; multiple candidates are an
-ambiguity error. A call through a generic trait bound or `dyn Trait` uses that
+ambiguity error. `Trait.method(value, ...)` names the trait and means the same
+call restricted to that trait's method, so it also reaches a trait method behind
+an inherent one. The value is the method's receiver and follows its mode: a
+`var self` method needs a `var` binding and a `consume self` method takes the
+value. A call through a generic trait bound or `dyn Trait` uses that
 trait's method identity. Structural trait satisfaction selects an inherent
 method first, then a unique compatible trait implementation; it must not choose
 between multiple witnesses by declaration order. Distinct traits retain their

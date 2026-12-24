@@ -46,10 +46,10 @@ column = 5
 severity = "error"
 code = "E_TRAIT_BOUND"
 line = 59
-column = 17
+column = 18
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_TRAIT_BOUND"
 line = 60
-column = 20
+column = 21

@@ -7,7 +7,8 @@ calls itself with a larger type each time, such as `(x, x)`, would need a new
 version for every call depth, so the compiler stops at a fixed limit. A function
 that calls itself with its argument's associated type is refused too, even when
 nothing calls it: `walk(node.next())` needs `N.Next`, then `N.Next.Next`, and so
-on.
+on. Wrapping the value first, as in `walk(Wrap { inner: node.next() })`, grows
+the same way. A long chain of different functions does not.
 
 ## Example
 

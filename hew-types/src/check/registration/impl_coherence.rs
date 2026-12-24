@@ -55,7 +55,7 @@ impl Checker {
         }
     }
 
-    fn declaration_package(&self, declaration: DefId) -> PackageOrigin {
+    pub(super) fn declaration_package(&self, declaration: DefId) -> PackageOrigin {
         self.defs
             .module(declaration)
             .map_or(PackageOrigin::StandardLibrary, |module| {

@@ -2,7 +2,7 @@
 id = "projection-recursion-refused"
 intent = "A generic function whose recursion needs an ever longer type is refused at the call that grows it, called or not"
 source = "cases/projection-recursion-refused.hew"
-kind = "check"
+kind = "reject"
 suites = ["acceptance"]
 timeout_seconds = 15
 

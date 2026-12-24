@@ -254,11 +254,10 @@ fn assert_init_lib_path_dependency_first_run(package: &str, root_source: &str) {
 
     let install = run_pkg(&home, &consumer, &["pkg", "install"]);
     assert!(install.status.success(), "{}", describe_output(&install));
-    let materialized = if cfg!(unix) { "linked" } else { "copied" };
     assert_eq!(
         output_text(&install),
         (
-            format!("  {materialized} {package}@0.1.0\nWrote hew.lock\n"),
+            format!("  linked {package}@0.1.0\nWrote hew.lock\n"),
             String::new()
         )
     );
@@ -308,7 +307,7 @@ fn assert_init_lib_path_dependency_first_run(package: &str, root_source: &str) {
         output_text(&locked),
         (
             format!(
-                "  {materialized} {package}@0.1.0\nUsed locked dependency graph\n"
+                "  linked {package}@0.1.0\nUsed locked dependency graph\n"
             ),
             format!(
                 "Offline mode: using cached packages from {}; the registry will not be contacted.\n",
@@ -449,4 +448,146 @@ fn local_and_installed_package_roots_are_ambiguous_in_text_and_json() {
         ),
         text_stderr.trim_end()
     );
+}
+
+/// A project whose `cards` package sits in its own tree and is declared as
+/// a path dependency, as the inherent-method-visibility acceptance case is.
+fn in_tree_cards_project(dependency_path: &str) -> tempfile::TempDir {
+    let project = support::tempdir();
+    let root = project.path();
+    write_manifest(
+        root,
+        &format!("cards = {{ path = \"{dependency_path}\" }}\n"),
+    );
+    std::fs::write(
+        root.join("main.hew"),
+        "import cards.model;\nfn main() { println(model.answer()); }\n",
+    )
+    .unwrap();
+    let cards = root.join(dependency_path);
+    std::fs::create_dir_all(cards.join("model")).unwrap();
+    std::fs::write(
+        cards.join("hew.toml"),
+        "[package]\nname = \"cards\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        cards.join("model/model.hew"),
+        "pub fn answer() -> i64 { 42 }\n",
+    )
+    .unwrap();
+    project
+}
+
+fn assert_cards_source_intact(root: &Path) {
+    assert_eq!(
+        std::fs::read_to_string(root.join("cards/model/model.hew")).unwrap(),
+        "pub fn answer() -> i64 { 42 }\n"
+    );
+    assert!(root.join("cards/hew.toml").is_file());
+}
+
+#[test]
+fn an_in_tree_path_dependency_is_one_package_through_its_link() {
+    require_codegen();
+    let home = support::tempdir();
+    let project = in_tree_cards_project("cards");
+    let root = project.path();
+    let succeed = |args: &[&str]| {
+        let output = run_pkg(home.path(), root, args);
+        assert!(output.status.success(), "{}", describe_output(&output));
+        output
+    };
+
+    let install = succeed(&["pkg", "install"]);
+    assert!(
+        String::from_utf8_lossy(&install.stdout).contains("linked cards@0.1.0"),
+        "{}",
+        describe_output(&install)
+    );
+    succeed(&["check"]);
+    let mut run = Command::new(hew_binary());
+    run.arg("run")
+        .current_dir(root)
+        .env("HOME", home.path())
+        .env_remove("USERPROFILE");
+    let output = run_bounded_command(run, "hew run in-tree path dependency");
+    assert!(output.status.success(), "{}", describe_output(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
+
+    // Reinstalling, uninstalling and cleaning remove the link only.
+    let installed = root.join(".hew/packages/cards");
+    succeed(&["pkg", "install"]);
+    assert_cards_source_intact(root);
+    succeed(&["remove", "cards"]);
+    assert!(std::fs::symlink_metadata(&installed).is_err());
+    assert_cards_source_intact(root);
+    write_manifest(root, "cards = { path = \"cards\" }\n");
+    succeed(&["pkg", "install"]);
+    succeed(&["clean", "--deps"]);
+    assert!(std::fs::symlink_metadata(&installed).is_err());
+    assert_cards_source_intact(root);
+}
+
+#[test]
+fn a_local_module_named_like_an_in_tree_path_dependency_is_ambiguous() {
+    let home = support::tempdir();
+    let project = in_tree_cards_project("vendor/cards");
+    let root = project.path();
+    std::fs::create_dir_all(root.join("cards/model")).unwrap();
+    std::fs::write(
+        root.join("cards/model/model.hew"),
+        "pub fn answer() -> i64 { 7 }\n",
+    )
+    .unwrap();
+    let install = run_pkg(home.path(), root, &["pkg", "install"]);
+    assert!(install.status.success(), "{}", describe_output(&install));
+
+    let json = run_pkg(home.path(), root, &["check", "--format=json"]);
+    assert_eq!(json.status.code(), Some(1), "{}", describe_output(&json));
+    let diagnostics = json_diagnostics(&json);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(diagnostics[0]["code"], "E_IMPORT_AMBIGUOUS");
+    assert!(
+        diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("import `cards.model` is ambiguous"),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn a_package_nested_in_a_linked_path_dependency_is_refused() {
+    let home = support::tempdir();
+    let project = in_tree_cards_project("cards");
+    let root = project.path();
+    let other = root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(
+        other.join("hew.toml"),
+        "[package]\nname = \"cards.model\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    std::fs::write(other.join("model.hew"), "pub fn answer() -> i64 { 7 }\n").unwrap();
+    write_manifest(
+        root,
+        "cards = { path = \"cards\" }\n\"cards.model\" = { path = \"other\" }\n",
+    );
+
+    // `cards.model` would land in `.hew/packages/cards/model`, which is the
+    // `cards` source's own `model` directory.
+    let install = run_pkg(home.path(), root, &["pkg", "install"]);
+    assert!(!install.status.success(), "{}", describe_output(&install));
+    assert!(
+        String::from_utf8_lossy(&install.stderr)
+            .contains("cannot install cards.model inside cards"),
+        "{}",
+        describe_output(&install)
+    );
+    assert_cards_source_intact(root);
+
+    let remove = run_pkg(home.path(), root, &["remove", "cards.model"]);
+    assert!(remove.status.success(), "{}", describe_output(&remove));
+    assert_cards_source_intact(root);
 }

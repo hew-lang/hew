@@ -65,7 +65,7 @@ fn clean(args: &CleanArgs) -> Result<(Vec<PathBuf>, u64), Failure> {
         for path in outputs(root, args.deps) {
             bytes += size(&path);
             if !args.dry_run {
-                remove(&path).map_err(|error| {
+                hew_pkg::cli::remove_entry(&path).map_err(|error| {
                     Failure::new(
                         Kind::File,
                         format!("cannot remove {}: {error}", path.display()),
@@ -150,14 +150,6 @@ fn build_outputs(root: &Path) -> Vec<PathBuf> {
 
 fn is_directory(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
-}
-
-fn remove(path: &Path) -> std::io::Result<()> {
-    if is_directory(path) {
-        std::fs::remove_dir_all(path)
-    } else {
-        std::fs::remove_file(path)
-    }
 }
 
 /// Bytes below `path`, without following symbolic links.

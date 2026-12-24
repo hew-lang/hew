@@ -117,7 +117,12 @@ schema` also says what each command writes, contacts and runs.
   in every command, as it did in `hew pkg publish`.
 - On Windows a path dependency is linked into the project, as on other
   platforms, instead of copied. Importing a module of a package kept inside
-  the project no longer fails with `E_IMPORT_AMBIGUOUS`.
+  the project no longer fails with `E_IMPORT_AMBIGUOUS`. A dependency is
+  copied only where a junction cannot reach it, on a network share or a FAT
+  or exFAT volume, and a failed reinstall leaves the previous link in place.
+- `hew pkg install` refuses a package that would be installed inside a path
+  dependency's source, such as `a.b` beside a path dependency `a`, instead
+  of writing into that source. `hew remove` leaves such a source alone.
 - On Windows `hew pkg install` works when a package's cache path is longer than
   260 characters.
 - `hew add --path` writes `/` in `hew.toml` on Windows, so the manifest works

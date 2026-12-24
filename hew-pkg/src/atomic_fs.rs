@@ -163,7 +163,7 @@ impl StagedDir {
 impl Drop for StagedDir {
     fn drop(&mut self) {
         if self.active {
-            let _ = remove_path(&self.path);
+            let _ = remove_entry(&self.path);
         }
     }
 }
@@ -242,7 +242,7 @@ impl RenamedGeneration {
     }
 
     fn reclaim_after(&mut self, publication_error: io::Error) -> io::Error {
-        match remove_path(&self.path) {
+        match remove_entry(&self.path) {
             Ok(()) => {
                 self.owned = false;
                 if let Err(sync_error) = sync_parent_dir(&self.path) {
@@ -263,40 +263,9 @@ impl RenamedGeneration {
 impl Drop for RenamedGeneration {
     fn drop(&mut self) {
         if self.owned {
-            let _ = remove_path(&self.path);
+            let _ = remove_entry(&self.path);
         }
     }
-}
-
-#[cfg(unix)]
-#[allow(
-    dead_code,
-    reason = "binary install path uses atomic symlink replacement"
-)]
-pub fn replace_symlink_atomic(link: &Path, target: &Path) -> io::Result<()> {
-    replace_symlink_atomic_with_hook(link, target, || Ok(()))
-}
-
-#[cfg(unix)]
-#[allow(dead_code, reason = "test hook exercises rename-over semantics")]
-fn replace_symlink_atomic_with_hook<F>(
-    link: &Path,
-    target: &Path,
-    before_rename: F,
-) -> io::Result<()>
-where
-    F: FnOnce() -> io::Result<()>,
-{
-    if let Some(parent) = link.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let temp_link = temp_path_for(link)?;
-    std::os::unix::fs::symlink(target, &temp_link)?;
-    before_rename()?;
-    fs::rename(&temp_link, link)?;
-    sync_parent_dir(link)?;
-    Ok(())
 }
 
 fn create_temp_file(path: &Path, mode: u32) -> io::Result<File> {
@@ -896,14 +865,106 @@ fn replace_file_once(source: &[u16], target: &[u16]) -> io::Result<()> {
     }
 }
 
-/// Turn the empty directory `link` into a junction to `target`, a canonical
-/// path on a local drive.
+/// Remove `path` without following it: a link goes and its target stays.
+///
+/// A Windows directory junction or directory symlink is an empty directory
+/// to the filesystem, so it is removed with `remove_dir`; `remove_file`
+/// refuses it.
+///
+/// # Errors
+///
+/// Returns the error of reading or removing `path`.
+pub fn remove_entry(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    let file_type = metadata.file_type();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt as _;
+        if file_type.is_symlink_dir() {
+            return fs::remove_dir(path);
+        }
+    }
+    if file_type.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// Create `link` as a link to the directory `target`: a symbolic link on
+/// Unix and a directory junction on Windows, which needs no privilege.
+/// Either way `fs::canonicalize` resolves `link` to `target`, so the
+/// module loader sees one package, not two.
+///
+/// # Errors
+///
+/// On Windows a junction can only join two local volumes. A `target` or
+/// `link` on a network share is refused with `ErrorKind::Unsupported`
+/// before anything is created.
+pub fn create_dir_link(target: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        create_junction(target, link)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, link);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "directory links are not supported on this platform",
+        ))
+    }
+}
+
+/// The drive-letter form (`D:\dir`) of the canonical `path`, or an
+/// `Unsupported` error for a path on a network share or in a device
+/// namespace. The written form is checked first, so a share is refused
+/// without being contacted; the canonical form is checked again because a
+/// mapped network drive only shows its share there.
 #[cfg(windows)]
-pub(crate) fn set_junction(link: &Path, target: &Path) -> io::Result<()> {
+fn local_drive_path(path: &Path) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    use std::path::{Component, Prefix};
+
+    fn prefix(path: &Path) -> Option<Prefix<'_>> {
+        match path.components().next() {
+            Some(Component::Prefix(prefix)) => Some(prefix.kind()),
+            _ => None,
+        }
+    }
+    let refuse = || {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "{} is not on a local drive; a directory junction can only link local volumes",
+                path.display()
+            ),
+        )
+    };
+    if !matches!(
+        prefix(path),
+        None | Some(Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    ) {
+        return Err(refuse());
+    }
+    let canonical = fs::canonicalize(path)?;
+    if !matches!(prefix(&canonical), Some(Prefix::VerbatimDisk(_))) {
+        return Err(refuse());
+    }
+    // Drop the verbatim `\\?\` the canonical form starts with.
+    let wide: Vec<u16> = canonical.as_os_str().encode_wide().skip(4).collect();
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(&wide)))
+}
+
+#[cfg(windows)]
+fn create_junction(target: &Path, link: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
     use std::os::windows::fs::OpenOptionsExt as _;
     use std::os::windows::io::AsRawHandle as _;
-    use std::path::{Component, Prefix};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
@@ -911,67 +972,78 @@ pub(crate) fn set_junction(link: &Path, target: &Path) -> io::Result<()> {
     use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
     use windows_sys::Win32::System::IO::DeviceIoControl;
 
-    let Some(Component::Prefix(prefix)) = target.components().next() else {
-        return Err(io::ErrorKind::InvalidInput.into());
-    };
-    if !matches!(prefix.kind(), Prefix::VerbatimDisk(_)) {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    // The reparse data spells `\\?\C:\dir` as `\??\C:\dir`.
-    let printed = target.as_os_str().encode_wide().skip(4).collect::<Vec<_>>();
-    let substitute = r"\??\"
-        .encode_utf16()
-        .chain(printed.iter().copied())
-        .collect::<Vec<_>>();
-    let too_long = |_| io::Error::from(io::ErrorKind::InvalidInput);
-    let substitute_bytes = u16::try_from(substitute.len() * 2).map_err(too_long)?;
-    let printed_bytes = u16::try_from(printed.len() * 2).map_err(too_long)?;
-    // REPARSE_DATA_BUFFER with a mount point: the four name offsets and
-    // lengths, then both names, each NUL-terminated.
-    let names = substitute.iter().chain(&[0]).chain(&printed).chain(&[0]);
-    let body = [0, substitute_bytes, substitute_bytes + 2, printed_bytes]
-        .iter()
-        .chain(names)
-        .flat_map(|unit| unit.to_le_bytes())
-        .collect::<Vec<_>>();
-    let body_bytes = u16::try_from(body.len()).map_err(too_long)?;
-    let mut data = IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes().to_vec();
-    data.extend(body_bytes.to_le_bytes());
-    data.extend([0, 0]);
-    data.extend(body);
+    let target = local_drive_path(target)?;
+    let parent = link.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "link has no parent directory")
+    })?;
+    local_drive_path(parent)?;
 
-    let directory = OpenOptions::new()
-        .write(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(link)?;
-    let mut returned = 0;
-    // SAFETY: the handle is an open directory, `data` outlives the call, and
-    // the control code writes no output.
-    let result = unsafe {
-        DeviceIoControl(
-            directory.as_raw_handle(),
-            FSCTL_SET_REPARSE_POINT,
-            data.as_ptr().cast(),
-            u32::try_from(data.len()).map_err(too_long)?,
-            std::ptr::null_mut(),
-            0,
-            &raw mut returned,
-            std::ptr::null_mut(),
-        )
+    // REPARSE_DATA_BUFFER's mount-point form: tag, data length, reserved,
+    // then the offsets and byte lengths of the NT substitute name and the
+    // printed name, each stored NUL-terminated after the header.
+    let print: Vec<u16> = target.as_os_str().encode_wide().collect();
+    let substitute: Vec<u16> = r"\??\"
+        .encode_utf16()
+        .chain(print.iter().copied())
+        .collect();
+    let byte_len = |units: usize| {
+        u16::try_from(units * 2)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "junction target is too long"))
     };
-    if result == 0 {
-        return Err(io::Error::last_os_error());
+    let substitute_len = byte_len(substitute.len())?;
+    let print_offset = byte_len(substitute.len() + 1)?;
+    let print_len = byte_len(print.len())?;
+    let data_len = byte_len(4 + substitute.len() + 1 + print.len() + 1)?;
+    let mut buffer = Vec::with_capacity(8 + usize::from(data_len));
+    buffer.extend(IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    for field in [data_len, 0, 0, substitute_len, print_offset, print_len] {
+        buffer.extend(field.to_le_bytes());
+    }
+    for unit in substitute.iter().chain([&0]).chain(&print).chain([&0]) {
+        buffer.extend(unit.to_le_bytes());
+    }
+    let buffer_len = u32::try_from(buffer.len()).expect("bounded by the u16 lengths above");
+
+    fs::create_dir(link)?;
+    let set = (|| {
+        let directory = OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(link)?;
+        let mut returned = 0_u32;
+        // SAFETY: the handle is an open directory owned by `directory` for
+        // the call; the input buffer is a complete mount-point reparse
+        // buffer of `buffer_len` bytes and no output buffer is passed.
+        let ok = unsafe {
+            DeviceIoControl(
+                directory.as_raw_handle(),
+                FSCTL_SET_REPARSE_POINT,
+                buffer.as_ptr().cast(),
+                buffer_len,
+                std::ptr::null_mut(),
+                0,
+                &raw mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    })();
+    if let Err(error) = set {
+        let _ = fs::remove_dir(link);
+        return Err(io::Error::new(
+            error.kind(),
+            format!(
+                "cannot create a directory junction at {} to {}: {error}",
+                link.display(),
+                target.display()
+            ),
+        ));
     }
     Ok(())
-}
-
-fn remove_path(path: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.is_dir() && !metadata.file_type().is_symlink() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    }
 }
 
 #[cfg_attr(
@@ -1009,18 +1081,6 @@ pub fn simulate_interrupted_atomic_write(path: &Path, content: &[u8], mode: u32)
     });
     assert!(result.is_err());
     temp_path.expect("temp path should be captured before interruption")
-}
-
-#[cfg(all(test, unix))]
-pub fn replace_symlink_atomic_for_test<F>(
-    link: &Path,
-    target: &Path,
-    before_rename: F,
-) -> io::Result<()>
-where
-    F: FnOnce() -> io::Result<()>,
-{
-    replace_symlink_atomic_with_hook(link, target, before_rename)
 }
 
 #[cfg(test)]
@@ -1468,57 +1528,5 @@ mod tests {
             generation.file_name().unwrap().to_string_lossy(),
             format!(".package.generation-{:032x}", 8_u128)
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlink_replace_renames_over_existing_link() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::sync::Arc;
-
-        let dir = tempfile::tempdir().unwrap();
-        let old_target = dir.path().join("old");
-        let new_target = dir.path().join("new");
-        fs::create_dir_all(&old_target).unwrap();
-        fs::create_dir_all(&new_target).unwrap();
-
-        let link = dir.path().join("pkg");
-        std::os::unix::fs::symlink(&old_target, &link).unwrap();
-
-        let stop = Arc::new(AtomicBool::new(false));
-        let saw_missing = Arc::new(AtomicBool::new(false));
-        let polls = Arc::new(AtomicUsize::new(0));
-        let reader_stop = Arc::clone(&stop);
-        let reader_missing = Arc::clone(&saw_missing);
-        let reader_polls = Arc::clone(&polls);
-        let reader_link = link.clone();
-        let reader = std::thread::spawn(move || {
-            while !reader_stop.load(Ordering::Relaxed) {
-                if fs::symlink_metadata(&reader_link).is_err() {
-                    reader_missing.store(true, Ordering::Relaxed);
-                    break;
-                }
-                reader_polls.fetch_add(1, Ordering::Relaxed);
-                std::thread::yield_now();
-            }
-        });
-
-        // Hold the replacement open until the reader has looked at the link
-        // many times inside the window.
-        replace_symlink_atomic_for_test(&link, &new_target, || {
-            let start = polls.load(Ordering::Relaxed);
-            while polls.load(Ordering::Relaxed) < start + 100
-                && !saw_missing.load(Ordering::Relaxed)
-            {
-                std::thread::yield_now();
-            }
-            Ok(())
-        })
-        .unwrap();
-        stop.store(true, Ordering::Relaxed);
-        reader.join().unwrap();
-
-        assert!(!saw_missing.load(Ordering::Relaxed));
-        assert_eq!(fs::read_link(&link).unwrap(), new_target);
     }
 }

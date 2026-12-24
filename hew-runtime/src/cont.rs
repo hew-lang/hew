@@ -2712,7 +2712,7 @@ mod tests {
     #[test]
     #[cfg(not(hew_sanitized))]
     fn frame_cache_reuses_bounded_blocks_and_balances_accounting() {
-        let before = crate::observe::coroutine_frame_bytes_live_for_test();
+        let before = crate::observe::thread_frame_bytes_for_test();
         // SAFETY: every block below is released exactly once.
         unsafe {
             let first = hew_cont_frame_alloc(100);
@@ -2742,7 +2742,7 @@ mod tests {
             hew_cont_frame_free(large);
         }
         assert_eq!(
-            crate::observe::coroutine_frame_bytes_live_for_test(),
+            crate::observe::thread_frame_bytes_for_test(),
             before,
             "frame accounting balances across cached reuse"
         );

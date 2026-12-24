@@ -326,18 +326,29 @@ fn turn_duration_ns_total() -> u64 {
 }
 
 #[cfg(all(test, not(hew_sanitized)))]
-pub(crate) fn coroutine_frame_bytes_live_for_test() -> u64 {
-    COROUTINES_FRAME_BYTES_LIVE.load(Ordering::Relaxed)
+thread_local! {
+    /// Frame bytes this thread holds, so a test can balance its own frames
+    /// while other tests allocate on theirs.
+    static THREAD_FRAME_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, not(hew_sanitized)))]
+pub(crate) fn thread_frame_bytes_for_test() -> u64 {
+    THREAD_FRAME_BYTES.get()
 }
 
 pub(crate) fn record_coroutine_frame_alloc(frame_bytes: u64) {
     COROUTINES_LIVE.fetch_add(1, Ordering::Relaxed);
     COROUTINES_FRAME_BYTES_LIVE.fetch_add(frame_bytes, Ordering::Relaxed);
+    #[cfg(all(test, not(hew_sanitized)))]
+    THREAD_FRAME_BYTES.set(THREAD_FRAME_BYTES.get().wrapping_add(frame_bytes));
 }
 
 pub(crate) fn record_coroutine_frame_free(frame_bytes: u64) {
     COROUTINES_LIVE.fetch_sub(1, Ordering::Relaxed);
     COROUTINES_FRAME_BYTES_LIVE.fetch_sub(frame_bytes, Ordering::Relaxed);
+    #[cfg(all(test, not(hew_sanitized)))]
+    THREAD_FRAME_BYTES.set(THREAD_FRAME_BYTES.get().wrapping_sub(frame_bytes));
 }
 
 pub(crate) fn record_coroutine_suspend() {

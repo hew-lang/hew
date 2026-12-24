@@ -3,9 +3,12 @@
 
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// Type `input` at a prompt in `directory`; returns its output and errors.
 fn prompt(directory: &Path, args: &[&str], input: &str) -> (String, String) {
@@ -361,4 +364,155 @@ fn native_code_runs_in_a_script_and_is_refused_at_the_prompt() {
         "{stderr}"
     );
     assert!(stderr.contains("while running `[1][3]`"), "{stderr}");
+}
+
+#[test]
+fn a_warning_is_shown_once() {
+    let project = tempfile::tempdir().unwrap();
+    let warned = "fn first() -> i64 { while true { return 3; } 0 }\n";
+    std::fs::write(project.path().join("loops.hew"), format!("pub {warned}")).unwrap();
+    let (stdout, stderr) = prompt(
+        project.path(),
+        &[],
+        &format!("{warned}1 + 1\nunknown_name\nimport loops;\nfirst() + loops.first()\n"),
+    );
+    assert_eq!(stdout, "2\n6\n", "{stderr}");
+    assert_eq!(stderr.matches("warning: ").count(), 2, "{stderr}");
+    assert!(stderr.contains("unknown_name"), "{stderr}");
+}
+
+/// A `hew eval` that owns a terminal, as one a person started does.
+struct Terminal {
+    process: std::process::Child,
+    screen: std::fs::File,
+    shown: String,
+}
+
+impl Terminal {
+    #[allow(
+        clippy::useless_conversion,
+        reason = "ioctl request types differ between Linux and macOS"
+    )]
+    fn open(directory: &Path) -> Self {
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: the null arguments select default terminal settings.
+        let opened = unsafe {
+            libc::openpty(
+                &raw mut master,
+                &raw mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: openpty returned two new descriptors, each owned once here.
+        let (screen, slave) = unsafe {
+            (
+                std::fs::File::from_raw_fd(master),
+                OwnedFd::from_raw_fd(slave),
+            )
+        };
+        // SAFETY: marks an owned descriptor close-on-exec.
+        unsafe { libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC) };
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hew"));
+        command
+            .arg("eval")
+            .current_dir(directory)
+            .env("HEW_HOME", directory)
+            .env("TERM", "xterm")
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(slave);
+        // SAFETY: only async-signal-safe calls run between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY.into(), 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Self {
+            process: command.spawn().unwrap(),
+            screen,
+            shown: String::new(),
+        }
+    }
+
+    fn type_keys(&mut self, keys: &str) {
+        self.screen.write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// Wait until `text` is on the screen, and forget what came before it.
+    fn wait_for(&mut self, text: &str) {
+        let deadline = Instant::now() + Duration::from_mins(1);
+        loop {
+            if let Some(at) = self.shown.find(text) {
+                self.shown.drain(..at + text.len());
+                return;
+            }
+            let mut ready = libc::pollfd {
+                fd: self.screen.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: polls one valid descriptor.
+            unsafe { libc::poll(&raw mut ready, 1, 1000) };
+            let mut bytes = [0; 4096];
+            let count = if ready.revents == 0 {
+                0
+            } else {
+                self.screen.read(&mut bytes).unwrap_or(0)
+            };
+            self.shown
+                .push_str(&String::from_utf8_lossy(&bytes[..count]));
+            assert!(
+                (count > 0 || self.process.try_wait().unwrap().is_none())
+                    && Instant::now() < deadline,
+                "no {text:?} in {:?}",
+                self.shown
+            );
+        }
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+#[test]
+fn ctrl_c_stops_the_line_and_keeps_the_prompt() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut terminal = Terminal::open(directory.path());
+    terminal.wait_for("hew> ");
+    // Ctrl-C reaches the worker as well, even before the first line runs.
+    let worker = Command::new("pgrep")
+        .args(["-P", &terminal.process.id().to_string()])
+        .output()
+        .unwrap();
+    let worker = String::from_utf8(worker.stdout).unwrap();
+    // SAFETY: signals the one child of a process this test owns.
+    unsafe { libc::kill(worker.trim().parse().unwrap(), libc::SIGINT) };
+    terminal.type_keys("let held = 1000;\r");
+    terminal.wait_for("hew> ");
+
+    // At an empty prompt it stops nothing and loses nothing.
+    terminal.type_keys("\x03");
+    terminal.wait_for("hew> ");
+    terminal.type_keys("held + 234\r");
+    terminal.wait_for("1234");
+    terminal.wait_for("hew> ");
+
+    // The sum shows that the line is running.
+    terminal.type_keys("println(held + 4321); sleep(1h);\r");
+    terminal.wait_for("5321");
+    terminal.type_keys("\x03");
+    terminal.wait_for("values it held are gone: `held`");
+    terminal.wait_for("hew> ");
+    terminal.type_keys("6000 + 789\r");
+    terminal.wait_for("6789");
 }

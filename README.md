@@ -82,6 +82,10 @@ hew> words[3]
 not
 ```
 
+Ctrl-C stops the line that is running and drops the values the prompt held.
+The next line starts fresh with the same definitions. A line that waits on
+`os.shutdown_signal()` is stopped too, so try signal handling with `hew run`.
+
 Inside a package, a line can import what the package's `main` can. `:help`
 lists the prompt's commands. On Windows the prompt keeps definitions but not
 yet values.

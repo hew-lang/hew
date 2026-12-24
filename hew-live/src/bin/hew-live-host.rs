@@ -60,7 +60,8 @@ enum Request {
 
 /// A terminal sends its Ctrl-C to every process of the foreground job. Between
 /// submissions it belongs to the prompt, and must not cost the session its
-/// values; during one it stops the program.
+/// values; during one it stops the program at once, whatever handler the
+/// runtime or an earlier submission left.
 struct Interrupts {
     #[cfg(unix)]
     of_program: libc::sighandler_t,
@@ -75,18 +76,27 @@ impl Interrupts {
         }
     }
 
-    fn release_during<T>(&mut self, submission: impl FnOnce() -> T) -> T {
+    /// Hold them again after code that sets its own disposition.
+    #[allow(
+        clippy::unused_self,
+        reason = "only a holder can hold again, on every platform"
+    )]
+    fn hold_again(&self) {
+        // SAFETY: only sets a signal disposition.
         #[cfg(unix)]
-        // SAFETY: restores the disposition the program last had.
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+        }
+    }
+
+    fn release_during<T>(&self, submission: impl FnOnce() -> T) -> T {
+        #[cfg(unix)]
+        // SAFETY: restores the disposition this process started with.
         unsafe {
             libc::signal(libc::SIGINT, self.of_program);
         }
         let result = submission();
-        #[cfg(unix)]
-        {
-            // SAFETY: only sets a signal disposition.
-            self.of_program = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
-        }
+        self.hold_again();
         result
     }
 }
@@ -139,7 +149,7 @@ fn receive_requests(
 }
 
 fn run(args: &Args) -> Result<()> {
-    let mut interrupts = Interrupts::hold();
+    let interrupts = Interrupts::hold();
     if !args.control.ip().is_loopback() {
         return Err("live control must connect to a local parent".into());
     }
@@ -161,6 +171,8 @@ fn run(args: &Args) -> Result<()> {
     // by the same-build compiler with private prepared artefacts.
     let host = unsafe { NativeHost::open(&args.runtime, &args.compiler, &args.target)? };
     let mut session = NativeSession::new(host.clone())?;
+    // The session starts the runtime, which handles Ctrl-C its own way.
+    interrupts.hold_again();
     let mut generations = BTreeMap::new();
     for line in requests {
         let request = serde_json::from_str::<Request>(&line?);

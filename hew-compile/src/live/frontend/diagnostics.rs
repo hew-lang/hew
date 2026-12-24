@@ -1,6 +1,6 @@
 //! Project compiler diagnostics back onto original live inputs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -142,6 +142,24 @@ pub(super) fn explain(
             error.suggestions = vec![format!("`{name}` has no value any more: {reason}")];
         }
     }
+}
+
+/// Drop warnings about files whose warnings an earlier input showed.
+pub(super) fn keep_new(diagnostics: &mut Vec<FrontendDiagnostic>, warned: &BTreeSet<String>) {
+    diagnostics.retain(|diagnostic| {
+        let warning = match &diagnostic.kind {
+            FrontendDiagnosticKind::Parse(error) => error.severity == hew_parser::Severity::Warning,
+            FrontendDiagnosticKind::Type(error) => {
+                error.severity == hew_types::error::Severity::Warning
+            }
+            FrontendDiagnosticKind::Hir(_) | FrontendDiagnosticKind::Message(_) => false,
+        };
+        !(warning
+            && diagnostic
+                .filename
+                .as_ref()
+                .is_some_and(|file| warned.contains(file)))
+    });
 }
 
 pub(super) fn remap(

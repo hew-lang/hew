@@ -87,6 +87,10 @@ impl Prompt {
 
     /// Remember a script's definitions. An engine that starts a program for
     /// every line checks the whole script to do so.
+    #[cfg_attr(
+        not(unix),
+        expect(unused_variables, reason = "only a live engine reports by label")
+    )]
     fn declare(&mut self, script: &Script, label: &str) -> Result<Option<Checked>, EvalError> {
         let checked = match &mut self.engine {
             #[cfg(unix)]
@@ -166,6 +170,13 @@ impl Prompt {
         !matches!(self.engine, Engine::Fresh { .. })
     }
 
+    #[cfg_attr(
+        not(unix),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "only a live engine can fail to clear"
+        )
+    )]
     fn clear(&mut self) -> Result<(), EvalError> {
         let (definitions, values) = (self.definitions.len(), self.values().len());
         #[cfg(unix)]

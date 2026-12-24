@@ -155,7 +155,10 @@ impl Persistent {
             .compile(&prepared, &entry)
             .map_err(|error| EvalError::Message(error.to_string()))?;
         // The program has not started, so Ctrl-C only drops this line.
-        if interrupts.is_some_and(|guard| guard.take().termination().is_some()) {
+        if interrupts
+            .as_ref()
+            .is_some_and(|guard| guard.take().termination().is_some())
+        {
             return Err(EvalError::Message("interrupted".into()));
         }
         let fault = self

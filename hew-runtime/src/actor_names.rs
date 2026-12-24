@@ -39,7 +39,9 @@ static BACKGROUND_TYPES: PoisonSafe<Option<HashSet<usize>>> = PoisonSafe::new(No
 static HAS_BACKGROUND: AtomicBool = AtomicBool::new(false);
 
 /// Register the type name of a dispatch function. The last registration wins:
-/// a prompt's later line can load code where an unloaded line's was.
+/// a prompt's later line can load code where an unloaded line's was. It also
+/// forgets that the earlier type was `#[background]`; the new one's own mark
+/// follows its name.
 pub fn register_dispatch_type(dispatch_fn: Option<HewDispatchFn>, type_name: String) {
     register_type_addr(dispatch_fn.map_or(0, |f| f as usize), type_name);
 }
@@ -53,6 +55,11 @@ pub(crate) fn register_type_addr(key: usize, type_name: String) {
         guard
             .get_or_insert_with(HashMap::new)
             .insert(key, type_name);
+    });
+    BACKGROUND_TYPES.access(|guard| {
+        if let Some(types) = guard.as_mut() {
+            types.remove(&key);
+        }
     });
 }
 
@@ -351,6 +358,17 @@ mod tests {
         register_dispatch_type(Some(overwritten), "TypeA".to_owned());
         register_dispatch_type(Some(overwritten), "TypeB".to_owned());
         assert_eq!(type_name_of(Some(overwritten)), "TypeB");
+    }
+
+    #[test]
+    fn a_later_type_is_background_only_by_its_own_mark() {
+        let _lock = lock_for_test();
+        let key = overwritten as *const () as usize;
+        register_type_addr(key, "Ticker".to_owned());
+        register_background_addr(key);
+        assert!(is_background(key));
+        register_type_addr(key, "Worker".to_owned());
+        assert!(!is_background(key));
     }
 
     #[test]

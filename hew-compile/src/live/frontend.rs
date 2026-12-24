@@ -121,6 +121,8 @@ struct State {
     /// Names no longer bound to a value, and why.
     missing: BTreeMap<String, &'static str>,
     views: BTreeMap<PathBuf, SourceView>,
+    /// Files whose warnings the author has seen. Later inputs check them again.
+    warned: BTreeSet<String>,
 }
 
 const MOVED: &str = "an earlier line moved it";
@@ -140,6 +142,7 @@ impl State {
             next_slot: 0,
             missing: BTreeMap::new(),
             views: BTreeMap::new(),
+            warned: BTreeSet::new(),
         }
     }
 }
@@ -349,10 +352,12 @@ impl LiveFrontend {
         next.options
             .documents
             .insert_prepared(path.clone(), source.clone(), program.clone());
-        let front =
+        let mut front =
             crate::run_program_frontend(program, &source, &path.to_string_lossy(), &next.options);
+        diagnostics::keep_new(&mut front.diagnostics, &self.state.warned);
         let typechecked = front.typecheck_result;
         if let Some(mut failure) = front.stopped {
+            diagnostics::keep_new(&mut failure.diagnostics, &self.state.warned);
             diagnostics::explain(&mut failure, &source, &next.missing);
             return Err(Refusal {
                 of_echo: kind == InputKind::Expression
@@ -393,6 +398,12 @@ impl LiveFrontend {
             .documents
             .retain_prepared_expansions(front.program.expansions.clone());
         next.admit_bindings(&live, &checked, &front.program);
+        next.warned.extend(
+            front
+                .diagnostics
+                .iter()
+                .filter_map(|warning| warning.filename.clone()),
+        );
         Ok(PreparedInput {
             live,
             diagnostics: diagnostics::remap_all(front.diagnostics, &next.views),

@@ -773,6 +773,13 @@ impl<'a> EffectSolver<'a> {
         // ones, but their size has no limit.
         let growth = crate::check::generic_schema::count_growth(sizes.into_iter().rev());
         expanding |= growth > MAX_INSTANCE_GROWTH;
+        // The program is already refused, and following every call of an
+        // endless recursion takes exponential time.
+        expanding |= matches!(
+            &instance.body,
+            EffectBody::Declaration(body)
+                if self.checker.registry.associated_types.unbounded.contains(body)
+        );
         let id = self.nodes.len();
         self.identities.insert(instance.clone(), id);
         self.instances.push(instance);

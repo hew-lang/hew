@@ -1653,6 +1653,14 @@ impl Checker {
                         continue;
                     };
                     let qualified = self.defs.path(declaration).to_string();
+                    if self.default_is_conditional(declaration) {
+                        self.record_owned_generic_requirement(
+                            Some(declaration),
+                            super::types::GenericRequirementKind::DefaultBounds,
+                            &Ty::param(crate::ParamHead::receiver(trait_declaration)),
+                            &method.span,
+                        );
+                    }
 
                     // `Self` and `Self.Item` in the body mean this trait's own
                     // receiver, exactly as in its signatures.
@@ -3304,18 +3312,10 @@ impl Checker {
     }
 
     /// Refuse an impl for a type that methods cannot be attached to yet: a
-    /// function, unit or trait-object type, or `instant`, which is an `i64` once
-    /// checked and so could not be told from it. Returns whether it was refused.
+    /// function, unit or trait-object type, or one that is or holds `instant`,
+    /// which is an `i64` once checked and so could not be told from it. Returns
+    /// whether it was refused.
     fn refuse_impl_receiver(&mut self, id: &ImplDecl) -> bool {
-        fn contains_instant(ty: &Ty) -> bool {
-            matches!(
-                ty,
-                Ty::Named {
-                    head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
-                    ..
-                }
-            ) || ty.any_child(&contains_instant)
-        }
         let resolved = self.resolve_impl_target(id);
         let target = self.normalize_for_use(&resolved);
         let shown = target.user_facing().to_string();
@@ -3334,11 +3334,11 @@ impl Checker {
                 head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
                 ..
             } if id.trait_bound.is_some() => {
-                ("`instant`", "type Moment { at: instant; }".to_string())
+                ("`instant`", "type Deadline { at: instant; }".to_string())
             }
-            Ty::Tuple(_) | Ty::Array(..) if contains_instant(&target) => (
-                "a type that holds an `instant`",
-                format!("type Moment {{ value: {shown}; }}"),
+            _ if target.any_child(&Ty::contains_instant) => (
+                "types that hold `instant`",
+                format!("type Deadline {{ at: {shown}; }}"),
             ),
             _ => return false,
         };

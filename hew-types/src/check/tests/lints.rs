@@ -3901,17 +3901,16 @@ fn primitive_trait_dispatch_dotted_ufcs_records_method_rewrite() {
         "expected clean typecheck, got: {:?}",
         output.errors
     );
-    assert!(
-        super::root_values(&output.method_call_rewrites).any(|rewrite| matches!(
-            rewrite,
-            MethodCallRewrite::RewriteModuleQualifiedToFunction {
-                target: crate::CallTarget::ImplMethod(_),
-                c_symbol,
-            } if c_symbol == "Renderable::fmt"
-        )),
-        "dotted trait UFCS on primitive receiver must promote its method rewrite, got: {:?}",
-        output.method_call_rewrites
-    );
+    let called: Vec<_> = super::root_values(&output.method_call_rewrites)
+        .filter_map(|rewrite| match rewrite {
+            MethodCallRewrite::RewriteToFunction {
+                target: crate::CallTarget::ImplMethod(declaration),
+                ..
+            } => Some(output.defs.path(*declaration)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(called, ["i64::<impl Renderable for i64>::fmt"]);
 }
 
 #[test]

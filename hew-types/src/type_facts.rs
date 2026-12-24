@@ -251,6 +251,23 @@ impl ValueMethodSelection {
         &self.plan
     }
 
+    /// Extend the selected impl's arguments to all of `parameters`, the type
+    /// parameters of its lowered body.
+    ///
+    /// # Errors
+    /// Refuses an associated type that is not settled at this instance.
+    pub fn complete_arguments(
+        &mut self,
+        context: &TypeFactContext,
+        parameters: &[crate::ParamHead],
+    ) -> Result<(), String> {
+        if let ValueMethodPlan::User { type_args, .. } = &mut self.plan {
+            *type_args =
+                context.complete_instance_arguments(parameters, std::mem::take(type_args))?;
+        }
+        Ok(())
+    }
+
     /// User bodies selected by this operation, including structural members.
     #[must_use]
     pub fn calls(&self) -> &[(crate::DefId, Vec<ResolvedTy>)] {
@@ -681,6 +698,40 @@ impl TypeFactContext {
         arguments.extend_from_slice(method_arguments);
         let bindings = self.instance_bindings(&binders.source_parameters(), &arguments)?;
         Ok(bindings.into_iter().map(|(_, ty)| ty).collect())
+    }
+
+    /// `arguments` for all of `parameters`, when they supply only the ones
+    /// the declaration writes and not the associated types it names.
+    ///
+    /// # Errors
+    /// Refuses an associated type that is not settled at this instance.
+    pub fn complete_instance_arguments(
+        &self,
+        parameters: &[crate::ParamHead],
+        arguments: Vec<ResolvedTy>,
+    ) -> Result<Vec<ResolvedTy>, String> {
+        let written: Vec<_> = parameters
+            .iter()
+            .copied()
+            .filter(|parameter| !self.registry.associated_types.is_projection(*parameter))
+            .collect();
+        if written.len() == parameters.len() || arguments.len() != written.len() {
+            return Ok(arguments);
+        }
+        let bindings: BTreeMap<_, _> = self
+            .instance_bindings(&written, &arguments)?
+            .into_iter()
+            .map(|(parameter, ty)| (parameter.id, ty))
+            .collect();
+        parameters
+            .iter()
+            .map(|parameter| {
+                bindings
+                    .get(&parameter.id)
+                    .cloned()
+                    .ok_or_else(|| format!("associated type `{parameter:?}` has no binding"))
+            })
+            .collect()
     }
 
     /// Everything a body of a declaration with `parameters` can name at the

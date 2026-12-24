@@ -3559,6 +3559,7 @@ impl Checker {
         self.cross_module_colliding_record_names =
             Self::compute_cross_module_colliding_record_names(program);
         self.collect_declarations(program);
+        self.intern_member_projections();
         // Validate the full `#[resource]` close contract and `#[linear]`
         // consuming-method rule once at registration, publishing
         // `self.resource_close: NominalId -> DefId` before any body check runs.
@@ -3579,6 +3580,38 @@ impl Checker {
                 self.bind_associated_schema_type(&self.normalize_for_use(ty))
             });
         self.register_actor_intercept_types(program);
+    }
+
+    /// Mint the binder of every associated type a declared member names. A
+    /// type is classified, compared and released before, and without, a body
+    /// that reads the member.
+    fn intern_member_projections(&mut self) {
+        let mut members: Vec<_> = self
+            .type_defs
+            .iter()
+            .flat_map(|(id, definition)| {
+                let fields = definition.fields.iter().map(|(name, ty)| (name, 0, ty));
+                let payloads = definition.variants.iter().flat_map(|(name, variant)| {
+                    let payload: Vec<&Ty> = match variant {
+                        VariantDef::Unit => Vec::new(),
+                        VariantDef::Tuple(payload) => payload.iter().collect(),
+                        VariantDef::Struct(fields) => fields.iter().map(|(_, ty)| ty).collect(),
+                    };
+                    let positions = 1..;
+                    positions
+                        .zip(payload)
+                        .map(move |(position, ty)| (name, position, ty))
+                });
+                fields
+                    .chain(payloads)
+                    .filter(|(_, _, ty)| ty.contains_assoc_type())
+                    .map(|(name, position, ty)| ((*id, name.clone(), position), ty.clone()))
+            })
+            .collect();
+        members.sort_by(|(left, _), (right, _)| left.cmp(right));
+        for (_, ty) in members {
+            self.intern_associated_schema_type(&self.normalize_for_use(&ty));
+        }
     }
 
     /// Mint the binder of every associated type a handler signature names. A

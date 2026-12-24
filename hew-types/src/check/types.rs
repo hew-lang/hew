@@ -2868,6 +2868,9 @@ pub(super) enum GenericRequirementKind {
     /// where the call was checked: a closure parameter passed to `monitor`,
     /// `link`, `stop` and the like.
     ActorOperand(super::calls::ActorOperand),
+    /// The predicates a trait default's `where` clause puts on the binders its
+    /// impl supplies (`where Self: PartialOrd`).
+    DefaultBounds,
     /// An import or offer whose actor is supplied by a generic caller.
     Service(crate::runtime_call::ServiceOp),
 }
@@ -3532,6 +3535,18 @@ pub(super) struct TraitImplArgs {
     pub(super) bounds: ParamBounds,
 }
 
+/// `ty` with each `instant` as the `i64` it is once checked. Two impls whose
+/// trait arguments differ only there cannot be told apart at a call.
+fn lowered_instant(ty: &Ty) -> Ty {
+    match ty {
+        Ty::Named {
+            head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
+            ..
+        } => Ty::I64,
+        _ => ty.map_children_pub(&lowered_instant),
+    }
+}
+
 impl TraitImplArgs {
     pub(super) fn overlaps(&self, other: &Self) -> bool {
         if self.args.len() != other.args.len() {
@@ -3544,8 +3559,8 @@ impl TraitImplArgs {
                 .copied()
                 .map(|parameter| (parameter, Ty::Var(TypeVar::fresh())))
                 .collect();
-            std::iter::once(&head.target)
-                .chain(&head.args)
+            std::iter::once(head.target.clone())
+                .chain(head.args.iter().map(lowered_instant))
                 .map(|ty| ty.substitute_type_params_parallel(&parameters))
                 .collect::<Vec<_>>()
         };

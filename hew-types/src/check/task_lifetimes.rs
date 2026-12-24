@@ -773,7 +773,7 @@ impl Checker {
                 .collect();
             if let Some(field) = definition.fields.get(name) {
                 retained.push(self.live_task_value_candidates(
-                    &self.instantiate_type_def_member(field, &definition.type_params, &args),
+                    &self.instantiate_type_def_member(field, &definition.type_params, args),
                     &candidates,
                     &nested,
                 ));

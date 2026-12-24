@@ -1,0 +1,52 @@
+[[case]]
+id = "trait-default-where-self-reject"
+intent = "A trait default bounded by its where clause is refused at the call for a type that does not meet the bound, direct, qualified or through generic code"
+source = "cases/trait-default-where-self-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 66
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 67
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 68
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 70
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 71
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 72
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 73
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 74
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 75
+column = 13

@@ -237,51 +237,20 @@ impl Checker {
         );
         let prepared_depth = self.prepared_inputs.len();
         let mut arguments = Vec::with_capacity(args.len());
-        for (i, arg) in args.iter().enumerate() {
-            let parameters: Vec<_> = signatures
-                .iter()
-                .filter_map(|(rx, sig)| {
-                    let slot = arg.name().map_or(Some(i), |label| {
-                        Self::named_parameter_slot(&sig.param_names, label.name.as_str())
-                    })?;
-                    sig.params
-                        .get(slot)
-                        .map(|p| (rx.clone(), self.project_assoc_types(&p.ty), p.ownership))
-                })
-                .collect();
-            let choices: Vec<_> = parameters
-                .iter()
-                .map(|(rx, ty, _)| (rx.clone(), ty.clone()))
-                .collect();
-            let (expr, site) = arg.expr();
-            let expected = self.numeric_method_position(ty, &choices, span);
-            let actual = if choices.is_empty() {
-                self.synthesize(expr, site)
-            } else {
-                self.check_against(expr, site, &expected)
-            };
-            if let Some((_, _, mode)) = parameters.first() {
-                if parameters.iter().all(|(_, _, other)| other == mode) {
-                    self.record_argument_consumption(*mode, expr, site);
-                }
-            }
-            if signatures.is_empty()
-                && matches!(ty, Ty::Var(_))
-                && (matches!(actual, Ty::Var(_)) || actual.is_numeric_literal())
-            {
-                self.relate_unresolved_member(
-                    ty,
-                    &actual,
-                    Member::Method {
-                        name: name.to_owned(),
-                        required: form.required_trait(),
-                        arguments: generic_args.clone(),
-                        parameter: Some((i, arg.name().map(|id| id.name.as_str().to_owned()))),
-                    },
-                    site,
-                );
-            }
-            arguments.push(actual);
+        let member = |parameter| Member::Method {
+            name: name.to_owned(),
+            required: form.required_trait(),
+            arguments: generic_args.clone(),
+            parameter,
+        };
+        for position in args.iter().enumerate() {
+            arguments.push(self.defer_method_argument(
+                ty,
+                &signatures,
+                |parameter| member(Some(parameter)),
+                position,
+                span,
+            ));
         }
         self.prepared_inputs.truncate(prepared_depth);
         let choices: Vec<_> = signatures
@@ -290,17 +259,7 @@ impl Checker {
             .collect();
         let result = self.numeric_method_position(ty, &choices, span);
         if signatures.is_empty() && matches!(ty, Ty::Var(_)) {
-            self.relate_unresolved_member(
-                ty,
-                &result,
-                Member::Method {
-                    name: name.to_owned(),
-                    required: form.required_trait(),
-                    arguments: generic_args,
-                    parameter: None,
-                },
-                span,
-            );
+            self.relate_unresolved_member(ty, &result, member(None), span);
         }
 
         self.pending_numeric_method(
@@ -317,6 +276,57 @@ impl Checker {
             })),
         );
         result
+    }
+
+    /// Check one argument of a deferred call against the position it fills in
+    /// every candidate, and return its type.
+    fn defer_method_argument(
+        &mut self,
+        ty: &Ty,
+        signatures: &[(Ty, FnSig)],
+        member: impl FnOnce((usize, Option<String>)) -> Member,
+        (i, arg): (usize, &CallArg),
+        span: &Span,
+    ) -> Ty {
+        let parameters: Vec<_> = signatures
+            .iter()
+            .filter_map(|(rx, sig)| {
+                let slot = arg.name().map_or(Some(i), |label| {
+                    Self::named_parameter_slot(&sig.param_names, label.name.as_str())
+                })?;
+                sig.params
+                    .get(slot)
+                    .map(|p| (rx.clone(), self.project_assoc_types(&p.ty), p.ownership))
+            })
+            .collect();
+        let choices: Vec<_> = parameters
+            .iter()
+            .map(|(rx, ty, _)| (rx.clone(), ty.clone()))
+            .collect();
+        let (expr, site) = arg.expr();
+        let expected = self.numeric_method_position(ty, &choices, span);
+        let actual = if choices.is_empty() {
+            self.synthesize(expr, site)
+        } else {
+            self.check_against(expr, site, &expected)
+        };
+        if let Some((_, _, mode)) = parameters.first() {
+            if parameters.iter().all(|(_, _, other)| other == mode) {
+                self.record_argument_consumption(*mode, expr, site);
+            }
+        }
+        if signatures.is_empty()
+            && matches!(ty, Ty::Var(_))
+            && (matches!(actual, Ty::Var(_)) || actual.is_numeric_literal())
+        {
+            self.relate_unresolved_member(
+                ty,
+                &actual,
+                member((i, arg.name().map(|id| id.name.as_str().to_owned()))),
+                site,
+            );
+        }
+        actual
     }
 
     fn numeric_receiver_instances(&self, open: &Ty, method: &str) -> Vec<Ty> {

@@ -2903,7 +2903,11 @@ semantics from their spelling.
 
 For `value.method()`, an inherent method takes precedence. Otherwise exactly
 one applicable trait method must be available; multiple candidates are an
-ambiguity error. A call through a generic trait bound or `dyn Trait` uses that
+ambiguity error. `Trait.method(value, ...)` names the trait and means the same
+call restricted to that trait's method, so it also reaches a trait method behind
+an inherent one. The value is the method's receiver and follows its mode: a
+`var self` method needs a `var` binding and a `consume self` method takes the
+value. A call through a generic trait bound or `dyn Trait` uses that
 trait's method identity. Structural trait satisfaction selects an inherent
 method first, then a unique compatible trait implementation; it must not choose
 between multiple witnesses by declaration order. Distinct traits retain their
@@ -2913,21 +2917,24 @@ match.
 Traits define shared behaviour that types can implement. Hew has built-in marker traits and supports user-defined traits.
 
 An explicit trait impl must belong to the package defining the trait or the
-outer receiver type. An impl for a function type, `()`, `dyn Trait` or
-`instant` is not supported yet and is refused with `E_IMPL_RECEIVER`; a named
-record holding the value can have one. A local type argument does not make a
-foreign receiver local: `Vec<Local>` still belongs to the standard library. Package identity is
-the canonical `hew.toml` anchor, independent of module depth or import aliases;
-sources without a manifest share the compilation package. The authenticated
-standard library is a distinct package. Explicit replacements of implicit
-prelude impls retain their existing override behaviour.
+outer receiver type. An impl for a function type, `()`, `dyn Trait`, or a type that is or holds an `instant` is not supported yet and
+is refused with `E_IMPL_RECEIVER`; a named record holding the value can have
+one. A local type argument does not
+make a foreign receiver local: `Vec<Local>` still belongs to the standard
+library. Package identity is the canonical `hew.toml` anchor, independent of
+module depth or import aliases; sources without a manifest share the
+compilation package. The authenticated standard library is a distinct package.
+Explicit replacements of implicit prelude impls retain their existing override
+behaviour.
 
 Two impl heads for the same trait must not overlap.
 The checker freshens their generic parameters and compares both receiver and
 trait arguments by unification. Bounds do not establish disjointness. Thus
 `impl<T> Render for Wrapped<T>` conflicts with `impl Render for Wrapped<i64>`,
 while `impl Render for Wrapped<i64>` and `impl Render for Wrapped<string>` are
-permitted. Hew has no specialization or declaration-order tie breaker.
+permitted. Trait arguments that differ only in `instant` and `i64` overlap,
+because an `instant` is not told apart from an `i64` yet. Hew has no
+specialization or declaration-order tie breaker.
 
 **Tuples and fixed arrays.** A trait may be implemented for a tuple type or a
 fixed array type, whose element types may be the impl's own parameters. The
@@ -2965,9 +2972,6 @@ No package owns a tuple or an array, whatever its elements. Three rules follow:
   dependency adds none until it is imported. When two visible traits provide
   the name, the call is `E_AMBIGUOUS_METHOD`; `Trait.method(value)` or a
   generic bound chooses.
-
-An impl whose tuple or array holds an `instant` is refused with
-`E_IMPL_RECEIVER`, like one for `instant` itself.
 
 **Trait declaration:**
 
@@ -4426,6 +4430,12 @@ impl whose trait arguments do not meet the parameter bounds is refused.
 Equality needs no declared bound in a default, as in any generic body: each
 impl that inherits a default using `==` or `!=` on an abstract type must supply
 a type with `Eq`, and is refused otherwise.
+
+A `where` clause on a default can ask more of `Self` or of an associated type
+(`fn less(self, other: Self) -> bool where Self: PartialOrd`). A type that does
+not meet the bound can still implement the trait. A call of the default for that
+type is refused, also through generic code and in a coercion to `dyn Trait`. An
+impl that writes the method itself does not need the bound.
 
 #### 3.8.3 Trait Bounds
 
@@ -6820,7 +6830,7 @@ fn retry<T>(times: i64, attempt: fn() -> Option<T>) -> Option<T> {
 }
 
 impl Hash for Key {
-    fn hash(self) -> u64 {
+    fn hash(self) -> i64 {
         // The argument does not wait, so neither does this call, and a
         // runtime-called hook may make it.
         match retry(1, || .Some(self.id)) {

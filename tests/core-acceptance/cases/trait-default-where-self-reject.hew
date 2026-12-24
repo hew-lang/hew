@@ -1,0 +1,76 @@
+// `where Self:` on a default is checked for the type that calls it, however the
+// call is reached.
+trait C {
+    fn less(self, o: Self) -> bool where Self: PartialOrd {
+        self < o
+    }
+    fn same(self, o: Self) -> bool where Self: Eq {
+        self == o
+    }
+    fn show(self) -> string where Self: Display {
+        f"<{self}>"
+    }
+    fn dup(self) -> Self where Self: Clone {
+        self.clone()
+    }
+}
+
+type Q {
+    a: fn(i64) -> i64;
+}
+
+type B<T> {
+    t: T;
+}
+
+#[resource]
+type R {
+    a: i64;
+}
+
+impl R {
+    fn close(consume self) {}
+}
+
+impl C for Q {}
+
+impl C for R {}
+
+impl<T> C for B<T> {}
+
+fn f1<T: C>(a: T, b: T) -> bool {
+    a.less(b)
+}
+
+fn f2<T: C>(a: T, b: T) -> bool {
+    f1(a, b)
+}
+
+fn s1<T: C>(a: T, b: T) -> bool {
+    a.same(b)
+}
+
+fn s2<T: C>(a: T, b: T) -> bool {
+    s1(a, b)
+}
+
+fn d1<T: C>(a: T) -> string {
+    a.show()
+}
+
+fn mk() -> Q {
+    Q { a: |x| x }
+}
+
+fn main() {
+    println(mk().less(mk()));
+    println(mk().same(mk()));
+    println(mk().show());
+    let r = R { a: 1 };
+    let s = r.dup();
+    println(f2(mk(), mk()));
+    println(s2(mk(), mk()));
+    println(d1(mk()));
+    println(B { t: mk() }.less(B { t: mk() }));
+    println(C.less(mk(), mk()));
+}

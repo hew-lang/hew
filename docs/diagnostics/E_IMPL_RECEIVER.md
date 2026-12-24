@@ -2,9 +2,10 @@
 
 An `impl` was written for a type that cannot have one yet.
 
-Impls for function types, `()` and `dyn Trait` are not supported yet. Neither
-is a trait impl for `instant`, which shares the impls of `i64`, or for a tuple
-or array that holds one.
+Impls for function types, `()` and `dyn Trait` are not supported yet. Trait
+impls for `instant`, and impls for a type that holds one such as `Vec<instant>`
+or `(instant, i64)`, are not supported yet either; use a record that holds the
+value, such as `type Deadline { at: instant; }`.
 
 ## Example
 

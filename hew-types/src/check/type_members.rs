@@ -134,64 +134,7 @@ impl Checker {
         };
 
         let (canonical_type, receiver_head, trait_id) = match &target.0 {
-            Expr::Ident(surface) => {
-                if self.env.lookup_ref(*surface).is_some()
-                    || self.module_binding_in_current_file(*surface)
-                {
-                    return None;
-                }
-                let binding = self
-                    .scope_site()
-                    .and_then(|site| self.scopes.type_head(&self.env, site, *surface));
-                // A trait in scope owns its name, ahead of a type elsewhere in
-                // the program that shares it.
-                let trait_id = (!matches!(binding, Some(scope::Resolution::Nominal(_))))
-                    .then(|| {
-                        self.resolve_trait_path(&hew_parser::ast::Path::single(
-                            *surface,
-                            target.1.clone(),
-                        ))
-                    })
-                    .flatten()
-                    .filter(|id| self.trait_info(*id).is_some());
-                let nominal = match binding {
-                    _ if trait_id.is_some() => None,
-                    Some(scope::Resolution::Nominal(id)) => Some(id),
-                    // A compiler type such as Vec can have a scope binding
-                    // without a source declaration. Keep that binding so the
-                    // fallback cannot pick up a same-named root declaration
-                    // while checking an embedded stdlib body.
-                    Some(scope::Resolution::Builtin(builtin)) => {
-                        self.defs.builtin_declaration(builtin)
-                    }
-                    _ => self
-                        .source_nominal_declaration(surface.name.as_str())
-                        .and_then(|canonical| self.nominal_at_path(&canonical)),
-                };
-                let nominal = nominal.filter(|id| self.type_defs.contains_key(id));
-                if trait_id.is_some() {
-                    (surface.to_string(), None, trait_id)
-                } else if let Some(id) = nominal {
-                    let head = self.head_of_declaration(id);
-                    (
-                        self.defs.path(id.declaration()).to_string(),
-                        Some(head),
-                        None,
-                    )
-                } else if let Some(builtin) = self.resolved_builtin_type(surface.name.as_str()) {
-                    (
-                        surface.to_string(),
-                        Some(crate::TypeHead::Builtin(builtin)),
-                        None,
-                    )
-                } else {
-                    self.defs
-                        .lookup_builtin_callable(Symbol::intern(&format!("{surface}::{member}")))?;
-                    let canonical = surface.to_string();
-                    let builtin = self.resolved_builtin_type(&canonical);
-                    (canonical, builtin.map(crate::TypeHead::Builtin), None)
-                }
-            }
+            Expr::Ident(surface) => self.resolve_type_head_name(*surface, target, member)?,
             Expr::FieldAccess { object, field } => {
                 if let Some(event) = self.machine_event_type_head(object, field.0) {
                     return Some(ResolvedDottedTypeHead::event(
@@ -240,6 +183,65 @@ impl Checker {
             trait_id,
             type_args,
             span: target.1.clone(),
+        })
+    }
+
+    /// The type or trait a bare name selects before `.member(...)`: its
+    /// canonical path and which of the two it is.
+    fn resolve_type_head_name(
+        &mut self,
+        surface: Ident,
+        target: &Spanned<Expr>,
+        member: &str,
+    ) -> Option<(String, Option<crate::TypeHead>, Option<crate::DefId>)> {
+        if self.env.lookup_ref(surface).is_some() || self.module_binding_in_current_file(surface) {
+            return None;
+        }
+        let binding = self
+            .scope_site()
+            .and_then(|site| self.scopes.type_head(&self.env, site, surface));
+        // A trait in scope owns its name, ahead of a type elsewhere in
+        // the program that shares it.
+        let trait_id = (!matches!(binding, Some(scope::Resolution::Nominal(_))))
+            .then(|| {
+                self.resolve_trait_path(&hew_parser::ast::Path::single(surface, target.1.clone()))
+            })
+            .flatten()
+            .filter(|id| self.trait_info(*id).is_some());
+        let nominal = match binding {
+            _ if trait_id.is_some() => None,
+            Some(scope::Resolution::Nominal(id)) => Some(id),
+            // A compiler type such as Vec can have a scope binding
+            // without a source declaration. Keep that binding so the
+            // fallback cannot pick up a same-named root declaration
+            // while checking an embedded stdlib body.
+            Some(scope::Resolution::Builtin(builtin)) => self.defs.builtin_declaration(builtin),
+            _ => self
+                .source_nominal_declaration(surface.name.as_str())
+                .and_then(|canonical| self.nominal_at_path(&canonical)),
+        };
+        let nominal = nominal.filter(|id| self.type_defs.contains_key(id));
+        Some(if trait_id.is_some() {
+            (surface.to_string(), None, trait_id)
+        } else if let Some(id) = nominal {
+            let head = self.head_of_declaration(id);
+            (
+                self.defs.path(id.declaration()).to_string(),
+                Some(head),
+                None,
+            )
+        } else if let Some(builtin) = self.resolved_builtin_type(surface.name.as_str()) {
+            (
+                surface.to_string(),
+                Some(crate::TypeHead::Builtin(builtin)),
+                None,
+            )
+        } else {
+            self.defs
+                .lookup_builtin_callable(Symbol::intern(&format!("{surface}::{member}")))?;
+            let canonical = surface.to_string();
+            let builtin = self.resolved_builtin_type(&canonical);
+            (canonical, builtin.map(crate::TypeHead::Builtin), None)
         })
     }
 

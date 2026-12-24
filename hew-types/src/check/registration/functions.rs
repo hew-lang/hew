@@ -1367,7 +1367,12 @@ impl Checker {
         let receiver = self
             .current_impl_target()
             .expect("impl registration publishes its resolved target");
-        if let Some(owner) = self.impl_method_owner(trait_bound) {
+        // Only the standard library gives a built-in type inherent methods.
+        let reserved = trait_bound.is_none()
+            && matches!(receiver.head(), Some(crate::TypeHead::Builtin(_)))
+            && self.declaration_package(declaration_id)
+                != crate::def_table::PackageOrigin::StandardLibrary;
+        if let Some(owner) = self.impl_method_owner(trait_bound).filter(|_| !reserved) {
             self.file_dispatch_method(
                 &receiver,
                 impl_type_params.is_some_and(|params| !params.is_empty()),

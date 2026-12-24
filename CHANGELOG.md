@@ -106,15 +106,40 @@
 - Interpolating a generic value, as in `f"{self}"` inside `impl<T: Display>`,
   no longer fails with an internal checker error.
 - An associated type means the same thing wherever it is written: as an impl's
-  own associated type, as a trait argument (`impl<W: Source> Keyed<W.Item> for
-Pass<W>`), in a bound, in a signature or in a default. A default or impl that
+  own associated type, as a trait argument
+  (`impl<W: Source> Keyed<W.Item> for Pass<W>`), in a bound, in a signature or
+  in a default. A default or impl that
   calls a method of an associated type can fill a `dyn` slot and run in a
   `#[nowait]` function when that method does not wait.
+- An associated type can be an enum payload, an actor field, a message, an
+  element of a generic alias such as `type Items<S: Source> = Vec<S.Item>` and
+  part of a value rendered with `:?`. These failed inside the compiler or were
+  refused.
+- `for` loops, `?` conversions, interpolation, map keys, `clone` through a
+  collection and a resource's `close` work with a generic impl or type that
+  names an associated type. These failed inside the compiler or were refused.
+- Calling a trait default with a bound on `Self`, such as
+  `where Self: PartialOrd`, for a type that does not meet the bound is refused
+  with `E_TRAIT_BOUND` at the call, also through generic code. It was an
+  internal compiler error.
+- An `impl Hash` whose `hash` does not return `i64`, or an `impl Eq` whose `eq`
+  is not `(self, other: Self) -> bool`, is refused with
+  `E_TRAIT_IMPL_SIGNATURE`, not with an internal compiler error.
+- A container of a `Clone` parameter, such as `Vec<T>` or a record, satisfies a
+  `Clone` bound.
+- `Trait.method(value)` calls that trait's method on any receiver a dot call
+  accepts: records, built-in types, bounded parameters and `dyn` values. The
+  message for an ambiguous method names this form.
+- A trait implemented for `Option`, `Result`, `Range`, `Rc`, `Weak` or
+  `duration` can be called on a value of the type and through a bound. Calling
+  a trait's `var self` method on a built-in value bound with `let` is
+  `E_NOT_MUTABLE`, not an internal compiler error.
 - A closure in a trait default or a generic impl can compare, copy or render a
   captured value when the type each call supplies allows it.
-- A generic function that recurses on its argument's associated type is refused
-  with `E_LIMIT_SPECIALIZATION`. An uncalled one failed inside the compiler, and
-  one with two associated types never finished compiling.
+- A generic function whose recursion needs a longer associated type at every
+  call is refused with `E_LIMIT_SPECIALIZATION`, also when each call wraps the
+  type in another one. These failed inside the compiler or never finished
+  compiling.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A completion call to a local actor makes at most 2 heap allocations end
@@ -167,6 +192,9 @@ Pass<W>`), in a bound, in a signature or in a default. A default or impl that
   or the type's inherent method of that name.
 - An `impl` for a function type, `()`, `dyn Trait` or `instant` is refused with
   `E_IMPL_RECEIVER`: these impls are not supported yet. Declare a named record that holds the value.
+  A type that holds an `instant`, such as `Vec<instant>`, is refused too.
+- Two impls of one trait whose arguments differ only in `instant` and `i64`
+  conflict. A generic call ran the same impl for both.
 - A trait default declared `consume self` takes its receiver. A borrowing
   default can no longer call it on a resource or another type that cannot be
   copied (`E_OWN_CONSUME_BORROWED`).

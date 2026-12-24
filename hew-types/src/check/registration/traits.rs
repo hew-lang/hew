@@ -1454,6 +1454,105 @@ impl Checker {
         }
     }
 
+    /// Check a method of a predicate trait's impl against the one signature the
+    /// compiler and the collections call it with. Returns `false` when
+    /// `primary` gives the method no such signature.
+    fn check_predicate_impl_signature(
+        &mut self,
+        type_name: &str,
+        trait_name: &str,
+        primary: crate::DefId,
+        method: &FnDecl,
+        impl_sig: &FnSig,
+    ) -> bool {
+        if crate::DefTable::as_predicate(primary) == Some(crate::Predicate::Clone)
+            && method.name.name.as_str() == "clone"
+        {
+            let Some(receiver) = self.current_impl_target() else {
+                return true;
+            };
+            if impl_sig.associated
+                || impl_sig.requires_mutable_receiver
+                || impl_sig.consumes_receiver
+                || method
+                    .type_params
+                    .as_ref()
+                    .is_some_and(|params| !params.is_empty())
+                || !impl_sig.params.is_empty()
+                || self.subst.resolve(&impl_sig.return_type) != self.subst.resolve(&receiver)
+            {
+                self.report_error(
+                    TypeErrorKind::TraitImplSignatureMismatch {
+                        trait_name: trait_name.to_string(),
+                        method_name: method.name.to_string(),
+                        detail: "clone signature",
+                    },
+                    &method.fn_span,
+                    format!("impl method `{type_name}.clone` must have signature `(self) -> Self`"),
+                );
+            }
+            return true;
+        }
+        let predicate = match (
+            crate::DefTable::as_predicate(primary),
+            method.name.name.as_str(),
+        ) {
+            (Some(crate::Predicate::Ord | crate::Predicate::PartialOrd), _) => Some((
+                1,
+                Ty::Bool,
+                "(self, other: Self) -> bool",
+                "ordering predicate signature",
+            )),
+            (Some(crate::Predicate::Eq), "eq") => Some((
+                1,
+                Ty::Bool,
+                "(self, other: Self) -> bool",
+                "equality signature",
+            )),
+            (Some(crate::Predicate::Hash), "hash") => {
+                Some((0, Ty::I64, "(self) -> i64", "hash signature"))
+            }
+            _ => None,
+        };
+        if let Some((arity, result, signature, detail)) = predicate {
+            let Some(receiver) = self.current_impl_target() else {
+                return true;
+            };
+            let receiver = self.subst.resolve(&receiver);
+            let valid = !impl_sig.associated
+                && !impl_sig.requires_mutable_receiver
+                && !impl_sig.consumes_receiver
+                && method.type_params.as_ref().is_none_or(Vec::is_empty)
+                && impl_sig.params.len() == arity
+                && impl_sig.params.iter().all(|other| {
+                    self.subst.resolve(&other.ty) == receiver
+                        && other.ownership == crate::ParameterOwnership::Borrow
+                })
+                && self.subst.resolve(&impl_sig.return_type) == result;
+            if !valid {
+                let report_span = if method.decl_span.start == method.decl_span.end {
+                    &method.fn_span
+                } else {
+                    &method.decl_span
+                };
+                self.report_error(
+                    TypeErrorKind::TraitImplSignatureMismatch {
+                        trait_name: trait_name.to_string(),
+                        method_name: method.name.to_string(),
+                        detail,
+                    },
+                    report_span,
+                    format!(
+                        "impl method `{type_name}.{}` must have signature `{signature}`",
+                        method.name
+                    ),
+                );
+            }
+            return true;
+        }
+        false
+    }
+
     /// Enforce that an impl method's signature matches the declared trait
     /// method's signature, after substituting `Self`, trait type parameters,
     /// and the impl's associated-type aliases. Emits at the impl method's
@@ -1483,70 +1582,7 @@ impl Checker {
     ) {
         let trait_name = trait_bound.path.to_string();
         let primary = implemented_trait.trait_id;
-        if crate::DefTable::as_predicate(primary) == Some(crate::Predicate::Clone)
-            && method.name.name.as_str() == "clone"
-        {
-            let Some(receiver) = self.current_impl_target() else {
-                return;
-            };
-            if impl_sig.associated
-                || impl_sig.requires_mutable_receiver
-                || impl_sig.consumes_receiver
-                || method
-                    .type_params
-                    .as_ref()
-                    .is_some_and(|params| !params.is_empty())
-                || !impl_sig.params.is_empty()
-                || self.subst.resolve(&impl_sig.return_type) != self.subst.resolve(&receiver)
-            {
-                self.report_error(
-                    TypeErrorKind::TraitImplSignatureMismatch {
-                        trait_name,
-                        method_name: method.name.to_string(),
-                        detail: "clone signature",
-                    },
-                    &method.fn_span,
-                    format!("impl method `{type_name}.clone` must have signature `(self) -> Self`"),
-                );
-            }
-            return;
-        }
-        if matches!(
-            crate::DefTable::as_predicate(primary),
-            Some(crate::Predicate::Ord | crate::Predicate::PartialOrd)
-        ) {
-            let Some(receiver) = self.current_impl_target() else {
-                return;
-            };
-            let receiver = self.subst.resolve(&receiver);
-            let valid = !impl_sig.associated
-                && !impl_sig.requires_mutable_receiver
-                && !impl_sig.consumes_receiver
-                && method.type_params.as_ref().is_none_or(Vec::is_empty)
-                && impl_sig.params.len() == 1
-                && self.subst.resolve(&impl_sig.params[0].ty) == receiver
-                && impl_sig.params[0].ownership == crate::ParameterOwnership::Borrow
-                && self.subst.resolve(&impl_sig.return_type) == Ty::Bool;
-            if !valid {
-                let report_span = if method.decl_span.start == method.decl_span.end {
-                    &method.fn_span
-                } else {
-                    &method.decl_span
-                };
-                self.report_error(
-                    TypeErrorKind::TraitImplSignatureMismatch {
-                        trait_name: trait_name.clone(),
-                        method_name: method.name.to_string(),
-                        detail: "ordering predicate signature",
-                    },
-                    report_span,
-                    format!(
-                        "impl method `{type_name}.{}` must have signature \
-                         `(self, other: Self) -> bool`",
-                        method.name
-                    ),
-                );
-            }
+        if self.check_predicate_impl_signature(type_name, &trait_name, primary, method, impl_sig) {
             return;
         }
         // An `impl Sub for T` (where `trait Sub: Base`) may provide an inherited

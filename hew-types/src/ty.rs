@@ -1378,6 +1378,17 @@ impl Ty {
     }
 
     #[must_use]
+    pub fn contains_instant(&self) -> bool {
+        matches!(
+            self,
+            Ty::Named {
+                head: TypeHead::Builtin(BuiltinType::Instant),
+                ..
+            }
+        ) || self.any_child(&Ty::contains_instant)
+    }
+
+    #[must_use]
     pub fn contains_error(&self) -> bool {
         matches!(self, Ty::Error) || self.any_child(&Ty::contains_error)
     }

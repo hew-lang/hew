@@ -721,6 +721,13 @@ impl Checker {
         // table before any semantic registration; aliases and later graph
         // visits resolve the existing module/path rows and cannot mint again.
         let identity_module = self.defs.mint_module(module_full_path, &[]);
+        // Only the compiler's embedded copies have no source file.
+        if self.defs.module_source(identity_module).is_none() {
+            self.defs.set_module_package(
+                identity_module,
+                crate::def_table::PackageOrigin::StandardLibrary,
+            );
+        }
         let item_sources = self
             .module_item_sources
             .get(module_full_path)

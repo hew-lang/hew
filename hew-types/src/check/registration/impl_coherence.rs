@@ -55,7 +55,7 @@ impl Checker {
         }
     }
 
-    fn declaration_package(&self, declaration: DefId) -> PackageOrigin {
+    pub(super) fn declaration_package(&self, declaration: DefId) -> PackageOrigin {
         self.defs
             .module(declaration)
             .map_or(PackageOrigin::StandardLibrary, |module| {
@@ -201,6 +201,16 @@ impl Checker {
         if let Some(trait_id) = owner {
             let trait_name = self.defs.display(trait_id).to_string();
             let type_name = self.impl_target_display(&head.target);
+            let instant = head
+                .args
+                .iter()
+                .chain(&previous.head.args)
+                .any(crate::Ty::contains_instant);
+            let help = if instant && !head.same_head(&previous.head) {
+                "; an `instant` trait argument is not told apart from `i64` yet"
+            } else {
+                ""
+            };
             let first = self
                 .defs
                 .site(previous.declaration)
@@ -211,7 +221,7 @@ impl Checker {
                     type_name: type_name.clone(),
                 },
                 span.clone(),
-                format!("conflicting implementation of trait `{trait_name}` for `{type_name}`: the impl heads overlap"),
+                format!("conflicting implementation of trait `{trait_name}` for `{type_name}`: the impl heads overlap{help}"),
             ).with_note_source(first.span(), "previous implementation here", previous.source_module)
         } else {
             let method = id

@@ -15,13 +15,7 @@ column = 14
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_IMPL_RECEIVER"
-line = 15
-column = 14
-
-[[case.expected.diagnostics]]
-severity = "error"
-code = "E_IMPL_RECEIVER"
-line = 19
+line = 17
 column = 14
 
 [[case.expected.diagnostics]]
@@ -33,11 +27,29 @@ column = 14
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_IMPL_RECEIVER"
-line = 27
+line = 29
 column = 14
 
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_IMPL_RECEIVER"
-line = 33
+line = 35
 column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_IMPL_RECEIVER"
+line = 43
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_IMPL_RECEIVER"
+line = 53
+column = 14
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_IMPL_RECEIVER"
+line = 65
+column = 6

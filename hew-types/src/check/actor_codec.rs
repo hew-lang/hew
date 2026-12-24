@@ -246,6 +246,7 @@ impl Checker {
             return;
         };
         let mut valid = protocol.handlers.iter().any(|handler| handler.wire);
+        let mut unsettled = None;
         for handler in protocol.handlers.iter().filter(|handler| handler.wire) {
             for ty in handler
                 .param_tys
@@ -254,6 +255,7 @@ impl Checker {
             {
                 let Some(ty) = self.instantiate_handler_type(ty, &type_params, args) else {
                     valid = false;
+                    unsettled = Some(ty.to_ty());
                     continue;
                 };
                 if let Some(reason) = self.remote_payload_error(&ty) {
@@ -275,6 +277,10 @@ impl Checker {
                 }
             }
         }
+        if let Some(ty) = unsettled {
+            let module = indices.module_name(site.module_idx).map(str::to_owned);
+            self.report_unsettled_type(&ty, site.start..site.end, module);
+        }
         if !valid {
             return;
         }
@@ -287,6 +293,8 @@ impl Checker {
             .map(ResolvedTy::from_ty)
             .collect::<Result<Vec<_>, _>>()
         else {
+            let module = indices.module_name(site.module_idx).map(str::to_owned);
+            self.report_unsettled_type(instance, site.start..site.end, module);
             return;
         };
         let protocol = self
@@ -306,6 +314,33 @@ impl Checker {
 }
 
 impl Checker {
+    /// Report a type the compiler failed to settle. A program that already has
+    /// an error can leave one unsettled.
+    fn report_unsettled_type(
+        &mut self,
+        ty: &Ty,
+        span: hew_parser::ast::Span,
+        module: Option<String>,
+    ) {
+        if self
+            .errors
+            .iter()
+            .any(|error| error.severity == crate::error::Severity::Error)
+        {
+            return;
+        }
+        let mut error = crate::TypeError::new(
+            super::TypeErrorKind::InvalidOperation,
+            span,
+            format!(
+                "internal compiler error: `{}` was not settled for the wire protocol",
+                ty.user_facing()
+            ),
+        );
+        error.source_module = module;
+        self.errors.push(error);
+    }
+
     /// A published handler type at the actor instance `args` select.
     fn instantiate_handler_type(
         &self,
@@ -469,10 +504,15 @@ impl Checker {
             return None;
         }
         self.enforce_nominal_instantiation_bounds(owner, &arguments, span);
-        let arguments = arguments
-            .iter()
-            .map(|argument| ResolvedTy::from_ty(&self.intern_associated_schema_type(argument)).ok())
-            .collect::<Option<Vec<_>>>()?;
-        Some((owner, contract, arguments))
+        let mut resolved = Vec::with_capacity(arguments.len());
+        for argument in &arguments {
+            let argument = self.intern_associated_schema_type(argument);
+            let Ok(argument) = ResolvedTy::from_ty(&argument) else {
+                self.report_unsettled_type(&argument, span.clone(), self.current_module.clone());
+                return None;
+            };
+            resolved.push(argument);
+        }
+        Some((owner, contract, resolved))
     }
 }

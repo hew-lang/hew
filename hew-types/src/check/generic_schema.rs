@@ -45,6 +45,8 @@ pub struct AssociatedTypeSchemas {
     next_index: HashMap<crate::def_table::ParamOwner, usize>,
     /// Where each binder's projection is in `parameters`.
     binder_positions: HashMap<crate::TypeParamId, (ProjectionKey, usize)>,
+    /// The functions refused because each call needs a longer projection.
+    pub(super) unbounded: std::collections::HashSet<crate::DefId>,
 }
 
 /// How many of `sizes` exceed every size before them.
@@ -67,6 +69,12 @@ impl AssociatedTypeSchemas {
             parameter = base;
         }
         parameter
+    }
+
+    /// Whether `parameter` stands for an associated type and not one a
+    /// declaration writes.
+    pub(crate) fn is_projection(&self, parameter: crate::ParamHead) -> bool {
+        self.projection_for_id(parameter.id).is_some()
     }
 
     /// The size of `ty`, each projection's binder counted as the projection.
@@ -491,45 +499,55 @@ impl Checker {
     /// forward an associated type to a callee without naming the projection
     /// itself, so each binder minted for a parameter revisits the places that
     /// supply that parameter.
+    ///
+    /// Each binder is followed to its end before its siblings. A recursion that
+    /// never ends then meets the growth limit after a few steps, and its
+    /// parameter is followed no further, however many projections a turn asks
+    /// for.
     fn prepare_demanded_associated_schema_parameters(&mut self) {
         let demands = self.schema_demands();
         let mut suppliers: HashMap<crate::ParamHead, Vec<usize>> = HashMap::new();
-        for (index, demand) in demands.iter().enumerate() {
+        let mut pending = Vec::new();
+        for (index, demand) in demands.iter().enumerate().rev() {
             for formal in &demand.formals {
                 suppliers.entry(*formal).or_default().push(index);
             }
+            let binders = self.registry.associated_types.binders(&demand.formals);
+            if demand.actuals.len() > demand.formals.len() {
+                pending.push((index, None));
+            }
+            pending.extend(
+                binders
+                    .into_iter()
+                    .rev()
+                    .map(|binder| (index, Some(binder))),
+            );
         }
         let mut reasons: HashMap<crate::TypeParamId, BinderDemand> = HashMap::new();
         let mut refused = std::collections::HashSet::new();
-        let mut queued = vec![true; demands.len()];
-        let mut pending: std::collections::VecDeque<_> = (0..demands.len()).collect();
-        while let Some(index) = pending.pop_front() {
-            queued[index] = false;
+        while let Some((index, formal)) = pending.pop() {
             let demand = &demands[index];
-            let mut bindings = demand
-                .formals
-                .iter()
-                .copied()
-                .zip(demand.actuals.iter().cloned())
-                .collect();
-            let mut supplied: Vec<_> = self
-                .extend_schema_bindings(&demand.formals, &mut bindings)
-                .into_iter()
-                .map(|formal| (Some(formal), bindings[&formal].clone()))
-                .collect();
-            supplied.extend(
-                demand
-                    .actuals
-                    .iter()
-                    .skip(demand.formals.len())
-                    .map(|ty| (None, ty.clone())),
-            );
-            for (formal, actual) in supplied {
-                let actual = self.normalize_for_use(&actual);
+            let supplied = match formal {
+                Some(formal) => {
+                    let bindings = demand
+                        .formals
+                        .iter()
+                        .copied()
+                        .zip(demand.actuals.iter().cloned())
+                        .collect();
+                    let actual = self.instantiate_schema_type(&Ty::param(formal), &bindings);
+                    vec![self.normalize_for_use(&self.finalize_type_for_handoff(&actual))]
+                }
+                None => demand.actuals[demand.formals.len()..].to_vec(),
+            };
+            for actual in supplied {
                 // Binding a projection exposes the projections of it.
                 loop {
                     let mut projections = CollectedProjections::new();
                     self.collect_associated_schema_projections(&actual, &mut projections);
+                    projections.retain(|(base, _, _), _| {
+                        !refused.contains(&self.registry.associated_types.parameter_source(*base))
+                    });
                     if projections.is_empty() {
                         break;
                     }
@@ -538,6 +556,7 @@ impl Checker {
                         .flat_map(|(key, all)| all.into_iter().map(move |args| (key, args)))
                     {
                         let binder = self.intern_associated_schema_parameter(key, args);
+                        let source = self.registry.associated_types.parameter_source(binder);
                         if let Some(formal) = formal {
                             reasons.insert(
                                 binder.id,
@@ -546,20 +565,18 @@ impl Checker {
                                     demand: index,
                                 },
                             );
-                            if self.projection_recurs(binder, &reasons) {
-                                let source =
-                                    self.registry.associated_types.parameter_source(binder);
-                                if refused.insert(source) {
-                                    self.report_unbounded_projection(binder, &reasons, &demands);
-                                }
-                                continue;
+                            if !refused.contains(&source)
+                                && self.projection_recurs(binder, &reasons)
+                            {
+                                refused.insert(source);
+                                self.report_unbounded_projection(binder, &reasons, &demands);
                             }
                         }
-                        let source = self.registry.associated_types.parameter_source(binder);
+                        if refused.contains(&source) {
+                            continue;
+                        }
                         for &supplier in suppliers.get(&source).into_iter().flatten() {
-                            if !std::mem::replace(&mut queued[supplier], true) {
-                                pending.push_back(supplier);
-                            }
+                            pending.push((supplier, Some(binder)));
                         }
                     }
                 }
@@ -568,10 +585,10 @@ impl Checker {
     }
 
     /// The binders whose demand led to `binder`, newest first.
-    fn demand_chain<'r>(
+    fn demand_chain(
         binder: crate::ParamHead,
-        reasons: &'r HashMap<crate::TypeParamId, BinderDemand>,
-    ) -> impl Iterator<Item = (crate::ParamHead, Option<&'r BinderDemand>)> {
+        reasons: &HashMap<crate::TypeParamId, BinderDemand>,
+    ) -> impl Iterator<Item = (crate::ParamHead, Option<&BinderDemand>)> {
         let mut next = Some(binder);
         std::iter::from_fn(move || {
             let binder = next?;
@@ -609,6 +626,7 @@ impl Checker {
             .find_map(|(_, reason)| demands[reason?.demand].site.as_ref())
             .expect("only a call can repeat a demand");
         let callee = self.selected_callable_declaration_at(site);
+        self.registry.associated_types.unbounded.extend(callee);
         let source_module = self.expr_type_source_modules.get(site).cloned().flatten();
         let error = self.specialization_limit_error(
             callee.as_slice(),

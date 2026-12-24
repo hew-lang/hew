@@ -1,0 +1,22 @@
+[[case]]
+id = "predicate-impl-signature-reject"
+intent = "An Eq or Hash impl with another signature is refused where it is written"
+source = "cases/predicate-impl-signature-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 7
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 13
+column = 8
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 23
+column = 8

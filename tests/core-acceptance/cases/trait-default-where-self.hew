@@ -1,0 +1,71 @@
+// A default can ask more of `Self` than its trait does. Every type implements the
+// trait, and a call of the default needs the bound.
+trait C {
+    fn less(self, o: Self) -> bool where Self: PartialOrd {
+        self < o
+    }
+    fn same(self, o: Self) -> bool where Self: Eq {
+        self == o
+    }
+    fn show(self) -> string where Self: Display {
+        f"<{self}>"
+    }
+    fn dup(self) -> Self where Self: Clone {
+        self.clone()
+    }
+    fn plain(self) -> i64 {
+        7
+    }
+}
+
+type P {
+    a: i64;
+}
+
+impl Display for P {
+    fn fmt(self) -> string {
+        f"P{self.a}"
+    }
+}
+
+type Q {
+    a: fn(i64) -> i64;
+}
+
+type B<T> {
+    t: T;
+}
+
+impl C for i64 {}
+
+impl C for P {}
+
+impl C for Q {}
+
+impl<T> C for B<T> {}
+
+fn f<T: C>(a: T, b: T) -> bool {
+    a.less(b)
+}
+
+fn g<T: C>(a: T, b: T) -> bool {
+    f(a, b)
+}
+
+fn main() {
+    println(3.less(4));
+    println(3.same(3));
+    println(3.show());
+    println(3.dup());
+    let p = P { a: 1 };
+    let q = P { a: 2 };
+    println(p.less(q));
+    println(p.same(q));
+    println(p.show());
+    println(p.dup().a);
+    println(g(p, q));
+    println(C.less(q, p));
+    println(Q { a: |x| x }.plain());
+    println(B { t: 1 }.less(B { t: 2 }));
+    println(B { t: |x: i64| x }.plain());
+}

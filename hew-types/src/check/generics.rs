@@ -348,7 +348,7 @@ impl Checker {
         }
     }
 
-    fn instantiate_bounds(
+    pub(super) fn instantiate_bounds(
         &self,
         type_params: &[crate::ParamHead],
         bounds: &ParamBounds,

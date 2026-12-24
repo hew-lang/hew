@@ -186,16 +186,19 @@ impl ChannelCore {
                     return 0;
                 }
                 if kind == HewManagedWalkKind::PrepareTransfer {
-                    if state.frozen.is_some_and(|held| Some(held) != key) || state.active {
+                    let held = state.frozen.is_some_and(|held| Some(held) != key);
+                    if held || state.active {
                         if let Some(waker) = transfer::transfer_waker(visitor) {
                             state.transfer_wakes.push(waker);
                         }
+                        if held {
+                            return TRANSFER_PENDING;
+                        }
                         // Establish this gate before awaiting the active publisher,
                         // so a later producer cannot overtake the transfer.
-                        if state.frozen.is_none() {
-                            state.frozen = key;
-                        }
-                        return TRANSFER_PENDING;
+                        state.frozen = key;
+                        transfer::defer_quiescence(visitor);
+                        return 0;
                     }
                     state.frozen = key;
                     state.prepared_children = true;
@@ -1907,5 +1910,79 @@ mod tests {
         assert_eq!(receiver.live_bytes(), 14);
         core.close_typed_sync();
         assert_eq!(receiver.live_bytes(), 0);
+    }
+
+    /// A stream and the owner of a write into it, as a suspended generator is.
+    struct Publishing {
+        stream: *const ChannelCore,
+        write: *mut TypedWrite,
+        write_first: bool,
+    }
+    unsafe extern "C" fn visit_publishing(
+        slot: *const c_void,
+        visitor: *const HewManagedStorageVisitor,
+    ) -> i32 {
+        let value = unsafe { &*slot.cast::<Publishing>() };
+        for write in [value.write_first, !value.write_first] {
+            let status = unsafe {
+                if write {
+                    (*value.write).visit_protocol(visitor)
+                } else {
+                    (*value.stream).visit_typed(visitor)
+                }
+            };
+            if status != 0 {
+                return status;
+            }
+        }
+        0
+    }
+
+    #[test]
+    fn a_stream_moves_with_the_writer_that_holds_it_busy_in_either_order() {
+        static PUBLISHING: HewManagedValueDescriptor = HewManagedValueDescriptor {
+            slot_bytes: 16,
+            visit: Some(visit_publishing),
+        };
+        for write_first in [true, false] {
+            let writer = ValueOwner::new(Some(0));
+            let source = ValueOwner::new(Some(8));
+            let receiver = ValueOwner::new(Some(8));
+            let element = probe_layout();
+            let core = core(&source, 1, element);
+            let mut value = probe(core.clone(), false, false);
+            unsafe {
+                writer
+                    .acquire_value(&element, (&raw const value).cast())
+                    .unwrap()
+                    .commit();
+            }
+            let mut write = send(core.clone(), (&raw mut value).cast(), element);
+            assert_eq!(with_value_owner(&Some(writer.clone()), || write.poll()), 0);
+            assert!(core.locked().typed.as_ref().unwrap().active);
+            let publishing = Publishing {
+                stream: Arc::as_ptr(&core),
+                write: &raw mut *write,
+                write_first,
+            };
+            let mut descriptor = layout(false);
+            descriptor.managed = &raw const PUBLISHING;
+            let transfer = unsafe {
+                transfer::ValueTransfer::prepare(
+                    Some(source.clone()),
+                    Some(receiver.clone()),
+                    &raw const descriptor,
+                    (&raw const publishing).cast(),
+                )
+            }
+            .expect("the walk withdraws the only publication");
+            unsafe { transfer.commit() }.unwrap();
+            assert!(core.locked().typed.as_ref().unwrap().frozen.is_none());
+            drop(write);
+            with_value_owner(&Some(writer.clone()), || unsafe {
+                drop_probe((&raw mut value).cast());
+            });
+            core.close_typed_sync();
+        }
     }
 }

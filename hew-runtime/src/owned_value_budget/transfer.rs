@@ -22,6 +22,8 @@ struct TransferWalk {
     binding: Option<DestinationBinding>,
     waker: Option<crate::wake::OwnedWaker>,
     seen: SeenStorage,
+    /// A provider reached by this phase still has a publication under way.
+    busy: bool,
     // Transfer pins the graph from freeze until commit or rollback. The
     // destination acquisition already holds the exact immutable edges.
     leaves: LeafEdges,
@@ -181,6 +183,15 @@ pub unsafe fn transfer_waker(
         .clone()
 }
 
+/// Leave a provider to finish its publication, and carry on with the walk. The
+/// value may hold the publisher further on, which this phase then withdraws.
+/// # Safety
+/// Visitor belongs to this module's explicit transfer phase.
+pub(crate) unsafe fn defer_quiescence(visitor: *const HewManagedStorageVisitor) {
+    // SAFETY: the phase exclusively lends its synchronous context.
+    unsafe { (*(*visitor).context.cast::<TransferWalk>()).busy = true };
+}
+
 /// Whether moving a value of `layout` from `source` to `destination` has
 /// nothing to freeze, account or rebind: neither side keeps a value account,
 /// and the value either owns nothing (plain bytes without a destructor) or its
@@ -237,6 +248,7 @@ impl ValueTransfer {
                     binding: None,
                     waker: None,
                     seen: SeenStorage::default(),
+                    busy: false,
                     leaves: LeafEdges::default(),
                 },
             )
@@ -246,6 +258,7 @@ impl ValueTransfer {
     unsafe fn phase(&mut self, kind: HewManagedWalkKind) -> i32 {
         let walk = self.walk_mut();
         walk.seen.clear();
+        walk.busy = false;
         let visitor = HewManagedStorageVisitor {
             leaf_edges: None,
             pending: core::ptr::null_mut(),
@@ -303,6 +316,7 @@ impl ValueTransfer {
                     destination,
                     waker: None,
                     seen: SeenStorage::default(),
+                    busy: false,
                     leaves: LeafEdges::default(),
                 },
             )),
@@ -361,8 +375,13 @@ impl ValueTransfer {
             return Ok(true);
         }
         // SAFETY: this phase changes only provider gate state, not ownership.
-        let status = unsafe { self.phase(HewManagedWalkKind::PrepareTransfer) };
-        if status == TRANSFER_PENDING {
+        let mut status = unsafe { self.phase(HewManagedWalkKind::PrepareTransfer) };
+        if status == 0 && self.walk_mut().busy {
+            // The rest of the walk may have withdrawn the publication.
+            // SAFETY: as above.
+            status = unsafe { self.phase(HewManagedWalkKind::PrepareTransfer) };
+        }
+        if status == TRANSFER_PENDING || (status == 0 && self.walk_mut().busy) {
             return Ok(false);
         }
         if status != 0 {

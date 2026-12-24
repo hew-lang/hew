@@ -7,6 +7,7 @@ use hew_cabi::managed::{HewManagedStorageVisitor, UNDESCRIBED};
 use hew_cabi::value::HewValueLayout;
 
 /// What is left to visit of one container.
+#[derive(Clone, Copy)]
 pub(super) enum Nested {
     Vector {
         vector: *const hew_cabi::vec::HewVec,

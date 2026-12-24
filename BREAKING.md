@@ -43,12 +43,19 @@ Old spellings and layouts quoted below are history, not current guidance.
   was already refused and now reports the same error.
 - Two impls of one trait for one type conflict when their trait arguments
   differ only in `instant` and `i64`, as `From<instant>` and `From<i64>` do
-  (`E_CONFLICTING_IMPL`). Direct calls such as `E.from(instant.now())` chose the
-  right impl, but a generic call ran the `i64` impl for both. Keep one impl, or
-  use a record that holds the `instant`, such as `type Deadline { at: instant; }`.
+  (`E_CONFLICTING_IMPL`). A program that only made direct calls, such as
+  `E.from(instant.now())` and `E.from(4)`, worked and is refused too. A generic
+  call ran the `i64` impl for both. Keep one impl, or use a record that holds the
+  `instant`, such as `type Deadline { at: instant; }`.
 - A type that contains itself by value through an associated type is refused with
   `E_RECURSIVE_TYPE`, as in `type N { p: P<i64>; }` where `P<i64>` holds
-  `i64.Item` and that is `N`. No value of such a type could be built.
+  `i64.Item` and that is `N`. The type has no finite size, so no value of it could
+  be built. Recursion through `Vec`, `HashMap` or `Rc` still compiles.
+- A call of a trait default whose `where` clause its type does not meet is
+  refused with `E_TRAIT_BOUND`, also through generic code and in a coercion to
+  `dyn Trait`. It ran when the body did not use the bound, and otherwise failed
+  inside the compiler. Implement the bound for the type, or write the method in
+  the impl.
 - The `hash` of an `impl Hash` must be `(self) -> i64`, and the `eq` of an
   `impl Eq` must be `(self, other: Self) -> bool` (`E_TRAIT_IMPL_SIGNATURE`).
   Another signature compiled until a map or `==` used the impl, and then failed

@@ -1118,7 +1118,10 @@ pub(crate) mod tests {
     use crate::execution_context::{HewExecutionContext, TestExecutionContext};
     use crate::scheduler;
     use std::sync::atomic::AtomicUsize;
-    use std::time::Instant;
+
+    /// A restart backoff nothing should wait out: a test that does hangs, and
+    /// its runner reports it.
+    const LONG_BACKOFF: Duration = Duration::from_hours(1);
 
     #[test]
     fn supervisor_cancelled_construction_settles_refused_delivered_events() {
@@ -1692,18 +1695,12 @@ pub(crate) mod tests {
             assert!(schedule_delayed_restart(
                 sup,
                 0,
-                Duration::from_secs(30),
+                LONG_BACKOFF,
                 FaultRecord::NONE
             ));
             assert_eq!(timers.armed_for_test(), 1);
 
-            let started = Instant::now();
             crate::scheduler::hew_runtime_cleanup();
-
-            assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "cleanup must cancel a 30-second restart backoff instead of waiting it out"
-            );
             assert_eq!(timers.armed_for_test(), 0);
             assert!(
                 crate::runtime::default_runtime_ptr(Ordering::Acquire).is_null(),
@@ -1785,18 +1782,12 @@ pub(crate) mod tests {
             assert!(schedule_delayed_restart(
                 sup,
                 0,
-                Duration::from_secs(30),
+                LONG_BACKOFF,
                 FaultRecord::NONE
             ));
             assert_eq!(timers.armed_for_test(), 1);
 
-            let started = Instant::now();
             hew_supervisor_stop(sup);
-
-            assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "public stop must cancel a long restart backoff"
-            );
             assert_eq!(timers.armed_for_test(), 0);
         }
     }
@@ -1814,18 +1805,12 @@ pub(crate) mod tests {
             assert!(schedule_delayed_restart(
                 nested,
                 0,
-                Duration::from_secs(30),
+                LONG_BACKOFF,
                 FaultRecord::NONE
             ));
             assert_eq!(timers.armed_for_test(), 1);
 
-            let started = Instant::now();
             crate::scheduler::hew_runtime_cleanup();
-
-            assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "recursive cleanup must cancel a nested supervisor's long timer"
-            );
             assert_eq!(timers.armed_for_test(), 0);
             assert!(
                 crate::runtime::default_runtime_ptr(Ordering::Acquire).is_null(),

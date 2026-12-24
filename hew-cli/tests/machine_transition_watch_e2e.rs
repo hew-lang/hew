@@ -157,7 +157,6 @@ fn receiver_param_source() -> &'static str {
      \x20   tx.close();\n\
      \x20   let obs = spawn Observer;\n\
      \x20   let _ = obs.watch(rx);\n\
-     \x20   sleep(200ms);\n\
      }\n"
 }
 
@@ -231,7 +230,6 @@ fn pipe_handle_use_after_transfer_refused() {
          \x20   let obs = spawn Observer;\n\
          \x20   let _ = obs.watch(rx, \"watch\");\n\
          \x20   rx.close();\n\
-         \x20   sleep(100ms);\n\
          }\n",
     )
     .unwrap();
@@ -553,7 +551,6 @@ fn nested_pipe_handle_in_tuple_transfers_correctly() {
          \x20   tx.close();\n\
          \x20   let w = spawn Worker;\n\
          \x20   let _ = w.deliver((rx, 99));\n\
-         \x20   sleep(100ms);\n\
          \x20   println(\"done\");\n\
          }\n",
         "worker got 99\ndone\n",

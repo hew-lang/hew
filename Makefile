@@ -1497,6 +1497,19 @@ test-strict: test-artifacts ## Test: run the Rust workspace test suite with no k
 	@rm -f "$(NEXTEST_JUNIT)" "$(NEXTEST_RATCHET_JUNIT)" "$(NEXTEST_FULL_INVENTORY)" "$(NEXTEST_SELECTED_INVENTORY)"
 	$(TEST_RUN_ENV) cargo nextest run $(NEXTEST_WORKSPACE_ARGS)
 
+# Explore schedules instead of loading the host: each repeat runs the programs
+# a test compiles on the deterministic driver under another seed. A failure
+# names its seed, and SEED=0x.. replays it.
+# FILTER is a nextest filter expression over hew-cli's tests.
+FILTER ?=
+SCHEDULES ?=
+SEED ?=
+.PHONY: test-schedules
+test-schedules: hew-native $(XTASK_PREREQ) ## Test: repeat FILTER='test(name)' under SCHEDULES=50 seeds; SEED=0x.. replays one
+	@test -n '$(value FILTER)' || { echo "usage: make test-schedules FILTER='test(name)' [SCHEDULES=N] [SEED=S]" >&2; exit 2; }
+	$(TEST_RUN_ENV) $(XTASK) test-schedules $(if $(SCHEDULES),--count $(SCHEDULES)) \
+		$(if $(SEED),--seed $(SEED)) -- -p hew-cli -E '$(value FILTER)'
+
 # Actor-box balance counterfactual: the runtime's shutdown sweep must report a
 # deliberately skipped free. The leak oracles themselves run in the workspace
 # nextest suite (leaks(1) and the poisoned allocator on macOS).
@@ -1600,9 +1613,11 @@ core-safety: core-safety-build $(XTASK_PREREQ) ## Test: run native ownership cas
 		--compile-timeout-seconds $(CORE_SAFETY_COMPILE_TIMEOUT) $(CORE_ACCEPTANCE_ARGS)
 
 # Race stress: run each matching case many times under ASan/LSan, with twice
-# as many jobs as cores so the runtime meets busy, varied schedules. A row that
-# fails on any run fails the case, and the report names the failing runs and
-# how many failed. STRESS_MATCH holds case-id substrings, space-separated.
+# as many jobs as cores so the runtime meets busy, varied schedules. It stays on
+# worker threads: no seed of the single-thread driver reaches a race inside one
+# turn. A row that fails on any run fails the case, and the report names the
+# failing runs and how many failed. STRESS_MATCH holds case-id substrings,
+# space-separated.
 STRESS_MATCH ?= supervisor actor link monitor
 STRESS_REPEAT ?= 50
 STRESS_JOBS ?= $(shell echo $$(( $$(nproc) * 2 )))

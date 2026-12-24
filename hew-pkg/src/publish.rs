@@ -499,6 +499,57 @@ pub fn check_and_pack(
     check_and_pack_with_dependencies(root, m, check_generation, &mut |_, _| Ok(()))
 }
 
+/// Check the entry of the package at `root` and every published module it does
+/// not reach.
+fn check_modules(
+    root: &Path,
+    m: &manifest::HewManifest,
+) -> Result<Vec<hew_compile::CheckOutput>, PublishError> {
+    // The package's own hew.lock pins nothing a consumer resolves, so the
+    // check ignores it and the archive leaves it out.
+    let options = hew_compile::FrontendOptions {
+        ignore_lockfile: true,
+        ..hew_compile::FrontendOptions::default()
+    };
+    let (exclude, include) = packed_patterns(m);
+    let mut unread = crate::project::UnreadModules::below(root)
+        .map_err(|error| PublishError::Invalid(error.to_string()))?;
+    unread.retain(|path| {
+        path.strip_prefix(root).is_ok_and(|path| {
+            let path = path.to_string_lossy().replace('\\', "/");
+            tarball::is_packed(&path, &exclude, include)
+        })
+    });
+    let mut outputs = Vec::new();
+    let mut next = Some(root.join(m.package.entry_source(root)));
+    while let Some(source) = next {
+        let checked =
+            hew_compile::check_file(&source.to_string_lossy(), &options).map_err(|failure| {
+                let mut message = failure.message;
+                for diagnostic in failure.diagnostics {
+                    message.push('\n');
+                    message.push_str(diagnostic.filename.as_deref().unwrap_or("package"));
+                    message.push_str(": ");
+                    message.push_str(diagnostic.text());
+                }
+                PublishError::Invalid(message)
+            })?;
+        unread.mark_read(checked.inputs.iter().map(|input| input.path.as_path()));
+        unread.mark_read([source.as_path()]);
+        outputs.push(checked);
+        next = unread.next_unread();
+    }
+    Ok(outputs)
+}
+
+/// The patterns that leave files out of the archive of `m`, and those that
+/// select them.
+fn packed_patterns(m: &manifest::HewManifest) -> (Vec<String>, &[String]) {
+    let mut exclude = m.package.exclude.clone().unwrap_or_default();
+    exclude.push(crate::project::LOCK_FILE.to_string());
+    (exclude, m.package.include.as_deref().unwrap_or_default())
+}
+
 pub(crate) fn check_and_pack_with_dependencies(
     root: &Path,
     m: manifest::HewManifest,
@@ -507,42 +558,7 @@ pub(crate) fn check_and_pack_with_dependencies(
 ) -> Result<PackedPackage, PublishError> {
     check_generation(root).map_err(PublishError::Invalid)?;
 
-    let entry = m.package.main.as_ref().map_or_else(
-        || {
-            let library = root.join(manifest::package_root_source(&m.package.name));
-            if library.is_file() {
-                library
-            } else {
-                root.join(m.package.main_source())
-            }
-        },
-        |main| root.join(main),
-    );
-    // The package's own hew.lock pins nothing a consumer resolves, so the
-    // check ignores it and the archive leaves it out.
-    let checked = hew_compile::check_file(
-        &entry.to_string_lossy(),
-        &hew_compile::FrontendOptions {
-            ignore_lockfile: true,
-            ..hew_compile::FrontendOptions::default()
-        },
-    )
-    .map_err(|failure| {
-        let mut message = failure.message;
-        for diagnostic in failure.diagnostics {
-            let text = match diagnostic.kind {
-                hew_compile::FrontendDiagnosticKind::Message(error) => error.message,
-                hew_compile::FrontendDiagnosticKind::Parse(error) => error.message,
-                hew_compile::FrontendDiagnosticKind::Type(error) => error.message,
-                hew_compile::FrontendDiagnosticKind::Hir(error) => error.note,
-            };
-            message.push('\n');
-            message.push_str(diagnostic.filename.as_deref().unwrap_or("package"));
-            message.push_str(": ");
-            message.push_str(&text);
-        }
-        PublishError::Invalid(message)
-    })?;
+    let checked = check_modules(root, &m)?;
 
     let archive = pack(root, &m)?;
     let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
@@ -559,7 +575,8 @@ pub(crate) fn check_and_pack_with_dependencies(
             }
         }
     }
-    for input in checked.inputs.iter().filter(|input| input.sha256.is_some()) {
+    let inputs = checked.iter().flat_map(|output| &output.inputs);
+    for input in inputs.filter(|input| input.sha256.is_some()) {
         if let Some(dependency_root) = &input.dependency_root {
             check_dependency(&input.path, dependency_root).map_err(PublishError::Invalid)?;
         } else if let Ok(relative) = input.path.strip_prefix(&canonical_root) {
@@ -583,9 +600,7 @@ pub(crate) fn pack(
     root: &Path,
     m: &manifest::HewManifest,
 ) -> Result<tarball::PackResult, PublishError> {
-    let mut exclude = m.package.exclude.clone().unwrap_or_default();
-    exclude.push(crate::project::LOCK_FILE.to_string());
-    let include = m.package.include.as_deref().unwrap_or_default();
+    let (exclude, include) = packed_patterns(m);
     tarball::pack(root, &exclude, include).map_err(|error| PublishError::Invalid(error.to_string()))
 }
 

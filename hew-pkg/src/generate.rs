@@ -321,7 +321,7 @@ pub fn generator_entry(
             step.run
         ));
     }
-    let entry = package.join(selected.package.main_source());
+    let entry = package.join(selected.package.entry_source(&package));
     if !entry.is_file() {
         return Err(format!("generator entry {} is missing", entry.display()));
     }

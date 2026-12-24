@@ -702,3 +702,55 @@ test("a trace shows only the first levels of a deeply nested value", () => {
   assert.equal(levels, 64);
   assert.deepEqual(toJsonValue(vector([vector([int(7)])])), [[7]]);
 });
+
+for (const lent of [false, true]) {
+  test(`a map ${lent ? "copies a key that an older package lends" : "takes the key it is given"}`, () => {
+    const pkg = {
+      value_capabilities: [
+        { capability: "Hash", ty: "string" },
+        { capability: "Eq", ty: "string" },
+      ],
+    };
+    const table = collection("Map", "New", []);
+    const insert = (key, value) =>
+      collectionOperation(
+        pkg,
+        { handler: "collection", family: "Map", operation: "Insert" },
+        [table, key, value],
+        [0, 1],
+        null,
+        undefined,
+        lent,
+      );
+    const counted = () => {
+      const key = stringValue("key");
+      const clone = key.clone.bind(key);
+      const count = { key, copies: 0 };
+      key.clone = () => {
+        count.copies++;
+        return clone();
+      };
+      return count;
+    };
+    const first = counted();
+    assert.ok(insert(first.key, int(10)).next().done);
+    const [stored] = table.storage.entries.values();
+    assert.equal(first.copies, lent ? 1 : 0);
+    assert.equal(stored.key === first.key, !lent);
+
+    // An equal key keeps the stored one; only a key it was given is released.
+    const equal = counted();
+    const replacing = insert(equal.key, int(20));
+    const release = replacing.next().value;
+    assert.equal(release.kind, "release");
+    assert.deepEqual(
+      release.retained ?? [release.value],
+      lent ? [int(10)] : [int(10), equal.key],
+    );
+    assert.ok(replacing.next().done);
+    assert.equal(equal.copies, 0);
+    const [kept] = table.storage.entries.values();
+    assert.equal(kept.key, stored.key);
+    assert.equal(kept.value.value, 20n);
+  });
+}

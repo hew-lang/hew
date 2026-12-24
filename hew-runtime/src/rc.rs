@@ -849,9 +849,17 @@ pub unsafe extern "C" fn hew_rc_new(
         // SAFETY: data is valid for size bytes, data_ptr is valid for size.
         unsafe { ptr::copy_nonoverlapping(data, data_ptr, size) };
     }
-    // SAFETY: checked code supplies its live invocation; runtime controls may
-    // pass null and use the canonical activation/creator attribution.
-    let owner = unsafe { invocation.as_ref() }.map_or_else(current_allocations, |state| {
+    // An ordinary function has no invocation of its own. Its boxes belong to the
+    // one that called it, which may be building an actor that does not run yet.
+    let creator = if invocation.is_null() {
+        crate::turn_poll::published_invocation().cast_const()
+    } else {
+        invocation
+    };
+    // SAFETY: checked code supplies its live invocation, and a published one is
+    // live while its segment runs. Without either, the canonical activation or
+    // creator owns the box.
+    let owner = unsafe { creator.as_ref() }.map_or_else(current_allocations, |state| {
         state.execution().rc_owner.clone()
     });
     if let Some(owner) = owner {

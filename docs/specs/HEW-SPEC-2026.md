@@ -2789,7 +2789,8 @@ statements.
   to the merged module from outside imports, but peer files are not isolated
   from one another.
 - A test file `foo_test.hew` compiles with the directory module it sits in, or
-  else with `foo.hew` beside it.
+  else with `foo.hew` beside it. Importing that module by name as well is
+  allowed and adds nothing.
 - `hew check`, the language server, `hew test`, `hew build` and migration all
   assign each file to the same module. Checking an entry or a peer checks the
   whole directory module, and checking a package's root module checks it as
@@ -3037,6 +3038,10 @@ before a send, a message encode. Such a method may not suspend. An impl whose
 body calls an actor, awaits a task, waits on I/O or calls anything inferred
 as suspending (§4.0) is refused at the impl, with the suspending call named in
 the diagnostic. The same rule holds for the arithmetic traits below.
+
+On WASI a `clone` that the runtime calls runs to its end before anything else
+in the program does. A loop in it observes the cancellation of the code that
+asked for the copy, but other actors and deadlines wait for it.
 
 **Arithmetic traits (normative, experimental).** `+`, binary `-`, unary `-`,
 `*`, `/` and `%` dispatch to the traits `Add`, `Sub`, `Neg`, `Mul`, `Div` and

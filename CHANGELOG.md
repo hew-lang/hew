@@ -88,6 +88,16 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- `hew.lock` holds no absolute paths, so `--locked` works in another checkout
+  of packages that depend on each other by path. A copied project no longer
+  builds against the dependencies of the original.
+- `--watch` follows local dependencies, `hew.toml` and, from a subdirectory,
+  the whole package.
+- A test beside a module may import that module by name.
+- `hew tree` shows every level with resolved versions and local paths, and
+  `hew pkg outdated` no longer calls local dependencies outdated.
+- A library without a `main` field starts in the file named after its package
+  in every command, as it did in `hew pkg publish`.
 - On Windows a path dependency is linked into the project, as on other
   platforms, instead of copied. Importing a module of a package kept inside
   the project no longer fails with `E_IMPORT_AMBIGUOUS`.
@@ -119,6 +129,18 @@ schema` also says what each command writes, contacts and runs.
   still being made. The limit used to see only the size of the original.
 - Decoding a set or map moves each decoded key and value into it instead of
   copying the key and releasing the original.
+- `HashMap.insert` takes a key its caller no longer uses instead of copying
+  it and releasing the original.
+- An authored `Clone` runs for every copy of a type that holds an `Rc`, a
+  `Weak`, or a vector or enum of them. The compiler used to ignore it for
+  explicit `.clone()` calls too, and shared the fields instead.
+- A `Clone` may call `Rc.new`, and on WASI it may contain loops and
+  recovering scopes. Both used to fail with an internal compiler error.
+- `.clone()` accepts a type whose field, tuple element or enum payload is
+  declared through a type alias.
+- `HashSet.clone()` on elements that have no copy is refused with
+  `E_ELEMENT_NO_COPY`, as `HashMap.clone()` is, instead of failing with an
+  internal compiler error.
 - `Rc.new(point.x)` and `rc.set(point.x)` compile when `point` holds only
   plain data. They used to fail with an internal compiler error.
 - "Find references" in the editor finds qualified calls such as
@@ -221,9 +243,14 @@ schema` also says what each command writes, contacts and runs.
 
 ### Changed (breaking)
 
+- `HashSet.clone()` on a type parameter needs a `Clone` bound
+  (`E_ELEMENT_NO_COPY`).
 - `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
   `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
   runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.
+- `hew check` and `hew pkg publish` check every module of a package, including
+  those its entry does not import. `hew check DIR` checks the modules in a
+  directory of the package.
 - A trait's methods are as visible as the trait. Another module can no longer
   call a private trait's methods, or another package a `package trait`'s
   (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).

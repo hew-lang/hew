@@ -75,9 +75,17 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     ) -> CodegenResult<IntValue<'ctx>> {
         let start = self.emit_root_start(callable)?;
         let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let authored_clone =
+            self.module.managed_types.values().any(
+                |ty| matches!(ty.recipe.clone, Some(CloneAction::User(id)) if id == callable.id),
+            );
         let run = get_or_declare_external(
             &self.llvm,
-            "hew_coro_run_root",
+            if authored_clone {
+                "hew_coro_run_hook"
+            } else {
+                "hew_coro_run_root"
+            },
             self.ctx.i32_type().fn_type(&[pointer.into(); 4], false),
         )?;
         Ok(call_value(

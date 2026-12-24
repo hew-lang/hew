@@ -1,0 +1,28 @@
+// A Clone may call a function value, which could wait as far as its caller
+// knows. The copy still runs it to its end.
+
+type H {
+    n: i64;
+}
+
+fn call(f: fn() -> i64) -> i64 {
+    f()
+}
+
+impl Clone for H {
+    fn clone(self) -> H {
+        H { n: call(|| 4) }
+    }
+}
+
+fn dup<T: Clone>(v: T) -> T {
+    v.clone()
+}
+
+fn main() {
+    let h = H { n: 1 };
+    println(h.clone().n);
+    let v = [H { n: 1 }, H { n: 2 }];
+    println(v[0..2][1].n);
+    println(dup(h).n);
+}

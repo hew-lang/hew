@@ -1504,7 +1504,10 @@ pub(crate) unsafe fn abandon_vector(vector: *mut HewVec) {
         crate::owned_value_budget::copying::outside_copy(|| {
             if owned_descriptor(vector).release_start.is_some() {
                 let cursor = HewReleaseCursor::new(vec![ReleaseItem::Vector { vec: vector }]);
-                release_abandoned_here(cursor, crate::owned_value_budget::current_owner());
+                crate::abandoned_release::release_abandoned_here(
+                    cursor,
+                    crate::owned_value_budget::current_owner(),
+                );
             } else {
                 release_vector(vector, false);
             }
@@ -2322,7 +2325,7 @@ pub(crate) unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValu
     // SAFETY: forwarded sole ownership.
     unsafe {
         release_detached(ptr, layout, |cursor| {
-            release_abandoned(cursor);
+            crate::abandoned_release::release_abandoned(cursor);
         });
     }
 }
@@ -2336,7 +2339,10 @@ pub(crate) unsafe fn release_abandoned_copy(ptr: *const c_void, layout: HewValue
     // SAFETY: forwarded sole ownership.
     unsafe {
         release_detached(ptr, layout, |cursor| {
-            release_abandoned_here(cursor, crate::owned_value_budget::current_owner());
+            crate::abandoned_release::release_abandoned_here(
+                cursor,
+                crate::owned_value_budget::current_owner(),
+            );
         });
     }
 }
@@ -2357,66 +2363,6 @@ unsafe fn release_detached(
         return;
     }
     resumable(cursor);
-}
-
-/// Release what `cursor` holds where a `close` in it may suspend.
-///
-/// # Safety
-/// The caller transfers a cursor that has not started.
-unsafe fn release_abandoned(cursor: *mut HewReleaseCursor) {
-    let owner = crate::owned_value_budget::current_owner();
-    let actor = crate::actor::hew_actor_self();
-    if !actor.is_null() {
-        // SAFETY: `hew_actor_self()` returns the live actor currently installed
-        // on this dispatch thread's execution context.
-        if let Some(native) = unsafe { (*actor).native.as_ref() } {
-            if native.cleanup.register() {
-                let cleanup_owner = owner.or_else(|| native.cleanup.value_owner.clone());
-                // SAFETY: `cursor` was detached above and is exclusively owned here.
-                unsafe { (*cursor).set_value_owner(cleanup_owner) };
-                native.cleanup.enqueue(cursor);
-                return;
-            }
-        }
-    }
-    // Fallback for test or non-native unwind contexts without an open native
-    // cleanup inbox: drive the detached cursor via a local `ReleaseDriver` so
-    // `release_start` completes without aborting the process or leaking.
-    // SAFETY: forwarded exclusive ownership.
-    unsafe { release_abandoned_here(cursor, owner) };
-}
-
-/// Release what `cursor` holds before returning. A `close` never waits for an
-/// event, so one that suspends has only yielded and resumes at once: nothing
-/// else may run in the middle of the operation that gave the value up.
-///
-/// # Safety
-/// The caller transfers a cursor that has not started.
-pub(crate) unsafe fn release_abandoned_here(
-    cursor: *mut HewReleaseCursor,
-    owner: Option<crate::owned_value_budget::ValueOwner>,
-) {
-    let (readiness, waker) = crate::wake::blocking::Readiness::new();
-    let mut driver = release_walker::ReleaseDriver::with_value_owner(cursor, owner);
-    // SAFETY: `waker.descriptor()` stays valid until `state` is freed below.
-    let state =
-        unsafe { crate::coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut()) };
-    if state.is_null() {
-        std::process::abort();
-    }
-    // SAFETY: `driver` and `state` remain exclusively owned until completion.
-    unsafe {
-        while !driver.poll(state) {
-            if !readiness.take_ready() {
-                readiness.wait();
-            }
-        }
-        let fault = driver.take_fault();
-        if !fault.is_null() && !release_walker::held_fault((*fault).code(), fault) {
-            crate::fault::hew_fault_drop(fault);
-        }
-        crate::coro_state::hew_coro_state_free(state);
-    }
 }
 
 struct OwnedScratchGuard {

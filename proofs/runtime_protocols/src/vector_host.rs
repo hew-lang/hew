@@ -345,29 +345,6 @@ pub mod release_walker {
             }
         }
     }
-    impl HewReleaseCursor {
-        pub fn set_value_owner(&mut self, _: Option<crate::owned_value_budget::ValueOwner>) {
-            panic!("vector: asynchronous finalizer outside proof")
-        }
-    }
-    pub struct ReleaseDriver;
-    impl ReleaseDriver {
-        pub fn with_value_owner(
-            _: *mut HewReleaseCursor,
-            _: Option<crate::owned_value_budget::ValueOwner>,
-        ) -> Self {
-            panic!("vector: asynchronous finalizer outside proof")
-        }
-        pub unsafe fn poll(&mut self, _: *mut crate::coro_state::HewCoroState) -> bool {
-            panic!("vector: asynchronous finalizer outside proof")
-        }
-        pub fn take_fault(&mut self) -> *mut crate::fault::HewFault {
-            panic!("vector: asynchronous finalizer outside proof")
-        }
-    }
-    pub unsafe fn held_fault(_: i32, _: *mut crate::fault::HewFault) -> bool {
-        panic!("vector: asynchronous finalizer outside proof")
-    }
     // Walker boundary: a step's items run last in, first out, and each value is
     // released once. The steps that expand a vector are the runtime's own.
     #[cfg(not(kani))]
@@ -405,5 +382,19 @@ pub mod release_walker {
                 release((&raw mut cursor.slots[i]).cast());
             }
         }
+    }
+}
+
+pub mod abandoned_release {
+    use super::release_walker::HewReleaseCursor;
+
+    pub unsafe fn release_abandoned(_: *mut HewReleaseCursor) {
+        panic!("vector: asynchronous finalizer outside proof")
+    }
+    pub unsafe fn release_abandoned_here(
+        _: *mut HewReleaseCursor,
+        _: Option<crate::owned_value_budget::ValueOwner>,
+    ) {
+        panic!("vector: asynchronous finalizer outside proof")
     }
 }

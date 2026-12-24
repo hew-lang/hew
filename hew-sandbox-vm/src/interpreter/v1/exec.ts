@@ -238,7 +238,8 @@ interface FrameContext {
   pollSuppression?: number;
   /** Ready continuations inside one non-suspending Clone call. */
   copySteps?: Array<() => void>;
-  /** The activation whose copy this Clone call makes. */
+  /** The activation whose copy this Clone call makes, or for a callback inside
+   * a Clone, the one that calls it. */
   copiedFor?: Activation;
   /// Constructs a replacement for a child whose supervisor already runs.
   restart?: boolean;
@@ -6810,6 +6811,7 @@ class ExecutorV1 {
       actor,
       task: invoker?.context.task,
       copySteps: invoker?.context.copySteps,
+      copiedFor: invoker?.context.copySteps && invoker,
       incoming: invoker?.context.incoming,
       activeTrace: invoker?.context.activeTrace,
       stage: invoker?.context.stage,
@@ -8266,7 +8268,8 @@ class ExecutorV1 {
   }
 
   /// A Clone that a copy runs belongs to the function that makes the copy, so
-  /// its polls answer to that function's deferred regions and cancellation.
+  /// its polls answer to that function's deferred regions and cancellation. So
+  /// do those of a callback that the Clone runs.
   private pollsSuppressed(context: FrameContext): boolean {
     if (context.pollSuppression) return true;
     const maker = context.copiedFor;

@@ -862,7 +862,7 @@ unsafe fn abandon_map(map: *mut HewLayoutHashMap) {
         crate::owned_value_budget::copying::outside_copy(|| {
             if layouts.iter().any(|layout| layout.release_start.is_some()) {
                 let cursor = HewReleaseCursor::new(vec![ReleaseItem::Map { map }]);
-                crate::vec::release_abandoned_here(
+                crate::abandoned_release::release_abandoned_here(
                     cursor,
                     crate::owned_value_budget::current_owner(),
                 );

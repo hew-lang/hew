@@ -682,6 +682,27 @@ pub unsafe extern "C" fn hew_coro_state_cleanup_child(
     child
 }
 
+/// [`hew_coro_state_cleanup_child`] of the invocation running on this thread,
+/// or a state with no caller where none runs, woken through `waker`.
+///
+/// # Safety
+/// `parent` is null or live through construction, and `waker` obeys the
+/// descriptor contract. Free the state after every frame that uses it.
+pub(crate) unsafe fn hew_coro_state_detached_cleanup(
+    parent: *const HewCoroState,
+    waker: *const HewWaker,
+) -> *mut HewCoroState {
+    // SAFETY: forwarded; the new state is uniquely owned until returned.
+    unsafe {
+        let child = hew_coro_state_cleanup_child(parent);
+        if child.is_null() {
+            return hew_coro_state_new(waker, std::ptr::null_mut());
+        }
+        (*child).execution_mut().waker = OwnedWaker::retain(&*waker);
+        child
+    }
+}
+
 /// A native operation can cancel its callback without cancelling the caller.
 /// Its record lives in the operation, which destroys the frame before this state.
 /// # Safety
@@ -1426,6 +1447,31 @@ mod tests {
             assert_eq!(hew_coro_state_publish(state, CoroStatus::Fault as i32), 0);
             assert_eq!(hew_coro_state_status(state), CoroStatus::Complete as i32);
             hew_coro_state_free(state);
+        }
+    }
+
+    #[test]
+    fn detached_cleanup_keeps_its_caller_but_not_its_cancellation_or_waker() {
+        let (caller_ready, caller_waker) = Readiness::new();
+        let (ready, waker) = Readiness::new();
+        // SAFETY: locally owned states are freed after their last use.
+        unsafe {
+            let alone = hew_coro_state_detached_cleanup(std::ptr::null(), waker.descriptor());
+            assert_eq!(hew_coro_state_is_cancelled(alone), 0);
+            hew_coro_state_free(alone);
+
+            let caller = hew_coro_state_new(caller_waker.descriptor(), std::ptr::null_mut());
+            (*caller).execution_mut().actor_message_type = 7;
+            hew_cancel_token_cancel(hew_coro_state_token(caller), 1);
+            assert!(caller_ready.take_ready());
+            let cleanup = hew_coro_state_detached_cleanup(caller, waker.descriptor());
+            assert_eq!((*cleanup).execution().actor_message_type, 7);
+            assert_eq!(hew_coro_state_is_cancelled(cleanup), 0);
+            (*cleanup).execution().waker.wake();
+            assert!(ready.take_ready());
+            assert!(!caller_ready.take_ready());
+            hew_coro_state_free(cleanup);
+            hew_coro_state_free(caller);
         }
     }
 

@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+#!/usr/bin/env bash
 # The part of an LLVM release that Hew uses, for scripts/dev-setup.sh and the
 # setup-llvm action to source.
 #

@@ -1015,10 +1015,17 @@ impl Checker {
                 continue;
             };
 
-            if self.is_actor_handler(ty, method_name, &type_sig) {
+            if self
+                .method_declaration(ty, method_name, &type_sig)
+                .is_none()
+            {
+                let what = if ty.as_actor_handle().is_some() {
+                    "is a message handler"
+                } else {
+                    "is built in"
+                };
                 problems.push(format!(
-                    "`{type_name}.{method_name}` is a message handler, which does not satisfy a \
-                     trait"
+                    "`{type_name}.{method_name}` {what}, which does not satisfy a trait"
                 ));
                 unmet.push(declaring);
                 continue;
@@ -1307,7 +1314,9 @@ impl Checker {
             };
 
             if !self.structural_method_receiver_applies(&concrete_ty, &type_sig)
-                || self.is_actor_handler(&concrete_ty, method_name, &type_sig)
+                || self
+                    .method_declaration(&concrete_ty, method_name, &type_sig)
+                    .is_none()
             {
                 return false;
             }
@@ -1359,15 +1368,26 @@ impl Checker {
         true
     }
 
-    /// Whether `method` on `receiver` is a `receive fn`. A caller sends that a
-    /// message and gets a `Result`, so it never has a trait method's signature;
-    /// only an `impl` block declares a method the trait can call.
-    fn is_actor_handler(&self, receiver: &Ty, method: &str, signature: &FnSig) -> bool {
-        receiver.as_actor_handle().is_some()
-            && signature.impl_method.is_none()
-            && self
-                .inherent_impl_method_declaration(receiver, method)
-                .is_none()
+    /// The `impl` block's declaration of `method`, which is what fills a
+    /// trait's slot. A method the runtime supplies has no body to call there,
+    /// and a `receive fn` has no such declaration: calling that sends a
+    /// message and yields a `Result`.
+    fn method_declaration(
+        &self,
+        receiver: &Ty,
+        method: &str,
+        signature: &FnSig,
+    ) -> Option<crate::DefId> {
+        signature
+            .impl_method
+            .as_ref()
+            .map(|origin| origin.declaration)
+            .or_else(|| self.inherent_impl_method_declaration(receiver, method))
+            .filter(|declaration| {
+                self.fn_sigs
+                    .get(declaration)
+                    .is_none_or(|signature| signature.extern_symbol.is_none())
+            })
     }
 
     fn structural_method_receiver_applies(&mut self, receiver: &Ty, sig: &FnSig) -> bool {
@@ -1455,11 +1475,7 @@ impl Checker {
         signature: &FnSig,
     ) -> Option<StructuralWitness> {
         let (declaring_trait, method) = self.trait_method_ids_of(bound.trait_id, name)?;
-        let inherent = signature
-            .impl_method
-            .as_ref()
-            .map(|origin| origin.declaration)
-            .or_else(|| self.inherent_impl_method_declaration(receiver, name))?;
+        let inherent = self.method_declaration(receiver, name, signature)?;
         let self_type = ResolvedTy::from_ty(&receiver.materialize_literal_defaults())
             .ok()?
             .impl_receiver_instance()?;

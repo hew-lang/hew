@@ -243,8 +243,14 @@ schema` also says what each command writes, contacts and runs.
   default was called. A `self` method standing in for a `consume self` one
   closed its resource late, and failed inside the compiler through `dyn`.
   An actor's `receive fn` no longer counts as the trait's method; calling it
-  through the trait failed inside the compiler. Write `impl Trait for Type`
-  to inherit the defaults.
+  through the trait failed inside the compiler, and so did a built-in method
+  such as `Vec.len`. Write `impl Trait for Type` to inherit the defaults. The
+  error lists every method that is missing or takes another receiver, and the
+  `impl` to write.
+- An operand that never produces a value, as in `f(panic("p"))`, `f(return 1)`
+  or `[return 1]`, ends the expression around it after the operands before it
+  have run. It failed inside the compiler.
+- `()` can be compared with `<`, `<=`, `>` and `>=`.
 - A call that leaves a type parameter open is refused with
   `E_TYPE_ANNOTATION_NEEDED` where it is written. It failed inside the
   compiler, or passed unnoticed in a function that was never called.
@@ -253,7 +259,8 @@ schema` also says what each command writes, contacts and runs.
   `E_TRAIT_BOUND` for `sort`, `vec.max` or any other call that needs the
   bound. It failed inside the compiler, or passed unnoticed when nothing ran
   the comparison. Every operand without an ordering now reports
-  `E_NOT_COMPARABLE`.
+  `E_NOT_COMPARABLE`, including a type parameter without a `PartialOrd` bound
+  whose value is first used after the comparison.
 - A method that waits, called on a literal as in `21.run()`, is refused in a
   `#[nowait]` function. It was accepted.
 - `CrashInfo.stage` records where a delivery trapped, across suspension and

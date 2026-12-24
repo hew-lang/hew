@@ -106,16 +106,19 @@ impl Checker {
         ) {
             return;
         }
-        let param_name = param.spelling;
-        let span = Span {
-            start: left_span.start,
-            end: right_span.end,
-        };
-        self.report_error(
+        let error = Self::unbounded_ordering_error(op, param, left_span.start..right_span.end);
+        self.report_error(error.kind, &error.span, error.message);
+    }
+
+    fn unbounded_ordering_error(op: BinaryOp, param: crate::ParamHead, span: Span) -> TypeError {
+        TypeError::new(
             TypeErrorKind::NotComparable,
-            &span,
-            format!("`{op}` requires type parameter `{param_name}` to be bounded by `PartialOrd`"),
-        );
+            span,
+            format!(
+                "`{op}` requires type parameter `{}` to be bounded by `PartialOrd`",
+                param.spelling
+            ),
+        )
     }
 
     pub(super) fn same_type_param(left: &Ty, right: &Ty) -> Option<crate::ParamHead> {
@@ -170,7 +173,7 @@ impl Checker {
         let span = left_span.start..right_span.end;
         if left_resolved.has_inference_var() {
             self.record_generic_requirement(
-                GenericRequirementKind::Ordering(op),
+                GenericRequirementKind::Ordering(op, self.active_param_bounds()),
                 left_resolved,
                 &span,
             );
@@ -759,6 +762,10 @@ impl Checker {
             let concrete = self
                 .normalize_for_use(&requirement.ty)
                 .materialize_literal_defaults();
+            if let Some(error) = self.settled_unbounded_ordering(requirement, &concrete) {
+                new_errors.push(error);
+                continue;
+            }
             if concrete.contains_error()
                 || concrete.has_inference_var()
                 || concrete.contains_assoc_type()
@@ -774,6 +781,30 @@ impl Checker {
             resource_roots.extend(self.resource_close_pending(requirement, &concrete, None));
         }
         new_errors
+    }
+
+    /// The refusal of an ordering whose operand settled on a type parameter
+    /// that carries no `PartialOrd` bound.
+    fn settled_unbounded_ordering(
+        &mut self,
+        requirement: &GenericRequirement,
+        settled: &Ty,
+    ) -> Option<TypeError> {
+        let GenericRequirementKind::Ordering(op, bounds) = &requirement.kind else {
+            return None;
+        };
+        let param = Self::bare_param(settled)?;
+        self.current_type_param_bounds.push(bounds.clone());
+        let ordered = self.param_carries_trait(
+            param.id,
+            crate::DefTable::predicate(crate::Predicate::PartialOrd),
+        );
+        self.current_type_param_bounds.pop();
+        (!ordered).then(|| {
+            let mut error = Self::unbounded_ordering_error(*op, param, requirement.span.clone());
+            error.source_module.clone_from(&requirement.source_module);
+            error
+        })
     }
 
     fn generic_requirement_error(
@@ -824,7 +855,7 @@ impl Checker {
                     None => error,
                 }
             }
-            GenericRequirementKind::Ordering(op) => self.ordering_error(*op, concrete, span)?,
+            GenericRequirementKind::Ordering(op, _) => self.ordering_error(*op, concrete, span)?,
             GenericRequirementKind::CaptureSnapshot { root, method }
                 if !self.capture_is_cloneable(concrete) =>
             {
@@ -1025,7 +1056,7 @@ impl Checker {
                             };
                             match requirement.kind {
                                 GenericRequirementKind::Eq
-                                | GenericRequirementKind::Ordering(_)
+                                | GenericRequirementKind::Ordering(..)
                                 | GenericRequirementKind::MachinePayload(_)
                                 | GenericRequirementKind::Service(_) => true,
                                 GenericRequirementKind::CaptureSnapshot { .. } => {

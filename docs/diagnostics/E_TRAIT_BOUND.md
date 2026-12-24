@@ -9,7 +9,8 @@ particular trait. The message names the type and the missing trait.
 A type that declares every method of a trait, with the same receivers and
 signatures, satisfies it without an `impl`. A trait's default methods are
 inherited only through an `impl`, so declaring just the required ones is not
-enough, and a trait with no required method always needs an `impl`.
+enough, and a trait with no required method always needs an `impl`. So does
+one whose method the type has only as a built-in, such as `Vec.len`.
 
 The help lists every method the type lacks and every method whose receiver
 differs from the trait's, then the `impl` to write. An `impl` does not use the

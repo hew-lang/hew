@@ -218,7 +218,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   method the trait declares, defaults included, and takes the receiver of
   each the way the trait does (`self`, `var self` or `consume self`).
   A trait whose own methods all have defaults always needs an `impl`, and
-  an actor's `receive fn` never satisfies a trait method.
+  neither an actor's `receive fn` nor a built-in method such as `Vec.len`
+  satisfies a trait method.
   Anything less is `E_TRAIT_BOUND`, or `E_TYPE_MISMATCH` when converting to
   `dyn Trait`. Move the methods from `impl Type` to `impl Trait for Type`,
   which also inherits the trait's defaults, and write each receiver as the

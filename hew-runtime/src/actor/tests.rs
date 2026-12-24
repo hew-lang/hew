@@ -4302,6 +4302,8 @@ fn native_ask_self_stop_without_reply_returns_null_and_releases_channel() {
     assert_eq!(reply_channel::active_channel_count(), 0);
 }
 
+// Neither Miri nor TSan can follow Loom's stack switching.
+#[cfg(not(any(miri, hew_tsan)))]
 mod construction_publication {
     use super::HewActorState;
     use loom::sync::atomic::{AtomicI32, AtomicUsize, Ordering};

@@ -1020,7 +1020,8 @@ thread_local! {
         const { crate::recycle::BoxCache::new() };
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+// Neither Miri nor TSan can follow Loom's stack switching.
+#[cfg(all(test, not(miri), not(hew_tsan), not(target_arch = "wasm32")))]
 #[path = "actor_native_wait_graph_loom.rs"]
 mod loom_models;
 

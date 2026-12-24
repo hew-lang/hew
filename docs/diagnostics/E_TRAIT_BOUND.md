@@ -11,6 +11,10 @@ signatures, satisfies it without an `impl`. A trait's default methods are
 inherited only through an `impl`, so declaring just the required ones is not
 enough, and a trait with no required method always needs an `impl`.
 
+The help lists every method the type lacks and every method whose receiver
+differs from the trait's, then the `impl` to write. An `impl` does not use the
+methods of a plain `impl Type` block, so move the trait's methods into it.
+
 A record with a field declared as `Generator<Y, R>` cannot satisfy a
 `Send` bound. That written type is local-only. A generic field such as
 `type Holder<G> { g: G; }` lets the caller preserve the inferred type.
@@ -50,5 +54,31 @@ fn show<T: Describe>(value: T) {
 
 fn main() {
     show(Point { x: 1 });
+}
+```
+
+A type that wrote a trait's required method in its own `impl` block has to
+move it to inherit the trait's defaults. Here `impl Console` became
+`impl Logger for Console`:
+
+```hew
+trait Logger {
+    fn log(self, m: string);
+    fn info(self, m: string) { self.log(m) }
+}
+
+type Console {}
+
+impl Logger for Console {
+    fn log(self, m: string) { println(m) }
+}
+
+fn use_it<L: Logger>(l: L) {
+    l.log("x");
+    l.info("y");
+}
+
+fn main() {
+    use_it(Console {});
 }
 ```

@@ -650,8 +650,8 @@ impl Checker {
             .iter()
             .filter_map(TraitRef::from_object_bound)
             .find(|bound| !self.type_satisfies_bound(&actual, bound))?;
-        self.diagnose_bound_failure_suggestions(&actual, &unmet)
-            .pop()
+        let lines = self.diagnose_bound_failure_suggestions(&actual, &unmet);
+        (!lines.is_empty()).then(|| lines.join("; "))
     }
 
     fn reject_local_callback(&mut self, expected: &Ty, actual: &Ty, span: &Span) -> bool {

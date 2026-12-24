@@ -904,18 +904,15 @@ impl Checker {
         }
     }
 
-    /// Produces 0-or-1 suggestion strings explaining *why* a `BoundsNotSatisfied`
+    /// Produces the suggestion lines explaining *why* a `BoundsNotSatisfied`
     /// error was raised for a `Ty::Named` type.  Called only after
     /// `type_satisfies_trait_bound` has already returned `false`.
     ///
     /// Returns an empty vec when no specific diagnosis is available (e.g. primitive
-    /// types, trait-objects, or unknown traits).  Returns a single-element vec with
-    /// an actionable hint when the failure mode can be identified:
-    ///
-    /// * **Unsupported shape** — trait has associated types or generic methods; explicit impl needed.
-    /// * **Missing methods** — type exists but is missing required trait methods.
-    /// * **Arity mismatch** — method exists with the wrong number of parameters.
-    /// * **Signature mismatch** — method exists with wrong return type or parameter types.
+    /// types, trait-objects, or unknown traits).  A trait whose shape needs an
+    /// explicit impl gets one line saying so.  Otherwise each method that keeps
+    /// the type from satisfying the trait gets a line, followed by the impl that
+    /// would settle the missing methods and receivers.
     #[allow(
         clippy::too_many_lines,
         reason = "each branch is a distinct failure mode with its own message"
@@ -983,8 +980,9 @@ impl Checker {
         }
 
         let applied = self.applied_trait_closure(bound, Some(ty));
-        let mut missing: Vec<String> = Vec::new();
-        let mut impls: Vec<String> = Vec::new();
+        let mut problems: Vec<String> = Vec::new();
+        let mut unmet: Vec<crate::DefId> = Vec::new();
+        let mut wrong_receivers: Vec<&String> = Vec::new();
 
         for method_name in &methods {
             let Some((declaring, trait_sig)) =
@@ -992,6 +990,7 @@ impl Checker {
             else {
                 continue;
             };
+            let declaring_display = self.defs.display(declaring).to_string();
             let substitutions = applied
                 .iter()
                 .find(|item| item.trait_id == declaring)
@@ -999,42 +998,50 @@ impl Checker {
                 .unwrap_or_default();
 
             let Some(type_sig) = self.structural_receiver_signature(ty, method_name) else {
-                missing.push(format!("`{method_name}`"));
-                let defaulted = self.trait_info(declaring).is_some_and(|info| {
-                    info.methods.iter().any(|method| {
-                        method.name.name.as_str() == method_name && method.body.is_some()
-                    })
+                let defaulted = !self
+                    .abstract_method_names_declared_by_trait(declaring)
+                    .contains(method_name);
+                problems.push(if defaulted {
+                    format!(
+                        "`{type_name}` has no `{method_name}`, which `{declaring_display}` gives \
+                         a default"
+                    )
+                } else {
+                    format!(
+                        "`{type_name}` has no `{method_name}`, which `{declaring_display}` requires"
+                    )
                 });
-                let inherit = format!("`impl {} for {type_name}`", self.defs.display(declaring));
-                if defaulted && !impls.contains(&inherit) {
-                    impls.push(inherit);
-                }
+                unmet.push(declaring);
                 continue;
             };
 
             if self.is_actor_handler(ty, method_name, &type_sig) {
-                return vec![format!(
+                problems.push(format!(
                     "`{type_name}.{method_name}` is a message handler, which does not satisfy a \
-                     trait; write `impl {trait_display} for {type_name}`"
-                )];
+                     trait"
+                ));
+                unmet.push(declaring);
+                continue;
             }
 
             let (required, declared) = (receiver_mode(&trait_sig), receiver_mode(&type_sig));
             if required != declared {
-                return vec![format!(
-                    "`{type_name}.{method_name}` takes `{declared}` but trait `{trait_display}` \
-                     requires `{required}`",
-                )];
+                problems.push(format!(
+                    "`{type_name}.{method_name}` takes `{declared}`, but `{declaring_display}` \
+                     declares it with `{required}`",
+                ));
+                wrong_receivers.push(method_name);
+                unmet.push(declaring);
             }
 
-            // Arity mismatch — return on first found.
             if trait_sig.params.len() != type_sig.params.len() {
-                return vec![format!(
+                problems.push(format!(
                     "`{type_name}.{method_name}` has {} parameter(s) but trait \
                      `{trait_display}` requires {} — arity mismatch",
                     type_sig.params.len(),
                     trait_sig.params.len(),
-                )];
+                ));
+                continue;
             }
 
             // Return-type mismatch.
@@ -1042,12 +1049,12 @@ impl Checker {
                 .return_type
                 .substitute_type_params_parallel(&substitutions);
             if expected_ret != type_sig.return_type {
-                return vec![format!(
+                problems.push(format!(
                     "`{type_name}.{method_name}` returns `{}` but trait `{trait_display}` \
                      requires `{}` — return-type mismatch",
                     type_sig.return_type.user_facing(),
                     expected_ret.user_facing(),
-                )];
+                ));
             }
 
             // Per-parameter type mismatch.
@@ -1059,43 +1066,107 @@ impl Checker {
             {
                 let expected =
                     trait_param.map(|ty| ty.substitute_type_params_parallel(&substitutions));
-                if expected.ty == type_param.ty && expected != *type_param {
+                if expected == *type_param {
+                    continue;
+                }
+                if expected.ty == type_param.ty {
                     let [declared, required] =
                         [type_param, &expected].map(|parameter| match parameter.ownership {
                             crate::ParameterOwnership::Consume => "consumes",
                             crate::ParameterOwnership::Borrow => "borrows",
                         });
-                    return vec![format!(
+                    problems.push(format!(
                         "`{type_name}.{method_name}` {declared} parameter {} but trait \
                          `{trait_display}` {required} it",
                         i + 1,
-                    )];
-                }
-                if expected != *type_param {
-                    return vec![format!(
+                    ));
+                } else {
+                    problems.push(format!(
                         "`{type_name}.{method_name}` parameter {} has type `{}` but \
                          trait `{trait_display}` requires `{}` — type mismatch",
                         i + 1,
                         type_param.ty.user_facing(),
                         expected.ty.user_facing(),
-                    )];
+                    ));
                 }
             }
         }
 
-        if !missing.is_empty() {
-            let list = missing.join(", ");
-            let mut suggestion = format!(
-                "`{type_name}` is missing method(s) required by trait `{trait_display}`: {list}"
-            );
-            if !impls.is_empty() {
-                suggestion.push_str("; a default is inherited only through ");
-                suggestion.push_str(&impls.join(" and "));
-            }
-            return vec![suggestion];
-        }
+        problems.extend(self.impls_to_write(ty, &applied, &unmet, &wrong_receivers));
+        problems
+    }
 
-        vec![]
+    /// The impls that supply what `unmet` traits still need from `ty`, and what
+    /// goes in each. An impl does not see the type's own methods, so those it
+    /// covers have to move into it, or be written again where another package
+    /// declares them.
+    fn impls_to_write(
+        &self,
+        ty: &Ty,
+        applied: &[TraitRef],
+        unmet: &[crate::DefId],
+        wrong_receivers: &[&String],
+    ) -> Vec<String> {
+        let listed = |names: &[String]| match names {
+            [] => String::new(),
+            [only] => only.clone(),
+            [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        };
+        let root = self.defs.root_module();
+        let mut lines = Vec::new();
+        for item in applied {
+            let abstract_methods = self.abstract_method_names_declared_by_trait(item.trait_id);
+            // An impl of a trait needs one of each super-trait that requires methods.
+            let inherited = !abstract_methods.is_empty()
+                && !self.has_trait_impl(ty, item.trait_id)
+                && unmet
+                    .iter()
+                    .any(|unmet| self.trait_closure(*unmet).contains(&item.trait_id));
+            if !unmet.contains(&item.trait_id) && !inherited {
+                continue;
+            }
+            let Some(info) = self.trait_info(item.trait_id) else {
+                continue;
+            };
+            let (mut moved, mut added, mut corrected) = (Vec::new(), Vec::new(), 0);
+            for name in info.methods.iter().map(|method| method.name.to_string()) {
+                let editable = self
+                    .inherent_impl_method_declaration(ty, &name)
+                    .and_then(|declaration| self.defs.module(declaration))
+                    .zip(root)
+                    .is_some_and(|(module, root)| self.defs.same_package(module, root));
+                if editable {
+                    corrected += usize::from(wrong_receivers.contains(&&name));
+                    moved.push(format!("`{name}`"));
+                } else if abstract_methods.contains(&name) {
+                    added.push(format!("`{name}`"));
+                }
+            }
+            let header = format!(
+                "impl {} for {}",
+                self.trait_ref_display(item),
+                ty.user_facing()
+            );
+            let receivers = match corrected {
+                0 => "",
+                1 => " with the trait's receiver",
+                _ => " with the trait's receivers",
+            };
+            lines.push(match (moved.as_slice(), added.as_slice()) {
+                ([], []) => format!("write `{header} {{}}`"),
+                ([], _) => format!("write `{header}` with {}", listed(&added)),
+                (_, []) => format!(
+                    "write `{header}` and move {} into it{receivers}",
+                    listed(&moved)
+                ),
+                _ => format!(
+                    "write `{header}`, move {} into it{receivers}, and add {}",
+                    listed(&moved),
+                    listed(&added)
+                ),
+            });
+        }
+        lines
     }
 
     /// The name of every method `trait_id` and its super-traits declare, which

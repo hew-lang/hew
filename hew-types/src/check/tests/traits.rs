@@ -1084,8 +1084,8 @@ fn bound_diagnostic_missing_method_hint() {
     assert!(
         err.suggestions
             .iter()
-            .any(|s| s.contains("ping") && s.contains("missing")),
-        "suggestion should mention missing method `ping`; got suggestions: {:?}",
+            .any(|s| s.contains("impl Ping for Widget") && s.contains("`ping`")),
+        "suggestion should name `ping` and the impl to write; got suggestions: {:?}",
         err.suggestions
     );
 }

@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 struct OwnedRun {
@@ -352,24 +353,31 @@ fn run_wasi_foreground_stdin_is_readable() {
     assert_eq!(output, "foreground input\n");
 }
 
-/// Read the terminal until it has shown `text`, with a bound that only a hang
-/// reaches.
-fn read_until(screen: &mut File, seen: &mut String, text: &str) {
+/// Read everything the terminal shows, for as long as anything holds it open.
+/// On macOS a session leader's exit waits until its last output has been
+/// read, so the reading cannot stop when the test has seen enough.
+fn show(mut screen: File) -> mpsc::Receiver<Vec<u8>> {
+    let (sender, shown) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = [0; 4096];
+        // A closed terminal reads as end of file on macOS and EIO on Linux.
+        while let Ok(read @ 1..) = screen.read(&mut buffer) {
+            let _ = sender.send(buffer[..read].to_vec());
+        }
+    });
+    shown
+}
+
+/// Collect what the terminal shows until it includes `text`, with a bound
+/// that only a hang reaches.
+fn read_until(shown: &mpsc::Receiver<Vec<u8>>, seen: &mut String, text: &str) {
     let deadline = Instant::now() + Duration::from_mins(2);
-    let mut buffer = [0; 4096];
     while !seen.contains(text) {
         let left = deadline.saturating_duration_since(Instant::now());
-        let mut ready = libc::pollfd {
-            fd: screen.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let millis = i32::try_from(left.as_millis()).expect("a short wait");
-        // SAFETY: the call reads and writes this one entry.
-        let polled = unsafe { libc::poll(&raw mut ready, 1, millis) };
-        assert!(polled > 0, "no {text:?} in {seen}");
-        let read = screen.read(&mut buffer).expect("read the terminal");
-        seen.push_str(&String::from_utf8_lossy(&buffer[..read]));
+        let chunk = shown
+            .recv_timeout(left)
+            .unwrap_or_else(|end| panic!("no {text:?} in {seen} ({end})"));
+        seen.push_str(&String::from_utf8_lossy(&chunk));
     }
 }
 
@@ -403,7 +411,7 @@ fn observe_starts_the_enclosing_package() {
         .env("XDG_RUNTIME_DIR", &runtime)
         .env("TMPDIR", &runtime)
         .stderr(Stdio::piped());
-    let mut screen = attach_controlling_terminal(&mut command);
+    let screen = attach_controlling_terminal(&mut command);
     let size = libc::winsize {
         ws_row: 20,
         ws_col: 100,
@@ -427,10 +435,12 @@ fn observe_starts_the_enclosing_package() {
         terminal: None,
     };
     drop(command);
+    let mut keys = screen.try_clone().expect("share the terminal");
+    let shown = show(screen);
     let mut seen = String::new();
-    read_until(&mut screen, &mut seen, "started");
+    read_until(&shown, &mut seen, "started");
     assert!(seen.contains("parlour"), "{seen}");
-    screen.write_all(b"q").expect("press q");
+    keys.write_all(b"q").expect("press q");
     let status = run.wait();
     let mut built = String::new();
     let mut stderr = run.cli.stderr.take().unwrap();

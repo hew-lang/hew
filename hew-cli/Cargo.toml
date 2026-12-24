@@ -127,6 +127,7 @@ rustls = { version = "0.23", default-features = false, features = [
   "logging",
   "tls12",
 ] }
+serde_json = { workspace = true, features = ["unbounded_depth"] }
 stable_deref_trait = { version = "1", default-features = false, features = [
   "alloc",
   "std",
@@ -136,6 +137,7 @@ subtle = "2"
 sync_wrapper = { version = "1", features = ["futures"] }
 time = { version = "0.3", features = ["large-dates"] }
 tokio = { version = "1", features = ["full"] }
+toml_edit.workspace = true
 tower = { version = "0.5", features = ["retry", "timeout"] }
 tracing = { version = "0.1", features = ["log"] }
 ts-rs = { version = "12", features = ["serde-json-impl"] }

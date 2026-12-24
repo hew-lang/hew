@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/type_without_arguments.hew:1:9: error[E_ARGUMENT_COUNT]: type `Vec` takes 1 type argument, found 0
+ 1 | fn f(v: Vec) {
+   |         ^^^
+  = help: write the type it holds, as in `Vec<i64>`

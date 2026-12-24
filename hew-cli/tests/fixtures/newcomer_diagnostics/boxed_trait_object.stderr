@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/boxed_trait_object.hew:15:9: error[E_UNDEFINED_TYPE]: unknown type `Box`
+ 15 | fn f(s: Box<dyn S>) -> i64 {
+    |         ^^^^^^^^^^
+  = help: Hew needs no `Box`: write the type itself, or `dyn Trait` for a trait object

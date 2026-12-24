@@ -22,14 +22,18 @@ actor Worker {
 ## Toolchain quick-start
 
 ```
-# Scaffold an idiomatic package, then work from anywhere inside it
-hew init myproject
+# Create a package, then work from anywhere inside it
+hew new myproject
 cd myproject
 
-# Check, build, and run the entry point from hew.toml
-hew check
-hew build
+# Run the entry point from hew.toml, and the tests
 hew run
+hew test
+
+# Check without building, format every source, build the executable
+hew check
+hew fmt
+hew build
 
 # Pass arguments to your program (the -- separator is required)
 hew run -- Alice 42
@@ -45,8 +49,8 @@ walking up from the current directory. You can also name a package directory,
 as in `hew build .` or `hew build path/to/package`. The optional
 `[package] main` field selects an entry point relative to the manifest and
 defaults to `main.hew`. `hew check` also checks the modules that the entry
-does not import. A build writes the binary to `target/debug`, or
-`target/release` with `--release`, named after the last dotted component of
+does not import. A build writes the binary into `target/debug/`, or
+`target/release/` with `--release`, named after the last dotted component of
 the package name; `-o PATH` overrides it.
 If the package declares `[native]` code (a Rust crate, C or C++ sources, or
 system libraries), Hew builds it and links it into every program that compiles
@@ -63,7 +67,10 @@ compiler produced a deployed binary. WebAssembly output carries no record.
 that `hew.toml` names and `.hew/packages` lacks. In CI, pass `--locked` to fail
 instead of changing `hew.lock`, or `--offline` to fail instead of using the
 network. In a workspace, `-p NAME` selects one member and `--workspace` all of
-them, and `hew -C DIR <command>` runs as if started in `DIR`. `hew clean`
+them. At its root, `hew build` and `hew check` cover every member, and `hew run`
+starts the only program. See
+[Local packages](package-manifest.md#local-packages) to build two packages
+together. Also, `hew -C DIR <command>` runs as if started in `DIR`. `hew clean`
 removes what builds wrote, and `hew doctor` checks that the machine has what
 building and debugging need.
 
@@ -6045,7 +6052,10 @@ wire behaviour, so `hew wire check` rejects the change in either direction.
 JSON. Every format module (`cbor`, `json`, `yaml`, `toml`, `msgpack`) offers the
 same pair, and `decode` returns `Result<T, wire.DecodeError>` whose error names
 the path of the value that did not fit; the type is named at the call, and an
-unannotated `json.decode(text)` is `E_TYPE_ANNOTATION_NEEDED`. Bare values that
+unannotated `json.decode(text)` is `E_TYPE_ANNOTATION_NEEDED`. A document may
+nest 127 levels deep, and in TOML at most 80 of them may be nested tables, or
+nested arrays in one value: `decode` returns an error past that, and `encode`
+faults with `cannot encode: nesting exceeds the limit of 127`. Bare values that
 implement `Serializable`, including admitted `HashMap` and `HashSet` shapes, use
 the same functions. Ordinary records, enums and tuples are also data when
 their members are data, as are admitted `Vec`, `HashMap`, `HashSet`, `Option`
@@ -7297,31 +7307,45 @@ fn add_two_positive_numbers_returns_sum() {
 ```
 
 `hew test <path>` (a file or a directory) discovers every function tagged
-`#[test]` and runs each in its own isolated compiled program. A file is a
-_test file_ — eligible for discovery at all — when its name ends in
-`_test.hew`, or when it lives inside a directory named `tests/`; a `#[test]`
-function in a plain, non-matching file is never discovered, silently.
-Running `hew test .` over a directory recurses and aggregates every
-discovered test file into one report:
+`#[test]`, in any `.hew` file, and runs each in its own process. Without a path
+it runs the tests of the package around the current directory. One report
+covers them all:
 
 ```
-running 3 tests
-test add_two_positive_numbers_returns_sum ... ok
-test divide_by_zero_traps ... ok
-test slow_integration_probe ... ignored
-test result: ok. 2 passed; 0 failed; 1 ignored
+hew test (3 tests)
+ok  math_test.hew::add_two_positive_numbers_returns_sum
+ok  math_test.hew::divide_by_zero_traps
+skip  math_test.hew::slow_integration_probe
+
+ok  2 passed, 0 failed, 1 ignored
 ```
+
+A test can sit beside the function it tests, or in a file of its own. A file
+named `foo_test.hew` sees the `pub` items of `foo.hew` beside it without an
+import, so `main_test.hew` tests `main.hew`:
+
+```hew,ignore
+// main.hew
+pub fn greeting(name: string) -> string {
+    f"Hello, {name}!"
+}
+
+// main_test.hew
+#[test]
+fn greeting_names_the_guest() {
+    assert(greeting("Ada") == "Hello, Ada!");
+}
+```
+
+An `import` of the tested file replaces that: after `import main;` the test
+calls `main.greeting`. Test a private function from inside its own file.
 
 Each test compiles and runs as its own native subprocess — one test's
 panic, timeout, or stray `std.process.exit` cannot take down another
 test in the same run, and there is no shared global state between tests by
 default.
 
-> **Discovery is per-file, not per-project.** A `#[test]` fn in a file that
-> doesn't end in `_test.hew` and isn't under `tests/` is invisible to `hew
-test` — no warning, no error, it's simply never found. If a suite's pass
-> count looks lower than expected, run `hew test <path> --list` first to see
-> exactly what was discovered before debugging individual tests.
+`hew test --list` prints what was found without running it.
 
 ### Assertions: `assert`
 

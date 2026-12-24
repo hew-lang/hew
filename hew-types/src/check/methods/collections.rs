@@ -1779,8 +1779,8 @@ impl Checker {
 
     /// Spellings to offer for an unknown method; `builtin` names the methods
     /// the receiver has without a source declaration. Offers close misspellings of the
-    /// receiver's methods, or the Hew name of a method another language
-    /// spells differently (`len` for `length`).
+    /// receiver's methods, the Hew name of a method another language spells
+    /// differently (`len` for `length`), or how Hew does the same thing.
     pub(in crate::check) fn method_spelling_hints(
         &mut self,
         receiver: &Ty,
@@ -1791,19 +1791,20 @@ impl Checker {
         if !similar.is_empty() {
             return similar;
         }
-        let Some(alias) = super::named_method_resolution::foreign_method_alias(method) else {
-            return Vec::new();
-        };
-        let exists = builtin.contains(&alias)
-            || !matches!(
-                self.select_method(receiver, alias),
-                crate::check::dispatch_table::MethodSelection::Missing
-            );
-        if exists {
-            vec![alias.to_string()]
-        } else {
-            Vec::new()
+        for alias in super::named_method_resolution::foreign_method_aliases(method) {
+            let exists = builtin.contains(alias)
+                || !matches!(
+                    self.select_method(receiver, alias),
+                    crate::check::dispatch_table::MethodSelection::Missing
+                );
+            if exists {
+                return vec![(*alias).to_string()];
+            }
         }
+        crate::check::advice::foreign_method_advice(receiver, method)
+            .map(str::to_string)
+            .into_iter()
+            .collect()
     }
 }
 

@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/machine_missing_rule.hew:6:5: error[E_MACHINE_DECLARATION]: machine `D` does not say what `Close` does in state `Shut`
+ 6 |     state Shut;
+   |     ^^^^^^^^^^^
+  = help: add a rule such as `on Close: Shut => Shut;`, or `default { state }` to ignore every event that has no rule

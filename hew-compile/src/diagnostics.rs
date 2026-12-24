@@ -1237,7 +1237,9 @@ pub fn ownership_diagnostics_to_frontend(
                     message,
                     located,
                     Vec::new(),
-                    Vec::new(),
+                    vec!["on every path, call a method that takes `consume self`, pass the \
+                          value on, or return it"
+                        .to_string()],
                 )
             }
             _ => unreachable!("SessionError::Ownership contains source ownership findings"),

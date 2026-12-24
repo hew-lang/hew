@@ -1212,8 +1212,8 @@ fn register() {
             output
                 .errors
                 .iter()
-                .any(|e| e.kind == TypeErrorKind::UseAfterMove),
-            "second close() should surface UseAfterMove; got errors: {:?}",
+                .any(|e| e.kind == TypeErrorKind::UseAfterConsume),
+            "second close() should surface UseAfterConsume; got errors: {:?}",
             output.errors
         );
     }

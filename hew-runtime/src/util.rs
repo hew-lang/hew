@@ -775,6 +775,20 @@ pub(crate) mod test_allocator {
     }
 }
 
+/// Loom runs a model thread on a 32 KiB coroutine stack unless told
+/// otherwise. On macOS, unwinding the panic a failed model raises overflows
+/// it, and the coroutine's own panic replaces the model's. `loom::model` takes
+/// no stack size, so a model whose thread can panic runs it here.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn spawn_loom_thread(
+    body: impl FnOnce() + Send + 'static,
+) -> loom::thread::JoinHandle<()> {
+    loom::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(body)
+        .expect("a model thread")
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;

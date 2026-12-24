@@ -4309,50 +4309,55 @@ mod construction_publication {
 
     fn model(producer_handoff: bool) {
         loom::model(move || {
-            let shared = Arc::new((
-                AtomicI32::new(HewActorState::Constructing as i32),
-                AtomicUsize::new(0),
-            ));
-            let producer = shared.clone();
-            let send = loom::thread::spawn(move || {
-                // Match mailbox admission and finish_mailbox_enqueue_inner.
-                producer.1.fetch_add(1, Ordering::Release);
-                let mut observed = producer.0.load(Ordering::Acquire);
-                if producer_handoff && observed == HewActorState::Constructing as i32 {
-                    observed = match producer.0.compare_exchange(
-                        HewActorState::Constructing as i32,
-                        HewActorState::Constructing as i32,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    ) {
-                        Ok(state) | Err(state) => state,
-                    };
-                }
-                if observed == HewActorState::Idle as i32 {
-                    let _ = producer.0.compare_exchange(
+            // The failing interleaving panics here; give it room to unwind.
+            crate::util::spawn_loom_thread(move || {
+                let shared = Arc::new((
+                    AtomicI32::new(HewActorState::Constructing as i32),
+                    AtomicUsize::new(0),
+                ));
+                let producer = shared.clone();
+                let send = loom::thread::spawn(move || {
+                    // Match mailbox admission and finish_mailbox_enqueue_inner.
+                    producer.1.fetch_add(1, Ordering::Release);
+                    let mut observed = producer.0.load(Ordering::Acquire);
+                    if producer_handoff && observed == HewActorState::Constructing as i32 {
+                        observed = match producer.0.compare_exchange(
+                            HewActorState::Constructing as i32,
+                            HewActorState::Constructing as i32,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        ) {
+                            Ok(state) | Err(state) => state,
+                        };
+                    }
+                    if observed == HewActorState::Idle as i32 {
+                        let _ = producer.0.compare_exchange(
+                            HewActorState::Idle as i32,
+                            HewActorState::Runnable as i32,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        );
+                    }
+                });
+                // Match hew_actor_publish_native's publication and pending recheck.
+                shared.0.swap(HewActorState::Idle as i32, Ordering::AcqRel);
+                if shared.1.load(Ordering::Acquire) != 0 {
+                    let _ = shared.0.compare_exchange(
                         HewActorState::Idle as i32,
                         HewActorState::Runnable as i32,
                         Ordering::AcqRel,
                         Ordering::Acquire,
                     );
                 }
-            });
-            // Match hew_actor_publish_native's publication and pending recheck.
-            shared.0.swap(HewActorState::Idle as i32, Ordering::AcqRel);
-            if shared.1.load(Ordering::Acquire) != 0 {
-                let _ = shared.0.compare_exchange(
-                    HewActorState::Idle as i32,
+                send.join().unwrap();
+                assert_eq!(
+                    shared.0.load(Ordering::Acquire),
                     HewActorState::Runnable as i32,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
+                    "published work must be runnable"
                 );
-            }
-            send.join().unwrap();
-            assert_eq!(
-                shared.0.load(Ordering::Acquire),
-                HewActorState::Runnable as i32,
-                "published work must be runnable"
-            );
+            })
+            .join()
+            .unwrap();
         });
     }
 

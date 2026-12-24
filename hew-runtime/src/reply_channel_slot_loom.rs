@@ -100,7 +100,8 @@ impl Channel {
 }
 
 /// Run `ending` against a receiver that polls once, then abandons the channel
-/// through `abandon`. The reply value is destroyed exactly once.
+/// through `abandon`. The reply value is destroyed exactly once. Both sides
+/// run on threads with room to unwind a reported violation.
 fn abandoned_during(ending: Ending, abandon: fn(&ReplySlot) -> *mut std::ffi::c_void) {
     loom::model(move || {
         let channel = Arc::new(Channel {
@@ -112,20 +113,26 @@ fn abandoned_during(ending: Ending, abandon: fn(&ReplySlot) -> *mut std::ffi::c_
         });
         let sender = {
             let channel = channel.clone();
-            loom::thread::spawn(move || channel.end(ending))
+            crate::util::spawn_loom_thread(move || channel.end(ending))
         };
-        if channel.slot.is_ready() {
-            // SAFETY: the sole receiver has seen publication.
-            channel.destroy(unsafe { channel.slot.take() }.0);
-        }
-        // `cancel_take_release`
-        let detached = {
-            let _native = channel.native.lock().unwrap();
-            channel.cancelled.store(true, Ordering::Release);
-            abandon(&channel.slot)
+        let receiver = {
+            let channel = channel.clone();
+            crate::util::spawn_loom_thread(move || {
+                if channel.slot.is_ready() {
+                    // SAFETY: the sole receiver has seen publication.
+                    channel.destroy(unsafe { channel.slot.take() }.0);
+                }
+                // `cancel_take_release`
+                let detached = {
+                    let _native = channel.native.lock().unwrap();
+                    channel.cancelled.store(true, Ordering::Release);
+                    abandon(&channel.slot)
+                };
+                channel.destroy(detached);
+                channel.release();
+            })
         };
-        channel.destroy(detached);
-        channel.release();
+        receiver.join().unwrap();
         sender.join().unwrap();
         let carries_value = matches!(ending, Ending::Replies | Ending::RepliesChecked);
         assert_eq!(

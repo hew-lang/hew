@@ -1799,7 +1799,9 @@ asan: ## Test: the nightly Rust runtime ASan command
 # Local runtime TSan requires nightly rust-src to instrument std and libtest.
 # No current CI workflow executes this target.
 # Override TSAN_TEST_ARGS for optional features or integration tests, and
-# TSAN_TEST_FILTER for libtest name filters.
+# TSAN_TEST_FILTER for libtest name filters. The suppressions stay in force
+# when a caller overrides TSAN_OPTIONS; cargo runs the test binary from
+# hew-runtime/, so the relative path resolves there (see the ASan note above).
 TSAN_TEST_ARGS ?= --lib
 TSAN_TEST_FILTER ?=
 tsan: ## Test: the nightly Rust runtime TSan command
@@ -1808,7 +1810,7 @@ tsan: ## Test: the nightly Rust runtime TSan command
 	else \
 		CARGO_TARGET_DIR="$(RUNTIME_TSAN_TARGET_DIR)" \
 		RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes -Cdebuginfo=1" \
-		TSAN_OPTIONS="$${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
+		TSAN_OPTIONS="suppressions=tsan.supp $${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
 		cargo +nightly test \
 			--target $(SANITIZER_RUST_TARGET) \
 			-Zbuild-std=std,test \

@@ -1,0 +1,17 @@
+# TSan suppressions for `make tsan`.
+#
+# Format: race:<pattern>. A race rule matches any frame of either access's
+# stack, so each pattern names a frame that only the artefact's stack holds.
+
+# ── Tokio I/O driver: epoll registration through a duplicated fd ─────────
+# Tokio registers every I/O source through a `try_clone`d mio Registry
+# (tokio 1.53 runtime/io/driver.rs:122), whose epoll fd comes from
+# fcntl(F_DUPFD_CLOEXEC). The TSan runtime in Rust's LLVM 22 and 23 forks
+# does not treat that fcntl as a dup, so epoll_ctl on the clone releases
+# nothing the driver's epoll_wait on the original fd acquires. The driver's
+# first access to each new ScheduledIo then reports as a race with its
+# initialisation in RegistrationSet::allocate. LLVM 09910aa04480
+# (llvm/llvm-project#221064) adds the interceptor; rust-lang/rust#130037
+# tracks it. Delete this rule once the nightly's TSan runtime includes it.
+# Races on a ScheduledIo after its initialisation still report.
+race:tokio::runtime::io::registration_set::RegistrationSet*::allocate

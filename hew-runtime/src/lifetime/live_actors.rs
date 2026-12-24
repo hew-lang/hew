@@ -1243,6 +1243,19 @@ impl ActorPin {
     }
 }
 
+/// Pin an actor the caller owns, so a hand-back of it to the runtime cannot
+/// free it while the caller still reads it.
+///
+/// # Safety
+///
+/// The caller owns the live allocation.
+#[inline]
+pub(crate) unsafe fn pin_owned(actor: *mut HewActor) -> ActorPin {
+    // SAFETY: an owned allocation cannot be freed by anyone else.
+    unsafe { retain_lifetime_ref(actor) };
+    ActorPin(actor)
+}
+
 /// Count one lifetime reference to a leased actor.
 #[inline]
 fn pin_leased((actor, guard): (*mut HewActor, SlotLeaseGuard<'_>)) -> ActorPin {

@@ -342,6 +342,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- `encode` in `std.encoding.json`, `yaml`, `toml`, `cbor` and `msgpack` faults
+  for a value nested more than 127 levels deep, the limit that `decode` already
+  had. In TOML, tables and the arrays of one value are also limited to 80 levels
+  each. JSON, CBOR and MessagePack used to write such a document while the stack
+  lasted. Encode a long chain as a list, or its parts one by one.
 - `hew check` on a package, `hew check --workspace` and `hew pkg publish`
   check every module of the package, not only those its entry imports. A
   module with errors that nothing imported now fails them. Fix it, delete it,

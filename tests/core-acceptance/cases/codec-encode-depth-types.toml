@@ -1,0 +1,16 @@
+[[case]]
+id = "codec-encode-depth-types"
+intent = "A type that nests past the depth limit without containing itself is refused as a recursive one is."
+source = "cases/codec-encode-depth-types.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+true
+toml: cannot encode: nesting exceeds the limit of 80
+json: wrote 764
+json: cannot encode: nesting exceeds the limit of 127
+"""
+exit = 0

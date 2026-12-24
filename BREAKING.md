@@ -663,6 +663,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   (`HewActorPool`, `PoolStrategy` and `hew_pool_*`) has been removed. Use a
   supervisor or track worker actors in Hew instead.
 
+- **Rust callers of `hew-cabi`:** `HewManagedStorageVisitor` has a new
+  `pending` field. Set it to null when you build a visitor. A visitor that a
+  provider hands to `visit_value` still has everything below the slot visited
+  when the call returns.
+
 - **C embedders and `extern "rt"` declarations:** most per-element typed
   vector entry points are removed. The runtime no longer exports, and
   `hew-cabi` no longer declares:

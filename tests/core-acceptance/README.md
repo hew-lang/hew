@@ -56,6 +56,17 @@ selects one); `make core-acceptance` prints `engine=`, `workers=` and
 `cargo xtask core-acceptance --list` prints every execution a selection would
 make without running it.
 
+`cargo xtask core-acceptance --case ID --repeat N` compiles once and runs the
+case under `N` seeds of the deterministic driver instead of its rows. A
+`threads` row also lets the clock run up to 100 ms ahead of ready work, as a
+loaded host does; a `driver` row on the default schedule keeps the exact clock.
+A failure prints a `REPLAY` command with its seed. If such a failure shows only
+that work started later than a short `sleep` or deadline assumed, the case needs
+the `driver` engine instead of `threads`. Rows that name a schedule, and cases
+that run only on `threads`, stay as declared and are listed as `UNSEEDED`. A
+program the runner had to end counts as `timed-out`, apart from `failed`.
+`--suite safety --repeat N` repeats the rows on worker threads.
+
 `[case.expected]` may carry `reports`, the program-end lines of stderr (the
 shutdown cut, the stall and the stop-order notices) with a worker's number
 written `N`. An empty string says the program ends without a report; absent,

@@ -887,7 +887,16 @@ export function renderStdout(value: VmValue): string {
   }
 }
 
-export function toJsonValue(value: VmValue): JsonValue {
+/// Levels of a value that a trace event shows. A program may nest values far
+/// deeper than JSON readers, or this recursion, can follow.
+const TRACED_LEVELS = 64;
+
+export function toJsonValue(
+  value: VmValue,
+  levels: number = TRACED_LEVELS,
+): JsonValue {
+  if (levels === 0) return "...";
+  const inner = (item: VmValue) => toJsonValue(item, levels - 1);
   switch (value.kind) {
     case "deque":
       return "Deque";
@@ -928,23 +937,23 @@ export function toJsonValue(value: VmValue): JsonValue {
     case "regex":
       return value.source;
     case "record":
-      return { type: value.typeId, fields: value.fields.map(toJsonValue) };
+      return { type: value.typeId, fields: value.fields.map(inner) };
     case "enum":
       return {
         type: value.typeId,
         tag: value.tag,
-        payload: value.payload.map(toJsonValue),
+        payload: value.payload.map(inner),
       };
     case "vector":
-      return vectorItems(value).map(toJsonValue);
+      return vectorItems(value).map(inner);
     case "rc":
       return "Rc";
     case "weak":
       return "Weak";
     case "map":
-      return mapEntriesJson(value);
+      return mapEntriesJson(value, levels - 1);
     case "dyn":
-      return toJsonValue(value.storage.value);
+      return inner(value.storage.value);
     case "function":
       return value.id;
     case "closure":
@@ -955,10 +964,11 @@ export function toJsonValue(value: VmValue): JsonValue {
 /// A map renders as its entries in slot order, each a `[key, value]` pair.
 export function mapEntriesJson(
   value: Extract<VmValue, { kind: "map" }>,
+  levels: number = Infinity,
 ): JsonValue {
   return [...occupiedSlots(value.storage)].map((entry) => [
-    toJsonValue(entry.key),
-    toJsonValue(entry.value),
+    toJsonValue(entry.key, levels),
+    toJsonValue(entry.value, levels),
   ]);
 }
 

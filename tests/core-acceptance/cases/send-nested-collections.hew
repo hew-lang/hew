@@ -1,0 +1,114 @@
+// A value may nest through vectors, maps and tuples as deep as memory allows.
+// Sending it, taking it back and counting it against a heap limit use no stack
+// for the nesting.
+
+enum Tree {
+    Node(i64, Vec<Tree>);
+    Named(HashMap<string, Tree>);
+    Pair((string, Vec<Tree>), Vec<Vec<Tree>>);
+}
+
+fn grow(levels: i64) -> Tree {
+    var tree: Tree = .Node(0, []);
+    for n in 1..levels {
+        if n % 1000 == 0 {
+            var named: HashMap<string, Tree> = HashMap.new();
+            named.insert("next", tree);
+            tree = .Named(named);
+        } else if n % 3 == 0 {
+            tree = .Pair((f"pair {n}", [.Node(1, []), .Node(2, [])]), [[], [tree]]);
+        } else {
+            tree = .Node(n, [tree, .Node(-1, [])]);
+        }
+    }
+    tree
+}
+
+fn levels(root: Tree) -> i64 {
+    var count = 0;
+    var tree = root;
+    loop {
+        count += 1;
+        match tree {
+            .Node(_, below) => {
+                if below.is_empty() {
+                    return count;
+                }
+                tree = below[0];
+            }
+            .Named(named) => {
+                match named.get("next") {
+                    .Some(next) => {
+                        tree = next;
+                    }
+                    .None => {
+                        return -1;
+                    }
+                }
+            }
+            .Pair(_, rows) => {
+                tree = rows[1][0];
+            }
+        }
+    }
+}
+
+actor Plain {
+    receive fn count(tree: Tree) -> i64 {
+        levels(tree)
+    }
+    receive fn grown(size: i64) -> Tree {
+        grow(size)
+    }
+}
+
+#[max_heap(400000000)]
+actor Limited {
+    var kept: Vec<Tree> = [];
+    receive fn echo(tree: Tree) -> Tree {
+        kept.push(tree);
+        let back = kept[0];
+        kept.clear();
+        back
+    }
+    receive fn grown(size: i64) -> Tree {
+        grow(size)
+    }
+}
+
+#[max_heap(100000)]
+actor Small {
+    receive fn count(tree: Tree) -> i64 {
+        levels(tree)
+    }
+}
+
+fn show(name: string, outcome: Result<i64, ActorError>) {
+    match outcome {
+        .Ok(n) => println(f"{name} {n}"),
+        .Err(_) => println(f"{name} refused"),
+    }
+}
+
+fn main() {
+    let size = 40000;
+    let tree = grow(size);
+    let plain = spawn Plain;
+    let limited = spawn Limited;
+    let small = spawn Small;
+    show("plain", plain.count(tree));
+    match limited.echo(tree) {
+        .Ok(back) => println(f"limited {levels(back)}"),
+        .Err(e) => println(f"{e}"),
+    }
+    show("small", small.count(tree));
+    match plain.grown(size) {
+        .Ok(back) => println(f"plain back {levels(back)}"),
+        .Err(e) => println(f"{e}"),
+    }
+    match limited.grown(100) {
+        .Ok(back) => println(f"limited back {levels(back)}"),
+        .Err(e) => println(f"{e}"),
+    }
+    println(f"kept {levels(tree)}");
+}

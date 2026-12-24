@@ -248,6 +248,7 @@ impl ValueTransfer {
         walk.seen.clear();
         let visitor = HewManagedStorageVisitor {
             leaf_edges: None,
+            pending: core::ptr::null_mut(),
             context: (&raw mut *walk).cast(),
             storage: backing,
             kind,

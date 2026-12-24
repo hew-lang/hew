@@ -22,7 +22,10 @@ fn run_case(name: &str, source: &str, opt: &str) -> (Option<i32>, String, String
     let output = run_bounded_command(build, format!("build {name} O{opt}"));
     assert!(output.status.success(), "{}", describe_output(&output));
 
-    let run = Command::new(&binary);
+    // The program's own timers choose when it shuts down, so its clock decides
+    // the outcome and a slow host must not.
+    let mut run = Command::new(&binary);
+    run.env("HEW_DETERMINISTIC", "");
     let output = run_bounded_command(run, format!("run {name} O{opt}"));
     (
         output.status.code(),

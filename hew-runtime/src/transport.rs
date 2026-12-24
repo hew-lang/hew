@@ -90,7 +90,11 @@ fn attempt_socket_timeout(sock: &Socket, read: bool) -> std::io::Result<()> {
 pub const HEW_CONN_INVALID: c_int = -1;
 
 /// Maximum number of connections stored per transport.
-pub(crate) const MAX_CONNS: usize = 64;
+///
+/// Twice the 64-node design bound: a peer that reconnects holds its old and
+/// new connections at once, and a connection takes a slot before it has
+/// authenticated.
+pub(crate) const MAX_CONNS: usize = 128;
 /// Maximum accepted framed payload size (16 MiB).
 ///
 /// Shared with the deterministic simulated transport.
@@ -425,6 +429,120 @@ struct StreamTransport {
     listen_sock: Option<Socket>,
     unix_path: Option<local::SocketPath>,
     slots: SocketSlots,
+    dials: DialCancel,
+}
+
+/// Cancellation for dials that have no socket in the slot table yet: a TCP
+/// connect still in progress or a name lookup. Cancelling the transport
+/// wakes them at once, and every later dial fails without starting.
+#[derive(Default)]
+struct DialCancel {
+    cancelled: std::sync::Mutex<bool>,
+    wake: std::sync::Condvar,
+}
+
+impl DialCancel {
+    fn cancel(&self) {
+        *self
+            .cancelled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.wake.notify_all();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.wait(std::time::Duration::ZERO)
+    }
+
+    /// Wait at most `timeout`, returning `true` once the transport is cancelled.
+    fn wait(&self, timeout: std::time::Duration) -> bool {
+        let cancelled = self
+            .cancelled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (cancelled, _) = self
+            .wake
+            .wait_timeout_while(cancelled, timeout, |cancelled| !*cancelled)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *cancelled
+    }
+
+    /// Run `step` until it yields a result, waiting between attempts with a
+    /// growing interval. Cancellation ends the wait at once; the deadline
+    /// bounds it.
+    fn wait_for<T>(
+        &self,
+        timeout: std::time::Duration,
+        mut step: impl FnMut() -> Option<std::io::Result<T>>,
+    ) -> std::io::Result<T> {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut interval = std::time::Duration::from_millis(1);
+        loop {
+            if let Some(result) = step() {
+                return result;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(std::io::Error::new(
+                    ErrorKind::TimedOut,
+                    "connection attempt deadline",
+                ));
+            }
+            if self.wait(interval.min(left)) {
+                return Err(dial_cancelled());
+            }
+            interval = (interval * 2).min(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+fn dial_cancelled() -> std::io::Error {
+    std::io::Error::new(ErrorKind::Interrupted, "node stopping")
+}
+
+/// Connect `socket` without blocking past a cancellation of `dials`.
+fn connect_cancellable(
+    socket: &Socket,
+    address: &SockAddr,
+    timeout: std::time::Duration,
+    dials: &DialCancel,
+) -> std::io::Result<()> {
+    socket.set_nonblocking(true)?;
+    match socket.connect(address) {
+        Ok(()) => {}
+        Err(error) if connect_in_progress(&error) => dials.wait_for(timeout, || {
+            #[cfg(test)]
+            if address.as_socket().is_some_and(|address| {
+                address.port() == STALLED_CONNECT_PORT.load(Ordering::Relaxed)
+            }) {
+                return None;
+            }
+            match socket.take_error() {
+                Ok(Some(error)) | Err(error) => return Some(Err(error)),
+                Ok(None) => {}
+            }
+            socket.peer_addr().is_ok().then_some(Ok(()))
+        })?,
+        Err(error) => return Err(error),
+    }
+    socket.set_nonblocking(false)
+}
+
+/// A TCP connect to this port never completes, as one to an unanswering
+/// host would not, so a test can hold a dial in its connect.
+#[cfg(test)]
+pub(crate) static STALLED_CONNECT_PORT: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(0);
+
+fn connect_in_progress(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(libc::EINPROGRESS)
+    }
+    #[cfg(not(unix))]
+    {
+        error.kind() == ErrorKind::WouldBlock
+    }
 }
 
 impl StreamTransport {
@@ -434,13 +552,33 @@ impl StreamTransport {
             return HEW_CONN_INVALID;
         };
         let timeout = connection_attempt_remaining().unwrap_or(CONNECTION_ATTEMPT_TIMEOUT);
-        if timeout.is_zero() || socket.connect_timeout(address, timeout).is_err() {
+        if timeout.is_zero() {
+            return HEW_CONN_INVALID;
+        }
+        let connected = if self.dials.is_cancelled() {
+            Err(dial_cancelled())
+        } else if address.is_unix() {
+            socket.connect_timeout(address, timeout)
+        } else {
+            connect_cancellable(&socket, address, timeout, &self.dials)
+        };
+        if let Err(error) = connected {
+            set_dial_error(&error);
             return HEW_CONN_INVALID;
         }
         if !address.is_unix() {
             let _ = socket.set_tcp_nodelay(true);
         }
-        self.slots.store_conn(socket)
+        let wake = socket.try_clone().ok();
+        let id = self.slots.store_conn(socket);
+        // Cancel marks the transport before it sweeps the slots, so a socket
+        // stored after the sweep sees the mark here.
+        if id != HEW_CONN_INVALID && self.dials.is_cancelled() {
+            if let Some(wake) = &wake {
+                wake_blocked_io(wake);
+            }
+        }
+        id
     }
 
     fn new(name: &'static str) -> Self {
@@ -448,8 +586,17 @@ impl StreamTransport {
             listen_sock: None,
             unix_path: None,
             slots: SocketSlots::new(name),
+            dials: DialCancel::default(),
         }
     }
+}
+
+fn set_dial_error(error: &std::io::Error) {
+    crate::stream_error::set_last_error_with_errno_and_kind(
+        format!("connect: {error}"),
+        error.raw_os_error().unwrap_or(0),
+        crate::stream_error::io_error_kind_tag(error.kind()),
+    );
 }
 
 impl Drop for StreamTransport {
@@ -632,28 +779,11 @@ fn framed_recv(sock: &Socket, buf: &mut [u8]) -> c_int {
 fn accept_with_optional_timeout(listen_sock: &Socket, timeout_ms: c_int) -> Option<(Socket, bool)> {
     if timeout_ms >= 0 {
         listen_sock.set_nonblocking(true).ok()?;
-        #[expect(clippy::cast_sign_loss, reason = "guarded by >= 0")]
-        let dur = std::time::Duration::from_millis(timeout_ms as u64);
-        let start = std::time::Instant::now();
-        loop {
-            match listen_sock.accept() {
-                Ok((conn, _)) => {
-                    let _ = listen_sock.set_nonblocking(false);
-                    return Some((conn, true));
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if start.elapsed() >= dur {
-                        let _ = listen_sock.set_nonblocking(false);
-                        return None;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                Err(_) => {
-                    let _ = listen_sock.set_nonblocking(false);
-                    return None;
-                }
-            }
-        }
+        let accepted = crate::reactor::socket_readable(listen_sock, timeout_ms)
+            .then(|| listen_sock.accept().ok())
+            .flatten();
+        let _ = listen_sock.set_nonblocking(false);
+        return accepted.map(|(conn, _)| (conn, true));
     }
     listen_sock.accept().ok().map(|(conn, _)| (conn, false))
 }
@@ -672,7 +802,7 @@ unsafe extern "C" fn tcp_connect(impl_ptr: *mut c_void, address: *const c_char) 
         return stream.connect(&SockAddr::from(addr));
     }
     with_connection_attempt_deadline(|| {
-        let Some(addresses) = resolve_node(addr_str) else {
+        let Some(addresses) = resolve_node(addr_str, &stream.dials) else {
             return HEW_CONN_INVALID;
         };
         for addr in addresses {
@@ -687,7 +817,7 @@ unsafe extern "C" fn tcp_connect(impl_ptr: *mut c_void, address: *const c_char) 
 
 /// A system lookup can outlive the attempt. Limit outstanding lookups and
 /// leave the permit with the resolver until the OS returns, even on timeout.
-fn resolve_node(target: &str) -> Option<Vec<SocketAddr>> {
+fn resolve_node(target: &str, dials: &DialCancel) -> Option<Vec<SocketAddr>> {
     use std::sync::atomic::AtomicUsize;
     static ACTIVE: AtomicUsize = AtomicUsize::new(0);
     struct Permit;
@@ -711,7 +841,18 @@ fn resolve_node(target: &str) -> Option<Vec<SocketAddr>> {
             let _ = tx.send(resolve_addr(&target));
         })
         .ok()?;
-    rx.recv_timeout(connection_attempt_remaining()?).ok()?
+    let resolved = dials.wait_for(connection_attempt_remaining()?, || match rx.try_recv() {
+        Ok(resolved) => Some(Ok(resolved)),
+        Err(std::sync::mpsc::TryRecvError::Empty) => None,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Ok(None)),
+    });
+    match resolved {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            set_dial_error(&error);
+            None
+        }
+    }
 }
 
 unsafe extern "C" fn unix_connect(impl_ptr: *mut c_void, address: *const c_char) -> c_int {
@@ -1048,9 +1189,9 @@ pub(crate) unsafe fn hew_transport_cancel_io(transport: *mut HewTransport) {
     }
     if owns(transport, &TCP_ID) || owns(transport, &UNIX_ID) {
         // SAFETY: both vtables use StreamTransport.
-        unsafe { &*transport.r#impl.cast::<StreamTransport>() }
-            .slots
-            .cancel_all();
+        let stream = unsafe { &*transport.r#impl.cast::<StreamTransport>() };
+        stream.dials.cancel();
+        stream.slots.cancel_all();
     } else {
         #[cfg(feature = "quic")]
         if let Some(driver) = mesh_driver() {

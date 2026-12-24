@@ -73,6 +73,20 @@ pub struct HewManagedStorageVisitor {
     /// edges. Called after the outer backing admits descent, then again at
     /// the end of a successful traversal. A replay can skip the slots.
     pub leaf_edges: Option<unsafe extern "C" fn(*mut c_void, *const c_void, bool) -> i32>,
+    /// The runtime's list of admitted containers this walk has yet to enter, or
+    /// null where everything below a slot must be visited before the call ends.
+    pub pending: *mut c_void,
+}
+
+impl HewManagedStorageVisitor {
+    /// The same walk, finishing everything below a slot before it returns.
+    #[must_use]
+    pub fn complete(&self) -> Self {
+        Self {
+            pending: core::ptr::null_mut(),
+            ..*self
+        }
+    }
 }
 
 /// Traverse a live concrete value slot. Ordinary retain/release/copy walks only
@@ -118,7 +132,8 @@ pub struct HewManagedFrameOperation {
     pub slot: *const c_void,
 }
 
-/// Visit the managed descendants described by one canonical value layout.
+/// Visit the managed descendants described by one canonical value layout. All
+/// of them are visited on return, so a provider may then release what it froze.
 ///
 /// # Safety
 /// The slot must match the live layout, and visitor/context must remain live
@@ -133,9 +148,16 @@ pub unsafe fn visit_value(
     let Some(managed) = (unsafe { layout.managed.as_ref() }) else {
         return UNDESCRIBED;
     };
-    match managed.visit {
-        // SAFETY: the caller supplies the concrete slot and live visitor.
-        Some(visit) => unsafe { visit(slot, visitor) },
-        None => 0,
+    let Some(visit) = managed.visit else {
+        return 0;
+    };
+    // SAFETY: the caller supplies the concrete slot and live visitor.
+    unsafe {
+        if (*visitor).pending.is_null() {
+            visit(slot, visitor)
+        } else {
+            let complete = (*visitor).complete();
+            visit(slot, &raw const complete)
+        }
     }
 }

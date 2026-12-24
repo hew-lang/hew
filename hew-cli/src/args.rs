@@ -484,6 +484,9 @@ pub struct RunArgs {
     /// Build with debug info (no optimization, no stripping).
     #[arg(long, short = 'g')]
     pub debug: bool,
+    /// Optimization level: `0` (default) or `2`.
+    #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "0", value_name = "LEVEL")]
+    pub opt_level: String,
     /// Enable the built-in runtime profiler.
     /// On Unix sets `HEW_PPROF=auto` (per-user unix socket, auto-discovered by `hew observe`).
     /// On other platforms sets `HEW_PPROF=:6060` (TCP listener on port 6060).
@@ -548,6 +551,7 @@ impl RunArgs {
             },
             link: self.linking.options(),
             node_support: self.linking.node_support,
+            opt_level: hew_codegen_rs::OptLevel::from_cli_str(&self.opt_level),
             ..self.common.base_compile_options()
         }
     }
@@ -1063,6 +1067,9 @@ pub struct TestArgs {
     /// Execute on the native runtime or the sandbox VM.
     #[arg(long, value_enum, default_value = "native")]
     pub engine: TestEngine,
+    /// Optimization level of the native engine: `0` (default) or `2`.
+    #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "0", value_name = "LEVEL")]
+    pub opt_level: String,
     /// Per-test timeout (`500ms`, `30s`, `1m`; bare integers mean seconds).
     #[arg(long, default_value = "30", value_name = "DURATION")]
     pub timeout: String,

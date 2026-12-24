@@ -3,12 +3,14 @@
 use std::collections::BTreeSet;
 
 use crate::engine::events::TraceActorKey;
+use crate::engine::map::Sender;
 use crate::engine::session::{Session, Snapshot};
 use crate::engine::system::{Actor, ActorKey, Node};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Actors,
+    Map,
     Waits,
     Events,
     Node,
@@ -16,12 +18,20 @@ pub enum Tab {
     Output,
 }
 
-const TABS: [Tab; 5] = [Tab::Actors, Tab::Waits, Tab::Events, Tab::Node, Tab::Output];
+const TABS: [Tab; 6] = [
+    Tab::Actors,
+    Tab::Map,
+    Tab::Waits,
+    Tab::Events,
+    Tab::Node,
+    Tab::Output,
+];
 
 impl Tab {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Actors => "Actors",
+            Self::Map => "Map",
             Self::Waits => "Waits",
             Self::Events => "Events",
             Self::Node => "Node",
@@ -47,7 +57,8 @@ pub enum RowKey {
     Actor(ActorKey),
     Role(String),
     Event(String, u64),
-    Edge(Option<u64>, Option<u64>, String),
+    Path(Sender, String),
+    Source(Sender),
     Line(usize),
 }
 
@@ -104,8 +115,6 @@ pub struct App {
     pub filter_active: bool,
     /// Show only the events of this actor.
     pub events_of: Option<TraceActorKey>,
-    /// Show message counts by sender, receiver and handler.
-    pub grouped: bool,
     pub help: bool,
     /// The rows of the last frame, in order.
     pub rows: Vec<RowKey>,
@@ -123,7 +132,6 @@ impl App {
             filter: String::new(),
             filter_active: false,
             events_of: None,
-            grouped: false,
             help: false,
             rows: Vec::new(),
         }
@@ -253,7 +261,6 @@ impl App {
         };
         self.events_of = actor.and_then(|actor| self.trace_key(actor));
         if self.events_of.is_some() {
-            self.grouped = false;
             self.open(Tab::Events);
         }
     }

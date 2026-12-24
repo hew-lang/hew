@@ -215,11 +215,10 @@ pub(crate) unsafe fn park_suspended_activation(actor: *mut HewActor, cont: *mut 
     let a = unsafe { &*actor };
 
     if !crate::coro_exec::begin_park(a).is_ok() {
-        // The handle was never stored, so this frame still owns it; dropping
-        // it would leak the coroutine frame.
-        // SAFETY: `cont` is the live, not-yet-parked, not-yet-destroyed frame
-        // this activation produced; no other owner exists (park never stored
-        // it, so no resume/destroy edge can race it).
+        // No turn reaches this: a turn is dispatched only once the previous one
+        // has re-armed the tag to `Empty`. Destroying a suspended compiled frame
+        // aborts, which is right for a second frame on one actor.
+        // SAFETY: `cont` was never stored, so this frame is its only owner.
         unsafe { crate::cont::hew_cont_destroy(cont) };
         return false;
     }

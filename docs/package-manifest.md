@@ -214,7 +214,7 @@ Sources compile with the C driver Hew links with: `clang` when it is on `PATH`,
 otherwise the system `cc`, or the driver `HEW_CC` names. Assembly uses explicit
 `-x assembler` or `-x assembler-with-cpp`; C and C++ use their file extensions.
 Every compile carries the target triple, the
-build's optimization level (`-O0`, or `-O2` for `--release`), `-g` for debug
+build's optimization level (`-O2`, or `-O0` with `-g`), `-g` for debug
 builds, and AddressSanitizer when the runtime is built with it. Flags in
 `cflags`, `cxxflags` and `asflags` use the GNU driver spelling on every platform,
 Windows included.

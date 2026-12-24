@@ -43,7 +43,7 @@ fn emit_ir(target: Option<&str>) -> String {
     std::fs::write(&path, SOURCE).expect("write Hew source");
     let object = dir.path().join("widening.o");
     let mut command = Command::new(hew_binary());
-    command.args(["build", "--emit-obj", "--emit-llvm"]);
+    command.args(["build", "--opt-level", "0", "--emit-obj", "--emit-llvm"]);
     if let Some(target) = target {
         command.args(["--target", target]);
     }

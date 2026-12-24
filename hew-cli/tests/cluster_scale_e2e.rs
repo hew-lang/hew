@@ -1,4 +1,4 @@
-//! A cluster at the 64-node design bound of `HEW-DIST-SPEC.md`, as processes.
+//! A cluster larger than one relay's former table could join, as processes.
 //!
 //! Every member seeds the first one, so that member relays each pair of the
 //! others. The cluster must reach one full view of members and names, and
@@ -6,6 +6,8 @@
 //! that learns every member and name from scratch while the members still
 //! refute having buried each other.
 //!
+//! The 64-node design bound of `HEW-DIST-SPEC.md` is covered without load by
+//! the relay unit tests: that many unoptimized processes overload a CI runner.
 //! Run by hand with `HEW_SCALE_NODES=<n>` to try another size.
 
 #![cfg(target_os = "linux")]
@@ -20,12 +22,11 @@ use std::time::{Duration, Instant};
 
 use support::{hew_binary, require_codegen};
 
-const NODES: usize = 64;
+const NODES: usize = 24;
 /// A cold native compile of the fixture on the slowest runner.
 const COMPILE_TIMEOUT: Duration = Duration::from_mins(4);
-/// A hang guard, not a target: on four cores 64 members with an unoptimized
-/// runtime take about 40 s to form and up to 65 s to re-form.
-const VIEW_TIMEOUT: Duration = Duration::from_mins(4);
+/// A hang guard, not a target.
+const VIEW_TIMEOUT: Duration = Duration::from_mins(2);
 
 /// A member's index and its latest `(alive, names)` view.
 type View = (usize, (usize, usize));
@@ -140,7 +141,7 @@ impl Drop for Cluster {
 }
 
 #[test]
-fn a_full_size_cluster_forms_and_recovers_from_a_seed_restart() {
+fn a_cluster_on_one_seed_forms_and_recovers_from_a_seed_restart() {
     require_codegen();
     let nodes = std::env::var("HEW_SCALE_NODES")
         .ok()

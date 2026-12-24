@@ -3,7 +3,7 @@
 
 mod support;
 
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
 
@@ -115,14 +115,17 @@ impl Project {
         for message in messages {
             writeln!(input, "{message}").unwrap();
         }
-        drop(input);
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "{:?}", output.status);
-        String::from_utf8(output.stdout)
-            .unwrap()
+        // Closing the input cancels the calls still in progress.
+        let expected = messages.iter().filter(|m| m.get("id").is_some()).count();
+        let replies = BufReader::new(child.stdout.take().unwrap())
             .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
+            .take(expected)
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        drop(input);
+        let status = child.wait().unwrap();
+        assert!(status.success(), "{status:?}");
+        replies
     }
 }
 

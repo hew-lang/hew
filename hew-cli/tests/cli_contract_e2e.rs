@@ -303,6 +303,8 @@ fn a_missing_source_file_is_a_usage_mistake() {
         &["debug"],
         &["fix"],
         &["machine", "list"],
+        &["machine", "diagram"],
+        &["eval", "-f"],
         &["query", "cow"],
         &["tool", "expand"],
         &["wire", "check", "--against", "missing.hew"],
@@ -433,4 +435,59 @@ fn doctor_exits_5_when_building_cannot_work() {
         describe_output(&output)
     );
     assert_eq!(json(&output.stdout)["ok"], false);
+}
+
+#[test]
+fn a_package_no_workspace_lists_stands_alone() {
+    let fixture = Fixture::workspace();
+    fixture.write(
+        "ws/demo/hew.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    fixture.write("ws/demo/main.hew", "fn main() {}\n");
+    fixture.write("ws/util/target/debug/util", "");
+    fixture.succeed("ws/demo", &["check", "-p", "demo"]);
+    fixture.succeed("ws/demo", &["clean", "--workspace"]);
+    assert!(fixture.path("ws/util/target/debug/util").exists());
+    let context = json(fixture.succeed("ws/demo", &["agent", "context"]).as_bytes());
+    assert_eq!(context["workspace"], false, "{context}");
+    assert_eq!(context["packages"][0]["name"], "demo", "{context}");
+}
+
+#[test]
+fn a_library_member_is_built_when_a_file_is_asked_for() {
+    let fixture = Fixture::workspace();
+    fixture.succeed("ws", &["build", "-p", "acme.util", "--emit-obj"]);
+    let built = fixture.path("ws/util/target/debug");
+    assert!(built.exists(), "no object below {}", built.display());
+}
+
+#[test]
+fn tests_below_a_workspace_root_have_their_dependencies() {
+    let fixture = Fixture::workspace();
+    fixture.write(
+        "ws/app/app_test.hew",
+        "import acme.util;\n\n#[test]\nfn doubles() {\n    assert(util.twice(2) == 4);\n}\n",
+    );
+    fixture.succeed("ws", &["test"]);
+    let output = fixture.run("ws", &["test", "--rerun-failed", "-p", "app"]);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        describe_output(&output)
+    );
+}
+
+#[test]
+fn a_dependency_path_is_taken_from_the_current_directory() {
+    let fixture = Fixture::workspace();
+    fixture.write(
+        "ws/demo/hew.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    fixture.write("ws/demo/src/empty.txt", "");
+    fixture.succeed("ws/demo/src", &["add", "acme.util", "--path", "../../util"]);
+    let manifest = std::fs::read_to_string(fixture.path("ws/demo/hew.toml")).unwrap();
+    assert!(manifest.contains("\"../util\""), "{manifest}");
 }

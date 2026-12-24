@@ -25,26 +25,12 @@ pub fn cmd_context() -> Result<(), Failure> {
 }
 
 fn snapshot(directory: &Path) -> Result<Value, Failure> {
-    let root = hew_pkg::workspace::find_root(directory);
-    let packages = match &root {
-        Some(root) => {
-            hew_pkg::workspace::load(root)
-                .map_err(|error| Failure::new(Kind::Manifest, error))?
-                .members
-        }
-        None => match hew_pkg::project::find_package_root(directory) {
-            Some(package) => {
-                hew_pkg::workspace::Workspace::single(&package)
-                    .map_err(|error| Failure::new(Kind::Manifest, error))?
-                    .members
-            }
-            None => Vec::new(),
-        },
-    };
-    let top = root
-        .clone()
-        .or_else(|| packages.first().map(|package| package.dir.clone()))
-        .unwrap_or_else(|| directory.to_path_buf());
+    let workspace = crate::members::around(directory)?;
+    let top = workspace
+        .as_ref()
+        .map_or_else(|| directory.to_path_buf(), |found| found.root.clone());
+    let is_workspace = hew_pkg::workspace::find_root(&top).as_ref() == Some(&top);
+    let packages = workspace.map(|found| found.members).unwrap_or_default();
     let packages: Vec<Value> = packages
         .iter()
         .map(|package| package_json(&package.dir, &package.manifest))
@@ -60,7 +46,7 @@ fn snapshot(directory: &Path) -> Result<Value, Failure> {
         },
         "directory": directory,
         "root": top,
-        "workspace": root.is_some(),
+        "workspace": is_workspace,
         "packages": packages,
         // Loose files belong to no package, so list them only outside one.
         "files": if packages.is_empty() { files(directory, directory) } else { Vec::new() },

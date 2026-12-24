@@ -242,6 +242,14 @@ impl Session {
             &dashmap::DashMap::new(),
             std::slice::from_ref(&self.root),
         );
+        // Installed packages are copies that the next install replaces.
+        files.retain(|file| {
+            !file
+                .strip_prefix(&self.root)
+                .unwrap_or(file)
+                .components()
+                .any(|component| component.as_os_str() == ".hew")
+        });
         files.sort();
         files.dedup();
         files

@@ -374,7 +374,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   as in `error[E_USAGE]: ...`, instead of `Error: ...`. With `--format json`
   or `HEW_FORMAT=json` it is one `hew.error/1` object on stdout, or an entry
   in the array of diagnostics for the commands that print one. Match the code
-  rather than the text.
+  rather than the text. A flag that does not parse keeps its `error: ...` line
+  in text output.
 - Replace `hew check --explain-cow FILE` with `hew query cow FILE`, and
   `--project-dir DIR` with `hew -C DIR`.
 - `hew explain --format json` without a topic has the kind `index` instead of

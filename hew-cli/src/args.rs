@@ -1138,7 +1138,7 @@ pub struct TestArgs {
     #[arg(long, value_name = "DIR")]
     pub trace: Option<PathBuf>,
     /// Rerun the failures recorded by the previous `hew test` invocation.
-    #[arg(long, conflicts_with = "paths")]
+    #[arg(long, conflicts_with_all = ["paths", "package", "workspace"])]
     pub rerun_failed: bool,
     /// Rerun tests in changed source files until interrupted.
     #[arg(long, conflicts_with = "rerun_failed")]

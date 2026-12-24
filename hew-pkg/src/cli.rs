@@ -751,6 +751,41 @@ fn ensure_gitignore_entry(dir: &Path, entry: &str) {
     }
 }
 
+/// `path`, which the user gave from the current directory, as seen from the
+/// package at `root` above it.
+fn from_package_root(root: &Path, path: &Path) -> PathBuf {
+    let below = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| cwd.strip_prefix(root).map(Path::to_path_buf).ok())
+        .unwrap_or_default();
+    if path.is_absolute() || below.as_os_str().is_empty() {
+        return path.to_path_buf();
+    }
+    relative_from(&below, path)
+}
+
+/// `path` relative to the directory that `below` is relative to, without a
+/// `..` that only leaves `below` again.
+fn relative_from(below: &Path, path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut joined = below.to_path_buf();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(joined.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                joined.pop();
+            }
+            component => joined.push(component),
+        }
+    }
+    if joined.as_os_str().is_empty() {
+        joined.push(".");
+    }
+    joined
+}
+
 fn cmd_add(
     pkg: &str,
     version: &str,
@@ -768,6 +803,7 @@ fn cmd_add(
     // Local-path dependencies never contact a registry: the target's own
     // hew.toml is the only source of truth for its package name.
     if let Some(path) = dependency_path {
+        let path = &from_package_root(&cwd, path);
         let resolved = cwd.join(path);
         let dependency_manifest = resolved.join("hew.toml");
         match manifest::parse_manifest(&dependency_manifest) {
@@ -852,7 +888,11 @@ fn cmd_install(
             failure::exit(Kind::Manifest, error);
         });
     let mode = InstallMode {
-        locked,
+        lock: if locked {
+            LockUse::Exact
+        } else {
+            LockUse::Resolve
+        },
         offline,
         write_lock: true,
         progress: Progress::Stdout,
@@ -869,11 +909,22 @@ fn cmd_install(
     }
 }
 
+/// What an install does with `hew.lock`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockUse {
+    /// Resolve the manifest and rewrite the lock if that changes it.
+    Resolve,
+    /// Follow an up-to-date lock, adding only the pin of a native prebuilt
+    /// for a target it has none for yet.
+    Follow,
+    /// Follow an up-to-date lock and leave it as it is.
+    Exact,
+}
+
 /// How [`install_dependencies`] resolves and what it writes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct InstallMode {
-    /// Require and follow an up-to-date `hew.lock`.
-    pub locked: bool,
+    pub lock: LockUse,
     /// Resolve exclusively from the local package cache.
     pub offline: bool,
     /// Write `hew.lock` and add `.hew/` to `.gitignore`. Publish installs
@@ -958,18 +1009,20 @@ pub fn ensure_installed(
     let state = root.join(".hew");
     std::fs::create_dir_all(&state).map_err(|error| cannot("create", &state, &error))?;
     let lock_path = state.join("install.lock");
-    let lock = std::fs::OpenOptions::new()
+    let guard = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(&lock_path)
         .map_err(|error| cannot("open", &lock_path, &error))?;
-    lock.lock()
+    guard
+        .lock()
         .map_err(|error| cannot("lock", &lock_path, &error))?;
-    let locked = match installed_state(root, &m, &sources) {
+    let lock = match installed_state(root, &m, &sources) {
         InstalledState::Complete => return Ok(()),
-        InstalledState::Missing => true,
-        InstalledState::Unlocked => policy.locked,
+        _ if policy.locked => LockUse::Exact,
+        InstalledState::Missing => LockUse::Follow,
+        InstalledState::Unlocked => LockUse::Resolve,
     };
     let registry = registry::Registry::with_root(config::registry_path(&cfg));
     install_dependencies(
@@ -978,7 +1031,7 @@ pub fn ensure_installed(
         &registry,
         &sources,
         InstallMode {
-            locked,
+            lock,
             offline: policy.offline,
             write_lock: true,
             progress: Progress::Stderr,
@@ -1211,13 +1264,14 @@ pub(crate) fn install_dependencies(
     native_target: Option<&str>,
 ) -> Result<BTreeMap<PathBuf, PathBuf>, Failure> {
     manifest::check_compiler_range(&m.package)?;
+    let follows_lock = mode.lock != LockUse::Resolve;
     let lock_path = root.join(crate::project::LOCK_FILE);
     // Native pins carry forward only where this install selects prebuilts.
     let previous_lockfile = native_target
         .and_then(|_| lockfile::read_lockfile(&lock_path).ok())
         .filter(|lockfile| lockfile::validate_lockfile(lockfile).is_ok());
 
-    let (locked_lockfile, pinned_locked_registry) = if mode.locked {
+    let (locked_lockfile, pinned_locked_registry) = if follows_lock {
         let lf = lockfile::read_lockfile(&lock_path).map_err(|error| match error {
             lockfile::LockError::Missing => {
                 "--locked requires an hew.lock file, but none was found".to_string()
@@ -1316,7 +1370,7 @@ pub(crate) fn install_dependencies(
                 if mode.offline || locked_lockfile.is_some() =>
             {
                 use std::fmt::Write as _;
-                let mut message = if mode.locked {
+                let mut message = if follows_lock {
                     "locked graph could not resolve:".to_string()
                 } else {
                     "offline cache could not resolve:".to_string()
@@ -1492,9 +1546,10 @@ pub(crate) fn install_dependencies(
                     .as_ref()
                     .map(crate::native_prebuilt::PrebuiltArtifact::lock_pin);
                 let previous = native.iter().find(|pin| pin.identity == identity);
-                if mode.locked && previous != selected.as_ref() {
+                let addition = previous.is_none() && mode.lock == LockUse::Follow;
+                if follows_lock && previous != selected.as_ref() && !addition {
                     return Err(
-                        "native artifact does not match hew.lock; run without --locked to update it"
+                        "native artifact does not match hew.lock; run `hew pkg install` to update it"
                             .to_string()
                             .into(),
                     );
@@ -1546,7 +1601,12 @@ pub(crate) fn install_dependencies(
             .line(&format!("  {} {name}@{version}", materialization.verb()));
     }
 
-    if locked_lockfile.is_some() {
+    if let Some(mut lock) = locked_lockfile {
+        if mode.lock == LockUse::Follow && add_native_pins(&mut lock, &lock_packages) {
+            lockfile::write_lockfile(&lock_path, &lock).map_err(|error| {
+                Failure::new(Kind::File, format!("cannot write hew.lock: {error}"))
+            })?;
+        }
         mode.progress.line("Used locked dependency graph");
     } else if mode.write_lock {
         // Skip the write when the resolved graph didn't change, so an
@@ -1570,6 +1630,22 @@ pub(crate) fn install_dependencies(
         }
     }
     Ok(local_sources)
+}
+
+/// Copy the native pins of `installed` into `lock` and say whether that
+/// changed it.
+fn add_native_pins(lock: &mut lockfile::LockFile, installed: &[lockfile::LockedPackage]) -> bool {
+    let mut changed = false;
+    for entry in &mut lock.packages {
+        let Some(package) = installed.iter().find(|package| package.name == entry.name) else {
+            continue;
+        };
+        if entry.native != package.native {
+            entry.native.clone_from(&package.native);
+            changed = true;
+        }
+    }
+    changed
 }
 
 #[derive(Debug)]
@@ -2294,7 +2370,7 @@ fn cmd_publish(
     let cfg = load_config_or_exit();
     let sources = registry_sources_or_exit(&cfg, registry_name).with_workspace(&workspace);
     let install = InstallMode {
-        locked: false,
+        lock: LockUse::Resolve,
         offline: flags.local,
         write_lock: false,
         progress: Progress::Stdout,
@@ -2307,7 +2383,7 @@ fn cmd_publish(
         install,
         check_generation,
     )
-    .unwrap_or_else(|error| failure::exit(Kind::Command, error));
+    .unwrap_or_else(|error| error.exit());
 
     if flags.local {
         publish_local_packages(registry, &packages, flags.dry_run).unwrap_or_else(|e| fail(&e));
@@ -2388,7 +2464,7 @@ fn pack_publish_members(
     sources: &resolver::RegistrySources,
     install: InstallMode,
     check_generation: &impl Fn(&Path) -> Result<(), String>,
-) -> Result<Vec<publish::PackedPackage>, String> {
+) -> Result<Vec<publish::PackedPackage>, Failure> {
     let mut packages: Vec<publish::PackedPackage> = Vec::new();
     // Selected dependencies have already been packed in topological order.
     // A single-member publish also checks unselected siblings with the same packer.
@@ -2402,7 +2478,10 @@ fn pack_publish_members(
             install,
             None,
         )
-        .map_err(|error| format!("{}: {error}", member.name()))?;
+        .map_err(|mut error| {
+            error.message = format!("{}: {}", member.name(), error.message);
+            error
+        })?;
         let package = publish::check_and_pack_with_dependencies(
             &member.dir,
             member.manifest.clone(),
@@ -2435,7 +2514,7 @@ fn pack_publish_members(
                 Ok(())
             },
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| Failure::new(Kind::Command, error))?;
         packages.push(package);
     }
     Ok(packages)
@@ -3250,7 +3329,7 @@ fn cmd_login() {
                 }
             }
             Err(e) => {
-                failure::exit(Kind::Command, e);
+                failure::exit(Kind::from(&e), e);
             }
         }
     }
@@ -3913,6 +3992,22 @@ fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_dependency_path_is_rewritten_for_the_manifest() {
+        for (below, path, expected) in [
+            ("src", "../../util", "../util"),
+            ("src/deep", "../vendor/util", "src/vendor/util"),
+            ("src", "./util", "src/util"),
+            ("src", "../../../far", "../../far"),
+        ] {
+            assert_eq!(
+                super::relative_from(std::path::Path::new(below), std::path::Path::new(path)),
+                std::path::Path::new(expected),
+                "{path} from {below}"
+            );
+        }
+    }
+
     use super::*;
     use crate::publish::publish_local_package;
 

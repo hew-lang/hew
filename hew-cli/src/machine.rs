@@ -35,6 +35,8 @@ pub fn cmd_machine(args: &crate::args::MachineCommand) {
 }
 
 fn read_source(path: &str) -> String {
+    crate::package::require(std::path::Path::new(path))
+        .unwrap_or_else(|error| crate::failure::exit_with(&error));
     match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {

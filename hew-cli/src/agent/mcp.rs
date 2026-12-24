@@ -44,6 +44,8 @@ const CACHE_MS: u64 = 3_600_000;
 #[cfg(unix)]
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
+const POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
 const INSTRUCTIONS: &str = "\
 Tools that build, check, run and test Hew programs, and explain the language. \
 Start with `agent_context` for the project, `check` after an edit, and \
@@ -93,8 +95,16 @@ struct Server {
     tools: Vec<Tool>,
     shared: Vec<SharedFlags>,
     /// Commands in progress, by the request that started them.
-    running: Mutex<HashMap<String, Arc<Mutex<Child>>>>,
+    running: Mutex<HashMap<String, Arc<Mutex<Call>>>>,
     output: Mutex<std::io::Stdout>,
+}
+
+/// A tool call, known from the moment its request arrives so that a
+/// cancellation reaches it before its command has started.
+#[derive(Default)]
+struct Call {
+    cancelled: bool,
+    child: Option<Child>,
 }
 
 impl Server {
@@ -134,7 +144,17 @@ impl Server {
                 return None;
             }
             let server = Arc::clone(self);
-            return Some(std::thread::spawn(move || server.call(&id, &params)));
+            let call = Arc::new(Mutex::new(Call::default()));
+            let key = id.to_string();
+            lock(&self.running).insert(key.clone(), Arc::clone(&call));
+            return Some(std::thread::spawn(move || {
+                let answer = server.call(&id, &params, &call);
+                lock(&server.running).remove(&key);
+                // A cancelled request gets no response.
+                if !lock(&call).cancelled {
+                    server.send(&answer);
+                }
+            }));
         }
         self.send(&self.answer(&id, method, &params));
         None
@@ -173,113 +193,45 @@ impl Server {
         }
     }
 
-    fn call(&self, id: &Value, params: &Value) {
+    fn call(&self, id: &Value, params: &Value, call: &Mutex<Call>) -> Value {
         let name = params
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or_default();
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
-            self.send(&failure(
-                id,
-                INVALID_PARAMS,
-                &format!("no tool `{name}`"),
-                None,
-            ));
-            return;
+            return failure(id, INVALID_PARAMS, &format!("no tool `{name}`"), None);
         };
         let empty = Map::new();
         let arguments = params
             .get("arguments")
             .and_then(Value::as_object)
             .unwrap_or(&empty);
-        let result = match tool.command_line(arguments) {
-            Ok(line) => self.run(id, &line),
-            Err(error) => Some((error, true)),
-        };
-        // A cancelled request gets no response.
-        if let Some((text, failed)) = result {
-            self.send(&success(
-                id,
-                &json!({
-                    "resultType": "complete",
-                    "content": [{ "type": "text", "text": text }],
-                    "isError": failed,
-                }),
-            ));
-        }
-    }
-
-    /// Run `hew` and return what it printed and whether it failed, or `None`
-    /// when the client cancelled it.
-    fn run(&self, id: &Value, line: &[OsString]) -> Option<(String, bool)> {
-        let spawned = std::env::current_exe().and_then(|hew| {
-            Process::new(hew)
-                .args(line)
-                .env("HEW_FORMAT", "json")
-                .env("NO_COLOR", "1")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-        });
-        let mut child = match spawned {
-            Ok(child) => child,
-            Err(error) => return Some((format!("cannot start hew: {error}"), true)),
-        };
-        let mut stdout = child.stdout.take().expect("stdout is piped");
-        let mut stderr = child.stderr.take().expect("stderr is piped");
-        let key = id.to_string();
-        let child = Arc::new(Mutex::new(child));
-        lock(&self.running).insert(key.clone(), Arc::clone(&child));
-
-        let errors = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = stderr.read_to_end(&mut bytes);
-            bytes
-        });
-        let mut output = Vec::new();
-        let _ = stdout.read_to_end(&mut output);
-        let errors = errors.join().unwrap_or_default();
-        let cancelled = lock(&self.running).remove(&key).is_none();
-        let status = lock(&child).wait();
-        if cancelled {
-            return None;
-        }
-
-        let mut text = String::from_utf8_lossy(&output).into_owned();
-        let errors = String::from_utf8_lossy(&errors);
-        if !errors.trim().is_empty() {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(errors.trim_end());
-        }
-        let failed = match status {
-            Ok(status) if status.success() => false,
-            Ok(status) => {
-                let _ = write!(text, "\n({status})");
-                true
-            }
-            Err(error) => {
-                let _ = write!(text, "\n(cannot read the exit status: {error})");
-                true
-            }
-        };
-        Some((text, failed))
+        let (text, failed) = tool
+            .command_line(arguments)
+            .and_then(|line| run(call, &line))
+            .unwrap_or_else(|error| (error, true));
+        success(
+            id,
+            &json!({
+                "resultType": "complete",
+                "content": [{ "type": "text", "text": text }],
+                "isError": failed,
+            }),
+        )
     }
 
     fn stop(&self, request: &str) {
         let running = lock(&self.running).remove(request);
-        if let Some(child) = running {
-            std::thread::spawn(move || end(&child));
+        if let Some(call) = running {
+            std::thread::spawn(move || end(&call));
         }
     }
 
     fn stop_all(&self) {
         let running: Vec<_> = lock(&self.running).drain().collect();
         std::thread::scope(|scope| {
-            for (_, child) in &running {
-                scope.spawn(|| end(child));
+            for (_, call) in &running {
+                scope.spawn(|| end(call));
             }
         });
     }
@@ -292,24 +244,109 @@ impl Server {
     }
 }
 
-/// Ask a command to stop, which `hew run` passes on to the program, and end it
-/// if it has not after a moment.
-fn end(child: &Mutex<Child>) {
+/// Run `hew` and return what it printed and whether it failed.
+fn run(call: &Mutex<Call>, line: &[OsString]) -> Result<(String, bool), String> {
+    let (mut stdout, mut stderr) = {
+        let mut call = lock(call);
+        if call.cancelled {
+            return Err("cancelled".to_string());
+        }
+        let mut child = std::env::current_exe()
+            .and_then(|hew| {
+                Process::new(hew)
+                    .args(line)
+                    .env("HEW_FORMAT", "json")
+                    .env("NO_COLOR", "1")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+            })
+            .map_err(|error| format!("cannot start hew: {error}"))?;
+        let pipes = (
+            child.stdout.take().expect("stdout is piped"),
+            child.stderr.take().expect("stderr is piped"),
+        );
+        call.child = Some(child);
+        pipes
+    };
+    let errors = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let mut output = Vec::new();
+    let _ = stdout.read_to_end(&mut output);
+    let errors = errors.join().unwrap_or_default();
+    // A command can close its output and run on, so leave the lock free for a
+    // cancellation while waiting.
+    let status = loop {
+        match poll(&mut lock(call)) {
+            Ok(None) => std::thread::sleep(POLL),
+            Ok(Some(status)) => break Ok(status),
+            Err(error) => break Err(error),
+        }
+    };
+
+    let mut text = String::from_utf8_lossy(&output).into_owned();
+    let errors = String::from_utf8_lossy(&errors);
+    if !errors.trim().is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(errors.trim_end());
+    }
+    let failed = match status {
+        Ok(status) if status.success() => false,
+        Ok(status) => {
+            let _ = write!(text, "\n({status})");
+            true
+        }
+        Err(error) => {
+            let _ = write!(text, "\n(cannot read the exit status: {error})");
+            true
+        }
+    };
+    Ok((text, failed))
+}
+
+fn poll(call: &mut Call) -> std::io::Result<Option<std::process::ExitStatus>> {
+    call.child
+        .as_mut()
+        .expect("the command has started")
+        .try_wait()
+}
+
+/// Cancel a call. Its command is asked to stop, which `hew run` passes on to
+/// the program, and is ended if it has not after a moment.
+fn end(call: &Mutex<Call>) {
+    let mut held = lock(call);
+    held.cancelled = true;
+    if held.child.is_none() {
+        return;
+    }
     #[cfg(unix)]
     {
-        let pid = lock(child).id().cast_signed();
-        // SAFETY: `kill` only sends a signal. The child is reaped only while
-        // its lock is held, after its entry left `running`, so the pid is its.
-        unsafe { libc::kill(pid, libc::SIGTERM) };
+        if !matches!(poll(&mut held), Ok(None)) {
+            return;
+        }
+        let pid = held.child.as_ref().map(Child::id).unwrap_or_default();
+        // SAFETY: `kill` only sends a signal. The child was running a moment
+        // ago and only a holder of this lock reaps it, so the pid is its.
+        unsafe { libc::kill(pid.cast_signed(), libc::SIGTERM) };
+        drop(held);
         let deadline = std::time::Instant::now() + STOP_GRACE;
         while std::time::Instant::now() < deadline {
-            if !matches!(lock(child).try_wait(), Ok(None)) {
+            if !matches!(poll(&mut lock(call)), Ok(None)) {
                 return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(POLL);
         }
+        held = lock(call);
     }
-    let _ = lock(child).kill();
+    if let Some(child) = &mut held.child {
+        let _ = child.kill();
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -637,6 +674,17 @@ mod tests {
         );
         let error = line("check", &json!({ "inputs": "a.hew" })).expect_err("unknown argument");
         assert!(error.contains("no argument `inputs`"), "{error}");
+    }
+
+    #[test]
+    fn a_call_cancelled_before_it_starts_runs_nothing() {
+        let call = Mutex::new(Call::default());
+        end(&call);
+        assert_eq!(
+            run(&call, &["version".into()]),
+            Err("cancelled".to_string())
+        );
+        assert!(lock(&call).child.is_none());
     }
 
     #[test]

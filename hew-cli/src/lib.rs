@@ -814,7 +814,7 @@ fn link_program_native(
 fn refuse_native_for_wasm(inputs: &native_link::ProgramInputs) -> Result<(), DiagChannel> {
     inputs
         .refuse_native_for_wasm()
-        .map_err(|error| failure::report_channel(&Failure::new(Kind::Usage, error)))
+        .map_err(|error| failure::report_channel(&Failure::new(Kind::Link, error)))
 }
 
 #[derive(Debug)]
@@ -1337,7 +1337,8 @@ fn build_one(a: &args::BuildArgs) -> i32 {
     cmd_build_run(a)
 }
 
-/// Build each member that is a program and check each that is a library.
+/// Build each member that is a program and check each that is a library,
+/// unless a flag asks for a file from it.
 fn build_members(a: &args::BuildArgs, members: &[PathBuf]) -> i32 {
     if members.len() > 1 && (a.output.is_some() || a.emit_deps.is_some()) {
         return failure::report(&Failure::new(
@@ -1351,7 +1352,12 @@ fn build_members(a: &args::BuildArgs, members: &[PathBuf]) -> i32 {
             members: members::MemberArgs::default(),
             ..a.clone()
         };
-        if is_library(member) {
+        let writes = build.output.is_some()
+            || build.emit_deps.is_some()
+            || build.emit_obj
+            || !build.export_c.is_empty()
+            || !build.export_c_async.is_empty();
+        if is_library(member) && !writes {
             check_one(&build.to_check_args())
         } else {
             build_one(&build)
@@ -1515,7 +1521,7 @@ fn cmd_build_run(a: &args::BuildArgs) -> i32 {
                 match link::finish_debug_output(&output_path, &target, a.split_debug) {
                     Ok(lines) => lines.iter().for_each(|line| eprintln!("   {line}")),
                     Err(error) => {
-                        return failure::report(&Failure::new(Kind::Command, error));
+                        return failure::report(&error);
                     }
                 }
                 compile::print_debugger_source_map();

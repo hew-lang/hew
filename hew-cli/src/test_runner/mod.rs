@@ -192,6 +192,39 @@ fn requested_test_paths(
     (paths, names)
 }
 
+/// Install what the tests at or below `path` need: the dependencies of the
+/// package around it and of every workspace member below it.
+fn prepare_tests(
+    path: &Path,
+    dependencies: hew_pkg::cli::DependencyPolicy,
+) -> Result<(), crate::failure::Failure> {
+    crate::package::prepare(Some(path), Some(dependencies))?;
+    if !path.is_dir() {
+        return Ok(());
+    }
+    let Some(root) = hew_pkg::workspace::find_root(path) else {
+        return Ok(());
+    };
+    let members = match hew_pkg::workspace::load(&root) {
+        Ok(workspace) => workspace.members,
+        // Tests elsewhere in a tree do not depend on a workspace above them.
+        Err(_) if !root.starts_with(path) => return Ok(()),
+        Err(error) => {
+            return Err(crate::failure::Failure::new(
+                crate::failure::Kind::Manifest,
+                error,
+            ))
+        }
+    };
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    for member in members {
+        if member.dir != path && member.dir.starts_with(&path) {
+            crate::package::prepare(Some(&member.dir), Some(dependencies))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn cmd_test(args: &crate::args::TestArgs) {
     cmd_entries(args, None);
 }
@@ -241,10 +274,8 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     }
     let (paths, selected_names) = requested_test_paths(args, format);
     for path in &paths {
-        if let Err(error) = crate::package::prepare(Some(Path::new(path)), Some(args.dependencies))
-        {
-            crate::failure::exit_with(&error);
-        }
+        prepare_tests(Path::new(path), args.dependencies)
+            .unwrap_or_else(|error| crate::failure::exit_with(&error));
     }
 
     let doc_sources = args.doc.then(|| {

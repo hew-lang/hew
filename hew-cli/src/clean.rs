@@ -130,7 +130,7 @@ fn build_outputs(root: &Path) -> Vec<PathBuf> {
     }
     let mut found = vec![target.join("hew-debug")];
     let name = hew_pkg::manifest::parse_manifest(&root.join("hew.toml"))
-        .map(|manifest| manifest.package.name)
+        .map(|manifest| manifest.package.binary_name().to_string())
         .unwrap_or_default();
     if name.is_empty() {
         return found;
@@ -211,7 +211,7 @@ mod tests {
         write("Cargo.toml", "");
         write(
             "hew.toml",
-            "[package]\nname = \"deps\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+            "[package]\nname = \"acme.deps\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
         );
         write("target/debug/deps/library.rlib", "");
         write("target/debug/deps.o", "");

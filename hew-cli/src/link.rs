@@ -797,17 +797,20 @@ pub(crate) fn finish_debug_output(
     binary: &Path,
     target: &TargetSpec,
     split: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, Failure> {
     let layout = target.native_link_plan().debug_layout;
     if split && layout != DebugInfoLayout::ElfDwarf {
-        return Err(format!(
-            "--split-debug applies to ELF targets; {} keeps its debug info in a {}",
-            target.normalized_triple(),
-            match layout {
-                DebugInfoLayout::DarwinDsym => ".dSYM beside the binary already",
-                DebugInfoLayout::WindowsPdb => ".pdb beside the executable already",
-                _ => "form no debugger reads",
-            }
+        return Err(Failure::new(
+            Kind::Usage,
+            format!(
+                "--split-debug applies to ELF targets; {} keeps its debug info in a {}",
+                target.normalized_triple(),
+                match layout {
+                    DebugInfoLayout::DarwinDsym => ".dSYM beside the binary already",
+                    DebugInfoLayout::WindowsPdb => ".pdb beside the executable already",
+                    _ => "form no debugger reads",
+                }
+            ),
         ));
     }
     match layout {
@@ -861,23 +864,33 @@ pub(crate) fn finish_debug_output(
 /// `--strip-debug` removes the DWARF from the binary while keeping its symbol
 /// table (in-process backtraces still name functions) and adds a
 /// `.gnu_debuglink` with the debug file's CRC beside the existing build-id.
-fn split_elf_debug_info(binary: &Path) -> Result<PathBuf, String> {
+fn split_elf_debug_info(binary: &Path) -> Result<PathBuf, Failure> {
     let objcopy = ["llvm-objcopy", "objcopy"]
         .into_iter()
         .find(|tool| has_tool(tool))
-        .ok_or("--split-debug needs llvm-objcopy or objcopy on PATH")?;
+        .ok_or_else(|| {
+            Failure::new(
+                Kind::Toolchain,
+                "--split-debug needs llvm-objcopy or objcopy on PATH",
+            )
+        })?;
     let debug_file = PathBuf::from(format!("{}.debug", binary.display()));
-    let run = |args: &[&std::ffi::OsStr]| -> Result<(), String> {
+    let run = |args: &[&std::ffi::OsStr]| -> Result<(), Failure> {
         let output = std::process::Command::new(objcopy)
             .args(args)
             .output()
-            .map_err(|error| format!("cannot run {objcopy}: {error}"))?;
+            .map_err(|error| {
+                Failure::new(Kind::Toolchain, format!("cannot run {objcopy}: {error}"))
+            })?;
         if output.status.success() {
             Ok(())
         } else {
-            Err(format!(
-                "{objcopy} failed while splitting debug info: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
+            Err(Failure::new(
+                Kind::Toolchain,
+                format!(
+                    "{objcopy} failed while splitting debug info: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
             ))
         }
     };
@@ -2741,7 +2754,7 @@ mod tests {
         for triple in ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"] {
             let target = TargetSpec::from_requested(Some(triple)).expect("target");
             let error = finish_debug_output(binary, &target, true).unwrap_err();
-            assert!(error.contains("--split-debug"), "{triple}: {error}");
+            assert_eq!(error.kind, Kind::Usage, "{triple}: {error}");
         }
     }
 

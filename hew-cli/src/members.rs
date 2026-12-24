@@ -74,16 +74,27 @@ pub(crate) fn enclosing() -> Result<Workspace, Failure> {
             format!("cannot read the current directory: {error}"),
         )
     })?;
-    if let Some(root) = workspace::find_root(&cwd) {
-        return workspace::load(&root).map_err(|error| broken(&error));
-    }
-    match hew_pkg::project::find_package_root(&cwd) {
-        Some(package) => Workspace::single(&package).map_err(|error| broken(&error)),
-        None => Err(Failure::new(
+    around(&cwd)?.ok_or_else(|| {
+        Failure::new(
             Kind::NoManifest,
             format!("no hew.toml in {} or any parent directory", cwd.display()),
-        )),
-    }
+        )
+    })
+}
+
+/// The workspace around `directory`, or `None` outside any package. A package
+/// that an enclosing workspace does not list is a workspace of its own.
+pub(crate) fn around(directory: &Path) -> Result<Option<Workspace>, Failure> {
+    let Some(package) = hew_pkg::project::find_package_root(directory) else {
+        return Ok(None);
+    };
+    let workspace = if workspace::find_root(directory).as_ref() == Some(&package) {
+        workspace::load(&package)
+    } else {
+        workspace::find_enclosing(&package)
+            .and_then(|found| found.map_or_else(|| Workspace::single(&package), Ok))
+    };
+    workspace.map(Some).map_err(|error| broken(&error))
 }
 
 fn broken(error: &WorkspaceError) -> Failure {

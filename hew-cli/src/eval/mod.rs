@@ -160,11 +160,17 @@ fn validate_eval_request(request: &EvalRequest, json: bool, target: Option<&str>
     }
 
     if let Some(target) = target.filter(|_| request.is_repl()) {
-        eprintln!(
-            "interactive REPL is not supported for --target {target}. \
-             Provide an inline expression or use -f <file>.",
+        crate::failure::exit(
+            crate::failure::Kind::Usage,
+            format!(
+                "interactive REPL is not supported for --target {target}. \
+                 Provide an inline expression or use -f <file>."
+            ),
         );
-        std::process::exit(1);
+    }
+    if let EvalRequest::File(path) = request {
+        crate::package::require(std::path::Path::new(path))
+            .unwrap_or_else(|error| crate::failure::exit_with(&error));
     }
 }
 

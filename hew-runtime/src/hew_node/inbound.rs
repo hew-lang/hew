@@ -42,6 +42,7 @@ enum TestGateMode {
 struct TestGateState {
     mode: TestGateMode,
     entered: bool,
+    entries: usize,
 }
 
 #[cfg(test)]
@@ -62,6 +63,7 @@ impl TestGate {
                 TestGateMode::Notify
             },
             entered: false,
+            entries: 0,
         };
         self.cond.notify_all();
     }
@@ -72,6 +74,7 @@ impl TestGate {
             return;
         }
         state.entered = true;
+        state.entries += 1;
         self.cond.notify_all();
         while matches!(state.mode, TestGateMode::Blocked) {
             state = self.cond.wait_or_recover(state);
@@ -114,6 +117,15 @@ impl TestGate {
         state.entered
     }
 
+    /// Block until `count` threads have hit the armed gate; the test
+    /// runner's timeout is the hang guard.
+    pub(super) fn wait_for_entries(&self, count: usize) {
+        let mut state = self.state.lock_or_recover();
+        while state.entries < count {
+            state = self.cond.wait_or_recover(state);
+        }
+    }
+
     pub(super) fn reset(&self) {
         let mut state = self.state.lock_or_recover();
         *state = TestGateState::default();
@@ -130,6 +142,14 @@ pub(super) static NODE_STOP_BEFORE_CONNMGR_FREE_HOOK: std::sync::LazyLock<TestGa
 /// Parks a caller's dial after its transport connect, before admission.
 #[cfg(test)]
 pub(super) static NODE_CONNECT_AFTER_DIAL_HOOK: std::sync::LazyLock<TestGate> =
+    std::sync::LazyLock::new(TestGate::default);
+/// Fires once a caller's dial has entered the node's dial gate.
+#[cfg(test)]
+pub(super) static NODE_CONNECT_ENTERED_HOOK: std::sync::LazyLock<TestGate> =
+    std::sync::LazyLock::new(TestGate::default);
+/// Fires when node stop starts waiting for a dial still in flight.
+#[cfg(test)]
+pub(super) static NODE_STOP_DIAL_DRAIN_HOOK: std::sync::LazyLock<TestGate> =
     std::sync::LazyLock::new(TestGate::default);
 /// Fires in `node_inbound_router` AFTER the per-manager counter increment and
 /// BEFORE the spawn-gate re-check. Lets a test wedge a router exactly in the

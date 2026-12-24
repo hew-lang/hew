@@ -1413,14 +1413,15 @@ impl DialGate {
 
     fn wait_for_idle(&self) {
         let mut state = self.state.lock_or_recover();
+        #[cfg(test)]
+        if state.active > 0 {
+            drop(state);
+            self::inbound::NODE_STOP_DIAL_DRAIN_HOOK.hit();
+            state = self.state.lock_or_recover();
+        }
         while state.active > 0 {
             state = self.idle.wait_or_recover(state);
         }
-    }
-
-    #[cfg(test)]
-    fn is_open(&self) -> bool {
-        self.state.lock_or_recover().open
     }
 }
 

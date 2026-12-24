@@ -112,6 +112,8 @@ unsafe fn node_connect_inner(node: *mut HewNode, addr: *const c_char) -> c_int {
         set_last_error("hew_node_connect: node is not started");
         return NodeFailure::NotRunning as c_int;
     };
+    #[cfg(test)]
+    super::inbound::NODE_CONNECT_ENTERED_HOOK.hit();
 
     // SAFETY: addr pointer is non-null and valid by caller contract.
     let target_addr = match unsafe { parse_connect_target(node, addr) } {

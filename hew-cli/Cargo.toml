@@ -138,6 +138,7 @@ subtle = "2"
 sync_wrapper = { version = "1", features = ["futures"] }
 time = { version = "0.3", features = ["large-dates"] }
 tokio = { version = "1", features = ["full"] }
+toml_edit.workspace = true
 tower = { version = "0.5", features = ["retry", "timeout"] }
 tracing = { version = "0.1", features = ["log"] }
 ts-rs = { version = "12", features = ["serde-json-impl"] }

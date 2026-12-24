@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/constant_without_type.hew:1:13: error[E_UNEXPECTED_TOKEN]: expected `:`, found `=`
+ 1 | const LIMIT = 5;
+   |             ^
+  = help: write the type, as in `const LIMIT: i64 = 5;`

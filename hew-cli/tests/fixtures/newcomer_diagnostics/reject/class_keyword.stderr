@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/class_keyword.hew:1:1: error[E_SYNTAX]: Hew has no `class`
+ 1 | class Dog {}
+   | ^^^^^
+  = help: write `type Name { ... }` for data with methods in an `impl`, or `actor Name { ... }` for state that runs on its own

@@ -15,6 +15,14 @@
 - `hew eval script.hew` runs a file of definitions, statements and
   expressions, with each expression's value printed. `hew eval -` reads one
   from standard input. Scripts link a package's `[native]` code.
+- Several packages work together with less setup. `hew add --path DIR` reads
+  the name from the package, `hew add NAME` finds a workspace member, and
+  `hew new` adds the package to the workspace around it. At a workspace root,
+  `hew build` and `hew check` cover every member and `hew run` starts the only
+  program.
+- A package with a local dependency can be published: give the dependency a
+  `version` beside its `path`, and the published package keeps the version.
+- `hew add` and `hew remove` keep the comments and layout of `hew.toml`.
 - `hew tool compile --deterministic` refuses a program whose host operations
   the deterministic scheduler cannot schedule, as `hew run --deterministic`
   does.
@@ -99,6 +107,15 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- A syntax error names the mistake and the Hew spelling, and the rest of the
+  file is still checked: a missing `;` points at the end of its own line, a
+  missing `}` names the line of the `{` it belongs to, and habits from other
+  languages (`struct`, `func`, `elif`, `switch`, `try`, `:=`, `Vec[i64]`,
+  C `for` headers and others) each give one message with its replacement.
+- `hew fix` repairs only errors while a program has errors, so it no longer
+  changes a `var` that code with a mistake in it still reassigns. It writes
+  nothing when its fixes would leave a file that does not parse. `hew check`
+  ends with the `hew fix` command when there are fixes to apply.
 - `hew.lock` holds no absolute paths, so `--locked` works in another checkout
   of packages that depend on each other by path. A copied project no longer
   builds against the dependencies of the original.
@@ -261,6 +278,11 @@ schema` also says what each command writes, contacts and runs.
 - `hew check` and `hew pkg publish` check every module of a package, including
   those its entry does not import. `hew check DIR` checks the modules in a
   directory of the package.
+- `hew add NAME` without `--version` requires `^` and the newest version found,
+  not `*`, and a path in the root `hew.toml` decides which package every
+  dependency of that name uses.
+- `hew test` in a package leaves out the tests of packages nested in it that
+  its workspace does not list.
 - A trait's methods are as visible as the trait. Another module can no longer
   call a private trait's methods, or another package a `package trait`'s
   (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).

@@ -73,7 +73,7 @@ fn package_json(root: &Path, manifest: &HewManifest) -> Result<Value, Failure> {
         "description": manifest.package.description,
         "path": root,
         "entry": entry.as_deref().map(|entry| below(root, entry)),
-        "library": crate::is_library(root),
+        "library": crate::members::has_main(root) == Some(false),
         "dependencies": dependencies(&manifest.dependencies),
         "dev_dependencies": dependencies(&manifest.dev_dependencies),
         "installed": installed,

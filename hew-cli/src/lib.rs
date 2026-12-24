@@ -85,6 +85,7 @@ use args::Cli;
 use failure::{Failure, Kind};
 use hew_codegen_rs::physical::ExecutableOptions;
 use hew_types::error::DiagChannel;
+use members::Scope;
 
 pub(crate) use hew_compile::COMPILER_STACK_SIZE;
 
@@ -1305,14 +1306,19 @@ fn emit_obj_only(
 
 fn cmd_build(a: &args::BuildArgs) {
     if a.watch {
-        watch::rerun_on_change(|| watched(a.input.as_deref(), &a.members), false);
+        watch::rerun_on_change(
+            || watched(a.input.as_deref(), &a.members, Scope::Every),
+            false,
+        );
         return;
     }
     diagnostic_json::set_output_format(a.format);
-    run_with_json_diagnostic_flush(|| match a.members.select(a.input.as_deref()) {
-        Ok(None) => build_one(a),
-        Ok(Some(members)) => build_members(a, &members),
-        Err(failure) => failure::report(&failure),
+    run_with_json_diagnostic_flush(|| {
+        match a.members.select_in(a.input.as_deref(), Scope::Every) {
+            Ok(None) => build_one(a),
+            Ok(Some(members)) => build_members(a, &members),
+            Err(failure) => failure::report(&failure),
+        }
     });
 }
 
@@ -1341,7 +1347,9 @@ fn build_members(a: &args::BuildArgs, members: &[PathBuf]) -> i32 {
             || build.emit_obj
             || !build.export_c.is_empty()
             || !build.export_c_async.is_empty();
-        if is_library(member) && !writes {
+        // A package that does not resolve is left for the build to explain.
+        let library = members::has_main(member) == Some(false);
+        if library && !writes {
             check_one(&build.to_check_args())
         } else {
             build_one(&build)
@@ -1349,23 +1357,10 @@ fn build_members(a: &args::BuildArgs, members: &[PathBuf]) -> i32 {
     })
 }
 
-/// Whether the package at `root` has an entry file without a `main`. A
-/// package that does not resolve is left for the build to explain.
-fn is_library(root: &Path) -> bool {
-    hew_pkg::project::resolve_package(root)
-        .ok()
-        .and_then(|package| std::fs::read_to_string(package.entry_path()).ok())
-        .is_some_and(|source| {
-            !hew_parser::parse(&source).program.items.iter().any(|(item, _)| {
-                matches!(item, hew_parser::ast::Item::Function(function) if function.name.name.as_str() == "main")
-            })
-        })
-}
-
 /// The directories `--watch` follows: the selected members, or the input's
 /// package, each with the local packages it depends on.
-fn watched(input: Option<&Path>, members: &members::MemberArgs) -> Vec<PathBuf> {
-    match members.select(input) {
+fn watched(input: Option<&Path>, members: &members::MemberArgs, scope: Scope) -> Vec<PathBuf> {
+    match members.select_in(input, scope) {
         Ok(Some(members)) => watch::with_local_dependencies(members),
         Ok(None) => watch::roots(input),
         Err(failure) => failure::exit_with(&failure),
@@ -1964,7 +1959,10 @@ fn cmd_run(a: &args::RunArgs) {
         workspace: false,
     };
     if a.watch {
-        watch::rerun_on_change(|| watched(a.input.as_deref(), &selection), true);
+        watch::rerun_on_change(
+            || watched(a.input.as_deref(), &selection, Scope::Program),
+            true,
+        );
         return;
     }
     // `--format=json` governs compile-time diagnostics. On a compile failure the
@@ -2013,7 +2011,7 @@ fn cmd_run(a: &args::RunArgs) {
     // happens before any path reaches the compiler, so a directory is never
     // read as source.
     let resolved = selection
-        .select(a.input.as_deref())
+        .select_in(a.input.as_deref(), Scope::Program)
         .and_then(|member| {
             let member = member.and_then(|members| members.into_iter().next());
             package::resolve(
@@ -2220,7 +2218,10 @@ fn check_manifest(root: &Path) -> Result<(), i32> {
 
 fn cmd_check(a: &args::CheckArgs) {
     if a.watch {
-        watch::rerun_on_change(|| watched(a.input.as_deref(), &a.members), false);
+        watch::rerun_on_change(
+            || watched(a.input.as_deref(), &a.members, Scope::Every),
+            false,
+        );
         return;
     }
     diagnostic_json::set_output_format(a.format);
@@ -2229,10 +2230,12 @@ fn cmd_check(a: &args::CheckArgs) {
     if let Some(input) = a.input.as_deref() {
         diagnostic::set_root_input(input);
     }
-    run_with_json_diagnostic_flush(|| match a.members.select(a.input.as_deref()) {
-        Ok(None) => check_one(a),
-        Ok(Some(members)) => check_members(a, &members),
-        Err(failure) => failure::report(&failure),
+    run_with_json_diagnostic_flush(|| {
+        match a.members.select_in(a.input.as_deref(), Scope::Every) {
+            Ok(None) => check_one(a),
+            Ok(Some(members)) => check_members(a, &members),
+            Err(failure) => failure::report(&failure),
+        }
     });
 }
 
@@ -2532,6 +2535,15 @@ fn check_source(
     if checked.is_ok() {
         measure_compile_phase("frontend", frontend_started.elapsed());
     }
+    let repairable = if json || a.dry_run {
+        0
+    } else {
+        let (diagnostics, inputs) = match &checked {
+            Ok((result, _)) => (&result.diagnostics, &result.inputs),
+            Err(failure) => (&failure.diagnostics, &failure.inputs),
+        };
+        fixes::repairable(source, frontend_options, diagnostics, inputs)
+    };
     let read = match &checked {
         Ok((result, _)) => &result.inputs,
         Err(failure) => &failure.inputs,
@@ -2555,6 +2567,10 @@ fn check_source(
             diagnostic::print_stack_hints(&result.source, &input, &result.stack_hints);
         }
     });
+    if repairable > 0 {
+        let fixes = if repairable == 1 { "fix" } else { "fixes" };
+        eprintln!("help: run `hew fix {input}` to apply {repairable} {fixes}");
+    }
     if exit_code != 0 {
         return (exit_code, read);
     }

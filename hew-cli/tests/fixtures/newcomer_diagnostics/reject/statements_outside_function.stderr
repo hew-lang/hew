@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/statements_outside_function.hew:1:1: error[E_SYNTAX]: expected a declaration such as `fn`, `type` or `actor`, found `let`
+ 1 | let limit = 5;
+   | ^^^
+  = help: a value outside a function is a constant with a type, as in `const LIMIT: i64 = 5;`

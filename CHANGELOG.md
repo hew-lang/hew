@@ -79,6 +79,9 @@
 
 ### Fixed
 
+- A natively built program whose `main` holds an actor through a stream and
+  joins two or more tasks that ask that actor from ordinary functions no
+  longer hangs: each such ask fails with `CrashKind.WaitCycle`, as on WASI.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.

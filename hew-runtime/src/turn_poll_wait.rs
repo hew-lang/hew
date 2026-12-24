@@ -75,6 +75,10 @@ pub(crate) struct WaitSignal {
     woken: InlineCondvar,
     /// The continuation whose wait the wake withdraws first.
     waiter: crate::actor_native::wait_graph::Waiter,
+    /// The task whose ordinary function waits here, if any: the stall census
+    /// counts it as waiting while the signal is parked or blocked.
+    #[cfg(not(target_arch = "wasm32"))]
+    task: Option<crate::actor_native::wait_graph::TaskRoot>,
 }
 
 impl std::fmt::Debug for WaitSignal {
@@ -94,7 +98,20 @@ impl WaitSignal {
             state: InlineMutex::new(Signal::Running),
             woken: InlineCondvar::new(),
             waiter,
+            #[cfg(not(target_arch = "wasm32"))]
+            task: crate::actor_native::wait_graph::join::current_task(),
         }
+    }
+
+    /// Publish whether the signal's task waits on it. Callers hold the
+    /// signal's lock, so a census never reads a woken task as waiting.
+    fn task_waits(&self, waiting: bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(task) = self.task.as_ref().and_then(std::sync::Weak::upgrade) {
+            task.set_stackful_wait(waiting);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (self, waiting);
     }
 
     /// Wake the wait: resume the parked turn, release the blocked thread, or
@@ -105,6 +122,7 @@ impl WaitSignal {
         self.waiter.ready();
         let deliver = {
             let mut state = self.state.lock();
+            self.task_waits(false);
             match std::mem::replace(&mut *state, Signal::Woken) {
                 Signal::Armed(deliver) => Some(deliver),
                 Signal::Blocked => {
@@ -142,6 +160,7 @@ impl WaitSignal {
             return false;
         }
         *state = Signal::Parking;
+        self.task_waits(true);
         true
     }
 
@@ -160,6 +179,7 @@ impl WaitSignal {
         let mut state = self.state.lock();
         if !matches!(*state, Signal::Woken) {
             *state = Signal::Blocked;
+            self.task_waits(true);
             while !matches!(*state, Signal::Woken) {
                 self.woken.wait(&mut state);
             }

@@ -1,0 +1,124 @@
+// The root holds Producer's turn through a stream and joins tasks that ask
+// Producer from ordinary functions. A plain ask can end only through cycle
+// detection; a timed or selected sibling ends on its own deadline. Every
+// plain ask fails with WaitCycle however many tasks are live beside it, and
+// is served once a sibling releases the turn.
+actor Producer {
+    receive gen fn values() -> i64 {
+        yield 1;
+        yield 2;
+    }
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+fn plain(p: Producer) -> i64 {
+    match p.ping() {
+        .Err(.Trapped(info)) => if info.kind == CrashKind.WaitCycle { 100 } else { 1000 }
+        .Err(_) => 1000,
+        .Ok(_) => 10000,
+    }
+}
+
+fn timed(p: Producer) -> i64 {
+    scope within 1ms {
+        match p.ping() {
+            .Ok(_) => 10000,
+            .Err(_) => 1,
+        }
+    } handle failure { 1 }
+}
+
+fn selected(p: Producer) -> i64 {
+    select {
+        v from p.ping() => match v {
+            .Ok(_) => 10000,
+            .Err(_) => 1,
+        }
+        after 1ms => 1,
+    }
+}
+
+fn ask(kind: string, p: Producer) -> i64 {
+    if kind == "plain" {
+        plain(p)
+    } else if kind == "timed" {
+        timed(p)
+    } else {
+        selected(p)
+    }
+}
+
+// Each task is awaited in order, so a later cycle is found only after the
+// earlier tasks have ended.
+fn two(x: string, y: string) {
+    let p = spawn Producer;
+    let values = p.values();
+    assert(values.recv().expect("first").expect("item") == 1);
+    let a = fork ask(x, p);
+    let b = fork ask(y, p);
+    let total = await a + await b;
+    println(f"{x} {y}: {total}");
+    values.close();
+    stop(p);
+    stopped(p);
+}
+
+fn three_plain() {
+    let p = spawn Producer;
+    let values = p.values();
+    assert(values.recv().expect("first").expect("item") == 1);
+    let a = fork plain(p);
+    let b = fork plain(p);
+    let c = fork plain(p);
+    let total = await a + await b + await c;
+    println(f"plain plain plain: {total}");
+    values.close();
+    stop(p);
+    stopped(p);
+}
+
+fn six_mixed() {
+    let p = spawn Producer;
+    let values = p.values();
+    assert(values.recv().expect("first").expect("item") == 1);
+    let a = fork timed(p);
+    let b = fork selected(p);
+    let c = fork plain(p);
+    let d = fork timed(p);
+    let e = fork selected(p);
+    let f = fork plain(p);
+    let total = await a + await b + await c + await d + await e + await f;
+    println(f"timed select plain timed select plain: {total}");
+    values.close();
+    stop(p);
+    stopped(p);
+}
+
+// A sibling that closes the stream releases the turn: the plain ask is
+// served rather than reported.
+fn released() {
+    let p = spawn Producer;
+    let values = p.values();
+    assert(values.recv().expect("first").expect("item") == 1);
+    let closer = fork {
+        values.close();
+    };
+    let a = fork plain(p);
+    let total = await a;
+    let _ = await closer;
+    println(f"plain beside a closer: {total}");
+    stop(p);
+    stopped(p);
+}
+
+fn main() {
+    two("plain", "plain");
+    two("plain", "timed");
+    two("plain", "select");
+    two("timed", "plain");
+    three_plain();
+    six_mixed();
+    released();
+}

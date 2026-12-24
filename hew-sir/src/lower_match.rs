@@ -1038,6 +1038,12 @@ impl Builder<'_, '_> {
         if !binds_owner && !settles {
             return Ok(None);
         }
+        if let Some(place) = plan
+            .place
+            .or_else(|| plan.scrutinee.and_then(|value| self.lending_place(value)))
+        {
+            self.refuse_kept_payload_take(plan, arm, place)?;
+        }
         let Some(place) = plan.place else {
             return Err(SirLoweringError::Ownership {
                 kind: SirOwnershipError::ConsumeBorrowed,
@@ -1074,6 +1080,46 @@ impl Builder<'_, '_> {
             .collect();
         self.redeclare_arm_bindings(arm, &fields)?;
         Ok(Some(fields))
+    }
+
+    /// Refuse an arm that takes a payload with no copy out of actor state at
+    /// `place`, naming the payload the source can read in place instead.
+    fn refuse_kept_payload_take(
+        &mut self,
+        plan: &MatchPlan,
+        arm: &HirMatchArm,
+        place: PlaceId,
+    ) -> Result<(), SirLoweringError> {
+        let taken = self
+            .arm_binding_values(&plan.outer_bindings)
+            .into_iter()
+            .find_map(|(binding, value)| {
+                let ty = self.value_ty(value).filter(|ty| self.has_no_copy(ty))?;
+                let declared = &self.source_bindings[*self.binding_declarations.get(&binding)?];
+                // An aggregate payload has a name the source did not write.
+                let name = (declared.origin == crate::BindingOrigin::Authored)
+                    .then(|| declared.name.clone());
+                let span = arm
+                    .bindings
+                    .iter()
+                    .find(|bound| bound.binding == binding)
+                    .map_or_else(|| declared.span.clone(), |bound| bound.span.clone());
+                Some((name, ty, span))
+            });
+        match taken {
+            Some((name, ty, span)) => self.refuse_kept_state_take(place, name, &ty, &span),
+            None => Ok(()),
+        }
+    }
+
+    /// The place a borrowed value reads.
+    fn lending_place(&self, mut value: ValueId) -> Option<PlaceId> {
+        loop {
+            match self.borrow_parents.get(&value)? {
+                crate::PlaceBase::Value(parent) => value = *parent,
+                crate::PlaceBase::Place(place) => return Some(*place),
+            }
+        }
     }
 
     /// Rebind the arm's own names to the fields it selected.

@@ -693,7 +693,7 @@ impl Builder<'_, '_> {
 
     /// The source spelling of `place` for a refusal: its binding, then each
     /// field selected beneath it.
-    fn place_name(&self, place: PlaceId) -> Option<String> {
+    pub(super) fn place_name(&self, place: PlaceId) -> Option<String> {
         let mut root = place;
         let mut fields = Vec::new();
         while let PlaceOrigin::Aggregate {

@@ -7,6 +7,61 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
+severity = "error"
 code = "E_OWN_CONSUME_BORROWED"
-line = 21
+line = 32
 column = 51
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 38
+column = 20
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 47
+column = 19
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 60
+column = 19
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 69
+column = 22
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 76
+column = 19
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 87
+column = 21
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 100
+column = 19
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 113
+column = 19
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_OWN_CONSUME_BORROWED"
+line = 123
+column = 19

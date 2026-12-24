@@ -181,6 +181,23 @@ Old spellings and layouts quoted below are history, not current guidance.
   `.Some(lock) => lock.n`, or bind a copy with `let kept = lock.clone();` when
   the type implements `Clone`.
 
+- A lambda actor cannot rename the payload of a captured enum when the payload
+  has no copy, since the actor keeps its captures for the next message. The
+  actor below is `E_OWN_CONSUME_BORROWED`. It previously compiled, although a
+  named actor already refused the same handler.
+
+  ```hew
+  let taker = actor move |x: i64| -> i64 {
+      match held {
+          .Some(lock) => { let kept = lock; kept.n + x },
+          .None => x,
+      }
+  };
+  ```
+
+  Read the payload where it is, as in `.Some(lock) => lock.n + x`, or pass it to
+  a function that borrows it.
+
 - A closure that takes a captured value of a generic type `T` and can run again
   needs a copy of it for each call. A generic function with such a closure is
   refused where it is instantiated with a type that has no copy

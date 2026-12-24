@@ -638,31 +638,99 @@ impl Builder<'_, '_> {
         place: PlaceId,
         expression: &HirExpr,
     ) -> Result<bool, SirLoweringError> {
-        if !matches!(
-            self.places[place.0 as usize].origin,
-            crate::PlaceOrigin::ActorState { .. }
-        ) {
+        if self.state_seat(place).is_none() {
             return Ok(false);
         }
         let ty = self.ty(&expression.ty);
         self.service.require_type_facts(&ty)?;
-        if self.service.checked_facts.rows()[&TypeInstanceKey(ty.clone())].clone
-            == hew_types::CloneKind::None
-        {
-            if self.binding_root_is_mutable(expression)? {
-                return Ok(false);
-            }
-            return Err(SirLoweringError::Ownership {
-                kind: SirOwnershipError::ConsumeBorrowed,
-                message: format!(
-                    "the actor keeps this value for its next message, and `{ty}` has no copy \
-                     to take; read it instead, or hold it in a `var` field and replace it"
-                ),
-                span: Some(expression.span.clone()),
-                detail: None,
-            });
+        if self.has_no_copy(&ty) {
+            let read = self.place_name(place);
+            self.refuse_kept_state_take(place, read, &ty, &expression.span)?;
+            return Ok(false);
         }
         Ok(true)
+    }
+
+    /// Refuse to take `place`, or part of it, out of actor state that the
+    /// body cannot store back: the actor keeps it for its next message.
+    /// `read` names the value the body would take, of type `ty`, at `span`.
+    pub(super) fn refuse_kept_state_take(
+        &mut self,
+        place: PlaceId,
+        read: Option<String>,
+        ty: &ResolvedTy,
+        span: &hew_parser::ast::Span,
+    ) -> Result<(), SirLoweringError> {
+        let Some(seat) = self.state_seat(place) else {
+            return Ok(());
+        };
+        let Some(state) = self
+            .source_bindings
+            .iter()
+            .find(|binding| binding.target == BindingTarget::Place(seat))
+            .filter(|binding| !binding.mutable)
+        else {
+            return Ok(());
+        };
+        let name = state.name.clone();
+        let field = read
+            .as_ref()
+            .and_then(|read| Some(format!(", as in `{read}.{}`,", self.copied_field(ty)?)))
+            .unwrap_or_default();
+        let read = read.unwrap_or_else(|| name.clone());
+        Err(SirLoweringError::Ownership {
+            kind: SirOwnershipError::ConsumeBorrowed,
+            message: format!(
+                "actor state `{name}` is consumed here and is not re-initialized on every exit"
+            ),
+            span: Some(span.clone()),
+            detail: Some(Box::new(crate::SirRefusalDetail {
+                step: None,
+                help: vec![format!(
+                    "the actor keeps `{name}` for its next message, and `{}` has no copy to \
+                     take; read `{read}` in place{field} or pass it to a function that borrows it",
+                    ty.user_facing()
+                )],
+            })),
+        })
+    }
+
+    /// The actor state seat that `place` is, or lies beneath.
+    fn state_seat(&self, place: PlaceId) -> Option<PlaceId> {
+        let mut current = place;
+        loop {
+            match self.places[current.0 as usize].origin {
+                PlaceOrigin::ActorState { .. } => return Some(current),
+                PlaceOrigin::Aggregate {
+                    base: crate::PlaceBase::Place(base),
+                    ..
+                } => current = base,
+                _ => return None,
+            }
+        }
+    }
+
+    /// The first field of record `ty` this body can read that has a copy.
+    fn copied_field(&mut self, ty: &ResolvedTy) -> Option<String> {
+        let ResolvedTy::Named { head, .. } = ty else {
+            return None;
+        };
+        let nominal = head.nominal()?;
+        let crate::AggregateShapeRef::Record(id) = self.service.require_aggregate_shape(ty).ok()?
+        else {
+            return None;
+        };
+        let defs = &self.service.module.defs;
+        let accessor = defs.module(self.function.declaration);
+        self.service.aggregate_shapes[id.0 as usize]
+            .fields
+            .iter()
+            .find(|field| {
+                defs.inaccessible_record_field(nominal, &field.name, accessor)
+                    .is_none()
+                    && !self.has_no_copy(&field.ty)
+            })
+            .map(|field| field.name.clone())
     }
 
     /// Whether a place is a `var self` method's receiver seat or lies beneath
@@ -685,20 +753,6 @@ impl Builder<'_, '_> {
                 _ => return false,
             }
         }
-    }
-
-    /// Whether the binding this expression is rooted at was declared mutable.
-    pub(super) fn binding_root_is_mutable(
-        &mut self,
-        expression: &HirExpr,
-    ) -> Result<bool, SirLoweringError> {
-        let Some(place) = self.resolve_binding_place(expression)? else {
-            return Ok(false);
-        };
-        Ok(self
-            .binding_declarations
-            .get(&place.binding)
-            .is_some_and(|declaration| self.source_bindings[*declaration].mutable))
     }
 
     /// Taking a field from an owned temporary transfers its siblings into the

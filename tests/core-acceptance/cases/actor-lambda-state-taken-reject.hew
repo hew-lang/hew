@@ -1,5 +1,6 @@
 // A lambda actor keeps its captures between messages, so a handler cannot take
-// one that has no copy.
+// one that has no copy, or the payload of a captured enum. It reads them in
+// place.
 
 #[resource]
 type Lock {
@@ -12,12 +13,129 @@ impl Lock {
     }
 }
 
+enum Held {
+    Nested(Option<Lock>);
+    Pair((Lock, i64));
+    Empty;
+}
+
+type Entry {
+    slot: Option<Lock>;
+    count: i64;
+}
+
 fn give(consume value: Lock) -> i64 {
     value.n
 }
 
-fn main() {
-    let lock = Lock { n: 1 };
+fn whole(consume lock: Lock) {
     let adder = actor move |x: i64| -> i64 { give(lock) + x };
     println(adder(3).expect("answer"));
+}
+
+fn whole_renamed(consume lock: Lock) {
+    let adder = actor move |x: i64| -> i64 {
+        let kept = lock;
+        kept.n + x
+    };
+    println(adder(3).expect("answer"));
+}
+
+fn renamed(consume held: Option<Lock>) {
+    let adder = actor move |x: i64| -> i64 {
+        match held {
+            .Some(lock) => {
+                let kept = lock;
+                kept.n + x
+            },
+            .None => x,
+        }
+    };
+    println(adder(3).expect("answer"));
+}
+
+fn given(consume held: Option<Lock>) {
+    let adder = actor move |x: i64| -> i64 {
+        match held {
+            .Some(lock) => give(lock) + x,
+            .None => x,
+        }
+    };
+    println(adder(3).expect("answer"));
+}
+
+fn if_let(consume held: Option<Lock>) {
+    let adder = actor move |x: i64| -> i64 {
+        if let .Some(lock) = held { give(lock) + x } else { x }
+    };
+    println(adder(3).expect("answer"));
+}
+
+fn let_else(consume held: Option<Lock>) {
+    let adder = actor move |x: i64| -> i64 {
+        let .Some(lock) = held else {
+            return x;
+        };
+        give(lock) + x
+    };
+    println(adder(3).expect("answer"));
+}
+
+fn nested(consume held: Held) {
+    let adder = actor move |x: i64| -> i64 {
+        match held {
+            .Nested(inner) => match inner {
+                .Some(lock) => give(lock) + x,
+                .None => x,
+            },
+            _ => x,
+        }
+    };
+    println(adder(3).expect("answer"));
+}
+
+fn inner_closure(consume held: Option<Lock>) {
+    let adder = actor move |x: i64| -> i64 {
+        match held {
+            .Some(lock) => {
+                let run = move || lock.n;
+                run() + x
+            },
+            .None => x,
+        }
+    };
+    println(adder(3).expect("answer"));
+}
+
+fn field(consume entry: Entry) {
+    let adder = actor move |x: i64| -> i64 {
+        match entry.slot {
+            .Some(lock) => give(lock) + x,
+            .None => x,
+        }
+    };
+    println(adder(3).expect("answer"));
+}
+
+fn tuple_payload(consume held: Held) {
+    let adder = actor move |x: i64| -> i64 {
+        match held {
+            .Pair((lock, count)) => give(lock) + count + x,
+            _ => x,
+        }
+    };
+    println(adder(3).expect("answer"));
+}
+
+fn main() {
+    whole(Lock { n: 1 });
+    whole_renamed(Lock { n: 2 });
+    renamed(.Some(Lock { n: 3 }));
+    given(.Some(Lock { n: 4 }));
+    if_let(.Some(Lock { n: 5 }));
+    let_else(.Some(Lock { n: 6 }));
+    nested(.Nested(.Some(Lock { n: 7 })));
+    inner_closure(.Some(Lock { n: 8 }));
+    field(Entry { slot: .Some(Lock { n: 9 }), count: 0 });
+    tuple_payload(.Pair((Lock { n: 10 }, 1)));
 }

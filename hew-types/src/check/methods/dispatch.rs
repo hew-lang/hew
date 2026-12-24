@@ -311,6 +311,7 @@ impl Checker {
         if required_trait.is_none() && self.trait_qualified_calls.contains(&key) {
             return result;
         }
+        self.check_trait_method_visible(method, span);
         let result = self.finish_actor_receive_call(receiver, span, result);
         self.check_method_callable_place(receiver, method, span);
         let (rewrite_consumes_receiver, runtime_release) = match self.method_call_rewrites.get(&key)

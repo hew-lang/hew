@@ -89,8 +89,7 @@ fn parse_partition_argument(value: Option<&str>) -> Option<TestPartition> {
         .map(TestPartition::parse)
         .transpose()
         .unwrap_or_else(|error| {
-            eprintln!("Error: {error}");
-            std::process::exit(2);
+            crate::failure::exit(crate::failure::Kind::Usage, error);
         })
 }
 
@@ -136,12 +135,16 @@ fn requested_test_paths(
     let paths = if args.rerun_failed {
         let path = Path::new(".hew/test-runs/last.json");
         let bytes = std::fs::read(path).unwrap_or_else(|error| {
-            eprintln!("Error: cannot read {}: {error}", path.display());
-            std::process::exit(1);
+            crate::failure::exit(
+                crate::failure::Kind::File,
+                format!("cannot read {}: {error}", path.display()),
+            );
         });
         let failures: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            eprintln!("Error: invalid {}: {error}", path.display());
-            std::process::exit(1);
+            crate::failure::exit(
+                crate::failure::Kind::File,
+                format!("invalid {}: {error}", path.display()),
+            );
         });
         if failures.is_empty() {
             if format == output::OutputFormat::Text {
@@ -157,10 +160,16 @@ fn requested_test_paths(
             std::process::exit(0);
         }
         failures.into_iter().map(PathBuf::from).collect()
-    } else if args.paths.is_empty() {
-        vec![PathBuf::from(".")]
     } else {
-        args.paths.clone()
+        let members = args
+            .members
+            .select(args.paths.first().map(PathBuf::as_path))
+            .unwrap_or_else(|failure| crate::failure::exit_with(&failure));
+        match members {
+            Some(members) => members,
+            None if args.paths.is_empty() => vec![PathBuf::from(".")],
+            None => args.paths.clone(),
+        }
     };
     let (paths, names): (Vec<_>, Vec<_>) = paths
         .into_iter()
@@ -178,10 +187,42 @@ fn requested_test_paths(
         })
         .unzip();
     let paths = canonicalize_test_paths(&paths).unwrap_or_else(|error| {
-        eprintln!("Error: {error}");
-        std::process::exit(1);
+        crate::failure::exit(crate::failure::Kind::Usage, error);
     });
     (paths, names)
+}
+
+/// Install what the tests at or below `path` need: the dependencies of the
+/// package around it and of every workspace member below it.
+fn prepare_tests(
+    path: &Path,
+    dependencies: hew_pkg::cli::DependencyPolicy,
+) -> Result<(), crate::failure::Failure> {
+    crate::package::prepare(Some(path), Some(dependencies))?;
+    if !path.is_dir() {
+        return Ok(());
+    }
+    let Some(root) = hew_pkg::workspace::find_root(path) else {
+        return Ok(());
+    };
+    let members = match hew_pkg::workspace::load(&root) {
+        Ok(workspace) => workspace.members,
+        // Tests elsewhere in a tree do not depend on a workspace above them.
+        Err(_) if !root.starts_with(path) => return Ok(()),
+        Err(error) => {
+            return Err(crate::failure::Failure::new(
+                crate::failure::Kind::Manifest,
+                error,
+            ))
+        }
+    };
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    for member in members {
+        if member.dir != path && member.dir.starts_with(&path) {
+            crate::package::prepare(Some(&member.dir), Some(dependencies))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn cmd_test(args: &crate::args::TestArgs) {
@@ -212,34 +253,34 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
         crate::args::TestFormat::Junit => output::OutputFormat::Junit,
     };
     if args.no_capture && format != output::OutputFormat::Text {
-        eprintln!("Error: --no-capture requires --format text");
-        std::process::exit(2);
+        crate::failure::exit(
+            crate::failure::Kind::Usage,
+            "--no-capture requires --format text",
+        );
     }
     let timeout = crate::util::parse_timeout(&args.timeout).unwrap_or_else(|e| {
-        eprintln!("Error: {e}");
-        std::process::exit(1);
+        crate::failure::exit(crate::failure::Kind::Usage, e);
     });
     if let Some(directory) = &args.trace {
         std::fs::create_dir_all(directory).unwrap_or_else(|error| {
-            eprintln!(
-                "Error: cannot create trace directory {}: {error}",
-                directory.display()
+            crate::failure::exit(
+                crate::failure::Kind::File,
+                format!(
+                    "cannot create trace directory {}: {error}",
+                    directory.display()
+                ),
             );
-            std::process::exit(1);
         });
     }
     let (paths, selected_names) = requested_test_paths(args, format);
     for path in &paths {
-        if let Err(error) = crate::generate::prepare(Some(Path::new(path))) {
-            eprintln!("Error: {error}");
-            std::process::exit(1);
-        }
+        prepare_tests(Path::new(path), args.dependencies)
+            .unwrap_or_else(|error| crate::failure::exit_with(&error));
     }
 
     let doc_sources = args.doc.then(|| {
         doc_examples::prepare(&paths).unwrap_or_else(|error| {
-            eprintln!("Error: {error}");
-            std::process::exit(1);
+            crate::failure::exit(crate::failure::Kind::Command, error);
         })
     });
 
@@ -263,8 +304,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
                     all_tests.extend(discovered.tests);
                 }
                 Err(e) => {
-                    eprintln!("Error: {e}");
-                    std::process::exit(1);
+                    crate::failure::exit(crate::failure::Kind::Command, e);
                 }
             }
         } else {
@@ -285,10 +325,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
                         }
                     }
                 }
-                Err(e) => {
-                    eprintln!("Error: {e}");
-                    std::process::exit(1);
-                }
+                Err(e) => crate::failure::exit(crate::failure::Kind::Command, e),
             }
         }
     }
@@ -357,8 +394,10 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
                 .is_some_and(|doc| doc.expected_stdout.is_some())
         })
     {
-        eprintln!("Error: --no-capture cannot verify a documentation Output block");
-        std::process::exit(2);
+        crate::failure::exit(
+            crate::failure::Kind::Usage,
+            "--no-capture cannot verify a documentation Output block",
+        );
     }
 
     if args.list {
@@ -372,8 +411,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
         (args.engine == crate::args::TestEngine::Native).then(resolve_compile_paths);
     let vm_runner = (args.engine == crate::args::TestEngine::Vm).then(|| {
         vm::resolve_runner(&project_dir).unwrap_or_else(|error| {
-            eprintln!("Error: {error}");
-            std::process::exit(1);
+            crate::failure::exit(crate::failure::Kind::Toolchain, error);
         })
     });
 
@@ -428,8 +466,10 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     if let Some(coverage) = coverage {
         let path = root.join(".hew/coverage/lcov.info");
         if let Err(error) = coverage.write(&path) {
-            eprintln!("Error: cannot write source coverage: {error}");
-            std::process::exit(1);
+            crate::failure::exit(
+                crate::failure::Kind::File,
+                format!("cannot write source coverage: {error}"),
+            );
         }
         if format == output::OutputFormat::Json {
             println!("{}", serde_json::json!({"event": "coverage", "path": path}));
@@ -439,8 +479,7 @@ fn cmd_entries(args: &crate::args::TestArgs, benchmark: Option<&crate::args::Ben
     }
     if let Some(benchmark) = benchmark {
         if let Err(error) = bench::report(&summary, benchmark, &root) {
-            eprintln!("Error: {error}");
-            std::process::exit(1);
+            crate::failure::exit(crate::failure::Kind::File, error);
         }
         if summary.failed > 0 {
             std::process::exit(1);
@@ -510,8 +549,10 @@ fn find_project_dir(start_dir: &Path) -> Option<PathBuf> {
 
 fn resolve_compile_paths() -> runner::TestCompilePaths {
     runner::TestCompilePaths::resolve().unwrap_or_else(|error| {
-        eprintln!("Error: cannot prepare in-process test compilation: {error}");
-        std::process::exit(1);
+        crate::failure::exit(
+            crate::failure::Kind::Toolchain,
+            format!("cannot prepare in-process test compilation: {error}"),
+        );
     })
 }
 

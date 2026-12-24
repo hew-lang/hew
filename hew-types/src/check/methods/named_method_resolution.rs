@@ -275,22 +275,25 @@ impl Checker {
         owners.sort_unstable();
         owners.dedup();
         let mut candidates = Vec::new();
-        let mut bindings = None;
+        let mut bindings = HashMap::new();
         for owner in owners {
             match self.select_trait_method_by_name(receiver, owner, method) {
                 MethodSelection::Unique(_, declaration, impl_arguments) => {
                     candidates.push((owner, declaration));
-                    bindings = impl_arguments;
+                    bindings.insert(owner, impl_arguments);
                 }
                 MethodSelection::Ambiguous(methods) => candidates.extend(methods),
                 MethodSelection::Missing => {}
             }
         }
+        self.prefer_visible_traits(&mut candidates);
         match candidates.as_slice() {
             [] => MethodSelection::Missing,
-            [(owner, declaration)] => {
-                MethodSelection::Unique(MethodOwner::Trait(*owner), *declaration, bindings)
-            }
+            [(owner, declaration)] => MethodSelection::Unique(
+                MethodOwner::Trait(*owner),
+                *declaration,
+                bindings.remove(owner).flatten(),
+            ),
             _ => MethodSelection::Ambiguous(candidates),
         }
     }

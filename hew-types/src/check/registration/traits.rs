@@ -1465,70 +1465,46 @@ impl Checker {
         method: &FnDecl,
         impl_sig: &FnSig,
     ) -> bool {
-        if crate::DefTable::as_predicate(primary) == Some(crate::Predicate::Clone)
-            && method.name.name.as_str() == "clone"
-        {
-            let Some(receiver) = self.current_impl_target() else {
-                return true;
-            };
-            if impl_sig.associated
-                || impl_sig.requires_mutable_receiver
-                || impl_sig.consumes_receiver
-                || method
-                    .type_params
-                    .as_ref()
-                    .is_some_and(|params| !params.is_empty())
-                || !impl_sig.params.is_empty()
-                || self.subst.resolve(&impl_sig.return_type) != self.subst.resolve(&receiver)
-            {
-                self.report_error(
-                    TypeErrorKind::TraitImplSignatureMismatch {
-                        trait_name: trait_name.to_string(),
-                        method_name: method.name.to_string(),
-                        detail: "clone signature",
-                    },
-                    &method.fn_span,
-                    format!("impl method `{type_name}.clone` must have signature `(self) -> Self`"),
-                );
-            }
-            return true;
-        }
-        let predicate = match (
+        let expected = match (
             crate::DefTable::as_predicate(primary),
             method.name.name.as_str(),
         ) {
             (Some(crate::Predicate::Ord | crate::Predicate::PartialOrd), _) => Some((
                 1,
-                Ty::Bool,
+                Some(Ty::Bool),
                 "(self, other: Self) -> bool",
                 "ordering predicate signature",
             )),
             (Some(crate::Predicate::Eq), "eq") => Some((
                 1,
-                Ty::Bool,
+                Some(Ty::Bool),
                 "(self, other: Self) -> bool",
                 "equality signature",
             )),
             (Some(crate::Predicate::Hash), "hash") => {
-                Some((0, Ty::I64, "(self) -> i64", "hash signature"))
+                Some((0, Some(Ty::I64), "(self) -> i64", "hash signature"))
+            }
+            (Some(crate::Predicate::Clone), "clone") => {
+                Some((0, None, "(self) -> Self", "clone signature"))
             }
             _ => None,
         };
-        if let Some((arity, result, signature, detail)) = predicate {
+        if let Some((arity, result, signature, detail)) = expected {
             let Some(receiver) = self.current_impl_target() else {
                 return true;
             };
-            let receiver = self.subst.resolve(&receiver);
+            let receiver = self.normalize_for_use(&receiver);
+            let result = result.unwrap_or_else(|| receiver.clone());
             let valid = !impl_sig.associated
                 && !impl_sig.requires_mutable_receiver
                 && !impl_sig.consumes_receiver
                 && method.type_params.as_ref().is_none_or(Vec::is_empty)
                 && impl_sig.params.len() == arity
                 && impl_sig.params.iter().all(|other| {
-                    self.subst.resolve(&other.ty) == receiver
+                    self.normalize_for_use(&other.ty) == receiver
                         && other.ownership == crate::ParameterOwnership::Borrow
                 })
-                && self.subst.resolve(&impl_sig.return_type) == result;
+                && self.normalize_for_use(&impl_sig.return_type) == result;
             if !valid {
                 let report_span = if method.decl_span.start == method.decl_span.end {
                     &method.fn_span
@@ -1791,6 +1767,28 @@ impl Checker {
                     "trait method `{trait_name}.{}` declared here",
                     method.name
                 ),
+            );
+            return;
+        }
+
+        let written =
+            |params: &Option<Vec<hew_parser::ast::TypeParam>>| params.as_ref().map_or(0, Vec::len);
+        let expected_type_params = written(&trait_method.type_params);
+        let actual_type_params = written(&method.type_params);
+        if expected_type_params != actual_type_params {
+            self.report_error_with_note(
+                TypeErrorKind::TraitImplSignatureMismatch {
+                    trait_name: trait_name.clone(),
+                    method_name: method.name.to_string(),
+                    detail: "type parameters",
+                },
+                &report_span,
+                format!(
+                    "impl method `{type_name}.{}` has {actual_type_params} type parameter(s) but trait `{trait_name}` declares {expected_type_params}",
+                    method.name,
+                ),
+                &trait_method.span,
+                format!("trait method `{trait_name}.{}` declared here", method.name),
             );
             return;
         }
@@ -2206,9 +2204,11 @@ impl Checker {
                 | crate::check::dispatch_table::MethodSelection::Missing => {}
             }
         }
+        self.prefer_visible_traits(&mut ambiguous);
         if ambiguous.len() > 1 {
             return Err(ambiguous);
         }
+        matches.retain(|(owner, ..)| ambiguous.iter().any(|(kept, _)| kept == owner));
         Ok(matches.pop())
     }
 }

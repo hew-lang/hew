@@ -10,6 +10,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     /// only after the provider's reservation succeeds.
     pub(super) fn checked_managed_pointer_call(
         &self,
+        copies: bool,
         symbol: &str,
         mut values: Vec<BasicValueEnum<'ctx>>,
         result: StorageId,
@@ -37,7 +38,8 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 .ptr_type(AddressSpace::default())
                 .fn_type(&parameters, false),
         )?;
-        let value = self.runtime_call_value(
+        let value = self.copying_call(
+            copies,
             function,
             &values.iter().copied().map(Into::into).collect::<Vec<_>>(),
             "container.result",

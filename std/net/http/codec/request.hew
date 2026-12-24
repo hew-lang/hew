@@ -116,7 +116,7 @@ impl RequestError {
 }
 
 /// Methods on [`Request`](#type.Request), the request-side accessor surface.
-trait RequestMethods {
+pub trait RequestMethods {
     /// The HTTP method (e.g. `"GET"`, `"POST"`).
     fn method(self) -> string;
 

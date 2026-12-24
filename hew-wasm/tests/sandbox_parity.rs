@@ -7,11 +7,9 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
-use std::process::Output;
+use std::process::{Command, Output};
 use std::sync::OnceLock;
 
-#[cfg(unix)]
-use assert_cmd::Command;
 use hew_wasm::sandbox::{compile_to_sandbox_bytecode_with_inputs, Diagnostic};
 
 const SANDBOX_PROFILE: &str = "sandbox-vm-export";
@@ -2360,16 +2358,19 @@ fn run_native(
         source_path.display(),
         describe_output(&compiled),
     );
-    Command::new(binary)
-        .args(arguments)
-        .current_dir(repo_root())
-        .env("HEW_STD", repo_root().join("std"))
-        .env("HEW_SEED", HEW_SEED)
-        .env("NO_COLOR", "1")
-        .envs(environment)
-        .write_stdin(stdin)
-        .output()
-        .unwrap_or_else(|err| panic!("failed to execute native parity program: {err}"))
+    hew_testutil::run_command_bounded_with_stdin(
+        Command::new(binary)
+            .args(arguments)
+            .current_dir(repo_root())
+            .env("HEW_STD", repo_root().join("std"))
+            .env("HEW_SEED", HEW_SEED)
+            .env("NO_COLOR", "1")
+            .envs(environment),
+        "native parity program",
+        std::time::Duration::from_mins(2),
+        stdin.as_bytes(),
+    )
+    .unwrap_or_else(|err| panic!("failed to execute native parity program: {err}"))
 }
 
 #[cfg(unix)]
@@ -2497,17 +2498,15 @@ fn doc_fence_imports_its_package_outside_the_working_directory() {
     .unwrap();
     for engine in ["native", "vm"] {
         let output = hew_testutil::run_command_bounded(
-            std::process::Command::new(hew_binary())
-                .current_dir(dir.path())
-                .args([
-                    "test",
-                    "--doc",
-                    "greet/greet.hew",
-                    "--engine",
-                    engine,
-                    "--format",
-                    "json",
-                ]),
+            Command::new(hew_binary()).current_dir(dir.path()).args([
+                "test",
+                "--doc",
+                "greet/greet.hew",
+                "--engine",
+                engine,
+                "--format",
+                "json",
+            ]),
             format!("test package documentation on {engine}"),
             std::time::Duration::from_secs(30),
         )

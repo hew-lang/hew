@@ -25,9 +25,7 @@ fn parse_error_file_exits_nonzero() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr
-            .lines()
-            .any(|line| line.starts_with("Error:") && line.contains("bad.hew")),
+        stderr.lines().any(|line| line.contains("bad.hew: error: ")),
         "expected a parse error for bad.hew, got: {stderr}",
     );
     assert!(!out_dir.exists(), "parse error generated documentation");
@@ -186,7 +184,7 @@ fn parse_warnings_report_but_do_not_fail_generation() {
     assert!(
         stderr
             .lines()
-            .any(|line| line.starts_with("Warning:") && line.contains("warn.hew")),
+            .any(|line| line.contains("warn.hew: warning: ")),
         "stderr: {stderr}"
     );
     assert!(out_dir.join("index.html").is_file(), "missing index.html");

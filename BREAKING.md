@@ -34,20 +34,41 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
-- An `impl` for a function type, `()`, `dyn Trait` or `instant` is refused with
-  `E_IMPL_RECEIVER`, because these impls are not supported yet. Most of them
-  compiled before, but their methods could not be called. Declare a record for
-  the value, such as `type Callback { call: fn(i64) -> i64; }`, and write the
-  impl for the record. The same applies to a type that holds an `instant`, such
-  as `Vec<instant>` or `(instant, i64)`.
-- An inherent `impl` for a tuple or an array, or an impl of another package's
-  trait for one, is refused with `E_ORPHAN_IMPL`. These compiled before, but
-  their methods could not be called. Declare a trait of your own and implement
-  it for the type.
+- An `impl` for `instant`, or for a type that holds one such as
+  `Vec<instant>`, is refused with `E_IMPL_RECEIVER`, because these impls are not
+  supported yet. An `impl` for `instant` compiled, but its methods could not be
+  called. An `impl` for `Vec<instant>` worked. Declare a record that holds the
+  value, such as `type Deadline { at: instant; }`, and write the impl for the
+  record. An `impl` for a function type, `()` or `dyn Trait` was already refused
+  and now reports the same error.
 - Two impls of one trait for one type conflict when their trait arguments
   differ only in `instant` and `i64`, as `From<instant>` and `From<i64>` do
-  (`E_CONFLICTING_IMPL`). A generic call ran the same impl for both. Keep one, or
-  wrap the `instant` in a record.
+  (`E_CONFLICTING_IMPL`). A program that only made direct calls, such as
+  `E.from(instant.now())` and `E.from(4)`, worked and is refused too. A generic
+  call ran the `i64` impl for both. Keep one impl, or use a record that holds the
+  `instant`, such as `type Deadline { at: instant; }`.
+- A type that contains itself by value through an associated type is refused with
+  `E_RECURSIVE_TYPE`, as in `type N { p: P<i64>; }` where `P<i64>` holds
+  `i64.Item` and that is `N`. The type has no finite size, so no value of it could
+  be built. Recursion through `Vec`, `HashMap` or `Rc` still compiles.
+- A call of a trait default whose `where` clause its type does not meet is
+  refused with `E_TRAIT_BOUND`, also through generic code and in a coercion to
+  `dyn Trait`. It ran when the body did not use the bound, and otherwise failed
+  inside the compiler. Implement the bound for the type, or write the method in
+  the impl.
+- The `hash` of an `impl Hash` must be `(self) -> i64`, and the `eq` of an
+  `impl Eq` must be `(self, other: Self) -> bool` (`E_TRAIT_IMPL_SIGNATURE`).
+  A method that took `self` or `other` with `consume` ran; remove the `consume`.
+  Most other signatures compiled until a map or `==` used the impl, and then
+  failed inside the compiler.
+- An impl method must have as many type parameters as its trait method
+  (`E_TRAIT_IMPL_SIGNATURE`). An impl with extra ones compiled if nothing called
+  the method. Remove them.
+- Calling a method of another module's private trait is refused with
+  `E_VISIBILITY_PRIVATE`, and one of another package's `package trait` with
+  `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached
+  through a value, a bound or a trait object. Mark the trait `pub`, or add a
+  public function or method that makes the call.
 - Remove `#[returns_receiver]`. Use `var self` for a method that mutates
   its receiver in place. If the method consumes the receiver and returns
   an updated value, assign it back explicitly, as in `b = b.push(x);`.
@@ -176,7 +197,7 @@ Old spellings and layouts quoted below are history, not current guidance.
   (`E_NOT_COMPARABLE`). An impl for concrete types is checked where it is
   written, even when nothing calls the default, and a generic impl at the
   calls that reach it. Implement `Eq` for the type, or override the default
-  in the impl.
+  in the impl. A default with `where Self: Eq` is checked only at its calls.
 - A trait default declared `consume self` takes its receiver, so a default that
   only borrows `self` cannot call it on a type with no copy operation, such as
   a `#[resource]` (`E_OWN_CONSUME_BORROWED`):
@@ -368,6 +389,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   returns. It used to close when the caller's binding went out of scope, after
   the statements that follow the call. Move work that needs the resource open
   before the call or into the default.
+- Copying an `indirect enum` calls an authored `Clone` for the values in a
+  node before those in the nodes below it. It finished each inner node where
+  its field stood before. This matters only if your `clone` has effects that
+  depend on the order.
 - The browser and mobile sandbox ends a run with `budget_exhausted` and
   `allocation budget exhausted` once the program has allocated 512 MiB for
   strings, collections and output. The count includes memory the program has
@@ -401,6 +426,29 @@ Old spellings and layouts quoted below are history, not current guidance.
   Handle the cleanup failure even if the operation was cancelled.
   Programs that log node startup, WebSocket or TLS failures should log
   the returned diagnostic themselves.
+- **Commands install missing dependencies.** `hew build`, `hew check`,
+  `hew run` and `hew test` run what `hew pkg install` does when a dependency
+  is missing or `hew.lock` is out of date, and can then write `hew.lock` and
+  `.hew/packages` or use the network. Pass `--locked` in CI to fail when
+  `hew.lock` would change, or `--offline` to fail when the network is needed.
+  Packages placed by hand still build without a `hew.lock` when they satisfy
+  every requirement and Hew has never installed into that `.hew/packages`.
+- **Exit statuses.** A failure of the machine, the network, the registry or
+  credentials exits with 5; most of these exited with 1. A wrong command line
+  exits with 2 everywhere, including a source file that does not exist and a
+  missing `hew.toml`. 3 and 4 still mean a compiler limitation and a compiler
+  bug, and `hew run` still passes on the program's own status. A script that
+  tests for 1 should test for any non-zero status, or for the one it means.
+- **Failure messages.** A failure that is not a diagnostic starts with a code,
+  as in `error[E_USAGE]: ...`, instead of `Error: ...`. With `--format json`
+  or `HEW_FORMAT=json` it is one `hew.error/1` object on stdout, or an entry
+  in the array of diagnostics for the commands that print one. Match the code
+  rather than the text. A flag that does not parse keeps its `error: ...` line
+  in text output.
+- Replace `hew check --explain-cow FILE` with `hew query cow FILE`, and
+  `--project-dir DIR` with `hew -C DIR`.
+- `hew explain --format json` without a topic has the kind `index` instead of
+  `error-list`, and also lists lints, keywords and modules.
 - **Command-line output flags are one `--format`.** Replace
   `hew eval --json`, `hew node identity --json` and
   `hew tool expand --json` with `--format json`; replace

@@ -32,6 +32,27 @@
   prints the same command tree as JSON, or one command's subtree with
   `hew agent schema wire check`. Both are generated from the parser, so they
   list exactly what `hew` accepts.
+- `hew build`, `hew check`, `hew run` and `hew test` install missing
+  dependencies before they compile. `--locked` refuses to change `hew.lock`
+  and `--offline` refuses to use the network.
+- `hew explain` explains lints, keywords and the shipped standard library as
+  well as error codes, as in `hew explain select` and
+  `hew explain Vec.push`. `hew explain --search TEXT` searches all of them.
+- `hew query` answers an editor's questions from the shell: `hover`, `def`,
+  `refs` and `calls` at `FILE:LINE:COLUMN`, `symbols` for a file or a name,
+  and `cow` for ownership at actor sends and codec calls.
+- `hew agent context` prints the project's packages, dependencies and source
+  files as JSON. `hew agent mcp` serves the commands as Model Context
+  Protocol tools. `hew agent init` adds a Hew section to AGENTS.md. `hew agent
+schema` also says what each command writes, contacts and runs.
+- `hew clean` removes build output, and `hew doctor` checks that the machine
+  can build, run and debug Hew programs.
+- `hew -C DIR` runs a command in another directory. `check`, `fix`, `build`
+  and `test` take `-p/--package` and `--workspace`, and `run` takes `-p`.
+- Every failure that is not a diagnostic has a code, such as
+  `error[E_NO_MANIFEST]`, that `hew explain` covers. With `--format json` it
+  is one `hew.error/1` object. `hew tree` and `hew pkg list`, `search`, `info`
+  and `outdated` take `--format json`.
 - `HEW_FORMAT=json` makes every command whose output is text or JSON print
   JSON, without passing `--format json` to each one. `hew explain` takes
   `--format json` for a page or for the list of codes.
@@ -65,9 +86,24 @@
 
 - A dot call on a value declared with an alias of a primitive, such as
   `type Num = i64`, finds the trait methods of the primitive.
+- Two packages can give one type a method of the same name through different
+  traits. A trait the calling file cannot see no longer makes the call
+  ambiguous, and calls through a bound no longer fail inside the compiler.
+- Copying a very long list built from an `indirect enum`, or sending one to
+  another actor, no longer overflows the stack.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
+- A `Clone` that panics while a record, enum, closure, array, vector, map or
+  set is being copied runs the `defer`s and closes of the code that asked for
+  the copy. They were skipped, and an actor whose handler failed this way
+  never finished stopping, so `stopped(actor)` waited forever.
+- An actor's heap limit counts what a `Clone` builds while a larger copy is
+  still being made. The limit used to see only the size of the original.
+- Decoding a set or map moves each decoded key and value into it instead of
+  copying the key and releasing the original.
+- `Rc.new(point.x)` and `rc.set(point.x)` compile when `point` holds only
+  plain data. They used to fail with an internal compiler error.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
 - Renaming a method, field, type or enum in the editor no longer changes only
@@ -75,6 +111,11 @@
   file and line.
 - `/api/actors` gives the state of an actor that waits inside a handler as
   `suspended`; it said `running` for a sleep or a call in progress.
+- A call to a local actor from `main` or a task stays within the budget of
+  two heap allocations. It made about four, and the number depended on
+  whether the reply was ready when the caller first looked for it.
+- On macOS, a call to an actor under a `scope within` deadline and a call
+  whose handler faults each make two fewer heap allocations.
 - `--trim-paths` and `hew pkg native build` no longer leave local
   directories in a `[native]` Rust crate's library. A `CARGO_TARGET_DIR`
   outside the package, or named through a link or Windows short name, was
@@ -124,9 +165,6 @@
   `where Self: PartialOrd`, for a type that does not meet the bound is refused
   with `E_TRAIT_BOUND` at the call, also through generic code. It was an
   internal compiler error.
-- An `impl Hash` whose `hash` does not return `i64`, or an `impl Eq` whose `eq`
-  is not `(self, other: Self) -> bool`, is refused with
-  `E_TRAIT_IMPL_SIGNATURE`, not with an internal compiler error.
 - A container of a `Clone` parameter, such as `Vec<T>` or a record, satisfies a
   `Clone` bound.
 - `Trait.method(value)` calls that trait's method on any receiver a dot call
@@ -187,16 +225,41 @@
   location to the call expression rather than the last argument or the
   `select` keyword.
 
+- `--opt-level 2` builds of large programs are much faster on every native
+  platform. A 4,200-line distributed program on four cores went from 44 to
+  about 10 seconds, and from 15 to about 8 without optimization. The compiler
+  divides a large program and compiles its parts in parallel, unless the build
+  uses `-g`, AddressSanitizer, `--emit-llvm` or `--emit-obj`.
+
 ### Changed (breaking)
 
+- A trait's methods are as visible as the trait. Another module can no longer
+  call a private trait's methods, or another package a `package trait`'s
+  (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).
+- `hew build`, `hew check`, `hew run` and `hew test` install missing
+  dependencies. Pass `--locked` or `--offline` to forbid it.
+- `hew` exits with 5 when the machine, network or credentials are at fault,
+  and with 2 for every command-line mistake. Failures read
+  `error[CODE]: message` instead of `Error: message`.
+- `hew query cow` replaces `hew check --explain-cow`, and `hew -C DIR`
+  replaces `--project-dir`.
 - A call inside a trait's default method runs that trait's own method. It
   previously ran a same-named method from another trait the type implements,
   or the type's inherent method of that name.
 - An `impl` for a function type, `()`, `dyn Trait` or `instant` is refused with
-  `E_IMPL_RECEIVER`: these impls are not supported yet. Declare a named record that holds the value.
-  A type that holds an `instant`, such as `Vec<instant>`, is refused too.
+  `E_IMPL_RECEIVER`: these impls are not supported yet. Declare a named
+  record that holds the value. A type that holds an `instant`, such as
+  `Vec<instant>`, is refused too.
 - Two impls of one trait whose arguments differ only in `instant` and `i64`
-  conflict. A generic call ran the same impl for both.
+  conflict (`E_CONFLICTING_IMPL`). Direct calls chose the right impl, but a
+  generic call ran the `i64` impl for both. Use a record that holds the
+  `instant`.
+- A type that contains itself by value through an associated type is refused
+  with `E_RECURSIVE_TYPE`.
+- An `impl Hash` whose `hash` is not `(self) -> i64`, or an `impl Eq` whose `eq`
+  is not `(self, other: Self) -> bool`, is refused with
+  `E_TRAIT_IMPL_SIGNATURE`. So is an impl method with more or fewer type
+  parameters than its trait method.
 - A trait default declared `consume self` takes its receiver. A borrowing
   default can no longer call it on a resource or another type that cannot be
   copied (`E_OWN_CONSUME_BORROWED`).
@@ -223,6 +286,8 @@
   of encoded values traps with `TrapKind.MetadataLimit`. Rebuild for the
   changed native ABI and upgrade peers together for the extended wire
   version 15 envelope (keys 9 and 10).
+- Copying an `indirect enum` calls an authored `Clone` for a node's own
+  values before those of the nodes below it.
 - Interceptors may wait only through `call.proceed()`
   (`E_INTERCEPT_WAIT`). Inside an interceptor, a one-way `.Reject`
   submission reports acceptance or returns the unaccepted request at once.

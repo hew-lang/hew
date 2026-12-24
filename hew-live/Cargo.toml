@@ -13,7 +13,7 @@ categories = ["compilers", "api-bindings"]
 [dependencies]
 clap.workspace = true
 hew-cabi = { path = "../hew-cabi" }
-hew-observe-protocol = { path = "../hew-observe-protocol" }
+hew-observe-protocol = { path = "../hew-observe-protocol", optional = true }
 libloading = "0.9"
 object = "0.40"
 serde.workspace = true
@@ -45,6 +45,7 @@ wasi-preview1-component-adapter-provider = { version = "=49.0.6", optional = tru
 [features]
 source-bindings = ["dep:wit-bindgen-c", "dep:wit-bindgen-core"]
 component = [
+  "dep:hew-observe-protocol",
   "dep:tokio",
   "dep:wasmtime",
   "source-bindings",
@@ -53,8 +54,6 @@ component = [
   "dep:wasi-preview1-component-adapter-provider",
 ]
 
-[dev-dependencies]
-tokio = { version = "1", features = ["rt", "macros", "time"] }
 
 [[example]]
 name = "component_bindings"

@@ -14,7 +14,7 @@ repository = "https://github.com/hew-lang/hew"
 libc.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-proptest = "1"
+proptest.workspace = true
 
 [lints]
 workspace = true

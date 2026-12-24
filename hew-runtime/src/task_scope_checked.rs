@@ -14,6 +14,7 @@ pub(crate) mod executor;
 use crate::coro_state::{hew_coro_state_free, hew_coro_state_new, HewCoroState};
 use crate::fault::{hew_fault_combine, hew_fault_drop, HewFault, HEW_FAULT_CANCELLED};
 use crate::release_walker::{HewReleaseCursor, ReleaseDriver};
+use crate::runtime_sync::InlineMutex;
 use crate::util::MutexExt;
 use crate::wake::{HewWaker, OwnedWaker};
 pub(crate) use executor::TaskExecution;
@@ -158,7 +159,7 @@ pub struct HewCheckedScopeWait {
     cancellation: ScopeCancellation,
     /// The last poll found a task still running. Polls are serialized.
     awaits_tasks: AtomicBool,
-    close: Mutex<ScopeResultClose>,
+    close: InlineMutex<ScopeResultClose>,
 }
 
 impl HewCheckedScopeWait {
@@ -274,6 +275,7 @@ pub unsafe extern "C" fn hew_checked_scope_new(
         ),
         rc_owner: crate::rc::current_allocations(),
         value_owner: crate::owned_value_budget::current_owner(),
+        turn_scopes: crate::actor_native::open_turn_scope(),
     }))
 }
 
@@ -750,7 +752,7 @@ pub unsafe extern "C" fn hew_managed_visit_scope_wait(
         let Some(wait) = wait.as_ref() else {
             return 0;
         };
-        let mut close = wait.close.lock_or_recover();
+        let mut close = wait.close.lock();
         if let Some(driver) = &mut close.driver {
             return crate::release_walker::hew_managed_visit_release_driver(
                 ptr::from_mut(&mut **driver).cast(),
@@ -942,7 +944,7 @@ pub unsafe extern "C" fn hew_checked_scope_wait_new(
         tasks,
         cancellation: ScopeCancellation::Ordinary,
         awaits_tasks: AtomicBool::new(false),
-        close: Mutex::new(ScopeResultClose {
+        close: InlineMutex::new(ScopeResultClose {
             state,
             driver: None,
             collected: false,
@@ -1058,7 +1060,7 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
     if pending {
         return PENDING;
     }
-    let mut close = wait.close.lock_or_recover();
+    let mut close = wait.close.lock();
     if close.complete {
         return READY;
     }
@@ -1089,7 +1091,7 @@ pub unsafe extern "C-unwind" fn hew_checked_scope_wait_status(
         // SAFETY: the boxed driver stays in place until this wait completes,
         // and calls on one wait are serialized.
         let done = (*driver).poll_through(parent, &through);
-        let mut close = wait.close.lock_or_recover();
+        let mut close = wait.close.lock();
         if !done {
             return PENDING;
         }
@@ -1192,7 +1194,7 @@ unsafe fn collect_scope_fault(
         // SAFETY: each child transfers a distinct owned fault at most once.
         primary = unsafe { hew_fault_combine(primary, owner) };
     }
-    let cleanup = std::mem::replace(&mut wait.close.lock_or_recover().fault, ptr::null_mut());
+    let cleanup = std::mem::replace(&mut wait.close.lock().fault, ptr::null_mut());
     // SAFETY: body, primary and cleanup each transfer distinct optional owners.
     unsafe {
         primary = hew_fault_combine(primary, body);
@@ -1239,6 +1241,9 @@ pub unsafe extern "C" fn hew_checked_scope_close(scope: *mut HewTaskScope) {
             task = (*task).next;
         }
         free_scope_tasks(&mut scope);
+        if let Some(open) = scope.turn_scopes.as_ref() {
+            open.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 

@@ -319,6 +319,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder: &builder,
             value: function,
             fault_sink: None,
+            node_walk: None,
         };
         // The adapter takes the entire temporary pack before entering init.
         // On refusal the sealed pack still owns every key.
@@ -634,7 +635,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            frame.invalid_destroy,
         )?;
         self.builder.position_at_end(complete);
         Ok(())

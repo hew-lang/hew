@@ -114,7 +114,7 @@ pub type Conn {
 
 // ── Conn methods ──────────────────────────────────────────────────────
 /// Methods available on a WebSocket `Conn`.
-trait ConnMethods {
+pub trait ConnMethods {
     /// The subprotocol the server selected, or `.None` when none was offered
     /// or the connection was accepted by a server.
     fn subprotocol(self) -> Option<string>;
@@ -232,7 +232,7 @@ pub type Server {
 }
 
 /// Methods available on a WebSocket `Server`.
-trait ServerMethods {
+pub trait ServerMethods {
     /// Wait for the next client to complete a WebSocket handshake.
     /// A scope deadline cancels this wait without closing the listener.
     fn accept(self) -> Conn fails net.NetError;

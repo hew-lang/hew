@@ -2,9 +2,10 @@
 //!
 //! The corpus in `fixtures/request_costs` holds complete steady-state loops:
 //! JSON parse and transform, HTTP routing, frame relay between actors, a
-//! database-shaped query loop, and loops that read, move and edit rows. Each
-//! test holds one workload to counts per round, where a round is the fixed
-//! request mix its fixture documents.
+//! database-shaped query loop, loops that read, move and edit rows, and
+//! asks with a deadline or a failing handler. Each test holds one workload to
+//! counts per round, where a round is the fixed request mix its fixture
+//! documents.
 //!
 //! The runtime counts come from the difference between a long and a short
 //! window, so start-up cost cancels. A driver actor on one worker measures
@@ -48,9 +49,8 @@ fn stackful_host() -> bool {
 
 /// Upper bounds on what one round may cost.
 struct RoundBudget {
-    /// At O0 and O2, on a stackful host. LLVM elides some coroutine frames
-    /// at O2.
-    allocations: [i64; 2],
+    /// On a stackful host.
+    allocations: i64,
     string_bytes: i64,
     string_retains: i64,
     slots: i64,
@@ -117,8 +117,13 @@ fn per_round(label: &str, windows: &[Counts]) -> Counts {
         .collect()
 }
 
-/// Build and run a workload at one optimization level.
+/// Build and run a workload that succeeds at one optimization level.
 fn measure(name: &str, opt_level: &str) -> BTreeMap<String, Counts> {
+    measure_until_exit(name, opt_level, 0)
+}
+
+/// Build and run a workload that ends with `status` at one optimization level.
+fn measure_until_exit(name: &str, opt_level: &str, status: i32) -> BTreeMap<String, Counts> {
     require_codegen();
     let dir = support::tempdir();
     let binary = hew_testutil::compiled_binary_path(dir.path(), name);
@@ -136,7 +141,12 @@ fn measure(name: &str, opt_level: &str) -> BTreeMap<String, Counts> {
         .env("HEW_WORKERS", "1")
         .env_remove("HEW_DETERMINISTIC");
     let output = run_bounded_command(run, format!("run {name} at O{opt_level}"));
-    assert_success(&output, &format!("run {name} at O{opt_level}"));
+    assert_eq!(
+        output.status.code(),
+        Some(status),
+        "run {name} at O{opt_level}\n{}",
+        support::describe_output(&output)
+    );
     parse_windows(&String::from_utf8_lossy(&output.stdout))
         .into_iter()
         .map(|(label, windows)| {
@@ -150,7 +160,7 @@ fn measure(name: &str, opt_level: &str) -> BTreeMap<String, Counts> {
 /// Hold every window a workload prints to its budget. `checksum` is the sum a
 /// correct round returns, which proves the work was done.
 fn assert_rounds(name: &str, cases: &[(&str, i64, RoundBudget)]) {
-    for (level, opt_level) in ["0", "2"].into_iter().enumerate() {
+    for opt_level in ["0", "2"] {
         let measured = measure(name, opt_level);
         assert_eq!(measured.len(), cases.len(), "{name} cases: {measured:?}");
         for (label, checksum, budget) in cases {
@@ -164,7 +174,7 @@ fn assert_rounds(name: &str, cases: &[(&str, i64, RoundBudget)]) {
                 "{label} O{opt_level} must free what each round allocates"
             );
             for (key, limit) in [
-                ("allocations", budget.allocations[level]),
+                ("allocations", budget.allocations),
                 ("string_bytes", budget.string_bytes),
                 ("string_retains", budget.string_retains),
                 ("slots", budget.slots),
@@ -275,7 +285,7 @@ fn json_transform_stays_within_its_budget() {
                 "json_typed",
                 268,
                 RoundBudget {
-                    allocations: [63, 63],
+                    allocations: 63,
                     string_bytes: 0,
                     string_retains: 9,
                     slots: 0,
@@ -287,7 +297,7 @@ fn json_transform_stays_within_its_budget() {
                 "json_dynamic",
                 268,
                 RoundBudget {
-                    allocations: [173, 173],
+                    allocations: 173,
                     string_bytes: 0,
                     string_retains: 0,
                     slots: 0,
@@ -315,7 +325,7 @@ fn http_routing_stays_within_its_budget() {
             "http_routing",
             747,
             RoundBudget {
-                allocations: [166, 166],
+                allocations: 166,
                 // Includes the formatted appends the counter covers since #4307:
                 // the f-string segments, and the text they move when they grow it.
                 string_bytes: 2030,
@@ -344,7 +354,7 @@ fn frame_relay_stays_within_its_budget() {
             "frame_relay",
             862,
             RoundBudget {
-                allocations: [195, 191],
+                allocations: 195,
                 string_bytes: 0,
                 string_retains: 23,
                 slots: 0,
@@ -371,7 +381,7 @@ fn query_loop_stays_within_its_budget() {
             "query_loop",
             1324,
             RoundBudget {
-                allocations: [84, 84],
+                allocations: 84,
                 string_bytes: 0,
                 string_retains: 9,
                 slots: 0,
@@ -390,11 +400,37 @@ fn query_loop_stays_within_its_budget() {
 }
 
 #[test]
+fn asks_with_a_deadline_or_a_trapped_handler_stay_within_their_budgets() {
+    if !stackful_host() {
+        return;
+    }
+    // Starting, failing and stopping an actor boxes 19 std mutexes on Apple
+    // targets. The asks cost the same everywhere.
+    let actor_mutexes = if cfg!(target_vendor = "apple") { 19 } else { 0 };
+    for opt_level in ["0", "2"] {
+        // A program whose actors crashed exits with 1.
+        let measured = measure_until_exit("ask_endings", opt_level, 1);
+        for (label, budget) in [
+            ("deadline_met", 20),
+            ("handler_trapped", 44 + actor_mutexes),
+        ] {
+            let counts = &measured[label];
+            assert_eq!(counts["checksum"], 1, "{label} O{opt_level} outcome");
+            assert!(
+                counts["allocations"] <= budget,
+                "{label} O{opt_level} costs {} allocations per ask; the budget is {budget}",
+                counts["allocations"]
+            );
+        }
+    }
+}
+
+#[test]
 fn row_loops_stay_within_their_budgets() {
     // Sixteen rows per round. A loop that reads, moves or edits rows must not
     // pay for either of the other two.
     let budget = |allocations, retains| RoundBudget {
-        allocations: [allocations, allocations],
+        allocations,
         string_bytes: 0,
         string_retains: 0,
         slots: 0,

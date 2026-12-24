@@ -1,0 +1,12 @@
+[[case]]
+id = "hash-key-signature-reject"
+intent = "An impl Hash that returns u64 is refused where it is written when its type is a map key"
+source = "cases/hash-key-signature-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_IMPL_SIGNATURE"
+line = 6
+column = 8

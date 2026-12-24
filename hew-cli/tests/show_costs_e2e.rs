@@ -1,4 +1,4 @@
-//! End-to-end tests for `hew check --show-costs` (text, JSON, WASI) and `--explain-cow` parity.
+//! End-to-end tests for `hew check --show-costs` (text, JSON, WASI).
 
 mod support;
 
@@ -162,9 +162,9 @@ fn main() {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "verifies native-vs-WASI parity and --explain-cow composition on one fixture"
+    reason = "verifies native-vs-WASI parity on one fixture"
 )]
-fn show_costs_supports_wasi_target_with_native_parity_and_composes_with_explain_cow() {
+fn show_costs_supports_wasi_target_with_native_parity() {
     let source = "\
 #[resource]
 type Lease {
@@ -277,29 +277,6 @@ fn main() {
         native_events, wasi_events,
         "native and WASI cost reports must match identically"
     );
-
-    // Combine `--show-costs` and `--explain-cow` on the shared actor fixture.
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("explain_cow_actor_sends.hew");
-    let combined = Command::new(hew_binary())
-        .args([
-            "check",
-            "--show-costs",
-            "--explain-cow",
-            fixture.to_str().unwrap(),
-        ])
-        .output()
-        .expect("hew binary must run");
-    assert!(
-        combined.status.success(),
-        "combined check failed:\n{}",
-        describe_output(&combined)
-    );
-    let combined_stdout = strip_ansi(&String::from_utf8_lossy(&combined.stdout));
-    assert!(combined_stdout.contains("send -"), "{combined_stdout}");
-    assert!(combined_stdout.contains("wait —"), "{combined_stdout}");
 }
 
 #[test]
@@ -763,7 +740,7 @@ fn main() {
             subject: Some("p"),
             ty: "Pt",
             conditional: false,
-            ir_needle: "@\"__hew_fn_Pt::clone\"(",
+            ir_needle: "@hew_value_copy(",
         },
         // Resource closes: explicit, replacement, abandon, select temporary
         IrCostCheck {
@@ -800,6 +777,14 @@ fn main() {
         },
     ];
 
+    // An implicit copy reaches the authored `clone` through its type's copy
+    // helper, which has no source line.
+    assert!(
+        ir_calls
+            .iter()
+            .any(|(line, call)| line.is_none() && call.contains("@\"__hew_fn_Pt::clone\"(")),
+        "expected a copy helper to call the authored clone"
+    );
     // Confirm the release helpers invoked at those lines actually call the
     // underlying generator and actor-call free functions in defined bodies.
     assert!(
@@ -1464,7 +1449,7 @@ fn missing_source_reports_a_json_error_with_and_without_costs() {
             .unwrap();
         assert_eq!(
             output.status.code(),
-            Some(1),
+            Some(2),
             "{}",
             describe_output(&output)
         );

@@ -1,0 +1,55 @@
+trait Secret {
+    fn code(self) -> i64;
+
+    fn doubled(self) -> i64 {
+        self.code() * 2
+    }
+}
+
+package trait Shared {
+    fn shared(self) -> i64;
+}
+
+pub trait Public: Secret {
+    fn total(self) -> i64;
+}
+
+pub type Safe {
+    digits: i64;
+}
+
+impl Secret for Safe {
+    fn code(self) -> i64 {
+        self.digits
+    }
+}
+
+impl Shared for Safe {
+    pub fn shared(self) -> i64 {
+        self.digits
+    }
+}
+
+impl Public for Safe {
+    pub fn total(self) -> i64 {
+        self.doubled() + self.shared()
+    }
+}
+
+impl Secret for i64 {
+    fn code(self) -> i64 {
+        self
+    }
+}
+
+pub fn safe(digits: i64) -> Safe {
+    Safe { digits: digits }
+}
+
+pub fn reveal(value: i64) -> i64 {
+    value.code()
+}
+
+pub fn erased() -> dyn Secret {
+    safe(5)
+}

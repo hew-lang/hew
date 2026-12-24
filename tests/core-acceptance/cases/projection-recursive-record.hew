@@ -1,0 +1,52 @@
+trait Source {
+    type Item;
+}
+
+type Held<S: Source> {
+    item: S.Item;
+}
+
+type Tree {
+    n: i64;
+    children: Vec<Held<i64>>;
+}
+
+impl Source for i64 {
+    type Item = Tree;
+}
+
+type Chain {
+    n: i64;
+    next: Option<Rc<Held<string>>>;
+}
+
+impl Source for string {
+    type Item = Chain;
+}
+
+type Swap<S: Source> {
+    n: i64;
+    others: Vec<Swap<S.Item>>;
+}
+
+impl Source for bool {
+    type Item = u8;
+}
+
+impl Source for u8 {
+    type Item = bool;
+}
+
+fn main() {
+    let leaf = Tree { n: 1, children: [] };
+    let tree = Tree { n: 2, children: [Held { item: leaf.clone() }] };
+    println(tree == leaf);
+    println(tree.clone().children[0].item.n);
+    let end = Chain { n: 3, next: .None };
+    let held: Held<string> = Held { item: end };
+    let chain = Chain { n: 4, next: .Some(Rc.new(held)) };
+    println(chain.n);
+    let inner: Swap<u8> = Swap { n: 5, others: [] };
+    let swap: Swap<bool> = Swap { n: 6, others: [inner] };
+    println(swap.others[0].n);
+}

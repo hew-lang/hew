@@ -1,0 +1,23 @@
+[[case]]
+id = "clone-panic-owners"
+intent = "A copy that is refused closes nothing twice and keeps the collection it was for, whether a push, removal, write, slice, append, map edit, list or array repeat asked for it."
+source = "cases/clone-panic-owners.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+close 0
+1145
+close 1
+1145
+close 2
+1145
+close 3
+1145
+close 4
+1145
+done
+"""
+exit = 0

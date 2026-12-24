@@ -43,6 +43,7 @@ import {
   takeVectorEnd,
   sliceByteVector,
   cloneValue,
+  cloneIntoBacking,
   cloneItems,
   compareUtf8,
   boolStringValue,
@@ -1421,17 +1422,18 @@ const VECTOR_SHIMS = {
     );
   },
   Slice: (_host, args) => {
-    const items = vectorItems(vec(args, 0));
+    const source = vec(args, 0);
     const start = index(args, 1);
     const end = index(args, 2);
-    checkSliceBounds(start, end, items.length);
-    return vectorSlice(items.slice(start, end));
+    checkSliceBounds(start, end, vectorLength(source));
+    return vectorSlice(source, start, end);
   },
   SliceFrom: (_host, args) => {
-    const items = vectorItems(vec(args, 0));
+    const source = vec(args, 0);
     const start = index(args, 1);
-    checkSliceBounds(start, items.length, items.length);
-    return vectorSlice(items.slice(start));
+    const end = vectorLength(source);
+    checkSliceBounds(start, end, end);
+    return vectorSlice(source, start, end);
   },
 } satisfies Record<string, RuntimeShim>;
 
@@ -1441,14 +1443,21 @@ function appendCopies(target: VmValue[], items: readonly VmValue[]): void {
   cloneItems(items.length, (index) => cloneValue(items[index]!), target);
 }
 
-function vectorSlice(items: readonly VmValue[]): VmValue {
+function vectorSlice(
+  source: Extract<VmValue, { kind: "vector" }>,
+  start: number,
+  end: number,
+): VmValue {
+  const items = vectorItems(source).slice(start, end);
   const result: Extract<VmValue, { kind: "vector" }> = {
     kind: "vector",
     elementType: "",
     items: [],
   };
   mutableVector(result, items.length);
-  appendCopies(result.items, items);
+  cloneIntoBacking(source, vectorStorage(result).capacity, () =>
+    appendCopies(result.items, items),
+  );
   return result;
 }
 
@@ -1466,7 +1475,7 @@ function sequenceElement(args: VmValue[]): VmValue {
 }
 
 function byteVector(items: readonly VmValue[]): VmValue {
-  return byteVectorValue(items.map(cloneValue));
+  return byteVectorValue(items.map((item) => cloneValue(item)));
 }
 
 /// Whether `run` occurs in `items` starting at `at`.

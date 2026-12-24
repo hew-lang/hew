@@ -30,7 +30,6 @@ pub(super) struct Frame<'ctx> {
     pub completion_state: PointerValue<'ctx>,
     handle: PointerValue<'ctx>,
     pub budget: PointerValue<'ctx>,
-    destroying: PointerValue<'ctx>,
     pub finish: BasicBlock<'ctx>,
     entry: BasicBlock<'ctx>,
     start: BasicBlock<'ctx>,
@@ -557,10 +556,6 @@ pub(super) fn begin<'ctx>(
         .ok_or_else(|| CodegenError::FailClosed("coroutine lacks an entry block".into()))?;
     let pointer = ctx.ptr_type(AddressSpace::default());
     let null = pointer.const_null();
-    let destroying = entry_storage(ctx, entry, ctx.bool_type().into(), "frame.destroying")?;
-    builder
-        .build_store(destroying, ctx.bool_type().const_zero())
-        .llvm_ctx("initialize destruction entry")?;
     let published = Publication {
         slot: match PollSlots::of(ctx, target_data, module)? {
             Some(slots) => InvocationSlot::Inline(slots),
@@ -663,16 +658,10 @@ pub(super) fn begin<'ctx>(
         ))
     };
     builder.position_at_end(finish);
-    let is_destroying = builder
-        .build_load(ctx.bool_type(), destroying, "frame.is.destroying")
-        .llvm_ctx("inspect destruction entry")?
-        .into_int_value();
     builder
-        .build_conditional_branch(is_destroying, cleanup, final_block)
+        .build_unconditional_branch(final_block)
         .llvm_ctx("settle coroutine")?;
     builder.position_at_end(final_block);
-    // A body that completes ends its segment; one being destroyed never
-    // published itself.
     published.leave(ctx, builder)?;
     let outcome = token_call(
         builder,
@@ -750,7 +739,6 @@ pub(super) fn begin<'ctx>(
         handle,
         completion_state: state,
         budget,
-        destroying,
         finish,
         entry,
         start,
@@ -1288,27 +1276,20 @@ impl<'ctx> Frame<'ctx> {
         .into_int_value()
     }
 
-    /// Park the invocation until it is resumed or destroyed, recording what
-    /// an actor turn parked here waits on for the program-end reports.
+    /// Park the invocation until it is resumed, recording what an actor turn
+    /// parked here waits on for the program-end reports.
+    ///
+    /// Cancellation resumes the body, which runs its own cleanup and completes.
+    /// Only a completed frame may be destroyed, so the destroy part holds
+    /// nothing but the frame's release instead of a second copy of the body.
     pub fn suspend(
         &self,
         ctx: &'ctx Context,
         builder: &Builder<'ctx>,
         wait: TurnWait<'ctx>,
         resumed: BasicBlock<'ctx>,
-        destroyed: BasicBlock<'ctx>,
     ) -> CodegenResult<()> {
         let function = self.entry.get_parent().unwrap();
-        let suspend = ctx.append_basic_block(function, "coro.suspend");
-        let destroy = ctx.append_basic_block(function, "coro.destroy");
-        let destroying = builder
-            .build_load(ctx.bool_type(), self.destroying, "frame.suspend.destroying")
-            .llvm_ctx("guard synchronous destruction")?
-            .into_int_value();
-        builder
-            .build_conditional_branch(destroying, self.invalid_destroy, suspend)
-            .llvm_ctx("permit suspension only during resume")?;
-        builder.position_at_end(suspend);
         match wait {
             TurnWait::Unchanged => {}
             TurnWait::Sleep(sleep) => {
@@ -1332,7 +1313,7 @@ impl<'ctx> Frame<'ctx> {
                 self.exit,
                 &[
                     (ctx.i8_type().const_zero(), resuming),
-                    (ctx.i8_type().const_int(1, false), destroy),
+                    (ctx.i8_type().const_int(1, false), self.invalid_destroy),
                 ],
             )
             .llvm_ctx("dispatch coroutine suspension")?;
@@ -1341,13 +1322,6 @@ impl<'ctx> Frame<'ctx> {
         builder
             .build_unconditional_branch(resumed)
             .llvm_ctx("continue resumed segment")?;
-        builder.position_at_end(destroy);
-        builder
-            .build_store(self.destroying, ctx.bool_type().const_int(1, false))
-            .llvm_ctx("enter synchronous destruction")?;
-        builder
-            .build_unconditional_branch(destroyed)
-            .llvm_ctx("enter semantic cleanup")?;
         Ok(())
     }
 }

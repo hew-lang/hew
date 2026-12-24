@@ -57,6 +57,22 @@ Windows) that linking and optimization keep. The record is the text
 `hew --version` prints, so `strings app | grep HEW-BUILD-INFO` shows which
 compiler produced a deployed binary. WebAssembly output carries no record.
 
+`hew build`, `hew check`, `hew run` and `hew test` first install any dependency
+that `hew.toml` names and `.hew/packages` lacks. In CI, pass `--locked` to fail
+instead of changing `hew.lock`, or `--offline` to fail instead of using the
+network. In a workspace, `-p NAME` selects one member and `--workspace` all of
+them, and `hew -C DIR <command>` runs as if started in `DIR`. `hew clean`
+removes what builds wrote, and `hew doctor` checks that the machine has what
+building and debugging need.
+
+`hew` exits with 0 on success, 1 when the program, its tests or its package are
+at fault, 2 when the command line is, 3 for something the compiler does not
+support yet, 4 for a compiler bug, and 5 when the machine, the network or
+credentials are at fault. `hew run` passes on the program's own status. With
+`--format json`, or `HEW_FORMAT=json` for a whole session, a command that fails
+without diagnostics prints one object with a `code`, `message`, `help` and
+`exit_code`.
+
 The `--` separator is mandatory when passing program arguments — everything before `--` is parsed as `hew run` options, and everything after is forwarded to your program as `os.args()`. Without `--`, unrecognised flags produce a usage error.
 
 **Working inside the Hew source checkout?** A compiler built from a checkout
@@ -5622,13 +5638,36 @@ Prefer a `pub const` over a zero-argument wrapper function
 shorter, makes the value's constancy visible at the call site, and avoids a
 function-call indirection for something that never varies.
 
-### Looking up an error code
+### Looking things up
 
 Most errors carry a code in their header, as in `error[E_OWN_USE_AFTER_MOVE]`.
 `hew explain E_OWN_USE_AFTER_MOVE` prints that code's page in the terminal:
 what the error means, a small program that triggers it, and how to fix it.
-`hew explain` with no code lists every code. The same pages are online at
-`https://docs.hew.sh/err/<CODE>`.
+The same pages are online at `https://docs.hew.sh/err/<CODE>`.
+
+`hew explain` also knows the lints, the keywords and the standard library that
+ships with the compiler:
+
+```sh
+hew explain dead_code            # a lint
+hew explain select               # a keyword
+hew explain Vec.push             # a method, function or type
+hew explain std.encoding.json    # a module and everything in it
+hew explain --search "read file" # everything that mentions both words
+```
+
+`hew query` answers what an editor would, from the shell. A position is
+written the way diagnostics print it:
+
+```sh
+hew query def src/main.hew:12:5     # where the name is declared
+hew query refs src/main.hew:12:5    # every use in the package or workspace
+hew query hover src/main.hew:12:5   # its type and documentation
+hew query calls src/main.hew:12:5   # who calls the function, and what it calls
+hew query symbols --name parse      # declarations by name
+```
+
+Both take `--format json`.
 
 ### Applying diagnostic fixes
 
@@ -6015,7 +6054,7 @@ and provide opt-in inline hints controlled by the canonical boolean setting
 `hew.inlayHints.costs` (default `false`, configured through
 `initializationOptions` or `workspace/didChangeConfiguration`).
 
-Use `hew check --explain-cow program.hew` to inspect ownership at actor sends
+Use `hew query cow program.hew` to inspect ownership at actor sends
 and typed codec calls. Codec entries show the demanded format and direction,
 borrowed input and checked member keys and tags. The compiler emits codec walks
 for the formats, types and directions the program uses. JSON encoding writes

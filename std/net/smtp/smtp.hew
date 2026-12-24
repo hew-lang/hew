@@ -35,7 +35,7 @@ pub type Conn {
 
 // ── Conn methods ──────────────────────────────────────────────────────
 /// Methods available on an SMTP `Conn`.
-trait ConnMethods {
+pub trait ConnMethods {
     /// Send a plain-text email.
     fn send(self, from: string, to: string, subject: string, body: string) fails SmtpError;
 

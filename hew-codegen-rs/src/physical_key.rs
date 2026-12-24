@@ -341,6 +341,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             builder: &self.builder,
             value: self.function,
             fault_sink: None,
+            node_walk: None,
         }
     }
 
@@ -1526,6 +1527,7 @@ impl<'ctx> SelectedValueEmitter<'_, 'ctx, '_> {
             commit_args: &commit_args,
             releases: false,
             budget_checked: false,
+            copies: false,
         })?;
         self.continue_equal(found)?;
         if let (Some(value), Some(found_value)) = (value, found_value) {

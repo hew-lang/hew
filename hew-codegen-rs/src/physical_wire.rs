@@ -289,6 +289,7 @@ pub(super) fn emit_callback<'ctx>(
         builder: &builder,
         value: function,
         fault_sink: None,
+        node_walk: None,
     };
     let cursor = function
         .get_nth_param(0)
@@ -312,6 +313,7 @@ pub(super) fn emit_callback<'ctx>(
             .llvm_ctx("initialize decode failure status")?;
         let values = ValueEmitter {
             fault_sink: Some((fault, status)),
+            node_walk: None,
             ..values
         };
         let mut emitter = DecodeEmitter {
@@ -998,12 +1000,6 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
         }
         Ok(())
     }
-    fn release(&self, temporary: DecodeTemporary<'ctx>) -> CodegenResult<()> {
-        if let Some(owner) = temporary.owner {
-            self.destroy(&self.owners[owner])?;
-        }
-        self.mark(temporary, false)
-    }
     fn destroy(&self, owner: &DecodeOwner<'ctx>) -> CodegenResult<()> {
         self.values
             .builder
@@ -1593,13 +1589,14 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
             input,
             inserting: true,
             commit: if value.is_some() {
-                "hew_hashmap_probe_insert_take"
+                "hew_hashmap_probe_insert_take_entry"
             } else {
-                "hew_hashset_probe_insert_clone"
+                "hew_hashset_probe_insert_take"
             },
             commit_args: &outputs,
             releases: true,
             budget_checked: false,
+            copies: false,
         })?;
         let unique = self
             .values
@@ -1763,7 +1760,7 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
             let (unique, cursor) =
                 self.probe_insert(key, output.slot, key_slot.slot, Some(value_slot.slot))?;
             self.mark(value_slot, false)?;
-            self.release(key_slot)?;
+            self.mark(key_slot, false)?;
             release::drain(&self.values, self.frame.as_ref(), cursor)?;
             let status = builder
                 .build_load(ctx.i32_type(), self.status, "wire.cleanup.status")
@@ -1781,7 +1778,7 @@ impl<'ctx> DecodeEmitter<'_, 'ctx> {
             self.mark(key_slot, false)?;
         } else {
             let (unique, cursor) = self.probe_insert(key, output.slot, key_slot.slot, None)?;
-            self.release(key_slot)?;
+            self.mark(key_slot, false)?;
             release::drain(&self.values, self.frame.as_ref(), cursor)?;
             let status = builder
                 .build_load(ctx.i32_type(), self.status, "wire.cleanup.status")

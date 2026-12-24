@@ -481,9 +481,9 @@ pub struct CheckOutput {
     /// Empty when type-checking failed before the walker ran.
     pub stack_hints: Vec<hew_types::check::StackHint>,
     /// Source content of the checked file, used for line/column mapping in
-    /// `--explain-cow` output. Empty when type-checking is skipped.
+    /// `hew query cow` output. Empty when type-checking is skipped.
     /// Source text of the checked file, retained so the CLI can render
-    /// `--show-stack-hints` / `--explain-cow` lines with `file:line:col` attribution.
+    /// `--show-stack-hints` / `hew query cow` lines with `file:line:col` attribution.
     /// Empty when the input could not be loaded.
     pub source: String,
 }

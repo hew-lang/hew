@@ -1074,8 +1074,10 @@ A member can return without having heard of its burial: another node reports
 both the burial and the refutation, or the refutation answers another node's
 obituary. A node that readmits a connected member, or publishes a refuting
 connection, therefore sends it a `GOSSIP` frame with a DEAD entry one below the
-incarnation that readmitted it. The member answers as above and does not
-advance its incarnation again.
+incarnation that readmitted it. The member answers this notice even if it has
+answered an obituary at the same incarnation, because the peer drops names that
+reach it before the connection is published. It does not advance its
+incarnation again.
 
 Quarantine blocks sends, asks, monitors, and links until a valid readmission.
 SWIM frames are not blocked, so the protocol can reach a buried member.

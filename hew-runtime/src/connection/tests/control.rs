@@ -626,6 +626,30 @@ fn refuting_a_death_reannounces_local_names() {
             "a stale burial is not re-announced"
         );
 
+        // The peer can readmit this node after dropping that answer. Its notice
+        // names the same burial, and is answered at the same incarnation.
+        let notice = SwimControlPayload {
+            msg_type: crate::cluster::SWIM_MSG_GOSSIP,
+            from: test_node_session(2),
+            incarnation: 1,
+            target: None,
+            gossip: vec![SwimGossipEntry {
+                member: test_node_session(1),
+                state: crate::cluster::MEMBER_DEAD,
+                incarnation: 5,
+            }],
+        };
+        let WireFrame::Control(notice) =
+            decode_wire_frame(&swim_control_frame_bytes(&notice)).expect("frame")
+        else {
+            panic!("expected control frame");
+        };
+        handle_swim_control_frame(mgr, HEW_FEATURE_SUPPORTS_GOSSIP, 10, token, &notice);
+        let sent = sent_controls().split_off(sent_after);
+        assert_eq!(sent.len(), 2, "the refutation and the name again");
+        assert_eq!(sent[1].1.ctrl_kind, CTRL_REGISTRY_GOSSIP);
+        assert_eq!((*cluster).local_incarnation(), 6, "already refuted");
+
         hew_connmgr_free(mgr);
         crate::cluster::hew_cluster_free(cluster);
         drop(Box::from_raw(transport_ptr));

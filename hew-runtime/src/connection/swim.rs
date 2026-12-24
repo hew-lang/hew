@@ -459,13 +459,15 @@ pub(super) fn handle_swim_control_frame(
             claim_token,
             authenticated,
             answered_sender,
+            payload.msg_type == crate::cluster::SWIM_MSG_GOSSIP,
         );
     }
 }
 
 /// Tell a readmitted member that this node had buried it, so it announces its
-/// names again (see [`answer_burial`]). A member that heard of the burial
-/// before it returned has answered already, and ignores the repeat.
+/// names again (see [`answer_burial`]). It answers even if it has answered an
+/// obituary at this incarnation: those names may have come before this node
+/// accepted them.
 fn tell_burial(mgr: &HewConnMgr, cluster: &HewCluster, member: crate::cluster::ReadmittedMember) {
     let (Some(from), Some(node_id)) = (
         node_session_for_route(mgr, cluster, mgr.local_node_id),
@@ -502,6 +504,8 @@ fn tell_burial(mgr: &HewConnMgr, cluster: &HewCluster, member: crate::cluster::R
 /// flush, so they are sent again over this connection, once per local
 /// incarnation. The refutation goes first, unless a reply already carried it:
 /// the peer readmits this node on it, so the names reach a published claim.
+/// A `notice` comes from a peer that has readmitted this node and sends it
+/// once, so it is always answered.
 ///
 /// # Safety
 ///
@@ -513,6 +517,7 @@ unsafe fn answer_burial(
     claim_token: u64,
     peer_route: u16,
     refutation_sent: bool,
+    notice: bool,
 ) {
     // SAFETY: caller guarantees manager pointer validity.
     let mgr_ref = unsafe { &*mgr };
@@ -523,7 +528,8 @@ unsafe fn answer_burial(
     }
     // SAFETY: the manager pins its cluster.
     let incarnation = unsafe { &*mgr_ref.cluster }.local_incarnation();
-    if !claim_burial_answer(mgr_ref, conn_id, claim_token, incarnation) {
+    let first = claim_burial_answer(mgr_ref, conn_id, claim_token, incarnation);
+    if !first && !notice {
         return;
     }
     if !refutation_sent {

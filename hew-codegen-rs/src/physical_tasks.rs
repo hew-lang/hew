@@ -7,6 +7,13 @@ fn result_descriptor(callable: CallableId, storage: StorageId) -> String {
     format!("__hew_task_result_{}_{}", callable.0, storage.0)
 }
 
+/// A scope's fault drain and the slot naming the exit that entered it.
+#[derive(Clone, Copy)]
+pub(super) struct FaultDrain<'ctx> {
+    entry: BasicBlock<'ctx>,
+    exit: PointerValue<'ctx>,
+}
+
 impl ModuleEmitter<'_, '_> {
     pub(super) fn emit_task_descriptors(&self) -> CodegenResult<()> {
         for function in &self.module.functions {
@@ -700,15 +707,99 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         Ok(())
     }
 
+    pub(super) fn emit_task_scope_join(
+        &self,
+        block: BlockId,
+        scope: TaskScopeId,
+        mode: hew_mir::physical::TaskScopeJoinMode,
+        normal: &PhysicalEdge,
+        unwind: &PhysicalEdge,
+    ) -> CodegenResult<()> {
+        if !mode.preserves_fault() {
+            return self.emit_scope_drain(scope, mode, || self.emit_edge(normal), unwind);
+        }
+        // Every call a scope makes can fail with different owners live, so a
+        // scope has as many fault exits. They all drain it the same way and
+        // differ only in what follows.
+        let exits: Vec<_> = self
+            .function
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.terminator {
+                PhysicalTerminator::TaskScopeJoin {
+                    scope: drained,
+                    mode,
+                    normal,
+                    ..
+                } if *drained == scope && mode.preserves_fault() => Some((block.id, normal)),
+                _ => None,
+            })
+            .collect();
+        let index = exits
+            .iter()
+            .position(|(exit, _)| *exit == block)
+            .ok_or_else(|| CodegenError::FailClosed("fault drain lost its own exit".into()))?;
+        let known = self.fault_drains.borrow().get(&scope).copied();
+        let drain = if let Some(drain) = known {
+            drain
+        } else {
+            let drain = FaultDrain {
+                entry: self.ctx.append_basic_block(self.value, "scope.fault.drain"),
+                exit: self.body_storage(
+                    self.ctx.i32_type().into(),
+                    &format!("task.scope.{}.exit", scope.0),
+                )?,
+            };
+            self.fault_drains.borrow_mut().insert(scope, drain);
+            drain
+        };
+        let number = |index: usize| {
+            let index = u32::try_from(index).expect("fault exit count fits u32");
+            self.ctx.i32_type().const_int(u64::from(index), false)
+        };
+        self.builder
+            .build_store(drain.exit, number(index))
+            .llvm_ctx("name the fault exit")?;
+        self.builder
+            .build_unconditional_branch(drain.entry)
+            .llvm_ctx("enter the scope's fault drain")?;
+        if known.is_some() {
+            return Ok(());
+        }
+        self.builder.position_at_end(drain.entry);
+        let leave = || {
+            let exit = self
+                .builder
+                .build_load(self.ctx.i32_type(), drain.exit, "scope.exit")
+                .llvm_ctx("load the fault exit")?
+                .into_int_value();
+            let targets: Vec<_> = (0..exits.len())
+                .map(|index| {
+                    let target = self.ctx.append_basic_block(self.value, "scope.exit");
+                    (number(index), target)
+                })
+                .collect();
+            self.builder
+                .build_switch(exit, targets[0].1, &targets[1..])
+                .llvm_ctx("leave the scope's fault drain")?;
+            for ((_, target), (_, edge)) in targets.iter().zip(&exits) {
+                self.builder.position_at_end(*target);
+                self.emit_edge(edge)?;
+            }
+            Ok(())
+        };
+        self.emit_scope_drain(scope, mode, leave, unwind)
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "scope drain preserves its primary fault across every child completion"
     )]
-    pub(super) fn emit_task_scope_join(
+    fn emit_scope_drain(
         &self,
         scope: TaskScopeId,
         mode: hew_mir::physical::TaskScopeJoinMode,
-        normal: &PhysicalEdge,
+        normal: impl FnOnce() -> CodegenResult<()>,
         unwind: &PhysicalEdge,
     ) -> CodegenResult<()> {
         // A resumable body suspends its frame; an ordinary function parks
@@ -831,7 +922,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .llvm_ctx("store combined scope status")?;
         if mode.preserves_fault() {
             parked.end(self)?;
-            self.emit_edge(normal)?;
+            normal()?;
             self.stack_wait.set(None);
             return Ok(());
         }
@@ -857,7 +948,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.emit_edge(unwind)?;
         self.builder.position_at_end(success);
         parked.end(self)?;
-        self.emit_edge(normal)?;
+        normal()?;
         self.stack_wait.set(None);
         Ok(())
     }

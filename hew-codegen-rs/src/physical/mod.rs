@@ -663,6 +663,9 @@ struct FunctionEmitter<'a, 'ctx> {
     stack_scopes: std::cell::RefCell<
         BTreeMap<hew_mir::physical::TaskScopeId, (PointerValue<'ctx>, PointerValue<'ctx>)>,
     >,
+    /// The one fault drain each task scope's fault exits share.
+    fault_drains:
+        std::cell::RefCell<BTreeMap<hew_mir::physical::TaskScopeId, tasks::FaultDrain<'ctx>>>,
     /// A loop chunk runs outside its coroutine frame but charges managed
     /// storage to the same invocation, which the caller passes in.
     chunk_invocation: Option<PointerValue<'ctx>>,

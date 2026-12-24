@@ -66,7 +66,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 mode,
                 normal,
                 unwind,
-            } => self.emit_task_scope_join(*scope, *mode, normal, unwind),
+            } => self.emit_task_scope_join(block.id, *scope, *mode, normal, unwind),
             PhysicalTerminator::ServiceAcquire {
                 actor,
                 operation,
@@ -991,7 +991,13 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 "site.fault",
             )
             .llvm_ctx("load fault for source site")?;
-        attach_fault_site(self.ctx, self.llvm, &self.builder, fault, site)
+        attach_fault_site(
+            self.ctx,
+            self.llvm,
+            &self.builder,
+            fault,
+            self.ctx.i32_type().const_int(u64::from(site), false),
+        )
     }
 
     fn emit_enter_defer(
@@ -1485,7 +1491,48 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
 
     pub(super) fn initialize_active_fault_value(&self, code: IntValue<'ctx>) -> CodegenResult<()> {
         let constructor = external_fault_new(self.ctx, self.llvm)?;
-        self.construct_active_fault(constructor, &[code.into()], code)
+        let Some(site) = self.fault_site.get() else {
+            return self.construct_active_fault(constructor, &[code.into()], code);
+        };
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let word = self.ctx.i32_type();
+        let raise = self.value_emitter().cold_helper(
+            "__hew_raise_fault",
+            &[pointer.into(), pointer.into(), word.into(), word.into()],
+            |values| {
+                let parameter = |index| values.value.get_nth_param(index).unwrap();
+                let code = parameter(2);
+                let fault = super::suspend::call_value(
+                    values.builder,
+                    constructor,
+                    &[code.into()],
+                    "fault",
+                )?;
+                values
+                    .builder
+                    .build_store(parameter(0).into_pointer_value(), fault)
+                    .llvm_ctx("store raised fault")?;
+                values
+                    .builder
+                    .build_store(parameter(1).into_pointer_value(), code)
+                    .llvm_ctx("store raised status")?;
+                let site = parameter(3).into_int_value();
+                attach_fault_site(values.ctx, values.llvm, values.builder, fault, site)
+            },
+        )?;
+        self.builder
+            .build_call(
+                raise,
+                &[
+                    self.active_fault.into(),
+                    self.active_status.into(),
+                    code.into(),
+                    word.const_int(u64::from(site), false).into(),
+                ],
+                "",
+            )
+            .llvm_ctx("raise a fault at its source site")?;
+        Ok(())
     }
 
     fn construct_active_fault(
@@ -1559,7 +1606,7 @@ pub(super) fn attach_fault_site<'ctx>(
     llvm: &Module<'ctx>,
     builder: &Builder<'ctx>,
     fault: BasicValueEnum<'ctx>,
-    site: u32,
+    site: IntValue<'ctx>,
 ) -> CodegenResult<()> {
     let ptr = ctx.ptr_type(AddressSpace::default());
     let attach = get_or_declare_external(
@@ -1581,7 +1628,7 @@ pub(super) fn attach_fault_site<'ctx>(
             attach,
             &[
                 fault.into(),
-                ctx.i32_type().const_int(u64::from(site), false).into(),
+                site.into(),
                 llvm.get_global(hew_debug_abi::FILE_TABLE_SYMBOL)
                     .expect("source tables emitted before functions")
                     .as_pointer_value()

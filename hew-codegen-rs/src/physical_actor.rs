@@ -332,7 +332,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             "reply.quota.fault",
         )?;
         if let Some(site) = self.handler_return_site(handler) {
-            control::attach_fault_site(self.ctx, &self.llvm, builder, fault, site)?;
+            control::attach_fault_site(
+                self.ctx,
+                &self.llvm,
+                builder,
+                fault,
+                self.ctx.i32_type().const_int(u64::from(site), false),
+            )?;
         }
         builder
             .build_store(fault_slot, fault)

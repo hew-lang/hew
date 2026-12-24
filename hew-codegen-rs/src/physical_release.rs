@@ -1298,6 +1298,20 @@ fn cursor<'ctx>(
     drain_cursor_inline(values, frame, cursor)
 }
 
+fn release_displaced<'ctx>(
+    values: &ValueEmitter<'_, 'ctx>,
+    cursor: PointerValue<'ctx>,
+) -> CodegenResult<()> {
+    let run = external_drop(values.ctx, values.llvm, "hew_release_sync")?;
+    values.emit_release_in_sink(|| {
+        values
+            .builder
+            .build_call(run, &[cursor.into()], "")
+            .llvm_ctx("release synchronous displaced owners")?;
+        Ok(())
+    })
+}
+
 /// Drain detached owners using the caller's checked suspension capability.
 /// Nothing is started when no owner was displaced.
 pub(super) fn drain<'ctx>(
@@ -1305,6 +1319,7 @@ pub(super) fn drain<'ctx>(
     frame: Option<&coro::Frame<'ctx>>,
     cursor: PointerValue<'ctx>,
 ) -> CodegenResult<()> {
+    let pointer_ty = values.ctx.ptr_type(AddressSpace::default());
     let drain = values
         .ctx
         .append_basic_block(values.value, "release.cursor.drain");
@@ -1322,15 +1337,31 @@ pub(super) fn drain<'ctx>(
     values.builder.position_at_end(drain);
     if let Some(frame) = frame {
         handle(values, frame, cursor, Handle::Cursor)?;
+    } else if let Some((fault, status)) = values.fault_sink {
+        let helper = values.cold_helper(
+            "__hew_release_displaced",
+            &[pointer_ty.into(); 3],
+            |helper| {
+                let parameter = |index| {
+                    helper
+                        .value
+                        .get_nth_param(index)
+                        .unwrap()
+                        .into_pointer_value()
+                };
+                let sink = ValueEmitter {
+                    fault_sink: Some((parameter(1), parameter(2))),
+                    ..*helper
+                };
+                release_displaced(&sink, parameter(0))
+            },
+        )?;
+        values
+            .builder
+            .build_call(helper, &[cursor.into(), fault.into(), status.into()], "")
+            .llvm_ctx("release displaced owners into the frame's fault")?;
     } else {
-        let run = external_drop(values.ctx, values.llvm, "hew_release_sync")?;
-        values.emit_release_in_sink(|| {
-            values
-                .builder
-                .build_call(run, &[cursor.into()], "")
-                .llvm_ctx("release synchronous displaced owners")?;
-            Ok(())
-        })?;
+        release_displaced(values, cursor)?;
     }
     values
         .builder

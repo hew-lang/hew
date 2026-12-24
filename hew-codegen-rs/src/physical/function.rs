@@ -287,6 +287,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             stack_wait: std::cell::Cell::new(None),
             stack_call_slot: std::cell::Cell::new(None),
             stack_scopes: std::cell::RefCell::new(BTreeMap::new()),
+            fault_drains: std::cell::RefCell::new(BTreeMap::new()),
             chunk_invocation: None,
             task_scopes,
             debug,

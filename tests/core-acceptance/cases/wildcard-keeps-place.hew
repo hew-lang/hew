@@ -52,7 +52,7 @@ fn used() {
     match lock {
         _ => {}
     }
-    for _ in 0 .. 2 {
+    for _ in 0..2 {
         let _ = lock;
     }
     println(lock.n);
@@ -124,7 +124,7 @@ fn task() {
         let _ = fork answer(gate, done);
         feed.send(12).expect("task still runs");
         println(reply.recv() ?? 0);
-    }
+    };
     println("joined");
 }
 

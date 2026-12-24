@@ -29,7 +29,9 @@ fn give(consume value: Lock) -> i64 {
 }
 
 fn whole(consume lock: Lock) {
-    let adder = actor move |x: i64| -> i64 { give(lock) + x };
+    let adder = actor move |x: i64| -> i64 {
+        give(lock) + x
+    };
     println(adder(3).expect("answer"));
 }
 
@@ -47,7 +49,7 @@ fn renamed(consume held: Option<Lock>) {
             .Some(lock) => {
                 let kept = lock;
                 kept.n + x
-            },
+            }
             .None => x,
         }
     };
@@ -66,7 +68,11 @@ fn given(consume held: Option<Lock>) {
 
 fn if_let(consume held: Option<Lock>) {
     let adder = actor move |x: i64| -> i64 {
-        if let .Some(lock) = held { give(lock) + x } else { x }
+        if let .Some(lock) = held {
+            give(lock) + x
+        } else {
+            x
+        }
     };
     println(adder(3).expect("answer"));
 }
@@ -87,7 +93,7 @@ fn nested(consume held: Held) {
             .Nested(inner) => match inner {
                 .Some(lock) => give(lock) + x,
                 .None => x,
-            },
+            }
             _ => x,
         }
     };
@@ -100,7 +106,7 @@ fn inner_closure(consume held: Option<Lock>) {
             .Some(lock) => {
                 let run = move || lock.n;
                 run() + x
-            },
+            }
             .None => x,
         }
     };

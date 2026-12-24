@@ -144,7 +144,7 @@ fn tasks(o: Option<Lock>) {
         defer println(f"rest defer {l.n}");
         let b = Lock { n: 902 };
         fork child(a.n + b.n);
-    }
+    };
     println("after scope");
 }
 
@@ -200,9 +200,7 @@ fn main() {
     in_closure(.Some(Lock { n: 12 }));
     let caught = scope {
         failing(.Some(Lock { n: 13 }), 1)
-    } handle _ {
-        -5
-    };
+    } handle _ { -5 };
     println(caught);
     tasks(.Some(Lock { n: 14 }));
     var counter = Counter { steps: 0 };

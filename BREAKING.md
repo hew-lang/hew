@@ -362,6 +362,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   is missing or `hew.lock` is out of date, and can then write `hew.lock` and
   `.hew/packages` or use the network. Pass `--locked` in CI to fail when
   `hew.lock` would change, or `--offline` to fail when the network is needed.
+  Packages placed in `.hew/packages` by hand still build without a
+  `hew.lock`, as long as they satisfy every requirement.
 - **Exit statuses.** A failure of the machine, the network, the registry or
   credentials exits with 5; most of these exited with 1. A wrong command line
   exits with 2 everywhere, including a missing input to `hew fmt` and a missing

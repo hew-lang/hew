@@ -939,6 +939,13 @@ pub fn ensure_installed(
     if installed_state(root, &m, &sources) == InstalledState::Complete {
         return Ok(());
     }
+    // Packages placed by hand, without a lock, are the author's to manage.
+    if !policy.locked
+        && !root.join(crate::project::LOCK_FILE).exists()
+        && unlocked_packages_satisfy(root, &m)
+    {
+        return Ok(());
+    }
 
     // Builds of one package may run side by side; the first installs and the
     // rest find its work done.
@@ -1088,6 +1095,39 @@ fn installed_state(
     } else {
         InstalledState::Missing
     }
+}
+
+/// Whether `.hew/packages` holds a version that admits every requirement of
+/// the package `m` and of everything it depends on.
+fn unlocked_packages_satisfy(root: &Path, m: &manifest::HewManifest) -> bool {
+    let packages = project_packages_path(root);
+    let requirements = |m: &manifest::HewManifest| -> Vec<(String, String)> {
+        m.dependencies
+            .iter()
+            .map(|(name, spec)| (name.clone(), spec.version_req().to_string()))
+            .collect()
+    };
+    let mut pending = requirements(m);
+    let mut visited = BTreeSet::new();
+    while let Some((name, requirement)) = pending.pop() {
+        let installed = crate::paths::package_link(&packages, &name)
+            .ok()
+            .and_then(|link| manifest::parse_manifest(&link.join("hew.toml")).ok());
+        let Some(installed) = installed else {
+            return false;
+        };
+        let admitted = resolver::VersionReq::parse(&requirement).is_ok_and(|requirement| {
+            semver::Version::parse(&installed.package.version)
+                .is_ok_and(|version| requirement.matches(&version))
+        });
+        if installed.package.name != name || !admitted {
+            return false;
+        }
+        if visited.insert(name) {
+            pending.extend(requirements(&installed));
+        }
+    }
+    true
 }
 
 /// Fetch the registry packages that `lockfile` pins and the cache lacks, each

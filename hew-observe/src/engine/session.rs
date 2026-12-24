@@ -3,9 +3,7 @@
 
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hew_observe_protocol::Recording;
 
@@ -15,6 +13,7 @@ use super::client::{
 };
 #[cfg(unix)]
 use super::discovery;
+use super::map::{MapHistory, SystemMap};
 use super::program::{Endpoint, Launch, Program};
 use super::system::System;
 use super::trace::TraceLog;
@@ -34,6 +33,7 @@ pub struct Snapshot {
     /// To the second while the program runs.
     pub uptime_ns: u64,
     pub system: System,
+    pub map: SystemMap,
     pub trace: TraceLog,
     pub members: Vec<ClusterMember>,
     pub connections: Vec<ConnectionInfo>,
@@ -58,6 +58,8 @@ pub struct Session {
     )]
     last_discovery_scan: Instant,
     last_read: Option<Instant>,
+    started: Instant,
+    map_history: MapHistory,
     /// The program this session started.
     program: Option<Program>,
 }
@@ -141,6 +143,8 @@ impl Session {
             &self.now.system,
             elapsed_s,
         );
+        // An ended program has no rate: show its whole run.
+        self.now.map = MapHistory::default().read(Duration::ZERO, &recording.edges);
         self.now.uptime_ns = recording.uptime_ns;
         self.now.metrics = recording.metrics;
         self.now.members = recording.members;
@@ -223,6 +227,8 @@ impl Session {
             auto_discover,
             last_discovery_scan: Instant::now(),
             last_read: None,
+            started: Instant::now(),
+            map_history: MapHistory::default(),
             program: None,
         }
     }
@@ -326,6 +332,8 @@ impl Session {
     fn show_node(&mut self, label: &str) {
         if self.active_node() != label {
             self.now.system = System::default();
+            self.now.map = SystemMap::default();
+            self.map_history = MapHistory::default();
             self.now.message_rate = None;
             self.last_read = None;
         }
@@ -386,6 +394,10 @@ impl Session {
             let rows = client.fetch_supervisors().unwrap_or_default();
             let crashes = client.fetch_crashes().unwrap_or_default();
             self.now.system = System::read(infos, &rows, &crashes, &self.now.system, elapsed_s);
+        }
+        if let Some(edges) = client.fetch_edges() {
+            let at = read_at.duration_since(self.started);
+            self.now.map = self.map_history.read(at, &edges);
         }
         if let Some(members) = client.fetch_cluster_members() {
             self.now.members = members;
@@ -631,7 +643,7 @@ mod tests {
                     r#"{{"timestamp_secs":"{metrics_timestamp}","tasks_spawned":"0","tasks_completed":"0","steals":"0","messages_sent":"0","messages_received":"0","active_workers":"0","alloc_count":"0","dealloc_count":"0","bytes_allocated":"0","bytes_freed":"0","bytes_live":"0","peak_bytes_live":"0","tcp_bytes_read":"0","tcp_bytes_written":"0","tcp_accept_count":"0","tcp_connect_count":"0","tcp_error_count":"0"}}"#
                 )
             }
-            "/api/actors" | "/api/metrics/history" | "/api/supervisors" | "/api/crashes" => {
+            "/api/actors" | "/api/metrics/history" | "/api/supervisors" | "/api/crashes" | "/api/edges" => {
                 "[]".to_owned()
             }
             "/api/cluster/members" | "/api/connections" => "[]".to_owned(),

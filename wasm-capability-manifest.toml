@@ -86,7 +86,7 @@ id = "observe-counters"
 label = "Runtime counters and in-process scrapes (`std.observe`)"
 checker = "pass"
 runtime = "implemented"
-runtime_status = "WASI and the browser VM measure live storage, actors, ready work and mailbox depth. The VM counts compiler-described guest storage. HEW_OBSERVE=hot enables heap byte totals, turns, mailbox losses by actor and retirement by type on both WASI and the browser VM; WASI also counts allocation/free events and turn duration. The profiler HTTP server requires native execution."
+runtime_status = "WASI and the browser VM measure live storage, actors, ready work and mailbox depth. The VM counts compiler-described guest storage. HEW_OBSERVE=hot enables heap byte totals, turns, mailbox losses by actor and retirement by type on both WASI and the browser VM; WASI also counts allocation/free events and turn duration. The profiler HTTP server, and the message edges that only it and HEW_OBSERVE_RECORD report, require native execution."
 categories = ["runtime"]
 
 [[feature]]

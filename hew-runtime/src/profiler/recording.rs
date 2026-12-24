@@ -20,8 +20,8 @@ const RECORDED_EVENTS: u64 = 4_096;
 struct Recorder {
     path: PathBuf,
     started: Instant,
-    /// The actors and supervisors of the first reading.
-    actors: Mutex<Option<(String, String)>>,
+    /// The actors, supervisors and message edges of the first reading.
+    actors: Mutex<Option<(String, String, String)>>,
 }
 
 static RECORDER: OnceLock<Recorder> = OnceLock::new();
@@ -45,15 +45,16 @@ pub fn record() {
         return;
     };
     let mut actors = recorder.actors.lock_or_recover();
-    let (actors, supervisors) = actors.get_or_insert_with(|| {
+    let (actors, supervisors, edges) = actors.get_or_insert_with(|| {
         let actors = super::actor_registry::snapshot_all();
         (
             server::actors_json(&actors),
             crate::supervisor::snapshot_tree_json(),
+            server::edges_json(),
         )
     });
     let body = format!(
-        r#"{{"uptime_ns":"{}","metrics":{},"actors":{actors},"supervisors":{supervisors},"crashes":{},"traces":{},"members":{},"connections":{},"routing":{}}}"#,
+        r#"{{"uptime_ns":"{}","metrics":{},"actors":{actors},"supervisors":{supervisors},"crashes":{},"edges":{edges},"traces":{},"members":{},"connections":{},"routing":{}}}"#,
         recorder.started.elapsed().as_nanos(),
         server::current_metrics_json(&MetricsSnapshot::capture(recorder.started)),
         crate::crash::snapshot_crashes_json(),

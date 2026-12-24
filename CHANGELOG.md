@@ -4,6 +4,9 @@
 
 ### Added
 
+- `hew run` and `hew test` take `--opt-level 0` or `--opt-level 2`, and
+  `hew test --format junit` records the level in each `<testsuite>`.
+
 - `#[blocking_on(conn, interrupt: hook)]` lets a blocking C call borrow
   one opaque resource on a dedicated thread pool. Cancellation waits for
   the call and optional interrupt hook to return before cleanup.
@@ -41,8 +44,12 @@
 - `hew observe` shows what each actor is doing: its handler, how long the
   turn has taken, what it waits for and which actors wait behind it. Rows
   open in place, wait cycles come first in the Waits view, and the last state
-  stays after the program ends. Four views (Actors, Waits, Events, Node)
+  stays after the program ends. Five views (Actors, Map, Waits, Events, Node)
   replace the seven tabs.
+- `/api/edges` counts every message by sender type, receiver type and
+  handler, with distributions of the time it queued and the time its turn
+  took. The Map view of `hew observe` draws them with rates, percentiles and
+  how full each receiver's mailbox is.
 - `hew observe app.hew` builds a program, starts it and follows it past its
   end, with its output, exit status and the source around each crash.
 - `HEW_OBSERVE_RECORD=<file>` makes a program write its last state, with its
@@ -51,6 +58,8 @@
 
 ### Fixed
 
+- "Find references" in the editor finds qualified calls such as
+  `shapes.area(n)` and methods called from another file.
 - `/api/actors` gives the state of an actor that waits inside a handler as
   `suspended`; it said `running` for a sleep or a call in progress.
 - `--trim-paths` and `hew pkg native build` no longer leave local

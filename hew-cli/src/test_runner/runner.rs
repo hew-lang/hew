@@ -171,6 +171,8 @@ pub struct TestSummary {
     pub ignored: usize,
     /// One compilation diagnostic per source file whose selected tests did not run.
     pub compile_failures: Vec<FileCompileFailure>,
+    /// The level native tests were compiled at; the VM engine has none.
+    pub opt_level: Option<hew_codegen_rs::OptLevel>,
 }
 
 /// A file-level compilation failure and the selected tests it prevented.
@@ -246,7 +248,7 @@ impl TestCompilePaths {
 /// new positional argument every time the compiler pipeline gains a mode.
 #[derive(Clone, Copy)]
 pub struct TestRunOptions<'a> {
-    pub benchmark: bool,
+    pub opt_level: hew_codegen_rs::OptLevel,
     pub cases: u32,
     pub coverage: Option<&'a super::coverage::Coverage>,
     pub filter: Option<&'a str>,
@@ -543,7 +545,7 @@ fn run_tests_serial(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestSum
             }
         }
     }
-    summarize(results, compile_failures)
+    summarize(results, compile_failures, options)
 }
 
 struct TestTask {
@@ -717,10 +719,15 @@ fn run_tests_parallel(tests: &[TestCase], options: &TestRunOptions<'_>) -> TestS
             .flatten()
             .collect(),
         compile_failures,
+        options,
     )
 }
 
-fn summarize(results: Vec<TestResult>, compile_failures: Vec<FileCompileFailure>) -> TestSummary {
+fn summarize(
+    results: Vec<TestResult>,
+    compile_failures: Vec<FileCompileFailure>,
+    options: &TestRunOptions<'_>,
+) -> TestSummary {
     let mut passed = 0;
     let mut failed = 0;
     let mut ignored = 0;
@@ -737,6 +744,7 @@ fn summarize(results: Vec<TestResult>, compile_failures: Vec<FileCompileFailure>
         failed: failed + compile_failures.len(),
         ignored,
         compile_failures,
+        opt_level: (options.engine == crate::args::TestEngine::Native).then_some(options.opt_level),
     }
 }
 
@@ -801,7 +809,7 @@ fn compile_test(
         .executable_path(emit_dir.path(), binary_name);
     let compile_options = crate::compile::CompileOptions {
         project_dir: test.doc.as_ref().map(|doc| doc.project_dir.clone()),
-        opt_level: options.benchmark.then_some(hew_codegen_rs::OptLevel::O2),
+        opt_level: Some(options.opt_level),
         coverage_map: options
             .coverage
             .map(|_| emit_dir.path().join("coverage.json")),
@@ -1648,7 +1656,7 @@ mod tests {
             TestRunOptions {
                 coverage: None,
                 cases: 100,
-                benchmark: false,
+                opt_level: hew_codegen_rs::OptLevel::O0,
                 filter: None,
                 include_ignored: false,
                 compile_paths: Some(cargo_test_compile_paths()),
@@ -1677,7 +1685,7 @@ mod tests {
             TestRunOptions {
                 coverage: None,
                 cases: 100,
-                benchmark: false,
+                opt_level: hew_codegen_rs::OptLevel::O0,
                 filter: None,
                 include_ignored: false,
                 compile_paths: Some(cargo_test_compile_paths()),
@@ -1693,6 +1701,58 @@ mod tests {
                 on_event: None,
             },
         )
+    }
+
+    #[test]
+    fn the_optimization_level_reaches_the_test_executable() {
+        if !require_codegen() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("create test source directory");
+        let source = dir.path().join("levels.hew");
+        std::fs::write(
+            &source,
+            "#[test]\nfn sums() {\n    var total = 0;\n    for i in 0..100 { total = total + i; }\n    assert(total == 4950);\n}\n",
+        )
+        .expect("write test source");
+        let tests = discovery::discover_tests_in_file(source.to_str().expect("utf-8 path"))
+            .expect("discover test source")
+            .tests;
+        let executable = |opt_level| {
+            let options = TestRunOptions {
+                coverage: None,
+                cases: 100,
+                opt_level,
+                filter: None,
+                include_ignored: false,
+                compile_paths: Some(cargo_test_compile_paths()),
+                engine: crate::args::TestEngine::Native,
+                vm_runner: None,
+                step_budget: 10_000_000,
+                timeout: DEFAULT_TEST_TIMEOUT,
+                jobs: 1,
+                schedules: FIFO_ONCE,
+                root: Path::new("/"),
+                capture: true,
+                trace_dir: None,
+                on_event: None,
+            };
+            let artifact = compile_test(&tests.iter().collect::<Vec<_>>(), &options)
+                .expect("compile test source");
+            let CompiledTestArtifact::Native { binary_path, .. } = &artifact else {
+                panic!("the native engine builds an executable");
+            };
+            std::fs::read(binary_path).expect("read test executable")
+        };
+        let unoptimized = executable(hew_codegen_rs::OptLevel::O0);
+        assert!(
+            unoptimized == executable(hew_codegen_rs::OptLevel::O0),
+            "one level builds one executable"
+        );
+        assert!(
+            unoptimized != executable(hew_codegen_rs::OptLevel::O2),
+            "O0 and O2 built the same executable"
+        );
     }
 
     #[test]
@@ -2147,7 +2207,7 @@ fn held_open() {
             TestRunOptions {
                 coverage: None,
                 cases: 100,
-                benchmark: false,
+                opt_level: hew_codegen_rs::OptLevel::O0,
                 filter: None,
                 include_ignored: false,
                 compile_paths: Some(&unused_paths),

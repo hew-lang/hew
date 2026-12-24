@@ -1,99 +1,114 @@
-//! The compiler crates are dependencies of `hew-cli` and of its build script.
-//! Cargo compiles them once only if both uses resolve to the same features,
-//! all the way down.
+//! CI builds the compiler, the runtime archives and xtask with one Cargo
+//! command. The compiler crates are dependencies of `hew-cli` and of its build
+//! script, and Cargo compiles each once only if every use resolves to the same
+//! features and profile, all the way down.
 
-// `cargo tree` resolves a build script's packages for the host, so the
-// feature list was only checked where the test can run: Linux and macOS.
-#![cfg(unix)]
+// Some of the features depend on the platform, and only the Linux jobs build
+// everything at once.
+#![cfg(target_os = "linux")]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 
-/// A package name and version, and the features one use of it resolved to.
-type Resolution = (String, String);
-
-/// Every package below the shipped crates: its resolutions and its
-/// dependencies, through both normal and build edges.
-fn graph() -> (
-    BTreeMap<String, BTreeSet<String>>,
-    BTreeMap<String, BTreeSet<String>>,
-) {
-    let output = Command::new(env!("CARGO"))
-        .args([
-            "tree",
-            "--color=never",
-            "--locked",
-            "--edges",
-            "normal,build",
-        ])
-        .args(["--prefix", "depth", "--format", " {p}|{f}"])
-        .args(["-p", "hew-runtime", "-p", "hew-lib", "-p", "hew-cli"])
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
-        .output()
-        .expect("run cargo tree");
-    assert!(
-        output.status.success(),
-        "cargo tree: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let mut features = BTreeMap::<String, BTreeSet<String>>::new();
-    let mut dependencies = BTreeMap::<String, BTreeSet<String>>::new();
-    let mut ancestors: Vec<String> = Vec::new();
-    for line in String::from_utf8(output.stdout)
-        .expect("UTF-8 package names")
-        .lines()
-    {
-        // `DEPTH NAME VERSION (SOURCE)|FEATURES (*)`
-        let Some((depth, (package, enabled))) = resolution(line) else {
-            continue;
-        };
-        ancestors.truncate(depth);
-        if let Some(parent) = ancestors.last() {
-            dependencies
-                .entry(parent.clone())
-                .or_default()
-                .insert(package.clone());
-        }
-        ancestors.push(package.clone());
-        features.entry(package).or_default().insert(enabled);
-    }
-    (features, dependencies)
-}
-
-fn resolution(line: &str) -> Option<(usize, Resolution)> {
-    let (depth, rest) = line.split_once(' ')?;
-    let (package, features) = rest.split_once('|')?;
-    let mut words = package.split_whitespace();
-    let package = format!("{} {}", words.next()?, words.next()?);
-    let features = features.trim_end_matches("(*)").trim().to_owned();
-    Some((depth.parse().ok()?, (package, features)))
-}
+use serde_json::Value;
 
 #[test]
-fn the_build_script_shares_the_compiler_crates_with_the_cli() {
-    let (features, dependencies) = graph();
-    let compiler = features
-        .keys()
-        .find(|package| package.starts_with("hew-compile "))
-        .expect("hew-cli depends on hew-compile");
-    let mut pending = vec![compiler.clone()];
-    let mut seen = BTreeSet::new();
-    let mut split = Vec::new();
-    while let Some(package) = pending.pop() {
-        if !seen.insert(package.clone()) {
-            continue;
+fn each_hew_library_is_compiled_once() {
+    let output = Command::new(env!("CARGO"))
+        .args(["build", "--locked", "--unit-graph", "-Zunstable-options"])
+        .args(["--config", ".github/ci-compiler.toml"])
+        .args(["-p", "hew-runtime", "-p", "hew-lib", "-p", "hew-cli"])
+        .args(["-p", "xtask"])
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+        // The unit graph is the only listing that tells apart two builds of a
+        // crate that differ below it. Cargo calls the format unstable.
+        .env("RUSTC_BOOTSTRAP", "1")
+        .output()
+        .expect("run cargo build --unit-graph");
+    assert!(
+        output.status.success(),
+        "cargo build --unit-graph: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let graph: Value = serde_json::from_slice(&output.stdout).expect("a JSON unit graph");
+    let units = graph["units"].as_array().expect("a list of units");
+
+    let mut hew = BTreeMap::<&str, Vec<usize>>::new();
+    for (index, unit) in units.iter().enumerate() {
+        let name = unit["target"]["name"].as_str().expect("a target name");
+        if name.starts_with("hew_") && is_library(unit) {
+            hew.entry(name).or_default().push(index);
         }
-        if features[&package].len() > 1 {
-            split.push(format!("{package}: {:?}", features[&package]));
-        }
-        pending.extend(dependencies.get(&package).into_iter().flatten().cloned());
     }
-    assert!(seen.len() > 20, "found only {seen:?}");
+    assert!(hew.len() > 15, "found only {:?}", hew.keys());
+
+    let split = hew
+        .iter()
+        .filter(|(_, builds)| builds.len() > 1)
+        .map(|(name, builds)| format!("\n  {name}:{}", differences(units, builds)))
+        .collect::<Vec<_>>()
+        .concat();
     assert!(
         split.is_empty(),
-        "hew-cli's build script compiles its own copy of the compiler. Enable \
-         the larger feature set of each package in hew-cli's \
-         [build-dependencies]:\n{}",
-        split.join("\n")
+        "Cargo compiles these crates more than once, because packages below \
+         them resolve to different features. Enable the larger set of each in \
+         hew-cli's [build-dependencies]:{split}"
     );
+}
+
+fn is_library(unit: &Value) -> bool {
+    unit["target"]["kind"]
+        .as_array()
+        .is_some_and(|kinds| kinds.iter().any(|kind| kind == "lib"))
+}
+
+/// The packages whose features are not the same below every one of `builds`.
+fn differences(units: &[Value], builds: &[usize]) -> String {
+    let resolved = builds
+        .iter()
+        .map(|&build| features_below(units, build))
+        .collect::<Vec<_>>();
+    let packages = resolved
+        .iter()
+        .flat_map(BTreeMap::keys)
+        .collect::<BTreeSet<_>>();
+    packages
+        .into_iter()
+        .filter(|package| {
+            resolved
+                .iter()
+                .any(|r| r.get(*package) != resolved[0].get(*package))
+        })
+        .flat_map(|package| {
+            let uses = resolved.iter().map(|below| match below.get(package) {
+                Some(features) => format!("\n      {features:?}"),
+                None => "\n      unused".to_owned(),
+            });
+            std::iter::once(format!("\n    {package}")).chain(uses)
+        })
+        .collect()
+}
+
+fn features_below(units: &[Value], root: usize) -> BTreeMap<&str, BTreeSet<String>> {
+    let mut resolved = BTreeMap::<&str, BTreeSet<String>>::new();
+    let mut pending = vec![root];
+    let mut seen = BTreeSet::new();
+    while let Some(index) = pending.pop() {
+        if !seen.insert(index) {
+            continue;
+        }
+        let unit = &units[index];
+        if is_library(unit) {
+            resolved
+                .entry(unit["pkg_id"].as_str().expect("a package id"))
+                .or_default()
+                .insert(unit["features"].to_string());
+        }
+        let below = unit["dependencies"].as_array().expect("dependencies");
+        pending.extend(below.iter().map(|dependency| {
+            let index = dependency["index"].as_u64().expect("a unit index");
+            usize::try_from(index).expect("a unit index")
+        }));
+    }
+    resolved
 }

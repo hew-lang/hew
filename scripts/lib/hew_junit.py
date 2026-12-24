@@ -10,6 +10,7 @@ test, followed by the report totals::
 
 ``--runner-exit`` additionally verifies the CLI status contract: a completed
 run exits 1 exactly when its report contains at least one failed test.
+``--opt-level`` requires the tests to have been compiled at that level.
 """
 
 from __future__ import annotations
@@ -61,6 +62,8 @@ class JUnitReport:
     tests: int
     failures: int
     skipped: int
+    # The level every suite says it was compiled at; None if none says.
+    opt_level: str | None
 
 
 def canonical_classname(classname: str, root: Path) -> str:
@@ -196,12 +199,38 @@ def parse(path: Path, identity_root: Path | None = None) -> JUnitReport:
                 f"{suite.get('name', '<unnamed>')}: "
                 f"declared={declared_suite_totals} counted={counted_suite_totals}"
             )
+    levels = {
+        next(
+            (
+                item.get("value")
+                for item in suite.iterfind("properties/property")
+                if item.get("name") == "opt-level"
+            ),
+            None,
+        )
+        for suite in root.iter("testsuite")
+    }
+    if len(levels) > 1:
+        raise JUnitError(
+            f"JUnit testsuites disagree on their optimization level: {path}: "
+            f"{sorted(map(str, levels))}"
+        )
     return JUnitReport(
         testcases=tuple(testcases),
         tests=declared,
         failures=declared_failures,
         skipped=declared_skipped,
+        opt_level=levels.pop() if levels else None,
     )
+
+
+def require_opt_level(report: JUnitReport, path: Path, expected: str) -> None:
+    """Refuse a report whose tests were not compiled at ``expected``."""
+    if report.testcases and report.opt_level != expected:
+        raise JUnitError(
+            f"{path} reports tests compiled at optimization level "
+            f"{report.opt_level}, expected {expected}"
+        )
 
 
 def testcase_identity(testcase: JUnitTestCase, root: Path) -> str:
@@ -274,7 +303,7 @@ def mark_ledgered_as_skipped(path: Path, ledger: set[str], root: Path) -> int:
 def usage() -> None:
     print(
         "usage: python3 scripts/lib/hew_junit.py <junit.xml>\n"
-        "       python3 scripts/lib/hew_junit.py --runner-exit <status> <junit.xml>\n"
+        "       python3 scripts/lib/hew_junit.py [--opt-level <level>] --runner-exit <status> <junit.xml>\n"
         "       python3 scripts/lib/hew_junit.py --ledger-skip <junit.xml>"
         "  (identities on stdin)",
         file=sys.stderr,
@@ -283,6 +312,10 @@ def usage() -> None:
 
 def main(argv: list[str]) -> int:
     runner_exit: int | None = None
+    opt_level: str | None = None
+    if len(argv) >= 2 and argv[0] == "--opt-level":
+        opt_level = argv[1]
+        argv = argv[2:]
     if len(argv) == 2 and argv[0] == "--ledger-skip":
         path = Path(argv[1])
         ledger = {line.strip() for line in sys.stdin if line.strip()}
@@ -309,6 +342,8 @@ def main(argv: list[str]) -> int:
     try:
         identity_root = Path.cwd()
         report = parse(path, identity_root)
+        if opt_level is not None:
+            require_opt_level(report, path, opt_level)
         expected = expected_exit_code(report)
         if runner_exit is not None and runner_exit != expected:
             raise JUnitError(

@@ -49,32 +49,37 @@ cat >"$STUB" <<'EOF'
 #!/usr/bin/env bash
 set -u
 
+level=0
+[[ " $* " == *" --opt-level 2 "* ]] && level=2
+[[ "${O2_DIFF_SELFTEST_CASE:-}" == flag-ignored ]] && level=0
+properties="<properties><property name=\"opt-level\" value=\"$level\"/></properties>"
+
 case "${O2_DIFF_SELFTEST_CASE:-}" in
   divergence-caught)
-    if [[ "${HEW_OPT_LEVEL:-0}" == "2" ]]; then
-      cat <<'XML'
-<testsuites tests="2" failures="1" skipped="0"><testsuite name="fixture" tests="2" failures="1" skipped="0"><testcase classname="fixture.hew" name="alpha"/><testcase classname="fixture.hew" name="beta"><failure type="runtime" message="counterfactual">counterfactual</failure></testcase></testsuite></testsuites>
+    if [[ "$level" == 2 ]]; then
+      cat <<XML
+<testsuites tests="2" failures="1" skipped="0"><testsuite name="fixture" tests="2" failures="1" skipped="0">$properties<testcase classname="fixture.hew" name="alpha"/><testcase classname="fixture.hew" name="beta"><failure type="runtime" message="counterfactual">counterfactual</failure></testcase></testsuite></testsuites>
 XML
       exit 1
     else
-      cat <<'XML'
-<testsuites tests="2" failures="0" skipped="0"><testsuite name="fixture" tests="2" failures="0" skipped="0"><testcase classname="fixture.hew" name="alpha"/><testcase classname="fixture.hew" name="beta"/></testsuite></testsuites>
+      cat <<XML
+<testsuites tests="2" failures="0" skipped="0"><testsuite name="fixture" tests="2" failures="0" skipped="0">$properties<testcase classname="fixture.hew" name="alpha"/><testcase classname="fixture.hew" name="beta"/></testsuite></testsuites>
 XML
     fi
     ;;
   kind-drift-runtime|kind-drift-timeout|kind-drift-launch)
     kind="${O2_DIFF_SELFTEST_CASE#kind-drift-}"
-    if [[ "${HEW_OPT_LEVEL:-0}" != "2" ]]; then
+    if [[ "$level" != 2 ]]; then
       kind="compile"
     fi
     cat <<XML
-<testsuites tests="2" failures="1" skipped="0"><testsuite name="fixture" tests="2" failures="1" skipped="0"><testcase classname="fixture.hew" name="alpha"/><testcase classname="fixture.hew" name="beta"><failure type="$kind" message="same diagnostic">same diagnostic</failure></testcase></testsuite></testsuites>
+<testsuites tests="2" failures="1" skipped="0"><testsuite name="fixture" tests="2" failures="1" skipped="0">$properties<testcase classname="fixture.hew" name="alpha"/><testcase classname="fixture.hew" name="beta"><failure type="$kind" message="same diagnostic">same diagnostic</failure></testcase></testsuite></testsuites>
 XML
     exit 1
     ;;
-  baseline-identical)
-    cat <<'XML'
-<testsuites tests="2" failures="0" skipped="1"><testsuite name="fixture" tests="2" failures="0" skipped="1"><testcase classname="fixture.hew" name="alpha"/><testcase classname="fixture.hew" name="beta"><skipped/></testcase></testsuite></testsuites>
+  baseline-identical | flag-ignored)
+    cat <<XML
+<testsuites tests="2" failures="0" skipped="1"><testsuite name="fixture" tests="2" failures="0" skipped="1">$properties<testcase classname="fixture.hew" name="alpha"/><testcase classname="fixture.hew" name="beta"><skipped/></testcase></testsuite></testsuites>
 XML
     ;;
   no-summary-fail-closed)
@@ -127,6 +132,10 @@ for kind in runtime timeout launch; do
     assert_kind_drift_visible "$name" "$kind"
 done
 run_case "baseline-identical" 0 "baseline-identical" --min-outcomes 2
+# Two runs at one level always agree, so the gate must refuse the comparison.
+run_case "flag-ignored" 1 "flag-ignored" --min-outcomes 2
+grep -Fq "compiled at optimization level 0, expected 2" "$TMPDIR_BASE/flag-ignored.log" ||
+    fail "flag-ignored" "the gate did not name the wrong optimization level"
 run_case "no-summary-fail-closed" 1 "no-summary-fail-closed" --min-outcomes 2
 
 # ── Corpus-floor cases ───────────────────────────────────────────────────────
@@ -148,8 +157,8 @@ capture_o0_outcomes() {
     local out="$2"
     local report="$out.xml"
     local parsed rc=0
-    O2_DIFF_SELFTEST_CASE="$stub_case" HEW_OPT_LEVEL=0 "$STUB" test "$TESTS_DIR" \
-        --format junit >"$report" || rc=$?
+    O2_DIFF_SELFTEST_CASE="$stub_case" "$STUB" test "$TESTS_DIR" \
+        --opt-level 0 --format junit >"$report" || rc=$?
     parsed="$("${PYTHON:-python3}" "$JUNIT_PARSER" --runner-exit "$rc" "$report")" ||
         fail "capture-$stub_case" "stub did not produce coherent JUnit"
     printf '%s\n' "$parsed" |
@@ -184,4 +193,4 @@ run_case "outcomes-handoff-missing-file-fails-closed" 1 "baseline-identical" \
     --min-outcomes 2 --o0-outcomes "$TMPDIR_BASE/does-not-exist.txt"
 
 echo ""
-echo "o2-differential-selftest: all 14 cases PASS"
+echo "o2-differential-selftest: all 15 cases PASS"

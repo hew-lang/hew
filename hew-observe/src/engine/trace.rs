@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Deref;
 
-use super::client::{ActorIdentity, TraceBatch, TraceContinuity, TraceEvent, TracePage};
+use super::client::{TraceBatch, TraceContinuity, TraceEvent, TracePage};
 
 /// Events kept across every producer.
 const KEPT_EVENTS: usize = 4_000;
@@ -40,16 +40,6 @@ pub struct TraceLog {
     pub discarded: u64,
     pub stream_resets: u64,
     pub producer_restarts: u64,
-}
-
-/// Messages of one handler from one actor to another.
-#[derive(Debug, Clone)]
-pub struct Edge {
-    pub from: Option<ActorIdentity>,
-    pub to: Option<ActorIdentity>,
-    pub handler: String,
-    pub count: u64,
-    pub last_unix_ns: u64,
 }
 
 impl TraceLog {
@@ -130,50 +120,6 @@ impl TraceLog {
             .collect();
         self.ingest(pages);
     }
-
-    /// The kept messages by sender, receiver and handler, busiest first.
-    #[must_use]
-    pub fn edges(&self) -> Vec<Edge> {
-        type Key<'a> = (Option<u64>, Option<u64>, &'a str);
-        let mut edges: BTreeMap<Key<'_>, Edge> = BTreeMap::new();
-        for event in self
-            .events
-            .iter()
-            .filter(|event| event.event_type == "send")
-        {
-            let id = |actor: &Option<ActorIdentity>| actor.as_ref().map(|actor| actor.actor_id);
-            let handler = event.handler_name.as_deref().unwrap_or("");
-            let edge = edges
-                .entry((
-                    id(&event.source_actor),
-                    id(&event.destination_actor),
-                    handler,
-                ))
-                .or_insert_with(|| Edge {
-                    from: event.source_actor.clone(),
-                    to: event.destination_actor.clone(),
-                    handler: handler.to_owned(),
-                    count: 0,
-                    last_unix_ns: 0,
-                });
-            edge.count += 1;
-            edge.last_unix_ns = edge.last_unix_ns.max(event.correlated_unix_ns);
-        }
-        let mut edges: Vec<Edge> = edges.into_values().collect();
-        edges.sort_by_key(|edge| std::cmp::Reverse(edge.count));
-        edges
-    }
-
-    /// The time from the first kept event to the last.
-    #[must_use]
-    pub fn span_ns(&self) -> u64 {
-        match (self.events.first(), self.events.last()) {
-            (Some(first), Some(last)) => last
-                .correlated_unix_ns
-                .saturating_sub(first.correlated_unix_ns),
-            _ => 0,
-        }
-    }
 }
 
 fn correlate(timestamp_ns: u64, anchor_monotonic_ns: u64, anchor_unix_ns: u64) -> u64 {
@@ -223,6 +169,7 @@ fn merge(events: Vec<ObservedTraceEvent>) -> Vec<ObservedTraceEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::client::ActorIdentity;
     use crate::engine::client::TraceSubject;
 
     fn trace_event(
@@ -467,29 +414,5 @@ mod tests {
             .map(|event| (event.endpoint.as_str(), event.sequence))
             .collect();
         assert_eq!(order, vec![("b", 1), ("a", 1), ("a", 2)]);
-    }
-
-    #[test]
-    fn edges_count_messages_by_sender_receiver_and_handler() {
-        let mut events: Vec<_> = (1..=3)
-            .map(|sequence| observed_event("a", "p", "s", sequence, sequence * 10))
-            .collect();
-        for (event, handler) in events.iter_mut().zip(["Db.get", "Db.put", "Db.get"]) {
-            event.event.handler_name = Some(handler.to_owned());
-        }
-        let log = TraceLog {
-            events,
-            ..TraceLog::default()
-        };
-        let edges: Vec<_> = log
-            .edges()
-            .into_iter()
-            .map(|edge| (edge.handler, edge.count, edge.last_unix_ns))
-            .collect();
-        assert_eq!(
-            edges,
-            [("Db.get".to_owned(), 2, 30), ("Db.put".to_owned(), 1, 20)]
-        );
-        assert_eq!(log.span_ns(), 20);
     }
 }

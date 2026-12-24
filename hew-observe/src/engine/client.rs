@@ -17,8 +17,8 @@ pub use hew_observe_protocol::OBSERVE_SCHEMA_VERSION;
 use hew_observe_protocol::{decode_envelope, DecodeError};
 pub use hew_observe_protocol::{
     ActorActivity, ActorIdentity, ActorInfo, ActorOrigin, ClusterMember, ConnectionInfo,
-    CrashEntry, HistoryEntry, Metrics, RouteEntry, RoutingSnapshot, SupervisorRow, TraceBatch,
-    TraceEvent, TraceStreamMismatch, TraceSubject,
+    CrashEntry, HistoryEntry, MessageEdge, Metrics, RouteEntry, RoutingSnapshot, SupervisorRow,
+    TraceBatch, TraceEvent, TraceStreamMismatch, TraceSubject,
 };
 
 /// Relationship between a fetched trace page and the client's previous page.
@@ -562,6 +562,10 @@ impl ProfilerClient {
 
     pub fn fetch_crashes(&mut self) -> Option<Vec<CrashEntry>> {
         self.get_json("/api/crashes")
+    }
+
+    pub fn fetch_edges(&mut self) -> Option<Vec<MessageEdge>> {
+        self.get_json("/api/edges")
     }
 
     /// Fetch JSON from an endpoint. Does NOT affect connection status.

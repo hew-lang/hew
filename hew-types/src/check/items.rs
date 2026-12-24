@@ -1653,6 +1653,14 @@ impl Checker {
                         continue;
                     };
                     let qualified = self.defs.path(declaration).to_string();
+                    if self.default_is_conditional(declaration) {
+                        self.record_owned_generic_requirement(
+                            Some(declaration),
+                            super::types::GenericRequirementKind::DefaultBounds,
+                            &Ty::param(crate::ParamHead::receiver(trait_declaration)),
+                            &method.span,
+                        );
+                    }
 
                     // `Self` and `Self.Item` in the body mean this trait's own
                     // receiver, exactly as in its signatures.
@@ -3303,12 +3311,10 @@ impl Checker {
         from.is_some() && self.resolve_trait_path(&bound.path) == from
     }
 
-    /// Refuse a `From` impl the failure-edge rule cannot use: the
-    /// identity conversion, a trait-object target (erasure owns that edge)
-    /// and a blanket impl over a bare type parameter.
     /// Refuse an impl for a type that methods cannot be attached to yet: one
-    /// with no declaration of its own, or `instant`, which is an `i64` once
-    /// checked and so could not be told from it. Returns whether it was refused.
+    /// with no declaration of its own, or one that is or holds `instant`, which
+    /// is an `i64` once checked and so could not be told from it. Returns
+    /// whether it was refused.
     fn refuse_impl_receiver(&mut self, id: &ImplDecl) -> bool {
         let resolved = self.resolve_impl_target(id);
         let target = self.normalize_for_use(&resolved);
@@ -3343,6 +3349,10 @@ impl Checker {
             } if id.trait_bound.is_some() => {
                 ("`instant`", "type Deadline { at: instant; }".to_string())
             }
+            Ty::Named { args, .. } if args.iter().any(Ty::contains_instant) => (
+                "types that hold `instant`",
+                format!("type Deadline {{ at: {shown}; }}"),
+            ),
             _ => return false,
         };
         let (subject, action) = if id.trait_bound.is_some() {
@@ -3361,6 +3371,9 @@ impl Checker {
         true
     }
 
+    /// Refuse a `From` impl the failure-edge rule cannot use: the
+    /// identity conversion, a trait-object target (erasure owns that edge)
+    /// and a blanket impl over a bare type parameter.
     fn check_from_impl(&mut self, id: &ImplDecl, span: &Span) {
         if !id
             .trait_bound

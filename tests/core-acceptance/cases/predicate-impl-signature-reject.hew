@@ -1,0 +1,32 @@
+// A map calls `hash` and `==` calls `eq`, so each has one signature.
+type Point {
+    x: i64;
+}
+
+impl Eq for Point {
+    fn eq(self, other: i64) -> bool {
+        self.x == other
+    }
+}
+
+impl Hash for Point {
+    fn hash(self) -> u64 {
+        5
+    }
+}
+
+type Label {
+    text: string;
+}
+
+impl Hash for Label {
+    fn hash<T>(self) -> i64 {
+        1
+    }
+}
+
+fn main() {
+    var seen: HashMap<Point, i64> = HashMap.new();
+    seen.insert(Point { x: 1 }, 5);
+    println(seen.len());
+}

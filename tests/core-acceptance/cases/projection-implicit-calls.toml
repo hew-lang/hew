@@ -1,0 +1,11 @@
+[[case]]
+id = "projection-implicit-calls"
+intent = "Loops, failure edges, interpolation, collections and scope exits call generic impls that name an associated type"
+source = "cases/projection-implicit-calls.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "6\n2\ng4\nfailed g7\n<g1>\n<g2>\ntrue\n1\np\nend\nclose h\n"
+exit = 0

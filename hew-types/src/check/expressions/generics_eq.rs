@@ -452,6 +452,7 @@ impl Checker {
         };
         let declared_params = signature.type_params.clone();
         if declared_params.is_empty() {
+            self.record_conditional_default(declaration, span);
             return;
         }
         let bounds = signature.bounds.clone();
@@ -611,6 +612,7 @@ impl Checker {
             .zip(impl_arguments)
             .collect();
         if substitution.is_empty() {
+            self.record_conditional_default(declaration, span);
             return;
         }
         self.record_generic_instantiation_site(
@@ -619,6 +621,110 @@ impl Checker {
             substitution,
             span,
         );
+    }
+
+    /// Whether the trait method `slot` bounds what an impl supplies, as in
+    /// `where Self: PartialOrd`. Its default is then available only to an impl
+    /// that meets the bound, and answers for its body where it is called.
+    pub(in crate::check) fn default_is_conditional(&self, slot: crate::DefId) -> bool {
+        !self.default_bounds(slot).is_empty()
+    }
+
+    /// The bounds the trait method `slot` puts on its trait's binders.
+    fn default_bounds(&self, slot: crate::DefId) -> ParamBounds {
+        let mut bounds = ParamBounds::default();
+        let Some(signature) = self
+            .fn_sigs
+            .get(&slot)
+            .filter(|signature| !signature.bounds.is_empty())
+        else {
+            return bounds;
+        };
+        let Some((owner, info)) = self
+            .defs
+            .owner(slot)
+            .and_then(|owner| Some((owner, self.trait_info(owner)?)))
+        else {
+            return bounds;
+        };
+        let mut supplied = vec![crate::ParamHead::receiver(owner)];
+        supplied.extend(&info.type_params);
+        for parameter in self.registry.associated_types.binders(&supplied) {
+            for bound in signature.bounds.of(parameter.id) {
+                bounds.push(parameter.id, bound.clone());
+            }
+        }
+        bounds
+    }
+
+    /// Record a use of `body` that no type parameter needs, when `body` is an
+    /// inherited default its impl may not be allowed to run.
+    fn record_conditional_default(&mut self, body: crate::DefId, span: &Span) {
+        let slot = self
+            .fn_sigs
+            .get(&body)
+            .filter(|_| self.defs.kind(body) == crate::DeclarationKind::DefaultImplMethod)
+            .and_then(|signature| signature.impl_method.as_ref()?.trait_method);
+        if slot.is_some_and(|(_, slot)| self.default_is_conditional(slot)) {
+            self.record_generic_instantiation_site(
+                self.current_callable_declaration(),
+                body,
+                HashMap::new(),
+                span,
+            );
+        }
+    }
+
+    /// Check the bounds of a conditional default where `pending` calls it, and
+    /// say whether the call is allowed.
+    fn enforce_default_bounds(&mut self, pending: &PendingInstantiation) -> bool {
+        let parameters = self.generic_body_parameters(pending.callee);
+        let Some(arguments) = parameters
+            .iter()
+            .map(|parameter| pending.substitution.get(parameter).cloned())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return true;
+        };
+        let bounds = self.instantiate_bounds(
+            &parameters,
+            &self.default_bounds(pending.callee),
+            &arguments,
+        );
+        let name = self
+            .defs
+            .callable_diagnostic_path(pending.callee)
+            .into_owned();
+        self.enforce_reached_bounds(pending.report_module.as_deref(), |checker| {
+            checker.enforce_named_type_param_bounds(
+                &parameters,
+                &bounds,
+                &arguments,
+                &pending.report_span,
+                Some(&name),
+            );
+        })
+    }
+
+    /// Enforce bounds that an application in `module` reaches, and say whether
+    /// they hold. The application can already have reported one of them.
+    fn enforce_reached_bounds(
+        &mut self,
+        module: Option<&str>,
+        enforce: impl FnOnce(&mut Self),
+    ) -> bool {
+        let errors = self.errors.len();
+        let previous = std::mem::replace(&mut self.current_module, module.map(str::to_owned));
+        enforce(self);
+        self.current_module = previous;
+        let reported = self.errors.split_off(errors);
+        let satisfied = reported.is_empty();
+        for error in reported {
+            if !self.errors.contains(&error) {
+                self.errors.push(error);
+            }
+        }
+        satisfied
     }
 
     pub(in crate::check) fn record_instantiation_site(
@@ -697,7 +803,12 @@ impl Checker {
             let still_abstract = substitution
                 .values()
                 .any(|ty| Self::ty_mentions_type_params(ty, &caller_params));
-            if still_abstract {
+            // An impl does not run the conditional default it inherits. A call
+            // of the default does.
+            let conditional = caller.is_some_and(|caller| {
+                self.defs.kind(caller) == crate::DeclarationKind::DefaultImplMethod
+            }) && self.default_is_conditional(site.callee);
+            if still_abstract || conditional {
                 if let Some(owner) = caller {
                     edges.entry(owner).or_default().push(GenericCallEdge {
                         callee: site.callee,
@@ -1114,6 +1225,7 @@ impl Checker {
                 }
             }
             GenericRequirementKind::Eq
+            | GenericRequirementKind::DefaultBounds
             | GenericRequirementKind::CaptureSnapshot { .. }
             | GenericRequirementKind::ResourceClose => return None,
         };
@@ -1166,18 +1278,11 @@ impl Checker {
             let Some(signature) = self.fn_sigs.get(&method).cloned() else {
                 continue;
             };
-            let errors = self.errors.len();
-            let previous_module = std::mem::replace(&mut self.current_module, module.clone());
-            self.enforce_signature_bounds(&signature, &arguments, span);
-            self.current_module = previous_module;
-            if self.errors.len() != errors {
-                // The application can already have reported the bound required
-                // by both the resource declaration and its implicit close.
-                for error in self.errors.split_off(errors) {
-                    if !self.errors.contains(&error) {
-                        self.errors.push(error);
-                    }
-                }
+            // The bound can be required by both the resource declaration and
+            // its implicit close.
+            if !self.enforce_reached_bounds(module.as_deref(), |checker| {
+                checker.enforce_signature_bounds(&signature, &arguments, span);
+            }) {
                 continue;
             }
             let Ok(receiver) = ResolvedTy::from_ty(&receiver) else {
@@ -1276,6 +1381,7 @@ impl Checker {
                             };
                             match requirement.kind {
                                 GenericRequirementKind::Eq
+                                | GenericRequirementKind::DefaultBounds
                                 | GenericRequirementKind::MachinePayload(_)
                                 | GenericRequirementKind::Service(_) => true,
                                 GenericRequirementKind::CaptureSnapshot { .. } => {
@@ -1653,6 +1759,11 @@ impl Checker {
                 continue;
             }
 
+            // A default the type may not call raises no demands of its own.
+            if self.default_is_conditional(pending.callee) && !self.enforce_default_bounds(&pending)
+            {
+                continue;
+            }
             for requirement in requirements
                 .get(&Some(pending.callee))
                 .into_iter()

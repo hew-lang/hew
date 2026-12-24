@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-where-self"
+intent = "A default bounded by its where clause runs for a type that meets the bound, and an impl for another type stays valid"
+source = "cases/trait-default-where-self.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "true\ntrue\n<3>\n3\ntrue\nfalse\n<P1>\n1\ntrue\nfalse\n7\ntrue\n7\n"
+exit = 0

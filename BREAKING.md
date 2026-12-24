@@ -38,7 +38,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   `instant` is refused with `E_IMPL_RECEIVER`, because these impls are not
   supported yet. Most of them compiled before, but their methods could not be
   called. Declare a record for the value, such as
-  `type Pair { a: i64; b: i64; }`, and write the impl for the record.
+  `type Pair { a: i64; b: i64; }`, and write the impl for the record. The same
+  applies to a type that holds an `instant`, such as `Vec<instant>`.
+- Two impls of one trait for one type conflict when their trait arguments
+  differ only in `instant` and `i64`, as `From<instant>` and `From<i64>` do
+  (`E_CONFLICTING_IMPL`). A generic call ran the same impl for both. Keep one, or
+  wrap the `instant` in a record.
 - Remove `#[returns_receiver]`. Use `var self` for a method that mutates
   its receiver in place. If the method consumes the receiver and returns
   an updated value, assign it back explicitly, as in `b = b.push(x);`.

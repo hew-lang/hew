@@ -154,7 +154,7 @@ impl<'a> InstanceService<'a> {
             return Ok(());
         }
         self.require_type_facts(ty)?;
-        let selected = self
+        let mut selected = self
             .checked_facts
             .capability_plan(ty, capability)
             .map_err(|error| {
@@ -169,6 +169,12 @@ impl<'a> InstanceService<'a> {
                     ty.user_facing()
                 ))
             })?;
+        if let hew_types::ValueMethodPlan::User { method, .. } = selected.plan() {
+            if let Some(template) = self.table.templates.get(method) {
+                let parameters = &template.function.type_params;
+                selected.complete_arguments(self.checked_facts.context(), parameters)?;
+            }
+        }
         let callable = match selected.plan() {
             hew_types::ValueMethodPlan::Derived => None,
             hew_types::ValueMethodPlan::User { method, type_args } => {
@@ -1176,6 +1182,10 @@ impl<'a> InstanceService<'a> {
             .map_err(|error| {
                 SirLoweringError::from(format!("cannot bind resource close to its owner: {error}"))
             })?;
+        let type_args = self
+            .checked_facts
+            .context()
+            .complete_instance_arguments(&function.type_params, type_args)?;
         let substitution = TypeSubstitution::for_instance(&self.module.defs, function, &type_args)?;
         if substitution.apply(&receiver.ty) != *owner {
             return Err("resource close receiver does not match its exact owner".into());
@@ -1931,6 +1941,12 @@ impl<'a> InstanceService<'a> {
             ))
         })?;
         let template_name = self.module.defs.path(declaration);
+        // A call the program does not spell, such as a loop's `next` or a
+        // failure edge's `from`, supplies the arguments of the selected impl.
+        let type_args = self
+            .checked_facts
+            .context()
+            .complete_instance_arguments(&template.function.type_params, type_args)?;
         if type_args.len() != template.function.type_params.len() {
             return Err(format!(
                 "generic direct callee `{template_name}` expects {} type argument(s), HIR supplied {}",

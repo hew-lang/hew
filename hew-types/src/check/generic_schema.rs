@@ -71,6 +71,12 @@ impl AssociatedTypeSchemas {
         parameter
     }
 
+    /// Whether `parameter` stands for an associated type and not one a
+    /// declaration writes.
+    pub(crate) fn is_projection(&self, parameter: crate::ParamHead) -> bool {
+        self.projection_for_id(parameter.id).is_some()
+    }
+
     /// The size of `ty`, each projection's binder counted as the projection.
     pub(super) fn type_size(&self, ty: &Ty) -> usize {
         let mut size = 1;
@@ -579,10 +585,10 @@ impl Checker {
     }
 
     /// The binders whose demand led to `binder`, newest first.
-    fn demand_chain<'r>(
+    fn demand_chain(
         binder: crate::ParamHead,
-        reasons: &'r HashMap<crate::TypeParamId, BinderDemand>,
-    ) -> impl Iterator<Item = (crate::ParamHead, Option<&'r BinderDemand>)> {
+        reasons: &HashMap<crate::TypeParamId, BinderDemand>,
+    ) -> impl Iterator<Item = (crate::ParamHead, Option<&BinderDemand>)> {
         let mut next = Some(binder);
         std::iter::from_fn(move || {
             let binder = next?;

@@ -289,17 +289,31 @@ fn queued_connection_deadline_wakes_before_producer_admission() {
     listener.set_nonblocking(true).unwrap();
     let signal = Arc::new(ReadySignal::default());
     let host = string_from_str("127.0.0.1");
+    // A deadline no run reaches on its own: a short real one can pass before
+    // the job queues, and the connection then times out without a producer.
     // SAFETY: the operation copies host and retains the descriptor before return.
     let operation = unsafe {
         let operation = hew_async_tcp_connect_timeout(
             host,
             i32::from(listener.local_addr().unwrap().port()),
-            20,
+            3_600_000,
             &descriptor(&signal),
         );
         string_release(host);
         operation
     };
+    // SAFETY: operation is live; the queued job holds the only producer.
+    unsafe {
+        assert_eq!(
+            hew_async_io_status(operation),
+            AsyncIoStatus::Pending as i32
+        );
+        assert_eq!(hew_async_io_cleanup_status(operation, ptr::null()), 0);
+        // Pass the deadline while the job waits behind the blocked workers.
+        Arc::increment_strong_count(operation);
+        let shared = Arc::from_raw(operation);
+        shared.fire_cap_for_test();
+    }
     await_ready(&signal);
     let cleanup = Arc::new(ReadySignal::default());
     // SAFETY: operation is live through result inspection and cleanup polling.

@@ -1,0 +1,80 @@
+// A map takes a key its caller gives up as it is. Only a key that is used
+// again is copied, and only then does its Clone run.
+
+#[resource]
+type File {
+    id: i64;
+}
+
+impl File {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Key {
+    id: i64;
+    file: Rc<File>;
+}
+
+impl Clone for Key {
+    fn clone(self) -> Key {
+        println(f"clone {self.id}");
+        Key { id: self.id, file: Rc.new(File { id: self.id + 100 }) }
+    }
+}
+
+impl Eq for Key {
+    fn eq(self, other: Key) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        self.id
+    }
+}
+
+fn key(id: i64, file: i64) -> Key {
+    Key { id, file: Rc.new(File { id: file }) }
+}
+
+fn lent(var map: HashMap<Key, i64>, key: Key) -> i64 {
+    map.insert(key, 0);
+    map.len()
+}
+
+actor Store {
+    var files: HashMap<Key, File> = HashMap.new();
+
+    receive fn put(id: i64, file: i64) {
+        self.files.insert(key(id, file), File { id: file + 1000 });
+    }
+}
+
+fn main() {
+    var map: HashMap<Key, i64> = HashMap.new();
+    let first = key(1, 1);
+    map.insert(first, 10);
+    println("moved a new key");
+    map.insert(key(1, 2), 20);
+    println("released an equal key");
+    let used = key(3, 3);
+    map.insert(used, 30);
+    println(f"still have {used.id}");
+    println(f"stored {map.get_or_insert_with(key(5, 5), || 50)}");
+    let borrowed = key(6, 6);
+    println(f"lent {lent(HashMap.new(), borrowed)} {borrowed.id}");
+    println(f"found {map.contains_key(key(1, 7))}");
+    var files: HashMap<Key, File> = HashMap.new();
+    files.insert(key(1, 11), File { id: 12 });
+    files.insert(key(1, 13), File { id: 14 });
+    println("released the old value, then the equal key");
+    files.clear();
+    println("in an actor");
+    let store = spawn Store;
+    let _ = store.put(1, 21);
+    let _ = store.put(1, 22);
+    println("done");
+}

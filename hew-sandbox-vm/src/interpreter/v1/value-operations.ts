@@ -308,14 +308,10 @@ function emptyTable(capacity: number): MapStorage {
 
 /** Grow by moving a unique table's slots, or copy just this level of a
  * shared table. Callbacks and quota admission finish before ownership moves. */
-function publishTable(
-  receiver: VmMap,
-  staged: MapStorage,
-  copiedKey?: VmValue,
-): MapStorage {
+function publishTable(receiver: VmMap, staged: MapStorage): MapStorage {
   const old = receiver.storage;
   const detached = old.owners > 1;
-  receiver.prepareMutation?.(staged, copiedKey);
+  receiver.prepareMutation?.(staged);
   if (detached) {
     chargeAllocation(staged.entries.size * 2 * ELEMENT_BYTES);
     const result = emptyTable(staged.capacity);
@@ -733,11 +729,7 @@ export function* collectionOperation(
     );
   }
   if (operation === "Insert" || operation === "InsertVacant") {
-    const target = publishTable(
-      receiver,
-      staged,
-      family === "Map" && !entry ? args[1]! : undefined,
-    );
+    const target = publishTable(receiver, staged);
     // Reload after a detach. The probe referenced the source's children.
     const prior = target.entries.get(result.slot);
     if (family === "Set") {
@@ -746,11 +738,18 @@ export function* collectionOperation(
       else yield { kind: "release", value: args[1]!, retainedType: keyType };
     } else {
       target.entries.set(result.slot, {
-        key: prior?.key ?? cloneValue(args[1]!),
+        key: prior?.key ?? args[1]!,
         value: args[2]!,
       });
-      if (prior)
-        yield { kind: "release", value: prior.value, retainedType: valueType };
+      if (prior) {
+        const displaced = [prior.value, args[1]!];
+        yield {
+          kind: "release",
+          retained: displaced,
+          retainedType: [valueType!, keyType!],
+          value: { kind: "vector", elementType: "", items: displaced },
+        };
+      }
     }
     target.tombstones.delete(result.slot);
     return family === "Set"

@@ -1579,8 +1579,7 @@ class ExecutorV1 {
         : undefined;
     } else if (value.kind === "map") {
       value.prepareMutation = budget
-        ? (staged, copiedKey) =>
-            budget.checkMapMutation(value, type, staged, copiedKey)
+        ? (staged) => budget.checkMapMutation(value, type, staged)
         : undefined;
     } else if (value.kind === "vector") {
       value.reserveBacking =

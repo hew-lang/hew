@@ -46,11 +46,10 @@ slow close 3
 third
 handled
 -6
-slow close 1
 slow close 101
 third
 handled
-slow close 101
+slow close 1
 slow close 3
 -8
 slow close 201

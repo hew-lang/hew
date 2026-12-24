@@ -137,7 +137,7 @@ const WINDOWS_TOOLCHAIN_ADVICE: &str = "install LLVM with `winget install LLVM.L
 /// The diagnostic for a host with no usable C compiler driver.
 pub(crate) fn missing_c_driver(tried: &str, family: HostFamily) -> String {
     format!(
-        "Error: {tried}. Hew links native programs with the system C compiler driver; \
+        "{tried}. Hew links native programs with the system C compiler driver; \
          {advice}. To use a specific driver, set HEW_CC to its path.",
         advice = family.c_toolchain_advice(),
     )
@@ -153,7 +153,7 @@ pub(crate) fn missing_c_driver(tried: &str, family: HostFamily) -> String {
 )]
 pub(crate) fn missing_cross_clang(triple: &str, family: HostFamily) -> String {
     format!(
-        "Error: clang not found. Linking for target {triple} from this host needs clang; \
+        "clang not found. Linking for target {triple} from this host needs clang; \
          {advice}. To use a specific driver, set HEW_CC to its path.",
         advice = family.clang_advice(),
     )
@@ -162,7 +162,7 @@ pub(crate) fn missing_cross_clang(triple: &str, family: HostFamily) -> String {
 /// The diagnostic for a Windows host without `clang.exe`.
 pub(crate) fn missing_windows_clang() -> String {
     format!(
-        "Error: clang.exe not found on PATH. On Windows, Hew links programs with LLVM's \
+        "clang.exe not found on PATH. On Windows, Hew links programs with LLVM's \
          clang and lld-link; {WINDOWS_TOOLCHAIN_ADVICE}. To use a specific driver, set \
          HEW_CC to its path."
     )

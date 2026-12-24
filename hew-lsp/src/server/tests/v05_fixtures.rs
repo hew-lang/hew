@@ -622,7 +622,12 @@ fn v05_impl_where_clause_lsp_coverage() {
         "v05_impl_where_clause",
         include_str!("../../../tests/fixtures/v05_impl_where_clause.hew"),
         "impl_where_clause_probe",
-        &["Holder", "impl", "show", "impl_where_clause_probe"],
+        &[
+            "Holder",
+            "impl Holder<T>",
+            "show",
+            "impl_where_clause_probe",
+        ],
     );
 }
 

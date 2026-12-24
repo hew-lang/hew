@@ -80,7 +80,7 @@ fn wire_check_cli_exits_nonzero_on_frontend_and_io_errors() {
         .output()
         .unwrap();
     let io_stderr = String::from_utf8_lossy(&io_err.stderr);
-    assert_eq!(io_err.status.code(), Some(1), "{io_stderr}");
+    assert_eq!(io_err.status.code(), Some(2), "{io_stderr}");
     assert!(io_stderr.contains("cannot read"), "{io_stderr}");
 }
 

@@ -147,7 +147,7 @@ fn stdout_of(output: &Output) -> String {
 // ── 1. no credentials at all ────────────────────────────────────────────────
 
 #[test]
-fn publish_without_credentials_exits_one_and_writes_no_local_copy() {
+fn publish_without_credentials_writes_no_local_copy() {
     let home = support::tempdir();
     let project = support::tempdir();
     generate_signing_key(home.path());
@@ -158,8 +158,8 @@ fn publish_without_credentials_exits_one_and_writes_no_local_copy() {
 
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "expected exit 1\n{}",
+        Some(5),
+        "expected exit 5\n{}",
         support::describe_output(&output)
     );
     let stderr = stderr_of(&output);
@@ -180,7 +180,7 @@ fn publish_without_credentials_exits_one_and_writes_no_local_copy() {
 // ── 1b. corrupt credentials.toml — parse error, not "not logged in" ────────
 
 #[test]
-fn publish_corrupt_credentials_file_exits_one_with_parse_diagnostic() {
+fn publish_corrupt_credentials_file_gives_parse_diagnostic() {
     let home = support::tempdir();
     let project = support::tempdir();
     generate_signing_key(home.path());
@@ -197,8 +197,8 @@ fn publish_corrupt_credentials_file_exits_one_with_parse_diagnostic() {
 
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "expected exit 1\n{}",
+        Some(5),
+        "expected exit 5\n{}",
         support::describe_output(&output)
     );
     let stderr = stderr_of(&output);
@@ -219,7 +219,7 @@ fn publish_corrupt_credentials_file_exits_one_with_parse_diagnostic() {
 // ── 2. named registry, no token for it (Arm C: has_token hardcoded true) ───
 
 #[test]
-fn publish_named_registry_without_token_exits_one() {
+fn publish_named_registry_without_token_fails() {
     let home = support::tempdir();
     let project = support::tempdir();
     generate_signing_key(home.path());
@@ -237,13 +237,13 @@ fn publish_named_registry_without_token_exits_one() {
 
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "expected exit 1\n{}",
+        Some(5),
+        "expected exit 5\n{}",
         support::describe_output(&output)
     );
     let stderr = stderr_of(&output);
     assert!(
-        stderr.contains("hew pkg publish: not logged in"),
+        stderr.contains("error[E_NOT_LOGGED_IN]: not logged in"),
         "stderr missing not-logged-in diagnostic:\n{stderr}"
     );
     assert!(
@@ -262,7 +262,7 @@ fn publish_named_registry_without_token_exits_one() {
 // this diagnostic entirely.
 
 #[test]
-fn publish_unknown_registry_name_exits_one_with_precise_diagnostic() {
+fn publish_unknown_registry_name_gives_precise_diagnostic() {
     let home = support::tempdir();
     let project = support::tempdir();
     generate_signing_key(home.path());
@@ -274,13 +274,13 @@ fn publish_unknown_registry_name_exits_one_with_precise_diagnostic() {
 
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "expected exit 1\n{}",
+        Some(2),
+        "expected exit 2\n{}",
         support::describe_output(&output)
     );
     let stderr = stderr_of(&output);
     assert!(
-        stderr.contains("hew: unknown registry 'typoreg'"),
+        stderr.contains("error[E_USAGE]: unknown registry 'typoreg'"),
         "stderr missing precise unknown-registry diagnostic:\n{stderr}"
     );
     assert!(
@@ -300,7 +300,7 @@ fn publish_unknown_registry_name_exits_one_with_precise_diagnostic() {
 // ── 3. the registry returns an error ────────────────────────────────────────
 
 #[test]
-fn publish_registry_error_exits_one_and_writes_no_local_copy() {
+fn publish_registry_error_writes_no_local_copy() {
     let home = support::tempdir();
     let project = support::tempdir();
     generate_signing_key(home.path());
@@ -319,13 +319,13 @@ fn publish_registry_error_exits_one_and_writes_no_local_copy() {
 
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "expected exit 1\n{}",
+        Some(5),
+        "expected exit 5\n{}",
         support::describe_output(&output)
     );
     let stderr = stderr_of(&output);
     assert!(
-        stderr.contains("hew pkg publish: registry query failed:"),
+        stderr.contains("error[E_REGISTRY]: registry query failed:"),
         "stderr missing registry-failure prefix:\n{stderr}"
     );
     assert!(
@@ -341,7 +341,7 @@ fn publish_registry_error_exits_one_and_writes_no_local_copy() {
 // ── 4. registry unreachable (connection refused) ────────────────────────────
 
 #[test]
-fn publish_unreachable_registry_exits_one() {
+fn publish_unreachable_registry_fails() {
     let home = support::tempdir();
     let project = support::tempdir();
     generate_signing_key(home.path());
@@ -364,8 +364,8 @@ fn publish_unreachable_registry_exits_one() {
 
     assert_eq!(
         output.status.code(),
-        Some(1),
-        "expected exit 1\n{}",
+        Some(5),
+        "expected exit 5\n{}",
         support::describe_output(&output)
     );
     assert!(

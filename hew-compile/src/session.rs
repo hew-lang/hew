@@ -114,7 +114,7 @@ impl SessionTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CheckSet {
     /// Verify, then run the SIR optimization passes and verify their result:
-    /// the SIR a build, run or `--explain-cow` report consumes.
+    /// the SIR a build, run or `hew query cow` report consumes.
     #[default]
     Build,
     /// Verify the lowered SIR only. Nothing in a diagnostics-only check reads

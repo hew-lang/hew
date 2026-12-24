@@ -166,7 +166,7 @@ pub struct PhysicalCostEvent {
 }
 
 /// Verified ownership decision at a mailbox send boundary, shared with
-/// `--explain-cow` so it needs no private producer reconstruction.
+/// `hew query cow` so it needs no private producer reconstruction.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PhysicalBoundarySend {
     pub file: u32,
@@ -384,7 +384,7 @@ impl FunctionCostCtx<'_> {
         }
 
         // 2. Inspect the block's terminator for waits, boundary copies,
-        //    explicit closes, and `--explain-cow` boundary sends.
+        //    explicit closes, and `hew query cow` boundary sends.
         self.collect_terminator_waits(block, &mut report.events);
         self.collect_terminator_copies(block, &mut report.events)?;
         self.collect_terminator_explicit_closes(block, &mut report.events);

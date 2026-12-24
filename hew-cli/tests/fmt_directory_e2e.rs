@@ -198,17 +198,17 @@ fn fmt_missing_and_empty_directory_inputs_are_actionable() {
     let missing = run_hew(tmp.path(), &["fmt", "missing.hew"]);
     assert_output(
         &missing,
-        1,
+        2,
         "",
-        "Error: format input `missing.hew` does not exist\n",
+        "error[E_USAGE]: format input `missing.hew` does not exist\n",
     );
 
     fs::create_dir(tmp.path().join("empty")).unwrap();
     let empty = run_hew(tmp.path(), &["fmt", "empty"]);
     assert_output(
         &empty,
-        1,
+        2,
         "",
-        "Error: format directory `empty` contains no .hew source files\n",
+        "error[E_USAGE]: format directory `empty` contains no .hew source files\n",
     );
 }

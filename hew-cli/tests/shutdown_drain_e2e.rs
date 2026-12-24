@@ -1211,7 +1211,8 @@ fn deterministic_programs_run_until_their_work_is_done() {
     require_codegen();
     for (intent, source, stdout, code, virtual_ms) in RUN_UNTIL_DONE {
         for opt_level in [0, 2] {
-            let (output, report) = run_to_end(source, opt_level, &[("HEW_DETERMINISTIC", "")]);
+            let (output, report) =
+                run_to_end(source, opt_level, &[("HEW_DETERMINISTIC", "schedule=fifo")]);
             assert_eq!(
                 String::from_utf8_lossy(&output.stdout),
                 *stdout,

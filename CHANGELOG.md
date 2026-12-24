@@ -4,6 +4,10 @@
 
 ### Added
 
+- `hew tool compile --deterministic` refuses a program whose host operations
+  the deterministic scheduler cannot schedule, as `hew run --deterministic`
+  does.
+
 - `hew run` and `hew test` take `--opt-level 0` or `--opt-level 2`, and
   `hew test --format junit` records the level in each `<testsuite>`.
 
@@ -39,7 +43,7 @@
 - `hew agent context` prints the project's packages, dependencies and source
   files as JSON. `hew agent mcp` serves the commands as Model Context
   Protocol tools. `hew agent init` adds a Hew section to AGENTS.md. `hew agent
-  schema` also says what each command writes, contacts and runs.
+schema` also says what each command writes, contacts and runs.
 - `hew clean` removes build output, and `hew doctor` checks that the machine
   can build, run and debug Hew programs.
 - `hew -C DIR` runs a command in another directory. `check`, `fix`, `build`

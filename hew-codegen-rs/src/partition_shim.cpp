@@ -100,8 +100,7 @@ extern "C" unsigned hewLLVMPartitionModule(
   const auto copied = [&](const Function &function) {
     return function.hasLocalLinkage() && !function.isPresplitCoroutine() &&
            !function.hasFnAttribute(Attribute::NoInline) &&
-           !function.hasAddressTaken() &&
-           sizes.lookup(&function) <= copyLimit;
+           !function.hasAddressTaken() && sizes.lookup(&function) <= copyLimit;
   };
   uint64_t owned = 0;
   for (const Function &function : module)
@@ -116,8 +115,8 @@ extern "C" unsigned hewLLVMPartitionModule(
       places[&function] = {0, 0, Copied};
       continue;
     }
-    const auto unit = static_cast<unsigned>(
-        std::min<uint64_t>(units - 1, placed * units / std::max<uint64_t>(owned, 1)));
+    const auto unit = static_cast<unsigned>(std::min<uint64_t>(
+        units - 1, placed * units / std::max<uint64_t>(owned, 1)));
     placed += sizes.lookup(&function);
     places[&function] = {uint64_t(1) << unit, unit, Owned};
     pending.push_back(&function);
@@ -162,13 +161,12 @@ extern "C" unsigned hewLLVMPartitionModule(
   while (!pending.empty()) {
     const GlobalValue *user = pending.pop_back_val();
     const Placement from = places.lookup(user);
-    const uint64_t holders =
-        isa<Function>(user) && from.kind == Owned ? uint64_t(1) << from.owner
-                                                  : from.units;
+    const uint64_t holders = isa<Function>(user) && from.kind == Owned
+                                 ? uint64_t(1) << from.owner
+                                 : from.units;
     for (const GlobalValue *used : uses[user]) {
       auto place = places.find(used);
-      if (place == places.end() ||
-          (place->second.units & holders) == holders)
+      if (place == places.end() || (place->second.units & holders) == holders)
         continue;
       place->second.units |= holders;
       if (!isa<Function>(used) || place->second.kind == Copied)
@@ -213,7 +211,8 @@ extern "C" unsigned hewLLVMPartitionModule(
 // Load unit `index`. Bodies that belong elsewhere are never read.
 extern "C" LLVMModuleRef hewLLVMLoadPartition(LLVMContextRef contextRef,
                                               const uint8_t *data, size_t size,
-                                              const void *plan, size_t planBytes,
+                                              const void *plan,
+                                              size_t planBytes,
                                               unsigned index) {
   auto &context = *reinterpret_cast<LLVMContext *>(contextRef);
   auto parsed = getLazyBitcodeModule(
@@ -226,8 +225,7 @@ extern "C" LLVMModuleRef hewLLVMLoadPartition(LLVMContextRef contextRef,
   }
   std::unique_ptr<Module> module = std::move(*parsed);
   const auto *row = static_cast<const Placement *>(plan);
-  if (planBytes !=
-      (module->size() + module->global_size()) * sizeof(Placement))
+  if (planBytes != (module->size() + module->global_size()) * sizeof(Placement))
     return nullptr;
   const uint64_t bit = uint64_t(1) << index;
   for (Function &function : *module) {

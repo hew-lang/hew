@@ -1505,13 +1505,22 @@ pub use hew_lsp::Options as LspArgs;
 pub struct ObserveArgs {
     /// Program to build, start and follow: a .hew file or a package
     /// directory. A .json file that a program wrote for `HEW_OBSERVE_RECORD`
-    /// opens as it ended. Omit it to attach to a running program.
+    /// opens as it ended. Omit it to attach to a running program or, inside a
+    /// package, to start that. A started program reads no standard input.
     #[arg(conflicts_with_all = ["addr", "pid", "list", "node", "demo"])]
     pub program: Option<PathBuf>,
+    /// Start this member of the enclosing workspace, by package name.
+    #[arg(
+        long,
+        short = 'p',
+        value_name = "NAME",
+        conflicts_with_all = ["program", "addr", "pid", "list", "node", "demo"]
+    )]
+    pub package: Option<String>,
     #[command(flatten)]
     pub options: hew_observe::Options,
     /// Arguments to pass to the started program (after --).
-    #[arg(last = true, requires = "program")]
+    #[arg(last = true, conflicts_with_all = ["addr", "pid", "list", "node", "demo"])]
     pub program_args: Vec<String>,
 }
 

@@ -1836,8 +1836,8 @@ fn describe(actor: &crate::actor::HewActor, running: Option<&[RunningTurn]>) -> 
     if activity.is_none() && queued <= 0 && !timer_pending {
         return None;
     }
-    let dispatch = actor.dispatch.map_or(0, |dispatch| dispatch as usize);
-    let type_name = crate::actor_names::type_name(dispatch);
+    let type_name = crate::actor_names::type_of(actor)
+        .unwrap_or_else(|| crate::actor_names::UNNAMED.to_owned());
     let handler = activity
         .as_ref()
         .and_then(|activity| turn_handler(actor, activity, running.unwrap_or_default()));

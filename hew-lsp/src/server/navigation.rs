@@ -1521,7 +1521,7 @@ fn plan_checked_field_rename(
             .source
             .as_deref()
             .and_then(Url::from_checked_file_path)
-            .is_some_and(|source_uri| source_uri != *uri)
+            .is_some_and(|source_uri| !same_source_file(&source_uri, uri))
             || hew_analysis::identity::all_reference_spans(output, resolution)
                 .iter()
                 .chain(&shorthand)

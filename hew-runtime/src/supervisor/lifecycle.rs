@@ -463,6 +463,7 @@ pub(super) fn new_supervisor(
         handles: std::ptr::from_ref(&*handles),
         local_pid_id: crate::lifetime::local_handles::HewLocalPidId::INVALID,
         type_name: None,
+        actor_name: None,
         strategy,
         max_restarts,
         window_ns,
@@ -738,7 +739,13 @@ pub unsafe extern "C" fn hew_supervisor_start(sup: *mut HewSupervisor) -> c_int 
     }
 
     // SAFETY: construction has exclusive authority over the self-actor slot.
-    unsafe { (*sup).self_actor = self_actor };
+    unsafe {
+        (*sup).self_actor = self_actor;
+        (*sup).actor_name = (*sup)
+            .type_name
+            .clone()
+            .map(|name| crate::actor_names::SupervisorName::register((*self_actor).id, name));
+    }
 
     // Auto-register top-level supervisors for graceful shutdown so they
     // are cleaned up even if the generated code omits an explicit stop.
@@ -5631,26 +5638,15 @@ pub(crate) enum GiveupChild {
 /// A supervisor's display label: its type name and id.
 fn supervisor_label(sup: *mut HewSupervisor) -> String {
     // SAFETY: callers keep the supervisor live for this read.
-    let type_name = unsafe { (*sup).type_name.as_deref() };
+    let type_name = unsafe { (*sup).type_name.as_deref() }.unwrap_or("supervisor");
     // SAFETY: callers keep the supervisor live for this read.
     let self_actor = unsafe { (*sup).self_actor };
     if self_actor.is_null() {
-        return type_name.unwrap_or("supervisor").to_owned();
+        return type_name.to_owned();
     }
     // SAFETY: the self actor belongs to the live supervisor.
-    let (id, dispatch) = unsafe {
-        (
-            (*self_actor).id,
-            (*self_actor)
-                .dispatch
-                .map_or(0, |dispatch| dispatch as usize),
-        )
-    };
-    let name = type_name
-        .map(str::to_owned)
-        .or_else(|| crate::actor_names::registered_type(dispatch))
-        .unwrap_or_else(|| "supervisor".to_owned());
-    format!("{name}#{}", crate::pid::hew_pid_serial(id))
+    let id = unsafe { (*self_actor).id };
+    format!("{type_name}#{}", crate::pid::hew_pid_serial(id))
 }
 
 /// Whether `sup`'s pending group restart waits only on the program's own

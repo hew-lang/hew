@@ -351,3 +351,90 @@ fn run_wasi_foreground_stdin_is_readable() {
         .expect("read WASI output");
     assert_eq!(output, "foreground input\n");
 }
+
+/// Read the terminal until it has shown `text`, with a bound that only a hang
+/// reaches.
+fn read_until(screen: &mut File, seen: &mut String, text: &str) {
+    let deadline = Instant::now() + Duration::from_mins(2);
+    let mut buffer = [0; 4096];
+    while !seen.contains(text) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut ready = libc::pollfd {
+            fd: screen.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = i32::try_from(left.as_millis()).expect("a short wait");
+        // SAFETY: the call reads and writes this one entry.
+        let polled = unsafe { libc::poll(&raw mut ready, 1, millis) };
+        assert!(polled > 0, "no {text:?} in {seen}");
+        let read = screen.read(&mut buffer).expect("read the terminal");
+        seen.push_str(&String::from_utf8_lossy(&buffer[..read]));
+    }
+}
+
+/// `hew observe` alone, inside a package with nothing running, builds and
+/// starts that package as `hew run` does, and says so.
+#[test]
+fn observe_starts_the_enclosing_package() {
+    support::require_codegen();
+    let dir = support::tempdir();
+    // Discovery sees only what this test runs.
+    let runtime = dir.path().join("run");
+    let source = dir.path().join("src");
+    for created in [&runtime, &source] {
+        std::fs::create_dir(created).unwrap();
+    }
+    std::fs::write(
+        dir.path().join("hew.toml"),
+        "[package]\nname = \"parlour\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("main.hew"),
+        "fn main() { loop { sleep(1h); } }\n",
+    )
+    .unwrap();
+
+    let mut command = Command::new(support::hew_binary());
+    command
+        .arg("observe")
+        .current_dir(&source)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("TMPDIR", &runtime)
+        .stderr(Stdio::piped());
+    let mut screen = attach_controlling_terminal(&mut command);
+    let size = libc::winsize {
+        ws_row: 20,
+        ws_col: 100,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: the terminal is open and the call reads this one structure.
+    let resized = unsafe { libc::ioctl(screen.as_raw_fd(), libc::TIOCSWINSZ, &raw const size) };
+    assert_eq!(resized, 0, "size the terminal");
+    // SAFETY: the name is copied before any other call can replace it.
+    let name = unsafe { std::ffi::CStr::from_ptr(libc::ptsname(screen.as_raw_fd())) }.to_owned();
+    let shown = File::options()
+        .write(true)
+        .open(name.to_str().unwrap())
+        .expect("open the terminal for output");
+    command.stdout(shown);
+
+    let mut run = OwnedRun {
+        cli: command.spawn().expect("spawn hew observe"),
+        program_pid: None,
+        terminal: None,
+    };
+    drop(command);
+    let mut seen = String::new();
+    read_until(&mut screen, &mut seen, "started");
+    assert!(seen.contains("parlour"), "{seen}");
+    screen.write_all(b"q").expect("press q");
+    let status = run.wait();
+    let mut built = String::new();
+    let mut stderr = run.cli.stderr.take().unwrap();
+    stderr.read_to_string(&mut built).unwrap();
+    assert_eq!(status.code(), Some(0), "{built}");
+    assert!(built.contains("Building parlour"), "{built}");
+}

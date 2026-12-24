@@ -3362,7 +3362,12 @@ fn cmd_env() {
 
 fn cmd_observe(a: &args::ObserveArgs) {
     let shown = match a.program.as_deref() {
-        None => hew_observe::run(&a.options),
+        None if a.package.is_some() || !a.program_args.is_empty() => observe::run(a, None),
+        None => match hew_observe::run(&a.options, observe::startable_package().as_deref()) {
+            Ok(hew_observe::Outcome::StartPackage) => observe::run(a, None),
+            Ok(hew_observe::Outcome::Closed) => Ok(()),
+            Err(error) => Err(error),
+        },
         Some(path)
             if path
                 .extension()
@@ -3370,7 +3375,7 @@ fn cmd_observe(a: &args::ObserveArgs) {
         {
             hew_observe::run_recorded(&a.options, path)
         }
-        Some(path) => observe::run(a, path),
+        Some(path) => observe::run(a, Some(path)),
     };
     if let Err(error) = shown {
         failure::exit(Kind::Command, error);

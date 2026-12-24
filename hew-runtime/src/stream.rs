@@ -3158,6 +3158,7 @@ mod tests {
             ] {
                 let visitor = HewManagedStorageVisitor {
                     leaf_edges: None,
+                    pending: core::ptr::null_mut(),
                     context: ptr::null_mut(),
                     storage: no_storage,
                     kind,

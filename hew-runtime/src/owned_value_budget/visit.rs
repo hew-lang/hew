@@ -1,10 +1,11 @@
 //! Concrete storage visits for canonical value descriptors. Container
 //! algorithms and allocation capacities remain with their existing owners.
 
+use super::descend::{descend, Nested};
 use core::ffi::c_void;
 use hew_cabi::managed::{
-    visit_value, HewManagedStorageVisitor, HewManagedWalkKind, DESCEND, HEAP_EXCEEDED,
-    SKIP_DESCENDANTS, UNDESCRIBED,
+    HewManagedStorageVisitor, HewManagedWalkKind, DESCEND, HEAP_EXCEEDED, SKIP_DESCENDANTS,
+    UNDESCRIBED,
 };
 use hew_cabi::value::HewValueLayout;
 
@@ -207,20 +208,22 @@ pub(crate) unsafe fn visit_vector_range(
                 failure => return failure,
             }
         }
-        for index in start..end {
-            let status = visit_value(
-                layout,
-                value.data.add(index * value.elem_size).cast(),
-                visitor,
-            );
-            if status != 0 {
-                return status;
-            }
-        }
+        let elements = Nested::Vector {
+            vector: value,
+            next: start,
+            end,
+        };
         if let Some(edges) = cache {
-            return edges((*visitor).context, identity, true);
+            // Leaf edges are recorded as one run, so finish them here.
+            let complete = (*visitor).complete();
+            let status = descend(elements, &raw const complete);
+            return if status == 0 {
+                edges((*visitor).context, identity, true)
+            } else {
+                status
+            };
         }
-        0
+        descend(elements, visitor)
     }
 }
 
@@ -295,22 +298,20 @@ pub(crate) unsafe fn visit_map_range(
                 failure => return failure,
             }
         }
-        for index in start..value.cap {
-            if let Some((key_slot, value_slot)) = value.managed_slot(index) {
-                let status = visit_value(key, key_slot, visitor);
-                if status != 0 {
-                    return status;
-                }
-                let status = visit_value(&value.val_layout, value_slot, visitor);
-                if status != 0 {
-                    return status;
-                }
-            }
-        }
+        let entries = Nested::Map {
+            map: value,
+            next: start,
+        };
         if let Some(edges) = cache {
-            return edges((*visitor).context, identity, true);
+            let complete = (*visitor).complete();
+            let status = descend(entries, &raw const complete);
+            return if status == 0 {
+                edges((*visitor).context, identity, true)
+            } else {
+                status
+            };
         }
-        0
+        descend(entries, visitor)
     }
 }
 
@@ -369,7 +370,13 @@ pub unsafe extern "C" fn hew_managed_visit_callable(
             DESCEND => {}
             failure => return failure,
         }
-        visit_value(layout, value.environment.cast_const(), visitor)
+        descend(
+            Nested::Value {
+                layout,
+                slot: value.environment.cast_const(),
+            },
+            visitor,
+        )
     }
 }
 
@@ -431,7 +438,13 @@ unsafe fn visit_dynamic(
             DESCEND => {}
             failure => return failure,
         }
-        visit_value(layout, value.data.cast(), visitor)
+        descend(
+            Nested::Value {
+                layout,
+                slot: value.data.cast(),
+            },
+            visitor,
+        )
     }
 }
 
@@ -463,6 +476,7 @@ mod tests {
     fn visitor(walk: &mut Walk, kind: HewManagedWalkKind) -> HewManagedStorageVisitor {
         HewManagedStorageVisitor {
             leaf_edges: None,
+            pending: core::ptr::null_mut(),
             context: (&raw mut *walk).cast(),
             storage: collect,
             kind,

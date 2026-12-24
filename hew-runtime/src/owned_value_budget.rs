@@ -14,6 +14,7 @@ use std::sync::Arc;
 pub mod actor;
 mod collections;
 pub mod copying;
+mod descend;
 pub mod frame;
 pub mod materialize;
 pub mod transfer;

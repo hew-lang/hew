@@ -377,7 +377,8 @@ impl CheckedTaskInvocation {
                 failure => return failure,
             }
             if self.consuming {
-                hew_managed_visit_callable(ptr::from_ref(&self.value).cast(), visitor)
+                let complete = (*visitor).complete();
+                hew_managed_visit_callable(ptr::from_ref(&self.value).cast(), &raw const complete)
             } else {
                 0
             }

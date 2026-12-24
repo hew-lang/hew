@@ -272,8 +272,11 @@ pub unsafe extern "C" fn hew_managed_visit_generator(
                 generator.invocation_slot_bytes,
             ) {
                 DESCEND => {
-                    let status =
-                        hew_managed_visit_callable(ptr::from_ref(callable).cast(), visitor);
+                    let complete = (*visitor).complete();
+                    let status = hew_managed_visit_callable(
+                        ptr::from_ref(callable).cast(),
+                        &raw const complete,
+                    );
                     if status != 0 {
                         return status;
                     }

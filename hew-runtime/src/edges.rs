@@ -28,10 +28,15 @@ impl Sent {
 
     /// Stamp a message that the current context sends for `caller`. A sender
     /// that waited for room keeps the time of its first try.
+    #[inline]
     pub(crate) fn stamp(&mut self, caller: HewCallerStamp) {
-        if !crate::profiler::consumer_configured() {
-            return;
+        if crate::profiler::consumer_configured() {
+            self.stamp_counted(caller);
         }
+    }
+
+    #[cold]
+    fn stamp_counted(&mut self, caller: HewCallerStamp) {
         if self.at_ns == 0 {
             self.at_ns = crate::clock::runtime_now_ns().max(1);
         }
@@ -75,6 +80,7 @@ pub(crate) struct OpenEdge {
 
 impl OpenEdge {
     /// The turn takes up `msg_type`, which `caller` sent as `sent`.
+    #[inline]
     pub(crate) fn begin(
         &self,
         sent: Sent,
@@ -83,9 +89,20 @@ impl OpenEdge {
         msg_type: i32,
         began_ns: u64,
     ) {
-        if sent.at_ns == 0 || began_ns == 0 {
-            return;
+        if sent.at_ns != 0 && began_ns != 0 {
+            self.begin_counted(sent, caller, to, msg_type, began_ns);
         }
+    }
+
+    #[cold]
+    fn begin_counted(
+        &self,
+        sent: Sent,
+        caller: HewCallerStamp,
+        to: usize,
+        msg_type: i32,
+        began_ns: u64,
+    ) {
         let key = EdgeKey {
             from_kind: u8::try_from(caller.kind).unwrap_or(0),
             from: sent.dispatch,

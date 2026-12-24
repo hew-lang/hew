@@ -3242,7 +3242,7 @@ fn import_selected_trait_from_module() {
 }
 
 #[test]
-fn import_private_trait_not_registered() {
+fn selected_import_of_a_private_trait_is_refused() {
     use hew_parser::ast::{TraitDecl, TraitItem, TraitMethod};
 
     let private_trait = TraitDecl {
@@ -3272,9 +3272,16 @@ fn import_private_trait_not_registered() {
         Some(selected_import(&["Internal"])),
         vec![(Item::Trait(private_trait), 0..0)],
     );
-    // Should complete without errors; private trait is simply ignored
     let output = check_items(vec![(Item::Import(import), 0..0)]);
-    assert!(output.errors.is_empty(), "errors: {:?}", output.errors);
+    assert!(
+        matches!(
+            output.errors.as_slice(),
+            [error] if matches!(error.kind, TypeErrorKind::VisibilityViolationPrivate { .. })
+                && error.message.contains("`Internal` is private to module `mylib.internals`")
+        ),
+        "errors: {:?}",
+        output.errors
+    );
 }
 
 #[test]

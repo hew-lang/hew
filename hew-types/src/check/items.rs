@@ -567,7 +567,25 @@ impl Checker {
             }
             return identity;
         }
-        let (subkind, message) = if let Some(identity) = identity.filter(|_| definition.is_some()) {
+        self.report_supervisor_child(
+            supervisor,
+            child,
+            child_span,
+            identity.filter(|_| definition.is_some()),
+        );
+        None
+    }
+
+    /// Report a supervisor child whose type names no actor or supervisor;
+    /// `other` is the declaration it names instead, if any.
+    fn report_supervisor_child(
+        &mut self,
+        supervisor: &SupervisorDecl,
+        child: &hew_parser::ast::ChildSpec,
+        child_span: Span,
+        other: Option<String>,
+    ) {
+        let (subkind, message) = if let Some(identity) = other {
             (
                 SupervisorErrorKind::ChildNotSupervisable,
                 format!(
@@ -579,17 +597,26 @@ impl Checker {
             (
                 SupervisorErrorKind::UnknownChildActor,
                 format!(
-                    "E_SUPERVISOR_UNKNOWN_CHILD_ACTOR: supervisor `{}` child `{}` references unknown actor `{}`; import a public actor into this scope or qualify it through a module binding",
+                    "E_SUPERVISOR_UNKNOWN_CHILD_ACTOR: supervisor `{}` child `{}` names an unknown actor `{}`",
                     supervisor.name, child.name, child.actor_type,
                 ),
             )
         };
-        self.errors.push(TypeError::new(
+        let mut error = TypeError::new(
             TypeErrorKind::SupervisorError { subkind },
             child_span,
             message,
-        ));
-        None
+        );
+        if matches!(subkind, SupervisorErrorKind::UnknownChildActor) {
+            error.suggestions = self.similar_types(&child.actor_type.to_string());
+            if error.suggestions.is_empty() {
+                error.suggestions.push(
+                    "declare the actor in this module, or import it from the module that exports it"
+                        .to_string(),
+                );
+            }
+        }
+        self.errors.push(error);
     }
 
     /// Whole-program cycle check over the supervisor child graph keyed by
@@ -897,8 +924,15 @@ impl Checker {
                 return Ty::Error;
             };
             if type_args.len() != definition.type_params.len() {
-                self.report_error(TypeErrorKind::ArityMismatch, &child.span,
-                    format!("actor `{identity}` expects {} type argument(s) in its `children` declaration", definition.type_params.len()));
+                self.report_error(
+                    TypeErrorKind::ArityMismatch,
+                    &child.span,
+                    crate::error::type_argument_count_message(
+                        &format!("actor `{identity}`"),
+                        definition.type_params.len(),
+                        type_args.len(),
+                    ),
+                );
                 return Ty::Error;
             }
             let substitution = definition
@@ -2960,9 +2994,9 @@ impl Checker {
             }
             _ => {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::InvalidDuration,
                     attr.span.clone(),
-                    "#[every] argument must be a duration literal, e.g. #[every(100ms)]",
+                    "`#[every]` takes a duration, as in `#[every(100ms)]`",
                 ));
             }
         }
@@ -3064,6 +3098,22 @@ impl Checker {
         fields: &[FieldDecl],
         signature_only: bool,
     ) {
+        if rf.type_params.as_ref().is_some_and(|tp| !tp.is_empty()) {
+            self.report_error_with_suggestions(
+                TypeErrorKind::InvalidOperation,
+                &rf.span,
+                format!(
+                    "E_GENERIC_HANDLER: `receive fn {}` cannot have type parameters of its own; \
+                     a message has one fixed type",
+                    rf.name
+                ),
+                vec![format!(
+                    "put the parameter on the actor, as in `actor {}<T>`, or write the \
+                     message's type",
+                    crate::short_name(actor_name)
+                )],
+            );
+        }
         // Validate #[every(duration)] attribute if present.
         self.validate_every_attribute(rf);
         self.actor_handler_state_guards.insert(

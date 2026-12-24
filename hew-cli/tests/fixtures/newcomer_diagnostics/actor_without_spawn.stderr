@@ -1,0 +1,5 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/actor_without_spawn.hew:8:13: error[E_TYPE_USED_AS_VALUE]: actor `A` has to be started with `spawn`
+ 8 |     let a = A {};
+   |             ^^^^
+  = help: write `spawn A`
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/actor_without_spawn.hew` to apply 1 fix

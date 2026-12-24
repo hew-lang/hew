@@ -113,6 +113,20 @@ schema` also says what each command writes, contacts and runs.
   missing `}` names the line of the `{` it belongs to, and habits from other
   languages (`struct`, `func`, `elif`, `switch`, `try`, `:=`, `Vec[i64]`,
   C `for` headers and others) each give one message with its replacement.
+- A type error says what to write instead. A misspelt variant, module function,
+  type, trait, field, machine state or event names the close spelling, and a
+  method, function or type from another language (`unwrap_or`, `sort`, `parse`,
+  `substring`, `str`, `Optional` and others) gives Hew's way to do the same. A
+  number where a `bool`, `duration` or `string` belongs, and text where a
+  number or `char` belongs, come with the conversion.
+- An unused import in a file of a directory module is reported in that file.
+  The warning pointed into the entry file, where `hew fix` then removed text.
+- One mistake gives one error: a misspelt field is no longer also missing, a
+  misspelt import is no longer undefined at every use, and a refused machine
+  no longer makes each of its states unknown.
+- A message handler with type parameters of its own, an actor written without
+  `spawn`, and a generic type written without its arguments, such as a bare
+  `Vec`, are ordinary errors with a fix instead of internal compiler errors.
 - `hew fix` repairs only errors while a program has errors, so it no longer
   changes a `var` that code with a mistake in it still reassigns. It writes
   nothing when its fixes would leave a file that does not parse. `hew check`
@@ -144,6 +158,11 @@ schema` also says what each command writes, contacts and runs.
   another actor, no longer overflows the stack.
 - Sending a value nested very deeply through vectors, maps, sets, tuples or
   closures no longer overflows the stack, on its way to an actor or back.
+- Encoding a value nested more than 127 levels deep, such as a linked list of
+  a million nodes, fails with `cannot encode: nesting exceeds the limit of
+127`. TOML also refuses more than 80 nested tables or arrays, as its parser
+  does. Encoding used to overflow the stack, or to write a document that decoding
+  refuses.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
@@ -313,6 +332,8 @@ schema` also says what each command writes, contacts and runs.
 
 ### Changed (breaking)
 
+- A generic type written as an annotation needs its type arguments, and a
+  selective import of a private name is refused.
 - `HashSet.clone()` on a type parameter needs a `Clone` bound
   (`E_ELEMENT_NO_COPY`).
 - `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as

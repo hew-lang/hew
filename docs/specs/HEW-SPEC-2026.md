@@ -4555,12 +4555,12 @@ the checked `Send` rule.
 
 ```hew,ignore
 // Error: T might not be Send
-receive fn forward_unsafe<T>(message: T, target: Handler<T>) {
+fn forward_unsafe<T>(message: T, target: Handler<T>) {
     let _ = target.process(message);    // Compile error: T not bounded by Send
 }
 
 // Correct: T is bounded by Send
-receive fn forward<T: Send>(message: T, target: Handler<T>) {
+fn forward<T: Send>(message: T, target: Handler<T>) {
     let _ = target.process(message);    // OK: T: Send verified at instantiation
 }
 ```

@@ -1,0 +1,11 @@
+actor A {
+    #[every(5)]
+    receive fn tick() {
+        println("t");
+    }
+}
+
+fn main() {
+    let a = spawn A;
+    sleep(1);
+}

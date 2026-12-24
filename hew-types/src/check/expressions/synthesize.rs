@@ -1011,7 +1011,9 @@ impl Checker {
         let target_resolved = self.normalize_for_use(&target);
 
         if !has_target_holes && !cast_is_valid(&actual_resolved, &target_resolved) {
-            self.report_error(
+            let help = super::super::advice::conversion_help(&target_resolved, &actual_resolved)
+                .map(str::to_string);
+            self.report_error_with_suggestions(
                 TypeErrorKind::Mismatch {
                     expected: target_resolved.user_facing().to_string(),
                     actual: actual_resolved.user_facing().to_string(),
@@ -1032,6 +1034,7 @@ impl Checker {
                         target_resolved.user_facing()
                     )
                 },
+                help.into_iter().collect(),
             );
         }
 

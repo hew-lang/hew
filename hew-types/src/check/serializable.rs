@@ -4,10 +4,10 @@
 //! `#[wire]` declaration check all ask it, so SIR's codec plan never meets a
 //! value the checker admitted without a shape.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hew_codec::Member;
-use hew_parser::ast::{SerialField, TypeBodyItem, TypeDecl, VariantKind};
+use hew_parser::ast::{SerialField, Span, TypeBodyItem, TypeDecl, VariantKind};
 
 use super::{Checker, TypeErrorKind};
 use crate::data_shape::{NotData, SerialLayout, SerialMember};
@@ -122,6 +122,9 @@ impl Checker {
         reason = "fields and variants share the declaration's case, tags and presence rules"
     )]
     pub(super) fn register_serial_layout(&mut self, td: &TypeDecl) {
+        if self.refuse_repeated_members(td) {
+            return;
+        }
         if td.resource_marker != hew_parser::ast::ResourceMarker::None || td.is_opaque {
             return;
         }
@@ -280,6 +283,32 @@ impl Checker {
                 },
             );
         }
+    }
+
+    /// Refuse a field or variant declared twice. A type with one has no
+    /// layout: its two members would answer to one name.
+    fn refuse_repeated_members(&mut self, td: &TypeDecl) -> bool {
+        let mut seen: HashMap<&str, &Span> = HashMap::new();
+        let mut repeated = false;
+        for item in &td.body {
+            let (what, name, span) = match item {
+                TypeBodyItem::Field { name, span, .. } => ("field", name, span),
+                TypeBodyItem::Variant(variant) => ("variant", &variant.name, &variant.span),
+            };
+            if let Some(first) = seen.get(name.name.as_str()) {
+                repeated = true;
+                self.report_error_with_note(
+                    TypeErrorKind::DuplicateDefinition,
+                    span,
+                    format!("type `{}` declares {what} `{name}` twice", td.name),
+                    first,
+                    "first declared here".to_string(),
+                );
+            } else {
+                seen.insert(name.name.as_str(), span);
+            }
+        }
+        repeated
     }
 
     fn refuse_key_collisions(&mut self, td: &TypeDecl, members: &[SerialMember]) {

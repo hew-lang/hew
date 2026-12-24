@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/linear_left_on_one_path.hew:17:9: error[E_MUST_CONSUME]: linear value `t` must be consumed before this normal exit
+ 17 |     let t = T { id: 1 };
+    |         ^
+  = help: on every path, call a method that takes `consume self`, pass the value on, or return it

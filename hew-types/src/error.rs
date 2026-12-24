@@ -45,8 +45,13 @@ where
         .into_iter()
         .filter(|c| *c != target)
         .filter_map(|c| {
+            // `PI` for `pi`: the letters are right, whatever their case.
+            if target.eq_ignore_ascii_case(c) {
+                return Some((1, c.to_string()));
+            }
+            // `x` and `y` are one edit apart and have nothing in common.
             let d = levenshtein(target, c);
-            (d <= max_dist).then(|| (d, c.to_string()))
+            (d <= max_dist && d < target.len().max(c.len())).then(|| (d, c.to_string()))
         })
         .collect();
     // Rank by distance, then spelling: candidates often come from hash
@@ -54,6 +59,15 @@ where
     matches.sort();
     matches.truncate(3);
     matches.into_iter().map(|(_, s)| s).collect()
+}
+
+/// The message for `subject` written with the wrong number of type arguments.
+pub(crate) fn type_argument_count_message(subject: &str, expected: usize, found: usize) -> String {
+    match expected {
+        0 => format!("{subject} takes no type arguments, found {found}"),
+        1 => format!("{subject} takes 1 type argument, found {found}"),
+        _ => format!("{subject} takes {expected} type arguments, found {found}"),
+    }
 }
 
 /// Standard-library modules a newcomer reaches for by their short name,
@@ -655,11 +669,9 @@ impl TypeError {
                 acc_module: acc_module.to_string(),
             },
             acc_span,
-            format!(
-                "`{symbol}` is private to module `{decl_module}`; \
-                 not accessible from `{acc_module}`"
-            ),
+            format!("`{symbol}` is private to module `{decl_module}`, so it cannot be used here"),
         )
+        .with_suggestion("mark the declaration `pub` to use it from other modules")
         .with_note_source(
             decl_span,
             "declared private here",
@@ -698,11 +710,9 @@ impl TypeError {
                 acc_module: acc_module.to_string(),
             },
             acc_span,
-            format!(
-                "`{symbol}` is package-visible (package `{decl_package}`); \
-                 not accessible from `{acc_module}`"
-            ),
+            format!("`{symbol}` is visible only inside its own package, so it cannot be used here"),
         )
+        .with_suggestion("mark the declaration `pub` to use it from other packages")
         .with_note_source(
             decl_span,
             "declared package-visible here",
@@ -2677,6 +2687,13 @@ mod tests {
                 "use let x: i32 = ...".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn find_similar_wants_a_letter_in_common() {
+        assert!(find_similar("x", ["a", "b"]).is_empty());
+        assert_eq!(find_similar("x", ["xs"]), ["xs"]);
+        assert_eq!(find_similar("PI", ["pi", "e"]), ["pi"]);
     }
 
     #[test]

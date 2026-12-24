@@ -850,12 +850,10 @@ impl Checker {
         if !similar.is_empty() {
             return similar;
         }
-        let Some(alias) = foreign_method_alias(method_name) else {
-            return Vec::new();
-        };
-        names()
-            .any(|name| name == alias)
-            .then(|| alias.to_string())
+        foreign_method_aliases(method_name)
+            .iter()
+            .find(|alias| names().any(|name| name == **alias))
+            .map(|alias| (*alias).to_string())
             .into_iter()
             .collect()
     }
@@ -890,20 +888,24 @@ impl Checker {
     }
 }
 
-/// The Hew name of a method other languages spell differently, such as
-/// `len` for `length`.
-pub(in crate::check) fn foreign_method_alias(method: &str) -> Option<&'static str> {
-    Some(match method {
-        "length" | "size" | "count" => "len",
-        "toUpperCase" | "upper" | "uppercase" | "to_uppercase" => "to_upper",
-        "toLowerCase" | "lower" | "lowercase" | "to_lowercase" => "to_lower",
-        "strip" => "trim",
-        "add" | "push_back" => "push",
-        "includes" | "has" => "contains",
-        "isEmpty" => "is_empty",
-        "startsWith" => "starts_with",
-        "endsWith" => "ends_with",
-        "indexOf" => "find",
-        _ => return None,
-    })
+/// The Hew names, in order, of a method other languages spell differently,
+/// such as `len` for `length`. A receiver answers to the first it has.
+pub(in crate::check) fn foreign_method_aliases(method: &str) -> &'static [&'static str] {
+    match method {
+        "length" | "size" | "count" => &["len"],
+        "toUpperCase" | "upper" | "uppercase" | "to_uppercase" => &["to_upper"],
+        "toLowerCase" | "lower" | "lowercase" | "to_lowercase" => &["to_lower"],
+        "strip" => &["trim"],
+        "add" | "push_back" => &["push", "insert"],
+        "put" | "set" => &["insert"],
+        "delete" | "erase" | "del" => &["remove"],
+        "includes" | "has" | "contains" | "containsKey" | "has_key" => {
+            &["contains", "contains_key"]
+        }
+        "isEmpty" | "empty" => &["is_empty"],
+        "startsWith" => &["starts_with"],
+        "endsWith" => &["ends_with"],
+        "indexOf" => &["find"],
+        _ => &[],
+    }
 }

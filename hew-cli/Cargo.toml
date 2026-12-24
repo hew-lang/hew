@@ -127,6 +127,7 @@ rustls = { version = "0.23", default-features = false, features = [
   "logging",
   "tls12",
 ] }
+serde_json = { workspace = true, features = ["unbounded_depth"] }
 stable_deref_trait = { version = "1", default-features = false, features = [
   "alloc",
   "std",

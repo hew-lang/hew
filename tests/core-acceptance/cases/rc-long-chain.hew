@@ -1,0 +1,56 @@
+// Releasing a chain of `Rc` cells takes no stack for each cell.
+
+type Node {
+    id: i64;
+    children: Vec<Rc<Node>>;
+}
+
+enum List {
+    End;
+    Item(i64, Rc<List>);
+}
+
+type Item {
+    name: string;
+    owner: Rc<i64>;
+    previous: Option<Weak<Item>>;
+    next: Option<Rc<Item>>;
+}
+
+const LENGTH: i64 = 100000;
+
+fn nodes(length: i64) -> i64 {
+    var node = Rc.new(Node { id: 0, children: [] });
+    for id in 1..length {
+        node = Rc.new(Node { id: id, children: [node] });
+    }
+    node.strong_count()
+}
+
+fn list(length: i64) -> i64 {
+    var list = Rc.new(List.End);
+    for id in 1..length {
+        list = Rc.new(List.Item(id, list));
+    }
+    list.strong_count()
+}
+
+/// Every item shares one owner and weakly refers to the item built before it.
+fn items(length: i64) -> i64 {
+    let owner = Rc.new(5);
+    {
+        var item = Rc.new(Item { name: "first", owner: owner.clone(), previous: .None, next: .None });
+        for id in 1..length {
+            let previous = item.downgrade();
+            item = Rc.new(Item { name: f"item {id}", owner: owner.clone(), previous: .Some(previous), next: .Some(item) });
+        }
+        println(owner.strong_count());
+    };
+    owner.strong_count()
+}
+
+fn main() {
+    println(nodes(LENGTH));
+    println(list(LENGTH));
+    println(items(LENGTH));
+}

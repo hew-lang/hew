@@ -94,6 +94,12 @@ pub(crate) enum ReleaseItem {
         drop: unsafe extern "C" fn(*mut c_void),
         code: crate::code_owner::CodeRoot,
     },
+    /// The payload of an `Rc` whose last strong owner was released. Only the
+    /// thread's synchronous walk holds one.
+    Shared {
+        value: *mut u8,
+        layout: HewValueLayout,
+    },
 }
 
 thread_local! {
@@ -423,6 +429,9 @@ unsafe fn expand(
             ReleaseItem::Node { node, drop, code } => {
                 drop(node);
                 std::mem::drop(code);
+            }
+            ReleaseItem::Shared { value, layout } => {
+                crate::rc::expand_payload(value, layout, pending);
             }
         }
     }
@@ -1025,6 +1034,7 @@ pub(crate) unsafe fn visit_cursor(
                 // a cursor that can be visited.
                 ReleaseItem::CodeRoot(_)
                 | ReleaseItem::Node { .. }
+                | ReleaseItem::Shared { .. }
                 | ReleaseItem::Storage { .. }
                 | ReleaseItem::Allocation {
                     managed_bytes: None,

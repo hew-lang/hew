@@ -778,9 +778,9 @@ mod tests {
             &System::default(),
             0.0,
         );
-        assert_eq!(system.actors[0].name, "Payments#9");
-        assert_eq!(system.actors[0].crashes.len(), 1);
-        assert_eq!(system.actors[1].name, "Shop#4");
+        assert_eq!(system.actors[0].name, "Shop#4");
+        assert_eq!(system.actors[1].name, "Payments#9");
+        assert_eq!(system.actors[1].crashes.len(), 1);
         assert_eq!(system.actors[2].name, "Loose#7");
         assert_eq!(system.actors[2].phase, Phase::Crashed);
         let shown: Vec<String> = system

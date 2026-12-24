@@ -120,6 +120,14 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- **Format on save keeps up with typing.** The language server formats the open
+  text at once instead of waiting for the check of the last edit, which could
+  outlast an editor's save deadline.
+- **Neovim, Helix and Emacs start the language server** with the settings in
+  `editors/README.md`; `hew-mode` registers it with Eglot.
+- **Upgrading replaces the standard library.** The installers left modules
+  behind that the new release had removed or moved, and they could still be
+  imported. The shell installer also says when no C compiler is on your PATH.
 - **Debugging shows what a program is working on.** A breakpoint on a function
   shows its arguments in gdb and LLDB, a loop's variable is readable from the
   first line of its body, and vectors print as `Vec(3) = {3, 4, 5}` in gdb and

@@ -18,6 +18,9 @@
 - The language server completes module names in `import` lines, lists members
   after `value.` whatever follows on the next line, and shows the signature
   and documentation of a called function or method on hover.
+- `http.Server.incoming()` yields requests as a stream that ends on a shutdown
+  request, so `for req in server.incoming()` serves until Ctrl-C or SIGTERM.
+- `io.lines()` yields the lines of standard input as a stream.
 - `hew fmt` without a path formats the package around the current directory.
 - `hew check` and the language server give `foo_test.hew` the `pub` items of
   `foo.hew` beside it, as `hew test` does. A test file may also import the
@@ -117,6 +120,8 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- A generator can yield an `#[opaque]` resource, such as an HTTP request. It
+  stopped the compiler with an internal error.
 - A failed `hew test` shows each failure once. It used to print the message
   again as output and a third time in the summary.
 - A syntax error names the mistake and the Hew spelling, and the rest of the
@@ -308,6 +313,8 @@ schema` also says what each command writes, contacts and runs.
   selective import of a private name is refused.
 - `HashSet.clone()` on a type parameter needs a `Clone` bound
   (`E_ELEMENT_NO_COPY`).
+- `path.combine` is now `path.join`, and `string.lines()` no longer adds an
+  empty last line for text that ends in a newline.
 - `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
   `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
   runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.

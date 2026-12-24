@@ -100,6 +100,41 @@ fn unwind<T>(consume chain: Chain<T>) -> Vec<T> {
     out
 }
 
+indirect enum List<T> {
+    Cons(T, List<T>);
+    Nil;
+}
+
+// The list outlives the match, so only the bound value may be copied.
+fn head<T>(consume list: List<T>, other: T) -> (T, List<T>) {
+    let first = match list {
+        .Cons(value, _) => value,
+        .Nil => other,
+    };
+    (first, list)
+}
+
+fn field<T>(consume shelf: Shelf<T>, other: T) -> T {
+    match shelf.slot {
+        .Full(a, _) => a,
+        .Half(a) => a,
+        .Empty => other,
+    }
+}
+
+fn leaves<T>(consume slot: Slot<T>, check: Result<i64, string>) -> T fails string {
+    match slot {
+        .Full(a, b) => {
+            if check? > 0 {
+                return b;
+            }
+            a
+        }
+        .Half(a) => a,
+        .Empty => return error "empty",
+    }
+}
+
 fn cost(before: i64) -> i64 {
     retains() - before
 }
@@ -149,4 +184,22 @@ fn main() {
         println(text(value));
     }
     println(unwind(chain).len());
+    var list: List<Vec<i64>> = .Nil;
+    for i in 0..50 {
+        list = .Cons([i], list);
+    }
+    start = retains();
+    let (first, rest) = head(list, spare);
+    let head_cost = cost(start);
+    println(f"{text(first)} cost {head_cost}");
+    println(text(head(rest, spare).0));
+    let deep = Shelf { slot: .Full([1], [2]), label: "deep" };
+    println(text(field(deep, spare)));
+    let checks: Vec<Result<i64, string>> = [.Ok(1), .Ok(0), .Err("stopped")];
+    for check in checks {
+        match leaves(.Full([1], [2]), check) {
+            .Ok(value) => println(text(value)),
+            .Err(why) => println(why),
+        }
+    }
 }

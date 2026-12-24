@@ -211,6 +211,8 @@ impl Builder<'_, '_> {
     /// Generic code borrows the enum it matches because its type arguments may
     /// have no copy. An instantiation that can copy reads the whole value, as
     /// concrete code does, so the last read moves the payload an arm keeps.
+    /// Which read is the last one is known once the body is lowered, and a
+    /// body that needs the value again is lowered once more with a loan.
     fn read_generic_scrutinee(
         &mut self,
         scrutinee: &HirExpr,
@@ -218,7 +220,12 @@ impl Builder<'_, '_> {
     ) -> Result<ValueId, SirLoweringError> {
         let mut whole = scrutinee.clone();
         whole.intent = hew_hir::IntentKind::Read;
-        lower_initial_value_transfer(self, &whole, "match scrutinee", read)
+        let first = self.ops;
+        let value = lower_initial_value_transfer(self, &whole, "match scrutinee", read)?;
+        self.service
+            .whole_matches
+            .push((scrutinee.site, first..self.ops));
+        Ok(value)
     }
 
     /// A predicate-only match over a borrowed aggregate never transfers a
@@ -276,6 +283,10 @@ impl Builder<'_, '_> {
         let (scrutinee, place) = if borrows_place
             && source_arms.iter().any(|arm| arm.takes_scrutinee)
             && !self.has_no_copy(&scrutinee_ty)
+            && !self
+                .service
+                .loaned_matches
+                .contains(&(self.callable.id, scrutinee_expr.site))
         {
             (
                 Some(self.read_generic_scrutinee(scrutinee_expr, shape.read())?),

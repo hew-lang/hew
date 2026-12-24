@@ -33,8 +33,8 @@
 - `std.observe` exposes the hot-tier collection counters
   `collection.retains_total`, `collection.copied_elements_total`,
   `collection.copied_bytes_total` and `collection.traversed_slots_total`, the
-  string counter `string.retains_total`, and a deterministic `N` versus `4N` end-to-end suite checks the normative
-  cost-model guarantees.
+  string counter `string.retains_total`, and a deterministic `N` versus `4N`
+  end-to-end suite checks the normative cost-model guarantees.
 - `/api/actors` reports each actor's `activity`: the handler its turn runs,
   what a waiting turn waits on and for which actors, how long a sleep has
   left, and how long the turn has taken.
@@ -51,8 +51,8 @@
 
 ### Fixed
 
-- A `match` in generic code moves an owned payload out of a value the match is
-  finished with, as it does in other code. It used to copy the payload.
+- A `match` in generic code moves an owned payload out of a local at its last
+  use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
 - `/api/actors` gives the state of an actor that waits inside a handler as
   `suspended`; it said `running` for a sleep or a call in progress.

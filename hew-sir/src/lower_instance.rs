@@ -8,11 +8,11 @@ use super::{
     require_aggregate_shape, require_variant_shape, AggregateShapeRef, BTreeMap, BTreeSet,
     BodySource, Builder, BytesLiteralId, CallableId, CallableInstance, CallableState,
     CallableTable, Cow, DefId, EntryAdapter, EntryExitAction, FunctionSourceOrigin, HashMap,
-    HirExpr, HirExprKind, HirFn, HirModule, InstanceService, LoweringInput, OwnKind, ResolvedTy,
-    SemAbiParam, SemCallConv, SemCallable, SemCallableKind, SemFunction, SemGenericTemplate,
-    SemModule, SemParamPassing, SemSignature, SirInstanceKey, SirLoweringStatus,
-    SirRootSelectionError, StringLiteralId, TypeCheckOutput, TypeFactService, TypeInstanceKey,
-    TypeSubstitution, VariantShapeId, VecDeque, SIR_GENERIC_INSTANCE_CAP,
+    HashSet, HirExpr, HirExprKind, HirFn, HirModule, InstanceService, LoweringInput, OwnKind,
+    ResolvedTy, SemAbiParam, SemCallConv, SemCallable, SemCallableKind, SemFunction,
+    SemGenericTemplate, SemModule, SemParamPassing, SemSignature, SirInstanceKey,
+    SirLoweringStatus, SirRootSelectionError, StringLiteralId, TypeCheckOutput, TypeFactService,
+    TypeInstanceKey, TypeSubstitution, VariantShapeId, VecDeque, SIR_GENERIC_INSTANCE_CAP,
 };
 
 impl<'a> InstanceService<'a> {
@@ -43,6 +43,8 @@ impl<'a> InstanceService<'a> {
             callable_demands: BTreeMap::new(),
             callable_coercions: BTreeSet::new(),
             loop_headers: HashMap::new(),
+            whole_matches: Vec::new(),
+            loaned_matches: HashSet::new(),
             loop_header_widened: false,
             vtables: Vec::new(),
             vtables_by_erasure: HashMap::new(),
@@ -1259,6 +1261,7 @@ impl<'a> InstanceService<'a> {
         callable: CallableId,
     ) -> Result<SemFunction, SirLoweringError> {
         loop {
+            self.whole_matches.clear();
             let input = self.input_for_callable(callable)?;
             let result = Builder::new(
                 input.function,
@@ -1270,10 +1273,48 @@ impl<'a> InstanceService<'a> {
             .lower(input.source);
             // A loop header that a back edge widened is lowered again from
             // the joined state; the seat lattice is finite, so this settles.
-            if !std::mem::take(&mut self.loop_header_widened) {
-                return result;
+            if std::mem::take(&mut self.loop_header_widened) {
+                continue;
+            }
+            let function = result?;
+            if !self.loan_copied_matches(&function) {
+                return Ok(function);
             }
         }
+    }
+
+    /// Mark the generic matches of `function` whose whole read copies rather
+    /// than moves. Returns whether there is one, so the body must be lowered
+    /// again with those scrutinees on loan.
+    fn loan_copied_matches(&mut self, function: &SemFunction) -> bool {
+        if self.whole_matches.is_empty() {
+            return false;
+        }
+        let moved = crate::optimize::dead_local_reads(
+            &self.module.defs,
+            function,
+            &self.aggregate_shapes,
+            self.checked_facts.rows(),
+        );
+        let copied: HashSet<_> = function
+            .blocks
+            .iter()
+            .flat_map(crate::SemBlock::operations)
+            .filter(|op| {
+                matches!(
+                    op.kind,
+                    crate::SemOpKind::LoadCopy { .. } | crate::SemOpKind::CopyValue { .. }
+                ) && !moved.contains(&op.id)
+            })
+            .map(|op| op.id.0)
+            .collect();
+        let mut found = false;
+        for (site, ops) in std::mem::take(&mut self.whole_matches) {
+            if ops.into_iter().any(|op| copied.contains(&op)) {
+                found |= self.loaned_matches.insert((function.callable, site));
+            }
+        }
+        found
     }
 
     pub(super) fn record_callable_result(

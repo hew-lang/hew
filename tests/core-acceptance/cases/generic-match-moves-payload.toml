@@ -10,5 +10,5 @@ engines = ["threads", "wasi", "vm"]
 HEW_OBSERVE = "hot"
 
 [case.expected]
-stdout = "concrete 1, generic 1\n7;2; 8;2;\n4; 5;\n40; 4;\n1;\n2;\n9;\n2;\n3;\n9;\nheld\nshelf 60; 6;\n1;\n2;\n3;\n3\n"
+stdout = "concrete 1, generic 1\n7;2; 8;2;\n4; 5;\n40; 4;\n1;\n2;\n9;\n2;\n3;\n9;\nheld\nshelf 60; 6;\n1;\n2;\n3;\n3\n49; cost 2\n49;\n1;\n2;\n1;\nstopped\n"
 exit = 0

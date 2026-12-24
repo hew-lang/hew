@@ -367,6 +367,24 @@ pub fn transfer_module_dead_local_reads(
         .collect()
 }
 
+/// The copying reads of whole locals that this body can turn into moves.
+pub(crate) fn dead_local_reads(
+    defs: &hew_types::DefTable,
+    function: &SemFunction,
+    aggregate_shapes: &[crate::SemAggregateShape],
+    facts: &TypeFactTable,
+) -> Vec<crate::OpId> {
+    // Only a record's own `close` body needs its release recipe here, and a
+    // resource never transfers.
+    transfer_dead_local_reads(
+        defs,
+        &mut function.clone(),
+        aggregate_shapes,
+        facts,
+        &BTreeMap::new(),
+    )
+}
+
 /// Rewrite one body's dead-after copying reads and report the operations moved.
 fn transfer_dead_local_reads(
     defs: &hew_types::DefTable,

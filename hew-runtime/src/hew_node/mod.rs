@@ -25,6 +25,8 @@ pub(crate) mod admission;
 mod api;
 mod dist_probes;
 mod inbound;
+#[cfg(test)]
+pub(crate) use inbound::CONNMGR_FREE_JOIN_HOOK;
 mod inbound_call;
 pub(crate) mod listeners;
 pub(crate) mod lookup;
@@ -2281,9 +2283,13 @@ pub unsafe extern "C" fn hew_node_stop(node: *mut HewNode) -> c_int {
             // Admission is closed: wake every thread still blocked on a peer (the
             // accept thread mid-handshake, a seed dial, a caller's dial, a probe
             // send) so the waits below wait only on local work.
+            #[cfg(test)]
+            inbound::NODE_STOP_BEFORE_CANCEL_HOOK.hit();
             node.dials.close();
             // SAFETY: the node still owns its manager; it is freed below.
             unsafe { connection::hew_connmgr_cancel_io(node.conn_mgr) };
+            #[cfg(test)]
+            inbound::NODE_STOP_AFTER_CANCEL_HOOK.hit();
             // A caller's dial uses the transport and manager until it returns.
             node.dials.wait_for_idle();
             if let Some(leave) = leave {

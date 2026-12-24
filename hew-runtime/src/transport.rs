@@ -507,6 +507,12 @@ fn connect_cancellable(
     match socket.connect(address) {
         Ok(()) => {}
         Err(error) if connect_in_progress(&error) => dials.wait_for(timeout, || {
+            #[cfg(test)]
+            if address.as_socket().is_some_and(|address| {
+                address.port() == STALLED_CONNECT_PORT.load(Ordering::Relaxed)
+            }) {
+                return None;
+            }
             match socket.take_error() {
                 Ok(Some(error)) | Err(error) => return Some(Err(error)),
                 Ok(None) => {}
@@ -517,6 +523,12 @@ fn connect_cancellable(
     }
     socket.set_nonblocking(false)
 }
+
+/// A TCP connect to this port never completes, as one to an unanswering
+/// host would not, so a test can hold a dial in its connect.
+#[cfg(test)]
+pub(crate) static STALLED_CONNECT_PORT: std::sync::atomic::AtomicU16 =
+    std::sync::atomic::AtomicU16::new(0);
 
 fn connect_in_progress(error: &std::io::Error) -> bool {
     #[cfg(unix)]

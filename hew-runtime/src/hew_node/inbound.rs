@@ -47,14 +47,14 @@ struct TestGateState {
 
 #[cfg(test)]
 #[derive(Default)]
-pub(super) struct TestGate {
+pub(crate) struct TestGate {
     state: Mutex<TestGateState>,
     cond: Condvar,
 }
 
 #[cfg(test)]
 impl TestGate {
-    pub(super) fn arm(&self, block_on_enter: bool) {
+    pub(crate) fn arm(&self, block_on_enter: bool) {
         let mut state = self.state.lock_or_recover();
         *state = TestGateState {
             mode: if block_on_enter {
@@ -68,7 +68,7 @@ impl TestGate {
         self.cond.notify_all();
     }
 
-    pub(super) fn hit(&self) {
+    pub(crate) fn hit(&self) {
         let mut state = self.state.lock_or_recover();
         if matches!(state.mode, TestGateMode::Disabled) {
             return;
@@ -81,7 +81,7 @@ impl TestGate {
         }
     }
 
-    pub(super) fn release(&self) {
+    pub(crate) fn release(&self) {
         let mut state = self.state.lock_or_recover();
         if matches!(state.mode, TestGateMode::Disabled) {
             return;
@@ -90,7 +90,7 @@ impl TestGate {
         self.cond.notify_all();
     }
 
-    pub(super) fn wait_for_enter(&self, timeout: std::time::Duration) -> bool {
+    pub(crate) fn wait_for_enter(&self, timeout: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         let mut state = self.state.lock_or_recover();
         while !matches!(state.mode, TestGateMode::Disabled) && !state.entered {
@@ -109,7 +109,7 @@ impl TestGate {
 
     /// Block until the gate is hit and report whether it was; the test
     /// runner's timeout is the hang guard.
-    pub(super) fn wait_until_entered(&self) -> bool {
+    pub(crate) fn wait_until_entered(&self) -> bool {
         let mut state = self.state.lock_or_recover();
         while !matches!(state.mode, TestGateMode::Disabled) && !state.entered {
             state = self.cond.wait_or_recover(state);
@@ -119,14 +119,14 @@ impl TestGate {
 
     /// Block until `count` threads have hit the armed gate; the test
     /// runner's timeout is the hang guard.
-    pub(super) fn wait_for_entries(&self, count: usize) {
+    pub(crate) fn wait_for_entries(&self, count: usize) {
         let mut state = self.state.lock_or_recover();
         while state.entries < count {
             state = self.cond.wait_or_recover(state);
         }
     }
 
-    pub(super) fn reset(&self) {
+    pub(crate) fn reset(&self) {
         let mut state = self.state.lock_or_recover();
         *state = TestGateState::default();
         self.cond.notify_all();
@@ -142,6 +142,18 @@ pub(super) static NODE_STOP_BEFORE_CONNMGR_FREE_HOOK: std::sync::LazyLock<TestGa
 /// Parks a caller's dial after its transport connect, before admission.
 #[cfg(test)]
 pub(super) static NODE_CONNECT_AFTER_DIAL_HOOK: std::sync::LazyLock<TestGate> =
+    std::sync::LazyLock::new(TestGate::default);
+/// Parks node stop once it refuses new work, before it cancels I/O.
+#[cfg(test)]
+pub(super) static NODE_STOP_BEFORE_CANCEL_HOOK: std::sync::LazyLock<TestGate> =
+    std::sync::LazyLock::new(TestGate::default);
+/// Parks node stop just after it cancels I/O.
+#[cfg(test)]
+pub(super) static NODE_STOP_AFTER_CANCEL_HOOK: std::sync::LazyLock<TestGate> =
+    std::sync::LazyLock::new(TestGate::default);
+/// Fires as a manager's free joins each of its workers.
+#[cfg(test)]
+pub(crate) static CONNMGR_FREE_JOIN_HOOK: std::sync::LazyLock<TestGate> =
     std::sync::LazyLock::new(TestGate::default);
 /// Fires once a caller's dial has entered the node's dial gate.
 #[cfg(test)]

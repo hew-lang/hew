@@ -1242,14 +1242,24 @@ fn stop_cancels_an_unanswered_dial(node: &TestNode, target: &str) {
 
 #[test]
 fn node_stop_cancels_an_unanswered_tcp_dial() {
+    struct Unstall;
+    impl Drop for Unstall {
+        fn drop(&mut self) {
+            crate::transport::STALLED_CONNECT_PORT.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     let _guard = crate::runtime_test_guard();
     let bind_addr = CString::new("127.0.0.1:0").unwrap();
     // SAFETY: the C string is valid for the call.
     let node = unsafe { TestNode::new(146, &bind_addr) };
     // SAFETY: the node is live.
     assert_eq!(unsafe { hew_node_start(node.as_ptr()) }, 0);
-    // TEST-NET-1 drops the connect, so only cancellation ends it early.
-    stop_cancels_an_unanswered_dial(&node, "192.0.2.1:9");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind peer");
+    let port = listener.local_addr().expect("peer address").port();
+    let _unstall = Unstall;
+    crate::transport::STALLED_CONNECT_PORT.store(port, std::sync::atomic::Ordering::Relaxed);
+    stop_cancels_an_unanswered_dial(&node, &format!("127.0.0.1:{port}"));
+    drop(listener);
 }
 
 #[cfg(feature = "quic")]
@@ -1504,38 +1514,35 @@ fn start_enrolled_tcp_node(
     (node, port)
 }
 
-/// A relay open that starts as its node stops neither outlives the manager
-/// nor waits out its attempt: stop has refused new work by the time the
-/// open runs, and the open fails at once.
-#[test]
-fn node_stop_ends_a_relay_open_that_starts_while_it_stops() {
+/// Park a relay open at `at`, stop its node until `stop_at`, then release
+/// the open and return how it ended. The stop finishes after.
+fn relay_open_released_during_stop(
+    at: crate::connection::RelayOpenPoint,
+    stop_at: &'static std::sync::LazyLock<crate::hew_node::inbound::TestGate>,
+    block_stop: bool,
+) -> crate::connection::RelayOpenEnd {
     use crate::connection::{RelayOpenProbe as OpenProbe, RELAY_OPEN_PROBE as OPEN_PROBE};
-    use crate::hew_node::inbound::NODE_STOP_BEFORE_CONNMGR_FREE_HOOK;
-    use crate::util::MutexExt;
-    struct Reset;
+    struct Reset(&'static std::sync::LazyLock<crate::hew_node::inbound::TestGate>);
     impl Drop for Reset {
         fn drop(&mut self) {
             OPEN_PROBE.lock_or_recover().take();
-            NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.release();
-            NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.reset();
+            self.0.release();
+            self.0.reset();
         }
     }
-    let _guard = crate::runtime_test_guard();
     let dir = tempfile::tempdir().expect("relay keydir");
     let authority = dir.path().join("authority.key");
     crate::cluster_admission::authority_identity(&authority).expect("mint authority");
     let (seed, seed_port) = start_enrolled_tcp_node(160, &authority, dir.path());
     let (a, _) = start_enrolled_tcp_node(161, &authority, dir.path());
     let (c, _) = start_enrolled_tcp_node(162, &authority, dir.path());
-    let _reset = Reset;
+    // Declared after the nodes so a failed assertion frees a parked stop
+    // before their own drops stop them again.
+    let _reset = Reset(stop_at);
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
-    let (timed_out_tx, timed_out) = std::sync::mpsc::channel();
-    *OPEN_PROBE.lock_or_recover() = Some(OpenProbe {
-        entered: entered_tx,
-        release: release_rx,
-        timed_out: timed_out_tx,
-    });
+    let (ended_tx, ended) = std::sync::mpsc::channel();
+    *OPEN_PROBE.lock_or_recover() = Some(OpenProbe::new(at, entered_tx, release_rx, ended_tx));
     // Both members know only the seed, which tells each about the other.
     let seed_uri = CString::new(format!("127.0.0.1:{seed_port}")).unwrap();
     for member in [&a, &c] {
@@ -1552,22 +1559,73 @@ fn node_stop_ends_a_relay_open_that_starts_while_it_stops() {
         .find(|member| unsafe { (*member.as_ptr()).conn_mgr } as usize == opener)
         .expect("the opener is a member");
 
-    NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.arm(true);
+    stop_at.arm(block_stop);
     let opener_addr = opener.as_ptr() as usize;
+    let (stop_done_tx, stop_done) = std::sync::mpsc::channel();
     let stopper = thread::spawn(move || {
         // SAFETY: the node stays allocated until this thread is joined.
-        unsafe { hew_node_stop(opener_addr as *mut HewNode) }
+        let rc = unsafe { hew_node_stop(opener_addr as *mut HewNode) };
+        let _ = stop_done_tx.send(());
+        rc
     });
-    // Stop has refused new work and cancelled I/O, and still owns the manager.
-    NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_until_entered();
-    release.send(()).expect("release the open");
     assert!(
-        !timed_out.recv().expect("the open finishes"),
-        "the open waited out its attempt"
+        stop_at.wait_for_enter(Duration::from_secs(10)),
+        "stop never reached the point the open waits for"
     );
-    NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.release();
+    if !block_stop {
+        // Stop cannot finish while the open it must wait for is parked.
+        assert!(
+            stop_done.recv_timeout(Duration::from_secs(1)).is_err(),
+            "stop returned while its relay open was still running"
+        );
+    }
+    release.send(()).expect("release the open");
+    let ended = ended.recv().expect("the open finishes");
+    stop_at.release();
     assert_eq!(stopper.join().expect("stop thread"), 0);
     drop(c);
     drop(a);
     drop(seed);
+    ended
+}
+
+/// A stopping node's relay open is refused without reaching the relay.
+fn assert_refused_quietly(ended: crate::connection::RelayOpenEnd) {
+    assert!(ended.refused, "the open was not refused: {ended:?}");
+    assert!(!ended.sent, "the open reached the relay: {ended:?}");
+}
+
+/// An open that starts once stop refuses new work is refused before it
+/// reaches the relay, though its carrier still works.
+#[test]
+fn a_relay_open_that_starts_as_its_node_stops_is_refused() {
+    let _guard = crate::runtime_test_guard();
+    assert_refused_quietly(relay_open_released_during_stop(
+        crate::connection::RelayOpenPoint::Start,
+        &crate::hew_node::inbound::NODE_STOP_BEFORE_CANCEL_HOOK,
+        true,
+    ));
+}
+
+/// An open already past that refusal when stop begins cannot reach the relay
+/// once stop has cancelled I/O, and is refused.
+#[test]
+fn node_stop_cancels_a_relay_open_under_way() {
+    let _guard = crate::runtime_test_guard();
+    assert_refused_quietly(relay_open_released_during_stop(
+        crate::connection::RelayOpenPoint::Running,
+        &crate::hew_node::inbound::NODE_STOP_AFTER_CANCEL_HOOK,
+        true,
+    ));
+}
+
+/// The manager's free waits for a relay open still running on its worker.
+#[test]
+fn node_stop_joins_a_relay_open_before_freeing_its_manager() {
+    let _guard = crate::runtime_test_guard();
+    assert_refused_quietly(relay_open_released_during_stop(
+        crate::connection::RelayOpenPoint::Start,
+        &crate::hew_node::CONNMGR_FREE_JOIN_HOOK,
+        false,
+    ));
 }

@@ -123,6 +123,10 @@ struct State {
     views: BTreeMap<PathBuf, SourceView>,
     /// Files whose warnings the author has seen. Later inputs check them again.
     warned: BTreeSet<String>,
+    /// Imported files as their first import read them. Values and definitions
+    /// refer to declarations at their places in that text, so later inputs
+    /// must see it too.
+    imported: BTreeMap<PathBuf, Arc<str>>,
 }
 
 const MOVED: &str = "an earlier line moved it";
@@ -143,6 +147,7 @@ impl State {
             missing: BTreeMap::new(),
             views: BTreeMap::new(),
             warned: BTreeSet::new(),
+            imported: BTreeMap::new(),
         }
     }
 }
@@ -206,6 +211,24 @@ impl LiveFrontend {
     /// Let later inputs import what lies in `directories`, besides their own.
     pub fn import_from(&mut self, directories: &[PathBuf]) {
         self.state.options.import_dirs = directories.to_vec();
+    }
+
+    /// Where inputs resolve their imports.
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// Imported files whose text on disk is no longer the one in use. Only
+    /// [`Self::clear`] picks up the new text.
+    #[must_use]
+    pub fn outdated_imports(&self) -> Vec<&Path> {
+        self.state
+            .imported
+            .iter()
+            .filter(|(path, used)| std::fs::read(path).is_ok_and(|text| text != used.as_bytes()))
+            .map(|(path, _)| path.as_path())
+            .collect()
     }
 
     /// Forget the authoring environment after the worker has released its
@@ -397,13 +420,9 @@ impl LiveFrontend {
         next.options
             .documents
             .retain_prepared_expansions(front.program.expansions.clone());
+        next.keep_imports(&front.program, &typechecked.sources);
         next.admit_bindings(&live, &checked, &front.program);
-        next.warned.extend(
-            front
-                .diagnostics
-                .iter()
-                .filter_map(|warning| warning.filename.clone()),
-        );
+        next.admit_warnings(&front.diagnostics);
         Ok(PreparedInput {
             live,
             diagnostics: diagnostics::remap_all(front.diagnostics, &next.views),
@@ -565,6 +584,33 @@ impl State {
             }
         }
         diagnostics::remap(failure, &self.views)
+    }
+
+    fn admit_warnings(&mut self, shown: &[crate::FrontendDiagnostic]) {
+        self.warned
+            .extend(shown.iter().filter_map(|warning| warning.filename.clone()));
+    }
+
+    fn keep_imports(&mut self, program: &Program, sources: &crate::SourceSnapshot) {
+        let modules = program.module_graph.iter().flat_map(|graph| &graph.modules);
+        for (id, module) in modules {
+            if id
+                .segments
+                .first()
+                .is_some_and(|root| root.as_str() == "std")
+            {
+                continue;
+            }
+            for path in &module.source_paths {
+                if self.views.contains_key(path) || self.imported.contains_key(path) {
+                    continue;
+                }
+                if let Some(text) = sources.documents.admitted_text(path) {
+                    self.options.documents.insert(path.clone(), &*text);
+                    self.imported.insert(path.clone(), text);
+                }
+            }
+        }
     }
 
     fn admit_bindings(

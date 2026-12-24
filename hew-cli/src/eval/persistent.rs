@@ -1,7 +1,7 @@
 //! The engine that keeps the prompt's values: each line is compiled into a
 //! module that one long-lived process loads and runs against them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -30,6 +30,8 @@ pub(super) struct Persistent {
     modules: BTreeMap<u64, PathBuf>,
     next_line: u64,
     timeout: Option<Duration>,
+    /// Edited imports the author has been told about.
+    outdated: BTreeSet<PathBuf>,
 }
 
 impl Persistent {
@@ -73,6 +75,7 @@ impl Persistent {
             modules: BTreeMap::new(),
             next_line: 0,
             timeout,
+            outdated: BTreeSet::new(),
         })
     }
 
@@ -119,6 +122,7 @@ impl Persistent {
 
     pub fn clear(&mut self) -> Result<(), EvalError> {
         self.release("clear")?;
+        self.outdated.clear();
         self.frontend.clear().map_err(refused)
     }
 
@@ -143,6 +147,14 @@ impl Persistent {
             .then(crate::signal::RunSignals::install_interrupt)
             .transpose()
             .map_err(EvalError::Message)?;
+        for file in self.frontend.outdated_imports() {
+            if self.outdated.insert(file.to_owned()) {
+                crate::diagnostic::emit_plain_diagnostic_line(&format!(
+                    "note: `{}` changed after it was imported; this prompt uses the earlier text until `:clear`",
+                    file.strip_prefix(self.frontend.directory()).unwrap_or(file).display()
+                ));
+            }
+        }
         let prepared = self
             .frontend
             .prepare_labelled(&self.compiler, input, kind, label)

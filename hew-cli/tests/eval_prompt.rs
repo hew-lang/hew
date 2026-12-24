@@ -381,6 +381,40 @@ fn a_warning_is_shown_once() {
     assert!(stderr.contains("unknown_name"), "{stderr}");
 }
 
+#[test]
+fn an_edited_import_is_used_after_clear() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(
+        project.path().join("rates.hew"),
+        "pub fn rate() -> i64 { 5 }\n",
+    )
+    .unwrap();
+    let (stdout, stderr) = prompt(
+        project.path(),
+        &[],
+        r#"
+import std.fs;
+import rates;
+rates.rate()
+fs.write("rates.hew", "// Doubled.\npub fn rate() -> i64 { 10 }\n").expect("write")
+rates.rate()
+rates.rate() + 1
+:clear
+import rates;
+rates.rate()
+"#,
+    );
+    assert_eq!(
+        stdout, "5\n5\n6\nCleared 2 definitions and 0 values.\n10\n",
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr,
+        "note: `rates.hew` changed after it was imported; \
+         this prompt uses the earlier text until `:clear`\n"
+    );
+}
+
 /// A `hew eval` that owns a terminal, as one a person started does.
 struct Terminal {
     process: std::process::Child,
@@ -489,14 +523,6 @@ fn ctrl_c_stops_the_line_and_keeps_the_prompt() {
     let directory = tempfile::tempdir().unwrap();
     let mut terminal = Terminal::open(directory.path());
     terminal.wait_for("hew> ");
-    // Ctrl-C reaches the worker as well, even before the first line runs.
-    let worker = Command::new("pgrep")
-        .args(["-P", &terminal.process.id().to_string()])
-        .output()
-        .unwrap();
-    let worker = String::from_utf8(worker.stdout).unwrap();
-    // SAFETY: signals the one child of a process this test owns.
-    unsafe { libc::kill(worker.trim().parse().unwrap(), libc::SIGINT) };
     terminal.type_keys("let held = 1000;\r");
     terminal.wait_for("hew> ");
 

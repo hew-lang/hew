@@ -86,9 +86,10 @@ Ctrl-C stops the line that is running and drops the values the prompt held.
 The next line starts fresh with the same definitions. A line that waits on
 `os.shutdown_signal()` is stopped too, so try signal handling with `hew run`.
 
-Inside a package, a line can import what the package's `main` can. `:help`
-lists the prompt's commands. On Windows the prompt keeps definitions but not
-yet values.
+Inside a package, a line can import what the package's `main` can. An imported
+file keeps the text it had when it was first imported; after you edit it, the
+prompt says so and `:clear` picks up the change. `:help` lists the prompt's
+commands. On Windows the prompt keeps definitions but not yet values.
 
 `hew init` scaffolds a manifest-first project: `hew.toml`, a starter
 `main.hew`, and a merged `.gitignore`.

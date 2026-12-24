@@ -116,6 +116,12 @@
   location to the call expression rather than the last argument or the
   `select` keyword.
 
+- `--opt-level 2` builds of large programs are much faster on every native
+  platform. A 4,200-line distributed program on four cores went from 44 to
+  about 10 seconds, and from 15 to about 8 without optimization. The compiler
+  divides a large program and compiles its parts in parallel, unless the build
+  uses `-g`, AddressSanitizer, `--emit-llvm` or `--emit-obj`.
+
 ### Changed (breaking)
 
 - The browser and mobile sandbox stops a program once it has allocated

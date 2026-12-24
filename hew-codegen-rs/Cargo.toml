@@ -11,7 +11,6 @@ keywords = ["hew", "compiler", "llvm", "codegen", "wasm"]
 categories = ["compilers"]
 
 [dependencies]
-serde_json.workspace = true
 hew-cabi = { path = "../hew-cabi" }
 hew-codec = { path = "../hew-codec" }
 hew-debug-abi = { path = "../hew-debug-abi" }
@@ -39,6 +38,7 @@ cc = "1"
 shlex = "2"
 
 [dev-dependencies]
+serde_json.workspace = true
 shlex = "2"
 # Read the DWARF the emitter writes, independent of LLVM.
 gimli = "0.33"

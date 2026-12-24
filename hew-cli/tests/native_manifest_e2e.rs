@@ -877,7 +877,10 @@ fn objects_rebuild_when_a_header_changes() {
          int32_t calc_answer(int32_t extra);\n",
     );
     let later = std::time::SystemTime::now() + std::time::Duration::from_mins(1);
-    filetime::set_file_mtime(&header, filetime::FileTime::from_system_time(later))
+    std::fs::File::options()
+        .write(true)
+        .open(&header)
+        .and_then(|file| file.set_modified(later))
         .expect("set header time");
     let run = hew(dir.path(), &["run", "main.hew"]);
     assert_ok(&run, "hew run after a header change");

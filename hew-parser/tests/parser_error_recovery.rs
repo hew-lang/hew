@@ -559,7 +559,7 @@ fn statement_and_expression_spans_exclude_trailing_whitespace() {
 /// A call still being written is one report, and the declarations around it
 /// stay in the tree with the call in its body.
 #[test]
-fn an_unfinished_call_keeps_the_declarations_around_it() {
+fn an_unfinished_expr_keeps_the_declarations_around_it() {
     for (statement, reports) in [
         ("tidy(", 1),
         ("tidy(1, ", 1),
@@ -639,9 +639,40 @@ fn a_call_the_input_ends_in_keeps_its_open_bodies() {
 
 /// An unfinished call waives the end of its own statement alone.
 #[test]
-fn an_unfinished_call_does_not_excuse_a_later_statement() {
+fn an_unfinished_expr_does_not_excuse_a_later_statement() {
     let source = "fn go() {\n    tidy(\n    let a = 1\n    let b = 2;\n}\nfn after() {}\n";
     let parsed = hew_parser::parse(source);
     assert_eq!(parsed.errors.len(), 2, "{:?}", parsed.errors);
     assert_eq!(parsed.errors[1].message, "missing `;`");
+}
+
+/// `value.` with no member yet is one report, and what follows still parses.
+#[test]
+fn a_member_access_still_being_typed_keeps_its_receiver() {
+    for statement in [
+        "held.\n        let next = 1;",
+        "held.\n        return;",
+        "held.\n        while next { }",
+        "held.;",
+        "held.",
+        "let next = held.\n        let last = 1;",
+        "tidy(held.);",
+        "tidy(held., 1);",
+        "held.first.\n        for x in held { }",
+    ] {
+        let source = format!("fn go() {{\n        {statement}\n}}\nfn after() {{}}\n");
+        let parsed = hew_parser::parse(&source);
+        let [error] = parsed.errors.as_slice() else {
+            panic!("{statement}: {:?}", parsed.errors);
+        };
+        assert_eq!(error.message, "expected a field or method name after `.`");
+        let [(Item::Function(go), _), (Item::Function(_), _)] = parsed.program.items.as_slice()
+        else {
+            panic!("{statement}: {:?}", parsed.program.items);
+        };
+        assert!(format!("{:?}", go.body).contains("held"), "{statement}");
+    }
+
+    let parsed = hew_parser::parse("fn go() { held.let; }");
+    assert!(parsed.errors[0].message.contains("reserved word"));
 }

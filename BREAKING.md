@@ -559,6 +559,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- `hew_compile::FrontendOptions` has no `companion` field, and
+  `hew_wasm::sandbox::compile_tests_to_sandbox_bytecode` no longer takes one.
+  The frontend finds the file a `_test.hew` file tests from its path.
 - **Rust tools matching `hew_sir::SirOwnershipError`** handle the new
   `ExternOwnership` variant. No Hew program that compiled is newly refused.
 - **Rust tools constructing `HirExternFn` or `SirRefusalDetail` literals**

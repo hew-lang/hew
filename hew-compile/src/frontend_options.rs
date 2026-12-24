@@ -98,9 +98,6 @@ pub struct FrontendOptions {
     pub test_entry_selections: Vec<hew_types::DeclarationOccurrence>,
     /// Compile-time host-operation admission for the selected execution profile.
     pub host_admission: HostAdmission,
-    /// The sole deterministic production peer for a selected `_test.hew`
-    /// root. Arbitrary sibling discovery is intentionally not supported.
-    pub companion: Option<PathBuf>,
     /// Resolve imports without the project's `hew.lock`. `hew pkg publish`
     /// checks a package against the dependencies it has just installed,
     /// which the package's own lock does not govern and which consumers never

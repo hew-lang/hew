@@ -208,21 +208,23 @@ pub enum PublishAuth {
     GithubActions,
 }
 
-fn init_follow_up_hint(
-    template: manifest::ManifestTemplate,
-    package_name: &str,
-    project_dir: &Path,
-) -> String {
-    let source = template.scaffold_source(package_name);
-    let location = project_dir.display();
-    match template {
-        manifest::ManifestTemplate::Lib => {
-            format!("Next, in `{location}`: `hew check {source}`")
-        }
+fn init_follow_up_hint(template: manifest::ManifestTemplate, project_dir: &Path) -> String {
+    let commands = match template {
+        manifest::ManifestTemplate::Lib => "`hew test`",
         manifest::ManifestTemplate::Bin | manifest::ManifestTemplate::Actor => {
-            format!("Next, in `{location}`: `hew check {source}` then `hew run {source}`")
+            "`hew run`, then `hew test`"
         }
+    };
+    if project_dir == Path::new(".") {
+        return format!("Next: {commands}");
     }
+    let directory = project_dir.display().to_string();
+    let directory = if directory.contains(' ') {
+        format!("\"{directory}\"")
+    } else {
+        directory
+    };
+    format!("Next: `cd {directory}`, then {commands}")
 }
 
 #[derive(Debug, Subcommand)]
@@ -465,9 +467,10 @@ pub fn manifest_issues(root: &Path) -> Result<Vec<String>, String> {
     Ok(collect_manifest_issues(&m, root, &registry, &sources))
 }
 
-/// Scaffold a manifest-first Hew project in `dir` — the `hew init` back end.
-/// The package name is the (canonicalized) directory name with hyphens
-/// normalized to underscores.
+/// Scaffold a manifest-first Hew project in `dir`, creating the directory if
+/// needed: the back end of `hew init` and `hew new`.
+/// The package name is the directory's name in lower case, with hyphens and
+/// spaces as underscores.
 ///
 /// Never destructive: errors if `hew.toml` already exists, skips any scaffold
 /// source file that already exists, and merges (never replaces) `.gitignore`.
@@ -605,7 +608,8 @@ fn not_logged_in() -> ! {
 }
 
 /// The package enclosing the current directory.
-fn package_root_or_exit() -> PathBuf {
+#[must_use]
+pub fn package_root_or_exit() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|error| {
         failure::exit(
             Kind::File,
@@ -647,16 +651,13 @@ fn load_config_or_exit() -> config::PkgConfig {
 }
 
 fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgConfig) {
-    let directory_name = dir
-        .canonicalize()
-        .ok()
-        .as_deref()
-        .and_then(Path::file_name)
-        .or_else(|| dir.file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or("myproject")
-        .to_string();
-    let name = directory_name.replace('-', "_");
+    let name = init_package_name_or_exit(dir);
+    if let Err(error) = std::fs::create_dir_all(dir) {
+        failure::exit(
+            Kind::File,
+            format!("cannot create directory '{}': {error}", dir.display()),
+        );
+    }
     let manifest_path = dir.join("hew.toml");
     if manifest_path.exists() {
         failure::exit(Kind::Command, "hew.toml already exists");
@@ -664,11 +665,10 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
     let project = template.manifest(&name, cfg.defaults.as_ref());
     match manifest::save_manifest(&manifest_path, &project) {
         Ok(()) => {
-            write_template_source(dir, &name, template);
+            let mut created = write_template_sources(dir, &name, template);
 
             write_init_gitignore(dir);
-            let source = template.scaffold_source(&name);
-            let follow_up = init_follow_up_hint(template, &name, dir);
+            created.push(".gitignore".to_string());
 
             match manifest::parse_manifest(&manifest_path) {
                 Ok(m) => println!("Created hew.toml: {}", m.summary()),
@@ -677,7 +677,7 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
                     println!("Created hew.toml for project `{name}`");
                 }
             }
-            println!("Scaffolded {source} and .gitignore");
+            println!("Scaffolded {}", created.join(", "));
             match crate::workspace::join(dir, &name) {
                 Ok(Some(root)) => println!("Joined the workspace in {}", root.display()),
                 Ok(None) => {}
@@ -687,7 +687,7 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
                     );
                 }
             }
-            println!("{follow_up}");
+            println!("{}", init_follow_up_hint(template, dir));
         }
         Err(e) => {
             failure::exit(Kind::Command, e);
@@ -695,59 +695,107 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
     }
 }
 
-/// Write the template source file for `hew init`.
-fn write_template_source(dir: &Path, name: &str, template: manifest::ManifestTemplate) {
-    let (filename, content) = match template {
-        manifest::ManifestTemplate::Lib => (
-            // A package name is a module path. Its final segment names the
-            // root module, a single file beside `hew.toml` (`hew.selfqualtype`
-            // installs at `hew/selfqualtype/selfqualtype.hew`). Scaffold that
-            // exact root so init, install, and import share one convention.
-            manifest::package_root_source(name),
-            format!("// {name} library\n\npub fn add(a: i32, b: i32) -> i32 {{\n    a + b\n}}\n"),
-        ),
-        manifest::ManifestTemplate::Actor => (
-            "main.hew".to_string(),
-            "actor Counter {\n    var count: i32;\n\n    receive fn increment() {\n        count = count + 1;\n        println(count);\n    }\n}\n\nfn main() {\n    let c = spawn Counter { count: 0 };\n    let _ = c.increment();\n    let _ = c.increment();\n    let _ = c.increment();\n}\n"
-                .to_string(),
-        ),
-        manifest::ManifestTemplate::Bin => (
-            "main.hew".to_string(),
-            format!("fn main() {{\n    println(\"Hello from {name}!\");\n}}\n"),
-        ),
-    };
-    let path = dir.join(&filename);
-    if !path.exists() {
-        if let Err(e) = std::fs::write(&path, content) {
-            eprintln!("warning: could not create {filename}: {e}");
-        }
+/// The package name `hew init` gives the project in `dir`, which need not
+/// exist yet. Exits when no import could spell it.
+fn init_package_name_or_exit(dir: &Path) -> String {
+    let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let name = resolved
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("myproject")
+        .to_lowercase()
+        .replace(['-', ' '], "_");
+    if let Err(error) = crate::package_name::check_importable(&name) {
+        Failure::new(Kind::Command, error)
+            .help("the package takes its directory's name; choose another directory name")
+            .exit()
     }
-    write_template_test(dir, &filename);
+    name
 }
 
-/// Write a starter `<stem>_test.hew` beside the scaffolded source file so
-/// `hew test` passes immediately after `hew new`/`hew init`, skip-if-exists
-/// like every other scaffold file.
-///
-/// The test asserts an arithmetic fact rather than calling into the sibling
-/// source: each discovered test file compiles as its own isolated program.
-fn write_template_test(dir: &Path, source_filename: &str) {
-    let Some(stem) = Path::new(source_filename)
-        .file_stem()
-        .and_then(std::ffi::OsStr::to_str)
-    else {
-        return;
-    };
-    let test_filename = format!("{stem}_test.hew");
-    let test_path = dir.join(&test_filename);
-    if test_path.exists() {
-        return;
+/// Write the template's source file and a test that calls it, returning the
+/// names of the files created. A source file already there is left alone and
+/// gets no test, since the template's test would not match it.
+fn write_template_sources(
+    dir: &Path,
+    name: &str,
+    template: manifest::ManifestTemplate,
+) -> Vec<String> {
+    let source = template.scaffold_source(name);
+    if dir.join(&source).exists() {
+        return Vec::new();
     }
-    let content = "#[test]\nfn scaffold_test() {\n    assert(1 + 1 == 2);\n}\n";
-    if let Err(e) = std::fs::write(&test_path, content) {
-        eprintln!("warning: could not create {test_filename}: {e}");
+    let (content, test) = match template {
+        manifest::ManifestTemplate::Lib => (LIB_SOURCE.to_string(), LIB_TEST),
+        manifest::ManifestTemplate::Actor => (ACTOR_SOURCE.to_string(), ACTOR_TEST),
+        manifest::ManifestTemplate::Bin => (BIN_SOURCE.replace("PACKAGE", name), BIN_TEST),
+    };
+    let test_source = source.replace(".hew", "_test.hew");
+    let mut created = Vec::new();
+    for (filename, content) in [(source, content.as_str()), (test_source, test)] {
+        let path = dir.join(&filename);
+        if path.exists() {
+            continue;
+        }
+        match std::fs::write(&path, content) {
+            Ok(()) => created.push(filename),
+            Err(error) => eprintln!("warning: could not create {filename}: {error}"),
+        }
+    }
+    created
+}
+
+const BIN_SOURCE: &str = r#"pub fn greeting(name: string) -> string {
+    f"Hello from {name}!"
+}
+
+fn main() {
+    println(greeting("PACKAGE"));
+}
+"#;
+
+const BIN_TEST: &str = r#"#[test]
+fn greeting_names_the_program() {
+    assert(greeting("a test") == "Hello from a test!");
+}
+"#;
+
+const LIB_SOURCE: &str = "/// Add two numbers.
+pub fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+";
+
+const LIB_TEST: &str = "#[test]
+fn add_returns_the_sum() {
+    assert(add(2, 3) == 5);
+}
+";
+
+const ACTOR_SOURCE: &str = r#"pub actor Counter {
+    var count: i64 = 0;
+
+    receive fn increment() -> i64 {
+        count += 1;
+        count
     }
 }
+
+fn main() {
+    let counter = spawn Counter;
+    for _ in 0..3 {
+        println(counter.increment().expect("counter is running"));
+    }
+}
+"#;
+
+const ACTOR_TEST: &str = r#"#[test]
+fn increment_returns_the_new_count() {
+    let counter = spawn Counter;
+    assert(counter.increment().expect("counter is running") == 1);
+    assert(counter.increment().expect("counter is running") == 2);
+}
+"#;
 
 /// Write a `.gitignore` with `target/` and `.hew/` entries.
 fn write_init_gitignore(dir: &Path) {
@@ -5368,7 +5416,7 @@ mod tests {
             manifest::ManifestTemplate::Bin,
         )
         .unwrap();
-        write_template_source(dir.path(), "binproj", manifest::ManifestTemplate::Bin);
+        write_template_sources(dir.path(), "binproj", manifest::ManifestTemplate::Bin);
         write_init_gitignore(dir.path());
 
         assert!(dir.path().join("main.hew").exists());
@@ -5378,7 +5426,7 @@ mod tests {
             "main.hew should contain fn main()"
         );
         assert!(
-            src.contains("Hello from binproj!"),
+            src.contains("greeting(\"binproj\")"),
             "main.hew should greet with project name"
         );
 
@@ -5403,7 +5451,7 @@ mod tests {
             manifest::ManifestTemplate::Lib,
         )
         .unwrap();
-        write_template_source(dir.path(), "mylib", manifest::ManifestTemplate::Lib);
+        write_template_sources(dir.path(), "mylib", manifest::ManifestTemplate::Lib);
         write_init_gitignore(dir.path());
 
         assert!(
@@ -5413,10 +5461,6 @@ mod tests {
         assert!(dir.path().join("mylib.hew").exists());
         let src = std::fs::read_to_string(dir.path().join("mylib.hew")).unwrap();
         assert!(src.contains("fn add("), "mylib.hew should contain fn add");
-        assert!(
-            src.contains("// mylib library"),
-            "mylib.hew should have library comment"
-        );
 
         let m = manifest::parse_manifest(&manifest_path).unwrap();
         assert_eq!(m.package.description.as_deref(), Some("A Hew library"));
@@ -5436,7 +5480,7 @@ mod tests {
             manifest::ManifestTemplate::Actor,
         )
         .unwrap();
-        write_template_source(dir.path(), "actorproj", manifest::ManifestTemplate::Actor);
+        write_template_sources(dir.path(), "actorproj", manifest::ManifestTemplate::Actor);
         write_init_gitignore(dir.path());
 
         assert!(dir.path().join("main.hew").exists());
@@ -5446,7 +5490,7 @@ mod tests {
             "should contain actor definition"
         );
         assert!(
-            src.contains("var count: i32"),
+            src.contains("var count: i64"),
             "actor state field must use `var` — `receive fn increment` reassigns it, \
              and only a `var` field is mutable outside `init`"
         );
@@ -5458,10 +5502,7 @@ mod tests {
             src.contains("receive fn increment()"),
             "should contain receive handler"
         );
-        assert!(
-            src.contains("spawn Counter { count: 0 }"),
-            "should contain spawn"
-        );
+        assert!(src.contains("spawn Counter;"), "should contain spawn");
 
         let m = manifest::parse_manifest(&manifest_path).unwrap();
         assert_eq!(
@@ -5478,24 +5519,25 @@ mod tests {
     fn init_does_not_overwrite_existing_source() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("main.hew"), "// existing").unwrap();
-        write_template_source(dir.path(), "proj", manifest::ManifestTemplate::Bin);
+        write_template_sources(dir.path(), "proj", manifest::ManifestTemplate::Bin);
         let src = std::fs::read_to_string(dir.path().join("main.hew")).unwrap();
         assert_eq!(src, "// existing", "should not overwrite existing file");
     }
 
     #[test]
     fn init_follow_up_hint_matches_template() {
+        let bin = manifest::ManifestTemplate::Bin;
         assert_eq!(
-            init_follow_up_hint(manifest::ManifestTemplate::Bin, "proj", Path::new("proj")),
-            "Next, in `proj`: `hew check main.hew` then `hew run main.hew`"
+            init_follow_up_hint(bin, Path::new("proj")),
+            "Next: `cd proj`, then `hew run`, then `hew test`"
         );
         assert_eq!(
-            init_follow_up_hint(manifest::ManifestTemplate::Lib, "proj", Path::new("proj")),
-            "Next, in `proj`: `hew check proj.hew`"
+            init_follow_up_hint(bin, Path::new("my proj")),
+            "Next: `cd \"my proj\"`, then `hew run`, then `hew test`"
         );
         assert_eq!(
-            init_follow_up_hint(manifest::ManifestTemplate::Actor, "proj", Path::new("proj")),
-            "Next, in `proj`: `hew check main.hew` then `hew run main.hew`"
+            init_follow_up_hint(manifest::ManifestTemplate::Lib, Path::new(".")),
+            "Next: `hew test`"
         );
     }
 

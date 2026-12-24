@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use hew_cabi::reload::RELOAD_CONTROL_ENV;
 use hew_codegen_rs::physical::{metadata_schemas, reload_slots, ExecutableOptions, ReloadPlan};
-use notify::event::{CreateKind, ModifyKind};
+use notify::event::ModifyKind;
 use notify::{EventKind, RecursiveMode, Watcher};
 
 use super::change::{Change, History, Replacement, Version};
@@ -566,16 +566,16 @@ impl<'a> Session<'a> {
         if candidates.is_empty() {
             return false;
         }
-        let mut event = notify::Event::new(EventKind::Create(CreateKind::Any));
-        event.paths = candidates;
         let roots: Vec<_> = self.compiler.package.iter().cloned().collect();
-        crate::watch::relevant_change(&event, &roots, false).is_some() || {
-            let inputs = crate::generate::inputs(&self.compiler.generators);
-            event
-                .paths
-                .iter()
-                .any(|path| inputs.declared.contains(path) || inputs.undeclared.contains(path))
-        }
+        candidates
+            .iter()
+            .any(|path| crate::watch::is_project_source(path, &roots))
+            || {
+                let inputs = crate::generate::inputs(&self.compiler.generators);
+                candidates
+                    .iter()
+                    .any(|path| inputs.declared.contains(path) || inputs.undeclared.contains(path))
+            }
     }
 
     /// Compile the program and run it from `main`, in place of the one running

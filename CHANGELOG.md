@@ -150,6 +150,8 @@ schema` also says what each command writes, contacts and runs.
   stopped the compiler with an internal error.
 - A failed `hew test` shows each failure once. It used to print the message
   again as output and a third time in the summary.
+- `--watch` sees every save on FreeBSD. A write into a source, a file renamed
+  over it and a new source beside it each rerun the command.
 - A syntax error names the mistake and the Hew spelling, and the rest of the
   file is still checked: a missing `;` points at the end of its own line, a
   missing `}` names the line of the `{` it belongs to, and habits from other

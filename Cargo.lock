@@ -1799,6 +1799,7 @@ dependencies = [
  "tracing",
  "ts-rs",
  "url",
+ "walkdir",
  "wasmparser 0.262.0",
  "windows-sys 0.61.2",
  "zeroize",

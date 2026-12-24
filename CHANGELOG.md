@@ -251,7 +251,8 @@ schema` also says what each command writes, contacts and runs.
   with `E_RECURSIVE_TYPE`.
 - An `impl Hash` whose `hash` is not `(self) -> i64`, or an `impl Eq` whose `eq`
   is not `(self, other: Self) -> bool`, is refused with
-  `E_TRAIT_IMPL_SIGNATURE`.
+  `E_TRAIT_IMPL_SIGNATURE`. So is an impl method with more or fewer type
+  parameters than its trait method.
 - A trait default declared `consume self` takes its receiver. A borrowing
   default can no longer call it on a resource or another type that cannot be
   copied (`E_OWN_CONSUME_BORROWED`).

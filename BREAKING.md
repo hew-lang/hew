@@ -58,8 +58,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   the impl.
 - The `hash` of an `impl Hash` must be `(self) -> i64`, and the `eq` of an
   `impl Eq` must be `(self, other: Self) -> bool` (`E_TRAIT_IMPL_SIGNATURE`).
-  Another signature compiled until a map or `==` used the impl, and then failed
-  inside the compiler.
+  A method that took `self` or `other` with `consume` ran; remove the `consume`.
+  Most other signatures compiled until a map or `==` used the impl, and then
+  failed inside the compiler.
+- An impl method must have as many type parameters as its trait method
+  (`E_TRAIT_IMPL_SIGNATURE`). An impl with extra ones compiled if nothing called
+  the method. Remove them.
 - Calling a method of another module's private trait is refused with
   `E_VISIBILITY_PRIVATE`, and one of another package's `package trait` with
   `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached

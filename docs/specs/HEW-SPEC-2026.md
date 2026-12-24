@@ -4645,12 +4645,26 @@ ownership. It does not itself require mutation or
 call-once invocation. A capture without an independent snapshot operation
 requires `move`. Consuming a captured owner during invocation, including
 returning it, transferring it into another value or binding it by name in a
-pattern, requires call-once. A pattern that binds only fields with a snapshot
-operation leaves the capture whole, so the closure stays repeatable; `_` in a
-`match` arm and a field `..` leaves out take nothing. A value of a generic type
-has a snapshot operation only through a `Clone`, `Copy` or `Machine` bound.
-Consuming one without such a bound requires call-once whatever type it is
-instantiated with.
+pattern, requires call-once. An enum's payload is part of its capture, so
+naming a payload with no snapshot operation takes the enum. A pattern that
+binds only values with a snapshot operation leaves the capture whole, so the
+closure stays repeatable; `_` and a field `..` leaves out take nothing.
+
+`_` binds nothing, in a capture or any other place. `let _ = value`, a `_` arm
+and a `_` inside a pattern neither move nor copy the place they are given. Its
+owner keeps it: later code can use it, a `#[resource]` closes when that owner
+goes, and a `#[linear]` value must still be consumed. A temporary that `_`
+discards is cleaned up at the end of the statement, after the body that
+`match`, `if let` or `while let` chose; a linear temporary is rejected.
+
+A repeatable closure may take a captured value of a generic type, which leaves
+a copy behind for the next call. The enclosing body then requires a copy
+operation of that type at each instantiation, whether a call, a trait bound or
+a trait object supplies the type arguments. An instantiation whose type has
+none is rejected there. A closure whose type is `fn[once]`, by annotation, by
+its destination or because it also consumes an owner with no copy, moves the
+value out and has no such requirement. A generic body that is never
+instantiated has nothing to check.
 
 Callable parameters carry the same ownership contract as named function
 parameters. `fn(T) -> U` borrows its argument; `fn(consume T) -> U` receives an

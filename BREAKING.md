@@ -151,19 +151,36 @@ Old spellings and layouts quoted below are history, not current guidance.
   `encode` and `decode` cannot suspend (`E_RUNTIME_HOOK_SUSPENDS`). Fetch
   the data the hook needs before hashing, comparing, formatting, cloning or
   framing.
-- A `move` closure that takes a captured value out of its capture is
-  call-once when the value has no copy to leave behind: a resource, or a value
-  of an unbounded generic type for every type the function is used with. This
-  holds for every form that takes the value, such as a name in a destructuring
-  `let` or a `match` arm, `??`, a `spawn` field and a record update. A second
-  call is `E_OWN_USE_AFTER_MOVE`, and the closure no longer fits a plain
-  `fn() -> T` (`E_TYPE_MISMATCH`), so `fn konst<T>(consume x: T) -> fn() -> T
-{ move || x }` stops compiling. Bound the parameter with `T: Clone`, write
-  the type as `fn[once]() -> T`, or read the value's fields in place. A
-  pattern that leaves the value out, as in `let (_, n) = pair`, does not take
-  it.
-- A `match` arm of `_` closes a resource it ignores. `match open() { _ => 0 }`
-  previously dropped the value without running its `close`.
+- A closure that takes a captured resource, or another value with no copy, out
+  of its capture is call-once, whichever form takes it: a destructuring `let`,
+  a `match` arm that names it, `??`, `?`, a `spawn` field or a record update. A
+  second call is `E_OWN_USE_AFTER_MOVE`, and the closure no longer fits a plain
+  `fn` type (`E_TYPE_MISMATCH`). Write the type as `fn[once]`, or read the
+  value in place. A pattern that leaves the value out, as in
+  `let (_, n) = pair`, does not take it.
+- A closure that names the payload of a captured enum takes the enum, as naming
+  any other part of a capture does, when that payload has no copy:
+  `move || match held { .Some(conn) => conn.fd, .None => 0 }`. A second call
+  previously compiled if the arm only read the payload, and is now
+  `E_OWN_USE_AFTER_MOVE`. To call the closure again, pass `held` to a function
+  that borrows it. An arm of `.Some(_)` does not take it.
+- A closure that takes a captured value of a generic type `T` and can run again
+  needs a copy of it for each call. A generic function with such a closure is
+  refused where it is instantiated with a type that has no copy
+  (`E_TRAIT_BOUND`): with
+  `fn konst<T>(consume x: T) -> fn() -> T { move || x }`, `konst(5)` compiles
+  and `konst(resource)` does not. That call previously stopped the compiler.
+  Bound the parameter with `T: Clone`, declare the closure's type
+  `fn[once]() -> T`, or read the value in place.
+- A `match` arm of `_` closes a resource it ignores.
+  `match open() { _ => println("ignored") }` previously dropped the value
+  without running its `close`; now `close` runs once, after the arm. A named
+  local that every arm ignores stays with its owner and closes at the end of
+  its scope. A program that relied on the resource staying open must bind it to
+  a name.
+- A `#[linear]` value given to a `_` arm, as in `match begin() { _ => {} }`, is
+  `E_MUST_CONSUME`. It was previously lost without its consuming call or its
+  abandonment action. Consume it, or call `abandon(value)`.
 - Named regex groups no longer introduce locals. Bind one match object
   with `as` and read groups as its fields: change
   `re"^(?P<x>a*)$" => x` to `re"^(?P<x>a*)$" as m => m.x`, in guards as

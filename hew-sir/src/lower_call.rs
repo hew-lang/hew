@@ -646,15 +646,21 @@ impl Builder<'_, '_> {
         }
         let ty = self.ty(&expression.ty);
         self.service.require_type_facts(&ty)?;
-        if self.service.checked_facts.rows()[&TypeInstanceKey(ty)].clone
+        if self.service.checked_facts.rows()[&TypeInstanceKey(ty.clone())].clone
             == hew_types::CloneKind::None
         {
             if self.binding_root_is_mutable(expression)? {
                 return Ok(false);
             }
-            return Err(
-                "an actor state field without a copy must be consumed from a mutable seat".into(),
-            );
+            return Err(SirLoweringError::Ownership {
+                kind: SirOwnershipError::ConsumeBorrowed,
+                message: format!(
+                    "the actor keeps this value for its next message, and `{ty}` has no copy \
+                     to take; read it instead, or hold it in a `var` field and replace it"
+                ),
+                span: None,
+                detail: None,
+            });
         }
         Ok(true)
     }

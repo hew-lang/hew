@@ -748,13 +748,21 @@ impl Builder<'_, '_> {
             }
             return Ok(());
         }
-        match &expr.kind {
+        let names_field = matches!(
+            expr.kind,
+            HirExprKind::FieldAccess { .. } | HirExprKind::TupleIndex { .. }
+        );
+        let names_place = match &expr.kind {
             HirExprKind::BindingRef {
                 resolved: ResolvedRef::Binding(_),
                 ..
-            } => {
-                // Reading an existing binding in effect position needs no
-                // owned copy. Keep the borrow so availability is still checked.
+            } => true,
+            _ => names_field && self.resolve_binding_place(expr)?.is_some(),
+        };
+        match &expr.kind {
+            _ if names_place => {
+                // A place in effect position keeps its value. Borrow it so
+                // availability is still checked.
                 let mut loans = Vec::new();
                 self.lower_borrowed_read(expr, &mut loans)?;
                 return self.end_call_loans(&loans);
@@ -859,12 +867,8 @@ impl Builder<'_, '_> {
             }
             return Ok(());
         }
-        // A discarded projection acquires its value like a binding. An affine
-        // field (for example a rejected message) must move out of its owner.
-        let value = if matches!(
-            expr.kind,
-            HirExprKind::FieldAccess { .. } | HirExprKind::TupleIndex { .. }
-        ) {
+        // A field of a temporary leaves its owner, which is released here.
+        let value = if names_field {
             lower_initial_value_transfer(self, expr, "discarded projection", OwnedBindingUse::Copy)?
         } else {
             self.lower_expr(expr)?

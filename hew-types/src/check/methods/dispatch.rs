@@ -3163,6 +3163,7 @@ impl Checker {
         args: &[CallArg],
         span: &Span,
     ) -> Option<(AppliedCallSignature, usize)> {
+        let receiver = self_ty.clone();
         let (sig, trait_params, holes) =
             self.instantiate_bound_method_signature(self_ty, declaring, sig, bounds);
         let applied = self.apply_instantiated_call_signature_with_assoc(
@@ -3183,6 +3184,14 @@ impl Checker {
             }),
         );
         if bounds.len() == 1 {
+            self.record_bound_call(
+                &receiver,
+                declaring,
+                method,
+                &bounds[0],
+                &applied.type_args,
+                span,
+            );
             return Some((applied, 0));
         }
         // Application freshens the signature's open variables; link the
@@ -3190,10 +3199,19 @@ impl Checker {
         for (declared, applied) in sig.params.iter().zip(&applied.params) {
             self.try_unify_with_owner_identity(&declared.ty, applied);
         }
-        if trait_params.is_empty() {
-            return Some((applied, 0));
-        }
-        let chosen = self.select_bound(subject, noun, method, &holes, bounds, span)?;
+        let chosen = if trait_params.is_empty() {
+            0
+        } else {
+            self.select_bound(subject, noun, method, &holes, bounds, span)?
+        };
+        self.record_bound_call(
+            &receiver,
+            declaring,
+            method,
+            &bounds[chosen],
+            &applied.type_args,
+            span,
+        );
         Some((applied, chosen))
     }
 

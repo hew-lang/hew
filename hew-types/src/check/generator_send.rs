@@ -8,6 +8,7 @@ pub(super) struct GeneratorCaptureScope {
     depth: Option<usize>,
     captures: Vec<Ty>,
     facts: Vec<ClosureCaptureFact>,
+    takes: Vec<super::types::CaptureTake>,
     sources: HashMap<crate::env::TypeBindingId, IndirectCallCandidates>,
     observation: Vec<(
         crate::env::TypeBindingId,
@@ -195,6 +196,7 @@ impl Checker {
             depth: self.lambda_capture_depth.replace(self.env.depth()),
             captures: std::mem::take(&mut self.lambda_captures),
             facts: std::mem::take(&mut self.lambda_capture_facts),
+            takes: std::mem::take(&mut self.capture_takes),
             sources,
             observation,
             frame: self.generator_frame.replace(GeneratorFrameScan {
@@ -285,6 +287,8 @@ impl Checker {
         self.record_generator_frame(&body, frame_scan, &raw, &previous.sources);
         self.lambda_captures = previous.captures;
         self.lambda_capture_facts = previous.facts;
+        // A generator runs once, so no take in it needs a copy.
+        self.capture_takes = previous.takes;
         self.lambda_capture_depth = previous.depth;
         let observed = self.env.finish_capture_observation(previous.observation);
         let mut seen = HashSet::new();

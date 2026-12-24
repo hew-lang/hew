@@ -1,0 +1,43 @@
+[[case]]
+id = "wildcard-linear-reject"
+intent = "A linear value given to an underscore is still unconsumed, reported where it was made"
+source = "cases/wildcard-linear-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 25
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 30
+column = 9
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 37
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 41
+column = 11
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 47
+column = 16
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_MUST_CONSUME"
+line = 53
+column = 5

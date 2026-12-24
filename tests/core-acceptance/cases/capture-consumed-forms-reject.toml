@@ -8,17 +8,22 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
+line = 41
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
 line = 49
 column = 13
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
-line = 57
+line = 58
 column = 13
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
-line = 66
+line = 67
 column = 13
 
 [[case.expected.diagnostics]]
@@ -28,7 +33,7 @@ column = 13
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
-line = 83
+line = 82
 column = 13
 
 [[case.expected.diagnostics]]
@@ -39,49 +44,14 @@ column = 13
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
 line = 98
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 106
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 114
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 123
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 132
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 140
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 147
-column = 13
-
-[[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 155
 column = 21
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
-line = 165
+line = 108
 column = 13
 
 [[case.expected.diagnostics]]
 code = "E_OWN_USE_AFTER_MOVE"
-line = 173
+line = 118
 column = 13

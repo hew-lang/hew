@@ -126,7 +126,7 @@ fn spawn_key(consume value: Lock) -> i64 {
 }
 
 fn generic_tuple_let<T>(consume value: (T, T)) -> i64 {
-    let run = move || {
+    let run: fn[once]() -> i64 = move || {
         let (a, b) = value;
         give(a) + give(b)
     };
@@ -134,7 +134,7 @@ fn generic_tuple_let<T>(consume value: (T, T)) -> i64 {
 }
 
 fn generic_record_let<T>(consume value: Holder<T>) -> i64 {
-    let run = move || {
+    let run: fn[once]() -> i64 = move || {
         let Holder { value: inner } = value;
         give(inner)
     };
@@ -142,7 +142,7 @@ fn generic_record_let<T>(consume value: Holder<T>) -> i64 {
 }
 
 fn generic_tuple_match<T>(consume value: (T, T)) -> i64 {
-    let run = move || {
+    let run: fn[once]() -> i64 = move || {
         match value {
             (a, b) => give(a) + give(b),
         }
@@ -151,7 +151,7 @@ fn generic_tuple_match<T>(consume value: (T, T)) -> i64 {
 }
 
 fn generic_binder_match<T>(consume value: T) -> i64 {
-    let run = move || {
+    let run: fn[once]() -> i64 = move || {
         match value {
             whole => give(whole),
         }
@@ -160,7 +160,7 @@ fn generic_binder_match<T>(consume value: T) -> i64 {
 }
 
 fn generic_recovery<T>(consume value: Option<T>) -> i64 {
-    let run = move || {
+    let run: fn[once]() -> i64 = move || {
         let inner = value ?? return 3;
         give(inner)
     };
@@ -168,7 +168,7 @@ fn generic_recovery<T>(consume value: Option<T>) -> i64 {
 }
 
 fn generic_record_update<T>(consume value: Tagged<T>) -> i64 {
-    let run = move || {
+    let run: fn[once]() -> i64 = move || {
         let updated = Tagged { ..value, count: 5 };
         updated.count + give(updated)
     };
@@ -176,7 +176,7 @@ fn generic_record_update<T>(consume value: Tagged<T>) -> i64 {
 }
 
 fn generic_spawn<T: Send>(consume value: T) -> i64 {
-    let run = move || {
+    let run: fn[once, suspends]() -> i64 = move || {
         let shelf = spawn Shelf { item: value };
         let result = match shelf.ping() {
             .Ok(number) => number,
@@ -220,12 +220,60 @@ fn left_out(consume value: Tagged<Lock>) -> i64 {
     run()
 }
 
-// Reading a payload, copying a plain field and replacing the only owned field
-// each leave the capture whole.
+fn variant_match(consume value: Option<Lock>) -> i64 {
+    let run = move || {
+        match value {
+            .Some(lock) => give(lock),
+            .None => 0,
+        }
+    };
+    run()
+}
+
+fn variant_if_let(consume value: Option<Lock>) -> i64 {
+    let run = move || {
+        if let .Some(lock) = value {
+            lock.n
+        } else {
+            0
+        }
+    };
+    run()
+}
+
+fn variant_let_else(consume value: Option<Lock>) -> i64 {
+    let run = move || {
+        let .Some(lock) = value else {
+            return 0;
+        };
+        give(lock)
+    };
+    run()
+}
+
+fn generic_variant<T>(consume value: Option<T>) -> i64 {
+    let run = move || {
+        match value {
+            .Some(held) => give(held),
+            .None => 0,
+        }
+    };
+    run() + run()
+}
+
+fn held_number(held: Option<Lock>) -> i64 {
+    match held {
+        .Some(lock) => lock.n,
+        .None => 0,
+    }
+}
+
+// Lending an enum, testing its variant, binding a payload with a copy, copying
+// a plain field and replacing the only owned field each leave the capture whole.
 fn repeatable(consume held: Option<Lock>, consume tagged: Tagged<Lock>) -> i64 {
     let peek = move || {
         match held {
-            .Some(lock) => lock.n,
+            .Some(_) => held_number(held),
             .None => 0,
         }
     };
@@ -258,6 +306,11 @@ fn main() {
     println(nested_closure(Holder { value: Lock { n: 45 } }));
     println(left_out(Tagged { value: Lock { n: 46 }, count: 7 }));
     println(repeatable(.Some(Lock { n: 21 }), Tagged { value: Lock { n: 22 }, count: 100 }));
+    println(variant_match(.Some(Lock { n: 51 })));
+    println(variant_match(.None));
+    println(variant_if_let(.Some(Lock { n: 52 })));
+    println(variant_let_else(.Some(Lock { n: 53 })));
+    println(generic_variant(.Some("text")));
     println(spawn_key(Lock { n: 9 }));
     println(generic_spawn(Lock { n: 10 }));
 }

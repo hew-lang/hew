@@ -1,0 +1,138 @@
+// `_` binds nothing. A place it is given keeps its value, which closes when
+// its owner goes; a temporary closes at the end of the statement.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+#[linear]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn redeem(consume self) -> i64 {
+        self.id
+    }
+
+    #[on(abandon)]
+    fn cancel(consume self) {
+        println(f"cancel {self.id}");
+    }
+}
+
+type Entry {
+    lock: Lock;
+    count: i64;
+}
+
+fn open(n: i64) -> Lock {
+    Lock { n: n }
+}
+
+fn unused() {
+    let lock = open(1);
+    let _ = lock;
+    println("after let _");
+}
+
+fn used() {
+    let lock = open(2);
+    let _ = lock;
+    let _: Lock = lock;
+    match lock {
+        _ => {}
+    }
+    for _ in 0 .. 2 {
+        let _ = lock;
+    }
+    println(lock.n);
+    let moved = lock;
+    println(moved.n);
+}
+
+fn field() {
+    let entry = Entry { lock: open(3), count: 4 };
+    let _ = entry.lock;
+    println(entry.lock.n + entry.count);
+    let Entry { lock, count } = entry;
+    println(lock.n + count);
+}
+
+fn borrowed(lock: Lock, entry: Entry) -> i64 {
+    let _ = lock;
+    let _ = entry.lock;
+    lock.n + entry.lock.n
+}
+
+fn captured(consume lock: Lock) -> i64 {
+    let run = move || {
+        let _ = lock;
+        lock.n
+    };
+    run() + run()
+}
+
+actor Keeper {
+    var lock: Lock;
+
+    receive fn number() -> i64 {
+        let _ = lock;
+        let _ = self.lock;
+        lock.n
+    }
+}
+
+fn temporary() {
+    let _ = open(8);
+    println("after temporary");
+    let _ = Entry { lock: open(9), count: 0 }.lock;
+    println("after field");
+    while let _ = open(10) {
+        println("in loop");
+        break;
+    }
+}
+
+fn report() {
+    println("reported");
+}
+
+fn task() {
+    scope {
+        let _ = fork report();
+    }
+    println("joined");
+}
+
+fn linear() {
+    let ticket = Ticket { id: 11 };
+    let _ = ticket;
+    match ticket {
+        _ => println("still held"),
+    }
+    println(ticket.redeem());
+}
+
+fn main() {
+    unused();
+    used();
+    field();
+    println(borrowed(open(5), Entry { lock: open(6), count: 0 }));
+    println(captured(open(7)));
+    let keeper = spawn Keeper { lock: open(12) };
+    println(keeper.number().expect("first"));
+    println(keeper.number().expect("second"));
+    stop(keeper);
+    stopped(keeper);
+    temporary();
+    task();
+    linear();
+}

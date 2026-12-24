@@ -2869,6 +2869,10 @@ pub(super) enum GenericRequirementKind {
         root: String,
         method: Option<crate::DefId>,
     },
+    /// A closure that can run again takes this type out of its capture `name`.
+    CaptureCopy {
+        name: String,
+    },
     ResourceClose,
     /// The operand of a structural actor builtin, still an inference variable
     /// where the call was checked: a closure parameter passed to `monitor`,
@@ -2876,6 +2880,15 @@ pub(super) enum GenericRequirementKind {
     ActorOperand(super::calls::ActorOperand),
     /// An import or offer whose actor is supplied by a generic caller.
     Service(crate::runtime_call::ServiceOp),
+}
+
+/// A closure body taking a `ty` out of the capture `binding`, where a type
+/// parameter decides whether a copy stays behind.
+#[derive(Debug, Clone)]
+pub(super) struct CaptureTake {
+    pub(super) binding: crate::env::TypeBindingId,
+    pub(super) ty: Ty,
+    pub(super) span: Span,
 }
 
 /// One generic function call site, recorded so type obligations
@@ -4344,6 +4357,9 @@ pub struct Checker {
     pub(super) lambda_captures: Vec<Ty>,
     /// Binding-accurate capture facts accumulated during lambda body checking.
     pub(super) lambda_capture_facts: Vec<ClosureCaptureFact>,
+    /// Takes out of a capture in the current closure body whose type leaves
+    /// a copy behind in only some instances.
+    pub(super) capture_takes: Vec<CaptureTake>,
     /// User-written import declarations for unused-import detection; `Scope`
     /// records which of them a resolution went through.
     pub(super) reportable_imports: Vec<ReportableImport>,
@@ -5141,6 +5157,7 @@ impl Checker {
             machine_body_owner: None,
             lambda_captures: Vec::new(),
             lambda_capture_facts: Vec::new(),
+            capture_takes: Vec::new(),
             reportable_imports: Vec::new(),
             protected_prelude_bindings: HashMap::new(),
             import_binding_spans: HashMap::new(),

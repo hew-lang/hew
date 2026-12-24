@@ -29,14 +29,6 @@ actor Keeper {
     }
 }
 
-actor Shelf<T: Send> {
-    let item: T;
-
-    receive fn ping() -> i64 {
-        1
-    }
-}
-
 fn give<T>(consume value: T) -> i64 {
     1
 }
@@ -98,55 +90,6 @@ fn spawn_key(consume value: Lock) -> i64 {
     run() + run()
 }
 
-fn generic_tuple_let<T>(consume value: (T, T)) -> i64 {
-    let run = move || {
-        let (a, b) = value;
-        give(a) + give(b)
-    };
-    run() + run()
-}
-
-fn generic_record_let<T>(consume value: Holder<T>) -> i64 {
-    let run = move || {
-        let Holder { value: inner } = value;
-        give(inner)
-    };
-    run() + run()
-}
-
-fn generic_tuple_match<T>(consume value: (T, T)) -> i64 {
-    let run = move || {
-        match value {
-            (a, b) => give(a) + give(b),
-        }
-    };
-    run() + run()
-}
-
-fn generic_binder_match<T>(consume value: T) -> i64 {
-    let run = move || {
-        match value {
-            whole => give(whole),
-        }
-    };
-    run() + run()
-}
-
-fn generic_recovery<T>(consume value: Option<T>) -> i64 {
-    let run = move || {
-        let inner = value ?? return 3;
-        give(inner)
-    };
-    run() + run()
-}
-
-fn generic_record_update<T>(consume value: Tagged<T>) -> i64 {
-    let run = move || {
-        give(Tagged { ..value, count: 5 })
-    };
-    run() + run()
-}
-
 fn propagation(consume value: Option<Lock>) -> i64 {
     let run = move || -> Option<i64> {
         let lock = value?;
@@ -165,10 +108,12 @@ fn nested_variant(consume value: (Option<Lock>, i64)) -> i64 {
     run() + run()
 }
 
-fn generic_spawn<T: Send>(consume value: T) -> i64 {
+fn variant_match(consume value: Option<Lock>) -> i64 {
     let run = move || {
-        let _shelf = spawn Shelf { item: value };
-        1
+        match value {
+            .Some(lock) => lock.n,
+            .None => 0,
+        }
     };
     run() + run()
 }

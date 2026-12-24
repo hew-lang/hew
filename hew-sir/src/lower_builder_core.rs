@@ -836,6 +836,53 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             .map(|field| (place, field))
     }
 
+    /// Refuse to take a value out of a capture the closure must keep for its
+    /// next call. The checker refuses this at every instantiation it follows
+    /// from a written call; an impl that only an operator or an interpolation
+    /// selects is refused here, for the instance being lowered.
+    pub(super) fn refuse_repeated_take(
+        &self,
+        place: crate::PlaceId,
+        ty: &ResolvedTy,
+    ) -> Result<(), SirLoweringError> {
+        let mut root = place;
+        let field = loop {
+            match self.places.get(root.0 as usize).map(|decl| &decl.origin) {
+                Some(PlaceOrigin::Aggregate {
+                    base: crate::PlaceBase::Place(parent),
+                    ..
+                }) => root = *parent,
+                Some(PlaceOrigin::Capture { field, .. }) => break *field,
+                _ => return Ok(()),
+            }
+        };
+        let CallableInstance::Closure(id) = self.callable.instance else {
+            return Ok(());
+        };
+        let closure = &self.service.closures[id.0 as usize];
+        let (_, _, capabilities) = crate::callable_parts(&closure.ty)?;
+        if capabilities.call != hew_types::CallableCallMode::Read {
+            return Ok(());
+        }
+        let binding = closure.fields[field as usize].binding;
+        let name = self
+            .binding_declarations
+            .get(&binding)
+            .map_or("a capture", |declaration| {
+                self.source_bindings[*declaration].name.as_str()
+            });
+        Err(SirLoweringError::Ownership {
+            kind: SirOwnershipError::ConsumeBorrowed,
+            message: format!(
+                "the closure takes its capture `{name}` each time it runs, but `{ty}` has no \
+                 copy; read `{name}` instead of taking it, or declare the closure's type \
+                 `fn[once]`"
+            ),
+            span: None,
+            detail: None,
+        })
+    }
+
     pub(super) fn load_capture(
         &mut self,
         binding: BindingId,

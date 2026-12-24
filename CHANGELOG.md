@@ -117,6 +117,15 @@
   `Entry { count, .. }`, reads a captured value, a borrowed parameter or actor
   state without taking it. These forms previously failed inside the compiler
   or were refused as a consume.
+- `let _ = value` leaves a place with its owner, as a `_` arm does, so the value
+  stays usable. It previously counted as a move.
+- `??` and `handle` inside a closure can return a captured resource as their
+  fallback. The compiler previously failed.
+- `E_MUST_CONSUME` for a temporary points at the expression that made the value
+  instead of the whole function.
+- A generic body reached through a trait bound, an associated function or a
+  trait object has its requirements checked for each instance. `==` on a type
+  without `Eq` in such a body previously failed inside the compiler.
 - A resource field of a borrowed value or a capture can be passed to a
   borrowing parameter, as in `peek(entry.lock)`.
 - The compiler checks reserved metric names against the same built-in
@@ -135,12 +144,12 @@
 
 ### Changed (breaking)
 
-- A closure that takes a captured resource, or a captured value of an
-  unbounded generic type, out of its capture is call-once and closes a
-  captured resource exactly once, whichever form takes it. Destructuring,
-  matching, recovering, spawning with or updating such a capture previously
-  failed inside the compiler. Bound a generic parameter with `T: Clone` to
-  call the closure again. The error names the capture and the remedy.
+- A closure that takes a captured resource out of its capture is call-once and
+  closes it exactly once, whichever form takes it. Destructuring, matching,
+  recovering, spawning with or updating such a capture previously failed inside
+  the compiler. A closure that takes a captured generic value and can run again
+  is refused at the call that instantiates it with a type that has no copy; the
+  error names the capture and the ways out.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

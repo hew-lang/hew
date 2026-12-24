@@ -959,6 +959,18 @@ impl Checker {
         let prev_capture_depth = self.lambda_capture_depth;
         let prev_captures = std::mem::take(&mut self.lambda_captures);
         let prev_capture_facts = std::mem::take(&mut self.lambda_capture_facts);
+        let prev_capture_takes = std::mem::take(&mut self.capture_takes);
+        // A task body runs once, and so does a closure whose destination calls
+        // it at most once.
+        let runs_once = is_fork_body
+            || expected.is_some_and(|expected| {
+                self.subst
+                    .resolve(expected)
+                    .callable_signature()
+                    .is_some_and(|(capabilities, _, _)| {
+                        capabilities.call == crate::CallableCallMode::Once
+                    })
+            });
         let prev_actor_handler_context = self.in_actor_handler_context;
         self.in_actor_handler_context = false;
         // A lambda body does not inherit the lexical task scope it is written
@@ -1214,9 +1226,10 @@ impl Checker {
         let body_environment = std::mem::replace(&mut self.env, outer_environment);
         self.env.merge_closure_reads(&body_environment);
         let raw_capture_facts = std::mem::take(&mut self.lambda_capture_facts);
+        let capture_takes = std::mem::replace(&mut self.capture_takes, prev_capture_takes);
         // Acquisition happens in the enclosing scope, not in the new closure.
         self.lambda_capture_depth = prev_capture_depth;
-        let capture_facts = self.finish_closure_captures(
+        let mut capture_facts = self.finish_closure_captures(
             raw_capture_facts,
             &body_environment,
             is_move,
@@ -1224,6 +1237,7 @@ impl Checker {
             is_fork_body,
             capture_owner,
         );
+        self.settle_capture_takes(&mut capture_facts, capture_takes, runs_once, capture_owner);
         let capabilities = self.closure_capabilities(&capture_facts);
         self.record_once_capture_cleanup(
             SpanKey::in_module(span, self.current_module_idx),
@@ -1851,7 +1865,7 @@ impl Checker {
                         .any(|(written, _)| written.name.as_str() == field)
                     {
                         let inherited = declared.substitute_type_params_parallel(&type_arg_map);
-                        self.consume_captured_operand(base_expr, &inherited);
+                        self.consume_captured_operand(base_expr, base_span, &inherited);
                     }
                 }
             } else {

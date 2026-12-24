@@ -832,7 +832,7 @@ impl Checker {
 
     pub(super) fn enforce_spawn_transfer(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
         let ty = self.normalize_for_use(ty);
-        self.consume_captured_operand(expr, &ty);
+        self.consume_captured_operand(expr, span, &ty);
         if self.type_is_send(&ty)
             || self.ty_message_payload_contains_opaque(&ty).is_none()
             || !self.registry.spawn_transfer(&ty, &|param, marker| {

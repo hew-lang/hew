@@ -3314,6 +3314,7 @@ impl Checker {
             machine_body_owner: self.machine_body_owner.clone(),
             lambda_captures: self.lambda_captures.clone(),
             lambda_capture_facts: self.lambda_capture_facts.clone(),
+            capture_takes: self.capture_takes.clone(),
             reportable_imports: self.reportable_imports.clone(),
             protected_prelude_bindings: self.protected_prelude_bindings.clone(),
             import_binding_spans: self.import_binding_spans.clone(),

@@ -1,17 +1,77 @@
 [[case]]
 id = "generic-capture-consumed-reject"
-intent = "A closure that consumes an unbounded generic capture is call-once before any instantiation"
+intent = "A repeatable closure that takes a generic capture refuses an instance with no copy, where the type is supplied"
 source = "cases/generic-capture-consumed-reject.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "E_OWN_USE_AFTER_MOVE"
-line = 10
+code = "E_TRAIT_BOUND"
+line = 149
 column = 13
 
 [[case.expected.diagnostics]]
-code = "E_TYPE_MISMATCH"
-line = 14
-column = 26
+code = "E_TRAIT_BOUND"
+line = 150
+column = 19
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 151
+column = 20
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 152
+column = 18
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 153
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 154
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 155
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 156
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 157
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 158
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 159
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 160
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 161
+column = 29
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 164
+column = 18

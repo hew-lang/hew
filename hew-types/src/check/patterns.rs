@@ -1408,7 +1408,9 @@ impl Checker {
                 .lookup_ref(name)
                 .is_some_and(|binding| self.binder_may_own(&binding.ty))
         });
-        if !takes || !self.owns_scrutinee_place(root, &path) {
+        if !takes
+            || !(self.is_current_closure_capture(root) || self.owns_scrutinee_place(root, &path))
+        {
             return;
         }
         if !matches!(pattern, Pattern::Identifier(_)) {

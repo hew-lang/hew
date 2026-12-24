@@ -1566,9 +1566,11 @@ fn check_closure_ownership_rejects_fail_closed() {
         (
             "tests/core-acceptance/cases/generic-capture-consumed-reject.hew",
             &[
-                "use of moved value `run`",
-                "the closure takes its capture `value` of type `T`, so it can be called only once",
-                "bound its type parameter with `Clone`",
+                "`T` is `Lock` here, which has no copy",
+                "the closure takes `value` here",
+                "bound `T: Clone`",
+                "declare the closure's type `fn[once]`",
+                "read `value` in the closure instead of taking it",
             ],
             &[],
         ),

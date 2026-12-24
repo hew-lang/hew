@@ -38,6 +38,7 @@ mod items;
 mod macros;
 mod patterns;
 mod precedence;
+mod recovery;
 mod regex_patterns;
 mod statements;
 mod types;
@@ -919,6 +920,8 @@ pub(crate) struct SavedPos {
     /// stale end position that would corrupt EOF-based span calculations.
     last_token_end: usize,
     unfinished_call: Option<usize>,
+    unclosed_body: Option<usize>,
+    refused_name_count: usize,
 }
 
 /// Parser state wrapping a token stream.
@@ -944,8 +947,16 @@ pub struct Parser<'src> {
     /// The token an unfinished call was reported at. Its arguments stand, so
     /// the list and statement around it end there without a further report.
     pub(crate) unfinished_call: Option<usize>,
-    /// Stack of token mutations performed by `eat_closing_angle`, so they can
-    /// be rolled back on speculative-parse backtrack.
+    /// The declaration a missing `}` was reported at. Every body still open
+    /// ends there without a further report.
+    pub(crate) unclosed_body: Option<usize>,
+    /// Reserved words already refused as names. Uses of such a name are read
+    /// as the name, so the refusal is reported once.
+    pub(crate) refused_names: Vec<&'static str>,
+    /// Where each character the lexer refused ends, in source order.
+    pub(crate) refused_characters: Vec<Span>,
+    /// Stack of token rewrites (`eat_closing_angle`, refused foreign
+    /// spellings), so a speculative parse can roll them back.
     pub(crate) angle_mutations: Vec<(usize, (Token<'src>, Span))>,
     /// True while parsing an impl-method parameter list that accepts bare
     /// `self` as sugar for a `Self` receiver parameter.

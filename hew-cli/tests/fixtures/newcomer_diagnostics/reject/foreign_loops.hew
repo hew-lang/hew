@@ -1,0 +1,11 @@
+fn main() {
+    for (var i = 0; i < 3; i += 1) {
+        println(i);
+    }
+    for (item of [1, 2]) {
+        println(item);
+    }
+    foreach item in [1, 2] {
+        println(item);
+    }
+}

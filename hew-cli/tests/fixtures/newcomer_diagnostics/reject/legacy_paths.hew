@@ -1,0 +1,7 @@
+import std::math::*;
+
+fn main() {
+    let c = shapes::Colour::Red;
+    let v = Vec::<i64>::new();
+    println(v.len());
+}

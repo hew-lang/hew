@@ -16,7 +16,7 @@ use crate::engine::events::{trace_event_matches_actor, trace_event_meta};
 use crate::engine::map::{Durations, Flow, Path, Step};
 use crate::engine::program::{End, Program, Stream};
 use crate::engine::session::Snapshot;
-use crate::engine::system::{actor_name, Actor, Node, Phase, System};
+use crate::engine::system::{actor_name, Actor, Node, Phase, System, WaitPlace};
 use crate::engine::trace::ObservedTraceEvent;
 
 /// A turn that has taken this long is worth a look.
@@ -995,16 +995,24 @@ fn receiver_label(app: &App, path: &Path) -> String {
     }
 }
 
-fn path_row(app: &App, columns: &[Column], path: &Path, more: &[bool], again: bool) -> Row {
-    let key = RowKey::Path(path.from.clone(), path.to.clone());
-    let (last, above) = more.split_last().unwrap_or((&false, &[]));
+/// The lines that lead to a row of a tree, from whether more siblings follow
+/// it at each level.
+fn branch(more: &[bool]) -> String {
+    let Some((follows, above)) = more.split_last() else {
+        return String::new();
+    };
     let mut lead: String = above
         .iter()
         .map(|more| if *more { "│ " } else { "  " })
         .collect();
-    lead.push_str(if *last { "├ " } else { "└ " });
+    lead.push_str(if *follows { "├ " } else { "└ " });
+    lead
+}
+
+fn path_row(app: &App, columns: &[Column], path: &Path, more: &[bool], again: bool) -> Row {
+    let key = RowKey::Path(path.from.clone(), path.to.clone());
     let mark = if again { " ↑" } else { "" };
-    let label = format!("{lead}{}{mark}", receiver_label(app, path));
+    let label = format!("{}{}{mark}", branch(more), receiver_label(app, path));
     let cells = columns
         .iter()
         .map(|column| match column.title {
@@ -1187,73 +1195,26 @@ fn waits_view(app: &App, width: usize) -> (Line<'static>, Vec<Row>) {
             open,
         });
     };
-    let plain = Style::default();
-    for cycle in &system.cycles {
-        let error = Style::default().fg(theme::STATE_ERROR);
-        let last = cycle.len() - 1;
-        for (at, &index) in cycle.iter().enumerate() {
-            let lead = match at {
-                _ if last == 0 => "↺ ",
-                0 => "┌ ",
-                _ if at == last => "└ ",
-                _ => "│ ",
-            };
-            push(index, lead.to_owned(), error);
-        }
-        // Actors outside the ring that wait for one inside it.
-        for &index in cycle {
-            for &waiter in &system.actors[index].waited_by {
-                if !cycle.contains(&waiter) {
-                    for (index, lead) in wait_tree(system, waiter, cycle) {
-                        push(index, format!("  {lead}"), plain);
-                    }
-                }
+    for step in system.waits() {
+        match step.place {
+            WaitPlace::Ring { at, of } => {
+                let lead = match at {
+                    _ if of == 1 => "↺ ",
+                    0 => "┌ ",
+                    _ if at + 1 == of => "└ ",
+                    _ => "│ ",
+                };
+                let error = Style::default().fg(theme::STATE_ERROR);
+                push(step.index, lead.to_owned(), error);
             }
-        }
-    }
-    for root in system.wait_roots() {
-        for (index, lead) in wait_tree(system, root, &[]) {
-            push(index, lead, plain);
+            WaitPlace::Tree { behind_ring, more } => {
+                let margin = if behind_ring { "  " } else { "" };
+                let lead = format!("{margin}{}", branch(&more));
+                push(step.index, lead, Style::default());
+            }
         }
     }
     (header(&columns, ""), rows)
-}
-
-/// `root` and every actor behind it, depth first, each with its branch.
-fn wait_tree(system: &System, root: usize, skip: &[usize]) -> Vec<(usize, String)> {
-    fn walk(
-        system: &System,
-        at: usize,
-        prefix: &str,
-        seen: &mut Vec<usize>,
-        out: &mut Vec<(usize, String)>,
-    ) {
-        let waiters: Vec<usize> = system.actors[at]
-            .waited_by
-            .iter()
-            .copied()
-            .filter(|index| !seen.contains(index))
-            .collect();
-        for (nth, &waiter) in waiters.iter().enumerate() {
-            if seen.contains(&waiter) {
-                continue;
-            }
-            seen.push(waiter);
-            let last = nth + 1 == waiters.len();
-            let (branch, below) = if last {
-                ("└ ", "  ")
-            } else {
-                ("├ ", "│ ")
-            };
-            out.push((waiter, format!("{prefix}{branch}")));
-            walk(system, waiter, &format!("{prefix}{below}"), seen, out);
-        }
-    }
-    let mut seen = skip.to_vec();
-    seen.push(root);
-    let mut out = vec![(root, String::new())];
-    walk(system, root, "", &mut seen, &mut out);
-    out
 }
 
 // ---------------------------------------------------------------------------

@@ -3,10 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use hew_observe_protocol::actor_serial;
-
-use super::client::{
-    ActorActivity, ActorIdentity, ActorInfo, ActorOrigin, CrashEntry, SupervisorRow,
+use hew_observe_protocol::{
+    actor_serial, ActorActivity, ActorIdentity, ActorInfo, ActorOrigin, CrashEntry, SupervisorRow,
 };
 
 /// Samples kept for each actor's queue.
@@ -191,6 +189,26 @@ pub enum Node {
 
 /// Actors that wait for each other in a ring.
 pub type Cycle = Vec<usize>;
+
+/// A line of the waits drawn as trees: each waiter below what it waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitStep {
+    /// Index in [`System::actors`].
+    pub index: usize,
+    pub place: WaitPlace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitPlace {
+    /// One of the `of` actors that wait for each other.
+    Ring { at: usize, of: usize },
+    Tree {
+        /// Whether the tree hangs from an actor of the ring above it.
+        behind_ring: bool,
+        /// For each level down to this one, whether more siblings follow.
+        more: Vec<bool>,
+    },
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct System {
@@ -470,6 +488,68 @@ impl System {
                 !actor.waited_by.is_empty() && actor.waits_for.is_empty()
             })
             .collect()
+    }
+
+    /// Every ring of waits with the actors behind it, then every other chain.
+    #[must_use]
+    pub fn waits(&self) -> Vec<WaitStep> {
+        let mut steps = Vec::new();
+        for ring in &self.cycles {
+            for (at, &index) in ring.iter().enumerate() {
+                let place = WaitPlace::Ring { at, of: ring.len() };
+                steps.push(WaitStep { index, place });
+            }
+            for &index in ring {
+                for &waiter in &self.actors[index].waited_by {
+                    if !ring.contains(&waiter) {
+                        self.wait_tree(waiter, ring, true, &mut steps);
+                    }
+                }
+            }
+        }
+        for root in self.wait_roots() {
+            self.wait_tree(root, &[], false, &mut steps);
+        }
+        steps
+    }
+
+    /// `root` and every actor behind it, depth first.
+    fn wait_tree(&self, root: usize, skip: &[usize], behind_ring: bool, out: &mut Vec<WaitStep>) {
+        struct Walk<'a> {
+            system: &'a System,
+            seen: Vec<usize>,
+            behind_ring: bool,
+        }
+        impl Walk<'_> {
+            fn visit(&mut self, index: usize, more: &mut Vec<bool>, out: &mut Vec<WaitStep>) {
+                self.seen.push(index);
+                out.push(WaitStep {
+                    index,
+                    place: WaitPlace::Tree {
+                        behind_ring: self.behind_ring,
+                        more: more.clone(),
+                    },
+                });
+                let waiters = &self.system.actors[index].waited_by;
+                for (nth, &waiter) in waiters.iter().enumerate() {
+                    if self.seen.contains(&waiter) {
+                        continue;
+                    }
+                    let follows = waiters[nth + 1..]
+                        .iter()
+                        .any(|later| !self.seen.contains(later));
+                    more.push(follows);
+                    self.visit(waiter, more, out);
+                    more.pop();
+                }
+            }
+        }
+        let mut walk = Walk {
+            system: self,
+            seen: skip.to_vec(),
+            behind_ring,
+        };
+        walk.visit(root, &mut Vec::new(), out);
     }
 
     /// The actors that cannot go on until `index` does, near ones first.

@@ -172,6 +172,12 @@ observe-protocol-check: ## Check: validate Observe v1 generated bindings are cur
 
 LINT_GATES += observe-protocol-check
 
+.PHONY: observe-engine-check
+observe-engine-check: ## Check: Hew Observe's engine builds alone, as the desktop app uses it
+	@cargo check -p hew-observe --no-default-features
+
+LINT_GATES += observe-engine-check
+
 .PHONY: docs-links-check
 docs-links-check: ## Check: relative links and heading anchors in tracked Markdown resolve
 	@$(PYTHON) scripts/check-doc-links.py

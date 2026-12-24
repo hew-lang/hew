@@ -2,12 +2,16 @@
 //! interface: it reads the Observe endpoints of one or more processes and
 //! joins their answers into actors, waits, message paths and crashes.
 
+#[cfg(feature = "client")]
 pub mod client;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "client"))]
 pub mod discovery;
 pub mod events;
 pub mod map;
+#[cfg(feature = "client")]
 pub mod program;
+#[cfg(feature = "client")]
 pub mod session;
 pub mod system;
+#[cfg(feature = "client")]
 pub mod trace;

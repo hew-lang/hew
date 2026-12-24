@@ -20,7 +20,7 @@ pub fn handle(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Char('q') => return false,
         KeyCode::Tab => app.next_tab(true),
         KeyCode::BackTab => app.next_tab(false),
-        KeyCode::Char(digit @ '1'..='5') => {
+        KeyCode::Char(digit @ '1'..='6') => {
             if let Some(tab) = app.tabs().get(digit as usize - '1' as usize) {
                 app.open(*tab);
             }
@@ -41,7 +41,6 @@ pub fn handle(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Char(']') => _ = app.session.switch_node(true),
         KeyCode::Char('e') => app.follow_events(),
         KeyCode::Char('s') if app.tab == Tab::Actors => app.cycle_sort(),
-        KeyCode::Char('g') if app.tab == Tab::Events => app.grouped = !app.grouped,
         KeyCode::Char('/') if app.tab == Tab::Actors => app.filter_active = true,
         KeyCode::Esc => {
             app.help = false;
@@ -91,7 +90,7 @@ mod tests {
     #[test]
     fn digits_and_tab_choose_the_view() {
         let mut app = App::new(demo::session());
-        press(&mut app, "3");
+        press(&mut app, "4");
         assert_eq!(app.tab, Tab::Events);
         handle(&mut app, KeyEvent::from(KeyCode::Tab));
         handle(&mut app, KeyEvent::from(KeyCode::Tab));

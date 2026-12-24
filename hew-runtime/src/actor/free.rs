@@ -241,6 +241,7 @@ pub(crate) fn abandon_parked_activation(a: &HewActor) {
         // `Stopped` would strand its activation.
         return;
     }
+    a.turn().edge.end(false);
     clear_suspended_cancel_token(a);
     // Retiring here releases the asker as soon as abandonment commits, rather
     // than after `hew_actor_free_inner`'s quiescence wait. The swap inside

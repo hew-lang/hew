@@ -138,6 +138,7 @@ static CONSUMER_CONFIGURED: AtomicBool = AtomicBool::new(false);
 
 /// Per-actor turn timing and the live Rc census cost work on hot paths; only
 /// pay it when something will read the result.
+#[inline]
 #[must_use]
 pub fn consumer_configured() -> bool {
     CONSUMER_CONFIGURED.load(Ordering::Relaxed)

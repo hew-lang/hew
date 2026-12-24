@@ -84,6 +84,8 @@
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
+- `Rc.new(point.x)` and `rc.set(point.x)` compile when `point` holds only
+  plain data. They used to fail with an internal compiler error.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
 - Renaming a method, field, type or enum in the editor no longer changes only

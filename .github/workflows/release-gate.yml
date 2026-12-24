@@ -161,7 +161,7 @@ jobs:
         run: make release-checks
 
   # ─────────────────────────────────────────────────────────────────────────
-  # Sanitizers — executed ASan hard gate. No current TSan or Miri CI jobs.
+  # Sanitizers — executed ASan hard gate. TSan runs nightly; Miri has no CI job.
   # ─────────────────────────────────────────────────────────────────────────
   gate-sanitizers:
     needs: gate-release-checks

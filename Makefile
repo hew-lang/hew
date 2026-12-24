@@ -509,8 +509,7 @@ CROSS_NATIVE_LIB_TRIPLES = $(filter-out $(HOST_TRIPLE),$(LINUX_CROSS_AVAILABLE))
 NATIVE_LIB_TRIPLES = $(HOST_TRIPLE) $(CROSS_NATIVE_LIB_TRIPLES)
 
 # Local sanitizer targets for the Rust runtime. `make asan` also runs in
-# release and nightly CI. `make tsan` remains a local entry point; current
-# workflows provide no TSan job.
+# release and nightly CI; `make tsan` runs in nightly CI.
 #
 # Default to the host triple so `make asan` works on any sanitizer-capable
 # host (darwin-arm64, linux-x86_64, ...). CI selects its explicit runner target
@@ -1805,12 +1804,16 @@ asan: ## Test: the nightly Rust runtime ASan command
 	LSAN_OPTIONS="$(ASAN_LSAN_OPTIONS)" \
 	cargo +nightly test --target $(SANITIZER_RUST_TARGET) -p hew-runtime $(ASAN_TEST_ARGS) -- $(ASAN_TEST_FILTER) --test-threads=1
 
-# Local runtime TSan requires nightly rust-src to instrument std and libtest.
-# No current CI workflow executes this target.
+# Runtime TSan requires nightly rust-src to instrument std and libtest. The
+# nightly sanitizer workflow runs it over the unit and integration tests with
+# every runtime feature.
 # Override TSAN_TEST_ARGS for optional features or integration tests, and
 # TSAN_TEST_FILTER for libtest name filters. The suppressions stay in force
-# when a caller overrides TSAN_OPTIONS; cargo runs the test binary from
-# hew-runtime/, so the relative path resolves there (see the ASan note above).
+# when a caller overrides TSAN_OPTIONS. Their path is absolute, so test
+# children started in another directory still find them, and quoted, which the
+# sanitizer option parser accepts for a path containing a space.
+# Loom models are skipped: loom runs every model thread on one OS thread, so
+# TSan has no concurrency to observe there, and they run in the plain suite.
 TSAN_TEST_ARGS ?= --lib
 TSAN_TEST_FILTER ?=
 tsan: ## Test: the nightly Rust runtime TSan command
@@ -1819,7 +1822,7 @@ tsan: ## Test: the nightly Rust runtime TSan command
 	else \
 		CARGO_TARGET_DIR="$(RUNTIME_TSAN_TARGET_DIR)" \
 		RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes -Cdebuginfo=1" \
-		TSAN_OPTIONS="suppressions=tsan.supp $${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
+		TSAN_OPTIONS="suppressions='$(CURDIR)/hew-runtime/tsan.supp' $${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
 		cargo +nightly test \
 			--target $(SANITIZER_RUST_TARGET) \
 			-Zbuild-std=std,test \
@@ -1828,7 +1831,7 @@ tsan: ## Test: the nightly Rust runtime TSan command
 			-p hew-runtime \
 			--no-default-features \
 			$(TSAN_TEST_ARGS) \
-			-- $(TSAN_TEST_FILTER) --test-threads=1; \
+			-- --skip loom_ $(TSAN_TEST_FILTER) --test-threads=1; \
 	fi
 
 # Curated rust-runtime Miri command (aliasing / uninit-read / provenance axis).

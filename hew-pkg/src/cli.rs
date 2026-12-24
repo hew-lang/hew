@@ -7,12 +7,15 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
+use serde_json::json;
 
+use crate::failure::{Failure, Kind};
+use crate::format::FormatArgs;
 use crate::package_name::{
     invalid_message as invalid_package_name_message, is_valid as is_valid_package_name,
 };
 use crate::{
-    checksum, client, config, credentials, index, lockfile, manifest, package_fs, publish,
+    checksum, client, config, credentials, failure, index, lockfile, manifest, package_fs, publish,
     registry, resolver, signing, tarball,
 };
 
@@ -41,7 +44,10 @@ pub enum DependencyCommand {
         dry_run: bool,
     },
     /// Show dependency tree
-    Tree,
+    Tree {
+        #[command(flatten)]
+        format: FormatArgs,
+    },
     /// Update dependencies
     Update {
         /// Package to update (all if omitted)
@@ -98,7 +104,10 @@ pub enum PkgCommand {
         action: NativeAction,
     },
     /// List packages in the local registry
-    List,
+    List {
+        #[command(flatten)]
+        format: FormatArgs,
+    },
     /// Search packages in the registry
     Search {
         /// Search query
@@ -115,6 +124,8 @@ pub enum PkgCommand {
         /// Use a named registry from config
         #[arg(long, short = 'r')]
         registry: Option<String>,
+        #[command(flatten)]
+        format: FormatArgs,
     },
     /// Show package info
     Info {
@@ -123,9 +134,14 @@ pub enum PkgCommand {
         /// Use a named registry from config
         #[arg(long, short = 'r')]
         registry: Option<String>,
+        #[command(flatten)]
+        format: FormatArgs,
     },
     /// Show outdated dependencies
-    Outdated,
+    Outdated {
+        #[command(flatten)]
+        format: FormatArgs,
+    },
     /// Log in to the registry via GitHub
     Login,
     /// Log out from the registry
@@ -284,7 +300,7 @@ pub fn dispatch_dependency(cmd: &DependencyCommand) {
             path,
             dry_run,
         } => cmd_add(package, version, reg.as_deref(), path.as_deref(), *dry_run),
-        DependencyCommand::Tree => cmd_tree(&registry),
+        DependencyCommand::Tree { format } => cmd_tree(&registry, *format),
         DependencyCommand::Update { package } => cmd_update(package.as_deref(), &registry),
         DependencyCommand::Remove { package } => cmd_remove(package),
     }
@@ -292,6 +308,7 @@ pub fn dispatch_dependency(cmd: &DependencyCommand) {
 
 /// Execute a `hew pkg` subcommand.
 /// `native_target` is the canonical target selected by the compiler driver.
+#[expect(clippy::too_many_lines, reason = "one arm for each package command")]
 pub fn dispatch(
     cmd: &PkgCommand,
     native_target: &str,
@@ -303,8 +320,7 @@ pub fn dispatch(
     match cmd {
         PkgCommand::Native { action } => {
             if let Err(error) = cmd_native(action, native_target, &check_generation) {
-                eprintln!("hew pkg native: {error}");
-                std::process::exit(1);
+                failure::exit(Kind::Command, error);
             }
         }
         PkgCommand::Install {
@@ -338,26 +354,31 @@ pub fn dispatch(
             },
             &check_generation,
         ),
-        PkgCommand::List => cmd_list(&registry),
+        PkgCommand::List { format } => cmd_list(&registry, *format),
         PkgCommand::Search {
             query,
             category,
             page,
             per_page,
             registry: reg,
+            format,
         } => cmd_search(
-            query,
-            category.as_deref(),
-            *page,
-            *per_page,
+            &SearchRequest {
+                query,
+                category: category.as_deref(),
+                page: *page,
+                per_page: *per_page,
+            },
             &registry,
             reg.as_deref(),
+            *format,
         ),
         PkgCommand::Info {
             package,
             registry: reg,
-        } => cmd_info(package, &registry, reg.as_deref()),
-        PkgCommand::Outdated => cmd_outdated(&registry),
+            format,
+        } => cmd_info(package, &registry, reg.as_deref(), *format),
+        PkgCommand::Outdated { format } => cmd_outdated(&registry, *format),
         PkgCommand::Login => cmd_login(),
         PkgCommand::Logout => cmd_logout(),
         PkgCommand::Key { action } => match action {
@@ -460,9 +481,11 @@ pub fn run_init(dir: &Path, template: manifest::ManifestTemplate) {
 fn resolve_named_registry_or_exit(name: &str) -> config::RemoteRegistry {
     let cfg = load_config_or_exit();
     config::get_named_registry(&cfg, name).unwrap_or_else(|| {
-        eprintln!("hew: unknown registry '{name}'");
-        eprintln!("Configure it in ~/.hew/config.toml under [registries.{name}]");
-        std::process::exit(1);
+        Failure::new(Kind::Usage, format!("unknown registry '{name}'"))
+            .help(format!(
+                "configure it in ~/.hew/config.toml under [registries.{name}]"
+            ))
+            .exit();
     })
 }
 
@@ -500,9 +523,11 @@ fn registry_sources_or_exit(
     let (default_registry, default_selector) = match registry_name {
         Some(name) => {
             let remote = config::get_named_registry(cfg, name).unwrap_or_else(|| {
-                eprintln!("hew: unknown registry '{name}'");
-                eprintln!("Configure it in ~/.hew/config.toml under [registries.{name}]");
-                std::process::exit(1);
+                Failure::new(Kind::Usage, format!("unknown registry '{name}'"))
+                    .help(format!(
+                        "configure it in ~/.hew/config.toml under [registries.{name}]"
+                    ))
+                    .exit();
             });
             (
                 config::registry_identity(&remote.api),
@@ -556,10 +581,39 @@ fn resolve_registry_token(
     }
 }
 
+fn not_logged_in() -> ! {
+    Failure::new(Kind::NotLoggedIn, "not logged in to the registry")
+        .help("run `hew pkg login` first")
+        .exit()
+}
+
+/// The package enclosing the current directory.
+fn package_root_or_exit() -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_else(|error| {
+        failure::exit(
+            Kind::File,
+            format!("cannot read the current directory: {error}"),
+        )
+    });
+    crate::project::find_package_root(&cwd).unwrap_or_else(|| {
+        Failure::new(
+            Kind::NoManifest,
+            format!("no hew.toml in {} or any parent directory", cwd.display()),
+        )
+        .help("run `hew init` to create a package here, or pass `-C DIR` to work in another")
+        .exit()
+    })
+}
+
+fn manifest_or_exit(path: &Path) -> manifest::HewManifest {
+    manifest::parse_manifest(path).unwrap_or_else(|error| {
+        failure::exit(Kind::Manifest, format!("{}: {error}", path.display()))
+    })
+}
+
 fn load_config_or_exit() -> config::PkgConfig {
     config::load_config().unwrap_or_else(|error| {
-        eprintln!("hew: {error}");
-        std::process::exit(1);
+        failure::exit(Kind::File, error);
     })
 }
 
@@ -576,8 +630,7 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
     let name = directory_name.replace('-', "_");
     let manifest_path = dir.join("hew.toml");
     if manifest_path.exists() {
-        eprintln!("hew init: hew.toml already exists");
-        std::process::exit(1);
+        failure::exit(Kind::Command, "hew.toml already exists");
     }
     let project = template.manifest(&name, cfg.defaults.as_ref());
     match manifest::save_manifest(&manifest_path, &project) {
@@ -599,8 +652,7 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
             println!("{follow_up}");
         }
         Err(e) => {
-            eprintln!("hew init: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::Command, e);
         }
     }
 }
@@ -707,17 +759,11 @@ fn cmd_add(
     dry_run: bool,
 ) {
     if !is_valid_package_name(pkg) {
-        eprintln!("hew add: {}", invalid_package_name_message(pkg));
-        std::process::exit(1);
+        failure::exit(Kind::Usage, invalid_package_name_message(pkg));
     }
 
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = package_root_or_exit();
     let manifest_path = cwd.join("hew.toml");
-    if !manifest_path.exists() {
-        eprintln!("hew add: no hew.toml found in current directory");
-        eprintln!("Run `hew init` to create one.");
-        std::process::exit(1);
-    }
 
     // Local-path dependencies never contact a registry: the target's own
     // hew.toml is the only source of truth for its package name.
@@ -733,25 +779,28 @@ fn cmd_add(
                 match manifest::add_path_dependency(&manifest_path, pkg, version, path) {
                     Ok(()) => println!("Added {pkg} from {} to hew.toml", path.display()),
                     Err(e) => {
-                        eprintln!("hew add: {e}");
-                        std::process::exit(1);
+                        failure::exit(Kind::Manifest, e);
                     }
                 }
             }
             Ok(dependency) => {
-                eprintln!(
-                    "hew add: path dependency `{pkg}` at `{}` declares package name `{}`",
-                    resolved.display(),
-                    dependency.package.name
+                failure::exit(
+                    Kind::Manifest,
+                    format!(
+                        "path dependency `{pkg}` at `{}` declares package name `{}`",
+                        resolved.display(),
+                        dependency.package.name
+                    ),
                 );
-                std::process::exit(1);
             }
             Err(error) => {
-                eprintln!(
-                    "hew add: cannot load path dependency `{pkg}` at `{}`: {error}",
-                    resolved.display()
+                failure::exit(
+                    Kind::Manifest,
+                    format!(
+                        "cannot load path dependency `{pkg}` at `{}`: {error}",
+                        resolved.display()
+                    ),
                 );
-                std::process::exit(1);
             }
         }
         return;
@@ -764,12 +813,13 @@ fn cmd_add(
     match api_client.get_package(pkg) {
         Ok(entries) if !entries.is_empty() => {}
         Ok(_) => {
-            eprintln!("hew add: package `{pkg}` not found in registry");
-            std::process::exit(1);
+            failure::exit(
+                Kind::PackageNotFound,
+                format!("package `{pkg}` not found in registry"),
+            );
         }
         Err(e) => {
-            eprintln!("hew add: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::from(&e), e);
         }
     }
 
@@ -781,8 +831,7 @@ fn cmd_add(
     match manifest::add_dependency(&manifest_path, pkg, version, registry_name) {
         Ok(()) => println!("Added {pkg}@{version} to hew.toml"),
         Err(e) => {
-            eprintln!("hew add: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::Manifest, e);
         }
     }
 }
@@ -795,28 +844,18 @@ fn cmd_install(
     cfg: &config::PkgConfig,
     native_target: &str,
 ) {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = package_root_or_exit();
     let manifest_path = cwd.join("hew.toml");
-    if !manifest_path.exists() {
-        eprintln!("hew pkg install: no hew.toml found in current directory");
-        std::process::exit(1);
-    }
-    let m = match manifest::parse_manifest(&manifest_path) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("hew pkg install: {e}");
-            std::process::exit(1);
-        }
-    };
+    let m = manifest_or_exit(&manifest_path);
     let registry_sources = workspace_sources(registry_sources_or_exit(cfg, registry_name), &cwd)
         .unwrap_or_else(|error| {
-            eprintln!("hew pkg install: {error}");
-            std::process::exit(1);
+            failure::exit(Kind::Manifest, error);
         });
     let mode = InstallMode {
         locked,
         offline,
         write_lock: true,
+        progress: Progress::Stdout,
     };
     if let Err(error) = install_dependencies(
         &cwd,
@@ -826,8 +865,7 @@ fn cmd_install(
         mode,
         Some(native_target),
     ) {
-        eprintln!("hew pkg install: {error}");
-        std::process::exit(1);
+        error.exit();
     }
 }
 
@@ -841,6 +879,266 @@ pub(crate) struct InstallMode {
     /// Write `hew.lock` and add `.hew/` to `.gitignore`. Publish installs
     /// only into `.hew/packages`, so the packed tree stays as authored.
     pub write_lock: bool,
+    /// Where the installed packages are listed.
+    pub progress: Progress,
+}
+
+/// Where an install lists what it did: stdout for `hew pkg install`, whose
+/// answer that is, and stderr for a build that installed on the way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Progress {
+    Stdout,
+    Stderr,
+}
+
+impl Progress {
+    fn line(self, text: &str) {
+        match self {
+            Self::Stdout => println!("{text}"),
+            Self::Stderr => eprintln!("{text}"),
+        }
+    }
+}
+
+/// How a build may obtain the dependencies it is missing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::Args)]
+pub struct DependencyPolicy {
+    /// Require hew.lock to be up to date, and install exactly what it pins.
+    #[arg(long)]
+    pub locked: bool,
+    /// Install missing dependencies from the local package cache only.
+    #[arg(long)]
+    pub offline: bool,
+}
+
+/// Install the dependencies that the package at `root` declares and does not
+/// have yet, as `hew pkg install` run there would. A package whose
+/// `.hew/packages` already matches its `hew.lock` costs a few file reads.
+///
+/// # Errors
+///
+/// Returns the rendered reason when the manifest or lock cannot be used, or a
+/// dependency cannot be obtained under `policy`.
+pub fn ensure_installed(
+    root: &Path,
+    policy: DependencyPolicy,
+    native_target: &str,
+) -> Result<(), Failure> {
+    let manifest_path = root.join(crate::project::MANIFEST_FILE);
+    let m = manifest::parse_manifest(&manifest_path).map_err(|error| {
+        Failure::new(
+            Kind::Manifest,
+            format!("cannot load {}: {error}", manifest_path.display()),
+        )
+    })?;
+    if m.dependencies.is_empty() {
+        return Ok(());
+    }
+    let cfg = config::load_config().map_err(|error| error.to_string())?;
+    let sources = configured_sources(&cfg, root)?;
+    if installed_state(root, &m, &sources) == InstalledState::Complete {
+        return Ok(());
+    }
+
+    // Builds of one package may run side by side; the first installs and the
+    // rest find its work done.
+    let state = root.join(".hew");
+    std::fs::create_dir_all(&state)
+        .map_err(|error| format!("cannot create {}: {error}", state.display()))?;
+    let lock_path = state.join("install.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|error| format!("cannot open {}: {error}", lock_path.display()))?;
+    lock.lock()
+        .map_err(|error| format!("cannot lock {}: {error}", lock_path.display()))?;
+    let locked = match installed_state(root, &m, &sources) {
+        InstalledState::Complete => return Ok(()),
+        InstalledState::Missing => true,
+        InstalledState::Unlocked => policy.locked,
+    };
+    let registry = registry::Registry::with_root(config::registry_path(&cfg));
+    install_dependencies(
+        root,
+        &m,
+        &registry,
+        &sources,
+        InstallMode {
+            locked,
+            offline: policy.offline,
+            write_lock: true,
+            progress: Progress::Stderr,
+        },
+        Some(native_target),
+    )
+    .map(drop)
+}
+
+/// The state of the dependencies of the package at `root`, or `None` for a
+/// workspace root, which has none of its own.
+///
+/// # Errors
+///
+/// Returns a [`Failure`] when a manifest or the configuration cannot be read.
+pub fn package_state(root: &Path) -> Result<Option<InstalledState>, Failure> {
+    let path = root.join(crate::project::MANIFEST_FILE);
+    let text = std::fs::read_to_string(&path).map_err(|error| Failure::new(Kind::File, error))?;
+    let is_workspace = toml::from_str::<toml::Table>(&text)
+        .is_ok_and(|table| crate::workspace::declares_workspace(&table));
+    if is_workspace {
+        return crate::workspace::load(root)
+            .map(|_| None)
+            .map_err(|error| Failure::new(Kind::Manifest, error));
+    }
+    let m = manifest::parse_manifest(&path).map_err(|error| Failure::new(Kind::Manifest, error))?;
+    if m.dependencies.is_empty() {
+        return Ok(Some(InstalledState::Complete));
+    }
+    let cfg = config::load_config().map_err(|error| Failure::new(Kind::File, error))?;
+    let sources = configured_sources(&cfg, root)?;
+    Ok(Some(installed_state(root, &m, &sources)))
+}
+
+/// Ask the default registry one small question.
+///
+/// # Errors
+///
+/// Returns why it did not answer.
+pub fn registry_reachable() -> Result<String, String> {
+    let endpoint = config::discover_registry().api;
+    make_client(None)
+        .search("hew", None, 1, 1)
+        .map(|_| endpoint.clone())
+        .map_err(|error| format!("{endpoint}: {error}"))
+}
+
+fn configured_sources(
+    cfg: &config::PkgConfig,
+    root: &Path,
+) -> Result<resolver::RegistrySources, Failure> {
+    let sources = resolver::RegistrySources::new(
+        config::default_registry_identity(),
+        None,
+        config::named_registry_identities(cfg),
+    );
+    Ok(workspace_sources(sources, root)?)
+}
+
+/// What a package's `.hew/packages` holds, compared with its lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstalledState {
+    /// Every package that `hew.lock` pins, at its pinned version.
+    Complete,
+    /// `hew.lock` matches the manifest, but not all of it is installed.
+    Missing,
+    /// `hew.lock` is absent or does not match the manifest.
+    Unlocked,
+}
+
+fn installed_state(
+    root: &Path,
+    m: &manifest::HewManifest,
+    sources: &resolver::RegistrySources,
+) -> InstalledState {
+    let Some(lock) = lockfile::read_lockfile(&root.join(crate::project::LOCK_FILE))
+        .ok()
+        .filter(|lock| lockfile::validate_lockfile(lock).is_ok())
+        .filter(|lock| {
+            !lockfile::is_lock_stale_for_registries(
+                lock,
+                m,
+                sources.default_registry(),
+                sources.named(),
+                &sources.workspace_lock_paths(root),
+            )
+        })
+    else {
+        return InstalledState::Unlocked;
+    };
+    // A path dependency changes without the manifest here changing: a new
+    // version or a new requirement of its own needs a new lock.
+    let paths_match = lock.packages.iter().all(|entry| {
+        let Some(path) = entry.path.as_deref() else {
+            return true;
+        };
+        manifest::parse_manifest(&root.join(path).join("hew.toml")).is_ok_and(|source| {
+            source.package.version == entry.version
+                && source
+                    .dependencies
+                    .keys()
+                    .all(|name| lock.packages.iter().any(|locked| locked.name == *name))
+        })
+    });
+    if !paths_match {
+        return InstalledState::Unlocked;
+    }
+    let packages = project_packages_path(root);
+    let complete = lock.packages.iter().all(|entry| {
+        crate::paths::package_link(&packages, &entry.name)
+            .ok()
+            .and_then(|link| manifest::parse_manifest(&link.join("hew.toml")).ok())
+            .is_some_and(|installed| {
+                installed.package.name == entry.name && installed.package.version == entry.version
+            })
+    });
+    if complete {
+        InstalledState::Complete
+    } else {
+        InstalledState::Missing
+    }
+}
+
+/// Fetch the registry packages that `lockfile` pins and the cache lacks, each
+/// at its pinned version. The caller verifies every checksum afterwards.
+fn fetch_locked_packages(
+    lockfile: &lockfile::LockFile,
+    registry: &registry::Registry,
+    sources: &resolver::RegistrySources,
+) -> Result<(), Failure> {
+    let mut missing = Vec::new();
+    for entry in lockfile.packages.iter().filter(|e| e.source == "registry") {
+        let Some(registry_id) = entry.registry.as_deref() else {
+            continue;
+        };
+        let cached = registry
+            .pin_package_dir_for_if_present(registry_id, &entry.name, &entry.version)
+            .map_err(|error| {
+                format!(
+                    "cannot resolve locked package {}@{} generation: {error}",
+                    entry.name, entry.version
+                )
+            })?;
+        if cached.is_some() {
+            continue;
+        }
+        let registry_selector = if registry_id == sources.default_registry() {
+            sources.default_selector().map(ToString::to_string)
+        } else {
+            let selector = sources
+                .named()
+                .iter()
+                .find(|(_, identity)| identity.as_str() == registry_id)
+                .map(|(name, _)| name.clone());
+            // A registry that is not configured here has no client to ask;
+            // verification names the missing package.
+            if selector.is_none() {
+                continue;
+            }
+            selector
+        };
+        missing.push(resolver::UnresolvedDep {
+            package: entry.name.clone(),
+            requirements: vec![entry.version.clone()],
+            registry: registry_id.to_string(),
+            registry_selector,
+        });
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    fetch_packages(&missing, registry, &mut BTreeMap::new(), Select::Pinned)
 }
 
 /// Resolve the dependencies of the package `m` rooted at `root` and
@@ -866,7 +1164,7 @@ pub(crate) fn install_dependencies(
     registry_sources: &resolver::RegistrySources,
     mode: InstallMode,
     native_target: Option<&str>,
-) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
+) -> Result<BTreeMap<PathBuf, PathBuf>, Failure> {
     manifest::check_compiler_range(&m.package)?;
     let lock_path = root.join(crate::project::LOCK_FILE);
     // Native pins carry forward only where this install selects prebuilts.
@@ -892,7 +1190,11 @@ pub(crate) fn install_dependencies(
             return Err(format!(
                 "{}\nRun `hew pkg install` without --locked to update it.",
                 lockfile::LockError::Stale
-            ));
+            )
+            .into());
+        }
+        if !mode.offline {
+            fetch_locked_packages(&lf, registry, registry_sources)?;
         }
         let pinned = verify_locked_registry_packages(&lf, registry)?;
         (Some(lf), pinned)
@@ -908,7 +1210,7 @@ pub(crate) fn install_dependencies(
             if let Err(e) = lockfile::write_lockfile(&lock_path, &lf) {
                 eprintln!("hew pkg install: cannot write hew.lock: {e}");
             }
-            println!("Nothing to install.");
+            mode.progress.line("Nothing to install.");
         }
         return Ok(BTreeMap::new());
     }
@@ -983,17 +1285,19 @@ pub(crate) fn install_dependencies(
                         registry.root().display()
                     );
                 }
-                return Err(message);
+                return Err(message.into());
             }
             Err(resolver::ResolveError::UnresolvableDeps { failures }) => {
                 fetch_progress.begin_round(&failures)?;
                 let confirmed_before = confirmed_registry.len();
                 fetch_missing_packages(&failures, registry, &mut confirmed_registry)?;
                 if confirmed_registry.len() <= confirmed_before {
-                    return Err("registry fetch completed without making progress".to_string());
+                    return Err("registry fetch completed without making progress"
+                        .to_string()
+                        .into());
                 }
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.to_string().into()),
         }
     };
 
@@ -1023,7 +1327,8 @@ pub(crate) fn install_dependencies(
             if provenance.registry != *registry_id {
                 return Err(format!(
                     "cached package {name} source scope does not match resolution"
-                ));
+                )
+                .into());
             }
             if provenance.origin == registry::CacheOrigin::LocalPublication {
                 package.source = resolver::PackageSource::Local {
@@ -1048,7 +1353,7 @@ pub(crate) fn install_dependencies(
 
     for (name, package) in &resolved {
         if !is_valid_package_name(name) {
-            return Err(invalid_package_name_message(name));
+            return Err(invalid_package_name_message(name).into());
         }
         let version = &package.version;
         let (target, source, locked_path, locked_registry, pkg_checksum) = match &package.source {
@@ -1145,7 +1450,8 @@ pub(crate) fn install_dependencies(
                 if mode.locked && previous != selected.as_ref() {
                     return Err(
                         "native artifact does not match hew.lock; run without --locked to update it"
-                            .to_string(),
+                            .to_string()
+                            .into(),
                     );
                 }
                 native.retain(|pin| pin.identity != identity);
@@ -1191,11 +1497,12 @@ pub(crate) fn install_dependencies(
             let installed = link.canonicalize().map_err(|error| error.to_string())?;
             local_sources.insert(installed, source.clone());
         }
-        println!("  {} {name}@{version}", materialization.verb());
+        mode.progress
+            .line(&format!("  {} {name}@{version}", materialization.verb()));
     }
 
     if locked_lockfile.is_some() {
-        println!("Used locked dependency graph");
+        mode.progress.line("Used locked dependency graph");
     } else if mode.write_lock {
         // Skip the write when the resolved graph didn't change, so an
         // up-to-date `hew pkg install` does not rewrite hew.lock. Compare
@@ -1210,11 +1517,11 @@ pub(crate) fn install_dependencies(
             existing == lf
         });
         if unchanged {
-            println!("hew.lock is already up to date");
+            mode.progress.line("hew.lock is already up to date");
         } else if let Err(e) = lockfile::write_lockfile(&lock_path, &lf) {
-            return Err(format!("cannot write hew.lock: {e}"));
+            return Err(format!("cannot write hew.lock: {e}").into());
         } else {
-            println!("Wrote hew.lock");
+            mode.progress.line("Wrote hew.lock");
         }
     }
     Ok(local_sources)
@@ -1490,15 +1797,34 @@ fn validate_locked_resolution(
 /// For each unresolved package in `failures`, queries the remote API
 /// for available versions, finds the best match, downloads the tarball,
 /// and unpacks it into the global registry.
-#[expect(
-    clippy::too_many_lines,
-    reason = "CLI command handler requires many steps"
-)]
 fn fetch_missing_packages(
     failures: &[resolver::UnresolvedDep],
     registry: &registry::Registry,
     confirmed_registry: &mut BTreeMap<(String, String, String), VerifiedRegistryPackage>,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
+    fetch_packages(failures, registry, confirmed_registry, Select::Best)
+}
+
+/// Which published version [`fetch_packages`] takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Select {
+    /// The highest version that admits every requirement.
+    Best,
+    /// The one version named by the requirement, as a lock pins it. A version
+    /// yanked since then stays installable.
+    Pinned,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fetch, from the resolved version to the checked archive"
+)]
+fn fetch_packages(
+    failures: &[resolver::UnresolvedDep],
+    registry: &registry::Registry,
+    confirmed_registry: &mut BTreeMap<(String, String, String), VerifiedRegistryPackage>,
+    select: Select,
+) -> Result<(), Failure> {
     for failure in failures {
         let api_client = make_client(failure.registry_selector.as_deref());
         if api_client.registry_identity() != failure.registry {
@@ -1507,7 +1833,7 @@ fn fetch_missing_packages(
                 failure.package,
                 failure.registry,
                 api_client.registry_identity()
-            ));
+            ).into());
         }
         let registry_id = &failure.registry;
         let name = &failure.package;
@@ -1523,22 +1849,25 @@ fn fetch_missing_packages(
             Err(api_err) => {
                 eprintln!("failed");
                 let cache_path = registry.source_root(registry_id).join(name);
-                return Err(format!(
+                return Err(Failure::new(Kind::from(&api_err), format!(
                     "registry request failed for package `{name}` version `{requirement_summary}` at `{}`: {api_err}; cached package path `{}` was not used (rerun with `hew pkg install --offline` to use cached packages)",
                     api_client.package_url(name),
                     cache_path.display()
-                ));
+                )));
             }
         };
 
-        let matched = match resolver::resolve_version_from_entries_with_requirements(
-            &entries,
-            requirements,
-        ) {
+        let selected = match select {
+            Select::Best => {
+                resolver::resolve_version_from_entries_with_requirements(&entries, requirements)
+            }
+            Select::Pinned => Ok(resolver::entry_for_version(&entries, &requirements[0])),
+        };
+        let matched = match selected {
             Ok(result) => result,
             Err(e) => {
                 eprintln!("failed");
-                return Err(e.to_string());
+                return Err(e.to_string().into());
             }
         };
         let Some(resolved) = matched else {
@@ -1547,7 +1876,7 @@ fn fetch_missing_packages(
                 "registry `{}` has no version of package `{name}` matching [{requirement_summary}]; cached package path `{}` was not used",
                 api_client.package_url(name),
                 registry.source_root(registry_id).join(name).display()
-            ));
+            ).into());
         };
         let version = &resolved.version;
 
@@ -1571,15 +1900,17 @@ fn fetch_missing_packages(
             eprintln!("failed");
             return Err(format!(
                 "registry did not provide a download URL for package `{name}` version `{version}`"
-            ));
+            )
+            .into());
         };
 
         let tarball_data = match api_client.download_package_tarball(name, version, dl_url) {
             Ok(data) => data,
             Err(e) => {
                 eprintln!("download failed");
-                return Err(format!(
-                    "could not download package `{name}` version `{version}`: {e}"
+                return Err(Failure::new(
+                    Kind::from(&e),
+                    format!("could not download package `{name}` version `{version}`: {e}"),
                 ));
             }
         };
@@ -1590,9 +1921,7 @@ fn fetch_missing_packages(
             eprintln!("  error: tarball integrity check failed for {name}@{version}");
             eprintln!("  expected: {}", resolved.checksum);
             eprintln!("  actual:   {actual_checksum}");
-            return Err(format!(
-                "tarball integrity check failed for {name}@{version}"
-            ));
+            return Err(format!("tarball integrity check failed for {name}@{version}").into());
         }
 
         validate_downloaded_registry_manifest(&tarball_data, name)?;
@@ -1625,7 +1954,8 @@ fn fetch_missing_packages(
                     return Err(format!(
                         "could not acquire package cache lock {}: {error}",
                         lock_path.display()
-                    ));
+                    )
+                    .into());
                 }
             }
         }
@@ -1652,7 +1982,7 @@ fn fetch_missing_packages(
         })?;
         if let Err(e) = tarball::unpack(&tarball_data, staged.path()) {
             eprintln!("unpack failed");
-            return Err(format!("could not unpack {name}@{version}: {e}"));
+            return Err(format!("could not unpack {name}@{version}: {e}").into());
         }
         registry::Registry::write_cache_metadata(
             staged.path(),
@@ -1895,15 +2225,14 @@ fn cmd_publish(
     flags: &PublishFlags,
     check_generation: &impl Fn(&Path) -> Result<(), String>,
 ) {
-    let fail = |error: &dyn std::fmt::Display| -> ! {
-        eprintln!("hew pkg publish: {error}");
-        std::process::exit(1);
+    let fail = |error: &publish::PublishError| -> ! {
+        failure::exit(Kind::from(error), error);
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
     // Phase 1, offline: every member validates before anything is checked.
-    let (workspace, selected) =
-        publish_selection(&cwd, flags.workspace).unwrap_or_else(|e| fail(&e));
+    let (workspace, selected) = publish_selection(&cwd, flags.workspace)
+        .unwrap_or_else(|error| failure::exit(Kind::Manifest, error));
     let selected: Vec<&Path> = selected.iter().map(PathBuf::as_path).collect();
     let members = publish::plan(&workspace, &selected).unwrap_or_else(|error| fail(&error));
     if flags.workspace {
@@ -1923,6 +2252,7 @@ fn cmd_publish(
         locked: false,
         offline: flags.local,
         write_lock: false,
+        progress: Progress::Stdout,
     };
     let packages = pack_publish_members(
         &workspace,
@@ -1932,7 +2262,7 @@ fn cmd_publish(
         install,
         check_generation,
     )
-    .unwrap_or_else(|error| fail(&error));
+    .unwrap_or_else(|error| failure::exit(Kind::Command, error));
 
     if flags.local {
         publish_local_packages(registry, &packages, flags.dry_run).unwrap_or_else(|e| fail(&e));
@@ -2229,8 +2559,21 @@ fn load_publish_keypair() -> Result<signing::KeyPair, publish::PublishError> {
     })
 }
 
-fn cmd_list(registry: &registry::Registry) {
+fn cmd_list(registry: &registry::Registry, format: FormatArgs) {
     let packages = registry.list_packages();
+    if format.is_json() {
+        let packages: Vec<_> = packages
+            .iter()
+            .map(|pkg| json!({"name": pkg.name, "version": pkg.version, "path": pkg.path}))
+            .collect();
+        let document = json!({
+            "schema": "hew.packages/1",
+            "registry": registry.root(),
+            "packages": packages,
+        });
+        println!("{document}");
+        return;
+    }
     if packages.is_empty() {
         println!("No packages installed in global registry.");
     } else {
@@ -2241,61 +2584,85 @@ fn cmd_list(registry: &registry::Registry) {
     }
 }
 
-fn cmd_search(
-    query: &str,
-    category: Option<&str>,
+struct SearchRequest<'a> {
+    query: &'a str,
+    category: Option<&'a str>,
     page: u32,
     per_page: u32,
+}
+
+fn cmd_search(
+    request: &SearchRequest<'_>,
     registry: &registry::Registry,
     registry_name: Option<&str>,
+    format: FormatArgs,
 ) {
-    let api_client = make_client(registry_name);
-    match api_client.search(query, category, page, per_page) {
-        Ok(result) => {
-            if result.results.is_empty() {
-                println!("No packages matching `{query}`.");
-            } else {
-                println!(
-                    "Packages matching `{query}` ({} total, page {}):",
-                    result.total, page
-                );
-                for hit in &result.results {
-                    let desc = hit.description.as_deref().unwrap_or("");
-                    let dl = hit
-                        .downloads
-                        .map(|n| format!(" ({n} downloads)"))
-                        .unwrap_or_default();
-                    let ver = hit.latest_version.as_deref().unwrap_or("?");
-                    if desc.is_empty() {
-                        println!("  {}@{ver}{dl}", hit.name);
-                    } else {
-                        println!("  {}@{ver} — {desc}{dl}", hit.name);
-                    }
-                }
-            }
-            return;
-        }
-        Err(e) => {
-            eprintln!("warning: remote search failed: {e}");
+    let SearchRequest {
+        query,
+        category,
+        page,
+        per_page,
+    } = *request;
+    let (source, result) = match make_client(registry_name).search(query, category, page, per_page)
+    {
+        Ok(result) => ("registry", result),
+        Err(error) => {
+            eprintln!("warning: remote search failed: {error}");
             eprintln!("Falling back to local search.");
+            ("cache", search_cache(registry, query))
+        }
+    };
+    if format.is_json() {
+        let document = json!({
+            "schema": "hew.package-search/1",
+            "query": query,
+            "source": source,
+            "total": result.total,
+            "page": page,
+            "results": result.results,
+        });
+        println!("{document}");
+        return;
+    }
+    if result.results.is_empty() {
+        println!("No packages matching `{query}`.");
+        return;
+    }
+    println!(
+        "Packages matching `{query}` ({} total, page {page}):",
+        result.total
+    );
+    for hit in &result.results {
+        let version = hit.latest_version.as_deref().unwrap_or("?");
+        let downloads = hit
+            .downloads
+            .map(|n| format!(" ({n} downloads)"))
+            .unwrap_or_default();
+        match hit.description.as_deref() {
+            None | Some("") => println!("  {}@{version}{downloads}", hit.name),
+            Some(description) => println!("  {}@{version} — {description}{downloads}", hit.name),
         }
     }
+}
 
-    // Fall back to local registry search.
-    let packages = registry.list_packages();
-    let query_lower = query.to_lowercase();
-    let matches: Vec<_> = packages
-        .iter()
-        .filter(|p| p.name.to_lowercase().contains(&query_lower))
+/// The installed packages whose name contains `query`, for when the registry
+/// cannot be asked.
+fn search_cache(registry: &registry::Registry, query: &str) -> client::SearchResult {
+    let query = query.to_lowercase();
+    let results: Vec<_> = registry
+        .list_packages()
+        .into_iter()
+        .filter(|package| package.name.to_lowercase().contains(&query))
+        .map(|package| client::SearchHit {
+            name: package.name,
+            description: None,
+            latest_version: Some(package.version),
+            downloads: None,
+        })
         .collect();
-
-    if matches.is_empty() {
-        println!("No packages matching `{query}`.");
-    } else {
-        println!("Packages matching `{query}`:");
-        for pkg in &matches {
-            println!("  {}@{}", pkg.name, pkg.version);
-        }
+    client::SearchResult {
+        total: results.len(),
+        results,
     }
 }
 
@@ -2303,11 +2670,44 @@ fn cmd_search(
 /// picking the highest semver version. Shared by `cmd_info`'s named- and
 /// default-registry branches so the two print identically apart from the
 /// `source:` line.
+/// `hew pkg info --format json` for a package only the local cache has.
+fn print_cached_package_json(package: &str, installed: &[&registry::InstalledPackage]) {
+    let mut versions: Vec<_> = installed
+        .iter()
+        .map(|p| (semver::Version::parse(&p.version).ok(), p))
+        .collect();
+    versions.sort_by(|(left, _), (right, _)| left.cmp(right));
+    let newest = versions.last().map(|(_, package)| *package);
+    let manifest = newest.and_then(|p| manifest::parse_manifest(&p.path.join("hew.toml")).ok());
+    let dependencies: Vec<_> = manifest
+        .iter()
+        .flat_map(|m| &m.dependencies)
+        .map(|(name, spec)| json!({"name": name, "requirement": spec.version_req()}))
+        .collect();
+    let document = json!({
+        "schema": "hew.package/1",
+        "name": package,
+        "version": newest.map(|p| &p.version),
+        "source": "cache",
+        "description": manifest.as_ref().and_then(|m| m.package.description.as_ref()),
+        "license": manifest.as_ref().and_then(|m| m.package.license.as_ref()),
+        "dependencies": dependencies,
+        "versions": versions.iter().map(|(_, p)| &p.version).collect::<Vec<_>>(),
+    });
+    println!("{document}");
+}
+
 fn print_remote_package_info(
     package: &str,
     entries: Vec<index::IndexEntry>,
     registry_name: Option<&str>,
+    format: FormatArgs,
 ) {
+    let mut versions: Vec<_> = entries
+        .iter()
+        .map(|entry| (semver::Version::parse(&entry.vers).ok(), entry.vers.clone()))
+        .collect();
+    versions.sort();
     let Some(latest) = entries.into_iter().max_by(|left, right| {
         let left_version =
             semver::Version::parse(&left.vers).unwrap_or_else(|_| semver::Version::new(0, 0, 0));
@@ -2315,9 +2715,30 @@ fn print_remote_package_info(
             semver::Version::parse(&right.vers).unwrap_or_else(|_| semver::Version::new(0, 0, 0));
         left_version.cmp(&right_version)
     }) else {
-        eprintln!("hew pkg info: package `{package}` not found in registry");
-        std::process::exit(1);
+        failure::exit(
+            Kind::PackageNotFound,
+            format!("package `{package}` not found in registry"),
+        );
     };
+    if format.is_json() {
+        let dependencies: Vec<_> = latest
+            .deps
+            .iter()
+            .map(|dep| json!({"name": dep.name, "requirement": dep.req}))
+            .collect();
+        let document = json!({
+            "schema": "hew.package/1",
+            "name": latest.name,
+            "version": latest.vers,
+            "source": "registry",
+            "registry": registry_name,
+            "checksum": latest.cksum,
+            "dependencies": dependencies,
+            "versions": versions.iter().map(|(_, version)| version).collect::<Vec<_>>(),
+        });
+        println!("{document}");
+        return;
+    }
     println!("{}@{}", latest.name, latest.vers);
     match registry_name {
         Some(name) => println!("  source: registry `{name}`"),
@@ -2332,22 +2753,26 @@ fn print_remote_package_info(
     }
 }
 
-fn cmd_info(package: &str, registry: &registry::Registry, registry_name: Option<&str>) {
+fn cmd_info(
+    package: &str,
+    registry: &registry::Registry,
+    registry_name: Option<&str>,
+    format: FormatArgs,
+) {
     if let Some(registry_name) = registry_name {
         let api_client = make_client(Some(registry_name));
         match api_client.get_package(package) {
             Ok(entries) if !entries.is_empty() => {
-                print_remote_package_info(package, entries, Some(registry_name));
+                print_remote_package_info(package, entries, Some(registry_name), format);
             }
             Ok(_) => {
-                eprintln!(
-                    "hew pkg info: package `{package}` not found in registry `{registry_name}`"
+                failure::exit(
+                    Kind::PackageNotFound,
+                    format!("package `{package}` not found in registry `{registry_name}`"),
                 );
-                std::process::exit(1);
             }
             Err(e) => {
-                eprintln!("hew pkg info: {e}");
-                std::process::exit(1);
+                failure::exit(Kind::from(&e), e);
             }
         }
         return;
@@ -2360,7 +2785,7 @@ fn cmd_info(package: &str, registry: &registry::Registry, registry_name: Option<
     let api_client = make_client(None);
     match api_client.get_package(package) {
         Ok(entries) if !entries.is_empty() => {
-            print_remote_package_info(package, entries, None);
+            print_remote_package_info(package, entries, None, format);
             return;
         }
         Ok(_) => {
@@ -2377,8 +2802,15 @@ fn cmd_info(package: &str, registry: &registry::Registry, registry_name: Option<
     let versions: Vec<_> = packages.iter().filter(|p| p.name == package).collect();
 
     if versions.is_empty() {
-        eprintln!("hew pkg info: package `{package}` not found in registry");
-        std::process::exit(1);
+        failure::exit(
+            Kind::PackageNotFound,
+            format!("package `{package}` not found in registry"),
+        );
+    }
+
+    if format.is_json() {
+        print_cached_package_json(package, &versions);
+        return;
     }
 
     let latest = versions
@@ -2432,88 +2864,136 @@ fn cmd_info(package: &str, registry: &registry::Registry, registry_name: Option<
     }
 }
 
-fn cmd_tree(registry: &registry::Registry) {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let manifest_path = cwd.join("hew.toml");
-    if !manifest_path.exists() {
-        eprintln!("hew tree: no hew.toml found in current directory");
-        std::process::exit(1);
-    }
-    let m = match manifest::parse_manifest(&manifest_path) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("hew tree: {e}");
-            std::process::exit(1);
-        }
-    };
+/// A dependency of the package, and what it requires in turn.
+struct TreeNode {
+    name: String,
+    requirement: String,
+    /// `None` when no installed version satisfies the requirement.
+    version: Option<String>,
+    dependencies: Vec<(String, String)>,
+}
 
-    println!("{} v{}", m.package.name, m.package.version);
+fn dependency_tree(
+    root: &Path,
+    m: &manifest::HewManifest,
+    registry: &registry::Registry,
+) -> Vec<TreeNode> {
+    let locked = lockfile::read_lockfile(&root.join(crate::project::LOCK_FILE))
+        .map(|lock| lock.packages)
+        .unwrap_or_default();
+    let installed = project_packages_path(root);
+    m.dependencies
+        .iter()
+        .map(|(name, spec)| {
+            let requirement = spec.version_req().to_string();
+            // The lock knows path, workspace and named-registry packages too.
+            let version = locked
+                .iter()
+                .find(|entry| entry.name == *name)
+                .map(|entry| entry.version.clone())
+                .or_else(
+                    || match resolver::resolve_version(name, &requirement, registry) {
+                        Ok(version) => Some(version),
+                        Err(resolver::ResolveError::NoMatchingVersion { .. }) => None,
+                        Err(error) => failure::exit(
+                            Kind::Dependencies,
+                            format!("dependency {name}@{requirement}: {error}"),
+                        ),
+                    },
+                );
+            let manifest = crate::paths::package_link(&installed, name)
+                .ok()
+                .filter(|link| link.join("hew.toml").is_file())
+                .unwrap_or_else(|| {
+                    registry.package_dir_for(
+                        &config::default_registry_identity(),
+                        name,
+                        version.as_deref().unwrap_or(&requirement),
+                    )
+                })
+                .join("hew.toml");
+            let dependencies = manifest::parse_manifest(&manifest)
+                .map(|m| {
+                    m.dependencies
+                        .iter()
+                        .map(|(name, spec)| (name.clone(), spec.version_req().to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            TreeNode {
+                name: name.clone(),
+                requirement,
+                version,
+                dependencies,
+            }
+        })
+        .collect()
+}
 
-    if m.dependencies.is_empty() {
-        println!("  (no dependencies)");
+fn cmd_tree(registry: &registry::Registry, format: FormatArgs) {
+    let root = package_root_or_exit();
+    let m = manifest_or_exit(&root.join("hew.toml"));
+    let nodes = dependency_tree(&root, &m, registry);
+
+    if format.is_json() {
+        let dependencies: Vec<_> = nodes
+            .iter()
+            .map(|node| {
+                let nested: Vec<_> = node
+                    .dependencies
+                    .iter()
+                    .map(|(name, requirement)| json!({"name": name, "requirement": requirement}))
+                    .collect();
+                json!({
+                    "name": node.name,
+                    "requirement": node.requirement,
+                    "version": node.version,
+                    "dependencies": nested,
+                })
+            })
+            .collect();
+        let document = json!({
+            "schema": "hew.tree/1",
+            "name": m.package.name,
+            "version": m.package.version,
+            "dependencies": dependencies,
+        });
+        println!("{document}");
         return;
     }
 
-    let deps: Vec<_> = m.dependencies.iter().collect();
-    for (i, (name, spec)) in deps.iter().enumerate() {
-        let is_last = i == deps.len() - 1;
-        let prefix = if is_last { "└── " } else { "├── " };
-        let child_prefix = if is_last { "    " } else { "│   " };
-
-        let ver_req = spec.version_req();
-        let resolved = match resolver::resolve_version(name, ver_req, registry) {
-            Ok(resolved) => resolved,
-            Err(resolver::ResolveError::NoMatchingVersion { .. }) => ver_req.to_string(),
-            Err(e) => {
-                eprintln!("hew tree: dependency {name}@{ver_req}: {e}");
-                std::process::exit(1);
-            }
-        };
-        println!("{prefix}{name}@{resolved}");
-
-        let dep_toml = registry
-            .package_dir_for(&config::default_registry_identity(), name, &resolved)
-            .join("hew.toml");
-        if let Ok(dep_m) = manifest::parse_manifest(&dep_toml) {
-            let sub_deps: Vec<_> = dep_m.dependencies.iter().collect();
-            for (j, (sub_name, sub_spec)) in sub_deps.iter().enumerate() {
-                let sub_is_last = j == sub_deps.len() - 1;
-                let sub_prefix = if sub_is_last {
-                    "└── "
-                } else {
-                    "├── "
-                };
-                println!(
-                    "{child_prefix}{sub_prefix}{sub_name}@{}",
-                    sub_spec.version_req()
-                );
-            }
+    println!("{} v{}", m.package.name, m.package.version);
+    if nodes.is_empty() {
+        println!("  (no dependencies)");
+        return;
+    }
+    let branch = |last: bool| if last { "└── " } else { "├── " };
+    for (i, node) in nodes.iter().enumerate() {
+        let last = i == nodes.len() - 1;
+        let resolved = node.version.as_ref().unwrap_or(&node.requirement);
+        println!("{}{}@{resolved}", branch(last), node.name);
+        let indent = if last { "    " } else { "│   " };
+        for (j, (name, requirement)) in node.dependencies.iter().enumerate() {
+            let last = j == node.dependencies.len() - 1;
+            println!("{indent}{}{name}@{requirement}", branch(last));
         }
     }
 }
 
 fn cmd_update(package: Option<&str>, registry: &registry::Registry) {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = package_root_or_exit();
     let manifest_path = cwd.join("hew.toml");
-    if !manifest_path.exists() {
-        eprintln!("hew update: no hew.toml found in current directory");
-        std::process::exit(1);
-    }
-    let mut m = match manifest::parse_manifest(&manifest_path) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("hew update: {e}");
-            std::process::exit(1);
-        }
-    };
+    let mut m = manifest_or_exit(&manifest_path);
 
     let packages = registry.list_packages();
     let mut updated = Vec::new();
 
     let deps_to_update: Vec<String> = if let Some(pkg) = package {
         if !m.dependencies.contains_key(pkg) {
-            eprintln!("hew update: `{pkg}` is not a dependency");
-            std::process::exit(1);
+            failure::exit(
+                Kind::PackageNotFound,
+                format!("`{pkg}` is not a dependency"),
+            );
         }
         vec![pkg.to_string()]
     } else {
@@ -2541,8 +3021,7 @@ fn cmd_update(package: Option<&str>, registry: &registry::Registry) {
         println!("All dependencies are up to date.");
     } else {
         if let Err(e) = manifest::save_manifest(&manifest_path, &m) {
-            eprintln!("hew update: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::Manifest, e);
         }
         for (name, old, new) in &updated {
             println!("Updated {name}: {old} \u{2192} {new}");
@@ -2551,12 +3030,8 @@ fn cmd_update(package: Option<&str>, registry: &registry::Registry) {
 }
 
 fn cmd_remove(package: &str) {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = package_root_or_exit();
     let manifest_path = cwd.join("hew.toml");
-    if !manifest_path.exists() {
-        eprintln!("hew remove: no hew.toml found in current directory");
-        std::process::exit(1);
-    }
 
     match manifest::remove_dependency(&manifest_path, package) {
         Ok(true) => {
@@ -2576,12 +3051,13 @@ fn cmd_remove(package: &str) {
             println!("Removed {package} from hew.toml");
         }
         Ok(false) => {
-            eprintln!("hew remove: `{package}` is not a dependency");
-            std::process::exit(1);
+            failure::exit(
+                Kind::PackageNotFound,
+                format!("`{package}` is not a dependency"),
+            );
         }
         Err(e) => {
-            eprintln!("hew remove: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::Manifest, e);
         }
     }
 }
@@ -2632,43 +3108,49 @@ fn collect_manifest_issues(
     issues
 }
 
-fn cmd_outdated(registry: &registry::Registry) {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let manifest_path = cwd.join("hew.toml");
-    if !manifest_path.exists() {
-        eprintln!("hew pkg outdated: no hew.toml found in current directory");
-        std::process::exit(1);
+fn cmd_outdated(registry: &registry::Registry, format: FormatArgs) {
+    let m = manifest_or_exit(&package_root_or_exit().join("hew.toml"));
+    let packages = registry.list_packages();
+    let rows: Vec<_> = m
+        .dependencies
+        .iter()
+        .map(|(name, spec)| {
+            let current = spec.version_req();
+            let latest = find_latest_version(&packages, name);
+            let outdated = latest.as_deref() != Some(current);
+            (name, current, latest, outdated)
+        })
+        .collect();
+    if format.is_json() {
+        let dependencies: Vec<_> = rows
+            .iter()
+            .map(|(name, current, latest, outdated)| {
+                json!({
+                    "name": name,
+                    "requirement": current,
+                    "latest": latest,
+                    "outdated": outdated,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            json!({"schema": "hew.outdated/1", "dependencies": dependencies})
+        );
+        return;
     }
-    let m = match manifest::parse_manifest(&manifest_path) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("hew pkg outdated: {e}");
-            std::process::exit(1);
-        }
-    };
-
-    if m.dependencies.is_empty() {
+    if rows.is_empty() {
         println!("No dependencies.");
         return;
     }
-
-    let packages = registry.list_packages();
-
     println!(
         "{:<30} {:<15} {:<15} Status",
         "Package", "Current", "Latest"
     );
     println!("{}", "\u{2500}".repeat(75));
-
-    for (name, spec) in &m.dependencies {
-        let current = spec.version_req();
-        let latest =
-            find_latest_version(&packages, name).unwrap_or_else(|| "(not found)".to_string());
-        let status = if latest == current {
-            "up-to-date"
-        } else {
-            "outdated"
-        };
+    for (name, current, latest, outdated) in rows {
+        let latest = latest.as_deref().unwrap_or("(not found)");
+        let status = if outdated { "outdated" } else { "up-to-date" };
         println!("{name:<30} {current:<15} {latest:<15} {status}");
     }
 }
@@ -2678,8 +3160,7 @@ fn cmd_login() {
     let device = match api_client.login_device() {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("hew pkg login: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::from(&e), e);
         }
     };
 
@@ -2696,8 +3177,7 @@ fn cmd_login() {
     loop {
         std::thread::sleep(interval);
         if std::time::Instant::now() > deadline {
-            eprintln!("hew pkg login: authorization timed out");
-            std::process::exit(1);
+            failure::exit(Kind::Registry, "authorization timed out");
         }
 
         match api_client.login_token(&device.device_code) {
@@ -2711,24 +3191,21 @@ fn cmd_login() {
                             github_user: resp.github_user.clone(),
                         },
                     ) {
-                        eprintln!("hew pkg login: {e}");
-                        std::process::exit(1);
+                        failure::exit(Kind::File, e);
                     }
                     let user = resp.github_user.as_deref().unwrap_or("unknown");
                     println!("Logged in as {user}");
                     return;
                 }
                 if resp.error.as_deref() != Some("authorization_pending") {
-                    eprintln!(
-                        "hew pkg login: {}",
-                        resp.error.unwrap_or_else(|| "unknown error".to_string())
+                    failure::exit(
+                        Kind::Registry,
+                        resp.error.unwrap_or_else(|| "unknown error".to_string()),
                     );
-                    std::process::exit(1);
                 }
             }
             Err(e) => {
-                eprintln!("hew pkg login: {e}");
-                std::process::exit(1);
+                failure::exit(Kind::Command, e);
             }
         }
     }
@@ -2738,8 +3215,7 @@ fn cmd_logout() {
     let cred_path = credentials::credentials_path();
     if cred_path.exists() {
         if let Err(e) = std::fs::remove_file(&cred_path) {
-            eprintln!("hew pkg logout: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::File, e);
         }
         println!("Logged out.");
     } else {
@@ -2752,19 +3228,13 @@ fn cmd_key_generate() {
     let secret_path = key_dir.join("id_ed25519");
 
     if secret_path.exists() {
-        eprintln!(
-            "hew pkg key generate: key already exists at {}",
-            secret_path.display()
-        );
-        eprintln!("Run `hew pkg key register` to register it with the registry,");
-        eprintln!("or remove it first if you want to regenerate.");
-        std::process::exit(1);
+        Failure::new(Kind::Command, format!("key already exists at {}",
+            secret_path.display())).help("run `hew pkg key register` to register it with the registry, or remove it first to generate another").exit();
     }
 
     let keypair = signing::KeyPair::generate();
     if let Err(e) = signing::save_keypair(&key_dir, &keypair) {
-        eprintln!("hew pkg key generate: {e}");
-        std::process::exit(1);
+        failure::exit(Kind::File, e);
     }
 
     println!("Generated Ed25519 signing key:");
@@ -2820,8 +3290,7 @@ fn cmd_key_register(registry_name: Option<&str>) {
     let keypair = match signing::load_keypair(&key_dir) {
         Ok(kp) => kp,
         Err(e) => {
-            eprintln!("hew pkg key register: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::File, e);
         }
     };
 
@@ -2829,24 +3298,17 @@ fn cmd_key_register(registry_name: Option<&str>) {
         resolve_named_registry_or_exit(name);
     }
     let cred_path = credentials::credentials_path();
-    let token = resolve_registry_token(&cred_path, registry_name).unwrap_or_else(|err| {
-        match err {
-            credentials::CredentialError::NotLoggedIn => {
-                eprintln!("hew pkg key register: not logged in");
-                eprintln!("Run `hew pkg login` first.");
-            }
-            credentials::CredentialError::Parse(_) | credentials::CredentialError::Io(_) => {
-                eprintln!("hew pkg key register: {err}");
-            }
+    let token = resolve_registry_token(&cred_path, registry_name).unwrap_or_else(|err| match err {
+        credentials::CredentialError::NotLoggedIn => not_logged_in(),
+        credentials::CredentialError::Parse(_) | credentials::CredentialError::Io(_) => {
+            failure::exit(Kind::File, err)
         }
-        std::process::exit(1);
     });
 
     match register_signing_key(registry_name, token, &keypair.public_key_base64()) {
         Ok(fp) => println!("Key registered with registry (fingerprint: {fp})"),
         Err(e) => {
-            eprintln!("hew pkg key register: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::from(&e), e);
         }
     }
 }
@@ -2869,8 +3331,7 @@ fn cmd_key_list() {
             println!("  Public key:  {}", kp.public_key_base64());
         }
         Err(e) => {
-            eprintln!("hew pkg key list: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::File, e);
         }
     }
 }
@@ -2885,8 +3346,7 @@ fn cmd_registry_key() {
             println!("  Public key: {}", key.public_key);
         }
         Err(e) => {
-            eprintln!("hew pkg key registry: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::from(&e), e);
         }
     }
 }
@@ -2903,8 +3363,7 @@ fn cmd_key_info(fingerprint: &str) {
             println!("  GitHub ID:    {}", key.github_id);
         }
         Err(e) => {
-            eprintln!("hew pkg key info: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::from(&e), e);
         }
     }
 }
@@ -2918,8 +3377,7 @@ fn cmd_namespace_info(prefix: &str) {
             println!("  Source: {}", info.source);
         }
         Err(e) => {
-            eprintln!("hew pkg namespace info: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::from(&e), e);
         }
     }
 }
@@ -2927,40 +3385,26 @@ fn cmd_namespace_info(prefix: &str) {
 fn cmd_namespace_register(prefix: &str) {
     let cred_path = credentials::credentials_path();
     let Ok(token) = credentials::get_token(&cred_path) else {
-        eprintln!("hew pkg namespace register: not logged in");
-        eprintln!("Run `hew pkg login` first.");
-        std::process::exit(1);
+        not_logged_in();
     };
 
     let api_client = client::RegistryClient::new().with_token(token);
     match api_client.register_namespace(prefix) {
         Ok(()) => println!("Registered namespace `{prefix}`"),
         Err(e) => {
-            eprintln!("hew pkg namespace register: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::from(&e), e);
         }
     }
 }
 
 fn cmd_yank(version: &str, reason: Option<&str>, undo: bool) {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = package_root_or_exit();
     let manifest_path = cwd.join("hew.toml");
-    if !manifest_path.exists() {
-        eprintln!("hew pkg yank: no hew.toml found in current directory");
-        std::process::exit(1);
-    }
-    let m = match manifest::parse_manifest(&manifest_path) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("hew pkg yank: {e}");
-            std::process::exit(1);
-        }
-    };
+    let m = manifest_or_exit(&manifest_path);
 
     let cred_path = credentials::credentials_path();
     let Ok(token) = credentials::get_token(&cred_path) else {
-        eprintln!("hew pkg yank: not logged in");
-        std::process::exit(1);
+        not_logged_in();
     };
 
     let yanked = !undo;
@@ -2974,8 +3418,7 @@ fn cmd_yank(version: &str, reason: Option<&str>, undo: bool) {
             }
         }
         Err(e) => {
-            eprintln!("hew pkg yank: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::from(&e), e);
         }
     }
 }
@@ -2989,25 +3432,14 @@ fn cmd_deprecate(
     let name = if let Some(pkg) = package {
         pkg.to_string()
     } else {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let manifest_path = cwd.join("hew.toml");
-        if !manifest_path.exists() {
-            eprintln!("hew pkg deprecate: no hew.toml found and no package specified");
-            std::process::exit(1);
-        }
-        match manifest::parse_manifest(&manifest_path) {
-            Ok(m) => m.package.name,
-            Err(e) => {
-                eprintln!("hew pkg deprecate: {e}");
-                std::process::exit(1);
-            }
-        }
+        manifest_or_exit(&package_root_or_exit().join("hew.toml"))
+            .package
+            .name
     };
 
     let cred_path = credentials::credentials_path();
     let Ok(token) = credentials::get_token(&cred_path) else {
-        eprintln!("hew pkg deprecate: not logged in");
-        std::process::exit(1);
+        not_logged_in();
     };
 
     let api_client = client::RegistryClient::new().with_token(token);
@@ -3016,8 +3448,7 @@ fn cmd_deprecate(
         match api_client.set_deprecation(&name, false, None, None) {
             Ok(()) => println!("Undid deprecation of {name}"),
             Err(e) => {
-                eprintln!("hew pkg deprecate: {e}");
-                std::process::exit(1);
+                failure::exit(Kind::from(&e), e);
             }
         }
     } else {
@@ -3030,8 +3461,7 @@ fn cmd_deprecate(
                 println!();
             }
             Err(e) => {
-                eprintln!("hew pkg deprecate: {e}");
-                std::process::exit(1);
+                failure::exit(Kind::from(&e), e);
             }
         }
     }
@@ -3050,16 +3480,12 @@ fn cmd_index_sync() {
             .status();
         match status {
             Ok(s) if s.success() => eprintln!("Index updated."),
-            Ok(s) => {
-                eprintln!(
-                    "hew pkg index sync: git pull failed (exit {})",
-                    s.code().unwrap_or(-1)
-                );
-                std::process::exit(1);
-            }
+            Ok(s) => failure::exit(
+                Kind::Registry,
+                format!("git pull failed (exit {})", s.code().unwrap_or(-1)),
+            ),
             Err(e) => {
-                eprintln!("hew pkg index sync: {e}");
-                std::process::exit(1);
+                failure::exit(Kind::Registry, e);
             }
         }
     } else {
@@ -3077,32 +3503,27 @@ fn cmd_index_sync() {
             .status();
         match status {
             Ok(s) if s.success() => eprintln!("Index cloned to {}", index_dir.display()),
-            Ok(s) => {
-                eprintln!(
-                    "hew pkg index sync: git clone failed (exit {})",
-                    s.code().unwrap_or(-1)
-                );
-                std::process::exit(1);
-            }
+            Ok(s) => failure::exit(
+                Kind::Registry,
+                format!("git clone failed (exit {})", s.code().unwrap_or(-1)),
+            ),
             Err(e) => {
-                eprintln!("hew pkg index sync: {e}");
-                std::process::exit(1);
+                failure::exit(Kind::Registry, e);
             }
         }
     }
 
     if let Err(e) = index::validate_index_root(&index_dir) {
-        eprintln!("hew pkg index sync: {e}");
-        std::process::exit(1);
+        failure::exit(Kind::Registry, e);
     }
 }
 
 fn cmd_index_resolve(package: &str, version_req: &str) {
     let index_dir = config::local_index_path();
     if !index_dir.exists() {
-        eprintln!("hew pkg index resolve: local index not found");
-        eprintln!("Run `hew pkg index sync` first.");
-        std::process::exit(1);
+        Failure::new(Kind::File, "local index not found")
+            .help("run `hew pkg index sync` first")
+            .exit();
     }
 
     match index::resolve_from_index(&index_dir, package, version_req) {
@@ -3117,12 +3538,13 @@ fn cmd_index_resolve(package: &str, version_req: &str) {
             }
         }
         Ok(None) => {
-            eprintln!("No version of {package} matches {version_req}");
-            std::process::exit(1);
+            failure::exit(
+                Kind::PackageNotFound,
+                format!("No version of {package} matches {version_req}"),
+            );
         }
         Err(e) => {
-            eprintln!("hew pkg index resolve: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::Command, e);
         }
     }
 }
@@ -3130,9 +3552,9 @@ fn cmd_index_resolve(package: &str, version_req: &str) {
 fn cmd_index_list(package: &str) {
     let index_dir = config::local_index_path();
     if !index_dir.exists() {
-        eprintln!("hew pkg index list: local index not found");
-        eprintln!("Run `hew pkg index sync` first.");
-        std::process::exit(1);
+        Failure::new(Kind::File, "local index not found")
+            .help("run `hew pkg index sync` first")
+            .exit();
     }
 
     let deprecation_path = index_dir.join(index::deprecation_path(package));
@@ -3153,8 +3575,10 @@ fn cmd_index_list(package: &str) {
 
     match index::read_index_entries(&index_dir, package) {
         Ok(entries) if entries.is_empty() => {
-            eprintln!("No entries found for {package}");
-            std::process::exit(1);
+            failure::exit(
+                Kind::PackageNotFound,
+                format!("No entries found for {package}"),
+            );
         }
         Ok(entries) => {
             println!("{package} — {} version(s):", entries.len());
@@ -3170,8 +3594,7 @@ fn cmd_index_list(package: &str) {
             }
         }
         Err(e) => {
-            eprintln!("hew pkg index list: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::Command, e);
         }
     }
 }

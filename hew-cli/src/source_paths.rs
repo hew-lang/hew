@@ -1,16 +1,10 @@
 use std::path::{Path, PathBuf};
 
-pub(crate) fn build_policy(
-    input: Option<&Path>,
-    project_dir: Option<&Path>,
-    enabled: bool,
-) -> hew_compile::SourcePathPolicy {
+pub(crate) fn build_policy(input: Option<&Path>, enabled: bool) -> hew_compile::SourcePathPolicy {
     let mut policy = hew_compile::SourcePathPolicy::default();
     if enabled {
         let input = input.unwrap_or_else(|| Path::new("."));
-        let root = if let Some(root) = project_dir {
-            root.to_path_buf()
-        } else if input.is_dir() {
+        let root = if input.is_dir() {
             let dir = input.canonicalize().unwrap_or_else(|_| input.to_path_buf());
             crate::native_link::PackageOwners::default()
                 .owner(&dir)

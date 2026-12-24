@@ -3,6 +3,10 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use hew_pkg::cli::DependencyPolicy;
+
+use crate::failure::{self, Kind};
+use crate::members::MemberArgs;
 
 const EVAL_AFTER_HELP: &str = "\
 `hew eval` is a lightweight, one-shot evaluator: it runs a single expression, a
@@ -40,6 +44,10 @@ REPL commands:
     propagate_version = true
 )]
 pub struct Cli {
+    /// Run as if started in DIR: input paths, output paths and the enclosing
+    /// package are all found from there.
+    #[arg(short = 'C', global = true, value_name = "DIR")]
+    pub directory: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -66,7 +74,9 @@ pub enum Command {
     Generate(GenerateArgs),
     /// Generate documentation.
     Doc(DocArgs),
-    /// Explain an error code, such as `hew explain E_OWN_USE_AFTER_MOVE`.
+    /// Ask what a name is, where it is declared and who uses it.
+    Query(crate::query::QueryArgs),
+    /// Explain an error code, lint, keyword or standard library name.
     ///
     /// Every coded error (`error[E_...]`) has a reference page describing
     /// its cause and fixes. Without a code, list every code. The same pages
@@ -96,6 +106,18 @@ pub enum Command {
     /// sits inside a repository. Use `hew init` to scaffold the current
     /// directory in place without touching git.
     New(NewArgs),
+    /// Remove what Hew built for a package or workspace.
+    ///
+    /// Removes the build outputs in `target/` and the caches in `.hew/`. Files
+    /// that Cargo or you put beside them stay, and so do the installed
+    /// packages unless `--deps` is given.
+    Clean(crate::clean::CleanArgs),
+    /// Check that this machine can build, run and debug Hew programs.
+    ///
+    /// Looks for the standard library, the linker, the runtime library, the
+    /// optional WebAssembly tools and debugger, `HEW_HOME`, the registry and
+    /// the state of the enclosing package. Exits 5 when building cannot work.
+    Doctor(crate::doctor::DoctorArgs),
     /// Compiler-internal tools.
     #[command(hide = true)]
     Tool(ToolCommand),
@@ -194,29 +216,7 @@ pub struct VersionArgs {
 // Output format
 // ---------------------------------------------------------------------------
 
-/// The `--format` of every command whose output is text or JSON. The
-/// `HEW_FORMAT` environment variable sets it for a whole session; the flag
-/// wins over the variable.
-///
-/// For diagnostics, `text` is the human-readable rendering with source
-/// context and `^^^` underlines, and `json` is a JSON array on stdout with
-/// one object per diagnostic: a stable `code`, `severity`, `file`, `span`,
-/// `message`, `notes` and machine-checked `fixes`, mirroring the LSP
-/// diagnostic so tools can apply fixes without parsing prose.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub enum OutputFormat {
-    /// Human-readable text (default).
-    #[default]
-    Text,
-    /// One JSON document on stdout.
-    Json,
-}
-
-impl OutputFormat {
-    pub fn is_json(self) -> bool {
-        self == Self::Json
-    }
-}
+pub use hew_pkg::format::OutputFormat;
 
 // ---------------------------------------------------------------------------
 // Lint level flags
@@ -307,11 +307,11 @@ fn resolve_lint_levels(
 // Shared build options
 // ---------------------------------------------------------------------------
 
-/// An explicit source input supplied at its compiler-visible path.
+/// A `--source-overlay VIRTUAL=FILE`, read when the command compiles.
 #[derive(Debug, Clone)]
 pub struct SourceOverlay {
     path: PathBuf,
-    source: String,
+    input: PathBuf,
 }
 
 fn parse_source_overlay(value: &str) -> Result<SourceOverlay, String> {
@@ -319,12 +319,28 @@ fn parse_source_overlay(value: &str) -> Result<SourceOverlay, String> {
     if path.is_empty() || input.is_empty() {
         return Err("source overlay requires both VIRTUAL and FILE".into());
     }
-    let path = std::env::current_dir()
-        .map_err(|error| error.to_string())?
-        .join(path);
-    let source = std::fs::read_to_string(input)
-        .map_err(|error| format!("cannot read source overlay {input}: {error}"))?;
-    Ok(SourceOverlay { path, source })
+    Ok(SourceOverlay {
+        path: path.into(),
+        input: input.into(),
+    })
+}
+
+impl SourceOverlay {
+    /// The compiler-visible path and the source it holds.
+    fn load(&self) -> (PathBuf, String) {
+        let path = std::path::absolute(&self.path)
+            .unwrap_or_else(|error| failure::exit(Kind::File, error));
+        let source = std::fs::read_to_string(&self.input).unwrap_or_else(|error| {
+            failure::exit(
+                Kind::Usage,
+                format!(
+                    "cannot read source overlay {}: {error}",
+                    self.input.display()
+                ),
+            )
+        });
+        (path, source)
+    }
 }
 
 /// Native carriers selected for a process image.
@@ -353,7 +369,7 @@ impl std::str::FromStr for NodeSupport {
 impl NodeSupport {
     pub fn validate(self, target: &crate::target::TargetSpec) -> Result<(), String> {
         if target.is_wasm() && !matches!(self, Self::Auto | Self::Explicit(0)) {
-            return Err("Error: wasm targets support only --transports=auto or none".into());
+            return Err("wasm targets support only --transports=auto or none".into());
         }
         Ok(())
     }
@@ -415,12 +431,12 @@ pub struct CommonBuildArgs {
     /// Skip type-checking phase.
     #[arg(long)]
     pub no_typecheck: bool,
-    /// Override package search directory (default: .hew/packages/).
+    /// Override package search directory (default: .hew/packages/). With it,
+    /// missing dependencies are not installed.
     #[arg(long, value_name = "DIR")]
     pub pkg_path: Option<PathBuf>,
-    /// Override project directory for manifest and package resolution.
-    #[arg(long, value_name = "DIR")]
-    pub project_dir: Option<PathBuf>,
+    #[command(flatten)]
+    pub dependencies: DependencyPolicy,
     /// Supply generated source at a virtual path without changing project files.
     #[arg(long, value_name = "VIRTUAL=FILE", value_parser = parse_source_overlay)]
     pub source_overlay: Vec<SourceOverlay>,
@@ -438,6 +454,12 @@ pub struct CommonBuildArgs {
 }
 
 impl CommonBuildArgs {
+    /// How a build with these flags obtains missing dependencies: `None`
+    /// when `--pkg-path` names where the packages are.
+    pub fn dependency_policy(&self) -> Option<DependencyPolicy> {
+        self.pkg_path.is_none().then_some(self.dependencies)
+    }
+
     /// Build a base [`crate::compile::CompileOptions`] from the common flags.
     ///
     /// Per-command fields such as `target` are left at their defaults; callers
@@ -450,14 +472,14 @@ impl CommonBuildArgs {
         crate::diagnostic::set_error_limit(self.error_limit);
         let mut documents = hew_compile::SourceSet::new();
         for overlay in &self.source_overlay {
-            documents.insert(overlay.path.clone(), overlay.source.clone());
+            let (path, source) = overlay.load();
+            documents.insert(path, source);
         }
         crate::compile::CompileOptions {
             documents,
             no_typecheck: self.no_typecheck,
             werror: self.werror,
             pkg_path: self.pkg_path.clone(),
-            project_dir: self.project_dir.clone(),
             lint_levels: resolve_lint_levels(&self.allow, &self.warn, &self.deny),
             ..Default::default()
         }
@@ -518,6 +540,9 @@ pub struct RunArgs {
     /// Seed for a random deterministic schedule (hex `0x..` or decimal).
     #[arg(long, value_name = "N", value_parser = parse_seed, requires = "deterministic")]
     pub seed: Option<u64>,
+    /// Run this member of the enclosing workspace, by package name.
+    #[arg(long, short = 'p', value_name = "NAME", conflicts_with = "input")]
+    pub package: Option<String>,
     #[command(flatten)]
     pub common: CommonBuildArgs,
     /// Surface diagnostic-only stack-allocation hints from the type checker.
@@ -632,7 +657,7 @@ impl DebugArgs {
 // Check
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "clap maps these independent command-line switches directly"
@@ -650,12 +675,8 @@ pub struct CheckArgs {
     /// Input .hew file, or a package directory. Omit it to check the package
     /// enclosing the current directory.
     pub input: Option<PathBuf>,
-    /// Explain ownership at actor mailbox and typed codec boundaries.
-    ///
-    /// Reads the verified ownership operations and copy recipes used by the
-    /// compiler: bit copies, retains, structural copies and ownership transfers.
-    /// Sealed requests and stream-producer tuples appear as complete payloads.
-    #[arg(long)]
+    /// Set by `hew query cow`: report ownership at sends and codec calls.
+    #[arg(skip)]
     pub explain_cow: bool,
     /// Show verified per-line waits, copies and closes chosen by the compiler.
     #[arg(long = "show-costs")]
@@ -663,6 +684,8 @@ pub struct CheckArgs {
     /// Target triple.
     #[arg(long, value_name = "TRIPLE")]
     pub target: Option<String>,
+    #[command(flatten)]
+    pub members: MemberArgs,
     #[command(flatten)]
     pub common: CommonBuildArgs,
     /// Surface diagnostic-only stack-allocation hints from the type checker.
@@ -677,7 +700,7 @@ pub struct CheckArgs {
     pub format: OutputFormat,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct FixArgs {
     /// Input .hew file, or a package directory. Omit it to fix the package
     /// enclosing the current directory.
@@ -688,6 +711,8 @@ pub struct FixArgs {
     /// Target triple.
     #[arg(long, value_name = "TRIPLE")]
     pub target: Option<String>,
+    #[command(flatten)]
+    pub members: MemberArgs,
     #[command(flatten)]
     pub common: CommonBuildArgs,
     /// Diagnostic output format: `text` (default) or `json`.
@@ -706,6 +731,7 @@ impl FixArgs {
             explain_cow: false,
             show_costs: false,
             target: self.target.clone(),
+            members: self.members.clone(),
             common: self.common.clone(),
             show_stack_hints: false,
             format: self.format,
@@ -726,7 +752,7 @@ impl CheckArgs {
 // Build
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "clap maps these independent command-line switches directly"
@@ -830,6 +856,8 @@ pub struct BuildArgs {
     #[arg(long = "emit-deps", value_name = "FILE", conflicts_with_all = ["export_c", "export_c_async"])]
     pub emit_deps: Option<PathBuf>,
     #[command(flatten)]
+    pub members: MemberArgs,
+    #[command(flatten)]
     pub common: CommonBuildArgs,
     /// Diagnostic output format: `text` (default) or `json`.
     #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
@@ -837,6 +865,24 @@ pub struct BuildArgs {
 }
 
 impl BuildArgs {
+    /// The `hew check` run that stands in for building a library member,
+    /// which has no program to link.
+    pub fn to_check_args(&self) -> CheckArgs {
+        CheckArgs {
+            fix: false,
+            dry_run: false,
+            watch: false,
+            input: self.input.clone(),
+            explain_cow: false,
+            show_costs: false,
+            target: self.target.clone(),
+            members: MemberArgs::default(),
+            common: self.common.clone(),
+            show_stack_hints: false,
+            format: self.format,
+        }
+    }
+
     pub fn to_compile_options(&self) -> crate::compile::CompileOptions {
         crate::compile::CompileOptions {
             target: self.target.clone(),
@@ -862,11 +908,7 @@ impl BuildArgs {
     /// a release build lay out the same read-only data.
     pub fn source_path_policy(&self) -> hew_compile::SourcePathPolicy {
         let policy = |trim| {
-            let mut policy = crate::source_paths::build_policy(
-                self.input.as_deref(),
-                self.common.project_dir.as_deref(),
-                trim,
-            );
+            let mut policy = crate::source_paths::build_policy(self.input.as_deref(), trim);
             for remap in &self.remap_path_prefix {
                 policy.insert(&remap.from, &remap.to);
             }
@@ -910,10 +952,14 @@ pub enum DocFormat {
 
 #[derive(Debug, Args)]
 pub struct ExplainArgs {
-    /// The error code, as printed in `error[E_CODE]`; case and the `E_`
-    /// prefix are optional.
-    pub code: Option<String>,
-    /// `json` prints the page, or the list of codes, as one JSON document.
+    /// An error code, lint, keyword or standard library name, such as
+    /// `E_OWN_USE_AFTER_MOVE`, `dead_code`, `select`, `Vec.push` or
+    /// `std.encoding.json`. Omit it to list the topics.
+    pub topic: Option<String>,
+    /// List the topics that mention every word of TEXT.
+    #[arg(long, value_name = "TEXT", conflicts_with = "topic")]
+    pub search: Option<String>,
+    /// `json` prints the page, or the list, as one JSON document.
     #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
     pub format: OutputFormat,
 }
@@ -1006,6 +1052,8 @@ pub enum BenchFormat {
 
 #[derive(Debug, Args)]
 pub struct BenchArgs {
+    #[command(flatten)]
+    pub dependencies: DependencyPolicy,
     /// Files, directories or `path::function` selectors.
     pub paths: Vec<PathBuf>,
     /// Save the measured baseline under this name.
@@ -1037,6 +1085,10 @@ pub enum TestColour {
     reason = "clap maps these independent command-line switches directly"
 )]
 pub struct TestArgs {
+    #[command(flatten)]
+    pub dependencies: DependencyPolicy,
+    #[command(flatten)]
+    pub members: MemberArgs,
     /// Number of generated cases for each property test.
     #[arg(long, default_value = "100")]
     pub cases: std::num::NonZeroU32,
@@ -1370,6 +1422,8 @@ pub struct ExpandArgs {
 
 #[derive(Debug, Args)]
 pub struct GenerateArgs {
+    #[command(flatten)]
+    pub dependencies: DependencyPolicy,
     /// Package directory (defaults to the enclosing package).
     pub input: Option<PathBuf>,
     /// Regenerate in scratch space and refuse changed output.
@@ -1391,6 +1445,12 @@ pub struct AgentCommand {
 pub enum AgentSubcommand {
     /// Print the command tree, or one command's subtree, as JSON.
     Schema(AgentSchemaArgs),
+    /// Print this project's packages, dependencies and source files as JSON.
+    Context,
+    /// Serve the commands as Model Context Protocol tools over stdin/stdout.
+    Mcp,
+    /// Add or refresh the Hew section of the project's AGENTS.md.
+    Init(crate::agent::InitArgs),
 }
 
 #[derive(Debug, Args)]

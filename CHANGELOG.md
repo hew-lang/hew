@@ -24,6 +24,27 @@
   prints the same command tree as JSON, or one command's subtree with
   `hew agent schema wire check`. Both are generated from the parser, so they
   list exactly what `hew` accepts.
+- `hew build`, `hew check`, `hew run` and `hew test` install missing
+  dependencies before they compile. `--locked` refuses to change `hew.lock`
+  and `--offline` refuses to use the network.
+- `hew explain` explains lints, keywords and the shipped standard library as
+  well as error codes, as in `hew explain select` and
+  `hew explain Vec.push`. `hew explain --search TEXT` searches all of them.
+- `hew query` answers an editor's questions from the shell: `hover`, `def`,
+  `refs` and `calls` at `FILE:LINE:COLUMN`, `symbols` for a file or a name,
+  and `cow` for ownership at actor sends and codec calls.
+- `hew agent context` prints the project's packages, dependencies and source
+  files as JSON. `hew agent mcp` serves the commands as Model Context
+  Protocol tools. `hew agent init` adds a Hew section to AGENTS.md. `hew agent
+  schema` also says what each command writes, contacts and runs.
+- `hew clean` removes build output, and `hew doctor` checks that the machine
+  can build, run and debug Hew programs.
+- `hew -C DIR` runs a command in another directory. `check`, `fix`, `build`
+  and `test` take `-p/--package` and `--workspace`, and `run` takes `-p`.
+- Every failure that is not a diagnostic has a code, such as
+  `error[E_NO_MANIFEST]`, that `hew explain` covers. With `--format json` it
+  is one `hew.error/1` object. `hew tree` and `hew pkg list`, `search`, `info`
+  and `outdated` take `--format json`.
 - `HEW_FORMAT=json` makes every command whose output is text or JSON print
   JSON, without passing `--format json` to each one. `hew explain` takes
   `--format json` for a page or for the list of codes.
@@ -120,6 +141,13 @@
 
 ### Changed (breaking)
 
+- `hew build`, `hew check`, `hew run` and `hew test` install missing
+  dependencies. Pass `--locked` or `--offline` to forbid it.
+- `hew` exits with 5 when the machine, network or credentials are at fault,
+  and with 2 for every command-line mistake. Failures read
+  `error[CODE]: message` instead of `Error: message`.
+- `hew query cow` replaces `hew check --explain-cow`, and `hew -C DIR`
+  replaces `--project-dir`.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

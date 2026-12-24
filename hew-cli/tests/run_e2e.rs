@@ -42,7 +42,7 @@ fn timeout_zero_is_rejected() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Error: --timeout must be at least 1 second"));
+    assert!(stderr.contains("error[E_USAGE]: --timeout must be at least 1 second"));
 }
 
 #[cfg(unix)]
@@ -95,7 +95,7 @@ fn run_timeout_exit_code_is_non_zero() {
 
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Error: program timed out after 1s"));
+    assert!(stderr.contains("error[E_COMMAND_FAILED]: program timed out after 1s"));
 }
 
 /// A timed-out program is asked what holds it open before it is killed; its
@@ -127,7 +127,7 @@ fn run_timeout_reports_what_held_the_program_open() {
     let lines: Vec<&str> = stderr.lines().collect();
     let error = lines
         .iter()
-        .position(|line| *line == "Error: program timed out after 1s")
+        .position(|line| *line == "error[E_COMMAND_FAILED]: program timed out after 1s")
         .unwrap_or_else(|| panic!("missing timeout line: {stderr}"));
     assert!(
         lines[..error]

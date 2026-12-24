@@ -29,15 +29,19 @@
 
 mod agent;
 mod args;
+mod clean;
 mod compile;
 mod cost;
 mod depfile;
 mod diagnostic;
 mod diagnostic_json;
 mod doc;
+mod doctor;
 mod error_pages;
 mod eval;
+mod explain;
 mod explain_cow;
+mod failure;
 mod fixes;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
@@ -49,6 +53,7 @@ mod inspection;
 mod link;
 mod live;
 mod machine;
+mod members;
 mod native_link;
 mod node;
 mod observe;
@@ -56,6 +61,7 @@ mod package;
 mod platform;
 mod playground;
 mod process;
+mod query;
 mod router;
 mod run_temp;
 mod side_module;
@@ -72,10 +78,12 @@ mod wasmtime;
 mod watch;
 mod wire;
 
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use args::Cli;
+use failure::{Failure, Kind};
 use hew_codegen_rs::physical::ExecutableOptions;
 use hew_types::error::DiagChannel;
 
@@ -191,6 +199,9 @@ pub fn main() {
 
 fn hew_main() {
     let cli = router::parse_cli_or_exit();
+    if let Some(directory) = cli.directory.as_deref() {
+        router::enter_directory(directory);
+    }
     let mut dispatcher = router::MainCommandDispatcher;
     router::dispatch_command(cli.command.as_ref(), &mut dispatcher);
 }
@@ -319,24 +330,21 @@ fn lower_file_to_semantics(
     if let Some(path) = &options.coverage_map {
         let coverage = output.instrument_coverage(&state.typecheck_result.sources);
         let bytes = serde_json::to_vec(&coverage).map_err(|error| {
-            diagnostic::emit_plain_diagnostic_line(&format!(
-                "Error: cannot encode coverage: {error}"
-            ));
-            DiagChannel::User
+            failure::report_channel(&Failure::new(
+                Kind::Command,
+                format!("cannot encode coverage: {error}"),
+            ))
         })?;
         std::fs::write(path, bytes).map_err(|error| {
-            diagnostic::emit_plain_diagnostic_line(&format!(
-                "Error: cannot write coverage: {error}"
-            ));
-            DiagChannel::User
+            failure::report_channel(&Failure::new(
+                Kind::File,
+                format!("cannot write coverage: {error}"),
+            ))
         })?;
     }
     let inputs =
         native_link::ProgramInputs::collect(&state.program, input_path, &fopts.std_roots())
-            .map_err(|error| {
-                diagnostic::emit_plain_diagnostic_line(&format!("Error: {error}"));
-                DiagChannel::User
-            })?;
+            .map_err(|error| failure::report_native(&error))?;
     source_paths::register_packages(inputs.packages.iter().map(|package| package.root.as_path()));
     Ok((output, inputs, state.typecheck_result.sources))
 }
@@ -347,10 +355,8 @@ fn lower_file_to_sir(
     requested_target: Option<&str>,
     options: &compile::CompileOptions,
 ) -> Result<hew_sir::LoweredModule, DiagChannel> {
-    let target = target::TargetSpec::from_requested(requested_target).map_err(|error| {
-        diagnostic::emit_plain_diagnostic_line(&format!("Error: {error}"));
-        DiagChannel::User
-    })?;
+    let target = target::TargetSpec::from_requested(requested_target)
+        .map_err(|error| failure::report_channel(&Failure::new(Kind::Usage, error)))?;
     Ok(lower_file_to_semantics(input_path, &target, options)?
         .0
         .into_semantics())
@@ -721,16 +727,16 @@ fn link_native_object_with_hew_lib_and_extra(
     extra_libs: &[String],
 ) -> Result<(), DiagChannel> {
     let target = target::TargetSpec::from_requested(None).map_err(|e| {
-        eprintln!("Error: cannot determine host target: {e}");
-        DiagChannel::User
+        failure::report_channel(&Failure::new(
+            Kind::Toolchain,
+            format!("cannot determine host target: {e}"),
+        ))
     })?;
     let obj_str = obj.to_str().ok_or_else(|| {
-        eprintln!("Error: object path is not valid UTF-8");
-        DiagChannel::User
+        failure::report_channel(&Failure::new(Kind::File, "object path is not valid UTF-8"))
     })?;
     let bin_str = bin_path.to_str().ok_or_else(|| {
-        eprintln!("Error: output path is not valid UTF-8");
-        DiagChannel::User
+        failure::report_channel(&Failure::new(Kind::File, "output path is not valid UTF-8"))
     })?;
     crate::link::link_executable_with_hew_lib(
         obj_str,
@@ -741,10 +747,7 @@ fn link_native_object_with_hew_lib_and_extra(
         hew_lib,
         &crate::link::LinkOptions::default(),
     )
-    .map_err(|e| {
-        crate::diagnostic::emit_plain_diagnostic_line(&e);
-        DiagChannel::User
-    })
+    .map_err(|e| failure::report_channel(&e))
 }
 
 pub(crate) fn compile_native_binary(
@@ -761,11 +764,8 @@ fn compile_native_binary_with_paths(
     options: &compile::CompileOptions,
     paths: Option<&NativeBuildPaths>,
 ) -> Result<Vec<Vec<hew_codec::property::Shape>>, DiagChannel> {
-    let target =
-        target::TargetSpec::from_requested(options.target.as_deref()).map_err(|error| {
-            eprintln!("Error: {error}");
-            DiagChannel::User
-        })?;
+    let target = target::TargetSpec::from_requested(options.target.as_deref())
+        .map_err(|error| failure::report_channel(&Failure::new(Kind::Usage, error)))?;
     let (pipeline, inputs, sources) = lower_file_to_physical_for_target(input, &target, options)?;
     let opt_level = options.opt_level.unwrap_or(hew_codegen_rs::OptLevel::O0);
     let native = link_program_native(&inputs, &target, false, opt_level)?;
@@ -812,24 +812,15 @@ fn link_program_native(
     debug: bool,
     opt_level: hew_codegen_rs::OptLevel,
 ) -> Result<native_link::NativeLink, DiagChannel> {
-    native_link::link(inputs, target, debug, opt_level).map_err(|error| {
-        // Coded package diagnostics (`error[E_NATIVE_…]`) carry their own
-        // heading; everything else gets the CLI's.
-        if error.starts_with("error[") {
-            diagnostic::emit_plain_diagnostic_line(&error);
-        } else {
-            diagnostic::emit_plain_diagnostic_line(&format!("Error: {error}"));
-        }
-        DiagChannel::User
-    })
+    native_link::link(inputs, target, debug, opt_level)
+        .map_err(|error| failure::report_native(&error))
 }
 
 /// Refuse a wasm build of a program that compiles a `[native]` package.
 fn refuse_native_for_wasm(inputs: &native_link::ProgramInputs) -> Result<(), DiagChannel> {
-    inputs.refuse_native_for_wasm().map_err(|error| {
-        diagnostic::emit_plain_diagnostic_line(&format!("Error: {error}"));
-        DiagChannel::User
-    })
+    inputs
+        .refuse_native_for_wasm()
+        .map_err(|error| failure::report_channel(&Failure::new(Kind::Usage, error)))
 }
 
 #[derive(Debug)]
@@ -870,10 +861,8 @@ pub(crate) fn compile_native_from_program_with_paths(
     paths: Option<&NativeBuildPaths>,
     extra_libs: &[String],
 ) -> Result<(), DiagChannel> {
-    let target = target::TargetSpec::from_requested(options.target.as_deref()).map_err(|e| {
-        eprintln!("Error: {e}");
-        DiagChannel::User
-    })?;
+    let target = target::TargetSpec::from_requested(options.target.as_deref())
+        .map_err(|e| failure::report_channel(&Failure::new(Kind::Usage, e)))?;
     let mut frontend_options = compile::frontend_options(&target, options);
     frontend_options.module_search_paths = paths.map(|paths| paths.module_search_paths.clone());
     let state = hew_compile::run_program_frontend_to_typecheck(
@@ -885,18 +874,18 @@ pub(crate) fn compile_native_from_program_with_paths(
     .map_err(|failure| {
         let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
         if failure.diagnostics.is_empty() {
-            eprintln!("Error: {}", failure.message);
+            failure::report(&Failure::new(Kind::Command, &failure.message));
         }
         channel.unwrap_or(DiagChannel::User)
     })?;
     compile::render_frontend_diagnostics(&state.diagnostics);
 
     let tco = state.typecheck_result.tco.as_ref().ok_or_else(|| {
-        eprintln!(
-            "Error: eval compilation requires a type-checked program; \
-             this path should be unreachable (no_typecheck = false)"
-        );
-        DiagChannel::User
+        failure::report_channel(&Failure::new(
+            Kind::Command,
+            "eval compilation requires a type-checked program; \
+             this path should be unreachable (no_typecheck = false)",
+        ))
     })?;
 
     let output = lower_program_to_semantics(
@@ -917,8 +906,10 @@ pub(crate) fn compile_native_from_program_with_paths(
     } else if target.can_link_with_host_tools() {
         CompileEmitTarget::Native
     } else {
-        eprintln!("{}", target.unsupported_native_link_error());
-        return Err(DiagChannel::User);
+        return Err(failure::report_channel(&Failure::new(
+            Kind::Usage,
+            target.unsupported_native_link_error(),
+        )));
     };
     let artefacts = emit_module(
         &pipeline,
@@ -955,17 +946,19 @@ pub(crate) fn compile_native_from_program_with_paths(
                 )
             })?;
             let obj_str = obj.to_str().ok_or_else(|| {
-                eprintln!("Error: WASM object path is not valid UTF-8");
-                DiagChannel::User
+                failure::report_channel(&Failure::new(
+                    Kind::File,
+                    "WASM object path is not valid UTF-8",
+                ))
             })?;
             let output_str = output_path.to_str().ok_or_else(|| {
-                eprintln!("Error: WASM output path is not valid UTF-8");
-                DiagChannel::User
+                failure::report_channel(&Failure::new(
+                    Kind::File,
+                    "WASM output path is not valid UTF-8",
+                ))
             })?;
-            crate::link::link_executable(obj_str, output_str, &target, &[], false).map_err(|e| {
-                eprintln!("{e}");
-                DiagChannel::User
-            })
+            crate::link::link_executable(obj_str, output_str, &target, &[], false)
+                .map_err(|e| failure::report_channel(&e))
         }
     }
 }
@@ -1043,20 +1036,15 @@ fn link_native_object_for_target_with_hew_lib(
     link: &crate::link::LinkOptions,
 ) -> Result<(), DiagChannel> {
     let obj_str = obj.to_str().ok_or_else(|| {
-        eprintln!("Error: object path is not valid UTF-8");
-        DiagChannel::User
+        failure::report_channel(&Failure::new(Kind::File, "object path is not valid UTF-8"))
     })?;
     let bin_str = bin_path.to_str().ok_or_else(|| {
-        eprintln!("Error: output path is not valid UTF-8");
-        DiagChannel::User
+        failure::report_channel(&Failure::new(Kind::File, "output path is not valid UTF-8"))
     })?;
     crate::link::link_executable_with_hew_lib(
         obj_str, bin_str, target, extra_libs, debug, hew_lib, link,
     )
-    .map_err(|e| {
-        crate::diagnostic::emit_plain_diagnostic_line(&e);
-        DiagChannel::User
-    })
+    .map_err(|e| failure::report_channel(&e))
 }
 
 /// Produce the `.wasm` module `output_path` names from an emitted wasm object.
@@ -1086,28 +1074,29 @@ fn link_wasm_module_for_target(
         })?;
         if linked != output_path {
             std::fs::rename(linked, output_path).map_err(|error| {
-                eprintln!(
-                    "Error: cannot move the WASM module to {}: {error}",
-                    output_path.display()
-                );
-                DiagChannel::User
+                failure::report_channel(&Failure::new(
+                    Kind::File,
+                    format!(
+                        "cannot move the WASM module to {}: {error}",
+                        output_path.display()
+                    ),
+                ))
             })?;
         }
         return Ok(());
     }
     let (Some(object), Some(output)) = (object.to_str(), output_path.to_str()) else {
-        eprintln!("Error: WASM artefact path is not valid UTF-8");
-        return Err(DiagChannel::User);
+        return Err(failure::report_channel(&Failure::new(
+            Kind::File,
+            "WASM artefact path is not valid UTF-8",
+        )));
     };
     let linked = if runtime == link::RuntimeLink::Dynamic {
         crate::link::link_wasm_side_module(object, output, target.normalized_triple())
     } else {
         crate::link::link_executable(object, output, target, &[], false)
     };
-    linked.map_err(|error| {
-        eprintln!("{error}");
-        DiagChannel::User
-    })
+    linked.map_err(|error| failure::report_channel(&error))
 }
 
 /// Build a native (or wasm) binary for an explicit target, writing it to
@@ -1229,11 +1218,13 @@ fn measure_compile_phase(phase: &str, elapsed: std::time::Duration) {
 
 fn remove_intermediate_object(path: &Path) -> Result<(), DiagChannel> {
     std::fs::remove_file(path).map_err(|error| {
-        eprintln!(
-            "Error: cannot remove intermediate object {}: {error}",
-            path.display()
-        );
-        DiagChannel::User
+        failure::report_channel(&Failure::new(
+            Kind::File,
+            format!(
+                "cannot remove intermediate object {}: {error}",
+                path.display()
+            ),
+        ))
     })
 }
 
@@ -1324,8 +1315,10 @@ fn emit_obj_only(
     // requested/target-driven object path when it differs.
     if produced != final_path {
         std::fs::rename(&produced, &final_path).map_err(|e| {
-            eprintln!("Error: cannot move object to {}: {e}", final_path.display());
-            DiagChannel::User
+            failure::report_channel(&Failure::new(
+                Kind::File,
+                format!("cannot move object to {}: {e}", final_path.display()),
+            ))
         })?;
     }
     // An object is not linked, so no package's native code is built.
@@ -1334,12 +1327,66 @@ fn emit_obj_only(
 
 fn cmd_build(a: &args::BuildArgs) {
     if a.watch {
-        watch::rerun_on_change(a.input.as_deref(), false);
+        watch::rerun_on_change(watched(a.input.as_deref(), &a.members).as_deref(), false);
         return;
     }
     diagnostic_json::set_output_format(a.format);
+    run_with_json_diagnostic_flush(|| match a.members.select(a.input.as_deref()) {
+        Ok(None) => build_one(a),
+        Ok(Some(members)) => build_members(a, &members),
+        Err(failure) => failure::report(&failure),
+    });
+}
+
+fn build_one(a: &args::BuildArgs) -> i32 {
     let _path_scope = a.source_path_policy().enter();
-    run_with_json_diagnostic_flush(|| cmd_build_run(a));
+    cmd_build_run(a)
+}
+
+/// Build each member that is a program and check each that is a library.
+fn build_members(a: &args::BuildArgs, members: &[PathBuf]) -> i32 {
+    if members.len() > 1 && (a.output.is_some() || a.emit_deps.is_some()) {
+        return failure::report(&Failure::new(
+            Kind::Usage,
+            "--output and --emit-deps name one file, so they need a single package",
+        ));
+    }
+    members::each(members, |member| {
+        let build = args::BuildArgs {
+            input: Some(member.to_path_buf()),
+            members: members::MemberArgs::default(),
+            ..a.clone()
+        };
+        if is_library(member) {
+            check_one(&build.to_check_args())
+        } else {
+            build_one(&build)
+        }
+    })
+}
+
+/// Whether the package at `root` has an entry file without a `main`. A
+/// package that does not resolve is left for the build to explain.
+fn is_library(root: &Path) -> bool {
+    hew_pkg::project::resolve_package(root)
+        .ok()
+        .and_then(|package| std::fs::read_to_string(package.entry_path()).ok())
+        .is_some_and(|source| {
+            !hew_parser::parse(&source).program.items.iter().any(|(item, _)| {
+                matches!(item, hew_parser::ast::Item::Function(function) if function.name.name.as_str() == "main")
+            })
+        })
+}
+
+/// The directory `--watch` follows: the workspace when members are selected.
+fn watched(input: Option<&Path>, members: &members::MemberArgs) -> Option<PathBuf> {
+    if members.is_empty() {
+        return input.map(Path::to_path_buf);
+    }
+    match members::enclosing() {
+        Ok(workspace) => Some(workspace.root),
+        Err(failure) => failure::exit_with(&failure),
+    }
 }
 
 /// `--link` and `--rpath` describe the native link, which `--emit-obj` skips;
@@ -1354,10 +1401,13 @@ fn validate_build_link(
     if a.linking.node_support != args::NodeSupport::Auto
         && (!a.export_c.is_empty() || !a.export_c_async.is_empty())
     {
-        return Err("Error: --transports requires a process entry. C exports use their host's node support.".into());
+        return Err(
+            "--transports requires a process entry. C exports use their host's node support."
+                .into(),
+        );
     }
     if a.emit_obj && (link.runtime != link::RuntimeLink::Static || link.rpath.is_some()) {
-        return Err("Error: --link and --rpath apply to linked programs, not --emit-obj".into());
+        return Err("--link and --rpath apply to linked programs, not --emit-obj".into());
     }
     link::validate_link_options(target, link)
 }
@@ -1368,11 +1418,10 @@ fn cmd_build_run(a: &args::BuildArgs) -> i32 {
     // No input, or a directory: the manifest names the entry point and the
     // binary. A directory is resolved here and never handed to the compiler as
     // a source path.
-    let resolved = match package::resolve(a.input.as_deref()) {
+    let resolved = match package::resolve(a.input.as_deref(), a.common.dependency_policy()) {
         Ok(resolved) => resolved,
         Err(failure) => {
-            diagnostic::emit_plain_diagnostic_line(&format!("Error: {}", failure.message));
-            return failure.code;
+            return failure::report(&failure);
         }
     };
     let source = resolved.source();
@@ -1382,8 +1431,7 @@ fn cmd_build_run(a: &args::BuildArgs) -> i32 {
     let target = match target::TargetSpec::from_requested(a.target.as_deref()) {
         Ok(target) => target,
         Err(e) => {
-            eprintln!("Error: {e}");
-            return 2;
+            return failure::report(&Failure::new(Kind::Usage, e));
         }
     };
 
@@ -1391,29 +1439,27 @@ fn cmd_build_run(a: &args::BuildArgs) -> i32 {
     // wasm branch of `compile_build_binary` has no use for the archives, so
     // reject loudly here instead of silently dropping the flag (fail-open).
     if target.is_wasm() && !a.link_libs.is_empty() {
-        eprintln!(
-            "Error: --link-lib is not supported for wasm targets \
-             (native archives cannot be linked into a wasm module)"
-        );
-        return 2;
+        return failure::report(&Failure::new(
+            Kind::Usage,
+            "--link-lib is not supported for wasm targets \
+             (native archives cannot be linked into a wasm module)",
+        ));
     }
 
     let options = a.to_compile_options();
 
     if let Err(error) = validate_build_link(a, &target, &options.link) {
-        eprintln!("{error}");
-        return 2;
+        return failure::report(&Failure::new(Kind::Usage, error));
     }
 
     // The clap `value_parser` already constrains `--opt-level` to {"0","2"}, so
     // `from_cli_str` cannot return `None` here; fail closed regardless rather than
     // silently defaulting if the parser contract ever drifts.
     let Some(opt_level) = hew_codegen_rs::OptLevel::from_cli_str(&a.opt_level) else {
-        eprintln!(
-            "Error: invalid --opt-level `{}` (expected 0 or 2)",
-            a.opt_level
-        );
-        return 2;
+        return failure::report(&Failure::new(
+            Kind::Usage,
+            format!("invalid --opt-level `{}` (expected 0 or 2)", a.opt_level),
+        ));
     };
 
     let profile = build_profile(a);
@@ -1442,8 +1488,10 @@ fn cmd_build_run(a: &args::BuildArgs) -> i32 {
     // Linked-binary path. Foreign-OS targets that cannot be linked on this host
     // are rejected fail-closed with a clear message pointing at `--emit-obj`.
     if !target.is_wasm() && !target.can_link_with_host_tools() {
-        eprintln!("{}", target.unsupported_native_link_error());
-        return 1;
+        return failure::report(&Failure::new(
+            Kind::Usage,
+            target.unsupported_native_link_error(),
+        ));
     }
 
     let output_path = resolve_output(
@@ -1473,8 +1521,7 @@ fn cmd_build_run(a: &args::BuildArgs) -> i32 {
                 match link::finish_debug_output(&output_path, &target, a.split_debug) {
                     Ok(lines) => lines.iter().for_each(|line| eprintln!("   {line}")),
                     Err(error) => {
-                        eprintln!("{error}");
-                        return 1;
+                        return failure::report(&Failure::new(Kind::Command, error));
                     }
                 }
                 compile::print_debugger_source_map();
@@ -1491,10 +1538,10 @@ fn write_deps(path: Option<&Path>, target: &Path, prerequisites: &[PathBuf]) -> 
     let Some(path) = path else { return 0 };
     match depfile::write(path, target, prerequisites) {
         Ok(()) => 0,
-        Err(error) => {
-            eprintln!("Error: cannot write {}: {error}", path.display());
-            1
-        }
+        Err(error) => failure::report(&Failure::new(
+            Kind::File,
+            format!("cannot write {}: {error}", path.display()),
+        )),
     }
 }
 
@@ -1549,8 +1596,7 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
     let target = match target::TargetSpec::from_requested(a.target.as_deref()) {
         Ok(target) => target,
         Err(error) => {
-            eprintln!("Error: {error}");
-            return 2;
+            return failure::report(&Failure::new(Kind::Usage, error));
         }
     };
     let options = compile::CompileOptions::default();
@@ -1582,16 +1628,17 @@ fn cmd_compile_run(a: &args::CompileArgs) -> i32 {
     // The clap `value_parser` constrains `--opt-level` to {"0","2"}; fail closed
     // if that contract ever drifts rather than silently defaulting.
     let Some(opt_level) = hew_codegen_rs::OptLevel::from_cli_str(&a.opt_level) else {
-        eprintln!(
-            "Error: invalid --opt-level `{}` (expected 0 or 2)",
-            a.opt_level
-        );
-        return 2;
+        return failure::report(&Failure::new(
+            Kind::Usage,
+            format!("invalid --opt-level `{}` (expected 0 or 2)", a.opt_level),
+        ));
     };
 
     if !target.is_wasm() && !target.can_link_with_host_tools() {
-        eprintln!("{}", target.unsupported_native_link_error());
-        return 2;
+        return failure::report(&Failure::new(
+            Kind::Usage,
+            target.unsupported_native_link_error(),
+        ));
     }
     let artefacts = match emit_module(
         &pipeline,
@@ -1754,8 +1801,7 @@ fn compile_temp_wasi_module(
     // `process::exit` does not leak a temp directory.
     let target_spec =
         target::TargetSpec::from_requested(options.target.as_deref()).unwrap_or_else(|e| {
-            eprintln!("Error: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::Usage, e);
         });
 
     let (tmp_dir, interrupts) = create_watched_run_temp("run");
@@ -1799,17 +1845,19 @@ fn compile_temp_wasi_module(
             )
         })?;
         let obj_str = obj.to_str().ok_or_else(|| {
-            eprintln!("Error: WASM object path is not valid UTF-8");
-            DiagChannel::User
+            failure::report_channel(&Failure::new(
+                Kind::File,
+                "WASM object path is not valid UTF-8",
+            ))
         })?;
         let out_str = wasm_path.to_str().ok_or_else(|| {
-            eprintln!("Error: WASM output path is not valid UTF-8");
-            DiagChannel::User
+            failure::report_channel(&Failure::new(
+                Kind::File,
+                "WASM output path is not valid UTF-8",
+            ))
         })?;
-        crate::link::link_executable(obj_str, out_str, &target_spec, &[], false).map_err(|e| {
-            eprintln!("{e}");
-            DiagChannel::User
-        })?;
+        crate::link::link_executable(obj_str, out_str, &target_spec, &[], false)
+            .map_err(|e| failure::report_channel(&e))?;
         Ok(depfile::prerequisites(&inputs, &[]))
     })();
 
@@ -1848,7 +1896,7 @@ fn compile_temp_artifact(
     let target = match target::TargetSpec::from_requested(options.target.as_deref()) {
         Ok(target) => target,
         Err(e) => {
-            eprintln!("Error: {e}");
+            failure::report(&Failure::new(Kind::Usage, e));
             drop(artifact);
             std::process::exit(1);
         }
@@ -1895,8 +1943,7 @@ fn create_watched_run_temp(purpose: &str) -> (run_temp::RunTempDir, process::Bui
         Ok(tmp_dir) => tmp_dir,
         Err(e) => {
             drop(interrupts);
-            eprintln!("Error: cannot create temp dir: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::File, format!("cannot create temp dir: {e}"));
         }
     };
     let interrupts = interrupts.watch(tmp_dir.path());
@@ -1934,8 +1981,12 @@ fn create_run_temp_artifact(
 }
 
 fn cmd_run(a: &args::RunArgs) {
+    let selection = members::MemberArgs {
+        package: a.package.iter().cloned().collect(),
+        workspace: false,
+    };
     if a.watch {
-        watch::rerun_on_change(a.input.as_deref(), true);
+        watch::rerun_on_change(watched(a.input.as_deref(), &selection).as_deref(), true);
         return;
     }
     // `--format=json` governs compile-time diagnostics. On a compile failure the
@@ -1947,13 +1998,16 @@ fn cmd_run(a: &args::RunArgs) {
     // No input, or a directory: the manifest names the entry point. Resolution
     // happens before any path reaches the compiler, so a directory is never
     // read as source.
-    let resolved = match package::resolve(a.input.as_deref()) {
-        Ok(resolved) => resolved,
-        Err(failure) => {
-            eprintln!("Error: {}", failure.message);
-            std::process::exit(failure.code);
-        }
-    };
+    let resolved = selection
+        .select(a.input.as_deref())
+        .and_then(|member| {
+            let member = member.and_then(|members| members.into_iter().next());
+            package::resolve(
+                member.as_deref().or(a.input.as_deref()),
+                a.common.dependency_policy(),
+            )
+        })
+        .unwrap_or_else(|failure| failure::exit_with(&failure));
     let input = resolved.source().display().to_string();
     let options = a.to_compile_options();
     let target = resolve_run_target(options.target.as_deref());
@@ -1962,33 +2016,31 @@ fn cmd_run(a: &args::RunArgs) {
     // Reject loudly before any compilation — silently dropping the flag would
     // produce a module missing the user's symbols (fail-open).
     if target.is_wasi() && !a.link_libs.is_empty() {
-        eprintln!(
-            "Error: --link-lib is not supported for WASI targets \
-             (native archives cannot be linked into a wasm module)"
+        failure::exit(
+            Kind::Usage,
+            "--link-lib is not supported for WASI targets \
+             (native archives cannot be linked into a wasm module)",
         );
-        std::process::exit(2);
     }
     if target.is_wasi() && options.link.runtime == link::RuntimeLink::Dynamic {
-        eprintln!(
-            "Error: `hew run` runs a wasm program with its runtime inside it; \
+        failure::exit(
+            Kind::Usage,
+            "`hew run` runs a wasm program with its runtime inside it; \
              --link=dynamic builds a module for a host that supplies the runtime. \
-             Use `hew build --link=dynamic` to produce one."
+             Use `hew build --link=dynamic` to produce one.",
         );
-        std::process::exit(2);
     }
     if let Err(error) = options
         .node_support
         .validate(target.spec())
         .and_then(|()| link::validate_link_options(target.spec(), &options.link))
     {
-        eprintln!("{error}");
-        std::process::exit(2);
+        failure::exit(Kind::Usage, error);
     }
 
     let timeout = a.timeout.as_deref().map(|raw| {
         crate::util::parse_timeout(raw).unwrap_or_else(|e| {
-            eprintln!("Error: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::Usage, e);
         })
     });
 
@@ -2001,8 +2053,7 @@ fn cmd_run(a: &args::RunArgs) {
     if a.show_stack_hints && !json {
         let target_spec = target::TargetSpec::from_requested(options.target.as_deref())
             .unwrap_or_else(|e| {
-                eprintln!("Error: {e}");
-                std::process::exit(1);
+                failure::exit(Kind::Usage, e);
             });
         let frontend_options = compile::frontend_options(&target_spec, &options);
         if let Ok((result, _)) = hew_compile::check_file_with_state(&input, &frontend_options) {
@@ -2069,13 +2120,17 @@ fn cmd_run_wasi(
             drop(artifact);
             let formatted =
                 timeout.map_or_else(|| "unknown".to_string(), crate::process::format_timeout);
-            eprintln!("Error: program timed out after {formatted}");
-            std::process::exit(1);
+            failure::exit(
+                Kind::Command,
+                format!("program timed out after {formatted}"),
+            );
         }
         Err(e) => {
             drop(artifact);
-            eprintln!("Error: cannot run {input} under WASI: {e}");
-            std::process::exit(1);
+            failure::exit(
+                Kind::Toolchain,
+                format!("cannot run {input} under WASI: {e}"),
+            );
         }
     }
 }
@@ -2119,18 +2174,19 @@ fn cmd_run_native(
             Ok(crate::process::ChildWaitOutcome::Exited(status)) => status,
             Ok(crate::process::ChildWaitOutcome::Timeout) => {
                 drop(artifact);
-                eprintln!(
-                    "Error: program timed out after {}",
-                    crate::process::format_timeout(
-                        timeout.expect("timeout outcome requires a deadline")
-                    )
+                failure::exit(
+                    Kind::Command,
+                    format!(
+                        "program timed out after {}",
+                        crate::process::format_timeout(
+                            timeout.expect("timeout outcome requires a deadline")
+                        )
+                    ),
                 );
-                std::process::exit(1);
             }
             Err(e) => {
                 drop(artifact);
-                eprintln!("Error: cannot run {input}: {e}");
-                std::process::exit(1);
+                failure::exit(Kind::Command, format!("cannot run {input}: {e}"));
             }
         };
 
@@ -2151,15 +2207,13 @@ fn default_profile_endpoint() -> &'static str {
 
 fn resolve_run_target(requested: Option<&str>) -> target::ExecutionTarget {
     let target = target::ExecutionTarget::from_requested(requested).unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(1);
+        failure::exit(Kind::Usage, e);
     });
 
     // WASI targets execute via wasmtime rather than directly on the host, so
     // they are allowed even though `can_run_on_host` returns false for them.
     if !target.is_wasi() && !target.can_run_on_host() {
-        eprintln!("{}", target.cross_target_run_error("run"));
-        std::process::exit(1);
+        failure::exit(Kind::Usage, target.cross_target_run_error("run"));
     }
 
     target
@@ -2172,22 +2226,21 @@ fn check_manifest(root: &Path) -> Result<(), i32> {
     let issues = match hew_pkg::cli::manifest_issues(root) {
         Ok(issues) => issues,
         Err(message) => {
-            eprintln!("Error: {message}");
-            return Err(1);
+            return Err(failure::report(&Failure::new(Kind::Command, message)));
         }
     };
     if issues.is_empty() {
         return Ok(());
     }
     for issue in &issues {
-        eprintln!("Error: hew.toml: {issue}");
+        failure::report(&Failure::new(Kind::Manifest, format!("hew.toml: {issue}")));
     }
     Err(1)
 }
 
 fn cmd_check(a: &args::CheckArgs) {
     if a.watch {
-        watch::rerun_on_change(a.input.as_deref(), false);
+        watch::rerun_on_change(watched(a.input.as_deref(), &a.members).as_deref(), false);
         return;
     }
     diagnostic_json::set_output_format(a.format);
@@ -2196,18 +2249,45 @@ fn cmd_check(a: &args::CheckArgs) {
     if let Some(input) = a.input.as_deref() {
         diagnostic::set_root_input(input);
     }
-    run_with_json_diagnostic_flush(|| {
-        let code = cmd_check_run(a);
-        if a.show_costs && diagnostic_json::json_output_active() {
-            let diagnostics = diagnostic_json::take_json_diagnostics_vec();
-            diagnostic_json::set_output_format(args::OutputFormat::Text);
-            if let Err(error) = cost::print_json(&hew_compile::CostReport::default(), diagnostics) {
-                eprintln!("Error: failed to serialize cost report: {error}");
-                return 1;
-            }
-        }
-        code
+    run_with_json_diagnostic_flush(|| match a.members.select(a.input.as_deref()) {
+        Ok(None) => check_one(a),
+        Ok(Some(members)) => check_members(a, &members),
+        Err(failure) => failure::report(&failure),
     });
+}
+
+fn check_members(a: &args::CheckArgs, members: &[PathBuf]) -> i32 {
+    if a.show_costs && a.format.is_json() && members.len() > 1 {
+        return failure::report(&Failure::new(
+            Kind::Usage,
+            "--show-costs --format json reports one package at a time; select it with --package",
+        ));
+    }
+    members::each(members, |member| {
+        check_one(&args::CheckArgs {
+            input: Some(member.to_path_buf()),
+            members: members::MemberArgs::default(),
+            ..a.clone()
+        })
+    })
+}
+
+fn check_one(a: &args::CheckArgs) -> i32 {
+    let code = cmd_check_run(a);
+    if a.explain_cow && diagnostic_json::json_output_active() {
+        explain_cow::print_json(&BTreeSet::new(), "", "");
+    }
+    if a.show_costs && diagnostic_json::json_output_active() {
+        let diagnostics = diagnostic_json::take_json_diagnostics_vec();
+        diagnostic_json::set_output_format(args::OutputFormat::Text);
+        if let Err(error) = cost::print_json(&hew_compile::CostReport::default(), diagnostics) {
+            return failure::report(&Failure::new(
+                Kind::Command,
+                format!("failed to serialize cost report: {error}"),
+            ));
+        }
+    }
+    code
 }
 
 /// Inspect macro expansions for a source file or position.
@@ -2230,15 +2310,13 @@ fn cmd_expand(args: &args::ExpandArgs) {
                     Some(start + byte)
                 });
                 offset.unwrap_or_else(|| {
-                    eprintln!("invalid expansion position `{position}`; expected LINE:COL within the file");
-                    std::process::exit(2);
+failure::exit(Kind::Usage, format!("invalid expansion position `{position}`; expected LINE:COL within the file"));
                 })
             });
             let path =
                 std::fs::canonicalize(&args.input).unwrap_or_else(|_| args.input.clone().into());
             let Some(view) = hew_analysis::expansion::inspect(&state.program, &path, offset) else {
-                eprintln!("no macro expansion at this position");
-                std::process::exit(1);
+                failure::exit(Kind::Command, "no macro expansion at this position");
             };
             if args.format.is_json() {
                 println!("{}", serde_json::json!(view));
@@ -2265,7 +2343,7 @@ fn render_fix_refusal(error: &str, json: bool) {
             DiagChannel::User,
         ));
     } else {
-        eprintln!("Error: {error}");
+        failure::report(&Failure::new(Kind::Usage, error));
     }
 }
 
@@ -2277,11 +2355,10 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
     // No input, or a directory: the manifest names the entry point. A package
     // is checked manifest-first — an unresolvable dependency or a malformed
     // package identity stops the check before type-checking runs.
-    let resolved = match package::resolve(a.input.as_deref()) {
+    let resolved = match package::resolve(a.input.as_deref(), a.common.dependency_policy()) {
         Ok(resolved) => resolved,
         Err(failure) => {
-            eprintln!("Error: {}", failure.message);
-            return failure.code;
+            return failure::report(&failure);
         }
     };
     if let Some(pkg) = resolved.package() {
@@ -2295,7 +2372,7 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
     let target = match target::TargetSpec::from_requested(options.target.as_deref()) {
         Ok(target) => target,
         Err(e) => {
-            eprintln!("Error: {e}");
+            failure::report(&Failure::new(Kind::Usage, e));
             // Usage/configuration error before any diagnostics — exit 2.
             return 2;
         }
@@ -2342,15 +2419,15 @@ fn cmd_check_run(a: &args::CheckArgs) -> i32 {
     if checked.is_ok() {
         measure_compile_phase("frontend", frontend_started.elapsed());
     }
-    // `--show-costs` and `--explain-cow` read the optimized SIR; a plain check verifies once.
-    let checks = if a.show_costs || (!json && a.explain_cow) {
+    // `--show-costs` and `hew query cow` read the optimized SIR; a plain check verifies once.
+    let checks = if a.show_costs || a.explain_cow {
         hew_compile::CheckSet::Build
     } else {
         hew_compile::CheckSet::Check
     };
     let outcome = finish_checked_program(&input, frontend_options.target.clone(), checked, checks);
     let exit_code = render_check_outcome(&outcome, &input, |result| {
-        // Stack hints and explain-cow are human-only diagnostic surfaces; suppress
+        // Stack hints are a human-only diagnostic surface; suppress
         // them under JSON so stdout carries only the structured JSON payload.
         if !json && a.show_stack_hints {
             diagnostic::print_stack_hints(&result.source, &input, &result.stack_hints);
@@ -2382,7 +2459,7 @@ fn emit_check_reports(
     source: &str,
     semantics: Option<&hew_compile::SessionOutput>,
 ) -> Option<i32> {
-    if !(a.show_costs || (!json && a.explain_cow)) {
+    if !(a.show_costs || a.explain_cow) {
         return None;
     }
     let Some(output) = semantics else {
@@ -2390,8 +2467,10 @@ fn emit_check_reports(
             let diagnostics = diagnostic_json::take_json_diagnostics_vec();
             diagnostic_json::set_output_format(args::OutputFormat::Text);
             if let Err(error) = cost::print_json(&hew_compile::CostReport::default(), diagnostics) {
-                eprintln!("Error: failed to serialize cost report: {error}");
-                return Some(1);
+                return Some(failure::report(&Failure::new(
+                    Kind::Command,
+                    format!("failed to serialize cost report: {error}"),
+                )));
             }
         }
         return None;
@@ -2408,21 +2487,31 @@ fn emit_check_reports(
             return Some(code);
         }
     };
-    if !json && a.explain_cow {
-        explain_cow::print(
-            &output.semantics().module,
-            &report.boundary_sends,
-            input,
-            source,
-        );
+    if a.explain_cow {
+        let module = &output.semantics().module;
+        if json {
+            explain_cow::print_json(
+                &explain_cow::entries(module, &report.boundary_sends),
+                input,
+                source,
+            );
+        } else {
+            explain_cow::print(
+                explain_cow::entries(module, &report.boundary_sends),
+                input,
+                source,
+            );
+        }
     }
     if a.show_costs {
         if json {
             let diagnostics = diagnostic_json::take_json_diagnostics_vec();
             diagnostic_json::set_output_format(args::OutputFormat::Text);
             if let Err(error) = cost::print_json(&report, diagnostics) {
-                eprintln!("Error: failed to serialize cost report: {error}");
-                return Some(1);
+                return Some(failure::report(&Failure::new(
+                    Kind::Command,
+                    format!("failed to serialize cost report: {error}"),
+                )));
             }
         } else {
             cost::print_text(&report);
@@ -2433,8 +2522,7 @@ fn emit_check_reports(
 
 fn cmd_debug_attach(pid: u32) {
     let (debugger, debugger_args) = resolve_debugger_attach(pid).unwrap_or_else(|message| {
-        eprintln!("{message}");
-        std::process::exit(1);
+        failure::exit(Kind::Toolchain, message);
     });
     eprintln!("Attaching {debugger} to process {pid}...");
     exit_after_debugger_run(&debugger, &debugger_args, None);
@@ -2447,6 +2535,9 @@ fn cmd_debug(a: &args::DebugArgs) {
         .expect("clap requires an input without a subcommand")
         .display()
         .to_string();
+    if let Err(error) = package::prepare(Some(Path::new(&input)), a.common.dependency_policy()) {
+        failure::exit_with(&error);
+    }
     let options = a.to_compile_options();
     let target = resolve_debug_target(options.target.as_deref());
     if a.print_config {
@@ -2464,8 +2555,7 @@ fn cmd_debug(a: &args::DebugArgs) {
             Ok(invocation) => invocation,
             Err(message) => {
                 drop(artifact);
-                eprintln!("{message}");
-                std::process::exit(1);
+                failure::exit(Kind::Toolchain, message);
             }
         };
 
@@ -2484,13 +2574,17 @@ fn print_debug_config(
 ) {
     use std::hash::{Hash, Hasher};
     let cwd = std::env::current_dir().unwrap_or_else(|error| {
-        eprintln!("Error: cannot find the current directory: {error}");
-        std::process::exit(1);
+        failure::exit(
+            Kind::File,
+            format!("cannot find the current directory: {error}"),
+        );
     });
     let directory = cwd.join("target").join("hew-debug");
     if let Err(error) = std::fs::create_dir_all(&directory) {
-        eprintln!("Error: cannot create {}: {error}", directory.display());
-        std::process::exit(1);
+        failure::exit(
+            Kind::File,
+            format!("cannot create {}: {error}", directory.display()),
+        );
     }
     let source_input = args.input.as_ref().expect("debug config requires an input");
     let stem = source_input
@@ -2509,8 +2603,7 @@ fn print_debug_config(
     let output = target.executable_path(&directory, &name);
     let spec =
         target::TargetSpec::from_requested(options.target.as_deref()).unwrap_or_else(|error| {
-            eprintln!("Error: {error}");
-            std::process::exit(1);
+            failure::exit(Kind::Usage, error);
         });
     compile_build_binary(
         Path::new(input),
@@ -2542,13 +2635,11 @@ fn print_debug_config(
 
 fn resolve_debug_target(requested: Option<&str>) -> target::ExecutionTarget {
     let target = target::ExecutionTarget::from_requested(requested).unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(1);
+        failure::exit(Kind::Usage, e);
     });
 
     if !target.can_run_on_host() {
-        eprintln!("{}", target.cross_target_run_error("debug"));
-        std::process::exit(1);
+        failure::exit(Kind::Usage, target.cross_target_run_error("debug"));
     }
 
     target
@@ -2605,7 +2696,7 @@ fn resolve_debugger_invocation(
         lldb_args.extend(program_args.iter().cloned());
         Ok(("lldb".to_string(), lldb_args))
     } else {
-        Err("Error: no debugger found. Install gdb, lldb or cdb.".to_string())
+        Err("no debugger found. Install gdb, lldb or cdb.".to_string())
     }
 }
 
@@ -2649,7 +2740,7 @@ fn resolve_debugger_attach(pid: u32) -> Result<(String, Vec<String>), String> {
         ]);
         Ok(("lldb".to_string(), args))
     } else {
-        Err("Error: no debugger found. Install gdb, lldb or cdb.".to_string())
+        Err("no debugger found. Install gdb, lldb or cdb.".to_string())
     }
 }
 
@@ -2677,8 +2768,7 @@ fn exit_after_debugger_run(
     match status {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(e) => {
-            eprintln!("Error: cannot launch {debugger}: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::Toolchain, format!("cannot launch {debugger}: {e}"));
         }
     }
 }
@@ -2703,8 +2793,7 @@ fn cmd_fmt(a: &args::FmtArgs) {
     if a.stdin {
         let mut source = String::new();
         if let Err(e) = std::io::stdin().read_to_string(&mut source) {
-            eprintln!("Error: cannot read stdin: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::File, format!("cannot read stdin: {e}"));
         }
 
         let formatted = if hew_pkg::generate::is_generated(&source) {
@@ -2724,22 +2813,22 @@ fn cmd_fmt(a: &args::FmtArgs) {
         }
 
         if let Err(e) = std::io::stdout().write_all(formatted.as_bytes()) {
-            eprintln!("Error: cannot write output: {e}");
-            std::process::exit(1);
+            failure::exit(Kind::File, format!("cannot write output: {e}"));
         }
         return;
     }
 
     if a.files.is_empty() {
-        eprintln!("Usage: hew fmt [--check] (--stdin | <path>...)");
-        std::process::exit(1);
+        failure::exit(
+            Kind::Usage,
+            "Usage: hew fmt [--check] (--stdin | <path>...)",
+        );
     }
 
     let files = match format_input_files(&a.files) {
         Ok(files) => files,
         Err(error) => {
-            eprintln!("Error: {error}");
-            std::process::exit(1);
+            failure::exit(Kind::Usage, error);
         }
     };
 
@@ -2751,7 +2840,10 @@ fn cmd_fmt(a: &args::FmtArgs) {
         match outcome {
             FormatFileOutcome::Skip => {}
             FormatFileOutcome::ReadError { file, error } => {
-                eprintln!("Error: cannot read {file}: {error}");
+                failure::report(&Failure::new(
+                    Kind::File,
+                    format!("cannot read {file}: {error}"),
+                ));
                 had_errors = true;
             }
             FormatFileOutcome::ParseError {
@@ -2763,7 +2855,10 @@ fn cmd_fmt(a: &args::FmtArgs) {
                 had_errors = true;
             }
             FormatFileOutcome::Refused { file, error } => {
-                eprintln!("Error: {file}: formatter refused to rewrite the file: {error}");
+                failure::report(&Failure::new(
+                    Kind::Command,
+                    format!("{file}: formatter refused to rewrite the file: {error}"),
+                ));
                 had_errors = true;
             }
             FormatFileOutcome::Formatted {
@@ -2779,7 +2874,10 @@ fn cmd_fmt(a: &args::FmtArgs) {
                     }
                 } else if formatted != source {
                     if let Err(e) = std::fs::write(path, &formatted) {
-                        eprintln!("Error: cannot write {file}: {e}");
+                        failure::report(&Failure::new(
+                            Kind::File,
+                            format!("cannot write {file}: {e}"),
+                        ));
                         had_errors = true;
                     } else {
                         eprintln!("Formatted {file}");
@@ -2999,7 +3097,10 @@ fn stale_source_inputs(changed: &[(&PathBuf, Vec<u8>, String)]) -> Vec<String> {
 fn write_source_changes(changed: &[(&PathBuf, Vec<u8>, String)], action: &str) -> Result<(), ()> {
     for (index, (file, _, updated)) in changed.iter().enumerate() {
         if let Err(error) = replace_file(file, updated) {
-            eprintln!("Error: cannot write {}: {error}", file.display());
+            failure::report(&Failure::new(
+                Kind::File,
+                format!("cannot write {}: {error}", file.display()),
+            ));
             let names = |files: &[(&PathBuf, Vec<u8>, String)]| {
                 files
                     .iter()
@@ -3058,7 +3159,10 @@ fn format_for_display(input_name: &str, source: &str) -> Option<String> {
     match hew_parser::fmt::format_checked(source, &result.program) {
         Ok(formatted) => Some(formatted),
         Err(e) => {
-            eprintln!("Error: {input_name}: formatter refused to rewrite the file: {e}");
+            failure::report(&Failure::new(
+                Kind::Command,
+                format!("{input_name}: formatter refused to rewrite the file: {e}"),
+            ));
             None
         }
     }
@@ -3075,14 +3179,18 @@ fn cmd_init(a: &args::InitArgs) {
     let project_dir = if let Some(ref name) = a.name {
         let dir = std::path::PathBuf::from(name);
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            eprintln!("Error: cannot create directory '{}': {e}", dir.display());
-            std::process::exit(1);
+            failure::exit(
+                Kind::File,
+                format!("cannot create directory '{}': {e}", dir.display()),
+            );
         }
         dir
     } else {
         std::env::current_dir().unwrap_or_else(|e| {
-            eprintln!("Error: cannot determine current directory: {e}");
-            std::process::exit(1);
+            failure::exit(
+                Kind::File,
+                format!("cannot determine current directory: {e}"),
+            );
         })
     };
 
@@ -3105,11 +3213,10 @@ fn cmd_init(a: &args::InitArgs) {
 fn cmd_new(a: &args::NewArgs) {
     let project_dir = std::path::PathBuf::from(&a.name);
     if let Err(e) = std::fs::create_dir_all(&project_dir) {
-        eprintln!(
-            "Error: cannot create directory '{}': {e}",
-            project_dir.display()
+        failure::exit(
+            Kind::File,
+            format!("cannot create directory '{}': {e}", project_dir.display()),
         );
-        std::process::exit(1);
     }
 
     let template = if a.lib {
@@ -3218,15 +3325,13 @@ fn cmd_observe(a: &args::ObserveArgs) {
         Some(path) => observe::run(a, path),
     };
     if let Err(error) = shown {
-        eprintln!("Error: {error}");
-        std::process::exit(1);
+        failure::exit(Kind::Command, error);
     }
 }
 
 fn cmd_lsp(options: &args::LspArgs) {
     if let Err(error) = hew_lsp::run(options) {
-        eprintln!("Error: {error}");
-        std::process::exit(1);
+        failure::exit(Kind::Command, error);
     }
 }
 
@@ -3308,7 +3413,7 @@ mod json_diagnostic_flush_tests {
 
         // Negative control: verify the detector catches an unguarded exit call.
         assert!(body_calls_process_exit(
-            "fn bad() -> i32 {\n    std::process::exit(1);\n}"
+            "fn bad() -> i32 {\n    std::process::exit(1)));\n}"
         ));
     }
 

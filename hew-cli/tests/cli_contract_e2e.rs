@@ -1,0 +1,412 @@
+//! The contract every `hew` command shares: missing dependencies install
+//! themselves, `-C` and workspace selection choose where to work, and a
+//! command that cannot do its job says why with a code, in text or JSON.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use serde_json::Value;
+use support::{describe_output, hew_command, require_codegen};
+
+struct Fixture {
+    root: tempfile::TempDir,
+}
+
+impl Fixture {
+    /// A workspace whose program `app` depends on the library `acme.util`.
+    fn workspace() -> Self {
+        let fixture = Self {
+            root: support::tempdir(),
+        };
+        fixture.write(
+            "ws/hew.toml",
+            "[workspace]\nmembers = [\"app\", \"util\"]\n",
+        );
+        fixture.write(
+            "ws/app/hew.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n\
+             [dependencies]\n\"acme.util\" = { path = \"../util\" }\n",
+        );
+        fixture.write(
+            "ws/app/main.hew",
+            "import acme.util;\n\nfn main() {\n    println(util.twice(21));\n}\n",
+        );
+        fixture.write(
+            "ws/util/hew.toml",
+            "[package]\nname = \"acme.util\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\
+             main = \"util.hew\"\n",
+        );
+        fixture.write(
+            "ws/util/util.hew",
+            "pub fn twice(x: i64) -> i64 {\n    x * 2\n}\n",
+        );
+        fixture
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.root.path().join(relative)
+    }
+
+    fn write(&self, relative: &str, text: &str) {
+        let path = self.path(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn run(&self, directory: &str, args: &[&str]) -> Output {
+        let home = self.path("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut command = hew_command();
+        command
+            .args(args)
+            .current_dir(self.path(directory))
+            .env("HEW_HOME", home)
+            .env_remove("HEW_FORMAT")
+            .env_remove("HEW_REGISTRY");
+        support::run_bounded_command(command, format!("hew {}", args.join(" ")))
+    }
+
+    fn succeed(&self, directory: &str, args: &[&str]) -> String {
+        let output = self.run(directory, args);
+        support::assert_success(&output, &args.join(" "));
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Run a command that fails with `code` as text and as JSON, and return
+    /// the JSON document.
+    fn refuse(&self, directory: &str, args: &[&str], code: &str, status: i32) -> Value {
+        let output = self.run(directory, args);
+        assert_eq!(
+            output.status.code(),
+            Some(status),
+            "{}",
+            describe_output(&output)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("error[{code}]: ")),
+            "{}",
+            describe_output(&output)
+        );
+        let mut command = hew_command();
+        command
+            .args(args)
+            .current_dir(self.path(directory))
+            .env("HEW_HOME", self.path("home"))
+            .env("HEW_FORMAT", "json");
+        let output =
+            support::run_bounded_command(command, format!("hew {} as JSON", args.join(" ")));
+        assert_eq!(
+            output.status.code(),
+            Some(status),
+            "{}",
+            describe_output(&output)
+        );
+        json(&output.stdout)
+    }
+}
+
+fn json(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(bytes)))
+}
+
+fn package_installed(package: &Path) -> bool {
+    package.join(".hew/packages").is_dir()
+}
+
+#[test]
+fn a_build_installs_missing_dependencies_and_keeps_the_lock() {
+    require_codegen();
+    let fixture = Fixture::workspace();
+    let app = fixture.path("ws/app");
+
+    assert_eq!(fixture.succeed("ws/app", &["run"]), "42\n");
+    assert!(package_installed(&app));
+    let lock = std::fs::read(app.join("hew.lock")).unwrap();
+
+    // With the lock in place nothing needs the network or a new resolution.
+    std::fs::remove_dir_all(app.join(".hew")).unwrap();
+    let args = &["run", "--locked", "--offline"];
+    assert_eq!(fixture.succeed("ws/app", args), "42\n");
+    assert_eq!(std::fs::read(app.join("hew.lock")).unwrap(), lock);
+}
+
+#[test]
+fn a_locked_build_refuses_to_change_the_lock() {
+    let fixture = Fixture::workspace();
+    let document = fixture.refuse("ws/app", &["check", "--locked"], "E_DEPENDENCY_INSTALL", 1);
+    assert_eq!(document[0]["code"], "E_DEPENDENCY_INSTALL");
+    assert!(!fixture.path("ws/app/hew.lock").exists());
+
+    // A new requirement needs a new lock, which only an unlocked build writes.
+    fixture.succeed("ws/app", &["check"]);
+    let manifest = fixture.path("ws/app/hew.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    fixture.write(
+        "ws/more/hew.toml",
+        "[package]\nname = \"acme.more\"\nversion = \"0.1.0\"\nmain = \"more.hew\"\n",
+    );
+    fixture.write("ws/more/more.hew", "pub fn one() -> i64 {\n    1\n}\n");
+    std::fs::write(
+        &manifest,
+        format!("{text}\"acme.more\" = {{ path = \"../more\" }}\n"),
+    )
+    .unwrap();
+    fixture.refuse("ws/app", &["check", "--locked"], "E_DEPENDENCY_INSTALL", 1);
+    fixture.succeed("ws/app", &["check"]);
+    let lock = std::fs::read_to_string(fixture.path("ws/app/hew.lock")).unwrap();
+    assert!(lock.contains("acme.more"), "{lock}");
+}
+
+#[test]
+fn an_offline_build_names_the_package_it_cannot_find() {
+    let fixture = Fixture::workspace();
+    fixture.write(
+        "lone/hew.toml",
+        "[package]\nname = \"lone\"\nversion = \"0.1.0\"\n\n[dependencies]\n\"acme.gone\" = \"1\"\n",
+    );
+    fixture.write("lone/main.hew", "fn main() {}\n");
+    let document = fixture.refuse("lone", &["check", "--offline"], "E_DEPENDENCY_INSTALL", 1);
+    let message = document[0]["message"].as_str().unwrap();
+    assert!(message.contains("acme.gone"), "{message}");
+}
+
+#[test]
+fn workspace_selection_builds_programs_and_checks_libraries() {
+    require_codegen();
+    let fixture = Fixture::workspace();
+    fixture.succeed("ws/util", &["build", "--workspace"]);
+    assert!(fixture.path("ws/app/target/debug").is_dir());
+    assert!(!fixture.path("ws/util/target").exists());
+
+    assert_eq!(fixture.succeed("ws", &["run", "-p", "app"]), "42\n");
+    let document = fixture.refuse("ws", &["check", "-p", "nope"], "E_PACKAGE_NOT_FOUND", 1);
+    assert_eq!(document[0]["help"][0], "members: acme.util, app");
+    fixture.refuse("ws", &["check", "--workspace", "app"], "E_USAGE", 2);
+}
+
+#[test]
+fn a_workspace_check_reports_every_member_in_one_array() {
+    let fixture = Fixture::workspace();
+    fixture.write(
+        "ws/util/util.hew",
+        "pub fn twice(x: i64) -> i64 {\n    y\n}\n",
+    );
+    fixture.write("ws/app/main.hew", "fn main() {\n    println(z);\n}\n");
+    let output = fixture.run("ws", &["check", "--workspace", "--format", "json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        describe_output(&output)
+    );
+    let diagnostics = json(&output.stdout);
+    let files: Vec<&str> = diagnostics
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|diagnostic| diagnostic["file"].as_str())
+        .collect();
+    assert!(
+        files.iter().any(|file| file.ends_with("util.hew")),
+        "{files:?}"
+    );
+    assert!(
+        files.iter().any(|file| file.ends_with("main.hew")),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn workspace_tests_run_in_every_member() {
+    require_codegen();
+    let fixture = Fixture::workspace();
+    fixture.write(
+        "ws/util/util_test.hew",
+        "import acme.util;\n\n#[test]\nfn doubles() {\n    assert(util.twice(2) == 4);\n}\n",
+    );
+    fixture.write(
+        "ws/app/main_test.hew",
+        "import acme.util;\n\n#[test]\nfn doubles_through_the_dependency() {\n    \
+         assert(util.twice(3) == 6);\n}\n",
+    );
+    let listed = fixture.succeed("ws", &["test", "--workspace", "--list"]);
+    assert!(
+        listed.contains("doubles_through_the_dependency"),
+        "{listed}"
+    );
+    let listed = fixture.succeed("ws", &["test", "-p", "app", "--list"]);
+    assert_eq!(listed.lines().count(), 1, "{listed}");
+    fixture.succeed("ws", &["test", "-p", "app"]);
+}
+
+#[test]
+fn directory_flag_moves_the_whole_command() {
+    let fixture = Fixture::workspace();
+    fixture.write("extra.hew", "fn main() {}\n");
+    fixture.succeed(".", &["-C", "ws/app", "check"]);
+    fixture.succeed(".", &["check", "-C", "ws/app", "main.hew"]);
+    // An overlay's file is found from the new directory too.
+    fixture.succeed(
+        "ws",
+        &[
+            "-C",
+            "app",
+            "check",
+            "--source-overlay",
+            "main.hew=../../extra.hew",
+            "main.hew",
+        ],
+    );
+    fixture.refuse(".", &["-C", "missing", "check"], "E_USAGE", 2);
+}
+
+#[test]
+fn failures_are_coded_in_text_and_json() {
+    let fixture = Fixture::workspace();
+    fixture.write("empty/readme", "");
+    let document = fixture.refuse("empty", &["tree"], "E_NO_MANIFEST", 2);
+    assert_eq!(document["schema"], "hew.error/1");
+    assert_eq!(document["code"], "E_NO_MANIFEST");
+    assert_eq!(document["exit_code"], 2);
+
+    // A command that reports diagnostics keeps to its array.
+    let document = fixture.refuse("empty", &["build"], "E_NO_MANIFEST", 2);
+    assert_eq!(document[0]["code"], "E_NO_MANIFEST");
+
+    // clap's own refusals are plain text for a person and coded in JSON.
+    for (args, code) in [
+        (&["check", "--bogus", "--format", "json"][..], "E_USAGE"),
+        (&["install", "--format=json"], "E_COMMAND_MOVED"),
+    ] {
+        let output = fixture.run("empty", args);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{}",
+            describe_output(&output)
+        );
+        assert_eq!(json(&output.stdout)["code"], code);
+    }
+}
+
+#[test]
+fn package_listings_have_a_json_form() {
+    let fixture = Fixture::workspace();
+    fixture.succeed("ws/app", &["check"]);
+    let tree = json(
+        fixture
+            .succeed("ws/app", &["tree", "--format", "json"])
+            .as_bytes(),
+    );
+    assert_eq!(tree["schema"], "hew.tree/1");
+    assert_eq!(tree["dependencies"][0]["name"], "acme.util");
+    assert_eq!(tree["dependencies"][0]["version"], "0.1.0");
+    for (args, schema) in [
+        (["pkg", "list", "--format", "json"], "hew.packages/1"),
+        (["pkg", "outdated", "--format", "json"], "hew.outdated/1"),
+    ] {
+        let document = json(fixture.succeed("ws/app", &args).as_bytes());
+        assert_eq!(document["schema"], schema);
+    }
+}
+
+#[test]
+fn clean_removes_build_output_and_nothing_else() {
+    let fixture = Fixture::workspace();
+    fixture.succeed("ws/app", &["check"]);
+    for file in [
+        "ws/app/target/debug/app",
+        "ws/app/target/notes.txt",
+        "ws/app/.hew/coverage/lcov.info",
+        "ws/app/.hew/benchmarks/main.json",
+        "ws/util/target/release/util",
+    ] {
+        fixture.write(file, "x");
+    }
+
+    let args = &["clean", "--dry-run", "--format", "json"];
+    let plan = json(fixture.succeed("ws/app", args).as_bytes());
+    assert_eq!(plan["removed"].as_array().unwrap().len(), 2, "{plan}");
+    assert!(fixture.path("ws/app/target/debug/app").exists());
+
+    fixture.succeed("ws/app", &["clean"]);
+    assert!(!fixture.path("ws/app/target/debug").exists());
+    assert!(!fixture.path("ws/app/.hew/coverage").exists());
+    assert!(fixture.path("ws/app/target/notes.txt").exists());
+    assert!(fixture.path("ws/app/.hew/benchmarks/main.json").exists());
+    assert!(package_installed(&fixture.path("ws/app")));
+    assert!(fixture.path("ws/util/target").exists());
+
+    // From the workspace root, every member.
+    fixture.succeed("ws", &["clean", "--deps"]);
+    assert!(!fixture.path("ws/util/target").exists());
+    assert!(!package_installed(&fixture.path("ws/app")));
+}
+
+#[test]
+fn clean_leaves_cargo_output_alone() {
+    let fixture = Fixture::workspace();
+    for file in [
+        "ws/app/Cargo.toml",
+        "ws/app/target/debug/app",
+        "ws/app/target/debug/deps/libother.rlib",
+    ] {
+        fixture.write(file, "x");
+    }
+    fixture.succeed("ws/app", &["clean"]);
+    assert!(!fixture.path("ws/app/target/debug/app").exists());
+    assert!(fixture
+        .path("ws/app/target/debug/deps/libother.rlib")
+        .exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_does_not_follow_links_out_of_the_package() {
+    let fixture = Fixture::workspace();
+    fixture.write("elsewhere/debug/precious", "x");
+    std::os::unix::fs::symlink(fixture.path("elsewhere"), fixture.path("ws/app/target")).unwrap();
+    std::fs::create_dir_all(fixture.path("ws/app/.hew")).unwrap();
+    std::os::unix::fs::symlink(
+        fixture.path("elsewhere"),
+        fixture.path("ws/app/.hew/coverage"),
+    )
+    .unwrap();
+    fixture.succeed("ws/app", &["clean"]);
+    assert!(fixture.path("elsewhere/debug/precious").exists());
+    assert!(!fixture.path("ws/app/.hew/coverage").exists());
+}
+
+#[test]
+fn doctor_exits_5_when_building_cannot_work() {
+    let fixture = Fixture::workspace();
+    let args = &["doctor", "--offline", "--format", "json"];
+    let output = fixture.run("ws/app", args);
+    let report = json(&output.stdout);
+    assert_eq!(report["schema"], "hew.doctor/1");
+    let names: Vec<_> = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|check| check["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"linker") && names.contains(&"package"),
+        "{names:?}"
+    );
+    assert!(!names.contains(&"registry"), "{names:?}");
+
+    fixture.write("ws/app/hew.toml", "not a manifest");
+    let output = fixture.run("ws/app", args);
+    assert_eq!(
+        output.status.code(),
+        Some(5),
+        "{}",
+        describe_output(&output)
+    );
+    assert_eq!(json(&output.stdout)["ok"], false);
+}

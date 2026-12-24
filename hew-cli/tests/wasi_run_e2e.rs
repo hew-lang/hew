@@ -1843,7 +1843,7 @@ fn wasi_run_timeout_terminates_a_non_terminating_program() {
         "timeout should exit with code 1\nstderr:\n{stderr}",
     );
     assert!(
-        stderr.contains("Error: program timed out after 1s"),
+        stderr.contains("error[E_COMMAND_FAILED]: program timed out after 1s"),
         "expected explicit timeout diagnostic\nstderr:\n{stderr}",
     );
 }

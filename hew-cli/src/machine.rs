@@ -38,8 +38,10 @@ fn read_source(path: &str) -> String {
     match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("Error reading {path}: {e}");
-            std::process::exit(1);
+            crate::failure::exit(
+                crate::failure::Kind::File,
+                format!("cannot read {path}: {e}"),
+            );
         }
     }
 }
@@ -88,8 +90,10 @@ fn check_and_lower(path: &str) -> Vec<MachineSource> {
         }
     };
     let Some(tco) = state.typecheck_result.tco.as_ref() else {
-        eprintln!("{path}: error: machine checks require a type-checked program");
-        std::process::exit(1);
+        crate::failure::exit(
+            crate::failure::Kind::Command,
+            format!("{path}: machine checks require a type-checked program"),
+        );
     };
     let lowered = lower_program(
         &state.program,
@@ -152,8 +156,10 @@ fn check_and_lower(path: &str) -> Vec<MachineSource> {
 fn cmd_list(path: &str) {
     let machines = check_and_lower(path);
     if machines.is_empty() {
-        eprintln!("No machines found in {path}");
-        std::process::exit(1);
+        crate::failure::exit(
+            crate::failure::Kind::Command,
+            format!("No machines found in {path}"),
+        );
     }
     for machine in &machines {
         print!(
@@ -171,8 +177,10 @@ fn cmd_diagram(path: &str, args: &MachineDiagramArgs) {
     };
 
     if ast_machines.is_empty() {
-        eprintln!("No machines found in {path}");
-        std::process::exit(1);
+        crate::failure::exit(
+            crate::failure::Kind::Command,
+            format!("No machines found in {path}"),
+        );
     }
 
     let filtered: Vec<&MachineSource> = if let Some(name) = &args.machine_name {
@@ -187,19 +195,23 @@ fn cmd_diagram(path: &str, args: &MachineDiagramArgs) {
                 .collect();
         }
         if matched.is_empty() {
-            eprintln!("No machine named `{name}` found in {path}");
-            std::process::exit(1);
+            crate::failure::exit(
+                crate::failure::Kind::Command,
+                format!("No machine named `{name}` found in {path}"),
+            );
         }
         if matched.len() > 1 {
-            eprintln!(
-                "Machine `{name}` is ambiguous; select one of: {}",
-                matched
-                    .iter()
-                    .map(|machine| machine.qualified_name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
+            crate::failure::exit(
+                crate::failure::Kind::Usage,
+                format!(
+                    "Machine `{name}` is ambiguous; select one of: {}",
+                    matched
+                        .iter()
+                        .map(|machine| machine.qualified_name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             );
-            std::process::exit(1);
         }
         matched
     } else {

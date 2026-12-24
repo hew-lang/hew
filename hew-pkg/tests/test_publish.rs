@@ -1099,9 +1099,9 @@ fn command_without_credentials_is_not_logged_in_and_uploads_nothing() {
     let output = hew_publish(&mock, project.path(), hew_home.path(), &[]);
 
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.status.code(), Some(5), "{output:?}");
     assert!(
-        stderr.contains("hew pkg publish: not logged in"),
+        stderr.contains("error[E_NOT_LOGGED_IN]: not logged in"),
         "{stderr}"
     );
     assert_eq!(mock.puts(), 0, "{:?}", mock.log());

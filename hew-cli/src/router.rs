@@ -1,9 +1,11 @@
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use clap::FromArgMatches;
 
 use crate::args::{self, Cli, Command, ToolSubcommand};
+use crate::failure::{Failure, Kind};
 
 pub(crate) trait CommandDispatcher {
     fn compile(&mut self, args: &args::CompileArgs);
@@ -16,7 +18,10 @@ pub(crate) trait CommandDispatcher {
     fn check(&mut self, args: &args::CheckArgs);
     fn fix(&mut self, args: &args::FixArgs);
     fn build(&mut self, args: &args::BuildArgs);
+    fn clean(&mut self, args: &crate::clean::CleanArgs);
+    fn doctor(&mut self, args: &crate::doctor::DoctorArgs);
     fn doc(&mut self, args: &args::DocArgs);
+    fn query(&mut self, args: &crate::query::QueryArgs);
     fn explain(&mut self, args: &args::ExplainArgs);
     fn eval(&mut self, args: &args::EvalArgs);
     fn test(&mut self, args: &args::TestArgs);
@@ -45,8 +50,7 @@ pub(crate) struct MainCommandDispatcher;
 impl CommandDispatcher for MainCommandDispatcher {
     fn live(&mut self, args: &args::LiveArgs) {
         if let Err(error) = crate::live::run(args) {
-            eprintln!("hew live: {error}");
-            std::process::exit(1);
+            crate::failure::exit(crate::failure::Kind::Command, error);
         }
     }
     fn generate(&mut self, args: &args::GenerateArgs) {
@@ -85,12 +89,24 @@ impl CommandDispatcher for MainCommandDispatcher {
         crate::cmd_build(args);
     }
 
+    fn clean(&mut self, args: &crate::clean::CleanArgs) {
+        crate::clean::cmd_clean(args);
+    }
+
+    fn doctor(&mut self, args: &crate::doctor::DoctorArgs) {
+        crate::doctor::cmd_doctor(args);
+    }
+
     fn doc(&mut self, args: &args::DocArgs) {
         crate::doc::cmd_doc(args);
     }
 
+    fn query(&mut self, args: &crate::query::QueryArgs) {
+        crate::query::cmd_query(args);
+    }
+
     fn explain(&mut self, args: &args::ExplainArgs) {
-        crate::error_pages::cmd_explain(args);
+        crate::explain::cmd_explain(args);
     }
 
     fn eval(&mut self, args: &args::EvalArgs) {
@@ -165,8 +181,7 @@ impl CommandDispatcher for MainCommandDispatcher {
         match crate::symbolize::run(args) {
             Ok(text) => print!("{text}"),
             Err(error) => {
-                eprintln!("hew debug symbolize: {error}");
-                std::process::exit(1);
+                crate::failure::exit(crate::failure::Kind::Command, error);
             }
         }
     }
@@ -187,8 +202,7 @@ impl CommandDispatcher for MainCommandDispatcher {
             _ => None,
         };
         let target = crate::target::TargetSpec::from_requested(requested).unwrap_or_else(|error| {
-            eprintln!("Error: {error}");
-            std::process::exit(2);
+            crate::failure::exit(crate::failure::Kind::Usage, error);
         });
         if target.is_wasm()
             && matches!(
@@ -198,8 +212,10 @@ impl CommandDispatcher for MainCommandDispatcher {
                 }
             )
         {
-            eprintln!("Error: native package archives require a native target");
-            std::process::exit(2);
+            crate::failure::exit(
+                crate::failure::Kind::Usage,
+                "native package archives require a native target",
+            );
         }
         hew_pkg::cli::dispatch(
             cmd,
@@ -210,7 +226,83 @@ impl CommandDispatcher for MainCommandDispatcher {
 }
 
 pub(crate) fn parse_cli_or_exit() -> Cli {
-    try_parse_cli(std::env::args_os()).unwrap_or_else(|error| error.exit())
+    let args: Vec<OsString> = std::env::args_os().collect();
+    hew_pkg::failure::use_json(wants_json(&args, std::env::var_os("HEW_FORMAT")));
+    let moved = command_index(&args)
+        .and_then(|index| args[index].to_str())
+        .is_some_and(|name| moved_command(name).is_some());
+    try_parse_cli(args).unwrap_or_else(|error| {
+        // `--help` and `--version` are answers, not failures.
+        if !error.use_stderr() || !hew_pkg::failure::json() {
+            error.exit();
+        }
+        let kind = if moved { Kind::Moved } else { Kind::Usage };
+        usage_failure(kind, &error).exit()
+    })
+}
+
+/// Whether the command line, or `HEW_FORMAT` without it, asks for JSON. Read
+/// from the raw arguments, because the ones that do not parse fail too.
+fn wants_json(args: &[OsString], variable: Option<OsString>) -> bool {
+    let mut format = variable;
+    let mut args = args.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        if arg == "--format" {
+            format = args.next().cloned();
+        } else if let Some(value) = arg.to_str().and_then(|arg| arg.strip_prefix("--format=")) {
+            format = Some(value.into());
+        }
+    }
+    format.is_some_and(|format| format == "json")
+}
+
+/// The JSON form of a command line clap refused: its message, then the tips
+/// and usage as help.
+fn usage_failure(kind: Kind, error: &clap::Error) -> Failure {
+    let rendered = error.render().to_string();
+    let mut parts = rendered.trim_end().split("\n\n").map(str::trim);
+    let message = parts.next().unwrap_or_default();
+    parts.fold(
+        Failure::new(kind, message.strip_prefix("error: ").unwrap_or(message)),
+        Failure::help,
+    )
+}
+
+static STARTING_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
+
+/// Carry out `-C DIR`.
+pub(crate) fn enter_directory(directory: &Path) {
+    let entered = std::env::current_dir().and_then(|start| {
+        std::env::set_current_dir(directory)?;
+        Ok(start)
+    });
+    match entered {
+        Ok(start) => {
+            let _ = STARTING_DIRECTORY.set(start);
+        }
+        Err(error) => crate::failure::exit(
+            Kind::Usage,
+            format!("cannot enter {}: {error}", directory.display()),
+        ),
+    }
+}
+
+/// Where the process started, when `-C` moved it.
+pub(crate) fn starting_directory() -> Option<&'static Path> {
+    STARTING_DIRECTORY.get().map(PathBuf::as_path)
+}
+
+/// Where the command's name is: after the program's, past any leading `-C DIR`.
+fn command_index(args: &[OsString]) -> Option<usize> {
+    let mut index = 1;
+    loop {
+        let arg = args.get(index)?.to_str();
+        index += match arg {
+            Some("-C") => 2,
+            Some(arg) if arg.starts_with("-C") => 1,
+            _ => return Some(index),
+        };
+    }
 }
 
 pub(crate) fn dispatch_command(command: Option<&Command>, dispatcher: &mut impl CommandDispatcher) {
@@ -224,8 +316,11 @@ pub(crate) fn dispatch_command(command: Option<&Command>, dispatcher: &mut impl 
         Some(Command::Check(args)) => dispatcher.check(args),
         Some(Command::Fix(args)) => dispatcher.fix(args),
         Some(Command::Build(args)) => dispatcher.build(args),
+        Some(Command::Clean(args)) => dispatcher.clean(args),
+        Some(Command::Doctor(args)) => dispatcher.doctor(args),
         Some(Command::Generate(args)) => dispatcher.generate(args),
         Some(Command::Doc(args)) => dispatcher.doc(args),
+        Some(Command::Query(args)) => dispatcher.query(args),
         Some(Command::Explain(args)) => dispatcher.explain(args),
         Some(Command::Eval(args)) => dispatcher.eval(args),
         Some(Command::Test(args)) => dispatcher.test(args),
@@ -269,20 +364,22 @@ where
         raw_args.truncate(1);
         raw_args.extend([OsString::from("version"), OsString::from("--verbose")]);
     }
-    if raw_args
-        .get(1)
-        .and_then(|arg| Path::new(arg).extension())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("hew"))
-    {
-        raw_args.splice(1..1, [OsString::from("tool"), OsString::from("compile")]);
+    let command = command_index(&raw_args);
+    if let Some(index) = command.filter(|index| {
+        Path::new(&raw_args[*index])
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("hew"))
+    }) {
+        raw_args.splice(
+            index..index,
+            [OsString::from("tool"), OsString::from("compile")],
+        );
     }
 
-    if let Some(replacement) = raw_args
-        .get(1)
-        .and_then(|arg| arg.to_str())
-        .and_then(moved_command)
-    {
-        let old = raw_args[1].to_string_lossy();
+    if let Some((old, replacement)) = command.and_then(|index| {
+        let old = raw_args[index].to_str()?;
+        Some((old, moved_command(old)?))
+    }) {
         let mut command = crate::help::hew_command();
         return Err(command.error(
             clap::error::ErrorKind::InvalidSubcommand,
@@ -492,6 +589,7 @@ mod tests {
         let command = crate::args::Command::Build(crate::args::BuildArgs {
             input: Some(PathBuf::from("sample.hew")),
             watch: false,
+            members: crate::members::MemberArgs::default(),
             output: None,
             target: None,
             emit_obj: false,
@@ -622,13 +720,25 @@ mod tests {
             self.calls.push(format!("build:{input}"));
         }
 
+        fn clean(&mut self, _args: &crate::clean::CleanArgs) {
+            self.calls.push("clean".to_string());
+        }
+
+        fn doctor(&mut self, _args: &crate::doctor::DoctorArgs) {
+            self.calls.push("doctor".to_string());
+        }
+
         fn doc(&mut self, _args: &crate::args::DocArgs) {
             self.calls.push("doc".to_string());
         }
 
+        fn query(&mut self, _args: &crate::query::QueryArgs) {
+            self.calls.push("query".to_string());
+        }
+
         fn explain(&mut self, args: &crate::args::ExplainArgs) {
             self.calls
-                .push(format!("explain:{}", args.code.as_deref().unwrap_or("")));
+                .push(format!("explain:{}", args.topic.as_deref().unwrap_or("")));
         }
 
         fn eval(&mut self, _args: &crate::args::EvalArgs) {

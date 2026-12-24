@@ -8,7 +8,10 @@
 
 use std::path::{Path, PathBuf};
 
+use hew_pkg::cli::DependencyPolicy;
 use hew_pkg::project::{self, ResolveError, ResolvedPackage};
+
+use crate::failure::{Failure, Kind};
 
 /// What the command was pointed at.
 #[derive(Debug)]
@@ -37,15 +40,6 @@ impl Input {
     }
 }
 
-/// A resolution failure and the exit code the command should return with.
-pub struct Failure {
-    /// Rendered diagnostic, printed after an `Error: ` prefix.
-    pub message: String,
-    /// `2` for usage errors (wrong place, wrong argument), `1` for a package
-    /// that exists but is broken.
-    pub code: i32,
-}
-
 /// Resolve the command's input argument.
 ///
 /// `None` means the package enclosing the current directory; a directory means
@@ -55,38 +49,75 @@ pub struct Failure {
 ///
 /// Returns [`Failure`] when the current directory is unavailable or the package
 /// cannot be resolved.
-pub fn resolve(input: Option<&Path>) -> Result<Input, Failure> {
-    crate::generate::prepare(input).map_err(|message| Failure { message, code: 1 })?;
+///
+/// Before that, the enclosing package gets the dependencies it is missing,
+/// as `dependencies` allows, and its generated sources; `None` leaves the
+/// installed packages alone.
+pub fn resolve(
+    input: Option<&Path>,
+    dependencies: Option<DependencyPolicy>,
+) -> Result<Input, Failure> {
+    prepare(input, dependencies)?;
     match input {
         Some(path) if !path.is_dir() => Ok(Input::File(path.to_path_buf())),
         Some(dir) => resolve_package(dir),
         None => {
-            let cwd = std::env::current_dir().map_err(|e| Failure {
-                message: format!("cannot read the current directory: {e}"),
-                code: 1,
+            let cwd = std::env::current_dir().map_err(|e| {
+                Failure::new(
+                    Kind::File,
+                    format!("cannot read the current directory: {e}"),
+                )
             })?;
             resolve_package(&cwd)
         }
     }
 }
 
+/// Install the missing dependencies of the package enclosing `input`, then run
+/// its source generators, which may import them.
+pub fn prepare(
+    input: Option<&Path>,
+    dependencies: Option<DependencyPolicy>,
+) -> Result<(), Failure> {
+    let Some(root) =
+        crate::generate::package_root(input).map_err(|error| Failure::new(Kind::File, error))?
+    else {
+        return Ok(());
+    };
+    if let Some(policy) = dependencies {
+        install_missing(&root, policy)?;
+    }
+    crate::generate::prepare(&root).map_err(|error| Failure::new(Kind::Command, error))
+}
+
+/// Install what the package at `root` declares and lacks. A workspace root
+/// that is not itself a package has nothing to install.
+pub fn install_missing(root: &Path, policy: DependencyPolicy) -> Result<(), Failure> {
+    let manifest = std::fs::read_to_string(root.join(project::MANIFEST_FILE))
+        .map_err(|error| Failure::new(Kind::File, error))?;
+    let is_package = manifest
+        .parse::<toml::Table>()
+        .map_or(true, |table| table.contains_key("package"));
+    if !is_package {
+        return Ok(());
+    }
+    // Prebuilt native archives are for the machine that links, whatever the
+    // program targets, exactly as `hew pkg install` selects them.
+    let host = crate::target::TargetSpec::from_requested(None)
+        .map_err(|error| Failure::new(Kind::Toolchain, error))?;
+    hew_pkg::cli::ensure_installed(root, policy, host.normalized_triple())
+}
+
 fn resolve_package(dir: &Path) -> Result<Input, Failure> {
     project::resolve_package(dir)
         .map(|pkg| Input::Package(Box::new(pkg)))
-        .map_err(|error| Failure {
-            code: exit_code(&error),
-            message: error.to_string(),
+        .map_err(|error| {
+            let kind = match error {
+                ResolveError::NotADirectory(_) => Kind::Usage,
+                ResolveError::NoManifest(_) => Kind::NoManifest,
+                ResolveError::CurrentDirectory(_) => Kind::File,
+                ResolveError::Manifest { .. } | ResolveError::MissingEntry { .. } => Kind::Manifest,
+            };
+            Failure::new(kind, error)
         })
-}
-
-/// A missing manifest or a non-directory path is a usage error (exit 2); a
-/// package that resolved but is malformed or incomplete is a real failure
-/// (exit 1), matching what a broken source file returns.
-fn exit_code(error: &ResolveError) -> i32 {
-    match error {
-        ResolveError::NotADirectory(_) | ResolveError::NoManifest(_) => 2,
-        ResolveError::CurrentDirectory(_)
-        | ResolveError::Manifest { .. }
-        | ResolveError::MissingEntry { .. } => 1,
-    }
 }

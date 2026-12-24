@@ -1,0 +1,338 @@
+//! The commands that look things up: `hew explain` for the language and its
+//! library, `hew query` for a program, and `hew agent` for tools.
+
+mod support;
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::{Output, Stdio};
+
+use serde_json::{json, Value};
+use support::{hew_command, require_codegen};
+
+const SHAPES: &str = "\
+/// The area of a square.
+pub fn area(side: i64) -> i64 {
+    side * side
+}
+
+pub type Box {
+    side: i64;
+}
+
+impl Box {
+    pub fn size(self) -> i64 {
+        area(self.side)
+    }
+}
+";
+
+const MAIN: &str = "\
+import app.shapes;
+
+fn report(n: i64) {
+    println(shapes.area(n));
+}
+
+fn main() {
+    report(2);
+    let area = shapes.Box { side: 3 };
+    println(area.size());
+}
+";
+
+struct Project {
+    root: tempfile::TempDir,
+}
+
+impl Project {
+    fn new() -> Self {
+        let project = Self {
+            root: support::tempdir(),
+        };
+        project.write(
+            "hew.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        );
+        project.write("shapes.hew", SHAPES);
+        project.write("main.hew", MAIN);
+        project
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.root.path().join(relative)
+    }
+
+    fn write(&self, relative: &str, text: &str) {
+        std::fs::write(self.path(relative), text).unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut command = hew_command();
+        command
+            .args(args)
+            .current_dir(self.root.path())
+            .env("HEW_HOME", self.path("home"))
+            .env_remove("HEW_FORMAT");
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        support::run_bounded_command(self.command(args), format!("hew {}", args.join(" ")))
+    }
+
+    fn text(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        support::assert_success(&output, &args.join(" "));
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let mut args = args.to_vec();
+        args.extend(["--format", "json"]);
+        serde_json::from_str(&self.text(&args)).unwrap()
+    }
+
+    /// The position of the `nth` (from 0) `word` in `file`, as `hew query`
+    /// takes it.
+    fn at(&self, file: &str, word: &str, nth: usize) -> String {
+        let source = std::fs::read_to_string(self.path(file)).unwrap();
+        let offset = source.match_indices(word).nth(nth).unwrap().0;
+        let line = source[..offset].matches('\n').count() + 1;
+        let column = offset - source[..offset].rfind('\n').map_or(0, |end| end + 1) + 1;
+        format!("{file}:{line}:{column}")
+    }
+
+    /// Send lines to `hew agent mcp` and return its replies by id.
+    fn mcp(&self, messages: &[Value]) -> Vec<Value> {
+        let mut child = self
+            .command(&["agent", "mcp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        for message in messages {
+            writeln!(input, "{message}").unwrap();
+        }
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{:?}", output.status);
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+}
+
+/// `file:line:column` of every place in a JSON list.
+fn places(list: &Value) -> Vec<String> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|place| {
+            format!(
+                "{}:{}:{}",
+                place["file"].as_str().unwrap(),
+                place["line"],
+                place["column"]
+            )
+        })
+        .collect()
+}
+
+fn reply(replies: &[Value], id: u64) -> &Value {
+    replies
+        .iter()
+        .find(|reply| reply["id"] == id)
+        .unwrap_or_else(|| panic!("no reply to {id} in {replies:?}"))
+}
+
+#[test]
+fn references_cross_files_and_skip_namesakes() {
+    let project = Project::new();
+    // `let area` in main.hew only shares the function's spelling.
+    let function = vec![
+        project.at("main.hew", "area", 0),
+        project.at("shapes.hew", "area", 1),
+        project.at("shapes.hew", "area", 2),
+    ];
+    for cursor in &function {
+        let answer = project.json(&["query", "refs", cursor]);
+        assert_eq!(answer["schema"], "hew.query/1");
+        assert_eq!(
+            places(&answer["references"]),
+            function,
+            "from {cursor}: {answer}"
+        );
+    }
+    let method = project.json(&["query", "refs", &project.at("shapes.hew", "size", 0)]);
+    assert_eq!(
+        places(&method["references"]),
+        [
+            project.at("main.hew", "size", 0),
+            project.at("shapes.hew", "size", 0)
+        ]
+    );
+}
+
+#[test]
+fn definition_hover_and_calls_follow_a_qualified_call() {
+    let project = Project::new();
+    let cursor = project.at("main.hew", "area", 0);
+    let declared = project.at("shapes.hew", "area", 1);
+    assert!(project
+        .text(&["query", "def", &cursor])
+        .starts_with(&declared));
+    assert!(project
+        .text(&["query", "hover", &declared])
+        .contains("The area of a square."));
+
+    let calls = project.json(&["query", "calls", &cursor]);
+    let names = |side: &str| -> Vec<String> {
+        calls["function"][side]
+            .as_array()
+            .unwrap_or_else(|| panic!("{calls}"))
+            .iter()
+            .map(|peer| peer["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(names("callers"), ["report", "Box.size"]);
+    assert!(names("callees").is_empty());
+}
+
+#[test]
+fn symbols_are_found_by_name_and_listed_by_file() {
+    let project = Project::new();
+    let named = project.text(&["query", "symbols", "--name", "SIZ"]);
+    assert_eq!(
+        named,
+        format!("method Box.size  {}\n", project.at("shapes.hew", "size", 0))
+    );
+    let outline = project.text(&["query", "symbols", "shapes.hew"]);
+    assert!(outline.contains("function area"), "{outline}");
+    assert!(!outline.contains("main.hew"), "{outline}");
+}
+
+#[test]
+fn a_position_that_is_not_there_is_a_usage_error() {
+    let project = Project::new();
+    for position in ["main.hew", "main.hew:99:1", "main.hew:1:99"] {
+        let output = project.run(&["query", "def", position]);
+        assert_eq!(output.status.code(), Some(2), "{position}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("E_USAGE"));
+    }
+}
+
+#[test]
+fn explain_covers_codes_lints_keywords_and_the_library() {
+    let project = Project::new();
+    for (topic, kind) in [
+        ("E_USAGE", "error"),
+        ("dead_code", "lint"),
+        ("select", "keyword"),
+        ("std.encoding.json", "module"),
+        ("Vec.push", "method"),
+    ] {
+        let answer = project.json(&["explain", topic]);
+        assert_eq!(answer["schema"], "hew.explain/1");
+        assert_eq!(answer["kind"], kind, "{topic}: {answer}");
+    }
+    let several = project.text(&["explain", "parse"]);
+    assert!(several.contains("std.encoding.json.parse"), "{several}");
+    let found = project.text(&["explain", "--search", "semantic version"]);
+    assert!(found.contains("std.text.semver"), "{found}");
+
+    let missing = project.run(&["explain", "Vec.psuh"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Vec.push"));
+}
+
+#[test]
+fn agent_context_describes_the_package() {
+    let project = Project::new();
+    let context: Value = serde_json::from_str(&project.text(&["agent", "context"])).unwrap();
+    assert_eq!(context["schema"], "hew.context/1");
+    assert_eq!(context["packages"][0]["name"], "app");
+    let files: Vec<&str> = context["packages"][0]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(files, ["main.hew", "shapes.hew"]);
+}
+
+#[test]
+fn agent_init_keeps_the_rest_of_the_file() {
+    let project = Project::new();
+    project.write("AGENTS.md", "# House rules\n\nBe kind.\n");
+    assert_eq!(
+        project.run(&["agent", "init", "--check"]).status.code(),
+        Some(1)
+    );
+    project.text(&["agent", "init"]);
+    let first = std::fs::read_to_string(project.path("AGENTS.md")).unwrap();
+    assert!(first.starts_with("# House rules\n\nBe kind.\n"), "{first}");
+    assert!(first.contains("hew agent"), "{first}");
+    project.text(&["agent", "init", "--check"]);
+    project.text(&["agent", "init"]);
+    assert_eq!(
+        std::fs::read_to_string(project.path("AGENTS.md")).unwrap(),
+        first
+    );
+}
+
+#[test]
+fn new_projects_have_no_agent_instructions() {
+    let project = Project::new();
+    project.text(&["new", "fresh"]);
+    assert!(project.path("fresh/hew.toml").exists());
+    assert!(!project.path("fresh/AGENTS.md").exists());
+}
+
+#[test]
+fn mcp_serves_commands_as_tools() {
+    require_codegen();
+    let project = Project::new();
+    project.write("broken.hew", "fn main() {\n    println(nope);\n}\n");
+    let replies = project.mcp(&[
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "check", "arguments": {"input": "broken.hew"}}}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+            "name": "run", "arguments": {}}}),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "no/such"}),
+    ]);
+    assert_eq!(
+        reply(&replies, 1)["result"]["protocolVersion"],
+        "2025-06-18"
+    );
+    let tools: Vec<&str> = reply(&replies, 2)["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    for expected in ["check", "run", "explain", "query_refs", "agent_context"] {
+        assert!(tools.contains(&expected), "{expected} missing: {tools:?}");
+    }
+    for needs_a_person in ["login", "pkg_login", "pkg_publish", "lsp", "observe"] {
+        assert!(!tools.contains(&needs_a_person), "{needs_a_person}");
+    }
+    let checked = &reply(&replies, 3)["result"];
+    assert_eq!(checked["isError"], true, "{checked}");
+    assert!(checked["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("nope"));
+    let ran = &reply(&replies, 4)["result"];
+    assert_eq!(ran["isError"], false, "{ran}");
+    assert!(ran["content"][0]["text"].as_str().unwrap().contains("4\n9"));
+    assert_eq!(reply(&replies, 5)["error"]["code"], -32601);
+}

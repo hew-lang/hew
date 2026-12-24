@@ -357,6 +357,25 @@ Old spellings and layouts quoted below are history, not current guidance.
   Handle the cleanup failure even if the operation was cancelled.
   Programs that log node startup, WebSocket or TLS failures should log
   the returned diagnostic themselves.
+- **Commands install missing dependencies.** `hew build`, `hew check`,
+  `hew run` and `hew test` run what `hew pkg install` does when a dependency
+  is missing or `hew.lock` is out of date, and can then write `hew.lock` and
+  `.hew/packages` or use the network. Pass `--locked` in CI to fail when
+  `hew.lock` would change, or `--offline` to fail when the network is needed.
+- **Exit statuses.** A failure of the machine, the network, the registry or
+  credentials exits with 5; most of these exited with 1. A wrong command line
+  exits with 2 everywhere, including a missing input to `hew fmt` and a missing
+  `hew.toml`. A script that tests for 1 should test for any non-zero
+  status, or for the one it means.
+- **Failure messages.** A failure that is not a diagnostic starts with a code,
+  as in `error[E_USAGE]: ...`, instead of `Error: ...`. With `--format json`
+  or `HEW_FORMAT=json` it is one `hew.error/1` object on stdout, or an entry
+  in the array of diagnostics for the commands that print one. Match the code
+  rather than the text.
+- Replace `hew check --explain-cow FILE` with `hew query cow FILE`, and
+  `--project-dir DIR` with `hew -C DIR`.
+- `hew explain --format json` without a topic has the kind `index` instead of
+  `error-list`, and also lists lints, keywords and modules.
 - **Command-line output flags are one `--format`.** Replace
   `hew eval --json`, `hew node identity --json` and
   `hew tool expand --json` with `--format json`; replace

@@ -60,10 +60,7 @@ pub fn cmd_wire(args: &crate::args::WireCommand) {
                 args.package.as_deref(),
             ) {
                 Ok(source) => print!("{source}"),
-                Err(error) => {
-                    eprintln!("error: {error}");
-                    std::process::exit(1);
-                }
+                Err(error) => crate::failure::exit(crate::failure::Kind::Command, error),
             }
         }
         crate::args::WireSubcommand::Check(check_args) => {
@@ -71,10 +68,7 @@ pub fn cmd_wire(args: &crate::args::WireCommand) {
             let against = check_args.against.display().to_string();
             let report = match run_wire_check(&input, &against) {
                 Ok(report) => report,
-                Err(error) => {
-                    eprintln!("{error}");
-                    std::process::exit(1);
-                }
+                Err(error) => crate::failure::exit(crate::failure::Kind::Command, error),
             };
             report.print();
             if report.has_errors() {

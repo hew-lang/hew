@@ -17,11 +17,15 @@ pub fn cmd_bench(args: &BenchArgs) {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
         {
-            eprintln!("Error: baseline names use letters, digits, hyphens and underscores");
-            std::process::exit(2);
+            crate::failure::exit(
+                crate::failure::Kind::Usage,
+                "baseline names use letters, digits, hyphens and underscores",
+            );
         }
     }
     let options = TestArgs {
+        members: crate::members::MemberArgs::default(),
+        dependencies: args.dependencies,
         cases: std::num::NonZeroU32::MIN,
         coverage: false,
         paths: args.paths.clone(),

@@ -532,6 +532,20 @@ pub(super) fn observe_hint(
     }
 }
 
+/// Parks the next relay open before its attempt starts and reports how it
+/// ended, so a test can stop the node around it.
+#[cfg(test)]
+pub(crate) struct OpenProbe {
+    /// Receives the opening manager's address.
+    pub(crate) entered: std::sync::mpsc::Sender<usize>,
+    pub(crate) release: std::sync::mpsc::Receiver<()>,
+    /// Receives whether the attempt ran out of time.
+    pub(crate) timed_out: std::sync::mpsc::Sender<bool>,
+}
+
+#[cfg(test)]
+pub(crate) static OPEN_PROBE: Mutex<Option<OpenProbe>> = Mutex::new(None);
+
 fn hint_worker(
     send: &SendConnMgr,
     carrier: Carrier,
@@ -542,6 +556,13 @@ fn hint_worker(
     let manager = send.0;
     // SAFETY: this tracked worker is joined before the manager is freed.
     let manager_ref = unsafe { &*manager };
+    #[cfg(test)]
+    let probe = OPEN_PROBE.lock_or_recover().take();
+    #[cfg(test)]
+    if let Some(probe) = &probe {
+        let _ = probe.entered.send(manager as usize);
+        let _ = probe.release.recv();
+    }
     let started = Instant::now();
     let attempt = with_connection_attempt_deadline(|| {
         if open_origin(manager_ref, carrier, expected, local, generation)
@@ -554,6 +575,10 @@ fn hint_worker(
             Attempt::Refused
         }
     });
+    #[cfg(test)]
+    if let Some(probe) = probe {
+        let _ = probe.timed_out.send(attempt == Attempt::TimedOut);
+    }
     let next = {
         let mut state = manager_ref.relay.state.lock_or_recover();
         if state

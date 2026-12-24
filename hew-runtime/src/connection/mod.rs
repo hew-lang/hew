@@ -66,6 +66,8 @@ pub(crate) use reconnect::{add_dialled_connection, start_seed};
 pub(crate) use reconnect::{
     install_stand_in_for_test, reconnect_successor_for_test, reconnect_targets_for_test,
 };
+#[cfg(test)]
+pub(crate) use relay::{OpenProbe as RelayOpenProbe, OPEN_PROBE as RELAY_OPEN_PROBE};
 mod send;
 mod swim;
 mod transport;

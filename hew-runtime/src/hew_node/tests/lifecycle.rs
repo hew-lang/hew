@@ -1462,3 +1462,112 @@ fn node_stop_is_bounded_by_a_published_peer_that_froze() {
     unsafe { assert_eq!(hew_node_stop(node_b.as_ptr()), 0) };
     crate::registry::hew_registry_clear();
 }
+
+/// A TCP node enrolled with `authority`, which admits any member it enrolled.
+fn start_enrolled_tcp_node(
+    node_id: u16,
+    authority: &std::path::Path,
+    dir: &std::path::Path,
+) -> (TestNode, u16) {
+    use crate::cluster_admission::{issue, write_bundle, Admission};
+    let key = dir.join(format!("node-{node_id}.key"));
+    let bundle = dir.join(format!("node-{node_id}.enrolment"));
+    let signer = crate::node_signer::NodeSigner::load_or_create(&key).expect("mint node identity");
+    write_bundle(
+        &bundle,
+        &issue(authority, &signer.public()).expect("enrol node"),
+    )
+    .expect("write enrolment");
+    let mut config = signed_node_config(node_id, signer, &key);
+    config.transport = Some(PeerTransport::Tcp);
+    config.admission = Some(Arc::new(Admission::load(&bundle).expect("load enrolment")));
+    let snapshot = config
+        .snapshot_for_start()
+        .expect("acquire enrolled session");
+    let bind_addr = CString::new("127.0.0.1:0").unwrap();
+    // SAFETY: the C string is valid for the call.
+    let node = unsafe { TestNode::new(node_id, &bind_addr) };
+    // SAFETY: the node is fresh and stopped; install before start.
+    unsafe {
+        assert_eq!(hew_node_set_auth_snapshot(node.as_ptr(), snapshot), 0);
+        assert_eq!(
+            hew_node_start(node.as_ptr()),
+            0,
+            "start enrolled node {node_id}: {:?}",
+            crate::stream_error::take_last_error()
+        );
+    }
+    // SAFETY: the node started on TCP.
+    let port =
+        unsafe { crate::transport::hew_transport_tcp_bound_port((*node.as_ptr()).transport) }
+            .expect("enrolled node listens");
+    (node, port)
+}
+
+/// A relay open that starts as its node stops neither outlives the manager
+/// nor waits out its attempt: stop has refused new work by the time the
+/// open runs, and the open fails at once.
+#[test]
+fn node_stop_ends_a_relay_open_that_starts_while_it_stops() {
+    use crate::connection::{RelayOpenProbe as OpenProbe, RELAY_OPEN_PROBE as OPEN_PROBE};
+    use crate::hew_node::inbound::NODE_STOP_BEFORE_CONNMGR_FREE_HOOK;
+    use crate::util::MutexExt;
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OPEN_PROBE.lock_or_recover().take();
+            NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.release();
+            NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.reset();
+        }
+    }
+    let _guard = crate::runtime_test_guard();
+    let dir = tempfile::tempdir().expect("relay keydir");
+    let authority = dir.path().join("authority.key");
+    crate::cluster_admission::authority_identity(&authority).expect("mint authority");
+    let (seed, seed_port) = start_enrolled_tcp_node(160, &authority, dir.path());
+    let (a, _) = start_enrolled_tcp_node(161, &authority, dir.path());
+    let (c, _) = start_enrolled_tcp_node(162, &authority, dir.path());
+    let _reset = Reset;
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let (timed_out_tx, timed_out) = std::sync::mpsc::channel();
+    *OPEN_PROBE.lock_or_recover() = Some(OpenProbe {
+        entered: entered_tx,
+        release: release_rx,
+        timed_out: timed_out_tx,
+    });
+    // Both members know only the seed, which tells each about the other.
+    let seed_uri = CString::new(format!("127.0.0.1:{seed_port}")).unwrap();
+    for member in [&a, &c] {
+        // SAFETY: the member is running.
+        let rc = unsafe { hew_node_connect(member.as_ptr(), seed_uri.as_ptr()) };
+        assert_eq!(rc, 0);
+    }
+    let opener = entered
+        .recv_timeout(Duration::from_secs(30))
+        .expect("a member opens a relayed session to the other");
+    let opener = [&a, &c]
+        .into_iter()
+        // SAFETY: both members are running, so their managers are live.
+        .find(|member| unsafe { (*member.as_ptr()).conn_mgr } as usize == opener)
+        .expect("the opener is a member");
+
+    NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.arm(true);
+    let opener_addr = opener.as_ptr() as usize;
+    let stopper = thread::spawn(move || {
+        // SAFETY: the node stays allocated until this thread is joined.
+        unsafe { hew_node_stop(opener_addr as *mut HewNode) }
+    });
+    // Stop has refused new work and cancelled I/O, and still owns the manager.
+    NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_until_entered();
+    release.send(()).expect("release the open");
+    assert!(
+        !timed_out.recv().expect("the open finishes"),
+        "the open waited out its attempt"
+    );
+    NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.release();
+    assert_eq!(stopper.join().expect("stop thread"), 0);
+    drop(c);
+    drop(a);
+    drop(seed);
+}

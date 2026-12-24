@@ -1,6 +1,6 @@
 //! Trace event metadata shared by hew-observe views.
 
-use super::client::{ActorIdentity, TraceEvent};
+use hew_observe_protocol::{ActorIdentity, TraceEvent};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceActorKey {
@@ -467,7 +467,7 @@ mod tests {
         let producer = "00000000000000000000000000000001";
         let actor_id = 42;
         let event = TraceEvent {
-            subject: Some(crate::engine::client::TraceSubject {
+            subject: Some(hew_observe_protocol::TraceSubject {
                 kind: "actor".to_owned(),
                 id: actor_id,
                 actor: Some(ActorIdentity {
@@ -491,7 +491,7 @@ mod tests {
         ));
 
         let conflicting_serial = TraceEvent {
-            subject: Some(crate::engine::client::TraceSubject {
+            subject: Some(hew_observe_protocol::TraceSubject {
                 kind: "actor".to_owned(),
                 id: actor_id,
                 actor: Some(ActorIdentity {

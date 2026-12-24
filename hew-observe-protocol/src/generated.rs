@@ -776,6 +776,42 @@ pub struct CrashEntry {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DurationBucket {
+    #[serde(with = "uint64_decimal")]
+    pub up_to_ns: u64,
+    #[serde(with = "uint64_decimal")]
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Durations {
+    #[serde(with = "uint64_decimal")]
+    pub total_ns: u64,
+    #[serde(with = "uint64_decimal")]
+    pub max_ns: u64,
+    pub buckets: Vec<DurationBucket>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MessageEdge {
+    pub from_kind: String,
+    #[serde(default)]
+    pub from_type: Option<String>,
+    pub to_type: String,
+    #[serde(default)]
+    pub handler: Option<String>,
+    pub msg_type: i32,
+    #[serde(with = "uint64_decimal")]
+    pub started: u64,
+    #[serde(with = "uint64_decimal")]
+    pub handled: u64,
+    #[serde(with = "uint64_decimal")]
+    pub failed: u64,
+    pub queued: Durations,
+    pub handling: Durations,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Recording {
     #[serde(with = "uint64_decimal")]
     pub uptime_ns: u64,
@@ -783,6 +819,7 @@ pub struct Recording {
     pub actors: Vec<ActorInfo>,
     pub supervisors: Vec<SupervisorRow>,
     pub crashes: Vec<CrashEntry>,
+    pub edges: Vec<MessageEdge>,
     pub traces: Vec<TraceBatch>,
     pub members: Vec<ClusterMember>,
     pub connections: Vec<ConnectionInfo>,

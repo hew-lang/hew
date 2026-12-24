@@ -314,3 +314,9 @@ pub mod observe {
     #[cfg(feature = "vector")]
     pub fn record_collection_detach(_: usize, _: usize, _: usize) {}
 }
+
+// Counting messages is outside the wait-slot contract.
+pub mod edges {
+    #[derive(Debug, Default)]
+    pub struct OpenEdge;
+}

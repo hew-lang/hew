@@ -794,6 +794,11 @@ pub(crate) unsafe fn normalize_dispatch_completion(
     ctx: *mut HewExecutionContext,
     fault: Box<HewFault>,
 ) -> Option<Box<HewFault>> {
+    // SAFETY: this activation owns its actor. The turn may still end without a
+    // fault, but it did not handle its message.
+    if let Some(actor) = unsafe { (*ctx).actor.as_ref() } {
+        actor.turn().edge.end(false);
+    }
     if fault.code() != crate::fault::HEW_FAULT_REFUSED {
         // SAFETY: this activation owns its actor and fault.
         let fault = unsafe { normalize_stopped_turn((*ctx).actor, fault) };
@@ -1192,6 +1197,14 @@ mod tests {
         actor.state = (&raw mut state).cast();
         actor.state_size = std::mem::size_of::<i64>();
         actor.dispatch = Some(cancelled_by_shutdown_before_reply);
+        let to = ptr::from_ref(&state) as usize;
+        actor.turn().edge.begin(
+            crate::edges::Sent::at(100),
+            crate::actor_caller::HewCallerStamp::default(),
+            to,
+            1,
+            150,
+        );
         // SAFETY: all allocations and both reply references remain live until
         // this single synchronous scheduler activation finishes.
         unsafe {
@@ -1224,6 +1237,9 @@ mod tests {
             crate::reply_channel::hew_reply_channel_free(channel);
             crate::mailbox::hew_mailbox_free(mailbox);
         }
+        let edges = crate::edges::snapshot();
+        let (_, counts) = edges.iter().find(|(key, _)| key.to == to).unwrap();
+        assert_eq!((counts.failed, counts.handled.count()), (1, 0));
         assert_eq!(crate::reply_channel::active_channel_count(), baseline);
         assert!(crate::execution_context::current_context().is_null());
     }

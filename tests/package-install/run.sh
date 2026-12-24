@@ -138,7 +138,8 @@ expect_check_failure() {
     local name="$2"
     local needle="$3"
     local output
-    if output="$(cd "${dir}" && "${HEW}" check main.hew 2>&1)"; then
+    shift 3
+    if output="$(cd "${dir}" && "${HEW}" check main.hew "$@" 2>&1)"; then
         echo "${output}" >&2
         fail "${name}: hew check unexpectedly succeeded"
     fi
@@ -215,7 +216,7 @@ echo "PASS package-install dependent publication preserves owned-input refusal"
 
 missing_consumer="${TMP}/missing-consumer"
 write_consumer "${missing_consumer}" "acme.missing" "0.1.0"
-expect_check_failure "${missing_consumer}" "missing package" "run \`hew pkg install\`"
+expect_check_failure "${missing_consumer}" "missing package" "acme.missing" --offline
 echo "PASS package-install missing rejection"
 
 traversal_consumer="${TMP}/traversal-consumer"
@@ -285,10 +286,9 @@ mkdir -p "$(dirname "${stale_link}")"
 if ! ln -s "${stale_target}" "${stale_link}" 2>/dev/null; then
     cp -R "${stale_target}" "${stale_link}"
 fi
-expect_check_failure \
-    "${versioned_consumer}" \
-    "stale package materialization" \
-    'does not match hew.lock (expected acme.versioned@0.2.0'
+# A package tree that does not match the lock is installed again.
+run_in "${versioned_consumer}" check-stale "${HEW}" check --offline main.hew
+assert_output "${versioned_consumer}" "202" "run-stale"
 echo "PASS package-install version matrix"
 
 # `--offline` always resolves fresh from the cache and never hard-pins to

@@ -3234,6 +3234,8 @@ impl TypeAliasDef {
 #[derive(Debug, Clone)]
 pub struct ResolvedTraitDefault {
     pub trait_id: crate::DefId,
+    /// The trait's own type parameters, bound by each impl's trait arguments.
+    pub trait_params: Vec<crate::ParamHead>,
     pub method_id: crate::DefId,
     pub method: TraitMethod,
     pub source_module: Option<String>,

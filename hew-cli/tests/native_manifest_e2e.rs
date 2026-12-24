@@ -192,7 +192,16 @@ fn assert_trimmed_missing_input(output: &Output, root: &Path) {
     assert!(!output.status.success(), "{details}");
     let diagnostics: serde_json::Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|error| panic!("invalid JSON: {error}\n{details}"));
-    assert_eq!(diagnostics, serde_json::json!([]), "{details}");
+    assert_eq!(diagnostics.as_array().map(Vec::len), Some(1), "{details}");
+    assert_eq!(diagnostics[0]["code"], "E_USAGE", "{details}");
+    assert_eq!(diagnostics[0]["file"], "./missing.hew", "{details}");
+    assert!(
+        diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("cannot read ./missing.hew: "),
+        "{details}"
+    );
     assert!(
         !stdout(output).contains(root.to_str().unwrap()),
         "{details}"
@@ -201,7 +210,6 @@ fn assert_trimmed_missing_input(output: &Output, root: &Path) {
         !stderr(output).contains(root.to_str().unwrap()),
         "{details}"
     );
-    assert!(stderr(output).contains("missing.hew"), "{details}");
 }
 
 #[cfg(unix)]
@@ -225,11 +233,6 @@ fn trimmed_missing_input_through_a_symlink_preserves_the_read_error() {
     );
     assert_trimmed_missing_input(&output, &alias);
     assert_trimmed_missing_input(&output, &real.canonicalize().unwrap());
-    assert!(
-        stderr(&output).contains("cannot read"),
-        "{}",
-        describe_output(&output)
-    );
 }
 
 #[cfg(unix)]

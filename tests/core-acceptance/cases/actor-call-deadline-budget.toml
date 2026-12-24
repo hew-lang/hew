@@ -4,7 +4,7 @@ intent = "Queued expiry skips invocation while a claimed handler retains its rem
 source = "cases/actor-call-deadline-budget.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 15
-engines = ["threads", "wasi", "vm"]
+engines = ["driver", "wasi", "vm"]
 
 [case.env]
 HEW_ACTOR_LEAK_CHECK = "1"

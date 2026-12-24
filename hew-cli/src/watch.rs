@@ -76,14 +76,18 @@ pub fn rerun_on_change(input: Option<&Path>, runs_program: bool) {
         }
     })
     .unwrap_or_else(|error| {
-        eprintln!("Error: cannot create file watcher: {error}");
-        std::process::exit(1);
+        crate::failure::exit(
+            crate::failure::Kind::File,
+            format!("cannot create file watcher: {error}"),
+        );
     });
     watcher
         .watch(&root, RecursiveMode::Recursive)
         .unwrap_or_else(|error| {
-            eprintln!("Error: cannot watch {}: {error}", root.display());
-            std::process::exit(1);
+            crate::failure::exit(
+                crate::failure::Kind::File,
+                format!("cannot watch {}: {error}", root.display()),
+            );
         });
 
     let palette = watch_palette();
@@ -143,8 +147,10 @@ fn stop_child(child: Option<WatchedChild>) {
         None => runner.kill(),
     };
     if let Err(error) = stop.and_then(|()| runner.wait()) {
-        eprintln!("Error: cannot stop watched command: {error}");
-        std::process::exit(1);
+        crate::failure::exit(
+            crate::failure::Kind::Command,
+            format!("cannot stop watched command: {error}"),
+        );
     }
 }
 
@@ -152,6 +158,10 @@ fn spawn_child(arguments: &[OsString], runs_program: bool) -> Option<WatchedChil
     let spawn = || -> std::io::Result<WatchedChild> {
         let mut command = std::process::Command::new(std::env::current_exe()?);
         command.args(arguments);
+        // The arguments still hold any `-C`, which starts from there.
+        if let Some(directory) = crate::router::starting_directory() {
+            command.current_dir(directory);
+        }
         let marker = if runs_program {
             let marker = tempfile::NamedTempFile::new()?.into_temp_path();
             command.env(RUN_MARKER, &marker);
@@ -165,8 +175,15 @@ fn spawn_child(arguments: &[OsString], runs_program: bool) -> Option<WatchedChil
         })
     };
     spawn()
-        .map_err(|error| eprintln!("Error: cannot rerun: {error}"))
+        .map_err(|error| report_rerun(&format!("cannot rerun: {error}")))
         .ok()
+}
+
+fn report_rerun(message: &str) {
+    crate::failure::report(&crate::failure::Failure::new(
+        crate::failure::Kind::Command,
+        message,
+    ));
 }
 
 /// The changed Hew source an event reports, ignoring build output and VCS
@@ -202,10 +219,14 @@ fn relevant_change(event: &notify::Event, include_markdown: bool) -> Option<Path
     reason = "one watch loop owns filesystem events, process replacement, and test selection"
 )]
 pub fn cmd_test_watch(args: &crate::args::TestArgs) {
-    let selections = if args.paths.is_empty() {
-        vec![PathBuf::from(".")]
-    } else {
-        args.paths.clone()
+    let members = args
+        .members
+        .select(args.paths.first().map(PathBuf::as_path))
+        .unwrap_or_else(|failure| crate::failure::exit_with(&failure));
+    let selections = match &members {
+        Some(members) => members.clone(),
+        None if args.paths.is_empty() => vec![PathBuf::from(".")],
+        None => args.paths.clone(),
     };
     let selected = selections
         .iter()
@@ -231,8 +252,10 @@ pub fn cmd_test_watch(args: &crate::args::TestArgs) {
         }
     })
     .unwrap_or_else(|error| {
-        eprintln!("Error: cannot create test watcher: {error}");
-        std::process::exit(1);
+        crate::failure::exit(
+            crate::failure::Kind::File,
+            format!("cannot create test watcher: {error}"),
+        );
     });
     let mut watched_roots = std::collections::HashSet::new();
     for (path, is_dir, _) in &selected {
@@ -252,8 +275,10 @@ pub fn cmd_test_watch(args: &crate::args::TestArgs) {
                     },
                 )
                 .unwrap_or_else(|error| {
-                    eprintln!("Error: cannot watch {}: {error}", watch_path.display());
-                    std::process::exit(1);
+                    crate::failure::exit(
+                        crate::failure::Kind::File,
+                        format!("cannot watch {}: {error}", watch_path.display()),
+                    );
                 });
         }
     }
@@ -272,7 +297,8 @@ pub fn cmd_test_watch(args: &crate::args::TestArgs) {
         };
         while rx.recv_timeout(Duration::from_millis(100)).is_ok() {}
         emit_changed_file(&changed.display().to_string(), &watch_palette());
-        let focused = changed.is_file()
+        let focused = members.is_none()
+            && changed.is_file()
             && (changed
                 .file_stem()
                 .is_some_and(|stem| stem.to_string_lossy().ends_with("_test"))
@@ -308,12 +334,19 @@ pub fn cmd_test_watch(args: &crate::args::TestArgs) {
 
 fn run_test_child(args: &[OsString]) {
     let executable = std::env::current_exe().unwrap_or_else(|error| {
-        eprintln!("Error: cannot locate hew for test watch: {error}");
-        std::process::exit(1);
+        crate::failure::exit(
+            crate::failure::Kind::File,
+            format!("cannot locate hew for test watch: {error}"),
+        );
     });
-    match std::process::Command::new(executable).args(args).status() {
+    let mut command = std::process::Command::new(executable);
+    command.args(args);
+    if let Some(directory) = crate::router::starting_directory() {
+        command.current_dir(directory);
+    }
+    match command.status() {
         Ok(_) => {}
-        Err(error) => eprintln!("Error: cannot rerun tests: {error}"),
+        Err(error) => report_rerun(&format!("cannot rerun tests: {error}")),
     }
 }
 

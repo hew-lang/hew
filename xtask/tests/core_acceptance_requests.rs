@@ -35,6 +35,9 @@ stdout = ""
 exit = 0
 "#;
 
+/// Set for the copy of this test binary that stands in for a case's program.
+const ANSWERS: &str = "CASE_ANSWERS_REQUESTS";
+
 struct Run {
     _root: tempfile::TempDir,
     runner: Child,
@@ -70,6 +73,7 @@ impl Run {
         );
         mkfifo(&path("said"));
         let mut runner = Command::new(env!("CARGO_BIN_EXE_xtask"));
+        hew_testutil::die_with_parent(&mut runner);
         // SAFETY: `signal` is async-signal-safe. A job started in the
         // background ignores SIGINT, and what it starts would too.
         unsafe {
@@ -113,14 +117,52 @@ impl Run {
     }
 }
 
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = self.runner.kill();
+        let _ = self.runner.wait();
+    }
+}
+
+extern "C" fn answer(signal: libc::c_int) {
+    let name: &[u8] = if signal == libc::SIGINT {
+        b"INT\n"
+    } else {
+        b"TERM\n"
+    };
+    // SAFETY: both calls are async-signal-safe, and descriptor 3 is the FIFO
+    // that the program's script opened.
+    unsafe {
+        libc::write(3, name.as_ptr().cast(), name.len());
+        libc::_exit(0);
+    }
+}
+
+/// The program of the case below. Its handler answers and exits, so a request
+/// counts whenever it arrives after "ready" and the wait costs no CPU.
+#[test]
+fn case_that_answers_requests() {
+    if std::env::var_os(ANSWERS).is_none() {
+        return;
+    }
+    // SAFETY: the handler makes only async-signal-safe calls, and "ready" is
+    // written to the FIFO on descriptor 3.
+    unsafe {
+        let handler = answer as *const () as libc::sighandler_t;
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
+        assert_eq!(libc::write(3, b"ready\n".as_ptr().cast(), 6), 6);
+    }
+    std::thread::sleep(std::time::Duration::from_mins(10));
+}
+
 #[test]
 fn a_request_reaches_the_running_case_and_ends_the_run_by_its_signal() {
+    let program = std::env::current_exe().unwrap();
     for (signal, name) in [(libc::SIGINT, "INT"), (libc::SIGTERM, "TERM")] {
-        // Keep the shell in builtins after announcing readiness. If the
-        // signal arrives as it forks sleep, the child can miss the signal
-        // and the shell defers its trap until the runner kills the group.
         let mut run = Run::start(&format!(
-            "trap 'echo {name} >&3; exit 0' {name}\necho ready >&3\nwhile :; do :; done"
+            "{ANSWERS}=1 exec '{}' --exact case_that_answers_requests --nocapture",
+            program.display()
         ));
         assert_eq!(run.request(signal), Some(signal), "{name}");
         assert_eq!(run.line(), format!("{name}\n"));
@@ -132,5 +174,14 @@ fn a_request_reaches_the_running_case_and_ends_the_run_by_its_signal() {
 fn a_case_that_ignores_the_request_is_ended_with_its_descendants() {
     let mut run = Run::start("trap '' INT\nsleep 600 &\necho ready >&3\nwait");
     assert_eq!(run.request(libc::SIGINT), Some(libc::SIGINT));
+    assert_eq!(run.line(), "");
+}
+
+/// SIGKILL gives the runner no chance to end its case.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn a_killed_runner_takes_its_case_with_it() {
+    let mut run = Run::start("echo ready >&3\nexec sleep 600");
+    assert_eq!(run.request(libc::SIGKILL), Some(libc::SIGKILL));
     assert_eq!(run.line(), "");
 }

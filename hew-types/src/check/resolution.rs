@@ -1956,7 +1956,7 @@ impl Checker {
         }
     }
 
-    fn trait_self_application(&self, trait_id: crate::DefId) -> TraitRef {
+    pub(super) fn trait_self_application(&self, trait_id: crate::DefId) -> TraitRef {
         TraitRef {
             trait_id,
             args: self
@@ -2841,6 +2841,14 @@ impl Checker {
                     // binder and the arguments that impl checking substitutes.
                     if let Some(trait_id) = self.current_trait_for_self_projection {
                         let owners = self.associated_type_owners(trait_id, alias_name);
+                        if owners.is_empty() {
+                            self.report_error(
+                                TypeErrorKind::UndefinedType,
+                                &te.1,
+                                format!("undefined associated type `Self.{alias_name}`"),
+                            );
+                            return Ty::Error;
+                        }
                         let [owner] = owners.as_slice() else {
                             self.report_error(
                                 TypeErrorKind::InvalidOperation,

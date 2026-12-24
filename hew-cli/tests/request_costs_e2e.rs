@@ -2,9 +2,10 @@
 //!
 //! The corpus in `fixtures/request_costs` holds complete steady-state loops:
 //! JSON parse and transform, HTTP routing, frame relay between actors, a
-//! database-shaped query loop, and loops that read, move and edit rows. Each
-//! test holds one workload to counts per round, where a round is the fixed
-//! request mix its fixture documents.
+//! database-shaped query loop, loops that read, move and edit rows, and
+//! asks with a deadline or a failing handler. Each test holds one workload to
+//! counts per round, where a round is the fixed request mix its fixture
+//! documents.
 //!
 //! The runtime counts come from the difference between a long and a short
 //! window, so start-up cost cancels. A driver actor on one worker measures
@@ -116,8 +117,13 @@ fn per_round(label: &str, windows: &[Counts]) -> Counts {
         .collect()
 }
 
-/// Build and run a workload at one optimization level.
+/// Build and run a workload that succeeds at one optimization level.
 fn measure(name: &str, opt_level: &str) -> BTreeMap<String, Counts> {
+    measure_until_exit(name, opt_level, 0)
+}
+
+/// Build and run a workload that ends with `status` at one optimization level.
+fn measure_until_exit(name: &str, opt_level: &str, status: i32) -> BTreeMap<String, Counts> {
     require_codegen();
     let dir = support::tempdir();
     let binary = hew_testutil::compiled_binary_path(dir.path(), name);
@@ -135,7 +141,12 @@ fn measure(name: &str, opt_level: &str) -> BTreeMap<String, Counts> {
         .env("HEW_WORKERS", "1")
         .env_remove("HEW_DETERMINISTIC");
     let output = run_bounded_command(run, format!("run {name} at O{opt_level}"));
-    assert_success(&output, &format!("run {name} at O{opt_level}"));
+    assert_eq!(
+        output.status.code(),
+        Some(status),
+        "run {name} at O{opt_level}\n{}",
+        support::describe_output(&output)
+    );
     parse_windows(&String::from_utf8_lossy(&output.stdout))
         .into_iter()
         .map(|(label, windows)| {
@@ -386,6 +397,32 @@ fn query_loop_stays_within_its_budget() {
             detaches: 20,
         },
     );
+}
+
+#[test]
+fn asks_with_a_deadline_or_a_trapped_handler_stay_within_their_budgets() {
+    if !stackful_host() {
+        return;
+    }
+    // Starting, failing and stopping an actor boxes 19 std mutexes on Apple
+    // targets. The asks cost the same everywhere.
+    let actor_mutexes = if cfg!(target_vendor = "apple") { 19 } else { 0 };
+    for opt_level in ["0", "2"] {
+        // A program whose actors crashed exits with 1.
+        let measured = measure_until_exit("ask_endings", opt_level, 1);
+        for (label, budget) in [
+            ("deadline_met", 20),
+            ("handler_trapped", 44 + actor_mutexes),
+        ] {
+            let counts = &measured[label];
+            assert_eq!(counts["checksum"], 1, "{label} O{opt_level} outcome");
+            assert!(
+                counts["allocations"] <= budget,
+                "{label} O{opt_level} costs {} allocations per ask; the budget is {budget}",
+                counts["allocations"]
+            );
+        }
+    }
 }
 
 #[test]

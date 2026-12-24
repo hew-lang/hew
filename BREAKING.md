@@ -323,6 +323,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   the protected prelude types `MetaKey`, `TraceContext`, `TraceId` or
   `SpanId` (`E_PRELUDE_DECL_COLLISION`).
 - `TrapKind` gains `MetadataLimit`. Handle it when matching trap kinds.
+- A call inside a trait's default method now runs that trait's own method.
+  When a type implements two traits that each declare a method of the same
+  name, a default in trait `A` that calls `self.go()` runs `A`'s `go`, where
+  it previously ran the other trait's. When the type also has an inherent
+  method of that name, the default runs the trait's method, as a generic
+  function bounded by the trait already did; a direct `value.go()` still
+  takes the inherent method. To call the other method from a default, give
+  it a distinct name.
 
 ### Behaviour changes
 
@@ -359,6 +367,29 @@ Old spellings and layouts quoted below are history, not current guidance.
   Handle the cleanup failure even if the operation was cancelled.
   Programs that log node startup, WebSocket or TLS failures should log
   the returned diagnostic themselves.
+- **Commands install missing dependencies.** `hew build`, `hew check`,
+  `hew run` and `hew test` run what `hew pkg install` does when a dependency
+  is missing or `hew.lock` is out of date, and can then write `hew.lock` and
+  `.hew/packages` or use the network. Pass `--locked` in CI to fail when
+  `hew.lock` would change, or `--offline` to fail when the network is needed.
+  Packages placed by hand still build without a `hew.lock` when they satisfy
+  every requirement and Hew has never installed into that `.hew/packages`.
+- **Exit statuses.** A failure of the machine, the network, the registry or
+  credentials exits with 5; most of these exited with 1. A wrong command line
+  exits with 2 everywhere, including a source file that does not exist and a
+  missing `hew.toml`. 3 and 4 still mean a compiler limitation and a compiler
+  bug, and `hew run` still passes on the program's own status. A script that
+  tests for 1 should test for any non-zero status, or for the one it means.
+- **Failure messages.** A failure that is not a diagnostic starts with a code,
+  as in `error[E_USAGE]: ...`, instead of `Error: ...`. With `--format json`
+  or `HEW_FORMAT=json` it is one `hew.error/1` object on stdout, or an entry
+  in the array of diagnostics for the commands that print one. Match the code
+  rather than the text. A flag that does not parse keeps its `error: ...` line
+  in text output.
+- Replace `hew check --explain-cow FILE` with `hew query cow FILE`, and
+  `--project-dir DIR` with `hew -C DIR`.
+- `hew explain --format json` without a topic has the kind `index` instead of
+  `error-list`, and also lists lints, keywords and modules.
 - **Command-line output flags are one `--format`.** Replace
   `hew eval --json`, `hew node identity --json` and
   `hew tool expand --json` with `--format json`; replace

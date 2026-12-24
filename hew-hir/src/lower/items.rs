@@ -450,85 +450,71 @@ impl LowerCtx<'_> {
                         self.current_module_name
                             .clone_from(&default_method.source_module);
                         let fn_decl = trait_method_to_fn_decl(&default_method.method);
-                        let declaring_trait = self.defs.path(default_method.trait_id).to_string();
-                        let ids = Some((default_method.trait_id, default_method.method_id));
-                        let synthetic_default_declaration =
-                            implementation.and_then(|implementation| {
-                                self.defs
-                                    .default_impl_body(implementation, default_method.method_id)
-                            });
-                        let symbol = synthetic_default_declaration.map_or_else(
-                            || {
-                                crate::node::HirImplBlock::method_symbol(
-                                    &symbol_self_name,
-                                    fn_decl.name.name.as_str(),
-                                )
-                            },
-                            |declaration| {
-                                self.emitted_impl_method_symbol(
-                                    declaration,
-                                    &symbol_self_name,
-                                    fn_decl.name.name.as_str(),
-                                )
-                            },
+                        let Some(body) = implementation.and_then(|implementation| {
+                            self.defs
+                                .default_impl_body(implementation, default_method.method_id)
+                        }) else {
+                            self.diagnostics.push(HirDiagnostic::new(
+                                HirDiagnosticKind::CheckerBoundaryViolation {
+                                    name: self.defs.path(default_method.method_id).to_string(),
+                                    reason: "trait default has no materialized declaration"
+                                        .to_string(),
+                                },
+                                span.clone(),
+                                "cannot lower a trait default the checker did not materialize",
+                            ));
+                            continue;
+                        };
+                        let symbol = self.emitted_impl_method_symbol(
+                            body,
+                            &symbol_self_name,
+                            fn_decl.name.name.as_str(),
                         );
-                        if let Some(declaration) = &synthetic_default_declaration {
-                            if let Some(existing) = self
-                                .impl_body_plan
-                                .symbols
-                                .insert(*declaration, symbol.clone())
-                            {
-                                if existing != symbol {
-                                    self.impl_body_plan.symbols.remove(declaration);
-                                    self.diagnostics.push(HirDiagnostic::new(
-                                        HirDiagnosticKind::CheckerBoundaryViolation {
-                                            name: format!(
-                                                "impl body `{}`",
-                                                self.defs.path(*declaration)
-                                            ),
-                                            reason: format!(
-                                                "conflicting pre-lowering symbols `{existing}` and `{symbol}`"
-                                            ),
-                                        },
-                                        span.clone(),
-                                        "one materialized trait default selected two distinct emitted-body symbols",
-                                    ));
-                                }
+                        if let Some(existing) =
+                            self.impl_body_plan.symbols.insert(body, symbol.clone())
+                        {
+                            if existing != symbol {
+                                self.impl_body_plan.symbols.remove(&body);
+                                self.diagnostics.push(HirDiagnostic::new(
+                                    HirDiagnosticKind::CheckerBoundaryViolation {
+                                        name: format!("impl body `{}`", self.defs.path(body)),
+                                        reason: format!(
+                                            "conflicting pre-lowering symbols `{existing}` and `{symbol}`"
+                                        ),
+                                    },
+                                    span.clone(),
+                                    "one materialized trait default selected two distinct emitted-body symbols",
+                                ));
                             }
                         }
                         // Not a root item: the body and its span belong to the
                         // trait's file.
                         let receiver = self.current_impl_self_ty.clone().expect("impl receiver");
                         let hir_method =
-                            self.with_default_receiver(default_method.trait_id, &receiver, |ctx| {
+                            self.with_default_bindings(default_method, body, &receiver, |ctx| {
                                 ctx.lower_fn_with_name_and_impl_params(
                                     &fn_decl,
                                     &symbol,
                                     default_method.method.span.clone(),
                                     &type_params,
-                                    synthetic_default_declaration,
+                                    Some(body),
                                 )
                             });
                         let Some(hir_method) = hir_method else {
                             continue;
                         };
-                        if let Some(declaration) = &synthetic_default_declaration {
-                            if self.validate_impl_body_plan(*declaration, &symbol, &span) {
-                                self.impl_method_body_symbols
-                                    .entry(*declaration)
-                                    .or_insert_with(|| symbol.clone());
-                            }
+                        if self.validate_impl_body_plan(body, &symbol, &span) {
+                            self.impl_method_body_symbols
+                                .entry(body)
+                                .or_insert_with(|| symbol.clone());
                         }
                         self.note_item_receiver(hir_method.id);
                         method_item_ids.push(hir_method.id);
                         items.push(HirItem::Function(hir_method));
                         method_names.push(fn_decl.name.to_string());
-                        let declaring_trait =
-                            ids.as_ref().map_or(declaring_trait, |(trait_id, _)| {
-                                self.defs.path(*trait_id).to_string()
-                            });
-                        method_ids.push(synthetic_default_declaration);
-                        method_declaring_traits.push(declaring_trait);
+                        method_ids.push(Some(body));
+                        method_declaring_traits
+                            .push(self.defs.path(default_method.trait_id).to_string());
                     }
                     self.current_module_idx = saved_module_idx;
                     self.current_module_name = saved_module;

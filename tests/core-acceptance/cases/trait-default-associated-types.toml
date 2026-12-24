@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-associated-types"
+intent = "`Self.Item` in a trait default takes each impl's binding in signatures, annotations, patterns, collections, generic calls and dynamic dispatch."
+source = "cases/trait-default-associated-types.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "5\n5\n2\n8\n4\n5\ni5/9\ni5i5i5\n77\nword\nswordswordsword\n6\nword\n7\np\n3\n"
+exit = 0

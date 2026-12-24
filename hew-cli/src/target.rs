@@ -436,7 +436,7 @@ impl TargetSpec {
 
     pub fn cross_target_run_error(&self, verb: &str) -> String {
         format!(
-            "Error: cannot {verb} target {} on this host. Cross-target executable {verb} is not \
+            "cannot {verb} target {} on this host. Cross-target executable {verb} is not \
              supported. To produce a cross-target object on this host, use \
              `hew build --target {} --emit-obj`.",
             self.normalized_triple(),
@@ -446,7 +446,7 @@ impl TargetSpec {
 
     pub fn unsupported_native_link_error(&self) -> String {
         format!(
-            "Error: target {} can emit objects, but native executable linking is only supported \
+            "target {} can emit objects, but native executable linking is only supported \
              for the host target right now. To produce a cross-target object on this host, use \
              `hew build --target {} --emit-obj`.",
             self.normalized_triple(),
@@ -495,13 +495,13 @@ impl ParsedTarget {
     fn parse(triple: &str) -> Result<Self, String> {
         let parts: Vec<_> = triple.split('-').collect();
         let Some(arch_name) = parts.first().copied() else {
-            return Err(format!("Error: unsupported target triple: {triple}"));
+            return Err(format!("unsupported target triple: {triple}"));
         };
         let arch = match arch_name {
             "aarch64" => TargetArch::Aarch64,
             "x86_64" => TargetArch::X86_64,
             "wasm32" => TargetArch::Wasm32,
-            _ => return Err(format!("Error: unsupported target triple: {triple}")),
+            _ => return Err(format!("unsupported target triple: {triple}")),
         };
 
         if parts.iter().any(|part| matches!(*part, "wasi" | "wasip1")) {
@@ -530,7 +530,7 @@ impl ParsedTarget {
         }
 
         if parts.len() < 3 {
-            return Err(format!("Error: unsupported target triple: {triple}"));
+            return Err(format!("unsupported target triple: {triple}"));
         }
 
         if parts.contains(&"darwin") {
@@ -569,7 +569,7 @@ impl ParsedTarget {
             });
         }
 
-        Err(format!("Error: unsupported target triple: {triple}"))
+        Err(format!("unsupported target triple: {triple}"))
     }
 }
 
@@ -583,7 +583,7 @@ struct HostPlatform {
 fn normalize_target_triple(triple: &str) -> Result<String, String> {
     let normalized = triple.trim().to_ascii_lowercase();
     if normalized.is_empty() {
-        return Err("Error: target triple cannot be empty".to_string());
+        return Err("target triple cannot be empty".to_string());
     }
 
     let normalized = if let Some(rest) = normalized.strip_prefix("arm64-") {

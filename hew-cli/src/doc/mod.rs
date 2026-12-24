@@ -4,7 +4,7 @@
 //! them as static HTML pages or Markdown files.
 
 mod config;
-mod extract;
+pub mod extract;
 pub mod highlight;
 pub mod markdown;
 mod render;
@@ -122,7 +122,7 @@ fn derive_module_name(file_path: &std::path::Path, root: &std::path::Path) -> St
     derive_module_name_with_root(file_path, root, &root_name)
 }
 
-fn derive_module_name_with_root(
+pub(crate) fn derive_module_name_with_root(
     file_path: &std::path::Path,
     root: &std::path::Path,
     root_name: &str,
@@ -153,7 +153,7 @@ pub fn module_to_filename(name: &str, ext: &str) -> String {
 }
 
 /// Recursively collect `.hew` files from a directory.
-fn collect_hew_files(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+pub(crate) fn collect_hew_files(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -175,6 +175,14 @@ fn collect_hew_files(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>)
     }
 }
 
+/// Report a file that stops one page, so the other pages are still written.
+fn report_file(message: String) {
+    crate::failure::report(&crate::failure::Failure::new(
+        crate::failure::Kind::File,
+        message,
+    ));
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "CLI entry point with straightforward sequential logic"
@@ -186,25 +194,23 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
     let use_markdown = matches!(args.format, crate::args::DocFormat::Markdown);
     let mut site_config = match args.site_config.as_deref() {
         Some(path) => config::DocSiteConfig::load(path).unwrap_or_else(|error| {
-            eprintln!("Error: {error}");
-            std::process::exit(1);
+            crate::failure::exit(crate::failure::Kind::Usage, error);
         }),
         None => config::DocSiteConfig::default(),
     };
     if let Some(version) = args.site_version.as_deref() {
         let version = version.trim();
         if version.is_empty() {
-            eprintln!("Error: --site-version cannot be empty");
-            std::process::exit(1);
+            crate::failure::exit(
+                crate::failure::Kind::Usage,
+                "--site-version cannot be empty",
+            );
         }
         site_config.display_version = version.to_string();
     }
 
     if input_paths.is_empty() {
-        eprintln!(
-            "Usage: hew doc <file_or_dir> [--output-dir <dir>] [--format html|markdown] [--site-config <file>] [--site-version <version>] [--open]"
-        );
-        std::process::exit(1);
+        crate::failure::exit(crate::failure::Kind::Usage, "Usage: hew doc <file_or_dir> [--output-dir <dir>] [--format html|markdown] [--site-config <file>] [--site-version <version>] [--open]");
     }
 
     let mut entries: Vec<(std::path::PathBuf, String)> = Vec::new();
@@ -212,8 +218,7 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
         let path = std::path::Path::new(path_str);
         if path.is_dir() {
             let root_name = resolve_root_name(path).unwrap_or_else(|error| {
-                eprintln!("Error: {error}");
-                std::process::exit(1);
+                crate::failure::exit(crate::failure::Kind::Usage, error);
             });
             let mut files = Vec::new();
             collect_hew_files(path, &mut files);
@@ -233,14 +238,15 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
                 entries.push((path.to_path_buf(), name));
             }
         } else {
-            eprintln!("Error: {path_str} does not exist");
-            std::process::exit(1);
+            crate::failure::exit(
+                crate::failure::Kind::Usage,
+                format!("{path_str} does not exist"),
+            );
         }
     }
 
     if entries.is_empty() {
-        eprintln!("No .hew files found");
-        std::process::exit(1);
+        crate::failure::exit(crate::failure::Kind::Command, "No .hew files found");
     }
 
     entries.sort_by(|a, b| a.1.cmp(&b.1));
@@ -252,7 +258,7 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
         let source = match std::fs::read_to_string(file_path) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("Error reading {}: {e}", file_path.display());
+                report_file(format!("cannot read {}: {e}", file_path.display()));
                 had_errors = true;
                 continue;
             }
@@ -264,10 +270,10 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
             for err in &result.errors {
                 match err.severity {
                     hew_parser::Severity::Warning => {
-                        eprintln!("Warning: {}: {}", file_path.display(), err.message);
+                        eprintln!("{}: warning: {}", file_path.display(), err.message);
                     }
                     hew_parser::Severity::Error => {
-                        eprintln!("Error: {}: {}", file_path.display(), err.message);
+                        eprintln!("{}: error: {}", file_path.display(), err.message);
                         has_parse_error = true;
                     }
                 }
@@ -283,8 +289,7 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
     }
 
     if modules.is_empty() {
-        eprintln!("No modules to document");
-        std::process::exit(1);
+        crate::failure::exit(crate::failure::Kind::Command, "No modules to document");
     }
 
     // Validate every generated output filename before creating or writing to
@@ -296,34 +301,37 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
     for module in &modules {
         let filename = module_to_filename(&module.name, output_ext);
         let output_path = safe_doc_output_path(out, &filename).unwrap_or_else(|error| {
-            eprintln!("Error: {error}");
-            std::process::exit(1);
+            crate::failure::exit(crate::failure::Kind::Command, error);
         });
         module_outputs.push((filename, output_path));
     }
 
     if let Err(e) = std::fs::create_dir_all(out) {
-        eprintln!("Error creating output directory: {e}");
-        std::process::exit(1);
+        crate::failure::exit(
+            crate::failure::Kind::File,
+            format!("cannot create output directory: {e}"),
+        );
     }
 
     if use_markdown {
         let index_md = markdown::render_index(&modules, &site_config);
         if let Err(e) = std::fs::write(out.join("README.md"), &index_md) {
-            eprintln!("Error writing README.md: {e}");
-            std::process::exit(1);
+            crate::failure::exit(
+                crate::failure::Kind::File,
+                format!("cannot write README.md: {e}"),
+            );
         }
 
         for (module, (filename, output_path)) in modules.iter().zip(&module_outputs) {
             let md = markdown::render_module(module, site_config.is_guide(&module.name));
             if let Err(e) = std::fs::write(output_path, &md) {
-                eprintln!("Error writing {filename}: {e}");
+                report_file(format!("cannot write {filename}: {e}"));
                 had_errors = true;
             }
         }
         if site_config.error_reference {
             if let Err(error) = write_error_reference_markdown(out) {
-                eprintln!("Error writing the error code reference: {error}");
+                report_file(format!("cannot write the error code reference: {error}"));
                 had_errors = true;
             }
         }
@@ -334,12 +342,16 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
         let index_html =
             wrap_page_with_sidebar(&site_config, "Index", &index_body, None, &index_sidebar);
         if let Err(e) = std::fs::write(out.join("index.html"), &index_html) {
-            eprintln!("Error writing index.html: {e}");
-            std::process::exit(1);
+            crate::failure::exit(
+                crate::failure::Kind::File,
+                format!("cannot write index.html: {e}"),
+            );
         }
         if let Err(e) = std::fs::write(out.join("404.html"), not_found_page(&site_config)) {
-            eprintln!("Error writing 404.html: {e}");
-            std::process::exit(1);
+            crate::failure::exit(
+                crate::failure::Kind::File,
+                format!("cannot write 404.html: {e}"),
+            );
         }
 
         for (module, (filename, output_path)) in modules.iter().zip(&module_outputs) {
@@ -359,13 +371,13 @@ pub fn cmd_doc(args: &crate::args::DocArgs) {
                 &sidebar,
             );
             if let Err(e) = std::fs::write(output_path, &html) {
-                eprintln!("Error writing {filename}: {e}");
+                report_file(format!("cannot write {filename}: {e}"));
                 had_errors = true;
             }
         }
         if site_config.error_reference {
             if let Err(error) = write_error_reference_html(out, &modules, &site_config) {
-                eprintln!("Error writing the error code reference: {error}");
+                report_file(format!("cannot write the error code reference: {error}"));
                 had_errors = true;
             }
         }

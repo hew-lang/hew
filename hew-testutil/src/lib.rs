@@ -385,8 +385,54 @@ fn format_duration(duration: Duration) -> String {
     }
 }
 
+/// Asks the kernel to kill the spawned child when the thread that spawns it
+/// ends, however it ends, so a killed test or runner leaves nothing running.
+/// The spawning thread must therefore outlive the child. macOS and Windows
+/// offer no such request.
+///
+/// Must be called before [`Command::spawn`].
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub fn die_with_parent(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+
+    let parent = std::process::id().cast_signed();
+    // SAFETY: the hook runs in the child between fork and exec and calls only
+    // async-signal-safe functions.
+    unsafe {
+        command.pre_exec(move || {
+            #[cfg(target_os = "linux")]
+            let set = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            #[cfg(target_os = "freebsd")]
+            let set = {
+                let mut signal: libc::c_int = libc::SIGKILL;
+                libc::procctl(
+                    libc::P_PID,
+                    0,
+                    libc::PROC_PDEATHSIG_CTL,
+                    (&raw mut signal).cast(),
+                )
+            };
+            if set != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // A parent that died before the request took effect sends nothing.
+            if libc::getppid() == parent {
+                Ok(())
+            } else {
+                Err(std::io::Error::from_raw_os_error(libc::ESRCH))
+            }
+        });
+    }
+}
+
+/// This platform cannot tie a child's life to its parent's.
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+pub fn die_with_parent(_command: &mut Command) {}
+
 /// Registers a `pre_exec` hook that moves the spawned child into a fresh,
-/// independent process group (`setpgid(0, 0)`) before it execs.
+/// independent process group (`setpgid(0, 0)`) before it execs. A signal to
+/// the caller's group no longer reaches the child, so it is also made to
+/// [die with its parent](die_with_parent).
 ///
 /// [`run_command_bounded`] applies this internally; it is public for callers
 /// that spawn now and reap later. Without it, killing only the direct child
@@ -398,6 +444,7 @@ fn format_duration(duration: Duration) -> String {
 pub fn own_process_group(command: &mut Command) {
     use std::os::unix::process::CommandExt;
 
+    die_with_parent(command);
     // SAFETY: this runs in the child after fork and before exec. It only
     // moves the child into a fresh process group so a later group-wide kill
     // also reaches any grandchild the child itself forks.

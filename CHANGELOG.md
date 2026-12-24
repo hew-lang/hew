@@ -302,8 +302,8 @@
   the compiler.
 - A lambda actor that takes a captured value with no copy, or the payload of a
   captured enum, is refused with the state it would empty and how to read it in
-  place. `let kept = lock` in such an actor previously failed inside the
-  compiler.
+  place. Renaming the whole capture, as in `let kept = lock`, previously failed
+  inside the compiler. Renaming a payload previously compiled.
 - A resource field of a borrowed value or a capture can be passed to a
   borrowing parameter, as in `peek(entry.lock)`.
 - The compiler checks reserved metric names against the same built-in

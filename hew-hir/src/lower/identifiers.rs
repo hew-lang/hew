@@ -646,6 +646,9 @@ impl LowerCtx<'_> {
         span: &Span,
     ) -> (HirExprKind, ResolvedTy) {
         let value = self.lower_expr(value, IntentKind::Read);
+        if value.ty == ResolvedTy::Never {
+            return value.into_parts();
+        }
         let from_ty = value.ty.clone();
         let to_ty = self.lower_type(ty);
         if !from_ty.can_explicitly_numeric_cast_to(&to_ty) {

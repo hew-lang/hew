@@ -70,6 +70,9 @@ impl LowerCtx<'_> {
         target: &ResolvedTy,
         edge_span: &Span,
     ) -> HirExpr {
+        if value.ty == ResolvedTy::Never {
+            return value;
+        }
         let conversion = self.error_conversions.get(&self.mk_key(edge_span)).cloned();
         match conversion {
             Some(hew_types::ErrorConversion::Same) => value,
@@ -267,6 +270,9 @@ impl LowerCtx<'_> {
         generator: &FailingGenerator,
         span: &Span,
     ) -> HirExpr {
+        if error.ty == ResolvedTy::Never {
+            return error;
+        }
         let (FailingGenerator::Local(item_ty) | FailingGenerator::Actor(item_ty)) = generator;
         let Some((_, target)) = Self::resolved_result_parts(item_ty) else {
             return self.error_conversion_boundary(error, span, "failing generator item");
@@ -346,6 +352,9 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn apply_result_return_coercion(&mut self, value: HirExpr, span: &Span) -> HirExpr {
+        if value.ty == ResolvedTy::Never {
+            return value;
+        }
         if matches!(value.ty, ResolvedTy::Task(_))
             && self
                 .result_return_coercions
@@ -461,6 +470,9 @@ impl LowerCtx<'_> {
                 IntentKind::Borrow
             },
         );
+        if scrutinee.ty == ResolvedTy::Never {
+            return scrutinee.into_parts();
+        }
         let Some(payload) = Self::resolved_option_inner(&scrutinee.ty).cloned() else {
             return self.missing_recovery_fact(span, "optional chain receiver without Option type");
         };
@@ -553,6 +565,9 @@ impl LowerCtx<'_> {
             return self.lower_scope_recovery(operand, body, *name, binding_span, failure_ty, span);
         }
         let scrutinee = self.lower_expr(operand, IntentKind::Read);
+        if scrutinee.ty == ResolvedTy::Never {
+            return scrutinee.into_parts();
+        }
 
         let (builtin, success, failure, payload, error_ty) = if error.is_some() {
             let Some((ok, err)) = Self::resolved_result_parts(&scrutinee.ty) else {
@@ -647,6 +662,9 @@ impl LowerCtx<'_> {
         span: &std::ops::Range<usize>,
     ) -> (HirExprKind, ResolvedTy) {
         let scrutinee = self.lower_expr(inner, IntentKind::Read);
+        if scrutinee.ty == ResolvedTy::Never {
+            return scrutinee.into_parts();
+        }
         let scrutinee_ty = scrutinee.ty.clone();
 
         let Some(return_ty) = self.current_return_type.clone() else {

@@ -1516,7 +1516,10 @@ class ExecutorV1 {
     const budget = actor?.budget;
     this.managed.stamp(value, type);
     if (value.kind === "record" || value.kind === "enum") {
-      const implementation = this.managed.row(type).clone_impl;
+      const row = this.managed.row(type);
+      if (value.kind === "enum" && row.kind === "variant" && row.indirect)
+        value.indirect = true;
+      const implementation = row.clone_impl;
       if (implementation != null)
         value.cloneImpl ??= (source) =>
           this.cloneConcrete(implementation, source);

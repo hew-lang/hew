@@ -1466,7 +1466,7 @@ function sequenceElement(args: VmValue[]): VmValue {
 }
 
 function byteVector(items: readonly VmValue[]): VmValue {
-  return byteVectorValue(items.map(cloneValue));
+  return byteVectorValue(items.map((item) => cloneValue(item)));
 }
 
 /// Whether `run` occurs in `items` starting at `at`.

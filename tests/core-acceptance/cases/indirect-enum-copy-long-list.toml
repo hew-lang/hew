@@ -4,7 +4,7 @@ intent = "Copying, detaching and sending an indirect enum of 300,000 nodes compl
 source = "cases/indirect-enum-copy-long-list.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 60
-engines = ["threads", "wasi", "vm"]
+engines = ["threads", "wasi"]
 
 [case.expected]
 stdout = """

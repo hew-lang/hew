@@ -1,6 +1,6 @@
 [[case]]
 id = "indirect-enum-copy-authored-clone"
-intent = "An indirect enum whose elements implement Clone copies the elements of a node in field order, then those of the node below it."
+intent = "An indirect enum whose elements implement Clone copies the elements of a node in field order, then those of the node below it, also when a Clone copies an indirect enum of its own."
 source = "cases/indirect-enum-copy-authored-clone.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
@@ -14,6 +14,7 @@ copy front 1
 copy back 1
 copy front 0
 copy back 0
-front 2, front 1, front 0, back 0; back 1; back 2; | front 2, front 1, front 0, back 0; back 1; back 2; 
+front 2 3, front 1 1, front 0 0, back 0; back 1; back 2; | front 2 3, front 1 1, front 0 0, back 0; back 1; back 2; 
+200010000 200010000
 """
 exit = 0

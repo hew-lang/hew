@@ -2634,7 +2634,7 @@ fn file_imported_actor_spawn_keys_are_checked() {
     assert_eq!(check.status.code(), Some(1), "stderr: {stderr}");
     assert!(
         stderr.contains("actor `counter.Counter` has no field `stpe`")
-            && stderr.contains("missing field `step` in spawn of actor `counter.Counter`"),
+            && stderr.contains("did you mean `step`?"),
         "stderr: {stderr}"
     );
 }

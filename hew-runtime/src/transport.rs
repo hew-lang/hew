@@ -508,13 +508,19 @@ fn connect_cancellable(
     dials: &DialCancel,
 ) -> std::io::Result<()> {
     socket.set_nonblocking(true)?;
-    match socket.connect(address) {
-        Ok(()) => {}
-        Err(error) if connect_in_progress(&error) => dials.wait_for(timeout, || {
+    let pending = match socket.connect(address) {
+        Ok(()) => false,
+        Err(error) if connect_in_progress(&error) => true,
+        Err(error) => return Err(error),
+    };
+    // The test hold applies however the connect began: a loopback connect
+    // can complete at once, and a held dial must still wait for stop.
+    #[cfg(test)]
+    let pending = pending || connect_stalled(address);
+    if pending {
+        dials.wait_for(timeout, || {
             #[cfg(test)]
-            if address.as_socket().is_some_and(|address| {
-                address.port() == STALLED_CONNECT_PORT.load(Ordering::Relaxed)
-            }) {
+            if connect_stalled(address) {
                 return None;
             }
             match socket.take_error() {
@@ -522,10 +528,16 @@ fn connect_cancellable(
                 Ok(None) => {}
             }
             socket.peer_addr().is_ok().then_some(Ok(()))
-        })?,
-        Err(error) => return Err(error),
+        })?;
     }
     socket.set_nonblocking(false)
+}
+
+#[cfg(test)]
+fn connect_stalled(address: &SockAddr) -> bool {
+    address
+        .as_socket()
+        .is_some_and(|address| address.port() == STALLED_CONNECT_PORT.load(Ordering::Relaxed))
 }
 
 /// A TCP connect to this port never completes, as one to an unanswering

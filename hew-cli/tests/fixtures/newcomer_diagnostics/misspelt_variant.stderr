@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_variant.hew:7:16: error[E_PATH_MEMBER_NOT_FOUND]: type `C` has no variant `Rde`
+ 7 |     let c: C = .Rde;
+   |                ^^^^
+  = help: did you mean `.Red`?

@@ -80,13 +80,12 @@ impl Checker {
             | DottedTypeMemberUse::Call { span, .. } => *span,
         };
         let Some(variant) = builtin.enum_variant(context.name.name.as_str()) else {
-            self.report_error(
+            let advice = self.variant_advice(expected, context.name.name.as_str());
+            self.report_error_with_suggestions(
                 TypeErrorKind::PathMemberNotFound,
                 span,
-                format!(
-                    "E_PATH_MEMBER_NOT_FOUND: type `{name}` has no variant `{}`",
-                    context.name
-                ),
+                format!("type `{name}` has no variant `{}`", context.name),
+                advice,
             );
             return Some(Ty::Error);
         };
@@ -506,10 +505,10 @@ impl Checker {
             self.report_error(
                 TypeErrorKind::ArityMismatch,
                 span,
-                format!(
-                    "type `{}` has {expected_arity} type parameter(s) but {} type argument(s) were supplied",
-                    head.canonical_type,
-                    type_args.len()
+                crate::error::type_argument_count_message(
+                    &format!("type `{}`", head.canonical_type),
+                    expected_arity,
+                    type_args.len(),
                 ),
             );
             return Some(Ty::Error);
@@ -735,11 +734,10 @@ impl Checker {
                 self.report_error(
                     TypeErrorKind::ArityMismatch,
                     span,
-                    format!(
-                        "type `{}` has {} type parameter(s) but {} type argument(s) were supplied",
-                        head.canonical_type,
+                    crate::error::type_argument_count_message(
+                        &format!("type `{}`", head.canonical_type),
                         type_params.len(),
-                        type_args.len()
+                        type_args.len(),
                     ),
                 );
             }

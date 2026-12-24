@@ -1,0 +1,12 @@
+fn main() {
+    let s = "abc";
+    println(s.upper());
+    println(s.toUpperCase());
+    println(s.substring(0, 1));
+    println(s.is_empty());
+    println(s.charAt(0));
+    println(s.length());
+    println(s.includes("a"));
+    println(s.strip());
+    println(s.startsWith("a"));
+}

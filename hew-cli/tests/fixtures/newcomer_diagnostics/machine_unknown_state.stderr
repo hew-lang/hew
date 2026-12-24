@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/machine_unknown_state.hew:7:22: error[E_MACHINE_DECLARATION]: this machine has no state `Ajr`
+ 7 |     on Open: Shut => Ajr;
+   |                      ^^^
+  = help: did you mean `Ajar`?

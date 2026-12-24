@@ -5,7 +5,7 @@ use base64::Engine as _;
 use crate::formats::{canonical_cmp, sort_key, write};
 use crate::table::{Member, Table};
 use crate::value::Value;
-use crate::Format;
+use crate::{Depth, Format};
 
 /// Receives one value's structural events and writes it in one format.
 ///
@@ -19,6 +19,7 @@ struct TreeSink<'t> {
     format: Format,
     stack: Vec<Frame<'t>>,
     root: Option<Value>,
+    depth: Depth,
 }
 
 #[derive(Debug)]
@@ -31,6 +32,7 @@ enum Frame<'t> {
         entries: Vec<(Value, Value)>,
         key: Option<Value>,
         pairs: bool,
+        levels: usize,
     },
     Record {
         table: Table<'t>,
@@ -52,20 +54,43 @@ impl<'t> TreeSink<'t> {
             format,
             stack: Vec::new(),
             root: None,
+            depth: Depth::default(),
         }
+    }
+
+    /// Open `containers` levels for the next value.
+    fn enter(&mut self, containers: usize) {
+        if let Some(Frame::Map { pairs, levels, .. }) = self.stack.last_mut() {
+            self.depth.enter_entry(*pairs, levels);
+        }
+        self.depth.enter(containers);
     }
 
     fn emit(&mut self, value: Value) {
         match self.stack.last_mut() {
             None => {
                 assert!(self.root.is_none(), "hew-codec: a second root value");
+                if self.format == Format::Toml
+                    && self.depth.refusal.is_none()
+                    && !crate::formats::toml_reads(&value)
+                {
+                    self.depth.refusal = Some("cannot encode: nesting exceeds the limit of 80");
+                }
                 self.root = Some(value);
             }
             Some(Frame::Seq { items, .. }) => items.push(value),
-            Some(Frame::Map { entries, key, .. }) => match key.take() {
-                Some(key) => entries.push((key, value)),
-                None => *key = Some(value),
-            },
+            Some(Frame::Map {
+                entries,
+                key,
+                pairs,
+                levels,
+            }) => {
+                self.depth.enter_entry(*pairs, levels);
+                match key.take() {
+                    Some(key) => entries.push((key, value)),
+                    None => *key = Some(value),
+                }
+            }
             Some(Frame::Record { fields, field, .. }) => {
                 let index = field
                     .take()
@@ -133,6 +158,7 @@ impl<'t> TreeSink<'t> {
 
     /// A sequence of `len` values (tuple, array, `Vec`).
     pub fn seq_begin(&mut self, len: usize) {
+        self.enter(1);
         self.stack.push(Frame::Seq {
             items: Vec::with_capacity(len),
             set: false,
@@ -141,6 +167,7 @@ impl<'t> TreeSink<'t> {
 
     /// A set: a sequence written in canonical order.
     pub fn set_begin(&mut self, len: usize) {
+        self.enter(1);
         self.stack.push(Frame::Seq {
             items: Vec::with_capacity(len),
             set: true,
@@ -151,6 +178,7 @@ impl<'t> TreeSink<'t> {
         let Some(Frame::Seq { items, set }) = self.stack.pop() else {
             panic!("hew-codec: `seq_end` without an open sequence");
         };
+        self.depth.leave(1);
         let items = if set {
             self.sorted(items, |item| item)
         } else {
@@ -163,10 +191,13 @@ impl<'t> TreeSink<'t> {
     /// write a map with `string` keys as an object and any other map as a
     /// sequence of `[key, value]` pairs.
     pub fn map_begin(&mut self, len: usize, string_keys: bool) {
+        let pairs = self.format.is_text() && !string_keys;
+        self.enter(1);
         self.stack.push(Frame::Map {
             entries: Vec::with_capacity(len),
             key: None,
-            pairs: self.format.is_text() && !string_keys,
+            pairs,
+            levels: 1,
         });
     }
 
@@ -175,10 +206,12 @@ impl<'t> TreeSink<'t> {
             entries,
             key: None,
             pairs,
+            levels,
         }) = self.stack.pop()
         else {
             panic!("hew-codec: `map_end` without an open map or with a dangling key");
         };
+        self.depth.leave(levels);
         let entries = self.sorted(entries, |(key, _)| key);
         let value = if pairs {
             Value::Seq(
@@ -194,6 +227,7 @@ impl<'t> TreeSink<'t> {
     }
 
     pub fn record_begin(&mut self, table: Table<'t>) {
+        self.enter(1);
         self.stack.push(Frame::Record {
             table,
             fields: Vec::with_capacity(table.members().len()),
@@ -226,6 +260,7 @@ impl<'t> TreeSink<'t> {
         else {
             panic!("hew-codec: `record_end` without an open record or with a dangling field");
         };
+        self.depth.leave(1);
         fields.retain(|(index, value)| {
             !(matches!(value, Value::Null)
                 && (self.format == Format::Toml || table.members()[*index].has(Member::OMIT_NULL)))
@@ -247,6 +282,7 @@ impl<'t> TreeSink<'t> {
             index < table.members().len(),
             "hew-codec: variant index out of range"
         );
+        self.enter(usize::from(table.members()[index].has(Member::PAYLOAD)));
         self.stack.push(Frame::Variant {
             table,
             index,
@@ -265,7 +301,9 @@ impl<'t> TreeSink<'t> {
         else {
             panic!("hew-codec: `variant_end` without an open variant");
         };
-        let key = self.member_key(&table, &table.members()[index]);
+        let member = &table.members()[index];
+        self.depth.leave(usize::from(member.has(Member::PAYLOAD)));
+        let key = self.member_key(&table, member);
         self.emit(match payload {
             Some(payload) => Value::Map(vec![(key, payload)]),
             None => key,
@@ -303,6 +341,15 @@ impl<'t> Sink<'t> {
         } else {
             Writer::Tree(TreeSink::new(format))
         })
+    }
+    /// Why the document has no reader, once it nests too deep for its format.
+    /// Its walk can then write `null` for every further value and stop early.
+    #[must_use]
+    pub fn refusal(&self) -> Option<&'static str> {
+        match &self.0 {
+            Writer::Json(s) => s.refusal(),
+            Writer::Tree(s) => s.depth.refusal,
+        }
     }
     pub fn null(&mut self) {
         match &mut self.0 {

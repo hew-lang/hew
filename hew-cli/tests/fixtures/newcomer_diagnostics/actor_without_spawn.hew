@@ -1,0 +1,10 @@
+actor A {
+    receive fn get() -> i64 {
+        1
+    }
+}
+
+fn main() {
+    let a = A {};
+    println(a.get().expect("x"));
+}

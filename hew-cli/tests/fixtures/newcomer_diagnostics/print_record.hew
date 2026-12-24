@@ -1,0 +1,7 @@
+type P {
+    x: i64;
+}
+
+fn main() {
+    println(P { x: 1 });
+}

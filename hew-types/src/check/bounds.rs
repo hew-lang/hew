@@ -285,7 +285,7 @@ impl Checker {
             )
         } else {
             format!(
-                "trait `{}` takes {declared} type argument(s) but the bound on `{}` supplies {}",
+                "trait `{}` takes {declared} type arguments but the bound on `{}` supplies {}",
                 self.defs.display(trait_id),
                 subject,
                 bound.type_args.as_ref().map_or(0, Vec::len)

@@ -1,0 +1,14 @@
+machine D {
+    events {
+        Open;
+    }
+    state Shut;
+    state Ajar;
+    on Open: Shut => Ajr;
+    default { state }
+}
+
+fn main() {
+    var d: D = .Shut;
+    let _ = d.step(.Open);
+}

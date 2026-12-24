@@ -94,7 +94,7 @@ impl<'src> Parser<'src> {
             recovered_spans: Vec::new(),
             depth: Rc::new(Cell::new(0)),
             depth_error: None,
-            unfinished_call: None,
+            unfinished_expr: None,
             unclosed_body: None,
             refused_names: Vec::new(),
             refused_characters,
@@ -172,7 +172,7 @@ impl<'src> Parser<'src> {
                 return Some(span);
             }
         }
-        if self.after_unfinished_call()
+        if self.after_unfinished_expr()
             && matches!(
                 expected,
                 Token::RightParen | Token::RightBracket | Token::Semicolon
@@ -219,9 +219,9 @@ impl<'src> Parser<'src> {
             .map_or_else(|| "end of file".to_string(), ToString::to_string)
     }
 
-    /// Whether the parser stands where an unfinished call was reported.
-    pub(crate) fn after_unfinished_call(&self) -> bool {
-        self.unfinished_call == Some(self.pos)
+    /// Whether the parser stands where an unfinished expression was reported.
+    pub(crate) fn after_unfinished_expr(&self) -> bool {
+        self.unfinished_expr == Some(self.pos)
     }
 
     /// Whether the current token begins a statement and no expression.
@@ -1483,7 +1483,7 @@ impl<'src> Parser<'src> {
             contextual_keyword_count: self.contextual_keyword_starts.len(),
             recovered_span_count: self.recovered_spans.len(),
             last_token_end: self.last_token_end,
-            unfinished_call: self.unfinished_call,
+            unfinished_expr: self.unfinished_expr,
             unclosed_body: self.unclosed_body,
             refused_name_count: self.refused_names.len(),
         }
@@ -1500,7 +1500,7 @@ impl<'src> Parser<'src> {
             .truncate(saved.contextual_keyword_count);
         self.recovered_spans.truncate(saved.recovered_span_count);
         self.last_token_end = saved.last_token_end;
-        self.unfinished_call = saved.unfinished_call;
+        self.unfinished_expr = saved.unfinished_expr;
         self.unclosed_body = saved.unclosed_body;
         self.refused_names.truncate(saved.refused_name_count);
         // Undo any token mutations made since this save point

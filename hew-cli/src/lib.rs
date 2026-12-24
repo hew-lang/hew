@@ -16,7 +16,7 @@
 //! hew wire emit file.hew --actor Name
 //!                                  # Print a public service interface
 //! hew fmt file.hew                 # Format source file in-place
-//! hew fmt .                        # Format a project recursively
+//! hew fmt                          # Format the enclosing package
 //! hew fmt --stdin < file.hew       # Format source from stdin to stdout
 //! hew fmt --check file.hew         # Check formatting (CI mode)
 //! hew init [name] [--lib|--actor]  # Scaffold a manifest-first project (hew.toml + source)
@@ -86,6 +86,7 @@ use args::Cli;
 use failure::{Failure, Kind};
 use hew_codegen_rs::physical::ExecutableOptions;
 use hew_types::error::DiagChannel;
+use members::Scope;
 
 pub(crate) use hew_compile::COMPILER_STACK_SIZE;
 
@@ -1341,14 +1342,19 @@ fn emit_obj_only(
 
 fn cmd_build(a: &args::BuildArgs) {
     if a.watch {
-        watch::rerun_on_change(|| watched(a.input.as_deref(), &a.members), false);
+        watch::rerun_on_change(
+            || watched(a.input.as_deref(), &a.members, Scope::Every),
+            false,
+        );
         return;
     }
     diagnostic_json::set_output_format(a.format);
-    run_with_json_diagnostic_flush(|| match a.members.select(a.input.as_deref()) {
-        Ok(None) => build_one(a),
-        Ok(Some(members)) => build_members(a, &members),
-        Err(failure) => failure::report(&failure),
+    run_with_json_diagnostic_flush(|| {
+        match a.members.select_in(a.input.as_deref(), Scope::Every) {
+            Ok(None) => build_one(a),
+            Ok(Some(members)) => build_members(a, &members),
+            Err(failure) => failure::report(&failure),
+        }
     });
 }
 
@@ -1377,7 +1383,9 @@ fn build_members(a: &args::BuildArgs, members: &[PathBuf]) -> i32 {
             || build.emit_obj
             || !build.export_c.is_empty()
             || !build.export_c_async.is_empty();
-        if is_library(member) && !writes {
+        // A package that does not resolve is left for the build to explain.
+        let library = members::has_main(member) == Some(false);
+        if library && !writes {
             check_one(&build.to_check_args())
         } else {
             build_one(&build)
@@ -1385,23 +1393,10 @@ fn build_members(a: &args::BuildArgs, members: &[PathBuf]) -> i32 {
     })
 }
 
-/// Whether the package at `root` has an entry file without a `main`. A
-/// package that does not resolve is left for the build to explain.
-fn is_library(root: &Path) -> bool {
-    hew_pkg::project::resolve_package(root)
-        .ok()
-        .and_then(|package| std::fs::read_to_string(package.entry_path()).ok())
-        .is_some_and(|source| {
-            !hew_parser::parse(&source).program.items.iter().any(|(item, _)| {
-                matches!(item, hew_parser::ast::Item::Function(function) if function.name.name.as_str() == "main")
-            })
-        })
-}
-
 /// The directories `--watch` follows: the selected members, or the input's
 /// package, each with the local packages it depends on.
-fn watched(input: Option<&Path>, members: &members::MemberArgs) -> Vec<PathBuf> {
-    match members.select(input) {
+fn watched(input: Option<&Path>, members: &members::MemberArgs, scope: Scope) -> Vec<PathBuf> {
+    match members.select_in(input, scope) {
         Ok(Some(members)) => watch::with_local_dependencies(members),
         Ok(None) => watch::roots(input),
         Err(failure) => failure::exit_with(&failure),
@@ -2000,7 +1995,10 @@ fn cmd_run(a: &args::RunArgs) {
         workspace: false,
     };
     if a.watch {
-        watch::rerun_on_change(|| watched(a.input.as_deref(), &selection), true);
+        watch::rerun_on_change(
+            || watched(a.input.as_deref(), &selection, Scope::Program),
+            true,
+        );
         return;
     }
     // `--format=json` governs compile-time diagnostics. On a compile failure the
@@ -2049,7 +2047,7 @@ fn cmd_run(a: &args::RunArgs) {
     // happens before any path reaches the compiler, so a directory is never
     // read as source.
     let resolved = selection
-        .select(a.input.as_deref())
+        .select_in(a.input.as_deref(), Scope::Program)
         .and_then(|member| {
             let member = member.and_then(|members| members.into_iter().next());
             package::resolve(
@@ -2256,7 +2254,10 @@ fn check_manifest(root: &Path) -> Result<(), i32> {
 
 fn cmd_check(a: &args::CheckArgs) {
     if a.watch {
-        watch::rerun_on_change(|| watched(a.input.as_deref(), &a.members), false);
+        watch::rerun_on_change(
+            || watched(a.input.as_deref(), &a.members, Scope::Every),
+            false,
+        );
         return;
     }
     diagnostic_json::set_output_format(a.format);
@@ -2265,10 +2266,12 @@ fn cmd_check(a: &args::CheckArgs) {
     if let Some(input) = a.input.as_deref() {
         diagnostic::set_root_input(input);
     }
-    run_with_json_diagnostic_flush(|| match a.members.select(a.input.as_deref()) {
-        Ok(None) => check_one(a),
-        Ok(Some(members)) => check_members(a, &members),
-        Err(failure) => failure::report(&failure),
+    run_with_json_diagnostic_flush(|| {
+        match a.members.select_in(a.input.as_deref(), Scope::Every) {
+            Ok(None) => check_one(a),
+            Ok(Some(members)) => check_members(a, &members),
+            Err(failure) => failure::report(&failure),
+        }
     });
 }
 
@@ -2983,14 +2986,12 @@ fn cmd_fmt(a: &args::FmtArgs) {
         return;
     }
 
-    if a.files.is_empty() {
-        failure::exit(
-            Kind::Usage,
-            "Usage: hew fmt [--check] (--stdin | <path>...)",
-        );
-    }
-
-    let files = match format_input_files(&a.files) {
+    let inputs = if a.files.is_empty() {
+        vec![enclosing_package_path()]
+    } else {
+        a.files.clone()
+    };
+    let files = match format_input_files(&inputs) {
         Ok(files) => files,
         Err(error) => {
             failure::exit(Kind::Usage, error);
@@ -3153,6 +3154,16 @@ fn format_files_parallel(files: &[PathBuf]) -> Vec<FormatFileOutcome<'_>> {
         .into_iter()
         .map(|o| o.expect("all slots filled"))
         .collect()
+}
+
+/// The package around the current directory, relative to it where it can be, so
+/// messages name files the way the user would.
+fn enclosing_package_path() -> PathBuf {
+    let root = hew_pkg::cli::package_root_or_exit();
+    match std::env::current_dir() {
+        Ok(cwd) if cwd == root => PathBuf::from("."),
+        _ => root,
+    }
 }
 
 /// Expand explicit formatter inputs into a stable source list.
@@ -3341,24 +3352,7 @@ fn format_for_display(input_name: &str, source: &str) -> Option<String> {
 /// are skipped, and `.gitignore` entries are merged — there is no overwrite
 /// mode at all.
 fn cmd_init(a: &args::InitArgs) {
-    let project_dir = if let Some(ref name) = a.name {
-        let dir = std::path::PathBuf::from(name);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            failure::exit(
-                Kind::File,
-                format!("cannot create directory '{}': {e}", dir.display()),
-            );
-        }
-        dir
-    } else {
-        std::env::current_dir().unwrap_or_else(|e| {
-            failure::exit(
-                Kind::File,
-                format!("cannot determine current directory: {e}"),
-            );
-        })
-    };
-
+    let project_dir = PathBuf::from(a.name.as_deref().unwrap_or("."));
     let template = if a.lib {
         hew_pkg::manifest::ManifestTemplate::Lib
     } else if a.actor {
@@ -3376,14 +3370,7 @@ fn cmd_init(a: &args::InitArgs) {
 /// sits inside a repository. `hew init` never touches git; this is the only
 /// site that runs `git init`.
 fn cmd_new(a: &args::NewArgs) {
-    let project_dir = std::path::PathBuf::from(&a.name);
-    if let Err(e) = std::fs::create_dir_all(&project_dir) {
-        failure::exit(
-            Kind::File,
-            format!("cannot create directory '{}': {e}", project_dir.display()),
-        );
-    }
-
+    let project_dir = PathBuf::from(&a.name);
     let template = if a.lib {
         hew_pkg::manifest::ManifestTemplate::Lib
     } else if a.actor {

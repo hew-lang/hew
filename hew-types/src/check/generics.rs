@@ -213,14 +213,12 @@ impl Checker {
         if let Some(type_args) =
             type_args.filter(|args| args.len() != authored_count || authored_count == 0)
         {
-            self.report_error(
-                TypeErrorKind::ArityMismatch,
-                span,
-                format!(
-                    "this function takes {authored_count} type parameter(s) but {} type argument(s) were supplied",
-                    type_args.len(),
-                ),
+            let message = crate::error::type_argument_count_message(
+                "this function",
+                authored_count,
+                type_args.len(),
             );
+            self.report_error(TypeErrorKind::ArityMismatch, span, message);
         }
 
         if !sig.type_params.is_empty() {
@@ -673,11 +671,7 @@ impl Checker {
                      (which requires `{bound_display}`), or use `handle`/`match` instead"
                 )]
             } else if marker == Some(MarkerTrait::Display) {
-                vec![format!(
-                    "write `impl {bound_display} for {} {{ fn fmt(...) -> string {{ ... }} }}`, \
-                     or render the parts that already have one",
-                    resolved_arg.user_facing()
-                )]
+                vec![self.printing_advice(resolved_arg)]
             } else if marker == Some(MarkerTrait::Serializable) {
                 let explanation = self.not_serializable_explanation(resolved_arg);
                 if explanation.is_some() {

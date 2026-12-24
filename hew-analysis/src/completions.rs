@@ -310,7 +310,9 @@ fn try_dot_completions(
     }
     let receiver_end = dot_pos - 1;
     let tc = type_output?;
-    let Some((receiver, receiver_ty)) = find_receiver(tc, receiver_end) else {
+    let receiver =
+        find_receiver(tc, receiver_end).filter(|(_, ty)| !matches!(ty, hew_types::Ty::Error));
+    let Some((receiver, receiver_ty)) = receiver else {
         // No receiver TYPE: the token before the dot may name an imported
         // module rather than a value. Offer that module's members. Tried only
         // after the typed-receiver lookup, so a value always wins the dot.
@@ -709,9 +711,12 @@ fn try_struct_init_completions(
     };
 
     let type_name = extract_type_name_before(source, brace_pos)?;
+    let type_end = source.get(..brace_pos)?.trim_end().len();
+    if opens_a_body(&source[..type_end - type_name.len()]) {
+        return None;
+    }
 
     let tc = type_output?;
-    let type_end = source.get(..brace_pos)?.trim_end().len();
     let checked = crate::identity::resolution_at(tc, 0, type_end.saturating_sub(1))
         .filter(|(span, _)| span.start >= type_end.saturating_sub(type_name.len()));
     let (type_def, nominal) = match checked {
@@ -754,6 +759,19 @@ fn try_struct_init_completions(
     items.sort_by(|a, b| a.label.cmp(&b.label));
 
     Some(items)
+}
+
+/// Whether the `{` after a type name written after `before` opens a declaration
+/// or function body rather than a record literal.
+fn opens_a_body(before: &str) -> bool {
+    let before = before.trim_end();
+    before.ends_with("->")
+        || trailing_identifier(before).is_some_and(|word| {
+            matches!(
+                word,
+                "type" | "enum" | "actor" | "machine" | "trait" | "impl" | "for" | "fails"
+            )
+        })
 }
 
 fn try_enum_variant_completions(
@@ -2222,6 +2240,43 @@ fn example() {
         assert_eq!(items[0].label, "x");
         assert_eq!(items[0].detail.as_deref(), Some("i32"));
         assert_eq!(items[0].insert_text.as_deref(), Some("x: "));
+    }
+
+    #[test]
+    fn struct_init_completions_do_not_fire_in_a_declaration_or_a_body() {
+        let source = "type Point { x: i64; }\nfn make() -> Point { Point { x: 1 } }\n";
+        let parsed = hew_parser::parse(source);
+        let tc = type_check(source);
+        for (at, is_literal) in [
+            ("Point { x: i64", false),
+            ("Point { Point", false),
+            ("Point { x: 1", true),
+        ] {
+            let offset = source.find(at).unwrap() + "Point { ".len();
+            let items = complete(source, &parsed, Some(&tc), offset);
+            assert_eq!(
+                items.iter().all(|item| item.kind == CompletionKind::Field),
+                is_literal,
+                "{at}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dot_before_the_next_statement_offers_members() {
+        let source = "type Point { x: i64; }\nfn main() {\n    let p = Point { x: 1 };\n    p.\n    let next = 1;\n}\n";
+        let parsed = hew_parser::parse(source);
+        let registry = hew_types::module_registry::ModuleRegistry::new(vec![]);
+        let tc = hew_types::Checker::new(registry).check_program(&parsed.program);
+        let offset = source.find("p.\n").unwrap() + 2;
+        let items = complete(source, &parsed, Some(&tc), offset);
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.label.as_str())
+                .collect::<Vec<_>>(),
+            ["x"]
+        );
     }
 
     #[test]

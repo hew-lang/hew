@@ -690,7 +690,7 @@ impl Checker {
                                     consumes_receiver,
                                     ..FnSig::default()
                                 };
-                                self.inherit_default_parameters(&mut sig, Some(trait_id), &target);
+                                self.inherit_trait_declaration(&mut sig, Some(trait_id), &target);
                                 if let Some(declaration) = default_body {
                                     self.insert_fn_sig(declaration, sig.clone());
                                     self.impl_method_binders
@@ -1567,9 +1567,10 @@ impl Checker {
             },
             consumes_receiver: method.consumes_self,
             associated: !method.params.first().is_some_and(|p| p.is_receiver),
+            doc_comment: method.doc_comment.clone(),
             ..FnSig::default()
         };
-        self.inherit_default_parameters(&mut sig, implemented_trait, &receiver);
+        self.inherit_trait_declaration(&mut sig, implemented_trait, &receiver);
         // Keep the primary signature's tracked inference variables. In
         // particular, an impl return annotation `-> _` must share the same
         // `Ty::Var` with body checking and every method-table mirror. Rebuilding
@@ -2093,6 +2094,7 @@ impl Checker {
             param_names,
             params,
             return_type,
+            doc_comment: rf.doc_comment.clone(),
             ..FnSig::default()
         };
 

@@ -1,0 +1,7 @@
+fn f(v: Vec<i64, i64>) {
+    println(1);
+}
+
+fn main() {
+    f([1]);
+}

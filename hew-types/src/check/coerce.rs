@@ -632,7 +632,9 @@ impl Checker {
                 "{what}; get the value with `match`, `?`, or `.expect(\"reason\")`"
             ));
         }
-        let payload = actual.as_option()?;
+        let Some(payload) = actual.as_option() else {
+            return super::advice::conversion_help(&expected, &actual).map(str::to_string);
+        };
         (self.subst.resolve(payload) == expected).then(|| {
             "this is an `Option`; get the value with `match`, `?`, `??` with a default, \
              or `.expect(\"reason\")`"

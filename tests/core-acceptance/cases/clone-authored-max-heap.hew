@@ -1,0 +1,125 @@
+// A copy made by an authored Clone is charged for what it built and returns
+// that charge when it is released, so a bounded actor can copy forever. One
+// that refuses returns what was charged before it.
+
+type Item {
+    name: string;
+    bad: bool;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        if self.bad {
+            panic("copy refused");
+        }
+        Item { name: self.name + " copy", bad: false }
+    }
+}
+
+type Pair {
+    label: string;
+    item: Item;
+}
+
+enum Slot {
+    Full(Item, string);
+    Empty;
+}
+
+indirect enum List {
+    Cons(Pair, List);
+    Nil;
+}
+
+fn item(n: i64, bad: bool) -> Item {
+    Item { name: f"item {n}", bad: bad }
+}
+
+fn pair(n: i64, bad: bool) -> Pair {
+    Pair { label: f"label {n}", item: item(n, bad) }
+}
+
+#[max_heap(6000)]
+actor Copier {
+    receive fn records() -> i64 {
+        var total = 0;
+        for n in 0..1000 {
+            let value = pair(n, false);
+            let copy = value.clone();
+            total += value.label.len() - copy.label.len() + 1;
+        }
+        total
+    }
+
+    receive fn enums() -> i64 {
+        var total = 0;
+        for n in 0..1000 {
+            let value: Slot = .Full(item(n, false), f"text {n}");
+            let copy = value.clone();
+            total += match (value, copy) {
+                (.Full(_, a), .Full(_, b)) => a.len() - b.len() + 1,
+                _ => 0,
+            };
+        }
+        total
+    }
+
+    receive fn lists() -> i64 {
+        var total = 0;
+        for n in 0..1000 {
+            let value: List = .Cons(pair(n, false), .Cons(pair(n, false), .Nil));
+            let copy = value.clone();
+            total += match (value, copy) {
+                (.Cons(a, _), .Cons(b, _)) => a.label.len() - b.label.len() + 1,
+                _ => 0,
+            };
+        }
+        total
+    }
+
+    receive fn vectors() -> i64 {
+        var total = 0;
+        for n in 0..1000 {
+            var items = [pair(n, false)];
+            let shared = items;
+            items.push(pair(n, false));
+            total += items.len() - shared.len();
+        }
+        total
+    }
+
+    receive fn refused() -> i64 {
+        var total = 0;
+        for n in 0..1000 {
+            let value: List = .Cons(pair(n, false), .Cons(pair(n, true), .Nil));
+            total += scope {
+                let copy = value.clone();
+                match copy {
+                    .Cons(_, _) => 0,
+                    .Nil => 0,
+                }
+            } handle failure { 1 };
+            total += match value {
+                .Cons(_, _) => 0,
+                .Nil => 1,
+            };
+        }
+        total
+    }
+}
+
+fn show(name: string, outcome: Result<i64, ActorError>) {
+    match outcome {
+        .Ok(n) => println(f"{name} {n}"),
+        .Err(e) => println(f"{name} {e}"),
+    }
+}
+
+fn main() {
+    let copier = spawn Copier;
+    show("records", copier.records());
+    show("enums", copier.enums());
+    show("lists", copier.lists());
+    show("vectors", copier.vectors());
+    show("refused", copier.refused());
+}

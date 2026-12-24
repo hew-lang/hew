@@ -56,6 +56,13 @@ fn used() {
         let _ = lock;
     }
     println(lock.n);
+    if let _ = lock {
+        println("in if let");
+    }
+    while let _ = lock {
+        println("in while let");
+        break;
+    }
     let moved = lock;
     println(moved.n);
 }
@@ -127,6 +134,22 @@ fn linear() {
     match ticket {
         _ => println("still held"),
     }
+    if let _ = ticket {
+        println("held in if let");
+    }
+    while let _ = ticket {
+        println("held in while let");
+        break;
+    }
+    println(ticket.redeem());
+}
+
+// `_` in a tuple pattern leaves its element where it is.
+fn linear_in_tuple() {
+    let pair = (Ticket { id: 13 }, 14);
+    let (_, count) = pair;
+    println(count);
+    let (ticket, _) = pair;
     println(ticket.redeem());
 }
 
@@ -144,4 +167,5 @@ fn main() {
     temporary();
     task();
     linear();
+    linear_in_tuple();
 }

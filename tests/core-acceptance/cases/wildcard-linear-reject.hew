@@ -49,6 +49,37 @@ fn if_let_temporary() {
     }
 }
 
+fn while_let_temporary() {
+    while let _ = mint(7) {
+        break;
+    }
+}
+
+fn tuple_temporary() {
+    let (_, count) = (mint(8), 1);
+    println(count);
+}
+
+fn tuple_place() {
+    let pair = (mint(9), 1);
+    let (_, count) = pair;
+    println(count);
+}
+
+fn if_let_place() {
+    let third = mint(10);
+    if let _ = third {
+        println("held");
+    }
+}
+
+fn while_let_place() {
+    let fourth = mint(11);
+    while let _ = fourth {
+        break;
+    }
+}
+
 fn statement() {
     mint(6);
 }
@@ -59,5 +90,10 @@ fn main() {
     let_temporary();
     match_temporary();
     if_let_temporary();
+    while_let_temporary();
+    tuple_temporary();
+    tuple_place();
+    if_let_place();
+    while_let_place();
     statement();
 }

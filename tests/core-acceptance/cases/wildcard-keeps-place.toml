@@ -7,5 +7,5 @@ timeout_seconds = 30
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "after let _\nunlock 1\n2\n2\nunlock 2\n7\n7\nunlock 3\n11\nunlock 6\nunlock 5\nunlock 7\n14\n12\n12\nunlock 12\nunlock 8\nafter temporary\nunlock 9\nafter field\nin loop\nunlock 10\n13\njoined\nstill held\n11\n"
+stdout = "after let _\nunlock 1\n2\nin if let\nin while let\n2\nunlock 2\n7\n7\nunlock 3\n11\nunlock 6\nunlock 5\nunlock 7\n14\n12\n12\nunlock 12\nunlock 8\nafter temporary\nunlock 9\nafter field\nin loop\nunlock 10\n13\njoined\nstill held\nheld in if let\nheld in while let\n11\n14\n13\n"
 exit = 0

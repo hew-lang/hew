@@ -1,0 +1,9 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/match_arm_separators.hew:4:28: error[E_LIST_SEPARATOR]: missing `,` between arms
+ 4 |         1 => println("one")
+   |                            ^
+  = help: end the arm with `,`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/match_arm_separators.hew:5:28: error[E_LIST_SEPARATOR]: arms are separated by `,`, not `;`
+ 5 |         2 => println("two");
+   |                            ^
+  = help: replace `;` with `,`
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/match_arm_separators.hew` to apply 2 fixes

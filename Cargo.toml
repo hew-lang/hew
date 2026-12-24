@@ -65,6 +65,10 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 toml = "1"
+toml_edit = { version = "0.25", default-features = false, features = [
+  "display",
+  "parse",
+] }
 libc = "0.2"
 tempfile = "3"
 proptest = { version = "1", default-features = false, features = ["std"] }

@@ -3,6 +3,7 @@
 //! and the rest under `hew pkg` (`hew pkg install`, `hew pkg publish`, …).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -24,25 +25,7 @@ use crate::{
 #[derive(Debug, Subcommand)]
 pub enum DependencyCommand {
     /// Add a dependency to hew.toml
-    // `version` here is the dependency requirement; suppress the auto
-    // `--version` flag that `propagate_version` on the `hew` CLI would add.
-    #[command(disable_version_flag = true)]
-    Add {
-        /// Package name
-        package: String,
-        /// Version requirement
-        #[arg(long, default_value = "*")]
-        version: String,
-        /// Use a named registry from config
-        #[arg(long, short = 'r')]
-        registry: Option<String>,
-        /// Add a dependency from a local directory
-        #[arg(long, value_name = "DIR", conflicts_with = "registry")]
-        path: Option<PathBuf>,
-        /// Print the manifest change without writing hew.toml
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Add(AddCommand),
     /// Show dependency tree
     Tree {
         #[command(flatten)]
@@ -58,6 +41,30 @@ pub enum DependencyCommand {
         /// Package name
         package: String,
     },
+}
+
+/// `hew add` arguments.
+// `version` here is the dependency requirement; suppress the auto `--version`
+// flag that `propagate_version` on the `hew` CLI would add.
+#[derive(Debug, clap::Args)]
+#[command(disable_version_flag = true)]
+pub struct AddCommand {
+    /// Package name: a member of this workspace, or a package in the registry.
+    /// Optional with --path
+    #[arg(required_unless_present = "path")]
+    pub package: Option<String>,
+    /// Version requirement (default: `^` and the version found)
+    #[arg(long, value_name = "REQ")]
+    pub version: Option<String>,
+    /// Use a named registry from config
+    #[arg(long, short = 'r')]
+    pub registry: Option<String>,
+    /// Add the package in a local directory
+    #[arg(long, value_name = "DIR", conflicts_with = "registry")]
+    pub path: Option<PathBuf>,
+    /// Print the manifest change without writing hew.toml
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 /// Everything else about packages and the registry, under `hew pkg`.
@@ -293,13 +300,7 @@ pub fn dispatch_dependency(cmd: &DependencyCommand) {
     let cfg = load_config_or_exit();
     let registry = registry::Registry::with_root(config::registry_path(&cfg));
     match cmd {
-        DependencyCommand::Add {
-            package,
-            version,
-            registry: reg,
-            path,
-            dry_run,
-        } => cmd_add(package, version, reg.as_deref(), path.as_deref(), *dry_run),
+        DependencyCommand::Add(command) => cmd_add(command),
         DependencyCommand::Tree { format } => cmd_tree(&registry, *format),
         DependencyCommand::Update { package } => cmd_update(package.as_deref(), &registry),
         DependencyCommand::Remove { package } => cmd_remove(package),
@@ -649,6 +650,15 @@ fn cmd_init(dir: &Path, template: manifest::ManifestTemplate, cfg: &config::PkgC
                 }
             }
             println!("Scaffolded {source} and .gitignore");
+            match crate::workspace::join(dir, &name) {
+                Ok(Some(root)) => println!("Joined the workspace in {}", root.display()),
+                Ok(None) => {}
+                Err(error) => {
+                    eprintln!(
+                        "warning: {name} is not a member of the workspace around it: {error}"
+                    );
+                }
+            }
             println!("{follow_up}");
         }
         Err(e) => {
@@ -786,90 +796,235 @@ fn relative_from(below: &Path, path: &Path) -> PathBuf {
     joined
 }
 
-fn cmd_add(
-    pkg: &str,
-    version: &str,
-    registry_name: Option<&str>,
-    dependency_path: Option<&Path>,
-    dry_run: bool,
-) {
-    if !is_valid_package_name(pkg) {
-        failure::exit(Kind::Usage, invalid_package_name_message(pkg));
+fn cmd_add(command: &AddCommand) {
+    let root = package_root_or_exit();
+    let manifest_path = root.join(crate::project::MANIFEST_FILE);
+    let package = manifest_or_exit(&manifest_path).package.name;
+    let addition = match &command.path {
+        Some(path) => local_addition(command, &root, path),
+        None => named_addition(command, &root),
     }
-
-    let cwd = package_root_or_exit();
-    let manifest_path = cwd.join("hew.toml");
-
-    // Local-path dependencies never contact a registry: the target's own
-    // hew.toml is the only source of truth for its package name.
-    if let Some(path) = dependency_path {
-        let path = &from_package_root(&cwd, path);
-        let resolved = cwd.join(path);
-        let dependency_manifest = resolved.join("hew.toml");
-        match manifest::parse_manifest(&dependency_manifest) {
-            Ok(dependency) if dependency.package.name == pkg => {
-                if dry_run {
-                    println!("Would add {pkg} from {} to hew.toml", path.display());
-                    return;
-                }
-                match manifest::add_path_dependency(&manifest_path, pkg, version, path) {
-                    Ok(()) => println!("Added {pkg} from {} to hew.toml", path.display()),
-                    Err(e) => {
-                        failure::exit(Kind::Manifest, e);
-                    }
-                }
-            }
-            Ok(dependency) => {
-                failure::exit(
-                    Kind::Manifest,
-                    format!(
-                        "path dependency `{pkg}` at `{}` declares package name `{}`",
-                        resolved.display(),
-                        dependency.package.name
-                    ),
-                );
-            }
-            Err(error) => {
-                failure::exit(
-                    Kind::Manifest,
-                    format!(
-                        "cannot load path dependency `{pkg}` at `{}`: {error}",
-                        resolved.display()
-                    ),
-                );
-            }
-        }
+    .unwrap_or_else(|error| error.exit());
+    if addition.name == package {
+        failure::exit(Kind::Usage, format!("`{package}` cannot depend on itself"));
+    }
+    if command.dry_run {
+        println!("Would add {addition} to hew.toml");
         return;
     }
+    match manifest::set_dependency(&manifest_path, &addition.name, &addition.spec) {
+        Ok(()) => println!("Added {addition} to hew.toml"),
+        Err(error) => failure::exit(Kind::Manifest, error),
+    }
+}
 
-    // Registry dependency: refuse an unknown package (or an unreachable
-    // registry — fail closed rather than write a dependency nothing can
-    // ever resolve) before touching hew.toml.
-    let api_client = make_client(registry_name);
-    match api_client.get_package(pkg) {
-        Ok(entries) if !entries.is_empty() => {}
-        Ok(_) => {
-            failure::exit(
-                Kind::PackageNotFound,
-                format!("package `{pkg}` not found in registry"),
+/// A dependency that `hew add` writes to `hew.toml`.
+struct Addition {
+    name: String,
+    spec: manifest::DepSpec,
+    /// The directory of a workspace member that the requirement finds.
+    member: Option<String>,
+}
+
+impl fmt::Display for Addition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.spec, &self.member) {
+            (
+                manifest::DepSpec::Table(manifest::DepTable {
+                    path: Some(path), ..
+                }),
+                _,
+            ) => write!(f, "{} from {path}", self.name),
+            (spec, Some(member)) => {
+                write!(f, "{}@{} from workspace member {member}", self.name, spec)
+            }
+            (spec, None) => write!(f, "{}@{}", self.name, spec),
+        }
+    }
+}
+
+/// The package at `path`, which the command line names relative to the
+/// current directory. It contacts no registry: the package's own `hew.toml`
+/// says what it is called.
+fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addition, Failure> {
+    let path = from_package_root(root, path);
+    let directory = root.join(&path);
+    let manifest_path = directory.join(crate::project::MANIFEST_FILE);
+    let package = match manifest::parse_manifest(&manifest_path) {
+        Ok(dependency) => dependency.package,
+        Err(manifest::ManifestError::WorkspaceRoot) => {
+            let members = crate::workspace::load(&directory)
+                .map_err(|error| Failure::new(Kind::Manifest, error))?
+                .members;
+            let failure = Failure::new(
+                Kind::Usage,
+                format!("`{}` is a workspace, not a package", path.display()),
             );
+            return Err(members.iter().fold(failure, |failure, member| {
+                let member_path = resolver::workspace_lock_path(&directory, &member.dir);
+                failure.help(format!(
+                    "`hew add --path {}` adds {}",
+                    path.join(member_path).display(),
+                    member.name()
+                ))
+            }));
         }
-        Err(e) => {
-            failure::exit(Kind::from(&e), e);
+        Err(error) => {
+            return Err(Failure::new(
+                Kind::Manifest,
+                format!("cannot load the package at `{}`: {error}", path.display()),
+            ))
+        }
+    };
+    if let Some(name) = command
+        .package
+        .as_deref()
+        .filter(|name| *name != package.name)
+    {
+        return Err(Failure::new(
+            Kind::Manifest,
+            format!(
+                "the package at `{}` is called `{}`, not `{name}`",
+                path.display(),
+                package.name
+            ),
+        ));
+    }
+    if let Some(requirement) = &command.version {
+        if !requirement_admits(requirement, &package.version)? {
+            return Err(Failure::new(
+                Kind::Manifest,
+                format!(
+                    "the package at `{}` is version {}, which `{requirement}` does not admit",
+                    path.display(),
+                    package.version
+                ),
+            ));
+        }
+    }
+    Ok(Addition {
+        name: package.name,
+        spec: manifest::DepSpec::Table(manifest::DepTable {
+            version: command.version.clone().unwrap_or_else(|| "*".to_owned()),
+            optional: None,
+            features: None,
+            default_features: None,
+            registry: None,
+            // A manifest is shared between platforms, and all of them read `/`.
+            path: Some(
+                path.to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/"),
+            ),
+        }),
+        member: None,
+    })
+}
+
+/// The package that the command line names: a member of the workspace around
+/// `root`, or else one from the registry.
+fn named_addition(command: &AddCommand, root: &Path) -> Result<Addition, Failure> {
+    let name = command
+        .package
+        .as_deref()
+        .expect("clap requires a package or a path");
+    if !is_valid_package_name(name) {
+        return Err(Failure::new(
+            Kind::Usage,
+            invalid_package_name_message(name),
+        ));
+    }
+    if let Some(requirement) = &command.version {
+        resolver::VersionReq::parse(requirement)
+            .map_err(|error| Failure::new(Kind::Usage, error))?;
+    }
+    if command.registry.is_none() {
+        let workspace = crate::workspace::find_enclosing(root)
+            .map_err(|error| Failure::new(Kind::Manifest, error))?;
+        if let Some((workspace, member)) = workspace
+            .as_ref()
+            .and_then(|workspace| Some((workspace, workspace.member(name)?)))
+        {
+            let requirement = command
+                .version
+                .clone()
+                .unwrap_or_else(|| format!("^{}", member.version()));
+            if !requirement_admits(&requirement, member.version())? {
+                return Err(Failure::new(
+                    Kind::Manifest,
+                    format!(
+                        "the workspace member {name} is version {}, which `{requirement}` does \
+                         not admit",
+                        member.version()
+                    ),
+                ));
+            }
+            return Ok(Addition {
+                name: name.to_owned(),
+                spec: manifest::DepSpec::Version(requirement),
+                member: Some(resolver::workspace_lock_path(&workspace.root, &member.dir)),
+            });
         }
     }
 
-    if dry_run {
-        println!("Would add {pkg}@{version} to hew.toml");
-        return;
+    // Refuse an unknown package, or an unreachable registry, before touching
+    // hew.toml: nothing could ever resolve the dependency.
+    let local = "for a package on this computer, use `hew add --path DIR`";
+    let entries = make_client(command.registry.as_deref())
+        .get_package(name)
+        .map_err(|error| Failure::new(Kind::from(&error), error).help(local))?;
+    if entries.is_empty() {
+        return Err(Failure::new(
+            Kind::PackageNotFound,
+            format!("package `{name}` not found in registry"),
+        )
+        .help(local));
     }
+    let wanted = command.version.as_deref().unwrap_or("*");
+    let newest = resolver::resolve_version_from_entries(&entries, wanted)
+        .map_err(|error| Failure::new(Kind::PackageNotFound, error))?
+        .ok_or_else(|| {
+            let versions: Vec<_> = entries
+                .iter()
+                .filter(|entry| !entry.yanked.is_yanked())
+                .map(|entry| entry.vers.as_str())
+                .collect();
+            Failure::new(
+                Kind::PackageNotFound,
+                format!("no published version of `{name}` matches `{wanted}`"),
+            )
+            .help(if versions.is_empty() {
+                "every published version was yanked".to_owned()
+            } else {
+                format!("published versions: {}", versions.join(", "))
+            })
+        })?;
+    let requirement = command
+        .version
+        .clone()
+        .unwrap_or_else(|| format!("^{}", newest.version));
+    let spec = match &command.registry {
+        Some(registry) => manifest::DepSpec::Table(manifest::DepTable {
+            version: requirement,
+            optional: None,
+            features: None,
+            default_features: None,
+            registry: Some(registry.clone()),
+            path: None,
+        }),
+        None => manifest::DepSpec::Version(requirement),
+    };
+    Ok(Addition {
+        name: name.to_owned(),
+        spec,
+        member: None,
+    })
+}
 
-    match manifest::add_dependency(&manifest_path, pkg, version, registry_name) {
-        Ok(()) => println!("Added {pkg}@{version} to hew.toml"),
-        Err(e) => {
-            failure::exit(Kind::Manifest, e);
-        }
-    }
+/// Whether the requirement from the command line admits a package's version.
+fn requirement_admits(requirement: &str, version: &str) -> Result<bool, Failure> {
+    let requirement = resolver::VersionReq::parse(requirement)
+        .map_err(|error| Failure::new(Kind::Usage, error))?;
+    Ok(semver::Version::parse(version).is_ok_and(|version| requirement.matches(&version)))
 }
 
 fn cmd_install(
@@ -2456,6 +2611,8 @@ fn cmd_publish(
     let publication = publish::prepare_with_native(&api_client, &packages, &native_archives)
         .unwrap_or_else(|error| fail(&error));
 
+    warn_of_unpublished_paths(&api_client, &packages);
+
     // Phases 3 to 5: query, authenticate if anything uploads, then upload and
     // read back in order. `make_client` validates a named registry first, so a
     // typo'd `--registry NAME` gets the unknown-registry diagnostic rather
@@ -2503,6 +2660,34 @@ fn cmd_publish(
         tally.summarize(flags.dry_run);
     }
     result.unwrap_or_else(|error| fail(&error));
+}
+
+/// Warn of a local package that `packages` build against and nobody else can
+/// install yet, because the registry has no version that they accept.
+fn warn_of_unpublished_paths(
+    api_client: &client::RegistryClient,
+    packages: &[publish::PackedPackage],
+) {
+    for package in packages {
+        for (name, spec) in &package.manifest.dependencies {
+            let local = matches!(spec, manifest::DepSpec::Table(table) if table.path.is_some());
+            if !local || packages.iter().any(|package| package.name() == name) {
+                continue;
+            }
+            let published = api_client.get_package(name).is_ok_and(|entries| {
+                resolver::resolve_version_from_entries(&entries, spec.version_req())
+                    .is_ok_and(|entry| entry.is_some())
+            });
+            if !published {
+                eprintln!(
+                    "warning: {} needs {name} `{}`, which the registry does not have yet; publish \
+                     {name} too",
+                    package.name(),
+                    spec.version_req()
+                );
+            }
+        }
+    }
 }
 
 fn pack_publish_members(
@@ -2579,7 +2764,7 @@ struct PublishFlags {
 }
 
 /// The workspace a publish runs against and the member directories it
-/// publishes: every member with `--workspace`, otherwise the package in
+/// publishes: every member with `--workspace`, otherwise the package around
 /// `cwd`, inside its enclosing workspace if it has one.
 fn publish_selection(
     cwd: &Path,
@@ -2596,18 +2781,17 @@ fn publish_selection(
         let selected = workspace.members.iter().map(|m| m.dir.clone()).collect();
         return Ok((workspace, selected));
     }
-    let manifest_path = cwd.join(crate::project::MANIFEST_FILE);
-    if !manifest_path.exists() {
-        return Err("no hew.toml found in current directory".to_string());
-    }
+    let root = crate::project::find_package_root(cwd)
+        .ok_or_else(|| format!("no hew.toml in {} or any parent directory", cwd.display()))?;
+    let manifest_path = root.join(crate::project::MANIFEST_FILE);
     manifest::parse_manifest(&manifest_path).map_err(|e| e.to_string())?;
-    let workspace = match crate::workspace::find_enclosing(cwd).map_err(|e| e.to_string())? {
+    let workspace = match crate::workspace::find_enclosing(&root).map_err(|e| e.to_string())? {
         Some(workspace) => workspace,
-        None => crate::workspace::Workspace::single(cwd).map_err(|e| e.to_string())?,
+        None => crate::workspace::Workspace::single(&root).map_err(|e| e.to_string())?,
     };
-    let dir = cwd
+    let dir = root
         .canonicalize()
-        .map_err(|e| format!("{}: {e}", cwd.display()))?;
+        .map_err(|e| format!("{}: {e}", root.display()))?;
     Ok((workspace, vec![dir]))
 }
 
@@ -5037,7 +5221,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hew.toml");
         manifest::write_default_manifest(&path, "myproject").unwrap();
-        manifest::add_dependency(&path, "std.net.http", "1.0", None).unwrap();
+        manifest::set_dependency(
+            &path,
+            "std.net.http",
+            &manifest::DepSpec::Version("1.0".into()),
+        )
+        .unwrap();
 
         let removed = manifest::remove_dependency(&path, "std.net.http").unwrap();
         assert!(removed);
@@ -5098,7 +5287,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hew.toml");
         manifest::write_default_manifest(&path, "myproject").unwrap();
-        manifest::add_dependency(&path, "mypkg", "1.0.0", None).unwrap();
+        manifest::set_dependency(&path, "mypkg", &manifest::DepSpec::Version("1.0.0".into()))
+            .unwrap();
 
         let (_reg_dir, reg) = setup_registry();
         install_fake(&reg, "mypkg", "1.0.0");
@@ -5277,7 +5467,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hew.toml");
         manifest::write_default_manifest(&path, "myproject").unwrap();
-        manifest::add_dependency(&path, "std.net.http", "1.0", None).unwrap();
+        manifest::set_dependency(
+            &path,
+            "std.net.http",
+            &manifest::DepSpec::Version("1.0".into()),
+        )
+        .unwrap();
 
         // Simulate installed package symlink directory.
         let pkg_dir = dir

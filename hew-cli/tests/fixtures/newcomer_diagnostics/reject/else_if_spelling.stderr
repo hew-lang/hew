@@ -1,0 +1,5 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/else_if_spelling.hew:5:7: error[E_SYNTAX]: Hew writes `else if`, not `elif`
+ 5 |     } elif a == 2 {
+   |       ^^^^
+  = help: write `else if condition { ... }`
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/else_if_spelling.hew` to apply 1 fix

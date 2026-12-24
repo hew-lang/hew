@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/arrow_functions.hew:2:18: error[E_CLOSURE_PIPE_SYNTAX]: a closure is written `|params| body`, not with `=>`
+ 2 |     let double = (x) => x * 2;
+   |                  ^^^^^^^^^^^^
+  = help: write `|x: i64| x * 2`

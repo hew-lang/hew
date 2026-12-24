@@ -1,0 +1,9 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_match_arms.hew:4:10: error[E_SYNTAX]: a match arm is written `pattern => value`, not with `:`
+ 4 |         1: println("one"),
+   |          ^
+  = help: write `=>` between the pattern and its value
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_match_arms.hew:5:11: error[E_SYNTAX]: a match arm is written `pattern => value`, not with `->`
+ 5 |         2 -> println("two"),
+   |           ^^
+  = help: write `=>` between the pattern and its value
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_match_arms.hew` to apply 2 fixes

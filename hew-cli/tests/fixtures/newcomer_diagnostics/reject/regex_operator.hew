@@ -1,0 +1,6 @@
+fn main() {
+    let text = "abc";
+    if text =~ "a.*" {
+        println("yes");
+    }
+}

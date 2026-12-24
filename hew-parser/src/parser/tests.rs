@@ -762,9 +762,11 @@ fn parse_item_and_member_doc_comments() {
 
 #[test]
 fn record_declaration_emits_type_migration_hint() {
-    let source = "record Point { x: i32, y: i32 }";
+    let source = "record Point { x: i32; y: i32; }";
     let result = parse(source);
     assert_eq!(result.errors.len(), 1, "errors: {:?}", result.errors);
+    assert_eq!(result.errors[0].fixes[0].edits[0].new_text, "type");
+    assert_eq!(result.program.items.len(), 1);
 }
 
 #[test]
@@ -6275,17 +6277,25 @@ fn legacy_path_separators_on_one_long_line_stay_linear() {
 }
 
 fn legacy_path_separators_on_one_long_line_body() {
-    // Each separated `::` reports the line it sits on; the quoted context is
-    // bounded so a long line does not cost quadratic memory.
+    // One path is one report with an edit for each `::`, and a path past the
+    // quote limit is not repeated back.
     let source = format!("fn main() {{ x{} }}", "::x".repeat(20_000));
     let errors = parse(&source).errors;
-    assert!(errors.len() >= 20_000, "{}", errors.len());
-    let quoted: usize = errors.iter().map(|e| e.message.len()).sum();
-    assert!(quoted < 20_000 * 600, "{quoted} bytes of messages");
+    assert_eq!(errors.len(), 1, "{:?}", &errors[1..2]);
+    assert_eq!(errors[0].fixes[0].edits.len(), 20_000);
+    assert_eq!(errors[0].hint.as_deref(), Some("replace `::` with `.`"));
     // A run of adjacent separators is one report.
     let source = format!("fn main() {{ {} }}", "::".repeat(20_000));
     let errors = parse(&source).errors;
     assert!(errors.len() <= 2, "{}", errors.len());
+}
+
+#[test]
+fn unbalanced_braces_and_brackets_stay_linear() {
+    let unclosed = "fn a() {\n".repeat(50_000);
+    assert!(!parse(&unclosed).errors.is_empty());
+    let unmatched = format!("fn main() {{ {} }}", "a); ".repeat(50_000));
+    assert_eq!(parse(&unmatched).errors.len(), 50_000);
 }
 
 fn binary_chain(expr: &Expr) -> (&Spanned<Expr>, &[BinaryStep]) {

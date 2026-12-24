@@ -1,0 +1,25 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/missing_semicolons.hew:1:16: error[E_UNEXPECTED_TOKEN]: missing `;`
+ 1 | import std.math
+   |                ^
+  = help: end the line with `;`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/missing_semicolons.hew:4:14: error[E_UNEXPECTED_TOKEN]: missing `;`
+ 4 |     let a = 1
+   |              ^
+  = help: end the line with `;`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/missing_semicolons.hew:5:14: error[E_UNEXPECTED_TOKEN]: missing `;`
+ 5 |     var b = a
+   |              ^
+  = help: end the line with `;`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/missing_semicolons.hew:6:11: error[E_UNEXPECTED_TOKEN]: missing `;`
+ 6 |     b += 1
+   |           ^
+  = help: end the line with `;`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/missing_semicolons.hew:7:15: error[E_UNEXPECTED_TOKEN]: missing `;`
+ 7 |     println(b)
+   |               ^
+  = help: end the line with `;`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/missing_semicolons.hew:8:19: error[E_UNEXPECTED_TOKEN]: missing `;`
+ 8 |     println("end")
+   |                   ^
+  = help: end the line with `;`
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/missing_semicolons.hew` to apply 6 fixes

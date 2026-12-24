@@ -217,7 +217,10 @@ impl Parser<'_> {
         let mut stmts = Vec::new();
         let mut trailing_expr = None;
 
-        while !self.at_end() && self.peek() != Some(&Token::RightBrace) {
+        while !self.at_end()
+            && self.peek() != Some(&Token::RightBrace)
+            && !self.at_margin_declaration()
+        {
             // Try to parse as statement first.
             let stmt_start_pos = self.pos;
             let stmt_start_errors = self.errors.len();
@@ -290,6 +293,19 @@ impl Parser<'_> {
 
             match self.parse_block_expr_item(&mut stmts) {
                 BlockExprItem::Statement => {}
+                BlockExprItem::Trailing(expr)
+                    if self.peek() != Some(&Token::RightBrace)
+                        && !self.at_end()
+                        && !self.at_margin_declaration() =>
+                {
+                    // Something follows a value that would end the block, so
+                    // the value was a statement without its `;`.
+                    let span = expr.1.clone();
+                    stmts.push((Stmt::Expression(expr), span));
+                    if self.expect(&Token::Semicolon).is_none() {
+                        self.skip_refused_block_statement();
+                    }
+                }
                 BlockExprItem::Trailing(expr) => {
                     trailing_expr = Some(Box::new(expr));
                     break;
@@ -304,6 +320,11 @@ impl Parser<'_> {
             stmts,
             trailing_expr,
         })
+    }
+
+    /// Skip a statement refused at its first token.
+    pub(crate) fn skip_refused_block_statement(&mut self) {
+        self.recover_failed_block_statement(self.pos);
     }
 
     fn recover_failed_block_statement(&mut self, stmt_start_pos: usize) {
@@ -348,7 +369,7 @@ impl Parser<'_> {
 
     /// Parse an expression or assignment in a block.
     fn parse_block_expr_item(&mut self, stmts: &mut Vec<Spanned<Stmt>>) -> BlockExprItem {
-        if self.refuse_increment_statement() {
+        if self.refuse_increment_statement() || self.refuse_foreign_statement() {
             return BlockExprItem::Statement;
         }
         let errors_before = self.errors.len();
@@ -752,10 +773,17 @@ impl Parser<'_> {
                         }
                         _ => "delete `mut` and change `let` to `var`".to_string(),
                     };
-                    self.error_at_with_hint(
-                        "Hew spells mutability `var`, not `let mut`".to_string(),
+                    let binding = start..self.peek_span().start;
+                    self.error_with_fix(
+                        "Hew spells mutability `var`, not `let mut`",
                         mut_span,
                         hint,
+                        crate::diagnostic::DiagnosticFix::replace(
+                            "Write `var`",
+                            binding,
+                            "var ",
+                            crate::diagnostic::Applicability::MachineApplicable,
+                        ),
                     );
 
                     let (name, name_span) = self.expect_ident_spanned()?;
@@ -801,6 +829,7 @@ impl Parser<'_> {
                     );
                     return None;
                 }
+                self.refuse_walrus();
 
                 let ty = if self.eat(&Token::Colon) {
                     Some(self.parse_type()?)
@@ -826,7 +855,7 @@ impl Parser<'_> {
                         self.error_at_with_kind_and_hint(
                             "E_DEFERRED_DECL_TYPE: a declaration without a value requires an explicit type".to_string(),
                             pattern.1.clone(),
-                            "add a type annotation or an initializer",
+                            "write the type, as in `let total: i64;`, or give it a value here",
                             ParseDiagnosticKind::DeferredDeclType,
                         );
                     }
@@ -864,6 +893,7 @@ impl Parser<'_> {
             Some(Token::Var) => {
                 self.advance();
                 let (name, name_span) = self.expect_ident_spanned()?;
+                self.refuse_walrus();
 
                 let ty = if self.eat(&Token::Colon) {
                     Some(self.parse_type()?)
@@ -883,7 +913,7 @@ impl Parser<'_> {
                     self.error_at_with_kind_and_hint(
                         "E_DEFERRED_DECL_TYPE: a declaration without a value requires an explicit type".to_string(),
                         name_span.clone(),
-                        "add a type annotation or an initializer",
+                        "write the type, as in `var total: i64;`, or give it a value here",
                         ParseDiagnosticKind::DeferredDeclType,
                     );
                 }
@@ -1008,6 +1038,9 @@ impl Parser<'_> {
             Some(Token::For) => {
                 self.advance();
                 self.refuse_for_await();
+                if self.refuse_c_for_header() {
+                    return None;
+                }
                 let (pattern, iterable) = self.parse_for_header()?;
                 let body = self.parse_block()?;
                 Stmt::For {

@@ -10,6 +10,7 @@ mod compile_time;
 pub mod cost;
 mod coverage;
 mod diagnostics;
+pub mod echo;
 mod frontend_options;
 mod host;
 mod host_admission;

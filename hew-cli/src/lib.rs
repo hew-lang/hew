@@ -51,7 +51,6 @@ mod host;
 mod host_text;
 mod inspection;
 mod link;
-mod live;
 mod machine;
 mod members;
 mod native_link;
@@ -864,55 +863,16 @@ pub(crate) struct NativeBuildPaths {
     pub(crate) hew_lib: PathBuf,
 }
 
-pub(crate) fn compile_native_from_program(
-    program: hew_parser::ast::Program,
-    source: &str,
-    source_label: &str,
+/// Lower, emit and link a program whose frontend run succeeded.
+pub(crate) fn build_checked_program(
+    state: &hew_compile::ProgramFrontendState,
+    target: &target::TargetSpec,
+    inputs: &native_link::ProgramInputs,
     output_path: &Path,
-    options: &compile::CompileOptions,
 ) -> Result<(), DiagChannel> {
-    compile_native_from_program_with_paths(
-        program,
-        source,
-        source_label,
-        output_path,
-        options,
-        None,
-        &[],
-    )
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "cohesive frontend->MIR->emit->link pipeline already at the line boundary; \
-              splitting it would obscure the linear flow"
-)]
-pub(crate) fn compile_native_from_program_with_paths(
-    program: hew_parser::ast::Program,
-    source: &str,
-    source_label: &str,
-    output_path: &Path,
-    options: &compile::CompileOptions,
-    paths: Option<&NativeBuildPaths>,
-    extra_libs: &[String],
-) -> Result<(), DiagChannel> {
-    let target = target::TargetSpec::from_requested(options.target.as_deref())
-        .map_err(|e| failure::report_channel(&Failure::new(Kind::Usage, e)))?;
-    let mut frontend_options = compile::frontend_options(&target, options);
-    frontend_options.module_search_paths = paths.map(|paths| paths.module_search_paths.clone());
-    let state = hew_compile::run_program_frontend_to_typecheck(
-        program,
-        source,
-        source_label,
-        &frontend_options,
-    )
-    .map_err(|failure| {
-        let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
-        if failure.diagnostics.is_empty() {
-            failure::report_frontend("", &failure.message);
-        }
-        channel.unwrap_or(DiagChannel::User)
-    })?;
+    if target.is_wasm() {
+        refuse_native_for_wasm(inputs)?;
+    }
     compile::render_frontend_diagnostics(&state.diagnostics);
 
     let tco = state.typecheck_result.tco.as_ref().ok_or_else(|| {
@@ -927,7 +887,7 @@ pub(crate) fn compile_native_from_program_with_paths(
         &state.program,
         tco,
         &state.typecheck_result.sources,
-        &target,
+        target,
         hew_compile::CheckSet::Build,
     )?;
     let pipeline = lower_session_to_physical(&output)?;
@@ -960,12 +920,16 @@ pub(crate) fn compile_native_from_program_with_paths(
     match emit_target {
         CompileEmitTarget::Native => {
             let objects = native_objects(&artefacts)?;
-            link_native_objects_with_hew_lib_and_extra(
-                &objects,
-                output_path,
-                paths.map(|paths| paths.hew_lib.as_path()),
-                extra_libs,
-            )
+            {
+                let native =
+                    link_program_native(inputs, target, false, hew_codegen_rs::OptLevel::O0)?;
+                link_native_objects_with_hew_lib_and_extra(
+                    &objects,
+                    output_path,
+                    None,
+                    &native.libraries(&[]),
+                )
+            }
         }
         CompileEmitTarget::Wasm => {
             let obj = artefacts.wasm_obj_path.as_deref().ok_or_else(|| {
@@ -987,7 +951,7 @@ pub(crate) fn compile_native_from_program_with_paths(
                     "WASM output path is not valid UTF-8",
                 ))
             })?;
-            crate::link::link_executable(obj_str, output_str, &target, &[], false)
+            crate::link::link_executable(obj_str, output_str, target, &[], false)
                 .map_err(|e| failure::report_channel(&e))
         }
     }

@@ -33,6 +33,7 @@ package() {
 
   # Binaries
   install -Dm755 "${_srcdir}/bin/hew"          "${pkgdir}/usr/bin/hew"
+  install -Dm755 "${_srcdir}/bin/hew-live-host" "${pkgdir}/usr/bin/hew-live-host"
 
   # Combined runtime + stdlib library
   install -Dm644 "${_srcdir}/lib/libhew.a" \

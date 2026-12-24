@@ -44,6 +44,7 @@ pub(crate) fn resolve_imports_internal(
         locked_versions: project.locked_versions.as_deref(),
         package_name: project.package_name.as_deref(),
         project_dir: &project.project_dir,
+        import_dirs: &options.import_dirs,
         std_roots: &std_roots,
         documents: &options.documents,
     };

@@ -303,6 +303,7 @@ fn std_http_sources(root: &Path, documents: &SourceSet) -> Vec<std::path::PathBu
     let mut program = parse_source(&source, &input).expect("parse importer fixture");
     let roots = [root.to_path_buf()];
     let mut ctx = ImportResolutionContext {
+        import_dirs: &[],
         in_progress_imports: HashSet::new(),
         resolved_imports: HashMap::new(),
         manifest_deps: None,
@@ -441,6 +442,7 @@ fn embedded_directory_modules_resolve_peers_from_relative_roots() {
         let mut program = parse_source(&source, "playground.hew").expect("import source");
         let roots = [root.to_path_buf()];
         let mut context = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,
@@ -495,6 +497,7 @@ fn manifest_errors(manifest: &str, files: &[(&str, &str)], main: &str) -> Vec<St
     let (manifest_deps, package_name) = load_manifest_metadata(dir.path()).expect("valid manifest");
     let documents = SourceSet::new();
     let ctx = ImportResolutionContext {
+        import_dirs: &[],
         in_progress_imports: HashSet::new(),
         resolved_imports: HashMap::new(),
         manifest_deps: manifest_deps.as_deref(),
@@ -634,6 +637,7 @@ fn stdlib_directory_peer_imports_share_one_complete_module_owner() {
         let mut program = parse_source(&source, &input).expect("parse module-owner fixture");
         let documents = SourceSet::new();
         let mut ctx = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,
@@ -824,6 +828,7 @@ fn user_directory_peer_import_is_refused() {
     let mut program = parse_source(&source, &input).expect("parse module-owner fixture");
     let documents = SourceSet::new();
     let mut ctx = ImportResolutionContext {
+        import_dirs: &[],
         in_progress_imports: HashSet::new(),
         resolved_imports: HashMap::new(),
         manifest_deps: None,

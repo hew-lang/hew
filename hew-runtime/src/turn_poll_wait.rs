@@ -70,12 +70,13 @@ enum Signal {
     Blocked,
 }
 
-/// A signal's state, and the task whose ordinary function parks or blocks
-/// on it with the token of that wait: the stall census counts the task as
-/// waiting until a wake withdraws exactly that token.
+/// A signal's state, and the record of the task whose ordinary function
+/// parks or blocks on it. The stall census counts the task as waiting while
+/// this signal holds the record and no wake has arrived; the resumed task
+/// takes the record back, so a late wake cannot clear its next wait.
 struct State {
     signal: Signal,
-    task: Option<(Arc<TaskWait>, u64)>,
+    task: Option<Arc<TaskWait>>,
 }
 
 /// The wake target of one wait in an ordinary function.
@@ -117,8 +118,8 @@ impl WaitSignal {
         self.waiter.ready();
         let deliver = {
             let mut state = self.state.lock();
-            if let Some((task, token)) = &state.task {
-                task.end_stackful_wait(*token);
+            if let Some(task) = &state.task {
+                task.set_stackful_wait(false);
             }
             match std::mem::replace(&mut state.signal, Signal::Woken) {
                 Signal::Armed(deliver) => Some(deliver),
@@ -195,16 +196,16 @@ impl WaitSignal {
     /// lock. Only a wait that parks or blocks pays for this.
     fn task_waits(state: &mut State) {
         if let Some(task) = crate::actor_native::wait_graph::polled_task() {
-            let token = task.begin_stackful_wait();
-            state.task = Some((task, token));
+            task.set_stackful_wait(true);
+            state.task = Some(task);
         }
     }
 
     /// The task runs again: withdraw its wait if no wake did, and hand back
     /// its record for the caller to release outside the lock.
     fn task_runs(state: &mut State) -> Option<Arc<TaskWait>> {
-        let (task, token) = state.task.take()?;
-        task.end_stackful_wait(token);
+        let task = state.task.take()?;
+        task.set_stackful_wait(false);
         Some(task)
     }
 

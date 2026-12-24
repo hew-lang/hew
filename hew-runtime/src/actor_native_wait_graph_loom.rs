@@ -569,25 +569,25 @@ fn loom_a_task_claim_and_wake_have_one_winner() {
 }
 
 /// The lock-guarded part of a wait signal in an ordinary function, as
-/// `turn_poll_wait.rs` keeps it: whether a wake arrived, and the token of the
-/// task's wait while it parks there.
+/// `turn_poll_wait.rs` keeps it: whether a wake arrived, and whether the
+/// signal holds the task's record while the task parks there.
 struct StackfulSignal {
-    state: Mutex<(bool, Option<u64>)>,
+    state: Mutex<(bool, bool)>,
     task: Arc<TaskWait>,
 }
 
 impl StackfulSignal {
     fn new(task: &Arc<TaskWait>) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new((false, None)),
+            state: Mutex::new((false, false)),
             task: task.clone(),
         })
     }
 
     fn wake(&self) {
         let mut state = self.state.lock().unwrap();
-        if let Some(token) = state.1 {
-            self.task.end_stackful_wait(token);
+        if state.1 {
+            self.task.set_stackful_wait(false);
         }
         state.0 = true;
     }
@@ -597,14 +597,15 @@ impl StackfulSignal {
         if std::mem::take(&mut state.0) {
             return false;
         }
-        state.1 = Some(self.task.begin_stackful_wait());
+        self.task.set_stackful_wait(true);
+        state.1 = true;
         true
     }
 
     fn take_wake(&self) -> bool {
         let mut state = self.state.lock().unwrap();
-        if let Some(token) = state.1.take() {
-            self.task.end_stackful_wait(token);
+        if std::mem::take(&mut state.1) {
+            self.task.set_stackful_wait(false);
         }
         std::mem::take(&mut state.0)
     }
@@ -653,7 +654,9 @@ fn loom_a_woken_stackful_wait_is_not_counted() {
 }
 
 /// A second, late wake of a wait the task has left while it parks on its
-/// next one: the census still counts the task as waiting.
+/// next one: the census still counts the task as waiting. The resumed task
+/// takes its record back from the finished signal, so only the signal it
+/// parks on now can clear the task's wait.
 #[test]
 fn loom_a_late_wake_of_a_finished_wait_keeps_the_next_wait_counted() {
     model(|| {

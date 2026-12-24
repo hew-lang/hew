@@ -30,12 +30,9 @@ pub struct TaskWait {
     index: AtomicUsize,
     /// Resumes the task, for a report that must reach its wait.
     pub(crate) root: OnceLock<TaskRoot>,
-    /// The token of the ordinary-function wait the task is parked or blocked
-    /// on, or zero while it runs. A wake withdraws only its own token, so a
-    /// late wake of a finished wait leaves the next one counted.
-    stackful: AtomicU64,
-    /// The last token handed out; only the task's own thread takes one.
-    stackful_tokens: AtomicU64,
+    /// Whether the task is parked or blocked on an ordinary-function wait.
+    /// Only the signal that holds the task's record sets or clears it.
+    stackful: AtomicBool,
 }
 
 /// The live tasks of one actor's turn.
@@ -125,26 +122,14 @@ impl TurnTasks {
 }
 
 impl TaskWait {
-    /// Count the task as waiting in an ordinary function, until the
-    /// returned token is withdrawn.
-    pub(crate) fn begin_stackful_wait(&self) -> u64 {
-        let token = self.stackful_tokens.load(Ordering::Relaxed) + 1;
-        self.stackful_tokens.store(token, Ordering::Relaxed);
-        self.stackful.store(token, Ordering::Release);
-        token
-    }
-
-    /// Withdraw the wait `token` names, unless the task has since begun
-    /// another.
-    pub(crate) fn end_stackful_wait(&self, token: u64) {
-        let _ = self
-            .stackful
-            .compare_exchange(token, 0, Ordering::AcqRel, Ordering::Relaxed);
+    /// Count the task as waiting in an ordinary function, or as running.
+    pub(crate) fn set_stackful_wait(&self, waiting: bool) {
+        self.stackful.store(waiting, Ordering::Release);
     }
 
     /// Whether the task is parked or blocked in an ordinary function.
     pub(crate) fn stackful_waiting(&self) -> bool {
-        self.stackful.load(Ordering::Acquire) != 0
+        self.stackful.load(Ordering::Acquire)
     }
 
     /// Join `turn` as a running task.

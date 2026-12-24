@@ -1433,12 +1433,23 @@ nextest-archive:
 # The tests a change needs, as a nextest filterset. The test-plan program in
 # hew-testutil chooses it; the default is every test.
 NEXTEST_PLAN ?= all()
+# A shard normally runs the shared archive's tests over installed test
+# artefacts. NEXTEST_SHARD_BUILD=1 makes the shard build both itself, for
+# hosts whose test run outweighs their build (the macOS and Windows nightly).
+ifdef NEXTEST_SHARD_BUILD
+NEXTEST_PLAN_SELECTION = $(NEXTEST_WORKSPACE_SELECTION_ARGS)
+NEXTEST_SHARD_TEST_ARGS =
+else
+NEXTEST_PLAN_SELECTION = --profile ci --binaries-metadata "$(NEXTEST_BINARIES)"
+NEXTEST_SHARD_TEST_ARGS = -o test-artifacts NEXTEST_USE_BINARIES=1
+endif
 nextest-plan-inventory:
-	@$(TEST_RUN_ENV) cargo nextest list --profile ci --binaries-metadata "$(NEXTEST_BINARIES)" --filterset '$(NEXTEST_PLAN)' --message-format json > "$(NEXTEST_PLAN_INVENTORY)"
+	@mkdir -p "$(CARGO_TARGET_ROOT)"
+	@$(TEST_RUN_ENV) cargo nextest list $(NEXTEST_PLAN_SELECTION) --filterset '$(NEXTEST_PLAN)' --message-format json > "$(NEXTEST_PLAN_INVENTORY)"
 
 test-weighted: nextest-plan-inventory
 	@filter="$$($(PYTHON) scripts/ci-shards.py nextest "$(NEXTEST_SHARD)" "$(NEXTEST_PLAN_INVENTORY)" --shards "$(NEXTEST_SHARDS)")" && \
-		$(MAKE) -o test-artifacts test NEXTEST_USE_BINARIES=1 NEXTEST_WORKSPACE_FILTER="($(NEXTEST_PLAN)) & ($$filter)"
+		$(MAKE) $(NEXTEST_SHARD_TEST_ARGS) test NEXTEST_WORKSPACE_FILTER="($(NEXTEST_PLAN)) & ($$filter)"
 
 # Compares the working tree, untracked files included, with the point where
 # the branch left AFFECTED_BASE.

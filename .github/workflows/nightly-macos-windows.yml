@@ -26,14 +26,24 @@ env:
 jobs:
   # Platform-scoped rows in tests/expected-failures.tsv are checked here, on
   # their native hosts.
+  #
+  # The suites run in weighted partitions, as on Linux (ci.yml). Here the
+  # test run outweighs the build, so each partition builds its own tests
+  # rather than sharing one archive.
   test-macos:
-    name: Tests (macOS arm64)
+    name: Tests (macOS arm64, ${{ matrix.shard }}/${{ strategy.job-total }})
     # macos-15 is required because macos-14's lldb predates
     # `DW_TAG_variant_part` support.
     runs-on: macos-15
     # This includes the macOS leak oracles (leaks(1) and the poisoned
     # allocator), which only run here.
-    timeout-minutes: 180
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      NEXTEST_SHARD_BUILD: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -69,25 +79,29 @@ jobs:
           echo "${WASMTIME_ROOT}/${WASMTIME_DIR}" >> "$GITHUB_PATH"
           "${WASMTIME_ROOT}/${WASMTIME_DIR}/wasmtime" --version
 
-      - name: Workspace tests
-        run: make test
+      - name: Workspace test partition
+        run: make test-weighted NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ strategy.job-total }}
 
       - name: Upload test report
         if: always()
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           report_paths: target/nextest/ci/ratchet.xml
-          check_name: Nightly macOS Tests
+          check_name: Nightly macOS Tests (${{ matrix.shard }}/${{ strategy.job-total }})
           fail_on_failure: true
           fail_on_parse_error: true
           require_tests: true
 
   test-windows:
-    name: Tests (Windows)
+    name: Tests (Windows, ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: windows-2022
-    # The full native inventory takes longer than two hours on a cold MSVC runner.
-    timeout-minutes: 300
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
+      NEXTEST_SHARD_BUILD: "1"
       # aws-lc-sys needs NASM for its Windows MSVC bootstrap. The prebuilt
       # assembly path matches release-gate.yml's Windows gate.
       AWS_LC_SYS_PREBUILT_NASM: "1"
@@ -140,16 +154,16 @@ jobs:
           & $wasmLd.Source --version
           if ($LASTEXITCODE -ne 0) { throw "wasm-ld --version exited $LASTEXITCODE" }
 
-      - name: Workspace tests
+      - name: Workspace test partition
         shell: bash
-        run: make SHELL=bash test
+        run: make SHELL=bash test-weighted NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ strategy.job-total }}
 
       - name: Upload test report
         if: always()
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           report_paths: target/nextest/ci/ratchet.xml
-          check_name: Nightly Windows Tests
+          check_name: Nightly Windows Tests (${{ matrix.shard }}/${{ strategy.job-total }})
           fail_on_failure: true
           fail_on_parse_error: true
           require_tests: true

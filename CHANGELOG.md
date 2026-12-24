@@ -133,6 +133,9 @@ schema` also says what each command writes, contacts and runs.
   closures no longer overflows the stack, on its way to an actor or back.
 - A very long chain of `Rc` values no longer overflows the stack when it is
   released, or when an actor with a heap limit builds it.
+- What a `close` drops is released before the `close` goes on, also when the
+  closed value is an element of a collection. A loop in such a `close` could
+  exceed the actor's heap limit with values it had already dropped.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.

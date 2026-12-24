@@ -59,7 +59,7 @@ pub type Request {
 
 // ── Server methods ────────────────────────────────────────────────────
 /// Methods available on an HTTP `Server`.
-trait ServerMethods {
+pub trait ServerMethods {
     /// Return the TCP port selected for this listener.
     fn port(self) -> i64;
     /// Wait until a client connects and return the next `Request`. A shutdown
@@ -149,7 +149,7 @@ impl Server {
 
 // ── Request methods ───────────────────────────────────────────────────
 /// Methods available on an HTTP `Request`.
-trait RequestMethods {
+pub trait RequestMethods {
     /// Return the HTTP method (e.g. `"GET"`, `"POST"`).
     fn method(self) -> string;
 

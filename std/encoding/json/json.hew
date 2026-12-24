@@ -87,7 +87,7 @@ impl Eq for Value {
     }
 }
 
-trait ValueMethods {
+pub trait ValueMethods {
     fn type_of(self) -> Kind;
 
     fn stringify(self) -> Result<string, EncodeError>;

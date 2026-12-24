@@ -123,7 +123,7 @@ pub type Histogram {
 }
 
 /// Methods on a `Counter`.
-trait CounterMethods {
+pub trait CounterMethods {
     /// Increment the counter by one.
     fn inc(self);
 
@@ -148,7 +148,7 @@ impl CounterMethods for Counter {
 }
 
 /// Methods on a `Gauge`.
-trait GaugeMethods {
+pub trait GaugeMethods {
     /// Increment the gauge by one.
     fn inc(self);
 
@@ -190,7 +190,7 @@ impl GaugeMethods for Gauge {
 }
 
 /// Methods on a `Histogram`.
-trait HistogramMethods {
+pub trait HistogramMethods {
     /// Record one observation of value `v`; fractional values are preserved
     /// in the rendered histogram `_sum` sample.
     fn observe(self, v: f64);

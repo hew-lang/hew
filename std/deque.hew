@@ -34,7 +34,7 @@ pub type Deque {
 }
 
 /// Methods available on a `Deque`.
-trait DequeMethods {
+pub trait DequeMethods {
     fn push_front(self, value: i64);
 
     fn push_back(self, value: i64);

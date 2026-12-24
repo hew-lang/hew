@@ -39,7 +39,7 @@ pub type CaptureMatches {
 }
 
 /// Methods available on a compiled `Pattern`.
-trait PatternMethods {
+pub trait PatternMethods {
     /// Test whether the pattern matches anywhere in the input string.
     ///
     /// # Examples
@@ -180,7 +180,7 @@ impl Pattern {
 }
 
 /// Methods available on flat capture results.
-trait CaptureMatchesMethods {
+pub trait CaptureMatchesMethods {
     /// Return the number of match rows.
     fn len(self) -> i64;
 

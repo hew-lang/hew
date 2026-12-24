@@ -1,0 +1,16 @@
+import "../vault/store.hew";
+
+fn through_bound<T: Public>(value: T) -> i64 {
+    value.code()
+}
+
+fn main() {
+    println(safe(1).code());
+    println(safe(1).doubled());
+    println(safe(1).shared());
+    let number: i64 = 3;
+    println(number.code());
+    println(3.code());
+    println(erased().code());
+    println(through_bound(safe(1)));
+}

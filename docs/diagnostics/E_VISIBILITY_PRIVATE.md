@@ -3,7 +3,8 @@
 A declaration that is private to its module was used from another module.
 
 Items are private unless marked `pub`, and private items can only be used in
-the module that declares them. The note points at the declaration.
+the module that declares them. The note points at the declaration. A private
+trait's methods are private too, even on a value of a public type.
 
 ## Example
 

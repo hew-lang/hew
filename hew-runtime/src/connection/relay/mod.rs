@@ -532,6 +532,74 @@ pub(super) fn observe_hint(
     }
 }
 
+/// Where [`OpenProbe`] parks a relay open.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenPoint {
+    /// Before the attempt starts.
+    Start,
+    /// Inside the attempt, once the open has found the node still running.
+    Running,
+}
+
+/// Parks the next relay open at `at` and reports how it ended, so a test can
+/// stop the node around it.
+#[cfg(test)]
+pub(crate) struct OpenProbe {
+    pub(crate) at: OpenPoint,
+    /// Receives the opening manager's address.
+    pub(crate) entered: std::sync::mpsc::Sender<usize>,
+    pub(crate) release: std::sync::mpsc::Receiver<()>,
+    /// Receives how the open ended.
+    pub(crate) ended: std::sync::mpsc::Sender<OpenEnd>,
+    sent: std::cell::Cell<bool>,
+}
+
+#[cfg(test)]
+impl OpenProbe {
+    pub(crate) fn new(
+        at: OpenPoint,
+        entered: std::sync::mpsc::Sender<usize>,
+        release: std::sync::mpsc::Receiver<()>,
+        ended: std::sync::mpsc::Sender<OpenEnd>,
+    ) -> Self {
+        Self {
+            at,
+            entered,
+            release,
+            ended,
+            sent: std::cell::Cell::new(false),
+        }
+    }
+}
+
+/// How a probed relay open ended.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OpenEnd {
+    pub(crate) refused: bool,
+    /// Whether its open reached the relay.
+    pub(crate) sent: bool,
+}
+
+#[cfg(test)]
+pub(crate) static OPEN_PROBE: Mutex<Option<OpenProbe>> = Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    static THIS_OPEN: std::cell::RefCell<Option<OpenProbe>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn park_open(at: OpenPoint, manager: &HewConnMgr) {
+    THIS_OPEN.with_borrow(|probe| {
+        if let Some(probe) = probe.as_ref().filter(|probe| probe.at == at) {
+            let _ = probe.entered.send(std::ptr::from_ref(manager) as usize);
+            let _ = probe.release.recv();
+        }
+    });
+}
+
 fn hint_worker(
     send: &SendConnMgr,
     carrier: Carrier,
@@ -542,6 +610,12 @@ fn hint_worker(
     let manager = send.0;
     // SAFETY: this tracked worker is joined before the manager is freed.
     let manager_ref = unsafe { &*manager };
+    #[cfg(test)]
+    {
+        let probe = OPEN_PROBE.lock_or_recover().take();
+        THIS_OPEN.set(probe);
+        park_open(OpenPoint::Start, manager_ref);
+    }
     let started = Instant::now();
     let attempt = with_connection_attempt_deadline(|| {
         if open_origin(manager_ref, carrier, expected, local, generation)
@@ -554,6 +628,13 @@ fn hint_worker(
             Attempt::Refused
         }
     });
+    #[cfg(test)]
+    if let Some(probe) = THIS_OPEN.take() {
+        let _ = probe.ended.send(OpenEnd {
+            refused: attempt == Attempt::Refused,
+            sent: probe.sent.get(),
+        });
+    }
     let next = {
         let mut state = manager_ref.relay.state.lock_or_recover();
         if state
@@ -583,6 +664,8 @@ fn open_origin(
     if manager_ref.reconnect_shutdown.load(Ordering::Acquire) {
         return None;
     }
+    #[cfg(test)]
+    park_open(OpenPoint::Running, manager_ref);
     let _opens = manager_ref.relay.opens.lock_or_recover();
     claim_send(manager_ref, carrier.conn, Some(carrier.publication))?;
     let key = CircuitKey {
@@ -617,6 +700,12 @@ fn open_origin(
         close_circuit(manager_ref, &circuit, None);
         return None;
     }
+    #[cfg(test)]
+    THIS_OPEN.with_borrow(|probe| {
+        if let Some(probe) = probe {
+            probe.sent.set(true);
+        }
+    });
     Some(circuit)
 }
 

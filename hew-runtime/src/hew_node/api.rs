@@ -107,10 +107,13 @@ unsafe fn node_connect_inner(node: *mut HewNode, addr: *const c_char) -> c_int {
     }
     // SAFETY: caller guarantees node pointer validity.
     let node = unsafe { &*node };
-    if node.transport.is_null() || node.conn_mgr.is_null() {
+    // Stop waits for this guard before it frees the transport and manager.
+    let Some(_dial) = node.dials.enter() else {
         set_last_error("hew_node_connect: node is not started");
         return NodeFailure::NotRunning as c_int;
-    }
+    };
+    #[cfg(test)]
+    super::inbound::NODE_CONNECT_ENTERED_HOOK.hit();
 
     // SAFETY: addr pointer is non-null and valid by caller contract.
     let target_addr = match unsafe { parse_connect_target(node, addr) } {
@@ -137,6 +140,8 @@ unsafe fn node_connect_inner(node: *mut HewNode, addr: *const c_char) -> c_int {
     let _ = crate::stream_error::take_last_error();
     // SAFETY: transport and target address remain live for this connect.
     let conn_id = unsafe { connect_fn(t.r#impl, target_addr.as_ptr()) };
+    #[cfg(test)]
+    super::inbound::NODE_CONNECT_AFTER_DIAL_HOOK.hit();
     if conn_id == HEW_CONN_INVALID {
         let kind = crate::stream_error::take_last_error_kind();
         let message = crate::stream_error::take_last_error()

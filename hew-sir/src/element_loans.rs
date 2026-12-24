@@ -8,7 +8,9 @@
 //!
 //! The ownership verifier decides. A proposal it refuses, such as one that
 //! would keep a collection borrowed while the body changes it, is dropped and
-//! that read stays a copy.
+//! that read stays a copy. So is a loan that costs more than the copy: one held
+//! where the collection would otherwise move, and one that would keep a
+//! temporary collection in memory after the expression that reads it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,6 +74,10 @@ pub fn lend_module_elements(module: &mut SemModule) {
     }
 }
 
+/// How many versions of one body are verified. Each refusal costs a few, and a
+/// body with more than this keeps the copies that are left.
+const MAX_ATTEMPTS: usize = 32;
+
 struct Pass<'a> {
     defs: &'a hew_types::DefTable,
     facts: &'a TypeFactTable,
@@ -94,22 +100,50 @@ impl Pass<'_> {
         if sites.is_empty() {
             return;
         }
+        let moved =
+            crate::optimize::dead_local_reads(self.defs, function, self.aggregates, self.facts);
+        let mut attempts = MAX_ATTEMPTS;
+        self.lend_sites(function, &sites, &moved, &mut attempts);
+    }
+
+    /// Lend every site that can be lent, halving a refused set to find the rest.
+    fn lend_sites(
+        &mut self,
+        function: &mut SemFunction,
+        sites: &[BlockId],
+        moved: &[OpId],
+        attempts: &mut usize,
+    ) {
+        if *attempts == 0 {
+            return;
+        }
         let mut proposed = function.clone();
-        let mut candidates = sites;
+        let mut candidates = sites.to_vec();
         candidates.retain(|&site| self.propose(&mut proposed, site));
         if candidates.is_empty() {
             return;
         }
-        if self.verifies(&proposed) {
+        *attempts -= 1;
+        if self.keeps_moves(&proposed, moved) && self.verifies(&proposed) {
             *function = proposed;
-            return;
+        } else if candidates.len() > 1 {
+            let (first, second) = candidates.split_at(candidates.len() / 2);
+            self.lend_sites(function, first, moved, attempts);
+            self.lend_sites(function, second, moved, attempts);
         }
-        for site in candidates {
-            let mut proposed = function.clone();
-            if self.propose(&mut proposed, site) && self.verifies(&proposed) {
-                *function = proposed;
-            }
-        }
+    }
+
+    /// Whether every read that moved a local out still does. A loan held across
+    /// a collection's last use would make that use share the whole collection.
+    fn keeps_moves(&self, function: &SemFunction, moved: &[OpId]) -> bool {
+        let still =
+            crate::optimize::dead_local_reads(self.defs, function, self.aggregates, self.facts);
+        function
+            .blocks
+            .iter()
+            .flat_map(SemBlock::operations)
+            .filter(|op| matches!(op.kind, SemOpKind::LoadCopy { .. }))
+            .all(|op| moved.binary_search(&op.id).is_err() || still.binary_search(&op.id).is_ok())
     }
 
     fn propose(&mut self, function: &mut SemFunction, site: BlockId) -> bool {
@@ -197,6 +231,20 @@ fn lending_family(family: RuntimeCallFamily) -> Option<RuntimeCallFamily> {
     }
 }
 
+/// Whether a terminator runs other code, waits, or goes around a loop.
+fn runs_for_long(terminator: &SemTerminator) -> bool {
+    matches!(
+        terminator,
+        SemTerminator::Call { .. }
+            | SemTerminator::IndirectCall { .. }
+            | SemTerminator::DynCall { .. }
+            | SemTerminator::ActorCall { .. }
+            | SemTerminator::ExternCall { .. }
+            | SemTerminator::Safepoint { .. }
+            | SemTerminator::Suspend { .. }
+    )
+}
+
 /// One field selection below a local that will read through a loan.
 struct Selection {
     shape: AggregateShapeRef,
@@ -219,6 +267,14 @@ struct Held {
     switched: Vec<ValueId>,
     /// Releases of the collection put off until the loan ends.
     delayed: Vec<SemOp>,
+}
+
+impl Held {
+    fn delays_release(&self) -> bool {
+        self.delayed
+            .iter()
+            .any(|op| matches!(op.kind, SemOpKind::DestroyValue { .. }))
+    }
 }
 
 /// The rewrite of one element read and everything its copy reaches.
@@ -279,7 +335,21 @@ impl Proposal {
         }
         let owners = collection_owners(function, collection);
         proposal.cover(function, normal.target, element.value, &owners)?;
+        if !proposal.delayed_releases.is_empty() && proposal.outlives_expression(function) {
+            return None;
+        }
         Some(proposal)
+    }
+
+    /// Whether a name or a match arm may hold the element after the expression
+    /// that reads it.
+    fn outlives_expression(&self, function: &SemFunction) -> bool {
+        !self.places.is_empty()
+            || self.lent.len() > 1
+            || function.bindings.iter().any(|binding| {
+                matches!(binding.target, BindingTarget::Value(value)
+                    if self.lent.contains(&value))
+            })
     }
 
     /// Admit every use of `value`, or refuse the proposal. Returns whether one
@@ -523,6 +593,10 @@ impl Proposal {
             self.blocks.insert(id, ops);
             if ended {
                 continue;
+            }
+            // A temporary collection must not wait for code that runs for long.
+            if runs_for_long(&block.terminator) && held.delays_release() {
+                return None;
             }
             match &block.terminator {
                 SemTerminator::SwitchVariant {

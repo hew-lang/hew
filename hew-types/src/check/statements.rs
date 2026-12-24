@@ -8,6 +8,24 @@ use crate::env::{DeferredAction, DeferredConflict, DeferredConflictKind, PlaceUs
 use crate::BuiltinType;
 use std::sync::Arc;
 
+/// Finds whether a body may name one actor field, itself or through a method
+/// of the same actor.
+struct StateReach<'a> {
+    checker: &'a Checker,
+    field: &'a str,
+    reached: bool,
+}
+
+impl super::lints::NodeVisitor for StateReach<'_> {
+    fn visit_expr(&mut self, expr: &Expr, _: &Span) {
+        if let Expr::Ident(name) = expr {
+            self.reached |= name.name.as_str() == self.field
+                || name.name.as_str() == "self"
+                || self.checker.enclosing_actor_method(*name).is_some();
+        }
+    }
+}
+
 impl Checker {
     fn reject_deferred_loop_exit(&mut self, label: Option<&str>, span: &Span) -> bool {
         let Some((depth, labels)) = self.deferred_body else {
@@ -575,9 +593,9 @@ impl Checker {
     /// read stay in the vector.
     ///
     /// A whole parameter is left to the cursor: its caller may hand over the
-    /// last use. An actor may replace its state during the loop, so its elements
-    /// must also have no owner count a program could see.
-    fn vector_outlives_loop(&self, iterable: &Expr, item: &Ty) -> bool {
+    /// last use. So is actor state that the body may replace, because the
+    /// cursor then holds the only reference.
+    fn vector_outlives_loop(&self, iterable: &Expr, body: &Block) -> bool {
         let Some((root, path)) = self.expr_place(iterable) else {
             return false;
         };
@@ -586,7 +604,13 @@ impl Checker {
             .iter()
             .any(|field| root.name.as_str() == field.name)
         {
-            return self.type_is_send(item);
+            let mut state = StateReach {
+                checker: self,
+                field: root.name.as_str(),
+                reached: false,
+            };
+            super::lints::walk_block(body, &mut state);
+            return !state.reached;
         }
         self.env.lookup_ref(root).is_some_and(|binding| {
             !binding.is_mutable
@@ -595,7 +619,12 @@ impl Checker {
         })
     }
 
-    fn check_for_iterable(&mut self, iterable: &Spanned<Expr>, span: &Span) -> Option<Ty> {
+    fn check_for_iterable(
+        &mut self,
+        iterable: &Spanned<Expr>,
+        body: &Block,
+        span: &Span,
+    ) -> Option<Ty> {
         use crate::runtime_call::{ArrayValueOp, RuntimeCallFamily, VecValueOp};
         use crate::CheckedForLoopKind as Kind;
 
@@ -654,7 +683,7 @@ impl Checker {
                 Ty::Named {
                     head: crate::TypeHead::Builtin(BuiltinType::Vec),
                     args,
-                } if args.len() == 1 && self.vector_outlives_loop(&iterable.0, &args[0]) => {
+                } if args.len() == 1 && self.vector_outlives_loop(&iterable.0, body) => {
                     Kind::sequence(
                         args[0].clone(),
                         RuntimeCallFamily::Vector(VecValueOp::Len),
@@ -2335,10 +2364,12 @@ impl Checker {
                 iterable,
                 body,
             } => {
-                let elem_ty = self.check_for_iterable(iterable, span).unwrap_or_else(|| {
-                    self.report_not_iterable(iterable);
-                    Ty::Error
-                });
+                let elem_ty = self
+                    .check_for_iterable(iterable, body, span)
+                    .unwrap_or_else(|| {
+                        self.report_not_iterable(iterable);
+                        Ty::Error
+                    });
                 let key = SpanKey::in_module(span, self.current_module_idx);
                 self.env.push_scope();
                 // The pattern binds afresh on every iteration, so it opens

@@ -149,3 +149,98 @@ fn a_loop_over_a_kept_vector_lends_its_elements() {
     // The caller may hand the whole vector over, so this one moves elements out.
     assert_eq!(element_reads(&source, "whole"), (0, 0));
 }
+
+#[test]
+fn a_loan_never_stops_its_collection_from_moving() {
+    let source = format!(
+        "{ROW}
+        fn grown(consume rows: Vec<Row>) -> Vec<Row> {{ var out = rows; out.push(rows_first()); out }}
+        fn rows_first() -> Row {{ Row {{ id: 2, name: \"b\", tags: [] }} }}
+        fn both(row: Row, consume rows: Vec<Row>) -> i64 {{ row.name.len() + rows.len() }}
+        fn later() -> i64 {{
+            let all = rows();
+            let first = all[0];
+            let more = grown(all);
+            first.name.len() + more.len()
+        }}
+        fn same_call() -> i64 {{
+            let all = rows();
+            let first = all[0];
+            both(first, all)
+        }}
+        fn before() -> i64 {{
+            let all = rows();
+            let size = all[0].name.len();
+            size + grown(all).len()
+        }}
+        fn main() {{ println(later() + same_call() + before()); }}"
+    );
+    assert_eq!(element_reads(&source, "later"), (1, 0));
+    assert_eq!(element_reads(&source, "same_call"), (1, 0));
+    assert_eq!(element_reads(&source, "before"), (0, 1));
+}
+
+#[test]
+fn a_temporary_collection_is_kept_no_longer_than_its_statement() {
+    let source = format!(
+        "{ROW}
+        fn size(row: Row) -> i64 {{ row.name.len() }}
+        fn named() -> i64 {{ let first = rows()[0]; first.name.len() }}
+        fn passed() -> i64 {{ size(rows()[0]) }}
+        fn read() -> i64 {{ rows()[0].name.len() }}
+        fn main() {{ println(named() + passed() + read()); }}"
+    );
+    assert_eq!(element_reads(&source, "named"), (1, 0));
+    // The statement keeps the vector until the call returns, lent or not.
+    assert_eq!(element_reads(&source, "passed"), (0, 1));
+    assert_eq!(element_reads(&source, "read"), (0, 1));
+}
+
+#[test]
+fn a_loop_keeps_the_cursor_when_the_body_may_replace_actor_state() {
+    let source = format!(
+        "{ROW}
+        actor Shelf {{
+            var rows: Vec<Row>;
+            fn reset() {{ rows = []; }}
+            receive fn read() -> i64 {{
+                var total = 0;
+                for row in rows {{ total += row.name.len(); }}
+                total
+            }}
+            receive fn drain() -> i64 {{
+                var total = 0;
+                for row in rows {{ rows = []; total += row.name.len(); }}
+                total
+            }}
+            receive fn helped() -> i64 {{
+                var total = 0;
+                for row in rows {{ reset(); total += row.name.len(); }}
+                total
+            }}
+        }}
+        fn main() {{ let shelf = spawn Shelf {{ rows: rows() }}; let _ = shelf.read(); }}"
+    );
+    assert_eq!(element_reads(&source, "read"), (0, 1));
+    assert_eq!(element_reads(&source, "drain"), (0, 0));
+    assert_eq!(element_reads(&source, "helped"), (0, 0));
+}
+
+#[test]
+fn many_reads_are_lent_around_one_that_is_refused() {
+    let reads = "t += rows[k].name.len();\n".repeat(60);
+    let source = format!(
+        "{ROW}
+        fn many(k: i64) -> i64 {{
+            let rows = rows();
+            var names = [\"a\".to_upper()];
+            var t = 0;
+            {reads}
+            let kept = names[0];
+            names[0] = \"b\".to_upper();
+            t + kept.len()
+        }}
+        fn main() {{ println(many(0)); }}"
+    );
+    assert_eq!(element_reads(&source, "many"), (1, 60));
+}

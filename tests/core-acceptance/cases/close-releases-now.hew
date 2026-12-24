@@ -1,0 +1,74 @@
+// What a `close` drops is released before the `close` goes on, also when the
+// value being closed is an element of a collection.
+
+type Holder {
+    inner: Rc<i64>;
+}
+
+enum Slot {
+    Empty;
+    Full(Rc<i64>);
+}
+
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        let shared = Rc.new(self.id);
+        {
+            let cell = Rc.new(Holder { inner: shared.clone() });
+            print(f"{cell.strong_count()} ");
+        };
+        print(f"cell {shared.strong_count()} ");
+        {
+            let list = [Slot.Full(shared.clone()), Slot.Empty];
+            print(f"{list.len()} ");
+        };
+        print(f"vector {shared.strong_count()} ");
+        {
+            var map: HashMap<i64, Holder> = HashMap.new();
+            map.insert(1, Holder { inner: shared.clone() });
+            print(f"{map.len()} ");
+        };
+        println(f"map {shared.strong_count()}");
+    }
+}
+
+#[max_heap(100000)]
+actor Limited {
+    receive fn run() -> i64 {
+        let busy = [Busy { rounds: 20000 }];
+        busy.len()
+    }
+}
+
+#[resource]
+type Busy {
+    rounds: i64;
+}
+
+impl Busy {
+    fn close(consume self) {
+        var total = 0;
+        for round in 0..self.rounds {
+            let cell = Rc.new([round, round]);
+            total = total + cell.strong_count();
+        }
+        println(f"closed after {total}");
+    }
+}
+
+fn tickets() {
+    let one = Ticket { id: 0 };
+    let many = [Ticket { id: 1 }, Ticket { id: 2 }];
+    println(one.id + many.len());
+}
+
+fn main() {
+    tickets();
+    let limited = spawn Limited;
+    println(limited.run().expect("each cell is given back"));
+}

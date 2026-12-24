@@ -9,6 +9,7 @@
 //! (immediately after the header). Strong-reference functions accept data
 //! pointers; weak-reference functions accept header pointers.
 
+use crate::release_walker::ReleaseItem;
 use hew_cabi::value::{HewValueDropThunk, HewValueLayout};
 use std::alloc::{alloc, dealloc, Layout};
 use std::cell::Cell;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 /// Header preceding the user data in an Rc allocation.
 #[repr(C)]
 #[derive(Debug)]
-struct HewRcInner {
+pub(crate) struct HewRcInner {
     strong: Cell<usize>,
     weak: Cell<usize>,
     layout: HewValueLayout,
@@ -325,9 +326,8 @@ impl RcSurvivors {
     /// The cursor owns this detached wave after actor/construction quiescence.
     pub(crate) unsafe fn step(
         mut self: Box<Self>,
-        pending: &mut Vec<crate::release_walker::ReleaseItem>,
+        pending: &mut Vec<ReleaseItem>,
     ) -> Option<hew_observe_protocol::RcSweep> {
-        use crate::release_walker::ReleaseItem;
         // SAFETY: synchronous expansion is valid only once transfer exclusion cleared.
         assert!(
             // SAFETY: synchronous expansion has no producer borrowing this detached wave.
@@ -672,8 +672,9 @@ unsafe fn visit_managed_inner(
     visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
     payload: bool,
 ) -> i32 {
+    use crate::owned_value_budget::{descend, Leave, Nested};
     use hew_cabi::managed::{
-        visit_value, HewManagedWalkKind as Kind, DESCEND, SKIP_DESCENDANTS, TRANSFER_PENDING,
+        HewManagedWalkKind as Kind, DESCEND, SKIP_DESCENDANTS, TRANSFER_PENDING,
     };
     if data.is_null() {
         return 0;
@@ -709,27 +710,43 @@ unsafe fn visit_managed_inner(
             Err(status) => return status,
         };
         let status = crate::owned_value_budget::visit::storage(visitor, data.cast(), width);
-        let mut status = match status {
-            DESCEND
-                if payload && (*header).payload_live && kind != Kind::ReleaseTransferredPayload =>
-            {
-                let mut payload_visitor = *visitor;
-                if kind == Kind::ClonePlan {
-                    payload_visitor.kind = Kind::Retain;
-                }
-                visit_value(&(*header).layout, data.cast(), &raw const payload_visitor)
-            }
-            DESCEND | SKIP_DESCENDANTS => 0,
-            failure => failure,
-        };
-        if matches!(kind, Kind::AbortTransfer | Kind::ResumeTransfer) {
-            finish_transfer(header, key);
-            // A failed child preparation must not strand the creator's sweep reservation.
-            if kind == Kind::AbortTransfer {
-                status = 0;
-            }
+        if status == DESCEND
+            && payload
+            && (*header).payload_live
+            && kind != Kind::ReleaseTransferredPayload
+        {
+            let nested = Nested::Shared {
+                layout: &raw const (*header).layout,
+                slot: data.cast(),
+                leave: Leave { kind, header },
+            };
+            return descend(nested, visitor);
         }
-        status
+        leave_managed(header, visitor);
+        if matches!(status, DESCEND | SKIP_DESCENDANTS) || kind == Kind::AbortTransfer {
+            0
+        } else {
+            status
+        }
+    }
+}
+
+/// End a cell's part in a walk once its payload was visited, or was not
+/// there to visit. A failure below the cell must not strand the creator's
+/// sweep reservation.
+///
+/// # Safety
+/// The walk retains `header`, and `visitor` belongs to it.
+pub(crate) unsafe fn leave_managed(
+    header: *mut HewRcInner,
+    visitor: *const hew_cabi::managed::HewManagedStorageVisitor,
+) {
+    use hew_cabi::managed::HewManagedWalkKind as Kind;
+    // SAFETY: the caller retains the cell and lends its walk's visitor.
+    unsafe {
+        if matches!((*visitor).kind, Kind::AbortTransfer | Kind::ResumeTransfer) {
+            finish_transfer(header, (*visitor).context as usize);
+        }
     }
 }
 
@@ -1052,6 +1069,77 @@ pub unsafe extern "C-unwind" fn hew_rc_drop_managed(value: *mut u8) {
     }
 }
 
+/// Release a source-owned Rc whose whole payload is ordinary data, joining a
+/// walk already in progress, so a chain of any length is released in constant
+/// native stack.
+/// # Safety
+/// As [`hew_rc_drop_managed`], for a payload that reaches no authored `close`.
+/// # Panics
+/// Panics if a resumable payload is passed to synchronous cleanup.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn hew_rc_drop_walk(value: *mut u8) {
+    if value.is_null() {
+        return;
+    }
+    // SAFETY: the caller transfers one strong owner, and its final release
+    // pins the header until the walk has consumed the payload.
+    unsafe {
+        if crate::owned_value_budget::current_owner().is_some() {
+            release_managed_edge(value);
+        }
+        let Some((header, layout)) = release_strong(value) else {
+            return;
+        };
+        assert!(
+            layout.release_start.is_none(),
+            "Rc payload needs resumable release"
+        );
+        if layout.drop_fn.is_none() && !(*header).membership_live {
+            release_pin(header.cast());
+            return;
+        }
+        crate::release_walker::release_deferred(ReleaseItem::Shared { value, layout });
+    }
+}
+
+/// Queue what is left of a cell after its final strong release: its payload,
+/// its backing, then the header pin.
+/// # Safety
+/// The caller holds the pin that [`release_strong`] reserved for `value`.
+pub(crate) unsafe fn expand_payload(
+    value: *mut u8,
+    layout: HewValueLayout,
+    pending: &mut Vec<ReleaseItem>,
+) {
+    // SAFETY: the reserved pin retains the header through every queued step.
+    let header = unsafe { header_from_data(value) };
+    pending.push(ReleaseItem::Storage {
+        owner: header.cast(),
+        free: release_pin,
+    });
+    // SAFETY: as above.
+    if unsafe { (*header).membership_live } {
+        pending.push(ReleaseItem::ManagedBacking {
+            pointer: value.cast(),
+            // SAFETY: construction and publication checked this exact stored descriptor.
+            bytes: unsafe { crate::owned_value_budget::visit::slot_bytes(&layout) }
+                .expect("published Rc payload descriptor"),
+            free: finish_managed_membership,
+        });
+    } else {
+        pending.push(ReleaseItem::Storage {
+            owner: value.cast(),
+            free: finish_managed_membership,
+        });
+    }
+    if layout.drop_fn.is_some() || layout.release_start.is_some() {
+        pending.push(ReleaseItem::Value {
+            slot: value.cast(),
+            layout,
+        });
+    }
+}
+
 /// Release one strong reference, transferring the final payload to a cursor.
 /// A temporary weak reference pins the header while the payload close suspends.
 /// # Safety
@@ -1064,7 +1152,7 @@ pub unsafe extern "C" fn hew_rc_release_begin(
     value: *mut u8,
     layout: *const hew_cabi::value::HewValueLayout,
 ) -> *mut crate::release_walker::HewReleaseCursor {
-    use crate::release_walker::{HewReleaseCursor, ReleaseItem};
+    use crate::release_walker::HewReleaseCursor;
     let mut pending = Vec::new();
     let owner = crate::owned_value_budget::current_owner();
     if !value.is_null() && layout.is_null() {
@@ -1078,38 +1166,15 @@ pub unsafe extern "C" fn hew_rc_release_begin(
         }
     }
     // SAFETY: the caller transfers one strong owner and its payload descriptor.
-    if let Some((header, stored)) = unsafe { release_strong(value) } {
+    if let Some((_, stored)) = unsafe { release_strong(value) } {
         // SAFETY: `layout` was verified non-null above for any live `value`.
         let caller_layout = unsafe { &*layout };
         if (stored.size, stored.align) != (caller_layout.size, caller_layout.align) {
             eprintln!("hew_rc_release_begin: payload layout mismatch");
             std::process::abort();
         }
-        pending.push(ReleaseItem::Storage {
-            owner: header.cast(),
-            free: release_pin,
-        });
         // SAFETY: final strong release reserved a header pin until this cursor completes.
-        if unsafe { (*header).membership_live } {
-            pending.push(ReleaseItem::ManagedBacking {
-                pointer: value.cast(),
-                // SAFETY: construction and publication checked this exact stored descriptor.
-                bytes: unsafe { crate::owned_value_budget::visit::slot_bytes(&stored) }
-                    .expect("published Rc payload descriptor"),
-                free: finish_managed_membership,
-            });
-        } else {
-            pending.push(ReleaseItem::Storage {
-                owner: value.cast(),
-                free: finish_managed_membership,
-            });
-        }
-        if stored.drop_fn.is_some() || stored.release_start.is_some() {
-            pending.push(ReleaseItem::Value {
-                slot: value.cast(),
-                layout: stored,
-            });
-        }
+        unsafe { expand_payload(value, stored, &mut pending) };
     }
     let cursor = HewReleaseCursor::new(pending);
     // SAFETY: the cursor pins the actual creator account through all child cleanup.

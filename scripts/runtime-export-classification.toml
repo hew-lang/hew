@@ -1319,6 +1319,7 @@ non-declarable = [
   "hew_rc_check",
   "hew_rc_clone_managed",
   "hew_rc_drop_managed",
+  "hew_rc_drop_walk",
   "hew_rc_new_managed",
   "hew_rc_release_begin",
   "hew_rc_set_release_checked",

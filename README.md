@@ -165,7 +165,8 @@ See [`std/README.md`](std/README.md) for the canonical index of shipped stdlib m
 `hew check`, `hew build` and `hew run` use the entry point from `hew.toml`
 when run in a package. You can also pass a package directory or one entry
 file such as `main.hew`. The compiler follows its imports and directory-form
-modules.
+modules. In a package, `hew check` also checks the modules that nothing
+imports yet.
 
 `hew doc` is different: it accepts either one `.hew` file or a directory tree
 of `.hew` files to document.

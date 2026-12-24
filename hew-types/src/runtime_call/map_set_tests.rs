@@ -129,14 +129,14 @@ fn map_updates_replace_the_receiver_and_preserve_input_owners() {
         &ResolvedTy::Unit
     ));
     assert_eq!(insert.arg_consume_verdict(0), ConsumeVerdict::ProvenConsume);
-    assert_eq!(insert.arg_consume_verdict(1), ConsumeVerdict::ProvenBorrow);
-    // The value's ingress follows its clone fact - copied in when it has
-    // one, moved in when it has none - so the per-argument table cannot
-    // prove a borrow for it.
-    assert_eq!(
-        insert.arg_consume_verdict(2),
-        ConsumeVerdict::ConservativeConsume
-    );
+    // The map adopts the key and the value; an operand without an owner is
+    // read in place, so the per-argument table proves neither verdict.
+    for adopted in [1, 2] {
+        assert_eq!(
+            insert.arg_consume_verdict(adopted),
+            ConsumeVerdict::ConservativeConsume
+        );
+    }
 
     let removed = builtin(BuiltinType::Option, vec![ResolvedTy::Bytes]);
     let remove = RuntimeCallFamily::Map(MapValueOp::Remove)

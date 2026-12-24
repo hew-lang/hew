@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/assignment_in_condition.hew:3:10: error[E_UNEXPECTED_TOKEN]: expected `{`, found `=`
+ 3 |     if a = 1 {
+   |          ^
+  = help: `=` assigns; compare with `==`

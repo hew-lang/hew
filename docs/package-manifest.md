@@ -34,7 +34,7 @@ lib-dirs = ["C:/Program Files/OpenSSL/lib"]
 | `name`                                                                                                             | Required. Dotted lowercase segments (`acme.http.router`). The last segment names the binary. Each segment must be one import-path segment: it starts with a letter or `_` (`acme.three_d`, not `acme.3d`); keywords such as `type` and `actor` are accepted. |
 | `version`                                                                                                          | Required. A semantic version.                                                                                                                                                                                                                                |
 | `edition`                                                                                                          | The language edition, `"2026"`.                                                                                                                                                                                                                              |
-| `main`                                                                                                             | The entry file relative to `hew.toml`; defaults to `main.hew`. It must lie inside the package: no absolute path, drive or `..` step.                                                                                                                         |
+| `main`                                                                                                             | The entry file relative to `hew.toml`. Defaults to `main.hew`, or to a library's root module when there is no `main.hew`. It must lie inside the package: no absolute path, drive or `..` step.                                                                                                                         |
 | `description`, `authors`, `license`, `keywords`, `categories`, `homepage`, `repository`, `documentation`, `readme` | Registry metadata.                                                                                                                                                                                                                                           |
 | `include`, `exclude`                                                                                               | Glob patterns that select the files `hew pkg publish` packs.                                                                                                                                                                                                 |
 | `hew`                                                                                                              | The compiler versions the package supports, as a semver range such as `">=0.6.1, <0.7.0"`.                                                                                                                                                                   |
@@ -69,6 +69,11 @@ linked path dependency give each file the same module.
   package root (`import client;`), or by a path relative to itself. Such imports
   need no `[dependencies]` entry. Distinct files answering the same import
   make it ambiguous.
+
+`hew check` in a package checks every one of its modules, whether or not the
+entry imports it, and `hew check router` those in one directory. It leaves out
+`tests/`, `examples/` and `benches/`, `*_test.hew` files and packages nested
+below this one; `hew test` compiles the tests.
 
 ```
 my-http/                 ← the checkout; any name

@@ -1,0 +1,9 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/typographic_quotes.hew:2:13: error[E_INVALID_TOKEN]: `“` is a typographic quote
+ 2 |     println(“hello”);
+   |             ^
+  = help: write strings with a plain `"` and characters with a plain `'`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/typographic_quotes.hew:2:19: error[E_INVALID_TOKEN]: `”` is a typographic quote
+ 2 |     println(“hello”);
+   |                   ^
+  = help: write strings with a plain `"` and characters with a plain `'`
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/typographic_quotes.hew` to apply 2 fixes

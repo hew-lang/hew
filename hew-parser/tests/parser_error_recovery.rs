@@ -643,5 +643,5 @@ fn an_unfinished_call_does_not_excuse_a_later_statement() {
     let source = "fn go() {\n    tidy(\n    let a = 1\n    let b = 2;\n}\nfn after() {}\n";
     let parsed = hew_parser::parse(source);
     assert_eq!(parsed.errors.len(), 2, "{:?}", parsed.errors);
-    assert!(parsed.errors[1].message.contains("expected `;`"));
+    assert_eq!(parsed.errors[1].message, "missing `;`");
 }

@@ -1,0 +1,12 @@
+[[case]]
+id = "hashset_clone_affine_element"
+intent = "Copying a set whose elements cannot be copied is refused, and the refusal names E_ELEMENT_NO_COPY."
+source = "../vertical-slice/reject/hashset_clone_affine_element.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_ELEMENT_NO_COPY"
+line = 23
+column = 16

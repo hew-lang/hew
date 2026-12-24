@@ -54,7 +54,7 @@ impl Actors {
         unsafe {
             crate::coro_state::hew_coro_state_free(poller.state);
             let (woken, waker) = Readiness::new();
-            poller.state = crate::coro_state::wait_child(ptr::null(), waker.descriptor());
+            poller.state = crate::coro_state::wait_child(ptr::null(), waker.descriptor(), false);
             poller.woken = woken;
         }
         poller

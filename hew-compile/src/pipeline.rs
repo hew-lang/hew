@@ -8,7 +8,7 @@ use hew_parser::ast::{ImportDecl, Item, Program};
 use crate::compile_time;
 use crate::diagnostics::{
     build_module_source_map, fail_on_warning_diagnostics, is_stdlib_owned_diagnostic,
-    is_warning_diagnostic, macro_type_origin, merge_prior_diagnostics,
+    is_warning_diagnostic, macro_type_origin, merge_prior_diagnostics, paths_name_same_file,
     retain_user_facing_diagnostics, type_diagnostic_to_frontend, CheckOutput, FrontendDiagnostic,
     FrontendFailure, SourceSnapshot, StdlibSources,
 };
@@ -18,6 +18,7 @@ use crate::manifest::{load_project_context, project_context_for_program, Project
 use crate::module_graph::resolve_imports_internal;
 use crate::module_loader::{
     canonical_direct_stdlib_module_for_source, file_import, module_membership,
+    resolve_module_import,
 };
 use crate::source_set::read_source;
 
@@ -706,6 +707,10 @@ fn run_admitted_document_frontend(
     let entry_selection = options.entry_selection;
     let companion = options.companion.as_deref();
     if let Some(companion) = companion {
+        state
+            .program
+            .items
+            .retain(|(item, _)| !repeats_companion(item, Path::new(input), companion, options));
         // First, as an import written at the top of the file: the test file's
         // own declarations (a trait impl) resolve against it.
         state.program.items.insert(
@@ -731,6 +736,30 @@ fn run_admitted_document_frontend(
         return state.stop(FrontendFailure::message_only("parsing failed"));
     }
     state
+}
+
+/// Whether `item` imports the module that a test file already compiles with,
+/// adding no name of its own. `import store;` in `store/store_test.hew` means
+/// what the test has anyway, so it is redundant rather than a collision.
+fn repeats_companion(
+    item: &Item,
+    test: &Path,
+    companion: &Path,
+    options: &FrontendOptions,
+) -> bool {
+    let Item::Import(import) = item else {
+        return false;
+    };
+    let renames = import.module_alias.is_some()
+        || import
+            .spec
+            .iter()
+            .flat_map(hew_parser::ast::ImportSpec::items)
+            .any(|name| name.alias.is_some());
+    !renames
+        && import.file_path.is_none()
+        && resolve_module_import(test, &import.path, options)
+            .is_some_and(|module| paths_name_same_file(&module, companion))
 }
 
 /// The frontend stages every host shares once a program exists: import

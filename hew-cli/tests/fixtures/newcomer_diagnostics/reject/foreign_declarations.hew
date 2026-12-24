@@ -1,0 +1,23 @@
+use std::math;
+
+struct Point {
+    x: i64,
+    y: i64
+}
+
+pub struct Line {
+    start: Point,
+    end: Point,
+}
+
+func add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+export fn shown() {}
+
+private fn hidden() {}
+
+pub async fn load() {}
+
+fn main() {}

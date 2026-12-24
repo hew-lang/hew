@@ -233,6 +233,7 @@ macro_rules! cabi_guard {
     };
 }
 
+mod abandoned_release;
 pub(crate) mod lifetime;
 pub(crate) mod util;
 

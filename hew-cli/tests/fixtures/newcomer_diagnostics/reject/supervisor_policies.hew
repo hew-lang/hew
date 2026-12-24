@@ -1,0 +1,6 @@
+actor Worker {}
+
+supervisor Pool {
+    strategy: one_for_al;
+    child worker: Worker restart: always;
+}

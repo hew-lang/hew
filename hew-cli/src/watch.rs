@@ -55,19 +55,68 @@ fn without_watch(arguments: impl IntoIterator<Item = OsString>) -> Vec<OsString>
         .collect()
 }
 
-/// `hew check|build|run --watch`: run the command once, then again after
-/// every change to a `.hew` file under `input` (a file's directory, or the
-/// current directory). A program still running from `hew run` is stopped
-/// before the next run starts.
-pub fn rerun_on_change(input: Option<&Path>, runs_program: bool) {
-    let root = match input {
-        Some(path) if path.is_file() => path
+/// The directories that hold what `input` compiles: its package, or the
+/// directory of a loose file, and the local packages that it depends on.
+pub fn roots(input: Option<&Path>) -> Vec<PathBuf> {
+    let directory = match input {
+        Some(path) if path.is_dir() => path,
+        Some(path) => path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
-        Some(path) => path.to_path_buf(),
-        None => PathBuf::from("."),
+            .unwrap_or_else(|| Path::new(".")),
+        None => Path::new("."),
     };
+    let package = std::path::absolute(directory)
+        .ok()
+        .and_then(|directory| hew_pkg::project::find_package_root(&directory));
+    // A workspace root is a package root whose sources are its members'.
+    with_local_dependencies(vec![package.unwrap_or_else(|| directory.to_path_buf())])
+}
+
+/// `directories` and the local packages that the packages there depend on.
+pub fn with_local_dependencies(mut directories: Vec<PathBuf>) -> Vec<PathBuf> {
+    for package in directories.clone() {
+        for dependency in hew_pkg::workspace::local_dependencies(&package) {
+            if !directories
+                .iter()
+                .any(|known| hew_compile::paths_name_same_file(known, &dependency))
+            {
+                directories.push(dependency);
+            }
+        }
+    }
+    directories
+}
+
+/// Follow every directory in `roots`. One that cannot be followed is reported
+/// and left out, unless it is the first.
+fn watch_directories(
+    watcher: &mut notify::RecommendedWatcher,
+    roots: &[PathBuf],
+    followed: &mut Vec<PathBuf>,
+) {
+    for root in roots {
+        if followed.contains(root) {
+            continue;
+        }
+        match watcher.watch(root, RecursiveMode::Recursive) {
+            Ok(()) => followed.push(root.clone()),
+            Err(error) => {
+                let problem = format!("cannot watch {}: {error}", root.display());
+                if followed.is_empty() {
+                    crate::failure::exit(crate::failure::Kind::File, problem);
+                }
+                report_rerun(&problem);
+            }
+        }
+    }
+}
+
+/// `hew check|build|run --watch`: run the command once, then again after
+/// every change to a Hew source or manifest in the directories that `roots`
+/// gives, which a changed manifest can add to. A program still running from
+/// `hew run` is stopped before the next run starts.
+pub fn rerun_on_change(roots: impl Fn() -> Vec<PathBuf>, runs_program: bool) {
     let arguments = arguments_without_watch();
     let (tx, rx) = mpsc::channel();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
@@ -81,14 +130,8 @@ pub fn rerun_on_change(input: Option<&Path>, runs_program: bool) {
             format!("cannot create file watcher: {error}"),
         );
     });
-    watcher
-        .watch(&root, RecursiveMode::Recursive)
-        .unwrap_or_else(|error| {
-            crate::failure::exit(
-                crate::failure::Kind::File,
-                format!("cannot watch {}: {error}", root.display()),
-            );
-        });
+    let mut followed = Vec::new();
+    watch_directories(&mut watcher, &roots(), &mut followed);
 
     let palette = watch_palette();
     let _interrupts = crate::process::BuildInterrupts::arm();
@@ -103,7 +146,7 @@ pub fn rerun_on_change(input: Option<&Path>, runs_program: bool) {
         match rx.recv_timeout(SETTLE) {
             Ok(event) => {
                 if changed.is_none() {
-                    changed = relevant_change(&event, false);
+                    changed = relevant_change(&event, &followed, false);
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -117,8 +160,11 @@ pub fn rerun_on_change(input: Option<&Path>, runs_program: bool) {
                     child = None;
                 }
                 if let Some(path) = changed.take() {
-                    emit_changed_file(&path.display().to_string(), &palette);
+                    emit_changed_file(&path, &palette);
                     stop_child(child);
+                    if is_manifest(&path) {
+                        watch_directories(&mut watcher, &roots(), &mut followed);
+                    }
                     child = spawn_child(&arguments, runs_program);
                     emit_watch_ready(&palette);
                 }
@@ -186,30 +232,57 @@ fn report_rerun(message: &str) {
     ));
 }
 
-/// The changed Hew source an event reports, ignoring build output and VCS
-/// metadata. `include_markdown` also accepts `.md` files, which
-/// `hew test --doc` reads.
-pub(crate) fn relevant_change(event: &notify::Event, include_markdown: bool) -> Option<PathBuf> {
+fn is_manifest(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name == hew_pkg::project::MANIFEST_FILE)
+}
+
+/// The changed Hew source or manifest an event reports, ignoring build output
+/// and VCS metadata below `roots`. `include_markdown` also accepts `.md`
+/// files, which `hew test --doc` reads.
+pub(crate) fn relevant_change(
+    event: &notify::Event,
+    roots: &[PathBuf],
+    include_markdown: bool,
+) -> Option<PathBuf> {
     if !matches!(
         event.kind,
         EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
     ) {
         return None;
     }
-    event
-        .paths
-        .iter()
-        .find(|path| {
-            path.extension().is_some_and(|extension| {
-                extension == "hew" || (include_markdown && extension == "md")
-            }) && !path.components().any(|component| {
+    event.paths.iter().map(real_path).find(|path| {
+        let source = path
+            .extension()
+            .is_some_and(|extension| extension == "hew" || (include_markdown && extension == "md"));
+        // Only the part below a root says what the file is: the project itself
+        // may live in a directory called `target`.
+        let below_root = roots
+            .iter()
+            .filter_map(|root| path.strip_prefix(real_path(root)).ok())
+            .min_by_key(|below| below.components().count())
+            .unwrap_or(path);
+        (source || is_manifest(path))
+            && !below_root.components().any(|component| {
                 matches!(
                     component.as_os_str().to_str(),
                     Some("target" | ".git" | ".hew")
                 )
             })
+    })
+}
+
+/// `path` without symbolic links. A local dependency is linked into
+/// `.hew/packages`, and a change to it may be reported through that link.
+/// The file itself may be gone, so its directory answers for it.
+fn real_path(path: impl AsRef<Path>) -> PathBuf {
+    let path = path.as_ref();
+    path.canonicalize()
+        .or_else(|error| match (path.parent(), path.file_name()) {
+            (Some(directory), Some(name)) => directory.canonicalize().map(|dir| dir.join(name)),
+            _ => Err(error),
         })
-        .cloned()
+        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Reuse the watcher for isolated `hew test` child runs. A child may fail a
@@ -283,21 +356,43 @@ pub fn cmd_test_watch(args: &crate::args::TestArgs) {
         }
     }
 
+    let directories = selected
+        .iter()
+        .filter(|(_, is_dir, _)| *is_dir)
+        .map(|(path, _, _)| path.clone())
+        .collect::<Vec<_>>();
+    let packages = selected
+        .iter()
+        .filter_map(|(path, _, _)| hew_pkg::project::find_package_root(path))
+        .collect::<Vec<_>>();
+    let mut dependencies = with_local_dependencies(packages.clone());
+    dependencies.retain(|dependency| {
+        !packages.contains(dependency)
+            && !directories
+                .iter()
+                .any(|directory| dependency.starts_with(directory))
+    });
+    let mut followed = directories.clone();
+    watch_directories(&mut watcher, &dependencies, &mut followed);
+
     while let Ok(event) = rx.recv() {
-        let Some(changed) = relevant_change(&event, args.doc).filter(|path| {
-            selected.iter().any(|(selection, is_dir, _)| {
-                if *is_dir {
-                    path.starts_with(selection)
-                } else {
-                    path.as_path() == selection.as_path() || path.parent() == selection.parent()
-                }
-            })
+        let in_dependency = |path: &Path| dependencies.iter().any(|root| path.starts_with(root));
+        let Some(changed) = relevant_change(&event, &followed, args.doc).filter(|path| {
+            in_dependency(path)
+                || selected.iter().any(|(selection, is_dir, _)| {
+                    if *is_dir {
+                        path.starts_with(selection)
+                    } else {
+                        path.as_path() == selection.as_path() || path.parent() == selection.parent()
+                    }
+                })
         }) else {
             continue;
         };
         while rx.recv_timeout(Duration::from_millis(100)).is_ok() {}
-        emit_changed_file(&changed.display().to_string(), &watch_palette());
+        emit_changed_file(&changed, &watch_palette());
         let focused = members.is_none()
+            && !in_dependency(&changed)
             && changed.is_file()
             && (changed
                 .file_stem()
@@ -358,9 +453,16 @@ fn emit_watch_ready(palette: &WatchPalette) {
     );
 }
 
-fn emit_changed_file(changed: &str, palette: &WatchPalette) {
+fn emit_changed_file(changed: &Path, palette: &WatchPalette) {
+    // `changed` is a canonical path; from below the current directory it reads
+    // as the user would write it.
+    let below = std::env::current_dir()
+        .and_then(|directory| directory.canonicalize())
+        .ok()
+        .and_then(|directory| changed.strip_prefix(directory).ok());
     eprintln!(
         "\n{dim}Changed: {changed}{reset}",
+        changed = hew_compile::display_path(below.unwrap_or(changed)),
         dim = palette.dim,
         reset = palette.reset
     );
@@ -393,6 +495,12 @@ mod tests {
     #[test]
     fn only_hew_sources_outside_build_output_trigger_a_rerun() {
         let modify = EventKind::Modify(notify::event::ModifyKind::Any);
+        let root = [PathBuf::from("/target/app")];
+        let relevant_change =
+            |event: &notify::Event, markdown| super::relevant_change(event, &root, markdown);
+        assert!(relevant_change(&event(modify, "/target/app/main.hew"), false).is_some());
+        assert!(relevant_change(&event(modify, "/target/app/target/x.hew"), false).is_none());
+        assert!(relevant_change(&event(modify, "hew.toml"), false).is_some());
         assert!(relevant_change(&event(modify, "src/main.hew"), false).is_some());
         assert!(relevant_change(&event(modify, "README.md"), false).is_none());
         assert!(relevant_change(&event(modify, "README.md"), true).is_some());

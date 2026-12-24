@@ -64,15 +64,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                         data.into(),
                         descriptor.into(),
                         type_name.into(),
-                        self.frame
-                            .as_ref()
-                            .ok_or_else(|| {
-                                CodegenError::FailClosed(
-                                    "Rc allocation lacks its invocation owner".into(),
-                                )
-                            })?
-                            .state
-                            .into(),
+                        self.invocation_state().into(),
                         result_layout.into(),
                         status.into(),
                     ],

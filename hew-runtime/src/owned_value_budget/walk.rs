@@ -70,6 +70,7 @@ impl<'a> Walk<'a> {
             context: (self as *mut Self).cast(),
             storage: edge,
             leaf_edges: (self.record.is_some() || self.replay.is_some()).then_some(leaf_edges),
+            pending: core::ptr::null_mut(),
             kind: self.kind,
         }
     }

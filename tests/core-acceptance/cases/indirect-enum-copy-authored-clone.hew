@@ -1,0 +1,67 @@
+// A list whose elements write their own Clone copies the elements of a node in
+// field order, and then those of the node below it. Each Clone copies a list of
+// its own while the outer copy is in progress.
+
+indirect enum Parts {
+    Part(i64, Parts);
+    Whole;
+}
+
+type Item {
+    name: string;
+    parts: Parts;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        println(f"copy {self.name}");
+        Item { name: self.name, parts: self.parts.clone() }
+    }
+}
+
+indirect enum List {
+    Cons(Item, List, Item);
+    Nil;
+}
+
+fn parts(n: i64) -> Parts {
+    var made: Parts = .Whole;
+    for i in 0..n {
+        made = .Part(i + 1, made);
+    }
+    made
+}
+
+fn sum(value: Parts) -> i64 {
+    var total = 0;
+    var rest = value;
+    while let .Part(n, more) = rest {
+        total += n;
+        rest = more;
+    }
+    total
+}
+
+fn list() -> List {
+    var made: List = .Nil;
+    for i in 0..3 {
+        made = .Cons(Item { name: f"front {i}", parts: parts(i) }, made, Item { name: f"back {i}", parts: .Whole });
+    }
+    made
+}
+
+fn names(value: List) -> string {
+    match value {
+        .Cons(front, rest, back) => f"{front.name} {sum(front.parts)}, {names(rest)}{back.name}; ",
+        .Nil => "",
+    }
+}
+
+fn main() {
+    let made = list();
+    let copy = made.clone();
+    println(f"{names(made)}| {names(copy)}");
+    let long = parts(20_000);
+    let again = long.clone();
+    println(f"{sum(long)} {sum(again)}");
+}

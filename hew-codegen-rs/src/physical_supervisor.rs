@@ -319,6 +319,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder: &builder,
             value: function,
             fault_sink: None,
+            node_walk: None,
         };
         // The adapter takes the entire temporary pack before entering init.
         // On refusal the sealed pack still owns every key.

@@ -213,6 +213,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 builder: &builder,
                 value: function,
                 fault_sink: None,
+                node_walk: None,
             };
             values.free_dyn_box(data, table, *access)?;
         }

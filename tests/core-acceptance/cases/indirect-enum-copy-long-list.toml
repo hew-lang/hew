@@ -1,0 +1,27 @@
+[[case]]
+id = "indirect-enum-copy-long-list"
+intent = "Copying, detaching and sending an indirect enum of 300,000 nodes completes on an actor stack for lists, lists whose elements implement Clone, boxes behind an option, mutually recursive shapes and trees, and a send refused by the receiver's heap budget partway leaves the sender's value whole."
+source = "cases/indirect-enum-copy-long-list.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+vm_step_budget = 1_000_000_000
+
+[case.expected]
+stdout = """
+45 45 0 1
+45
+link 9 link 9
+9 9
+9 10
+(((d1)d2(d1))d3((d1)d2(d1))) (((d1)d2(d1))d3((d1)d2(d1)))
+44999850000 44999850000 0 1
+44999850000
+link 299999 link 299999
+299999 299999
+299999 300000
+(((d1)d2(d1))d3((d1)d2(d1))) (((d1)d2(d1))d3((d1)d2(d1)))
+3
+refused 44999850000
+"""
+exit = 1

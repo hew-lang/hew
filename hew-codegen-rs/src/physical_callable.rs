@@ -279,6 +279,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder: &builder,
             value: function,
             fault_sink: Some(record),
+            node_walk: None,
         };
         for index in hew_mir::physical::release_field_indices(glue.fields.len()) {
             let field = &glue.fields[index];
@@ -1127,6 +1128,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder,
             value: function,
             fault_sink: Some((fault, status_slot)),
+            node_walk: None,
         };
         let success = self.ctx.append_basic_block(function, "method.success");
         let failure = self.ctx.append_basic_block(function, "method.failure");
@@ -1352,6 +1354,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     builder: &builder,
                     value: function,
                     fault_sink: None,
+                    node_walk: None,
                 };
                 value = values.clone_loaded_value(
                     value,
@@ -1562,6 +1565,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 builder: &builder,
                 value: function,
                 fault_sink: Some((fault_out, status_slot)),
+                node_walk: None,
             };
             let result_initialized = if staged_result.is_some() {
                 let initialized = builder

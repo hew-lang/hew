@@ -1040,6 +1040,7 @@ fn emit_value_clone_function<'ctx>(
         builder: &builder,
         value: function,
         fault_sink: None,
+        node_walk: None,
     };
     let source = function
         .get_nth_param(0)
@@ -1132,6 +1133,7 @@ fn emit_value_drop_function<'ctx>(
         builder: &builder,
         value: function,
         fault_sink: None,
+        node_walk: None,
     };
     let source = function
         .get_nth_param(0)

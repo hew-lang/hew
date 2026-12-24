@@ -404,6 +404,18 @@ fn spawn_child(
             }))
         }
         Err(error) => {
+            // Windows refuses a missing working directory with the code it
+            // also gives a file (ERROR_DIRECTORY); report the missing one as
+            // not found, as POSIX hosts do.
+            let error = match command.get_current_dir() {
+                Some(directory) if error.kind() == std::io::ErrorKind::NotADirectory => {
+                    match std::fs::metadata(directory) {
+                        Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => missing,
+                        _ => error,
+                    }
+                }
+                _ => error,
+            };
             crate::file_io::set_file_io_error(
                 &format!("{context}: failed to execute '{program}'"),
                 &error,
@@ -822,6 +834,30 @@ mod tests {
             crate::vec::hew_vec_free(names);
             crate::hew_clear_error();
         }
+    }
+
+    #[test]
+    fn options_report_a_missing_cwd_as_not_found_and_a_file_as_a_launch_failure() {
+        let program = std::env::current_exe().expect("test binary path");
+        let program = program.to_str().expect("UTF-8 test binary path");
+        let id = std::process::id();
+        let missing = std::env::temp_dir().join(format!("hew-process-missing-cwd-{id}"));
+        let file = std::env::temp_dir().join(format!("hew-process-file-cwd-{id}"));
+        std::fs::write(&file, b"not a directory").expect("create file cwd");
+        for (cwd, not_found) in [(&missing, true), (&file, false)] {
+            let cwd = cwd.to_str().expect("UTF-8 cwd");
+            // A child that did start would only list one absent test.
+            let args = ["--exact", "hew-process-cwd-child-never-runs"];
+            assert!(start_options(program, &args, true, &[], Some(cwd)).is_null());
+            let kind = crate::stream_error::take_last_error_kind();
+            assert_eq!(
+                kind == crate::stream_error::IO_ERROR_KIND_NOT_FOUND,
+                not_found,
+                "{cwd}: kind {kind}"
+            );
+            crate::hew_clear_error();
+        }
+        std::fs::remove_file(&file).expect("remove file cwd");
     }
 
     #[test]

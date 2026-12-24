@@ -432,10 +432,22 @@ pub(super) fn handle_swim_control_frame(
         let _ = unsafe { hew_connmgr_send_swim(mgr, reply.to, reply.msg_type, reply.target) };
     }
 
+    for member in cluster.take_readmitted() {
+        tell_burial(mgr_ref, cluster, member);
+    }
+
     // A buried peer that refuted at a higher incarnation has been readmitted
     // by the frame just processed: publish its connection.
-    if refuting {
-        publish_refuted_claim(mgr_ref, conn_id, claim_token);
+    // The names it sent before that frame were dropped, and it may never have
+    // heard why: its refutation can answer another node, or outlast the
+    // obituary's retention here.
+    if refuting && publish_refuted_claim(mgr_ref, conn_id, claim_token) {
+        let member = crate::cluster::ReadmittedMember {
+            route_slot: authenticated,
+            session: peer_identity.session_incarnation,
+            incarnation: payload.incarnation,
+        };
+        tell_burial(mgr_ref, cluster, member);
     }
 
     // SAFETY: manager is live for this call.
@@ -447,8 +459,44 @@ pub(super) fn handle_swim_control_frame(
             claim_token,
             authenticated,
             answered_sender,
+            payload.msg_type == crate::cluster::SWIM_MSG_GOSSIP,
         );
     }
+}
+
+/// Tell a readmitted member that this node had buried it, so it announces its
+/// names again (see [`answer_burial`]). It answers even if it has answered an
+/// obituary at this incarnation: those names may have come before this node
+/// accepted them.
+fn tell_burial(mgr: &HewConnMgr, cluster: &HewCluster, member: crate::cluster::ReadmittedMember) {
+    let (Some(from), Some(node_id)) = (
+        node_session_for_route(mgr, cluster, mgr.local_node_id),
+        super::peer::identity_for_route_slot(mgr, member.route_slot),
+    ) else {
+        return;
+    };
+    let payload = SwimControlPayload {
+        msg_type: crate::cluster::SWIM_MSG_GOSSIP,
+        from,
+        incarnation: cluster.local_incarnation(),
+        target: None,
+        gossip: vec![SwimGossipEntry {
+            member: crate::envelope::NodeSessionIdentity {
+                node_id,
+                session_incarnation: member.session,
+            },
+            state: crate::cluster::MEMBER_DEAD,
+            // Already refuted: the member must not advance past the
+            // incarnation that readmitted it.
+            incarnation: member.incarnation.saturating_sub(1),
+        }],
+    };
+    let Some(claim) = claim_swim_send_to_route(mgr, member.route_slot) else {
+        return;
+    };
+    // A connection that fails here is replaced, and its successor carries a
+    // fresh snapshot of the names.
+    let _ = claim.send_gossip(|| encode_swim_control(&payload));
 }
 
 /// Answer a peer whose `gossip` tells this node it is DEAD. The peer dropped
@@ -456,6 +504,8 @@ pub(super) fn handle_swim_control_frame(
 /// flush, so they are sent again over this connection, once per local
 /// incarnation. The refutation goes first, unless a reply already carried it:
 /// the peer readmits this node on it, so the names reach a published claim.
+/// A `notice` comes from a peer that has readmitted this node and sends it
+/// once, so it is always answered.
 ///
 /// # Safety
 ///
@@ -467,6 +517,7 @@ unsafe fn answer_burial(
     claim_token: u64,
     peer_route: u16,
     refutation_sent: bool,
+    notice: bool,
 ) {
     // SAFETY: caller guarantees manager pointer validity.
     let mgr_ref = unsafe { &*mgr };
@@ -477,7 +528,8 @@ unsafe fn answer_burial(
     }
     // SAFETY: the manager pins its cluster.
     let incarnation = unsafe { &*mgr_ref.cluster }.local_incarnation();
-    if !claim_burial_answer(mgr_ref, conn_id, claim_token, incarnation) {
+    let first = claim_burial_answer(mgr_ref, conn_id, claim_token, incarnation);
+    if !first && !notice {
         return;
     }
     if !refutation_sent {

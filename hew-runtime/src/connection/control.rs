@@ -209,10 +209,10 @@ fn handle_registry_gossip(
     // SAFETY: a node keeps its canonical registry alive until manager teardown.
     if let Some(registry) = unsafe { mgr_ref.registry.as_ref() } {
         let claims = mgr_ref.claims.0.lock_or_recover();
+        // A redial still authenticating may fail and leave this connection in
+        // place, and the peer does not send these names again.
         let exact_origin = claims.get(&peer_identity.node_id).is_some_and(|claim| {
-            claim.state == ClaimState::Published
-                && claim.conn_id == conn_id
-                && claim.publication_token == claim_token
+            claim.carrier() == Some((conn_id, claim_token))
                 && claim.session_incarnation == peer_identity.session_incarnation
         });
         if !exact_origin {

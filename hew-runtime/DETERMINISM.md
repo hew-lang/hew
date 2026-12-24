@@ -64,14 +64,30 @@ the race is intermittent.
 
 ## The seam catalogue (what exists today)
 
+- **Deterministic driver** — `HEW_DETERMINISTIC` puts a whole compiled program on
+  one thread with a virtual clock and a seeded schedule
+  (`hew-runtime/src/driver.rs`). Sleeps, `within` and `after` deadlines, request
+  deadlines and periodic timers all follow that clock, which moves only when
+  nothing is ready. Set it empty on the command of any test whose program has
+  short deadlines or uses `sleep` to order work: `after 10ms` then never races a
+  busy host. A program that talks to a real peer, signal or descriptor needs the
+  host clock.
+- **Seeded repeats** — `make test-schedules FILTER='test(name)'` for hew-cli's
+  tests and `cargo xtask core-acceptance --repeat N` for the acceptance cases run
+  the same program under many seeds. For a program that runs on worker threads
+  the clock also runs up to 100 ms ahead of ready work at seeded points (`lag=`),
+  as it does on a loaded host, so a bet that work starts within a short deadline
+  fails and names the seed that replays it. No load is applied. A single thread
+  cannot interleave two workers inside one turn: `make core-safety-stress` repeats
+  on worker threads for those races.
 - **Simulated clock** — `hew_simtime_enable` / `hew_simtime_advance_ms` /
   `hew_simtime_now_ms` (`hew-runtime/src/deterministic.rs`). `hew_now_ms()` /
   `hew_instant_now()` (`clock.rs`) dispatch through it, so the **timer-wheel,
   cluster timestamp and remote-call deadline (`request_deadline.rs`) paths** are
   sim-advanceable. NOTE: the blocking sleeps `hew_sleep_ns` /
   `hew_sleep_until_ns` (`clock.rs`) wait on the OS clock, so sim-advance does
-  not shorten them. Simtime is also a per-process global; a child subprocess does not
-  inherit the parent's sim clock.
+  not shorten them. Simtime is also a per-process global; a child process has its own, which
+  the deterministic driver above controls.
 - **Condvar wait-for-count** — the `wait_for(n, MAX)` / `wait_for_down_count` /
   `wait_for_total_dispatches` pattern (`supervision_lifecycle.rs`,
   `ffi_boundary.rs`) and the Rust-only `test_wait_for_restart`

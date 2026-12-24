@@ -105,6 +105,7 @@ workflow or documented developer workflow calls it.
 | Suite             | Command                       | Scope                                                                                            | Speed  |
 | ----------------- | ----------------------------- | ------------------------------------------------------------------------------------------------ | ------ |
 | Affected tests    | `make test-affected`          | Rust tests that this branch's changes can affect                                                 | medium |
+| Seeded repeats    | `make test-schedules`         | One hew-cli test under many schedules: `FILTER='test(name)' SCHEDULES=50`; `SEED=` replays one   | short  |
 | Rust ratchet      | `make test`                   | Rust tests compared with the known-failure set                                                   | medium |
 | Strict Rust       | `make test-strict`            | Selected Rust tests with no known-failure allowance                                              | medium |
 | Native acceptance | `make core-acceptance`        | Retained source/ABI cases with their specified outcomes at O0 and O2                             | medium |

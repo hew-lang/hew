@@ -1040,7 +1040,7 @@ mod tests {
         use std::io::Write;
         use std::net::{TcpListener, TcpStream};
         use std::os::fd::AsRawFd;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         fn pair() -> (TcpStream, TcpStream) {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -1096,17 +1096,13 @@ mod tests {
             let poller = std::sync::Arc::new(Poller::new().expect("poller"));
             // A wake sent before the wait is not lost.
             poller.wake();
-            let started = Instant::now();
-            assert!(wait(&poller, 5000).is_empty());
-            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(wait(&poller, -1).is_empty());
             let waker = std::sync::Arc::clone(&poller);
             let thread = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(20));
                 waker.wake();
             });
-            let started = Instant::now();
             assert!(wait(&poller, -1).is_empty());
-            assert!(started.elapsed() < Duration::from_secs(5));
             thread.join().unwrap();
         }
     }

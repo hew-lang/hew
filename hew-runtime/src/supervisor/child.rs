@@ -158,6 +158,18 @@ pub unsafe extern "C" fn hew_supervisor_get_child_supervisor(
 
 /// Return the child actor pointer at `index`, or null if out of range.
 ///
+/// Rust test support, not part of the C ABI.
+///
+/// # Pointer lifetime
+///
+/// The pointer is not pinned. It names one incarnation of the role and stays
+/// valid only while that incarnation runs: once it crashes or stops, the
+/// supervisor's restart or teardown frees it, possibly before this call's
+/// caller reads it again. Do not dereference it, or pass it to an entry point
+/// that does, after anything that can end that incarnation; look the role up
+/// again instead, after [`test_wait_for_restart`](super::test_wait_for_restart)
+/// when waiting out a restart.
+///
 /// # Safety
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`].
@@ -177,7 +189,11 @@ pub unsafe extern "C" fn hew_supervisor_get_child(
 /// for the child to become available if it's currently being restarted.
 ///
 /// Returns null if the child is still unavailable after the timeout, or if
-/// the supervisor has been cancelled.
+/// the supervisor has been cancelled. Until the supervisor clears a crashed
+/// child's slot, this may return the crashed incarnation.
+///
+/// Rust test support, not part of the C ABI. The returned pointer has the
+/// lifetime described on [`hew_supervisor_get_child`].
 ///
 /// # Safety
 ///
@@ -283,6 +299,13 @@ pub unsafe extern "C" fn hew_supervisor_child_count(sup: *mut HewSupervisor) -> 
 ///
 /// `sup` must be a valid pointer returned by [`hew_supervisor_new`] (or by a
 /// nested-supervisor lookup). Behaviour is undefined if `sup` has been freed.
+///
+/// A `Live` result's `handle` is an unpinned `*mut HewActor` with the lifetime
+/// described on [`hew_supervisor_get_child`]: valid only while that
+/// incarnation runs, and freed by the restart or teardown that follows its
+/// end. A caller that must outlive a restart uses
+/// [`hew_local_pid_supervisor_child_get`], whose token fails closed once the
+/// incarnation retires.
 ///
 /// # C ABI
 ///

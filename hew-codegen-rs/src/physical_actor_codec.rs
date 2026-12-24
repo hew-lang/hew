@@ -621,6 +621,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 builder: &builder,
                 value: function,
                 fault_sink: None,
+                node_walk: None,
             };
             for (slot, live, plan) in owners.iter().rev() {
                 if let Some(action) = self.module.actor_recipes[&plan.root].destroy {

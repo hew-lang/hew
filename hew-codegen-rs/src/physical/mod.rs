@@ -101,7 +101,7 @@ pub use units::NativeUnits;
 
 use collection_callbacks::CollectionProbe;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::num::NonZeroU32;
 use std::path::Path;
 
@@ -691,6 +691,9 @@ struct ValueEmitter<'a, 'ctx> {
     /// failing `close` here and keeps releasing. Release glue has no
     /// frame, so it carries `None` and raises through the trap path instead.
     fault_sink: Option<(PointerValue<'ctx>, PointerValue<'ctx>)>,
+    /// The queue that takes the indirect enum nodes copy and visit glue meets.
+    /// Without one, a copied node copies everything below it before returning.
+    node_walk: Option<PointerValue<'ctx>>,
 }
 
 #[cfg(test)]

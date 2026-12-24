@@ -88,6 +88,7 @@ pub(super) fn custom<'ctx>(
         builder: &builder,
         value: function,
         fault_sink: Some((fault, status)),
+        node_walk: None,
     };
     emit(&values, &frame, source)?;
     publish_fault(&values, &frame)?;
@@ -232,6 +233,7 @@ fn combine<'ctx>(
             builder: &builder,
             value: thunk,
             fault_sink: None,
+            node_walk: None,
         };
         let param = |index| thunk.get_nth_param(index).unwrap();
         let failed = values.ctx.append_basic_block(thunk, "release.failed");
@@ -587,6 +589,7 @@ fn ready_release<'ctx>(
         builder: &builder,
         value: function,
         fault_sink: Some((param(2), param(3))),
+        node_walk: None,
     };
     let settled = values.ctx.append_basic_block(function, "settled");
     let pending = values.ctx.append_basic_block(function, "pending");

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 
+use hew_compile::declaration_name;
 use hew_parser::ast::{ActorDecl, FnDecl, Item, Program, Spanned, SupervisorDecl, TypeExpr};
 use serde::Serialize;
 use serde_json::Value;
@@ -31,7 +32,7 @@ pub(super) struct Outline {
 }
 
 /// A declaration's module, empty for the entry file, and its name there.
-/// People are shown the name alone.
+/// People are shown the name alone, without the mark a macro leaves on it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Name {
     module: String,
@@ -53,7 +54,7 @@ impl Name {
 
 impl fmt::Display for Name {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.item)
+        formatter.write_str(self.item.split('#').next().unwrap_or(&self.item))
     }
 }
 
@@ -128,10 +129,16 @@ impl Outline {
         shape
     }
 
+    /// Whether code written as `before` here and as `text` in `after` differs,
+    /// also in the constants and types it names.
+    pub(super) fn differs(&self, after: &Self, before: &str, text: &str) -> bool {
+        before != text || self.shape(before) != after.shape(text)
+    }
+
     /// Whether the function or handler written as `text` may still be in a
     /// loop it entered before a change.
     pub(super) fn may_loop(text: &str) -> bool {
-        ["\"Loop\":", "\"While\":", "\"WhileLet\":"]
+        ["\"Loop\":", "\"While\":", "\"WhileLet\":", "\"For\":"]
             .iter()
             .any(|statement| text.contains(statement))
     }
@@ -220,10 +227,9 @@ impl Outline {
         self.actors
             .iter()
             .filter(|(name, actor)| {
-                after
-                    .actors
-                    .get(*name)
-                    .is_some_and(|after| after.construction != actor.construction)
+                after.actors.get(*name).is_some_and(|started| {
+                    self.differs(after, &actor.construction, &started.construction)
+                })
             })
             .map(|(name, _)| name.to_string())
             .collect()
@@ -259,8 +265,10 @@ impl Outline {
             }
             Item::Actor(actor) => {
                 let name = actor.name.name.as_str();
-                self.actors
-                    .insert(Name::new(module, name), ActorOutline::of(actor));
+                self.actors.insert(
+                    Name::new(module, declaration_name(actor.name)),
+                    ActorOutline::of(actor),
+                );
                 for method in &actor.methods {
                     self.function(module, Some(name), method);
                 }
@@ -392,7 +400,11 @@ fn remove_positions(value: &mut Value) {
             values.iter_mut().for_each(remove_positions);
         }
         Value::Object(object) => {
-            object.retain(|key, value| key != "doc_comment" && !is_position(value));
+            // A macro's marks count its uses, which any edit may change.
+            object.retain(|key, value| {
+                !matches!(key.as_str(), "doc_comment" | "ctx" | "body_context")
+                    && !is_position(value)
+            });
             object.values_mut().for_each(remove_positions);
         }
         _ => {}
@@ -533,5 +545,16 @@ mod tests {
         let foreign = outline("import one as r; extern \"C\" { fn f(value: i32); }");
         assert_eq!(one.changes(&import), ["the imports"]);
         assert_eq!(one.changes(&foreign), ["f"]);
+    }
+
+    #[test]
+    fn a_constant_is_part_of_what_uses_it() {
+        let source = |start: i64| {
+            outline(&format!(
+                "const START: i64 = {start}; actor A {{ var n: i64 = START; receive fn f() {{}} }}"
+            ))
+        };
+        assert_eq!(source(1).started_differently(&source(2)), ["A"]);
+        assert_eq!(source(1).started_differently(&source(1)), [""; 0]);
     }
 }

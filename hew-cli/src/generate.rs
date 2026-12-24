@@ -26,21 +26,31 @@ pub(crate) fn prepare(root: &Path) -> Result<(), String> {
     prepare_tree(root, false, &mut BTreeSet::new())
 }
 
-/// [`prepare`] again for a program that keeps running, with every file the
-/// generators read, as far as it could be found out.
+/// [`prepare`] again for a program that keeps running. Also returns the
+/// packages that generate sources, for [`inputs`].
 pub(crate) fn refresh(root: &Path) -> (Result<(), String>, BTreeSet<PathBuf>) {
     let mut packages = BTreeSet::new();
     let prepared = prepare_tree(root, false, &mut packages);
+    packages.retain(|package| {
+        hew_pkg::manifest::parse_manifest(&package.join("hew.toml"))
+            .is_ok_and(|manifest| !manifest.generate.is_empty())
+    });
+    (prepared, packages)
+}
+
+/// Every file the generators of `packages` read now, as far as it can be
+/// found out.
+pub(crate) fn inputs(packages: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
     let mut inputs = BTreeSet::new();
     for package in packages {
         let Ok(manifest) = hew_pkg::manifest::parse_manifest(&package.join("hew.toml")) else {
             continue;
         };
         for step in &manifest.generate {
-            inputs.extend(generate::input_files(&package, step).unwrap_or_default());
+            inputs.extend(generate::input_files(package, step).unwrap_or_default());
         }
     }
-    (prepared, inputs)
+    inputs
 }
 
 pub(crate) fn check_package(root: &Path) -> Result<(), String> {

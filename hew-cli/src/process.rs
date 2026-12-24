@@ -877,8 +877,17 @@ impl LiveChild {
         spawn_test_child(command, false, false).map(Self)
     }
 
-    pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        self.0.child.try_wait()
+    /// How the program ended, once it has. What it started ends with it.
+    pub(crate) fn try_wait(&mut self) -> Result<Option<ExitStatus>, String> {
+        if !self.0.has_exited()? {
+            return Ok(None);
+        }
+        self.0.terminate_process_group()?;
+        self.0
+            .child
+            .wait()
+            .map(Some)
+            .map_err(|error| error.to_string())
     }
 
     /// Pass a termination request on, so that the program shuts down its own

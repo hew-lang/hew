@@ -83,6 +83,7 @@ fn assemble_module<'ctx>(
         ramps: BTreeMap::new(),
         value_callbacks: BTreeMap::new(),
         debug,
+        replaceable: reload.is_some(),
     };
     if host.is_some_and(|export| export.live_code_ownership) {
         let pointer = ctx.ptr_type(AddressSpace::default());

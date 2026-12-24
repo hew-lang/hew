@@ -540,7 +540,11 @@ fn emit_physical_to_paths(
     crate::llvm::run_module_pipeline(&llvm_module, &machine, opt_level)?;
     crate::llvm::measure("LLVM optimization", started);
     if host.is_none() && !triple.starts_with("wasm") {
-        transports::register(&ctx, &llvm_module, verified, executable.node_support)?;
+        if executable.reload.is_some() {
+            transports::register_all(&ctx, &llvm_module)?;
+        } else {
+            transports::register(&ctx, &llvm_module, verified, executable.node_support)?;
+        }
     }
     // The optimized callable order is complete here, including coroutine
     // parts. Capture it before instrumentation adds discardable helper bodies.
@@ -635,6 +639,8 @@ struct ModuleEmitter<'ctx, 'm> {
     ramps: BTreeMap<CallableId, FunctionValue<'ctx>>,
     value_callbacks: key::CallbackTable<'ctx>,
     debug: Option<debug::DebugEmitter<'ctx>>,
+    /// Whether patches replace the program's code while it runs.
+    replaceable: bool,
 }
 
 struct FunctionEmitter<'a, 'ctx> {

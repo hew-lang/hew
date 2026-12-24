@@ -660,7 +660,9 @@ pub(super) fn allocate<'ctx>(
 
 impl<'ctx> ModuleEmitter<'ctx, '_> {
     fn needs_process_runtime(&self) -> bool {
-        !self.module.actors.is_empty()
+        // A patch may bring in anything, and has no entry to start it from.
+        self.replaceable
+            || !self.module.actors.is_empty()
             || self.module.resources.iter().any(|resource| {
                 matches!(resource.release, hew_mir::physical::ResourceRelease::Sink)
             })

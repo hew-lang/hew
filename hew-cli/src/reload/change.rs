@@ -77,8 +77,11 @@ impl History {
         // `main` runs once, in the version the program started as.
         let started = &self.0[0].outline;
         let current = &self.current().outline;
-        let main = |outline: &Outline| outline.functions.get(&Name::main()).cloned();
-        let main_changed = main(started) != main(&next.outline);
+        let main = |outline: &Outline| {
+            let bodies = outline.functions.get(&Name::main()).into_iter().flatten();
+            bodies.cloned().collect::<String>()
+        };
+        let main_changed = started.differs(&next.outline, &main(started), &main(&next.outline));
         let changed = current.changes(&next.outline);
         if changed.is_empty() {
             return if main_changed && main(current) != main(&next.outline) {
@@ -137,7 +140,8 @@ impl History {
         if !reasons.is_empty() {
             return Change::Restart(reasons);
         }
-        if main_changed {
+        // An outdated call says more about a `main` written as before.
+        if main_changed && (waiting.is_empty() || main(started) != main(&next.outline)) {
             waiting.push("main".to_owned());
         }
         for (name, supervisor) in &started.supervisors {
@@ -145,7 +149,7 @@ impl History {
                 .outline
                 .supervisors
                 .get(name)
-                .is_some_and(|next| next != supervisor)
+                .is_some_and(|text| started.differs(&next.outline, supervisor, text))
             {
                 push_new(&mut waiting, name.to_string());
             }
@@ -154,7 +158,10 @@ impl History {
             push_new(&mut waiting, format!("how {name} starts"));
         }
         for (name, body) in current.bodies() {
-            if changed.contains(&name) && Outline::may_loop(body) {
+            if name != "main"
+                && Outline::may_loop(body)
+                && (changed.contains(&name) || current.differs(&next.outline, body, body))
+            {
                 push_new(&mut loops, name);
             }
         }

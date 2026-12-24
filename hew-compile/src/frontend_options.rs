@@ -1,10 +1,10 @@
 //! Frontend configuration options and host-operation admission settings.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hew_parser::ast::{Item, Spanned};
+use hew_parser::ast::{Ident, Item, Spanned, SyntaxContext};
 
 use crate::diagnostics::FrontendFailure;
 use crate::source_set::SourceSet;
@@ -163,7 +163,7 @@ pub(crate) fn order_handlers(
         }
     }
     order_item_handlers(&mut program.items, "", order);
-    order_imported_handlers(&mut program.items, &modules, order);
+    order_imported_handlers(&mut program.items, &modules, order, &mut HashMap::new());
 }
 
 fn order_item_handlers(
@@ -173,9 +173,9 @@ fn order_item_handlers(
 ) {
     for (item, _) in items {
         let Item::Actor(actor) = item else { continue };
-        let name = actor.name.name.as_str();
+        let name = declaration_name(actor.name);
         let known = if module.is_empty() {
-            order.get(name)
+            order.get(&name)
         } else {
             order.get(&format!("{module}.{name}"))
         };
@@ -190,24 +190,49 @@ fn order_item_handlers(
     }
 }
 
-/// An import carries its own copy of the module it resolved to.
+/// The name a declaration has in its path, which tells apart those that one
+/// macro wrote more than once.
+#[must_use]
+pub fn declaration_name(name: Ident) -> String {
+    if name.ctx == SyntaxContext::ROOT {
+        name.to_string()
+    } else {
+        format!("{name}#{}", name.ctx.row())
+    }
+}
+
+type Items = Arc<Vec<Spanned<Item>>>;
+
+/// An import carries the items of the module it resolved to, shared with every
+/// other import of that module. `ordered` keeps them shared: it holds each
+/// module's items as they were, by address, with their ordered form.
 fn order_imported_handlers(
     items: &mut [Spanned<Item>],
     modules: &[(Vec<PathBuf>, String)],
     order: &BTreeMap<String, Vec<String>>,
+    ordered: &mut HashMap<*const Vec<Spanned<Item>>, (Items, Items)>,
 ) {
     for (item, _) in items {
         let Item::Import(import) = item else { continue };
+        let Some(items) = &mut import.resolved_items else {
+            continue;
+        };
+        let address = Arc::as_ptr(items);
+        if let Some((_, done)) = ordered.get(&address) {
+            *items = Arc::clone(done);
+            continue;
+        }
         let Some((_, module)) = modules
             .iter()
             .find(|(sources, _)| *sources == import.resolved_source_paths)
         else {
             continue;
         };
-        if let Some(items) = &mut import.resolved_items {
-            let items: &mut Vec<_> = Arc::make_mut(items);
-            order_item_handlers(items, module, order);
-            order_imported_handlers(items, modules, order);
-        }
+        let original = Arc::clone(items);
+        let mut own = Vec::clone(items);
+        order_item_handlers(&mut own, module, order);
+        order_imported_handlers(&mut own, modules, order, ordered);
+        *items = Arc::new(own);
+        ordered.insert(address, (original, Arc::clone(items)));
     }
 }

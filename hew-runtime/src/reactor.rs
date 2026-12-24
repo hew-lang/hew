@@ -30,7 +30,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::async_io::{HewAsyncIo, IoFailure};
 use crate::io_time::{Event, Poller, HEW_IO_ERROR, HEW_IO_HUP, HEW_IO_READ, HEW_IO_WRITE};
@@ -154,14 +154,19 @@ fn fd_ready_within(fd: std::os::fd::RawFd, direction: Direction, timeout_ms: c_i
         },
         revents: 0,
     };
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(0).unsigned_abs().into());
+    let mut left = timeout_ms;
     loop {
         // SAFETY: one live descriptor in a local array.
-        let ready = unsafe { libc::poll(&raw mut poll, 1, timeout_ms) };
+        let ready = unsafe { libc::poll(&raw mut poll, 1, left) };
         if ready >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             // A poll failure supplies no readiness evidence. Descriptor errors
             // and hangups still count through the positive result.
             return ready > 0;
         }
+        // Signals that keep arriving must not extend the wait.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        left = c_int::try_from(remaining.as_millis()).unwrap_or(c_int::MAX);
     }
 }
 
@@ -1268,4 +1273,44 @@ pub(crate) fn waiter_count() -> usize {
 #[cfg(test)]
 pub(crate) fn wake_for_test() {
     poller().expect("readiness poller").wake();
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Signals that arrive faster than the timeout must not extend the wait:
+    /// restarting it in full on each one would never return.
+    #[test]
+    fn a_stream_of_signals_does_not_extend_a_timed_wait() {
+        extern "C" fn ignore(_: c_int) {}
+        // SAFETY: an all-zero sigaction is valid, and the handler does nothing.
+        let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: as above; SIGURG is ignored by default, so nothing relies on it.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = ignore as *const () as libc::sighandler_t;
+            assert_eq!(
+                libc::sigaction(libc::SIGURG, &raw const action, &raw mut previous),
+                0
+            );
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        // SAFETY: names the calling thread, which outlives the signaller.
+        let waiter = unsafe { libc::pthread_self() } as usize;
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Acquire) {
+                    // SAFETY: the waiter joins this thread before it ends.
+                    unsafe { libc::pthread_kill(waiter as libc::pthread_t, libc::SIGURG) };
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+            assert!(!socket_readable(&listener, 50));
+            done.store(true, Ordering::Release);
+        });
+        // SAFETY: restores the action saved above.
+        unsafe { libc::sigaction(libc::SIGURG, &raw const previous, std::ptr::null_mut()) };
+    }
 }

@@ -1,0 +1,13 @@
+fn typed_first(i64 a, i64 b) -> i64 {
+    a + b
+}
+
+fn typed_last(a i64, b i64) -> i64 {
+    a + b
+}
+
+fn untyped(a, b) {}
+
+fn total(items: Vec[i64]) => i64 {
+    items.len()
+}

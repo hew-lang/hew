@@ -1,0 +1,8 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/unmatched_closers.hew:2:19: error[E_SYNTAX]: unmatched `)`
+ 2 |     println("one"));
+   |                   ^
+  = help: no `(` is open here; remove this `)`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/unmatched_closers.hew:5:1: error[E_SYNTAX]: unmatched `}`
+ 5 | }
+   | ^
+  = help: no `{` is open here; remove this `}`, or check the braces of the declaration above

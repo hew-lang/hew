@@ -389,19 +389,43 @@ impl Checker {
         if clone.is_some() {
             self.take_capture(binding, span);
         } else {
+            let site = self.capture_take_site(binding, span);
             let binding = self.give_up_payload(binding, span);
             self.capture_takes.push(super::types::CaptureTake {
                 binding,
                 ty,
                 span: span.clone(),
+                site,
             });
         }
     }
 
     /// Give up `binding`'s value whatever its type leaves behind.
     fn take_capture(&mut self, binding: crate::env::TypeBindingId, span: &Span) {
+        let site = self.capture_take_site(binding, span);
         let binding = self.give_up_payload(binding, span);
         self.env.mark_capture_consumed(binding);
+        if let Some(site) = site {
+            self.env.note_capture_take(binding, site);
+        }
+    }
+
+    /// The name `binding` that a closure body takes at `span`.
+    fn capture_take_site(
+        &mut self,
+        binding: crate::env::TypeBindingId,
+        span: &Span,
+    ) -> Option<crate::env::CaptureTakeSite> {
+        let (name, ty) = self.env.named_binding(binding)?;
+        let ty = self.subst.resolve(&ty);
+        let clone = crate::DefTable::predicate(crate::Predicate::Clone);
+        let cloneable = self.type_implements_trait_ref(&ty, &super::types::TraitRef::bare(clone));
+        Some(crate::env::CaptureTakeSite {
+            name,
+            ty,
+            span: span.clone(),
+            cloneable,
+        })
     }
 
     /// Whether the closure environment holds `binding`: a capture, or a name
@@ -486,6 +510,7 @@ impl Checker {
             };
             if once {
                 fact.consumption = ClosureCaptureConsumption::Consumed;
+                fact.taken = fact.taken.take().or(take.site);
                 continue;
             }
             let demand = (take.binding, take.ty);
@@ -1052,6 +1077,9 @@ impl Checker {
             } else {
                 ClosureCaptureConsumption::Retained
             };
+            fact.taken = body
+                .binding_by_id(fact.binding_id)
+                .and_then(|binding| binding.capture_take.clone());
             fact.is_send = self.type_is_send(&fact.ty);
             fact.is_sync = self.registry.is_sync(&fact.ty);
             let snapshot = self.capture_snapshot_support(&fact.ty);
@@ -1068,6 +1096,11 @@ impl Checker {
             );
             if moving {
                 self.mark_expr_moved(&Expr::Ident(Ident::new(&fact.name)), span);
+                // An enclosing closure gives this capture up where the inner
+                // one takes it.
+                if let Some(taken) = fact.taken.clone() {
+                    self.env.note_capture_take(fact.binding_id, taken);
+                }
             } else if fact.ty.has_inference_var() || snapshot == SnapshotSupport::CheckInstance {
                 self.record_owned_generic_requirement(
                     capture_owner,
@@ -1323,9 +1356,9 @@ impl Checker {
         }
     }
 
-    /// How to call a closure again after its call gives up a capture, or
-    /// `None` for a callable that can already be called again.
-    pub(super) fn call_once_help(&self, callable: &Ty) -> Option<String> {
+    /// The capture that a call of the closure `callable` gives up, or `None`
+    /// for a callable that can already be called again.
+    pub(super) fn call_once_capture(&self, callable: &Ty) -> Option<&ClosureCaptureFact> {
         let callable = self.subst.resolve(callable);
         let (capabilities, _, _) = callable.callable_signature()?;
         if capabilities.call != CallableCallMode::Once {
@@ -1338,22 +1371,81 @@ impl Checker {
         else {
             return None;
         };
-        let capture = self
-            .closure_capture_facts
-            .get(key)?
-            .iter()
-            .find(|capture| {
-                capture.consumption == ClosureCaptureConsumption::Consumed
-                    && self.place_read_transfers_ownership(&self.subst.resolve(&capture.ty))
-            })?;
+        self.closure_capture_facts.get(key)?.iter().find(|capture| {
+            capture.consumption == ClosureCaptureConsumption::Consumed
+                && self.place_read_transfers_ownership(&self.subst.resolve(&capture.ty))
+        })
+    }
+
+    /// Point `error` at the move that lets a closure run only once, and say
+    /// how to call it again.
+    pub(super) fn explain_call_once(
+        &self,
+        mut error: TypeError,
+        capture: &ClosureCaptureFact,
+    ) -> TypeError {
         let name = &capture.name;
         let ty = self.subst.resolve(&capture.ty);
-        Some(format!(
+        let mut read = Self::capture_read_help(name);
+        if let Some(taken) = &capture.taken {
+            let taken_ty = self.subst.resolve(&taken.ty);
+            error = error.with_note(
+                taken.span.clone(),
+                if taken.name == *name {
+                    format!("the closure takes its capture `{name}` here")
+                } else {
+                    format!(
+                        "the closure moves `{}` out of its capture `{name}` here",
+                        taken.name
+                    )
+                },
+            );
+            let place = &taken.name;
+            let field = self
+                .copied_field(&taken_ty)
+                .map_or_else(String::new, |field| format!(", as in `{place}.{field}`,"));
+            read = if taken.cloneable {
+                let comma = if field.is_empty() { "," } else { "" };
+                format!(
+                    "read `{place}` in place{field}{comma} pass it to a function that borrows it, \
+                     or copy it with `{place}.clone()`"
+                )
+            } else {
+                format!("read `{place}` in place{field} or pass it to a function that borrows it")
+            };
+        }
+        error.with_suggestion(format!(
             "the closure takes its capture `{name}` of type `{}`, so it can be called only once; \
-             to call it again, {}",
+             to call it again, {read}",
             ty.user_facing(),
-            Self::capture_read_help(name)
         ))
+    }
+
+    /// The first field of the record `ty` that this module can read and that a
+    /// read copies.
+    fn copied_field(&self, ty: &Ty) -> Option<String> {
+        let Ty::Named { head, .. } = ty else {
+            return None;
+        };
+        let nominal = head.nominal()?;
+        let definition = self.type_defs.get(&nominal)?;
+        let accessor = self
+            .scope_site()
+            .map(|site| self.scopes.namespace_of(site.file));
+        definition
+            .field_order
+            .iter()
+            .find(|field| {
+                self.defs
+                    .inaccessible_record_field(nominal, field, accessor)
+                    .is_none()
+                    && definition
+                        .fields
+                        .get(*field)
+                        .and_then(|ty| self.clone_kind(ty))
+                        .is_some_and(|clone| clone != crate::type_facts::CloneKind::None)
+            })
+            .cloned()
     }
 
     /// How a closure body uses its capture `name` without taking it.

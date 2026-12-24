@@ -599,8 +599,8 @@ impl Checker {
                 .contains(&SpanKey::in_module(site, self.current_module_idx))
         }) {
             err = err.with_suggestion("use the handle through the actor that now owns it");
-        } else if let Some(help) = self.call_once_help(ty) {
-            err = err.with_suggestion(help);
+        } else if let Some(capture) = self.call_once_capture(ty) {
+            err = self.explain_call_once(err, capture);
         } else if self.registry.implements_marker(ty, MarkerTrait::Clone)
             && !self.place_read_transfers_ownership(ty)
         {

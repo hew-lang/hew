@@ -1573,6 +1573,7 @@ impl Checker {
             acquisition: crate::ClosureCaptureAcquisition::Snapshot,
             access: crate::ClosureCaptureAccess::Read,
             consumption: crate::ClosureCaptureConsumption::Retained,
+            taken: None,
             is_send: false,
             is_sync: false,
             use_span: span.clone(),

@@ -347,6 +347,17 @@ impl BindingDeclaration {
     }
 }
 
+/// Where a closure body takes a captured value, and the name it takes: the
+/// capture, or a name an arm bound out of a captured enum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureTakeSite {
+    pub name: String,
+    pub ty: Ty,
+    pub span: Span,
+    /// Whether `ty` implements `Clone`, so the body could take a copy instead.
+    pub cloneable: bool,
+}
+
 /// A binding in the type environment.
 #[derive(Debug, Clone)]
 #[expect(
@@ -408,6 +419,8 @@ pub struct Binding {
     /// Any-path consuming use while checking the current closure body.
     /// This is a body capability fact, independent of the current path's moves.
     pub(crate) capture_consumption: crate::ClosureCaptureConsumption,
+    /// The first take behind `capture_consumption` in the current closure body.
+    pub(crate) capture_take: Option<CaptureTakeSite>,
     /// Source span of the definition, for diagnostics. None for synthetic bindings.
     pub def_span: Option<Span>,
     /// Exact written sites for diagnostic edits; absent for synthetic bindings.
@@ -1347,6 +1360,7 @@ impl TypeEnv {
                 observing_reads: 0,
                 mutation: MutationState::Unwritten,
                 capture_consumption: crate::ClosureCaptureConsumption::Retained,
+                capture_take: None,
                 declaration: None,
                 def_span: None,
                 shadow_span: None,
@@ -1477,6 +1491,7 @@ impl TypeEnv {
                 observing_reads: 0,
                 mutation: MutationState::Unwritten,
                 capture_consumption: crate::ClosureCaptureConsumption::Retained,
+                capture_take: None,
                 declaration: None,
                 def_span: Some(span.clone()),
                 shadow_span: Some(span),
@@ -1586,6 +1601,7 @@ impl TypeEnv {
                 observing_reads: 0,
                 mutation: MutationState::Unwritten,
                 capture_consumption: crate::ClosureCaptureConsumption::Retained,
+                capture_take: None,
                 declaration: None,
                 def_span: None,
                 shadow_span: Some(span),
@@ -1614,6 +1630,7 @@ impl TypeEnv {
             binding.is_mutable = true;
             binding.mutation = MutationState::Unwritten;
             binding.capture_consumption = crate::ClosureCaptureConsumption::Retained;
+            binding.capture_take = None;
             binding.loop_fresh.clear();
         }
         environment
@@ -1652,6 +1669,22 @@ impl TypeEnv {
             .iter()
             .flat_map(IndexMap::values)
             .find(|binding| binding.id == id)
+    }
+
+    /// The name and type of the binding `id`.
+    pub(crate) fn named_binding(&self, id: TypeBindingId) -> Option<(String, Ty)> {
+        self.scopes
+            .iter()
+            .flatten()
+            .find(|(_, binding)| binding.id == id)
+            .map(|(name, binding)| (name.name.as_str().to_string(), binding.ty.clone()))
+    }
+
+    /// Record where a closure body takes `id`, keeping the first place.
+    pub(crate) fn note_capture_take(&mut self, id: TypeBindingId, take: CaptureTakeSite) {
+        if let Some(binding) = self.binding_by_id_mut(id) {
+            binding.capture_take.get_or_insert(take);
+        }
     }
 
     /// Mark a variable as moved, returning `true` if found.

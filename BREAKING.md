@@ -165,9 +165,22 @@ Old spellings and layouts quoted below are history, not current guidance.
   longer fits a plain `fn` type (`E_TYPE_MISMATCH`). Write the type as
   `fn[once]`, or read the value in place. A pattern that leaves the value out,
   as in `let (_, n) = pair`, does not take it, and neither does an arm that
-  only reads the payload of a captured enum. Binding that payload again, as in
-  `.Some(lock) => { let kept = lock; ... }`, moves it and does take the enum;
-  use `lock` itself to call the closure more than once.
+  only reads the payload of a captured enum.
+- Rebinding the payload of a captured enum moves it out of the closure, so the
+  second call below is `E_OWN_USE_AFTER_MOVE`. It previously compiled.
+
+  ```hew
+  let run = move || match held {
+      .Some(lock) => { let kept = lock; kept.n },
+      .None => 0,
+  };
+  println(run() + run());
+  ```
+
+  The error points at `let kept = lock`. Read the payload where it is, as in
+  `.Some(lock) => lock.n`, or bind a copy with `let kept = lock.clone();` when
+  the type implements `Clone`.
+
 - A closure that takes a captured value of a generic type `T` and can run again
   needs a copy of it for each call. A generic function with such a closure is
   refused where it is instantiated with a type that has no copy

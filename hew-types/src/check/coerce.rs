@@ -594,6 +594,19 @@ impl Checker {
                 Vec::new(),
                 help.into_iter().collect(),
             );
+            let repeatable = self
+                .subst
+                .resolve(expected)
+                .callable_signature()
+                .is_some_and(|(required, _, _)| required.call != crate::CallableCallMode::Once);
+            if repeatable {
+                if let Some(mut error) = self.errors.pop() {
+                    if let Some(capture) = self.call_once_capture(actual) {
+                        error = self.explain_call_once(error, capture);
+                    }
+                    self.errors.push(error);
+                }
+            }
             // A closure called too often still settles the result its caller
             // infers, so the mismatch is the only error.
             if let (Some((_, _, expected)), Some((found, _, actual))) =
@@ -610,12 +623,6 @@ impl Checker {
     fn mismatch_help(&self, expected: &Ty, actual: &Ty) -> Option<String> {
         let expected = self.subst.resolve(expected);
         let actual = self.subst.resolve(actual);
-        if expected
-            .callable_signature()
-            .is_some_and(|(required, _, _)| required.call != crate::CallableCallMode::Once)
-        {
-            return self.call_once_help(&actual);
-        }
         if let Some((ok, error)) = actual.as_result() {
             let missing_request = matches!(
                 expected.as_result(),

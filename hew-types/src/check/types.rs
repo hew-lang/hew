@@ -1052,6 +1052,8 @@ pub struct ClosureCaptureFact {
     pub access: crate::ClosureCaptureAccess,
     /// Whether invocation can consume an owner from this field.
     pub consumption: crate::ClosureCaptureConsumption,
+    /// Where the body takes this field, when it does.
+    pub taken: Option<crate::env::CaptureTakeSite>,
     /// Whether the captured type satisfies the actor/task boundary marker.
     pub is_send: bool,
     /// Whether the captured type satisfies the `Sync` marker. Populated by
@@ -2892,6 +2894,7 @@ pub(super) struct CaptureTake {
     pub(super) binding: crate::env::TypeBindingId,
     pub(super) ty: Ty,
     pub(super) span: Span,
+    pub(super) site: Option<crate::env::CaptureTakeSite>,
 }
 
 /// Where a name an arm bound out of a captured enum comes from.

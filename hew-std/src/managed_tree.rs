@@ -160,6 +160,7 @@ pub(crate) mod tests {
         pub(crate) fn visitor(&mut self, kind: HewManagedWalkKind) -> HewManagedStorageVisitor {
             HewManagedStorageVisitor {
                 leaf_edges: None,
+                pending: core::ptr::null_mut(),
                 context: core::ptr::from_mut(self).cast(),
                 storage: record,
                 kind,

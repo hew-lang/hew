@@ -950,6 +950,8 @@ pub(crate) unsafe fn visit_cursor(
         if (*visitor).kind == HewManagedWalkKind::CommitTransfer {
             cursor.set_value_owner(transfer::destination_owner(visitor));
         }
+        let complete = (*visitor).complete();
+        let visitor = &raw const complete;
         // Once a callback starts, its ordinary invocation occupancy owns the
         // transferred value; the original cursor slot may already be consumed.
         if visit_current {

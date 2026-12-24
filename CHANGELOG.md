@@ -84,6 +84,8 @@ schema` also says what each command writes, contacts and runs.
   ambiguous, and calls through a bound no longer fail inside the compiler.
 - Copying a very long list built from an `indirect enum`, or sending one to
   another actor, no longer overflows the stack.
+- Sending a value nested very deeply through vectors, maps, sets, tuples or
+  closures no longer overflows the stack, on its way to an actor or back.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.

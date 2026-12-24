@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_selected_import.hew:1:1: error[E_UNRESOLVED_IMPORT]: module `std.math` has no item named `sqroot`
+ 1 | import std.math.{sqroot};
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: did you mean `sqrt`?

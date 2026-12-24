@@ -244,7 +244,7 @@ fn missing_transition_error() {
     assert!(
         messages
             .iter()
-            .any(|m| m.contains("needs an unconditional fallback for `Off` / `Dim`")),
+            .any(|m| m.contains("does not say what `Dim` does in state `Off`")),
         "expected Dim coverage error, got: {messages:?}"
     );
 }
@@ -389,9 +389,7 @@ fn unknown_state_name_error() {
     let output = check_items(vec![(Item::Machine(md), 0..0)]);
     let messages: Vec<_> = output.errors.iter().map(|e| e.message.clone()).collect();
     assert!(
-        messages
-            .iter()
-            .any(|m| m.contains("references an undeclared state or input event")),
+        messages.iter().any(|m| m.contains("has no state `Onn`")),
         "expected unknown state error, got: {messages:?}"
     );
 }
@@ -412,9 +410,7 @@ fn unknown_event_name_error() {
     let output = check_items(vec![(Item::Machine(md), 0..0)]);
     let messages: Vec<_> = output.errors.iter().map(|e| e.message.clone()).collect();
     assert!(
-        messages
-            .iter()
-            .any(|m| m.contains("references an undeclared state or input event")),
+        messages.iter().any(|m| m.contains("has no input event")),
         "expected unknown event error, got: {messages:?}"
     );
 }
@@ -1305,7 +1301,7 @@ fn imported_machine_exhaustiveness_runs() {
     assert!(
         messages
             .iter()
-            .any(|m| m.contains("needs an unconditional fallback for `Off` / `Dim`")),
+            .any(|m| m.contains("does not say what `Dim` does in state `Off`")),
         "expected the missing-Dim coverage error for the imported machine, got: {messages:?}"
     );
 }
@@ -3239,7 +3235,7 @@ fn machine_guarded_substate_rule_alone_is_not_coverage() {
         output
             .errors
             .iter()
-            .any(|error| error.message.contains("needs an unconditional fallback")),
+            .any(|error| error.message.contains("every rule for it has a guard")),
         "a guarded substate rule with no parent rule must leave the pair \
          uncovered, got: {:?}",
         output.errors

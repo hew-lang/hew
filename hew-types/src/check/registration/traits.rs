@@ -618,7 +618,7 @@ impl Checker {
                                 id.type_params.as_deref().unwrap_or_default(),
                                 &id.target_type.1,
                             );
-                            let receiver = self.resolve_type_expr(&id.target_type);
+                            let receiver = self.resolve_impl_target_type(id);
                             let bindings = self
                                 .associated_schema_parameters
                                 .implementations
@@ -708,8 +708,19 @@ impl Checker {
             &mut Vec::new(),
         );
         self.current_type_param_bounds.push(bounds);
-        let resolved = self.resolve_type_expr(&id.target_type);
+        let resolved = self.resolve_impl_target_type(id);
         self.current_type_param_bounds.pop();
+        resolved
+    }
+
+    fn resolve_impl_target_type(&mut self, id: &ImplDecl) -> Ty {
+        let implemented = id
+            .trait_bound
+            .as_ref()
+            .map_or_else(String::new, |bound| format!("{} for ", bound.path));
+        self.impl_target = Some((id.target_type.1.clone(), implemented));
+        let resolved = self.resolve_type_expr(&id.target_type);
+        self.impl_target = None;
         resolved
     }
 
@@ -1258,10 +1269,12 @@ impl Checker {
             // No declaration in scope defines this trait, so there is no
             // method set to check the impl against. Accepting it would register
             // the impl's methods under a contract that does not exist.
-            self.report_error(
+            let similar = self.similar_traits(trait_name);
+            self.report_error_with_suggestions(
                 TypeErrorKind::UndefinedType,
                 impl_span,
                 format!("cannot find trait `{trait_name}` in this scope"),
+                similar,
             );
             return;
         };
@@ -1359,6 +1372,10 @@ impl Checker {
                 impl_span,
                 format!("trait `{trait_name}` declares no such method(s)"),
             );
+            if let ([name], Some(error)) = (extra.as_slice(), self.errors.last_mut()) {
+                error.suggestions =
+                    crate::error::find_similar(name, missing.iter().map(String::as_str));
+            }
         }
     }
 

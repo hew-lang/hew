@@ -1,0 +1,8 @@
+fn main() {
+    let o: Option<i64> = .Some(1);
+    println(o.unwrap_or(1));
+    println(o.is_some());
+    println(o.map(|x| x + 1));
+    println(o.unwrap());
+    println(o + 1);
+}

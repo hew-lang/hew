@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/print_record.hew:6:5: error[E_TRAIT_BOUND]: type `P` does not implement trait `Display` required by `T`
+ 6 |     println(P { x: 1 });
+   |     ^^^^^^^^^^^^^^^^^^^
+  = help: print its contents with `{value:?}`, as in `println(f"{value:?}")`, or write `impl Display for P { fn fmt(self) -> string { ... } }`

@@ -1,0 +1,14 @@
+enum Shade {
+    Alpha;
+    Bravo;
+    Delta;
+    Charlie;
+}
+
+fn main() {
+    let shade: Shade = .Zebra;
+    match shade {
+        .Alpha => println("a"),
+        _ => println("other"),
+    }
+}

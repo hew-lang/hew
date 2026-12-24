@@ -48,6 +48,12 @@ fn diagnostic(
     let view = views.get(Path::new(filename))?;
     match &mut diagnostic.kind {
         FrontendDiagnosticKind::Parse(error) => {
+            if error.span.start >= view.input_span.end {
+                // It names the generated token that follows the input.
+                if let Some((expected, _)) = error.message.split_once(", found ") {
+                    error.message = format!("{expected}, found the end of the input");
+                }
+            }
             error.span = span(view, &error.span)?;
             fixes(view, &mut error.fixes);
         }
@@ -89,7 +95,53 @@ fn diagnostic(
         }
     }
     diagnostic.source = Some(view.source.clone().into());
+    diagnostic.filename = Some(view.label.clone());
     Some(())
+}
+
+/// Name declarations the way the author did.
+fn plain(diagnostic: &mut FrontendDiagnostic) {
+    let rename = |text: &mut String| *text = super::authored_names(text);
+    match &mut diagnostic.kind {
+        FrontendDiagnosticKind::Parse(error) => rename(&mut error.message),
+        FrontendDiagnosticKind::Type(error) => {
+            rename(&mut error.message);
+            error.suggestions.iter_mut().for_each(rename);
+            for (_, note, _) in &mut error.notes {
+                rename(note);
+            }
+        }
+        FrontendDiagnosticKind::Hir(error) => rename(&mut error.note),
+        FrontendDiagnosticKind::Message(message) => rename(&mut message.message),
+    }
+}
+
+/// Say what the prompt's lines have to do with a refusal: why a name an
+/// earlier line defined has no value now, or what must share a line.
+pub(super) fn explain(
+    failure: &mut FrontendFailure,
+    source: &str,
+    missing: &BTreeMap<String, &'static str>,
+) {
+    for diagnostic in &mut failure.diagnostics {
+        let FrontendDiagnosticKind::Type(error) = &mut diagnostic.kind else {
+            continue;
+        };
+        if error.kind == hew_types::error::TypeErrorKind::ResourceMissingClose {
+            error.suggestions =
+                vec!["end the type's line with its `impl`, or `:load` both from a file".into()];
+            continue;
+        }
+        if error.kind != hew_types::error::TypeErrorKind::UndefinedVariable {
+            continue;
+        }
+        if let Some((name, reason)) = source
+            .get(error.span.clone())
+            .and_then(|name| missing.get_key_value(name))
+        {
+            error.suggestions = vec![format!("`{name}` has no value any more: {reason}")];
+        }
+    }
 }
 
 pub(super) fn remap(
@@ -111,6 +163,7 @@ pub(super) fn remap_all(
         if diagnostic(&mut mapped, views).is_some() {
             *original = mapped;
         }
+        plain(original);
     }
     diagnostics
 }

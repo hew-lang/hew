@@ -4,6 +4,14 @@
 
 ### Added
 
+- The `hew eval` prompt keeps values, including running actors, from one line
+  to the next. A crash, a timeout or Ctrl-C ends a line and not the prompt,
+  which says when a value is gone and why. Lines can import what the
+  enclosing package's `main` can, Tab completes names, and history lasts
+  between runs. On Windows and musl it still forgets values after each line.
+- `hew eval script.hew` runs a file of definitions, statements and
+  expressions, with each expression's value printed. `hew eval -` reads one
+  from standard input.
 - `hew tool compile --deterministic` refuses a program whose host operations
   the deterministic scheduler cannot schedule, as `hew run --deterministic`
   does.
@@ -220,6 +228,9 @@ schema` also says what each command writes, contacts and runs.
 - `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
   `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
   runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.
+- `hew eval` has no default time limit, prints output as the program writes it
+  and ends with the program's exit status. Its prompt keeps values, `:session`
+  replaces `:items`, and `hew tool live` is removed.
 - A trait's methods are as visible as the trait. Another module can no longer
   call a private trait's methods, or another package a `package trait`'s
   (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).

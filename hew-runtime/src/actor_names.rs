@@ -38,7 +38,8 @@ static BACKGROUND_TYPES: PoisonSafe<Option<HashSet<usize>>> = PoisonSafe::new(No
 /// such actors do.
 static HAS_BACKGROUND: AtomicBool = AtomicBool::new(false);
 
-/// Register the type name of a dispatch function. The first registration wins.
+/// Register the type name of a dispatch function. The last registration wins:
+/// a prompt's later line can load code where an unloaded line's was.
 pub fn register_dispatch_type(dispatch_fn: Option<HewDispatchFn>, type_name: String) {
     register_type_addr(dispatch_fn.map_or(0, |f| f as usize), type_name);
 }
@@ -51,12 +52,11 @@ pub(crate) fn register_type_addr(key: usize, type_name: String) {
     TYPE_NAMES.access(|guard| {
         guard
             .get_or_insert_with(HashMap::new)
-            .entry(key)
-            .or_insert(type_name);
+            .insert(key, type_name);
     });
 }
 
-/// Register `Type.handler` for a message id of a dispatch function. The first
+/// Register `Type.handler` for a message id of a dispatch function. The last
 /// registration wins.
 pub fn register_handler_name(
     dispatch_fn: Option<HewDispatchFn>,
@@ -78,8 +78,7 @@ pub(crate) fn register_handler_addr(key: usize, msg_type: i32, handler_name: Str
     HANDLER_NAMES.access(|guard| {
         guard
             .get_or_insert_with(HashMap::new)
-            .entry((key, msg_type))
-            .or_insert(handler_name);
+            .insert((key, msg_type), handler_name);
     });
 }
 
@@ -225,8 +224,8 @@ pub(crate) fn register_reset_hook() {
 /// Register a Hew actor type name for a dispatch function.
 ///
 /// Generated code calls this once per actor type before `main` runs, so
-/// reports name the type instead of the generic `"Actor"`. Later calls for the
-/// same `dispatch` are ignored.
+/// reports name the type instead of the generic `"Actor"`. A later call
+/// for the same `dispatch` replaces the name.
 ///
 /// # Safety
 ///
@@ -347,11 +346,11 @@ mod tests {
     }
 
     #[test]
-    fn the_first_registration_wins() {
+    fn the_last_registration_wins() {
         let _lock = lock_for_test();
         register_dispatch_type(Some(overwritten), "TypeA".to_owned());
         register_dispatch_type(Some(overwritten), "TypeB".to_owned());
-        assert_eq!(type_name_of(Some(overwritten)), "TypeA");
+        assert_eq!(type_name_of(Some(overwritten)), "TypeB");
     }
 
     #[test]

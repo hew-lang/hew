@@ -54,32 +54,37 @@ hew fmt --check main.hew
 hew doc main.hew --output-dir doc
 hew run main.hew
 
-# Interactive REPL
+# Interactive prompt
 hew eval
 ```
 
-### Evaluation & REPL
+### Trying things out
 
-`hew eval` can run as an interactive REPL, evaluate a file in REPL context, or
-evaluate a one-off inline expression. Top-level items (`fn`, `type`, `enum`,
-`actor`, `impl`, `trait`) persist across REPL inputs so you can define a
-function then call it later; `let`/`var` bindings and bare statements are
-evaluated fresh each line and do not carry over. (Hew has no `struct`
-keyword — `type Name { ... }` declares a record.)
+`hew eval` runs an expression, a script or an interactive prompt:
 
 ```bash
-hew eval
-hew eval -f script.hew
-hew eval "1 + 2"
-hew eval --format json -f script.hew
+hew eval '[3, 1, 2].len()'             # print an expression's value
+hew eval script.hew                    # statements and definitions, no main needed
+hew eval --lines 'line.to_upper()' < names.txt   # once per input line
+hew eval                               # the prompt
 ```
 
-For non-interactive runs, `-f -` reads from stdin and `--target wasm32-wasi`
-uses the WASI eval path.
+The prompt keeps definitions and values, including running actors, from one
+line to the next. A failing line, even a crash, does not end it:
 
-Use `:help` inside the REPL to see the command list. Common commands include
-`:help` / `:h`, `:session` / `:show`, `:items`, `:type <expr>`,
-`:load <file>`, `:clear` / `:reset`, and `:quit` / `:q`.
+```text
+hew> let words = "to be or not to be".split(" ");
+hew> words.len()
+6
+hew> words[9]
+hew: failure: IndexOutOfBounds (205): vector index 9 out of bounds for length 6
+hew> words[3]
+not
+```
+
+Inside a package, a line can import what the package's `main` can. `:help`
+lists the prompt's commands. On Windows the prompt keeps definitions but not
+yet values.
 
 `hew init` scaffolds a manifest-first project: `hew.toml`, a starter
 `main.hew`, and a merged `.gitignore`.

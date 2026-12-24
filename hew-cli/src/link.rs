@@ -157,6 +157,12 @@ pub(crate) fn native_requirements() -> (Result<String, String>, Result<String, S
     (driver, runtime)
 }
 
+/// The C compiler that links for `target`.
+#[cfg(unix)]
+pub(crate) fn native_driver(target: &TargetSpec) -> Result<String, String> {
+    Ok(select_native_compiler(target)?.program)
+}
+
 /// The linker a WASI build uses, when it and the wasm runtime are installed.
 pub(crate) fn wasm_requirements() -> Result<String, String> {
     let linker = find_wasm_ld().map_err(|error| error.to_string())?;
@@ -1230,7 +1236,7 @@ fn refuse_dynamic_runtime(target: &TargetSpec) -> Result<(), String> {
 
 /// Locate this release's shared runtime beside the compiler, the same way
 /// [`find_hew_lib`] locates `libhew.a`.
-fn find_shared_hew_lib(target: &TargetSpec) -> Result<String, String> {
+pub(crate) fn find_shared_hew_lib(target: &TargetSpec) -> Result<String, String> {
     let name = target
         .shared_hew_lib_name(HEW_RELEASE)
         .ok_or_else(|| refuse_dynamic_runtime(target).unwrap_err())?;

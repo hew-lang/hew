@@ -1909,6 +1909,7 @@ dependencies = [
  "clap",
  "hew-cabi",
  "hew-observe-protocol",
+ "libc",
  "libloading",
  "object 0.40.0",
  "serde",

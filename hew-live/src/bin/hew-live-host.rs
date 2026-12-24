@@ -6,6 +6,8 @@ use std::ffi::CString;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 
 use clap::Parser;
 use hew_live::{
@@ -18,7 +20,7 @@ use serde_json::{json, Value};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Debug, Parser)]
-#[command(about = "Experimental same-build Hew live execution worker")]
+#[command(about = "Runs what is typed at the hew eval prompt")]
 struct Args {
     #[arg(long)]
     runtime: PathBuf,
@@ -56,7 +58,61 @@ enum Request {
     Quit,
 }
 
+/// A terminal sends its Ctrl-C to every process of the foreground job. Between
+/// submissions it belongs to the prompt, and must not cost the session its
+/// values; during one it stops the program.
+struct Interrupts {
+    #[cfg(unix)]
+    of_program: libc::sighandler_t,
+}
+
+impl Interrupts {
+    fn hold() -> Self {
+        Self {
+            // SAFETY: only sets a signal disposition.
+            #[cfg(unix)]
+            of_program: unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) },
+        }
+    }
+
+    fn release_during<T>(&mut self, submission: impl FnOnce() -> T) -> T {
+        #[cfg(unix)]
+        // SAFETY: restores the disposition the program last had.
+        unsafe {
+            libc::signal(libc::SIGINT, self.of_program);
+        }
+        let result = submission();
+        #[cfg(unix)]
+        {
+            // SAFETY: only sets a signal disposition.
+            self.of_program = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+        }
+        result
+    }
+}
+
+/// Pass requests on, ending the process when the parent goes away during a
+/// submission that may never return.
+fn receive_requests(
+    reader: BufReader<TcpStream>,
+    executing: Arc<AtomicBool>,
+) -> mpsc::Receiver<std::io::Result<String>> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in reader.lines() {
+            if send.send(line).is_err() {
+                return;
+            }
+        }
+        if executing.load(Ordering::Acquire) {
+            std::process::exit(1);
+        }
+    });
+    receive
+}
+
 fn run(args: &Args) -> Result<()> {
+    let mut interrupts = Interrupts::hold();
     if !args.control.ip().is_loopback() {
         return Err("live control must connect to a local parent".into());
     }
@@ -72,13 +128,14 @@ fn run(args: &Args) -> Result<()> {
     control.write_all(token.as_bytes())?;
     control.write_all(b"\n")?;
     control.flush()?;
-    let reader = BufReader::new(control.try_clone()?);
+    let executing = Arc::new(AtomicBool::new(false));
+    let requests = receive_requests(BufReader::new(control.try_clone()?), executing.clone());
     // SAFETY: the trusted local worker links no static runtime and is launched
     // by the same-build compiler with private prepared artefacts.
     let host = unsafe { NativeHost::open(&args.runtime, &args.compiler, &args.target)? };
     let mut session = NativeSession::new(host.clone())?;
     let mut generations = BTreeMap::new();
-    for line in reader.lines() {
+    for line in requests {
         let request = serde_json::from_str::<Request>(&line?);
         let quit = matches!(request, Ok(Request::Quit));
         let reply: Result<Value> = (|| {
@@ -103,9 +160,14 @@ fn run(args: &Args) -> Result<()> {
                 } => {
                     let generation = generations.get(&id).ok_or("unknown generation")?;
                     let entry = CString::new(entry)?;
+                    executing.store(true, Ordering::Release);
                     // SAFETY: the compiler supplies the exact session ABI,
                     // retained types/slots and executable-provenance tracking.
-                    let execution = unsafe { session.execute(generation, &entry, slot_count)? };
+                    let execution = interrupts.release_during(|| unsafe {
+                        session.execute(generation, &entry, slot_count)
+                    });
+                    executing.store(false, Ordering::Release);
+                    let execution = execution?;
                     json!({ "execution": execution })
                 }
                 Request::Inspect => json!({ "slots": session.states() }),

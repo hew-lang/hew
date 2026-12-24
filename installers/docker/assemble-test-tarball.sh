@@ -24,6 +24,7 @@ mkdir -p "${STAGING}/bin" "${STAGING}/lib" "${STAGING}/std" "${STAGING}/include"
 
 # Binaries (codegen is embedded in the hew binary)
 install -m755 "${REPO_DIR}/build/bin/hew" "${STAGING}/bin/hew"
+install -m755 "${REPO_DIR}/build/bin/hew-live-host" "${STAGING}/bin/hew-live-host"
 
 # Complete release library layout, including WASI and native target subtrees.
 cp -LR "${REPO_DIR}/build/lib/." "${STAGING}/lib/"

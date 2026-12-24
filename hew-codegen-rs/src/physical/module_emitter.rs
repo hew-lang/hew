@@ -36,6 +36,8 @@ fn assemble_module<'ctx>(
     debug_source: Option<DebugSource<'_>>,
     closed: bool,
 ) -> CodegenResult<Module<'ctx>> {
+    let named = host.map(|export| export.with_names_from_source(physical));
+    let physical = named.as_deref().unwrap_or(physical);
     let triple = machine.get_triple();
     let triple_text = triple.as_str().to_string_lossy();
     if triple_text != physical.target.triple {
@@ -1396,7 +1398,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         // in a WASI command without a scheduler.
         self.emit_image_registration(&builder)?;
         self.emit_process_runtime_start(&builder, wrapper)?;
-        self.emit_actor_observe_registration(&builder)?;
+        self.emit_actor_observe_registration(&builder, str::to_owned)?;
         self.emit_selected_entry_body(&builder, wrapper, entry_id, plan.action.clone())?;
         if self.module.target.triple.contains("wasi") {
             self.emit_wasi_command_start(wrapper, command_cleanup)?;
@@ -1608,7 +1610,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         builder.position_at_end(entry);
         self.emit_image_registration(&builder)?;
         self.emit_process_runtime_start(&builder, wrapper)?;
-        self.emit_actor_observe_registration(&builder)?;
+        self.emit_actor_observe_registration(&builder, str::to_owned)?;
         let selected = self.llvm.add_function(
             "hew_test_selected",
             self.ctx.i64_type().fn_type(&[], false),

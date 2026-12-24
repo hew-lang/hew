@@ -1,0 +1,21 @@
+#[linear]
+type T {
+    id: i64;
+}
+
+impl T {
+    fn commit(consume self) {
+        println(self.id);
+    }
+    #[on(abandon)]
+    fn rb(consume self) {
+        println(self.id);
+    }
+}
+
+fn main() {
+    let t = T { id: 1 };
+    if true {
+        t.commit();
+    }
+}

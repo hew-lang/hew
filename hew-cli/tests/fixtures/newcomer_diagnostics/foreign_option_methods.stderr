@@ -1,0 +1,19 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_option_methods.hew:3:13: error[E_UNDEFINED_METHOD]: no method `unwrap_or` on `Option<i64>`
+ 3 |     println(o.unwrap_or(1));
+   |             ^^^^^^^^^^^^^^
+  = help: `??` supplies a default, as in `value ?? 0`
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_option_methods.hew:5:5: error[E_TRAIT_BOUND]: type `Option<i64>` does not implement trait `Display` required by `T`
+ 5 |     println(o.map(|x| x + 1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: print its contents with `{value:?}`, as in `println(f"{value:?}")`
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_option_methods.hew:6:13: error[E_UNDEFINED_METHOD]: no method `unwrap` on `Option<i64>`
+ 6 |     println(o.unwrap());
+   |             ^^^^^^^^^^
+  = help: use `.expect("reason")` to state why the value must be there
+  = help: use `?` to propagate the failure to the caller
+  = help: use `??` to supply a default
+  = help: use `handle` to recover
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_option_methods.hew:7:13: error[E_BINARY_OPERAND_TYPES]: cannot apply `+` to `Option<i64>` and `i64`
+ 7 |     println(o + 1);
+   |             ^
+  = help: one side is an `Option`; get its value with `??` and a default, or with `match`

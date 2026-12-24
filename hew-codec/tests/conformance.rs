@@ -693,6 +693,11 @@ fn every_format_bounds_nesting_at_the_same_depth() {
         ] {
             let mut sink = Sink::new(format);
             sink.value(&nested(depth));
+            assert_eq!(
+                sink.refusal().is_some(),
+                !accepted,
+                "{format:?} at depth {depth}"
+            );
             let bytes = sink.finish();
             let result = Source::new(format, &bytes);
             assert_eq!(
@@ -701,6 +706,186 @@ fn every_format_bounds_nesting_at_the_same_depth() {
                 "{format:?} at depth {depth}: {result:?}"
             );
         }
+    }
+}
+
+/// The TOML parser bounds header keys, the containers of one value and the whole
+/// document separately, so a depth alone doesn't say what it reads back.
+#[test]
+fn toml_is_refused_exactly_where_its_parser_stops() {
+    let table = |inner| Value::Map(vec![(Value::Str("a".into()), inner)]);
+    let list = |inner| Value::Seq(vec![inner]);
+    let mixed = |inner| Value::Seq(vec![Value::Int(1), inner]);
+    let wraps: [(&str, &dyn Fn(Value) -> Value); 5] = [
+        ("table", &table),
+        ("list", &list),
+        ("tables in a list", &|inner| list(table(inner))),
+        ("table in a mixed list", &|inner| mixed(table(inner))),
+        ("list in a table", &|inner| table(list(inner))),
+    ];
+    let nest = |wrap: &dyn Fn(Value) -> Value, count: usize, inner: Value| {
+        (0..count).fold(inner, |inner, _| wrap(inner))
+    };
+    let mut refused = 0;
+    for (outer, wrap_outer) in wraps {
+        for (inner, wrap_inner) in wraps {
+            for around in [0, 1, 39, 40, 41, 60, 78, 79, 80, 81] {
+                for within in [0, 1, 39, 40, 41, 46, 47, 60, 78, 79, 80, 81] {
+                    let value = nest(wrap_inner, within, Value::Int(1));
+                    let document = table(nest(wrap_outer, around, value));
+                    let mut sink = Sink::new(Format::Toml);
+                    sink.value(&document);
+                    let refusal = sink.refusal();
+                    let read = Source::new(Format::Toml, &sink.finish());
+                    assert_eq!(
+                        refusal.is_some(),
+                        read.is_err(),
+                        "{around} of {outer} around {within} of {inner}: {refusal:?}, {read:?}"
+                    );
+                    refused += usize::from(refusal.is_some());
+                }
+            }
+        }
+    }
+    assert!(refused > 0);
+}
+
+#[test]
+fn a_writer_counts_every_kind_of_container() {
+    type Open = fn(&mut Sink<'static>);
+    type Close = fn(&mut Sink<'static>);
+    static FIELD: Table<'static> = Table::new(&[m("next", 1, 0)], true);
+    static CASE: Table<'static> = Table::new(&[m("Next", 1, Member::PAYLOAD)], true);
+    let containers: [(&str, Open, Close); 7] = [
+        (
+            "sequence",
+            |s| {
+                s.seq_begin(1);
+                s.i64(1);
+            },
+            |s| s.seq_end(),
+        ),
+        (
+            "set",
+            |s| {
+                s.set_begin(1);
+                s.i64(1);
+            },
+            |s| s.seq_end(),
+        ),
+        (
+            "object",
+            |s| {
+                s.map_begin(1, true);
+                s.str("next");
+                s.i64(1);
+            },
+            |s| s.map_end(),
+        ),
+        (
+            "pairs",
+            |s| {
+                s.map_begin(1, false);
+                s.i64(1);
+                s.i64(1);
+            },
+            |s| s.map_end(),
+        ),
+        ("empty pairs", |s| s.map_begin(0, false), |s| s.map_end()),
+        (
+            "record",
+            |s| {
+                s.record_begin(FIELD);
+                s.field(0);
+                s.i64(1);
+            },
+            |s| s.record_end(),
+        ),
+        (
+            "payload",
+            |s| {
+                s.variant(CASE, 0);
+                s.i64(1);
+            },
+            |s| s.variant_end(),
+        ),
+    ];
+    for format in [Format::Json, Format::Yaml, Format::Msgpack, Format::Cbor] {
+        for (name, open, close) in containers {
+            // The container under test is the innermost of a deep document.
+            for around in hew_codec::MAX_DEPTH - 3..=hew_codec::MAX_DEPTH {
+                let mut sink = Sink::new(format);
+                (0..around).for_each(|_| sink.seq_begin(1));
+                open(&mut sink);
+                close(&mut sink);
+                (0..around).for_each(|_| sink.seq_end());
+                let levels = if name == "pairs" && format.is_text() {
+                    2
+                } else {
+                    1
+                };
+                let fits = around + levels <= hew_codec::MAX_DEPTH;
+                assert_eq!(
+                    sink.refusal().is_some(),
+                    !fits,
+                    "{format:?} {name} in {around}"
+                );
+                if fits {
+                    let read = Source::new(format, &sink.finish());
+                    assert!(read.is_ok(), "{format:?} {name} in {around}: {read:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_typed_value_is_refused_past_the_depth_its_document_may_have() {
+    use hew_codec::property::{Key, Node, Shape as Typed};
+    use serde_json::{json, Value as Bridge};
+
+    // type Link { next: Option<Link>; }
+    let shape = Typed {
+        root: 0,
+        nodes: vec![
+            Node::Record(vec![(
+                Key {
+                    name: "next".into(),
+                    tag: Some(1),
+                    flags: Member::ACCEPT_ABSENT,
+                },
+                1,
+            )]),
+            Node::Option(0),
+        ],
+        names: vec!["Link".into(), String::new()],
+        aggregates: vec![Some(0), None],
+        variants: vec![None, Some(0)],
+        grouped_payloads: vec![false, false],
+    };
+    let chain = |length: usize| (1..length).fold(json!([null]), |next, _| json!([[next]]));
+    for (format, limit) in [
+        (Format::Json, hew_codec::MAX_DEPTH),
+        (Format::Yaml, hew_codec::MAX_DEPTH),
+        // The outermost record of a TOML document needs no header key.
+        (Format::Toml, hew_codec::MAX_TOML_DEPTH + 1),
+        (Format::Msgpack, hew_codec::MAX_DEPTH),
+        (Format::Cbor, hew_codec::MAX_DEPTH),
+    ] {
+        let deepest: Bridge = chain(limit);
+        let bytes = hew_codec::typed::encode(&shape, format, &deepest).unwrap();
+        let decoded = hew_codec::typed::decode(&shape, format, &bytes).unwrap();
+        assert_eq!((decoded.value, decoded.error), (deepest, None));
+        assert!(matches!(
+            hew_codec::typed::encode(&shape, format, &chain(limit + 1)),
+            Err(DecodeError::Invalid { reason, .. }) if reason.contains("nesting exceeds the limit")
+        ));
+        // The VM leaves out the container that has no room.
+        let cut = (0..hew_codec::MAX_DEPTH).fold(Bridge::Null, |next, _| json!([[next]]));
+        assert!(matches!(
+            hew_codec::typed::encode(&shape, format, &cut),
+            Err(DecodeError::Invalid { reason, .. }) if reason.contains("nesting exceeds the limit")
+        ));
     }
 }
 

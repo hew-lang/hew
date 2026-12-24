@@ -378,7 +378,7 @@ main() {
         "${INSTALL_PREFIX}/completions" "${INSTALL_PREFIX}/share"
 
     # Install every executable the archive ships: hew itself, and companions
-    # such as the live SDK's hew-live-host and hew-live-node.
+    # such as the hew eval prompt's hew-live-host.
     for src in "${extracted_dir}"/bin/*; do
         [ -f "$src" ] || continue
         b="${src##*/}"

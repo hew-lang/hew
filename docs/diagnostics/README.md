@@ -112,6 +112,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_GENERATE_INDIRECT_CALL`](E_GENERATE_INDIRECT_CALL.md)                           | A `[[generate]]` step calls a function value whose target the compiler cannot see.                                        |
 | [`E_GENERATE_NATIVE`](E_GENERATE_NATIVE.md)                                         | A `[[generate]]` step's source belongs to a package with native code.                                                     |
 | [`E_GENERATE_TYPECHECK_REQUIRED`](E_GENERATE_TYPECHECK_REQUIRED.md)                 | A `[[generate]]` step's source must type-check before it runs.                                                            |
+| [`E_GENERIC_HANDLER`](E_GENERIC_HANDLER.md)                                         | A `receive fn` declares type parameters of its own.                                                                       |
 | [`E_GEN_BLOCK_SYNTAX`](E_GEN_BLOCK_SYNTAX.md)                                       | `gen` was not followed by a block.                                                                                        |
 | [`E_GEN_RETURN_SPELLING`](E_GEN_RETURN_SPELLING.md)                                 | A `gen fn` declares `Generator<Y, R>` as its return type.                                                                 |
 | [`E_HOST_EXPORT`](E_HOST_EXPORT.md)                                                 | A function cannot be exported to C as requested.                                                                          |

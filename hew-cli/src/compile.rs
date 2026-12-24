@@ -39,6 +39,8 @@ pub struct CompileOptions {
     /// Anchor an in-memory compile to a specific project directory so that
     /// manifest-aware import resolution matches `compile_file` behaviour.
     pub project_dir: Option<PathBuf>,
+    /// See [`FrontendOptions::import_dirs`].
+    pub import_dirs: Vec<PathBuf>,
     /// Exact standard-library and global-module roots for synthetic sources.
     pub module_search_paths: Option<Vec<PathBuf>>,
     /// Exact source occurrence selected as the process entry by `hew test`.
@@ -47,8 +49,6 @@ pub struct CompileOptions {
     pub test_entry_selections: Vec<hew_types::DeclarationOccurrence>,
     /// Compile-time admission for entries run on the deterministic driver.
     pub host_admission: hew_compile::HostAdmission,
-    /// Canonical `<stem>.hew` production peer for a selected test root.
-    pub companion: Option<PathBuf>,
     /// Compile a synthetic `hew eval` REPL fragment rather than a finished
     /// program, suppressing the whole-program completeness lints. See
     /// [`hew_compile::FrontendOptions::repl_fragment`]. Only the eval paths
@@ -109,11 +109,11 @@ pub(crate) fn frontend_options(target: &TargetSpec, options: &CompileOptions) ->
         target: crate::session_target(target),
         pkg_path: options.pkg_path.clone(),
         project_dir: options.project_dir.clone(),
+        import_dirs: options.import_dirs.clone(),
         module_search_paths: options.module_search_paths.clone(),
         entry_selection: options.entry_selection,
         test_entry_selections: options.test_entry_selections.clone(),
         host_admission: options.host_admission.clone(),
-        companion: options.companion.clone(),
         repl_fragment: options.repl_fragment,
         lint_levels: options.lint_levels.clone(),
         ignore_lockfile: false,
@@ -136,11 +136,11 @@ pub(crate) fn frontend_options_for_check(options: &CompileOptions) -> FrontendOp
         target: hew_compile::SessionTarget::native(),
         pkg_path: options.pkg_path.clone(),
         project_dir: options.project_dir.clone(),
+        import_dirs: options.import_dirs.clone(),
         module_search_paths: options.module_search_paths.clone(),
         entry_selection: options.entry_selection,
         test_entry_selections: options.test_entry_selections.clone(),
         host_admission: options.host_admission.clone(),
-        companion: options.companion.clone(),
         repl_fragment: options.repl_fragment,
         lint_levels: options.lint_levels.clone(),
         ignore_lockfile: false,
@@ -575,6 +575,7 @@ fn main() {
         let documents = hew_compile::SourceSet::new();
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,
@@ -666,6 +667,7 @@ fn main() {
         let documents = hew_compile::SourceSet::new();
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,
@@ -725,6 +727,7 @@ fn main() {
         let documents = hew_compile::SourceSet::new();
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,
@@ -834,6 +837,7 @@ fn main() {
         let documents = hew_compile::SourceSet::new();
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,
@@ -895,6 +899,7 @@ fn main() {
         let documents = hew_compile::SourceSet::new();
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,

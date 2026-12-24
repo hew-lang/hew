@@ -1,0 +1,6 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_trait_method.hew:9:1: error[E_TRAIT_IMPL_EXTRA_METHOD]: impl `Shape` for `Sq` declares method(s) not on the trait: aera
+ 9 | impl Shape for Sq {
+   | ^^^^^^^^^^^^^^^^^^^
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_trait_method.hew:9:1: note: trait `Shape` declares no such method(s)
+ 9 | impl Shape for Sq {
+   | ^^^^^^^^^^^^^^^^^^^

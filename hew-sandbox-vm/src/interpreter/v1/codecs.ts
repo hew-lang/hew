@@ -38,11 +38,18 @@ function fields(value: VmValue): VmValue[] {
   if (value.kind === "vector") return vectorItems(value);
   throw new Error(`codec aggregate received ${value.kind}`);
 }
+
+// The writer refuses a container nested deeper than this, which the walk passes
+// as `null` rather than exhaust the host's stack.
+const MAX_DEPTH = 127;
+
+/** `depth` counts the containers around `value`. */
 function toBridge(
   pkg: PackageV1,
   shape: Shape,
   id: number,
   value: VmValue,
+  depth = 0,
 ): Bridge {
   const node = shape.nodes[id]!;
   if (node === "Unit") return null;
@@ -68,45 +75,50 @@ function toBridge(
       "Unsigned" in node ? BigInt.asUintN(64, value.value) : value.value
     ).toString();
   }
-  if ("Tuple" in node)
-    return fields(value).map((field, i) =>
-      toBridge(pkg, shape, node.Tuple[i]!, field),
-    );
-  if ("Record" in node)
-    return fields(value).map((field, i) =>
-      toBridge(pkg, shape, node.Record[i]![1], field),
-    );
-  if ("Array" in node || "Sequence" in node) {
-    const child = "Array" in node ? node.Array.element : node.Sequence;
-    return fields(value).map((item) => toBridge(pkg, shape, child, item));
-  }
   if ("Option" in node) {
     if (value.kind !== "enum") throw new Error("codec Option is not a variant");
     return value.tag === runtimeTag(pkg.variants[value.shape]!, "OptionNone")
       ? null
-      : [toBridge(pkg, shape, node.Option, value.payload[0]!)];
+      : [toBridge(pkg, shape, node.Option, value.payload[0]!, depth)];
   }
+  const deep = depth === MAX_DEPTH;
+  depth++;
   if ("Variant" in node || "OpenVariant" in node) {
     const cases = "Variant" in node ? node.Variant : node.OpenVariant;
     if (value.kind !== "enum") throw new Error("codec enum is not a variant");
     if ("OpenVariant" in node && value.tag === cases.length)
       return [value.tag, null];
     const child = cases[value.tag]![1];
-    if (child === null) return [value.tag, null];
+    if (child === null || deep) return [value.tag, null];
     const payload = shape.grouped_payloads[child]
       ? { kind: "record" as const, typeId: "", fields: value.payload }
       : value.payload[0]!;
-    return [value.tag, toBridge(pkg, shape, child, payload)];
+    return [value.tag, toBridge(pkg, shape, child, payload, depth)];
+  }
+  if (deep) return null;
+  if ("Tuple" in node)
+    return fields(value).map((field, i) =>
+      toBridge(pkg, shape, node.Tuple[i]!, field, depth),
+    );
+  if ("Record" in node)
+    return fields(value).map((field, i) =>
+      toBridge(pkg, shape, node.Record[i]![1], field, depth),
+    );
+  if ("Array" in node || "Sequence" in node) {
+    const child = "Array" in node ? node.Array.element : node.Sequence;
+    return fields(value).map((item) =>
+      toBridge(pkg, shape, child, item, depth),
+    );
   }
   if (value.kind !== "map") throw new Error("codec collection is not a map");
   if ("Set" in node)
     return [...occupiedSlots(value.storage)].map((entry) => [
-      toBridge(pkg, shape, node.Set, entry.key),
+      toBridge(pkg, shape, node.Set, entry.key, depth),
       null,
     ]);
   return [...occupiedSlots(value.storage)].map((entry) => [
-    toBridge(pkg, shape, node.Map.key, entry.key),
-    toBridge(pkg, shape, node.Map.value, entry.value),
+    toBridge(pkg, shape, node.Map.key, entry.key, depth),
+    toBridge(pkg, shape, node.Map.value, entry.value, depth),
   ]);
 }
 
@@ -315,6 +327,10 @@ export function* executeCodec(
     failure?: string;
   };
   if (result.failure !== undefined) {
+    if (metadata && term.direction === "encode") {
+      yield { kind: "trap", trap: "metadata_limit" };
+      return UNIT;
+    }
     if (metadata || term.direction === "encode") {
       yield { kind: "fault", message: result.failure };
       return UNIT;

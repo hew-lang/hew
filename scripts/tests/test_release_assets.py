@@ -294,8 +294,17 @@ class NativePackage(unittest.TestCase):
             result = subprocess.run(
                 [*args, "--optional-wasi"], capture_output=True, text=True
             )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("missing the hew eval prompt's worker", result.stderr)
+            (root / "bin/hew-live-host").write_text("worker")
+            result = subprocess.run(
+                [*args, "--optional-wasi"], capture_output=True, text=True
+            )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / "output/lib/libhew.a").read_text(), "fixture")
+            worker = root / "output/bin/hew-live-host"
+            self.assertEqual(worker.read_text(), "worker")
+            self.assertTrue(worker.stat().st_mode & 0o111)
             self.assertFalse((root / "output/lib/wasm32-wasip1").exists())
             library = root / "output/lib"
             self.assertEqual(

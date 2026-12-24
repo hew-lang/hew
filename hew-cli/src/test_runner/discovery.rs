@@ -5,6 +5,7 @@ use hew_parser::ParseError;
 #[cfg(test)]
 use hew_parser::Severity;
 use hew_types::{DeclarationKind, DeclarationOccurrence};
+use std::path::Path;
 
 /// A discovered test case.
 #[derive(Debug, Clone)]
@@ -15,8 +16,6 @@ pub struct TestCase {
     pub file: String,
     /// Exact source declaration selected for process entry.
     pub occurrence: DeclarationOccurrence,
-    /// Canonical production peer matched to this test root.
-    pub companion: Option<String>,
     /// Whether the test has `#[ignore]`.
     pub ignored: bool,
     /// Optional reason attached to `#[ignore]`.
@@ -81,20 +80,8 @@ impl DiscoveredTestFile {
     }
 }
 
-fn test_companion(path: &std::path::Path) -> Option<std::path::PathBuf> {
-    hew_compile::module_membership(path, &hew_compile::FrontendOptions::default()).and_then(
-        |membership| {
-            membership
-                .test_companion(&path.canonicalize().ok()?)
-                .map(std::path::Path::to_path_buf)
-        },
-    )
-}
-
 fn discover_entries(program: &Program, file: &str, benchmark: bool) -> Vec<TestCase> {
     let mut tests = Vec::new();
-    let companion =
-        test_companion(std::path::Path::new(file)).map(|companion| companion.display().to_string());
     let declarations = if benchmark {
         hew_analysis::test_discovery::discover_benchmarks(program)
     } else {
@@ -111,7 +98,6 @@ fn discover_entries(program: &Program, file: &str, benchmark: bool) -> Vec<TestC
                 DeclarationKind::Function,
                 0,
             ),
-            companion: companion.clone(),
             ignored: declaration.ignored,
             ignore_reason: declaration.ignore_reason,
             should_panic: declaration.should_panic,
@@ -146,7 +132,6 @@ pub(super) fn discover_entries_in_file(
 ) -> Result<DiscoveredTestFile, String> {
     let source = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let mut options = hew_compile::FrontendOptions {
-        companion: test_companion(std::path::Path::new(path)),
         project_dir: project_dir.map(std::path::Path::to_path_buf),
         ..hew_compile::FrontendOptions::default()
     };
@@ -194,16 +179,29 @@ pub(super) fn discover_entries_in_file(
     })
 }
 
-/// Recursively discover Hew sources so inline tests are never missed.
+/// Recursively discover Hew sources so inline tests are never missed. A
+/// package nested in another has its own dependencies and tests, so its files
+/// count only from its own directory or from a workspace that lists it.
 ///
 /// # Errors
 ///
 /// Returns an error string if directory traversal fails.
 pub fn discover_test_files(dir: &str) -> Result<Vec<String>, String> {
-    hew_analysis::test_discovery::source_files(std::path::Path::new(dir))
+    let directory = Path::new(dir);
+    let packages = hew_pkg::project::packages_at(directory).map_err(|error| error.to_string())?;
+    let belongs = |file: &Path| {
+        packages.is_empty()
+            || file
+                .parent()
+                .and_then(|parent| parent.canonicalize().ok())
+                .and_then(|parent| hew_pkg::project::find_package_root(&parent))
+                .is_some_and(|package| packages.contains(&package))
+    };
+    hew_analysis::test_discovery::source_files(directory)
         .map(|files| {
             files
                 .iter()
+                .filter(|file| belongs(file))
                 .map(|path| path.display().to_string())
                 .collect()
         })

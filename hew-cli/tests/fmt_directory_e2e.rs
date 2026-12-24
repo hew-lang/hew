@@ -212,3 +212,43 @@ fn fmt_missing_and_empty_directory_inputs_are_actionable() {
         "error[E_USAGE]: format directory `empty` contains no .hew source files\n",
     );
 }
+
+#[test]
+fn fmt_without_a_path_formats_the_enclosing_package() {
+    let tmp = support::tempdir();
+    let project = init_project(tmp.path());
+    let nested = project.join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(
+        project.join("main.hew"),
+        "fn main() { let value = 1; println(value); }\n",
+    )
+    .unwrap();
+
+    let drift = run_hew(&project, &["fmt", "--check"]);
+    let main = Path::new(".").join("main.hew");
+    assert_output(
+        &drift,
+        1,
+        "",
+        &format!("{}: needs formatting\n", main.display()),
+    );
+    assert!(run_hew(&nested, &["fmt"]).status.success());
+    assert_output(&run_hew(&project, &["fmt", "--check"]), 0, "", "");
+}
+
+#[test]
+fn fmt_without_a_path_outside_a_package_changes_nothing() {
+    let tmp = support::tempdir();
+    let loose = tmp.path().join("loose.hew");
+    fs::write(&loose, "fn main() { let value = 1; }\n").unwrap();
+
+    let output = run_hew(tmp.path(), &["fmt"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no hew.toml"));
+    assert_eq!(
+        fs::read_to_string(&loose).unwrap(),
+        "fn main() { let value = 1; }\n"
+    );
+}

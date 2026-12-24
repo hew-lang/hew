@@ -988,7 +988,7 @@ fn a_wasi_build_and_its_program_have_independent_deadlines() {
     );
     assert_eq!(
         support::command_timeout(support::hew_command().arg("run")),
-        hew_testutil::DEFAULT_EXEC_TIMEOUT
+        hew_testutil::DEFAULT_COMPILE_TIMEOUT + hew_testutil::DEFAULT_EXEC_TIMEOUT
     );
     assert_eq!(
         support::command_timeout(Command::new("guest").arg("build")),

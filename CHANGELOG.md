@@ -99,6 +99,13 @@
   plain data. They used to fail with an internal compiler error.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
+- A cluster whose nodes all use one seed converges up to the 64-node design
+  bound. It stopped at about 20 nodes, when the seed ran out of relayed
+  sessions, and printed nothing. A node whose connection table is full now
+  says so on standard error.
+- A node that restarts, or loses its seed for a while, gets back every peer's
+  published names and sees every connected peer as a member. Some names could
+  stay missing for as long as both nodes ran.
 - Renaming a method, field, type or enum in the editor no longer changes only
   some of its uses. A rename that would leave one behind is refused, with the
   file and line.

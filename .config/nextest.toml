@@ -79,6 +79,12 @@ threads-required = "num-test-threads"
 filter = "binary(diagnostic_determinism) and test(/^reports_are_identical_across_checks$/)"
 threads-required = "num-test-threads"
 
+[[profile.default.overrides]]
+# Twenty-four processes hold hundreds of encrypted sessions between them.
+# Reserve the pool: competing work would only stretch every handshake.
+filter = "binary(cluster_scale_e2e)"
+threads-required = "num-test-threads"
+
 [profile.ci]
 # CI profile: runs all tests and produces JUnit XML for GitHub Actions reporting.
 # `test_runner_e2e` used to be excluded here against "the ctest E2E suite";
@@ -246,6 +252,14 @@ slow-timeout = { period = "120s", terminate-after = 6 }
 # future hang rather than fix the flake.
 filter = "test(close_reaps_a_live_blocked_reader_without_hanging) | test(attach_reader_delivers_decrypted_data_and_reaps_on_close)"
 test-group = "real-timing"
+
+[[profile.ci.overrides]]
+# Twenty-four processes hold hundreds of encrypted sessions between them.
+# Reserve the pool: competing work would only stretch every handshake.
+filter = "binary(cluster_scale_e2e)"
+threads-required = "num-test-threads"
+# The four-minute compile and three two-minute view bounds fit inside this.
+slow-timeout = { period = "120s", terminate-after = 6 }
 
 [profile.ci.junit]
 path = "junit.xml"

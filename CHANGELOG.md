@@ -105,6 +105,8 @@ schema` also says what each command writes, contacts and runs.
   changes a `var` that code with a mistake in it still reassigns. It writes
   nothing when its fixes would leave a file that does not parse. `hew check`
   ends with the `hew fix` command when there are fixes to apply.
+- `HEW_REGISTRY` selects the registry for installs too. They failed with a
+  registry identity mismatch.
 - `hew.lock` holds no absolute paths, so `--locked` works in another checkout
   of packages that depend on each other by path. A copied project no longer
   builds against the dependencies of the original.
@@ -267,6 +269,10 @@ schema` also says what each command writes, contacts and runs.
 - `hew add NAME` without `--version` requires `^` and the newest version found,
   not `*`, and a path in the root `hew.toml` decides which package every
   dependency of that name uses.
+- `hew update` moves `hew.lock` to the newest versions that `hew.toml` admits,
+  for all packages or one, and no longer edits `hew.toml`. An install keeps
+  the locked versions that still fit. `hew pkg outdated` asks the registry and
+  shows the locked, compatible and latest version of each dependency.
 - `hew test` in a package leaves out the tests of packages nested in it that
   its workspace does not list.
 - A trait's methods are as visible as the trait. Another module can no longer

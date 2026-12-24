@@ -635,7 +635,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            frame.invalid_destroy,
         )?;
         self.builder.position_at_end(complete);
         Ok(())

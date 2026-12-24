@@ -533,55 +533,23 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         status: IntValue<'ctx>,
     ) -> CodegenResult<()> {
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let name = "__hew_record_release_fault";
-        let thunk = if let Some(thunk) = self.llvm.get_function(name) {
-            thunk
-        } else {
-            let thunk = self.llvm.add_function(
-                name,
-                self.ctx.void_type().fn_type(
-                    &[
-                        pointer.into(),
-                        pointer.into(),
-                        pointer.into(),
-                        self.ctx.i32_type().into(),
-                    ],
-                    false,
-                ),
-                Some(Linkage::Internal),
-            );
-            for attribute in ["noinline", "cold"] {
-                thunk.add_attribute(
-                    inkwell::attributes::AttributeLoc::Function,
-                    self.ctx.create_enum_attribute(
-                        inkwell::attributes::Attribute::get_named_enum_kind_id(attribute),
-                        0,
-                    ),
-                );
-            }
-            let builder = self.ctx.create_builder();
-            builder.position_at_end(self.ctx.append_basic_block(thunk, "entry"));
-            let values = ValueEmitter {
-                module: self.module,
-                target_data: self.target_data,
-                ctx: self.ctx,
-                llvm: self.llvm,
-                builder: &builder,
-                value: thunk,
-                fault_sink: None,
-                node_walk: None,
-            };
-            values.fold_release_fault(
-                thunk.get_nth_param(0).unwrap().into_pointer_value(),
-                thunk.get_nth_param(1).unwrap().into_pointer_value(),
-                thunk.get_nth_param(2).unwrap(),
-                thunk.get_nth_param(3).unwrap().into_int_value(),
-            )?;
-            builder
-                .build_return(None)
-                .llvm_ctx("finish the release fault fold")?;
-            thunk
-        };
+        let thunk = self.cold_helper(
+            "__hew_record_release_fault",
+            &[
+                pointer.into(),
+                pointer.into(),
+                pointer.into(),
+                self.ctx.i32_type().into(),
+            ],
+            |values| {
+                values.fold_release_fault(
+                    values.value.get_nth_param(0).unwrap().into_pointer_value(),
+                    values.value.get_nth_param(1).unwrap().into_pointer_value(),
+                    values.value.get_nth_param(2).unwrap(),
+                    values.value.get_nth_param(3).unwrap().into_int_value(),
+                )
+            },
+        )?;
         self.builder
             .build_call(
                 thunk,
@@ -595,6 +563,49 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             )
             .llvm_ctx("record the release fault")?;
         Ok(())
+    }
+
+    /// A module-wide function for a sequence many cold paths repeat, defined
+    /// by `body` at its first use.
+    pub(super) fn cold_helper(
+        &self,
+        name: &str,
+        parameters: &[inkwell::types::BasicMetadataTypeEnum<'ctx>],
+        body: impl FnOnce(&ValueEmitter<'_, 'ctx>) -> CodegenResult<()>,
+    ) -> CodegenResult<FunctionValue<'ctx>> {
+        if let Some(helper) = self.llvm.get_function(name) {
+            return Ok(helper);
+        }
+        let helper = self.llvm.add_function(
+            name,
+            self.ctx.void_type().fn_type(parameters, false),
+            Some(Linkage::Internal),
+        );
+        for attribute in ["noinline", "cold"] {
+            helper.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.ctx.create_enum_attribute(
+                    inkwell::attributes::Attribute::get_named_enum_kind_id(attribute),
+                    0,
+                ),
+            );
+        }
+        let builder = self.ctx.create_builder();
+        builder.position_at_end(self.ctx.append_basic_block(helper, "entry"));
+        body(&ValueEmitter {
+            module: self.module,
+            target_data: self.target_data,
+            ctx: self.ctx,
+            llvm: self.llvm,
+            builder: &builder,
+            value: helper,
+            fault_sink: None,
+            node_walk: None,
+        })?;
+        builder
+            .build_return(None)
+            .llvm_ctx("finish a cold helper")?;
+        Ok(helper)
     }
 
     pub(super) fn fold_release_fault(

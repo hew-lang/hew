@@ -447,6 +447,9 @@ fn trimmed_rust_archive(root: &Path) -> Vec<u8> {
             .current_dir(root)
             .args(args)
             .env("CARGO_TARGET_DIR", &target)
+            // Make's shell puts Git's `link.exe`, which is not a linker, first
+            // on PATH.
+            .env("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", "lld-link")
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("CARGO_BUILD_RUSTFLAGS")

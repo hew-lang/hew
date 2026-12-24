@@ -333,7 +333,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             "reply.quota.fault",
         )?;
         if let Some(site) = self.handler_return_site(handler) {
-            control::attach_fault_site(self.ctx, &self.llvm, builder, fault, site)?;
+            control::attach_fault_site(
+                self.ctx,
+                &self.llvm,
+                builder,
+                fault,
+                self.ctx.i32_type().const_int(u64::from(site), false),
+            )?;
         }
         builder
             .build_store(fault_slot, fault)
@@ -383,7 +389,6 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            invalid,
         )?;
         builder.position_at_end(invalid);
         builder
@@ -1883,7 +1888,6 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 &builder,
                 TurnWait::Named(HewTurnWait::Unnamed),
                 poll,
-                frame.invalid_destroy,
             )?;
             builder.position_at_end(done);
         } else {
@@ -2816,9 +2820,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let ready = self
             .ctx
             .append_basic_block(self.value, "spawn.managed.ready");
-        let invalid = self
-            .ctx
-            .append_basic_block(self.value, "spawn.managed.invalid");
         self.builder
             .build_unconditional_branch(poll)
             .llvm_ctx("prepare initial actor ownership")?;
@@ -2846,10 +2847,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            invalid,
         )?;
-        self.builder.position_at_end(invalid);
-        self.reject_invalid_task_state()?;
         self.builder.position_at_end(ready);
         for body in actor.init.iter().chain(&actor.start).copied() {
             let callable = callable(self.module, body)?;

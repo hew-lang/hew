@@ -37,7 +37,7 @@ pub(super) fn tag_callable(function: FunctionValue<'_>, callable: CallableId) {
 /// The callable a defined function realizes, when a Hew body tags it. A tag
 /// is only ever written by [`tag_callable`], so a malformed one is a codegen
 /// defect.
-fn tagged_callable(function: FunctionValue<'_>) -> Option<CallableId> {
+pub(super) fn tagged_callable(function: FunctionValue<'_>) -> Option<CallableId> {
     let attribute = function.get_string_attribute(AttributeLoc::Function, CALLABLE_ATTRIBUTE)?;
     let value = attribute.get_string_value().to_string_lossy();
     match value.parse() {
@@ -212,20 +212,47 @@ fn image_address<'ctx>(
     address.const_to_int(module.get_context().i64_type())
 }
 
-/// Emit `__hew_symtab` for the optimized callable layout. Each entry's start
-/// and end are PC-relative fixups to consecutive pre-instrumentation functions;
-/// a trailing marker bounds the last entry.
-pub(super) fn emit_symtab<'ctx>(
+/// One function's extent, from its own start to the next function's.
+pub(super) struct SymtabRow<'ctx> {
+    pub(super) start: IntValue<'ctx>,
+    pub(super) end: IntValue<'ctx>,
+    pub(super) callable: Option<CallableId>,
+}
+
+/// The extents of a captured layout. Its trailing marker bounds the last one.
+pub(super) fn layout_rows<'ctx>(
     module: &Module<'ctx>,
     physical: &PhysicalModule,
     defined: &[FunctionValue<'ctx>],
-) -> CodegenResult<Vec<hew_debug_abi::SymbolSlots>> {
+) -> Vec<SymtabRow<'ctx>> {
+    let local_aliases =
+        table_linkage(physical) == Linkage::Internal && is_elf(&physical.target.triple);
+    let addresses: Vec<_> = defined
+        .iter()
+        .map(|function| image_address(module, *function, local_aliases))
+        .collect();
+    defined
+        .iter()
+        .zip(addresses.windows(2))
+        .map(|(function, bounds)| SymtabRow {
+            start: bounds[0],
+            end: bounds[1],
+            callable: tagged_callable(*function),
+        })
+        .collect()
+}
+
+/// Emit `__hew_symtab`. Each row's bounds become PC-relative fixups.
+pub(super) fn emit_symtab<'ctx>(
+    module: &Module<'ctx>,
+    physical: &PhysicalModule,
+    rows: &[SymtabRow<'ctx>],
+) -> CodegenResult<()> {
     let ctx = module.get_context();
     let file_ids = table_file_ids(&physical.debug);
     let mut records = Vec::new();
-    // The end marker bounds the last entry and has none of its own.
-    for function in defined.iter().take(defined.len() - 1) {
-        let named = tagged_callable(*function).and_then(|callable| {
+    for row in rows {
+        let named = row.callable.and_then(|callable| {
             physical
                 .debug
                 .names
@@ -292,23 +319,16 @@ pub(super) fn emit_symtab<'ctx>(
             )
         })
         .collect();
-    let local_aliases =
-        table_linkage(physical) == Linkage::Internal && is_elf(&physical.target.triple);
-    let addresses: Vec<_> = defined
-        .iter()
-        .map(|f| image_address(module, *f, local_aliases))
-        .collect();
-    for (slot, pair) in slots.iter().zip(addresses.windows(2)) {
-        let (start, end) = (pair[0], pair[1]);
-        words[slot.start / 4] = start.const_sub(base).const_truncate(i32_type);
-        words[slot.end / 4] = end.const_sub(base).const_truncate(i32_type);
+    for (slot, row) in slots.iter().zip(rows) {
+        words[slot.start / 4] = row.start.const_sub(base).const_truncate(i32_type);
+        words[slot.end / 4] = row.end.const_sub(base).const_truncate(i32_type);
     }
     table.set_initializer(&i32_type.const_array(&words).as_basic_value_enum());
     table.set_constant(true);
     table.set_alignment(4);
     table.set_linkage(table_linkage(physical));
     retain(module, table);
-    Ok(slots)
+    Ok(())
 }
 
 /// gdb's `.debug_gdb_scripts` entry kind for an inline Python script.

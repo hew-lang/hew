@@ -78,14 +78,13 @@ mod loop_chunks;
 mod managed;
 mod materialize;
 mod module_emitter;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod parallel;
 mod runtime_abi;
 mod runtime_calls;
 mod symtab;
 mod text;
 mod timestamp;
 mod transports;
+mod units;
 mod value_emitter;
 
 use c_abi::{get_or_declare_external, get_or_declare_external_widened, CallArgs, Widen};
@@ -98,6 +97,7 @@ use value_emitter::*;
 
 pub use debug::DebugSource;
 pub use host::HostExport;
+pub use units::NativeUnits;
 
 use collection_callbacks::CollectionProbe;
 
@@ -287,8 +287,9 @@ pub fn physical_target_for_inventory(
 /// Choices for a program that owns its process entry.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ExecutableOptions {
-    /// Allow parallel emission of a large statically linked program.
-    pub allow_parallel_object: bool,
+    /// The caller links all of [`EmitArtefacts::native_objects`], so a large
+    /// program may be optimized and emitted as several objects in parallel.
+    pub link_units: bool,
     /// Explicit native carriers, or infer the set from verified endpoint values.
     pub node_support: Option<u8>,
 }
@@ -305,25 +306,6 @@ pub fn emit_physical_object(
     options: &PhysicalEmitOptions<'_>,
 ) -> Result<EmitArtefacts, CodegenError> {
     emit_executable_object(verified, options, ExecutableOptions::default())
-}
-
-/// Emit the native object of a statically linked executable. Large Linux
-/// x86-64 modules may emit their objects in parallel before the final link.
-///
-/// # Errors
-/// Returns target, LLVM or output errors from physical emission.
-pub fn emit_static_executable_object(
-    verified: &VerifiedPhysicalModule,
-    options: &PhysicalEmitOptions<'_>,
-) -> Result<EmitArtefacts, CodegenError> {
-    emit_executable_object(
-        verified,
-        options,
-        ExecutableOptions {
-            allow_parallel_object: true,
-            ..ExecutableOptions::default()
-        },
-    )
 }
 
 /// Emit a program object with its process-wide transport policy.
@@ -400,7 +382,7 @@ fn emit_physical_object_with_host(
     let object_path = options
         .out_dir
         .join(format!("{}.{suffix}", options.module_name));
-    emit_physical_to_paths(
+    let native_units = emit_physical_to_paths(
         verified,
         options.module_name,
         &triple,
@@ -418,6 +400,7 @@ fn emit_physical_object_with_host(
         return Ok(EmitArtefacts {
             ll_path,
             native_obj_path: Some(object_path),
+            native_units,
             ..EmitArtefacts::default()
         });
     }
@@ -465,6 +448,7 @@ pub fn validate_physical_codegen(
         None,
         ExecutableOptions::default(),
     )
+    .map(|_| ())
 }
 
 #[allow(
@@ -484,7 +468,7 @@ fn emit_physical_to_paths(
     build_info: Option<&str>,
     debug_script_dir: Option<&Path>,
     executable: ExecutableOptions,
-) -> CodegenResult<()> {
+) -> CodegenResult<Option<std::sync::Arc<NativeUnits>>> {
     let machine = crate::llvm::target_machine_for_triple_with_opt_level(triple, opt_level)?;
     if debug_source.is_some()
         && opt_level == OptLevel::O0
@@ -505,6 +489,7 @@ fn emit_physical_to_paths(
         }
     }
     let ctx = Context::create();
+    let started = std::time::Instant::now();
     let llvm_module = build_module_with_host(
         &ctx,
         verified.module(),
@@ -513,13 +498,40 @@ fn emit_physical_to_paths(
         host,
         debug_source,
     )?;
+    crate::llvm::measure("LLVM construction", started);
     if let Some(version) = build_info.filter(|_| !triple.starts_with("wasm32")) {
         build_info::emit_build_info(&llvm_module, version, triple);
     }
     if let (Some(dir), Some(_)) = (debug_script_dir, debug_source) {
         symtab::emit_gdb_script_section(&llvm_module, dir, triple);
     }
+    let has_entry =
+        verified.module().entry_callable.is_some() || !verified.module().test_entries.is_empty();
+    if let Some(path) = object_path.filter(|_| {
+        executable.link_units
+            && has_entry
+            && host.is_none()
+            && debug_source.is_none()
+            && ll_path.is_none()
+            && !address_sanitizer
+            && !triple.starts_with("wasm")
+    }) {
+        crate::llvm::drop_unreachable(&llvm_module, &machine)?;
+        let hook = transports::call_hook(&ctx, &llvm_module)?;
+        if let Some(division) = units::divide(&llvm_module, opt_level, hook.is_some()) {
+            drop(llvm_module);
+            drop(ctx);
+            return division
+                .emit(verified, triple, opt_level, executable.node_support, path)
+                .map(Some);
+        }
+        if let Some(call) = hook {
+            call.erase_from_basic_block();
+        }
+    }
+    let started = std::time::Instant::now();
     crate::llvm::run_module_pipeline(&llvm_module, &machine, opt_level)?;
+    crate::llvm::measure("LLVM optimization", started);
     if host.is_none() && !triple.starts_with("wasm") {
         transports::register(&ctx, &llvm_module, verified, executable.node_support)?;
     }
@@ -534,41 +546,23 @@ fn emit_physical_to_paths(
         crate::sanitizer::instrument_address_sanitizer(&llvm_module, &machine)
             .map_err(CodegenError::FailClosed)?;
     }
-    let symbol_slots = symbols
-        .as_deref()
-        .map(|symbols| symtab::emit_symtab(&llvm_module, verified.module(), symbols))
-        .transpose()?;
+    if let Some(symbols) = symbols {
+        let rows = symtab::layout_rows(&llvm_module, verified.module(), &symbols);
+        symtab::emit_symtab(&llvm_module, verified.module(), &rows)?;
+    }
     if let Some(path) = ll_path {
         llvm_module
             .print_to_file(path)
             .llvm_ctx_with(|| format!("write physical LLVM IR to {}", path.display()))?;
     }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    if executable.allow_parallel_object
-        && triple == "x86_64-unknown-linux-gnu"
-        && opt_level == OptLevel::O2
-        && host.is_none()
-        && debug_source.is_none()
-        && !address_sanitizer
-    {
-        if let (Some(path), Some(slots), Some(symbols)) =
-            (object_path, symbol_slots.as_deref(), symbols)
-        {
-            if let Some(emission) = parallel::Emission::prepare(&llvm_module, &symbols) {
-                drop(llvm_module);
-                drop(ctx);
-                return emission.emit_with_fallback(slots, &machine, triple, path);
-            }
-        }
-    }
-    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    let _ = symbol_slots;
     if let Some(path) = object_path {
+        let started = std::time::Instant::now();
         machine
             .write_to_file(&llvm_module, FileType::Object, path)
             .llvm_ctx_with(|| format!("write physical object to {}", path.display()))?;
+        crate::llvm::measure("LLVM object emission", started);
     }
-    Ok(())
+    Ok(None)
 }
 
 fn measure_layout(target: &TargetData, ty: BasicTypeEnum<'_>) -> (u64, u32) {
@@ -669,6 +663,9 @@ struct FunctionEmitter<'a, 'ctx> {
     stack_scopes: std::cell::RefCell<
         BTreeMap<hew_mir::physical::TaskScopeId, (PointerValue<'ctx>, PointerValue<'ctx>)>,
     >,
+    /// The one fault drain each task scope's fault exits share.
+    fault_drains:
+        std::cell::RefCell<BTreeMap<hew_mir::physical::TaskScopeId, tasks::FaultDrain<'ctx>>>,
     /// A loop chunk runs outside its coroutine frame but charges managed
     /// storage to the same invocation, which the caller passes in.
     chunk_invocation: Option<PointerValue<'ctx>>,

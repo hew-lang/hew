@@ -2789,8 +2789,10 @@ statements.
   to the merged module from outside imports, but peer files are not isolated
   from one another.
 - A test file `foo_test.hew` compiles with the directory module it sits in, or
-  else with `foo.hew` beside it. Importing that module by name as well is
-  allowed and adds nothing.
+  else with `foo.hew` beside it: it sees that module's `pub` items without an
+  import. Importing that module by name as well is allowed and adds nothing. An
+  import that renames it, or names its file, alone decides which names the test
+  binds.
 - `hew check`, the language server, `hew test`, `hew build` and migration all
   assign each file to the same module. Checking an entry or a peer checks the
   whole directory module, and checking a package's root module checks it as

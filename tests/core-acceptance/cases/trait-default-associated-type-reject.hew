@@ -1,0 +1,26 @@
+// A default body sees `Self.Item` as abstract: only what the trait declares.
+trait Source {
+    type Item;
+    fn get(self) -> Self.Item;
+    fn missing(self) -> i64 {
+        let _x: Self.Missing = 1;
+        1
+    }
+    fn assumed(self) -> Self.Item {
+        1
+    }
+}
+
+type One {
+}
+
+impl Source for One {
+    type Item = i64;
+    fn get(self) -> i64 {
+        1
+    }
+}
+
+fn main() {
+    println(One {}.assumed());
+}

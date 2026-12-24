@@ -55,10 +55,7 @@ pub struct Options {
 
 #[derive(Debug)]
 enum ConnectError {
-    #[cfg_attr(
-        not(unix),
-        expect(dead_code, reason = "built only by the unix profiler discovery")
-    )]
+    #[cfg(unix)]
     NoProfilerForPid(u32),
     #[cfg(unix)]
     MultipleProfilers(Vec<AmbiguousProfiler>),
@@ -68,10 +65,12 @@ enum ConnectError {
 impl PartialEq for ConnectError {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
+            #[cfg(unix)]
             (Self::NoProfilerForPid(lhs), Self::NoProfilerForPid(rhs)) => lhs == rhs,
             #[cfg(unix)]
             (Self::MultipleProfilers(lhs), Self::MultipleProfilers(rhs)) => lhs == rhs,
             (Self::ClientInit(lhs), Self::ClientInit(rhs)) => lhs.to_string() == rhs.to_string(),
+            #[cfg(unix)]
             _ => false,
         }
     }
@@ -90,6 +89,7 @@ struct AmbiguousProfiler {
 impl fmt::Display for ConnectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(unix)]
             Self::NoProfilerForPid(pid) => write!(
                 f,
                 "No profiler found for PID {pid} — \
@@ -267,6 +267,7 @@ enum Input {
     None,
     Ready,
     /// The terminal is gone.
+    #[cfg(unix)]
     Closed,
 }
 
@@ -319,6 +320,7 @@ fn run_app(cli: &Options, session: Session) -> Result<(), Box<dyn std::error::Er
         }
         match input_within(wait)? {
             Input::None => continue,
+            #[cfg(unix)]
             Input::Closed => return Ok(()),
             Input::Ready => {}
         }

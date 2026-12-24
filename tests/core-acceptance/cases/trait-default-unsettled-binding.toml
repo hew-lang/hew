@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-unsettled-binding"
+intent = "An impl whose associated type projects its own parameter, directly, inside a Vec or from an Iterator, keeps the trait defaults that do not use that type."
+source = "cases/trait-default-unsettled-binding.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "n7\n1\nn8\n2\n2\n"
+exit = 0

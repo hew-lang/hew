@@ -664,6 +664,64 @@ impl TypeFactContext {
             .collect()
     }
 
+    /// What a trait default's binders mean in the body one impl materializes:
+    /// the receiver, the trait's parameters, and the associated types both
+    /// project to. A binder whose meaning is not settled is `None`: an
+    /// associated type can project the impl's own parameter, as in
+    /// `type Item = W.Item`, and only a body that uses it needs it.
+    ///
+    /// # Errors
+    /// Refuses a body without checked binder metadata.
+    pub fn default_body_bindings(
+        &self,
+        body: crate::DefId,
+        trait_id: crate::DefId,
+        trait_params: &[crate::ParamHead],
+        receiver: &ResolvedTy,
+    ) -> Result<Vec<(crate::ParamHead, Option<ResolvedTy>)>, String> {
+        let implemented = self
+            .method_binders
+            .get(&body)
+            .and_then(|binders| binders.implemented_trait.as_ref())
+            .ok_or_else(|| {
+                format!(
+                    "trait default `{}` has no checked implementation",
+                    self.defs.path(body)
+                )
+            })?;
+        if implemented.args.len() != trait_params.len() {
+            return Err(format!(
+                "`{}` takes {} type argument(s), its implementation supplies {}",
+                self.defs.path(trait_id),
+                trait_params.len(),
+                implemented.args.len()
+            ));
+        }
+        let mut parameters = vec![crate::ParamHead::receiver(trait_id)];
+        let mut arguments = vec![receiver.clone()];
+        let mut bindings = Vec::new();
+        for (parameter, argument) in trait_params.iter().zip(&implemented.args) {
+            match ResolvedTy::from_ty(argument) {
+                Ok(argument) => {
+                    parameters.push(*parameter);
+                    arguments.push(argument);
+                }
+                Err(_) => bindings.push((*parameter, None)),
+            }
+        }
+        bindings.extend(
+            self.associated_types
+                .binders(&parameters)
+                .into_iter()
+                .map(|parameter| {
+                    let ty = ResolvedTy::param(parameter);
+                    let settled = self.instantiate_member(&ty, &parameters, &arguments);
+                    (parameter, settled.ok())
+                }),
+        );
+        Ok(bindings)
+    }
+
     pub(crate) fn impl_method_arguments(
         &self,
         method: crate::DefId,

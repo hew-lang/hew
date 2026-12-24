@@ -1,0 +1,205 @@
+// A generic match that keeps a payload takes it out of a value nothing reads
+// again, exactly as the same code over a concrete type does. A value that is
+// still in use keeps its payload.
+import std.observe;
+
+enum Slot<T> {
+    Full(T, T);
+    Half(T);
+    Empty;
+}
+
+type Shelf<T> {
+    slot: Slot<T>;
+    label: string;
+}
+
+impl<T> Shelf<T> {
+    fn first(self, other: T) -> T {
+        match self.slot {
+            .Full(a, _) => a,
+            .Half(a) => a,
+            .Empty => other,
+        }
+    }
+}
+
+enum Chain<T> {
+    Link(T, Vec<Chain<T>>);
+    End;
+}
+
+fn retains() -> i64 {
+    observe.read("collection.retains_total").expect("enable the hot tier")
+}
+
+fn take_generic<T>(consume slot: Slot<T>, other: T) -> T {
+    match slot {
+        .Full(a, _) => a,
+        .Half(a) => a,
+        .Empty => other,
+    }
+}
+
+fn take_concrete(consume slot: Slot<Vec<i64>>, other: Vec<i64>) -> Vec<i64> {
+    match slot {
+        .Full(a, _) => a,
+        .Half(a) => a,
+        .Empty => other,
+    }
+}
+
+// The first match reads a value the second still needs.
+fn take_twice<T>(consume slot: Slot<T>, other: T) -> (T, T) {
+    let one = match slot {
+        .Full(a, _) => a,
+        .Half(a) => a,
+        .Empty => other,
+    };
+    let two = match slot {
+        .Full(_, b) => b,
+        .Half(b) => b,
+        .Empty => other,
+    };
+    (one, two)
+}
+
+// A refused guard hands the payload back to the arms after it.
+fn guarded<T>(consume slot: Slot<T>, other: T, accept: fn(T) -> bool) -> T {
+    match slot {
+        .Full(a, _) if accept(a) => a,
+        .Full(_, b) => b,
+        .Half(a) if accept(a) => a,
+        _ => other,
+    }
+}
+
+fn nested<T>(consume slot: Option<Slot<T>>, other: T) -> T {
+    match slot {
+        .Some(.Full(_, b)) => b,
+        .Some(.Half(a)) => a,
+        _ => other,
+    }
+}
+
+fn whole<T>(consume slot: Slot<T>) -> Slot<T> {
+    match slot {
+        .Empty => .Empty,
+        kept => kept,
+    }
+}
+
+fn unwind<T>(consume chain: Chain<T>) -> Vec<T> {
+    var out: Vec<T> = Vec.new();
+    var current = chain;
+    while let .Link(value, rest) = current {
+        out.push(value);
+        var tail = rest;
+        current = tail.pop();
+    }
+    out
+}
+
+indirect enum List<T> {
+    Cons(T, List<T>);
+    Nil;
+}
+
+// The list outlives the match, so only the bound value may be copied.
+fn head<T>(consume list: List<T>, other: T) -> (T, List<T>) {
+    let first = match list {
+        .Cons(value, _) => value,
+        .Nil => other,
+    };
+    (first, list)
+}
+
+fn field<T>(consume shelf: Shelf<T>, other: T) -> T {
+    match shelf.slot {
+        .Full(a, _) => a,
+        .Half(a) => a,
+        .Empty => other,
+    }
+}
+
+fn leaves<T>(consume slot: Slot<T>, check: Result<i64, string>) -> T fails string {
+    match slot {
+        .Full(a, b) => {
+            if check? > 0 {
+                return b;
+            }
+            a
+        }
+        .Half(a) => a,
+        .Empty => return error "empty",
+    }
+}
+
+fn cost(before: i64) -> i64 {
+    retains() - before
+}
+
+fn text(values: Vec<i64>) -> string {
+    var out = "";
+    for value in values {
+        out = f"{out}{value};";
+    }
+    out
+}
+
+fn main() {
+    let spare = [9];
+    var start = retains();
+    var concrete = take_concrete(.Full([1, 2], [3]), spare);
+    let concrete_cost = cost(start);
+    start = retains();
+    var generic = take_generic(.Full([1, 2], [3]), spare);
+    let generic_cost = cost(start);
+    println(f"concrete {concrete_cost}, generic {generic_cost}");
+    concrete[0] = 7;
+    generic[0] = 8;
+    println(f"{text(concrete)} {text(generic)}");
+    let kept: Slot<Vec<i64>> = .Full([4], [5]);
+    let (one, two) = take_twice(kept, spare);
+    println(f"{text(one)} {text(two)}");
+    var copy = take_generic(kept, spare);
+    copy[0] = 40;
+    println(f"{text(copy)} {text(take_generic(kept, spare))}");
+    println(text(guarded(.Full([1], [2]), spare, |v| v[0] == 1)));
+    println(text(guarded(.Full([1], [2]), spare, |v| v[0] == 2)));
+    println(text(guarded(.Half([1]), spare, |v| v[0] == 2)));
+    println(text(nested(.Some(.Full([1], [2])), spare)));
+    println(text(nested(.Some(.Half([3])), spare)));
+    println(text(nested(.None, spare)));
+    match whole(.Half("held")) {
+        .Half(word) => println(word),
+        _ => println("lost"),
+    }
+    let shelf = Shelf { slot: .Half([6]), label: "shelf" };
+    var lent = shelf.first(spare);
+    lent[0] = 60;
+    println(f"{shelf.label} {text(lent)} {text(shelf.first(spare))}");
+    let chain: Chain<Vec<i64>> = .Link([1], [.Link([2], [.Link([3], [.End])])]);
+    for value in unwind(chain) {
+        println(text(value));
+    }
+    println(unwind(chain).len());
+    var list: List<Vec<i64>> = .Nil;
+    for i in 0..50 {
+        list = .Cons([i], list);
+    }
+    start = retains();
+    let (first, rest) = head(list, spare);
+    let head_cost = cost(start);
+    println(f"{text(first)} cost {head_cost}");
+    println(text(head(rest, spare).0));
+    let deep = Shelf { slot: .Full([1], [2]), label: "deep" };
+    println(text(field(deep, spare)));
+    let checks: Vec<Result<i64, string>> = [.Ok(1), .Ok(0), .Err("stopped")];
+    for check in checks {
+        match leaves(.Full([1], [2]), check) {
+            .Ok(value) => println(text(value)),
+            .Err(why) => println(why),
+        }
+    }
+}

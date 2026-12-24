@@ -62,7 +62,7 @@ impl Display for PathError {
 impl Error for PathError {}
 
 /// Methods available on a `GlobResult`.
-trait GlobResultMethods {
+pub trait GlobResultMethods {
     /// Return the number of matched paths.
     fn len(self) -> i64;
 

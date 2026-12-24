@@ -157,9 +157,13 @@ const ENVELOPE_STORAGE: std::alloc::Layout = std::alloc::Layout::new::<HewMsgEnv
 /// Released envelopes each thread keeps for reuse.
 const ENVELOPE_POOL_DEPTH: u32 = 128;
 
+/// Senders make envelopes and the receiving worker releases them.
+static ENVELOPE_DEPOT: crate::util::Depot = crate::util::Depot::new();
+
 std::thread_local! {
-    static ENVELOPE_POOL: crate::util::TlsPool =
-        const { crate::util::TlsPool::new(ENVELOPE_STORAGE, ENVELOPE_POOL_DEPTH) };
+    static ENVELOPE_POOL: crate::util::TlsPool = const {
+        crate::util::TlsPool::sharing(ENVELOPE_STORAGE, ENVELOPE_POOL_DEPTH, &ENVELOPE_DEPOT)
+    };
 }
 
 /// Storage for one envelope, or null when the allocator refuses.

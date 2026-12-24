@@ -1524,21 +1524,34 @@ pub fn resolve_version_from_entries_with_requirements(
     entries: &[IndexEntry],
     requirements: &[String],
 ) -> Result<Option<ResolvedEntry>, ResolveError> {
-    Ok(
-        best_matching_entry(entries, requirements)?.map(|(version, entry)| ResolvedEntry {
-            registry_name: entry
-                .registry_name
-                .clone()
-                .unwrap_or_else(|| entry.name.clone()),
-            version: version.to_string(),
-            checksum: entry.cksum.clone(),
-            dl: entry.dl.clone(),
-            sig: entry.sig.clone(),
-            key_fp: entry.key_fp.clone(),
-            registry_sig: entry.registry_sig.clone(),
-            published_at: entry.published_at.clone(),
-        }),
-    )
+    Ok(best_matching_entry(entries, requirements)?
+        .map(|(version, entry)| resolved_entry(version.to_string(), entry)))
+}
+
+/// The entry for exactly `version`, as a lock pins it: a yanked version stays
+/// available to the locks that already name it.
+#[must_use]
+pub fn entry_for_version(entries: &[IndexEntry], version: &str) -> Option<ResolvedEntry> {
+    entries
+        .iter()
+        .find(|entry| entry.vers == version)
+        .map(|entry| resolved_entry(version.to_string(), entry))
+}
+
+fn resolved_entry(version: String, entry: &IndexEntry) -> ResolvedEntry {
+    ResolvedEntry {
+        registry_name: entry
+            .registry_name
+            .clone()
+            .unwrap_or_else(|| entry.name.clone()),
+        version,
+        checksum: entry.cksum.clone(),
+        dl: entry.dl.clone(),
+        sig: entry.sig.clone(),
+        key_fp: entry.key_fp.clone(),
+        registry_sig: entry.registry_sig.clone(),
+        published_at: entry.published_at.clone(),
+    }
 }
 
 /// Resolve every dependency in `manifest` to exact installed versions,

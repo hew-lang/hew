@@ -13,6 +13,10 @@
 //! process-wide runtime allocation in either window without masking a
 //! sustained +1 allocation per ask (+512 blocks on every sample).
 //!
+//! The `main_*` cases ask from `main`, whose thread is never the worker's, so
+//! each record one side makes and the other releases crosses threads, and the
+//! reply is usually not ready when `main` first looks for it.
+//!
 //! The decorated case binds once outside the sample so each scalar ask
 //! measures the cost of carrying the snapshot through delivery.
 //!
@@ -205,6 +209,33 @@ fn main() {
     for shape in ["calibrate", "scalar", "unit", "record", "text", "decorated"] {
         sample(driver, counter, shape);
     }
+    // One warm-up batch, then the paired samples. `main` asks in its own body.
+    for round in 0..6 {
+        var counts: Vec<u64> = Vec.new();
+        for count in [64, 576] {
+            let start = unsafe { hew_memory_alloc_count() };
+            for _ in 0..count {
+                let _ = counter.increment().expect("scalar");
+            }
+            let scalar = unsafe { hew_memory_alloc_count() };
+            for _ in 0..count {
+                let _ = counter.quad().expect("record");
+            }
+            let record = unsafe { hew_memory_alloc_count() };
+            for _ in 0..count {
+                let _ = counter.name().expect("text");
+            }
+            let text = unsafe { hew_memory_alloc_count() };
+            counts.push(scalar - start);
+            counts.push(record - scalar);
+            counts.push(text - record);
+        }
+        if round > 0 {
+            println(f"SAMPLE main_scalar {counts[0]} {counts[3]}");
+            println(f"SAMPLE main_record {counts[1]} {counts[4]}");
+            println(f"SAMPLE main_text {counts[2]} {counts[5]}");
+        }
+    }
 }
 "#;
 
@@ -288,7 +319,16 @@ fn local_asks_stay_within_two_allocations() {
          against {scalar} scalar allocations over {DELTA_REQUESTS} asks"
     );
     let budget = MAX_ALLOCATIONS_PER_REQUEST * DELTA_REQUESTS;
-    for shape in ["scalar", "unit", "record", "text", "decorated"] {
+    for shape in [
+        "scalar",
+        "unit",
+        "record",
+        "text",
+        "decorated",
+        "main_scalar",
+        "main_record",
+        "main_text",
+    ] {
         let delta = deltas
             .get(shape)
             .copied()

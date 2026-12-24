@@ -4,12 +4,19 @@
 //! command line, the same way the grouped `--help` listing is, so an agent
 //! reads exactly the commands, flags and values the parser accepts.
 
+mod context;
+mod effects;
+mod init;
+mod mcp;
+
 use std::fmt::Write as _;
 
 use clap::{Arg, ArgAction, Args as _, Command};
 use serde_json::{json, Value};
 
 use crate::args::{AgentCommand, AgentSubcommand};
+
+pub(crate) use init::InitArgs;
 
 /// Version of the JSON document `hew agent schema` prints. Bump it, with a
 /// BREAKING.md entry, when a field changes meaning or disappears.
@@ -23,27 +30,43 @@ agent dialect.
 
 ## Work loop
 
-1. `hew check --format json` type-checks and prints a JSON array of
+1. `hew agent context` describes the project as JSON: packages, entry
+   points, dependencies and source files.
+2. `hew check --format json` type-checks and prints a JSON array of
    diagnostics, each with a stable `code`, `file`, `span`, `message`,
    `notes` and machine-checked `fixes`.
-2. `hew explain <CODE>` prints the reference page for any `error[E_...]`
-   code: cause, a failing example and the fix. `hew explain` alone lists
-   every code; both take `--format json`.
-3. `hew fix` applies the machine-checked fixes; add `--dry-run` to preview
+3. `hew explain <NAME>` explains an `error[E_...]` code, a lint, a keyword or
+   a standard library name such as `Vec.push` or `std.encoding.json`.
+   `hew explain --search TEXT` finds one.
+4. `hew query def|refs|hover|calls FILE:LINE:COLUMN` answers what an editor
+   would; `hew query symbols` lists declarations with their positions.
+5. `hew fix` applies the machine-checked fixes; add `--dry-run` to preview
    them.
-4. `hew test --format json` runs tests; `hew fmt --check` exits 1 when a file
+6. `hew test --format json` runs tests; `hew fmt --check` exits 1 when a file
    is unformatted.
-5. `hew build` writes a native binary; `hew run FILE -- ARGS` builds and runs.
+7. `hew build` writes a native binary; `hew run FILE -- ARGS` builds and runs.
+   Both install missing dependencies first; `--locked` refuses to change
+   `hew.lock`, and `--offline` refuses to use the network.
 
 ## Conventions
 
 - `--format json` gives JSON on every command that prints text or JSON;
   `export HEW_FORMAT=json` sets it once for a whole session.
 - Results go to stdout; progress and logs go to stderr.
-- Exit status is 0 on success and non-zero on failure; usage errors exit 2.
+- A command that fails without diagnostics prints one `hew.error/1` object
+  with a stable `code`, a `message`, `help` and the `exit_code`.
+- Exit status: 0 success; 1 the program, tests or package are at fault; 2 the
+  command line is; 3 a compiler limitation; 4 a compiler bug; 5 the machine,
+  network or credentials (`hew doctor` finds out which). `hew run` passes on
+  the program's own status.
+- `hew -C DIR <command>` runs in another directory. `-p NAME` picks one member
+  of a workspace and `--workspace` picks all of them.
 - Commands never need a terminal: pass every input as a flag or argument.
 - `hew <command> --help` gives the long help for one command;
-  `hew agent schema` gives this whole tree as JSON.
+  `hew agent schema` gives this whole tree as JSON, with what each command
+  writes, contacts and runs.
+- `hew agent mcp` serves these commands as Model Context Protocol tools, and
+  `hew agent init` adds a short Hew section to the project's AGENTS.md.
 - The language guide, the specification and every error page are at
   https://hew.sh/llms.txt and https://docs.hew.sh/err/.
 ";
@@ -55,11 +78,31 @@ pub(crate) fn cmd_agent(args: &AgentCommand) {
         Some(AgentSubcommand::Schema(schema_args)) => match schema(&root, &schema_args.command) {
             Ok(document) => println!("{document}"),
             Err(error) => {
-                eprintln!("hew agent schema: {error}");
-                std::process::exit(2);
+                crate::failure::exit(crate::failure::Kind::Usage, error);
             }
         },
+        Some(AgentSubcommand::Context) => finish(context::cmd_context()),
+        Some(AgentSubcommand::Mcp) => mcp::cmd_mcp(&root),
+        Some(AgentSubcommand::Init(init_args)) => finish(init::cmd_init(init_args)),
     }
+}
+
+fn finish(result: Result<(), crate::failure::Failure>) {
+    if let Err(failure) = result {
+        crate::failure::exit_with(&failure);
+    }
+}
+
+/// What every exit status means, for `hew agent schema`.
+fn exit_codes() -> Value {
+    json!({
+        "0": "success",
+        "1": "the program, tests or package are at fault",
+        "2": "the command line is at fault",
+        "3": "the compiler does not support this yet",
+        "4": "a bug in the compiler",
+        "5": "the machine, network or credentials are at fault",
+    })
 }
 
 /// A set of flags several commands share, listed once in the guide and
@@ -217,6 +260,7 @@ fn schema(root: &Command, selector: &[String]) -> Result<Value, String> {
     if let Value::Object(fields) = &mut node {
         fields.insert("schema".into(), json!(SCHEMA_ID));
         fields.insert("version".into(), json!(root.get_version()));
+        fields.insert("exit_codes".into(), exit_codes());
     }
     Ok(node)
 }
@@ -241,6 +285,9 @@ fn command_json(command: &Command, path: &[String], groups: &[(&str, Vec<&Comman
     if let Value::Object(fields) = &mut node {
         if let Some(group) = group {
             fields.insert("group".into(), json!(group));
+        }
+        if let Some(effects) = effects::of(&path[1..]) {
+            fields.insert("effects".into(), json!(effects));
         }
         if let Some(long) = command.get_long_about() {
             fields.insert("long_about".into(), json!(long.to_string()));
@@ -391,6 +438,26 @@ mod tests {
             silent.is_empty(),
             "commands without a description: {silent:?}"
         );
+    }
+
+    #[test]
+    fn every_command_states_its_effects() {
+        let root = crate::help::hew_command();
+        let mut commands = Vec::new();
+        every_command(&root, &mut vec!["hew".into()], &mut commands);
+        let mut expected: Vec<String> = commands
+            .iter()
+            .map(|path| path.trim_start_matches("hew ").to_string())
+            // A command that only holds others does nothing itself.
+            .filter(|path| {
+                let command = path.split(' ').fold(&root, |command, name| {
+                    command.find_subcommand(name).expect("listed")
+                });
+                !command.is_subcommand_required_set()
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(effects::paths().collect::<Vec<_>>(), expected);
     }
 
     #[test]

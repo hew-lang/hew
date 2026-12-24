@@ -1347,7 +1347,7 @@ fn timeout_exit_code_is_non_zero() {
 }
 
 #[test]
-fn missing_path_exits_non_zero() {
+fn missing_path_is_a_usage_error() {
     let dir = support::tempdir();
     let output = Command::new(hew_binary())
         .arg("test")
@@ -1356,23 +1356,9 @@ fn missing_path_exits_non_zero() {
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("path not found"));
-}
-
-#[test]
-fn test_nonexistent_path_still_exits_one() {
-    let output = Command::new(hew_binary())
-        .arg("test")
-        .arg("/no/such/path")
-        .arg("--color=never")
-        .output()
-        .unwrap();
-
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("path not found"), "stderr: {stderr}");
 }
 
 #[test]

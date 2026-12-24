@@ -30,14 +30,14 @@ already-built program needs neither.
 
 Common signs:
 
-- `Error: no C compiler found (tried clang, cc). Hew links native programs
+- `error[E_TOOLCHAIN]: no C compiler found (tried clang, cc). Hew links native programs
 with the system C compiler driver; install one with ...`
 - `hint: the C compiler driver ran, but the C library's development files are
 missing; ...` (the linker reported `cannot find crt1.o`, `crti.o` or `-lc`)
-- `Error: clang not found. Linking for target <triple> from this host needs
+- `error[E_TOOLCHAIN]: clang not found. Linking for target <triple> from this host needs
 clang; ...` (cross-target builds)
-- `Error: clang.exe not found on PATH.` (Windows)
-- `Error: cannot find libhew.a. Build with: make stdlib`
+- `error[E_TOOLCHAIN]: clang.exe not found on PATH.` (Windows)
+- `error[E_TOOLCHAIN]: cannot find libhew.a. Build with: make stdlib`
 - raw linker output after `hew build <file.hew>`
 - `hew check <file.hew>` succeeds, but `hew build ...` fails
 
@@ -61,7 +61,7 @@ What to check:
 
 ### Building Hew from source
 
-- `Error: cannot find libhew.a. Build with: make stdlib` only happens on a
+- `error[E_TOOLCHAIN]: cannot find libhew.a. Build with: make stdlib` only happens on a
   **source checkout**: `cargo build -p hew-cli --bin hew` builds the driver
   alone, but `hew run` and `hew build` also need the combined runtime +
   stdlib staticlib (`libhew_native.a` on Unix, `hew_native.lib` on Windows) in

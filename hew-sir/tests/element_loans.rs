@@ -236,7 +236,7 @@ fn a_loop_keeps_the_cursor_when_the_body_may_replace_actor_state() {
 
 #[test]
 fn many_reads_are_lent_around_many_that_are_refused() {
-    let reads: String = (0..30)
+    let reads = (0..30)
         .map(|n| {
             format!(
                 "t += rows[k].name.len();
@@ -245,7 +245,8 @@ fn many_reads_are_lent_around_many_that_are_refused() {
                 t += kept{n}.len();\n"
             )
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .concat();
     let source = format!(
         "{ROW}
         fn many(k: i64) -> i64 {{

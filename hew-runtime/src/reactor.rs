@@ -30,7 +30,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::async_io::{HewAsyncIo, IoFailure};
 use crate::io_time::{Event, Poller, HEW_IO_ERROR, HEW_IO_HUP, HEW_IO_READ, HEW_IO_WRITE};
@@ -154,7 +154,8 @@ fn fd_ready_within(fd: std::os::fd::RawFd, direction: Direction, timeout_ms: c_i
         },
         revents: 0,
     };
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(0).unsigned_abs().into());
+    let deadline =
+        std::time::Instant::now() + Duration::from_millis(timeout_ms.max(0).unsigned_abs().into());
     let mut left = timeout_ms;
     loop {
         // SAFETY: one live descriptor in a local array.
@@ -165,7 +166,7 @@ fn fd_ready_within(fd: std::os::fd::RawFd, direction: Direction, timeout_ms: c_i
             return ready > 0;
         }
         // Signals that keep arriving must not extend the wait.
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         left = c_int::try_from(remaining.as_millis()).unwrap_or(c_int::MAX);
     }
 }

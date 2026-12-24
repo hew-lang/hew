@@ -8286,14 +8286,12 @@ class ExecutorV1 {
   /// this deadline and is still unwinding to it.
   private deadlineIsOpen(act: Activation, deadline: Fault): boolean {
     if (this.scopeDeadline(act, deadline)) return true;
-    for (
-      let maker = act.context.copiedFor;
-      maker;
-      maker = maker.context.copiedFor
-    ) {
-      if (maker.context.pendingCancellation === deadline) return true;
-    }
-    return false;
+    const maker = act.context.copiedFor;
+    return (
+      maker !== undefined &&
+      (maker.context.pendingCancellation === deadline ||
+        this.deadlineIsOpen(maker, deadline))
+    );
   }
 
   private scopeDeadline(act: Activation, expected?: Fault): Fault | undefined {
@@ -8306,8 +8304,7 @@ class ExecutorV1 {
         if (group.deadline && (!expected || group.deadline === expected))
           return group.deadline;
     }
-    const maker = act.context.copiedFor;
-    return maker && this.scopeDeadline(maker, expected);
+    return undefined;
   }
 
   private requestDeadline(act: Activation): number | undefined {

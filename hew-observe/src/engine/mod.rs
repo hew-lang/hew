@@ -4,6 +4,7 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+pub mod demo;
 #[cfg(all(unix, feature = "client"))]
 pub mod discovery;
 pub mod events;

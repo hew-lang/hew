@@ -110,6 +110,12 @@ impl Durations {
             .map(|(up_to, _)| (*up_to).min(self.max_ns))
     }
 
+    /// Each bucket's longest duration in nanoseconds and its count, shortest
+    /// first.
+    pub fn buckets(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.buckets.iter().map(|(&up_to, &count)| (up_to, count))
+    }
+
     /// Counts by power of two from the shortest to the longest in use.
     #[must_use]
     pub fn shape(&self) -> Vec<u64> {

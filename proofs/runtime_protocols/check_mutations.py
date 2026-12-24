@@ -1734,6 +1734,14 @@ MUTATIONS = [
         "vector_shared_set",
     ),
     (
+        "vector_private_detach",
+        "vector",
+        "vec.rs",
+        "if v.is_null() || hew_vec_is_unique(v) {",
+        "if v.is_null() {",
+        "vector_i32_ops",
+    ),
+    (
         "vector_width_push_move",
         "vector_width",
         "vec/managed.rs",

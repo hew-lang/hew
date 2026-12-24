@@ -31,6 +31,18 @@ kani::stub_set!(
     stub(crate::vec::abort_vector, unexpected_abort),
     stub(std::process::abort, unexpected_process_abort),
 );
+// These histories start with one private backing and never clone it.
+// Any detach is a proof failure, including one inside a nested operation.
+unsafe fn unexpected_copy(_: *const HewVec, _: usize, _: usize) -> Result<*mut HewVec, i32> {
+    assert!(false, "vector: detached a private backing");
+    kani::assume(false);
+    loop {}
+}
+kani::stub_set!(
+    private_checks,
+    use_stub_set(normal_checks),
+    stub(crate::vec::copy_vector, unexpected_copy),
+);
 
 struct HeaderSlot(std::cell::UnsafeCell<HewVec>);
 unsafe impl Sync for HeaderSlot {}
@@ -255,7 +267,7 @@ macro_rules! scalar_operations {
     ($proof:ident,$ty:ty) => {
         #[kani::proof]
         #[kani::unwind(6)]
-        #[kani::use_stub_set(normal_checks)]
+        #[kani::use_stub_set(private_checks)]
         fn $proof() {
             let first = <$ty as Scalar>::arbitrary();
             let second = <$ty as Scalar>::arbitrary();
@@ -391,9 +403,67 @@ fn vector_capacity_covers_request_without_wrapping() {
     );
 }
 
+// `cow_checks` stubs `buf_try_alloc`/`buf_free` with disjoint typed statics.
+// Prove the underlying sized-block contract separately against the real
+// allocator and deallocator: two `HewVec`-sized blocks are non-null, distinct,
+// aligned to at least `align_of::<HewVec>()`, and a byte written to one
+// survives freeing the other in either order.
+#[kani::proof]
+#[kani::use_stub_set(normal_checks)]
+fn vector_sized_headers_are_distinct_and_independently_releasable() {
+    const SIZE: usize = size_of::<HewVec>();
+    const {
+        assert!(align_of::<HewVec>() <= hew_cabi::mem::BUF_ALIGN);
+    }
+    let a = hew_cabi::mem::buf_try_alloc(SIZE);
+    let b = hew_cabi::mem::buf_try_alloc(SIZE);
+    assert!(
+        !a.is_null() && !b.is_null() && a != b,
+        "vector: sized-block allocator returned null or aliasing headers"
+    );
+    assert!(
+        a.cast::<HewVec>().is_aligned() && b.cast::<HewVec>().is_aligned(),
+        "vector: sized-block header under-aligned for HewVec"
+    );
+    let offset_a = kani::any::<usize>() % SIZE;
+    let offset_b = kani::any::<usize>() % SIZE;
+    let x: u8 = kani::any();
+    let y: u8 = kani::any();
+    let free_a_first: bool = kani::any();
+    unsafe {
+        a.cast::<u8>().add(offset_a).write(x);
+        b.cast::<u8>().add(offset_b).write(y);
+        assert_eq!(
+            a.cast::<u8>().add(offset_a).read(),
+            x,
+            "vector: second header overlapped first"
+        );
+        assert_eq!(
+            b.cast::<u8>().add(offset_b).read(),
+            y,
+            "vector: first header overlapped second"
+        );
+        let (first, last, last_offset, expected) = if free_a_first {
+            (a, b, offset_b, y)
+        } else {
+            (b, a, offset_a, x)
+        };
+        hew_cabi::mem::buf_free(first);
+        assert_eq!(
+            last.cast::<u8>().add(last_offset).read(),
+            expected,
+            "vector: freeing one header corrupted the other"
+        );
+        hew_cabi::mem::buf_free(last);
+    }
+    kani::cover!(free_a_first, "vector cover: freed first header first");
+    kani::cover!(!free_a_first, "vector cover: freed second header first");
+}
+
 #[kani::proof]
 #[kani::unwind(6)]
 #[kani::use_stub_set(cow_checks)]
+#[kani::stub(crate::vec::copy_vector, unexpected_copy)]
 fn vector_header_starts_with_every_field_set() {
     unsafe {
         let vector = hew_vec_new_with_elem_layout(&plain_layout());
@@ -481,7 +551,7 @@ fn vector_buffer_layout_checks_full_width_extents() {
     kani::cover!(valid, "vector cover: representable buffer");
 }
 
-fn check_cow_mutation(op: u8) {
+fn check_cow_mutation(op: u8) -> bool {
     let values: [i32; 4] = kani::any();
     let value: i32 = kani::any();
     let i: usize = kani::any();
@@ -531,12 +601,14 @@ fn check_cow_mutation(op: u8) {
                 len = i;
             }
         }
+        let detached = source != target;
         same(&mut *source, &values);
         same(&mut *target, &expected[..len]);
         hew_vec_free_owned(source);
         same(&mut *target, &expected[..len]);
         hew_vec_free_owned(target);
         assert_no_leaked_headers();
+        detached
     }
 }
 
@@ -544,47 +616,51 @@ fn check_cow_mutation(op: u8) {
 #[kani::unwind(7)]
 #[kani::use_stub_set(cow_checks)]
 fn vector_cow_mutations_push_preserves_sequences() {
-    check_cow_mutation(0);
-    kani::cover!(true, "vector cover: shared growth");
+    let detached = check_cow_mutation(0);
+    kani::cover!(detached, "vector cover: shared growth");
 }
 
 #[kani::proof]
 #[kani::unwind(7)]
 #[kani::use_stub_set(cow_checks)]
 fn vector_cow_mutations_set_preserves_sequences() {
-    check_cow_mutation(1);
+    let detached = check_cow_mutation(1);
+    kani::cover!(detached, "vector cover: shared set");
 }
 
 #[kani::proof]
 #[kani::unwind(7)]
 #[kani::use_stub_set(cow_checks)]
 fn vector_cow_mutations_pop_preserves_sequences() {
-    check_cow_mutation(2);
+    let detached = check_cow_mutation(2);
+    kani::cover!(detached, "vector cover: shared pop");
 }
 
 #[kani::proof]
 #[kani::unwind(7)]
 #[kani::use_stub_set(cow_checks)]
 fn vector_cow_mutations_remove_preserves_sequences() {
-    check_cow_mutation(3);
+    let detached = check_cow_mutation(3);
+    kani::cover!(detached, "vector cover: shared remove");
 }
 
 #[kani::proof]
 #[kani::unwind(7)]
 #[kani::use_stub_set(cow_checks)]
 fn vector_cow_mutations_swap_preserves_sequences() {
-    check_cow_mutation(4);
+    let detached = check_cow_mutation(4);
+    kani::cover!(detached, "vector cover: shared swap");
 }
 
 #[kani::proof]
 #[kani::unwind(7)]
 #[kani::use_stub_set(cow_checks)]
 fn vector_cow_mutations_truncate_preserves_sequences() {
-    check_cow_mutation(5);
-    kani::cover!(true, "vector cover: shared truncate");
+    let detached = check_cow_mutation(5);
+    kani::cover!(detached, "vector cover: shared truncate");
 }
 
-fn check_interior_push(shared: bool) {
+fn check_interior_push(shared: bool) -> bool {
     let values: [i32; 4] = kani::any();
     let i: usize = kani::any();
     kani::assume(i < 4);
@@ -598,6 +674,7 @@ fn check_interior_push(shared: bool) {
         };
         let source = hew_vec_get_owned(vector, i as i64);
         hew_vec_push_owned(&mut vector, source);
+        let grew = (*vector).len == 5 && (*vector).cap >= 5 && (!shared || vector != alias);
         let expected = [values[0], values[1], values[2], values[3], values[i]];
         same(&mut *vector, &expected);
         if shared {
@@ -606,10 +683,11 @@ fn check_interior_push(shared: bool) {
         }
         hew_vec_free_owned(vector);
         assert_no_leaked_headers();
+        grew
     }
 }
 
-fn check_interior_set(shared: bool) {
+fn check_interior_set(shared: bool) -> bool {
     let values: [i32; 4] = kani::any();
     let i: usize = kani::any();
     let j: usize = kani::any();
@@ -617,6 +695,7 @@ fn check_interior_set(shared: bool) {
     unsafe {
         let mut vector = hew_vec_new_with_elem_layout(&plain_layout());
         seed(&mut *vector, &values);
+        let before = vector;
         let alias = if shared {
             hew_vec_clone_owned(vector)
         } else {
@@ -624,6 +703,7 @@ fn check_interior_set(shared: bool) {
         };
         let source = hew_vec_get_owned(vector, i as i64);
         hew_vec_set_owned(&mut vector, j as i64, source);
+        let detached = vector != before;
         let mut expected = values;
         expected[j] = values[i];
         same(&mut *vector, &expected);
@@ -633,53 +713,62 @@ fn check_interior_set(shared: bool) {
         }
         hew_vec_free_owned(vector);
         assert_no_leaked_headers();
+        detached
     }
 }
 
 #[kani::proof]
 #[kani::unwind(7)]
 #[kani::use_stub_set(cow_checks)]
+#[kani::stub(crate::vec::copy_vector, unexpected_copy)]
 fn vector_interior_inputs_push_survives_unique_reallocation() {
-    check_interior_push(false);
-    kani::cover!(true, "vector cover: relocated interior source");
+    let grew = check_interior_push(false);
+    kani::cover!(grew, "vector cover: relocated interior source");
 }
 
 #[kani::proof]
 #[kani::unwind(7)]
 #[kani::use_stub_set(cow_checks)]
 fn vector_interior_inputs_push_survives_shared_detach() {
-    check_interior_push(true);
-    kani::cover!(true, "vector cover: shared interior source");
+    let grew = check_interior_push(true);
+    kani::cover!(grew, "vector cover: shared interior source");
 }
 
 #[kani::proof]
 #[kani::unwind(7)]
 #[kani::use_stub_set(cow_checks)]
+#[kani::stub(crate::vec::copy_vector, unexpected_copy)]
 fn vector_interior_inputs_set_survives_unique_overwrite() {
-    check_interior_set(false);
+    assert!(
+        !check_interior_set(false),
+        "vector: unique interior set detached"
+    );
 }
 
 #[kani::proof]
 #[kani::unwind(7)]
 #[kani::use_stub_set(cow_checks)]
 fn vector_interior_inputs_set_survives_shared_detach() {
-    check_interior_set(true);
+    let detached = check_interior_set(true);
+    kani::cover!(detached, "vector cover: shared interior set");
 }
 
 /// The second write lands in spare capacity, including the pushed slot.
 #[kani::proof]
 #[kani::unwind(7)]
 #[kani::use_stub_set(cow_checks)]
+#[kani::stub(crate::vec::copy_vector, unexpected_copy)]
 fn vector_interior_inputs_set_survives_after_growth() {
     let values: [i32; 4] = kani::any();
     let i: usize = kani::any();
     let j: usize = kani::any();
     kani::assume(i < 4 && j < 5);
-    unsafe {
+    let grew = unsafe {
         let mut vector = hew_vec_new_with_elem_layout(&plain_layout());
         seed(&mut *vector, &values);
         let source = hew_vec_get_owned(vector, i as i64);
         hew_vec_push_owned(&mut vector, source);
+        let grew = (*vector).len == 5 && (*vector).cap >= 5;
         let mut expected = [values[0], values[1], values[2], values[3], values[i]];
         let source = hew_vec_get_owned(vector, i as i64);
         hew_vec_set_owned(&mut vector, j as i64, source);
@@ -687,11 +776,13 @@ fn vector_interior_inputs_set_survives_after_growth() {
         same(&mut *vector, &expected);
         hew_vec_free_owned(vector);
         assert_no_leaked_headers();
-    }
-    kani::cover!(j == 4, "vector cover: overwrote the pushed element");
+        grew
+    };
+    kani::cover!(grew, "vector cover: grew before interior set");
+    kani::cover!(grew && j == 4, "vector cover: overwrote the pushed element");
 }
 
-fn check_append(same_header: bool, shared: bool) {
+fn check_append(same_header: bool, shared: bool) -> bool {
     let a: [i32; 3] = kani::any();
     let b: [i32; 3] = kani::any();
     unsafe {
@@ -708,6 +799,7 @@ fn check_append(same_header: bool, shared: bool) {
         };
         let tail = if same_header || shared { a } else { b };
         try_append(&mut dst, src).unwrap();
+        let grew = (*dst).len == 6 && (*dst).cap >= 6 && (!shared || dst != src);
         same(&mut *dst, &[a[0], a[1], a[2], tail[0], tail[1], tail[2]]);
         if !same_header {
             same(&mut *src, &tail);
@@ -715,35 +807,39 @@ fn check_append(same_header: bool, shared: bool) {
         }
         hew_vec_free_owned(dst);
         assert_no_leaked_headers();
+        grew
     }
 }
 
 #[kani::proof]
 #[kani::unwind(8)]
 #[kani::use_stub_set(cow_checks)]
+#[kani::stub(crate::vec::copy_vector, unexpected_copy)]
 fn vector_append_preserves_self_source() {
-    check_append(true, false);
-    kani::cover!(true, "vector cover: self append");
+    let grew = check_append(true, false);
+    kani::cover!(grew, "vector cover: self append");
 }
 
 #[kani::proof]
 #[kani::unwind(8)]
 #[kani::use_stub_set(cow_checks)]
 fn vector_append_preserves_shared_source() {
-    check_append(false, true);
-    kani::cover!(true, "vector cover: append shared backing");
+    let grew = check_append(false, true);
+    kani::cover!(grew, "vector cover: append shared backing");
 }
 
 #[kani::proof]
 #[kani::unwind(8)]
 #[kani::use_stub_set(cow_checks)]
+#[kani::stub(crate::vec::copy_vector, unexpected_copy)]
 fn vector_append_preserves_distinct_source() {
-    check_append(false, false);
+    let grew = check_append(false, false);
+    kani::cover!(grew, "vector cover: append distinct backing");
 }
 
 #[kani::proof]
 #[kani::unwind(5)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::use_stub_set(private_checks)]
 fn vector_get_clone_rejects_all_invalid_signed_indices() {
     let values: [i32; 3] = kani::any();
     let index: i64 = kani::any();
@@ -843,7 +939,7 @@ fn element_layout() -> HewValueLayout {
 // one-element vector, only exactly zero removes its owner.
 #[kani::proof]
 #[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::use_stub_set(private_checks)]
 fn vector_truncate_to_zero_releases_the_owner() {
     let mut counts = Counts::default();
     unsafe {
@@ -871,7 +967,7 @@ fn vector_truncate_to_zero_releases_the_owner() {
 
 #[kani::proof]
 #[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::use_stub_set(private_checks)]
 fn vector_truncate_to_any_other_length_changes_nothing() {
     let new_len: i64 = kani::any();
     let scalar: u64 = kani::any();
@@ -924,7 +1020,7 @@ fn vector_truncate_to_any_other_length_changes_nothing() {
 
 #[kani::proof]
 #[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::use_stub_set(private_checks)]
 fn vector_failed_owned_reads_preserve_outputs_and_owners() {
     let index: i64 = kani::any();
     let operation: u8 = kani::any();
@@ -1007,7 +1103,7 @@ fn vector_failed_owned_reads_preserve_outputs_and_owners() {
 
 #[kani::proof]
 #[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::use_stub_set(private_checks)]
 fn vector_owned_copy_move_get_pop_preserve_ownership() {
     let scalar: u64 = kani::any();
     let moved: bool = kani::any();
@@ -1082,7 +1178,7 @@ fn vector_owned_copy_move_get_pop_preserve_ownership() {
 
 #[kani::proof]
 #[kani::unwind(7)]
-#[kani::use_stub_set(normal_checks)]
+#[kani::use_stub_set(private_checks)]
 fn vector_owned_self_overwrite_then_clear_releases_once() {
     let scalar: u64 = kani::any();
     let replacement_scalar: u64 = kani::any();

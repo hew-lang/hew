@@ -94,6 +94,15 @@ pub fn format_expression(expr: &Spanned<Expr>) -> String {
     f.output
 }
 
+/// Format one type annotation as canonical Hew source text, for a diagnostic
+/// that suggests how to respell the declaration carrying it.
+#[must_use]
+pub fn format_type(ty: &Spanned<TypeExpr>) -> String {
+    let mut f = Formatter::with_tokens("", &[], Vec::new());
+    f.format_type_expr(ty);
+    f.output
+}
+
 /// Lex `source` once into `(token, start..end)` pairs for formatter passes.
 pub(crate) fn lex_source(source: &str) -> Vec<(hew_lexer::Token<'_>, Range<usize>)> {
     hew_lexer::Lexer::new(source)

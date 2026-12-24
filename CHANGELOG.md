@@ -217,6 +217,9 @@ schema` also says what each command writes, contacts and runs.
 
 ### Changed (breaking)
 
+- `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
+  `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
+  runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.
 - A trait's methods are as visible as the trait. Another module can no longer
   call a private trait's methods, or another package a `package trait`'s
   (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).

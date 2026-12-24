@@ -1,0 +1,60 @@
+// A trait's own parameters mean the impl's trait arguments in its defaults.
+trait Convert<K> {
+    type Out;
+    fn convert(self, k: K) -> Self.Out;
+    fn last(self, first: K, second: K) -> Self.Out {
+        let _first = self.convert(first);
+        self.convert(second)
+    }
+}
+
+type Digits {
+}
+
+impl Convert<i64> for Digits {
+    type Out = string;
+    fn convert(self, k: i64) -> string {
+        f"d{k}"
+    }
+}
+
+type Wrap<T> {
+    v: T;
+}
+
+impl<T: Clone> Convert<string> for Wrap<T> {
+    type Out = T;
+    fn convert(self, k: string) -> T {
+        println(k);
+        self.v.clone()
+    }
+}
+
+trait Give<T> {
+    fn give(self) -> T;
+    fn regive(self) -> T {
+        self.give()
+    }
+}
+
+trait Pair<U>: Give<U> {
+    fn pair(self) -> (U, U) {
+        (self.give(), self.regive())
+    }
+}
+
+impl<T: Clone> Give<T> for Wrap<T> {
+    fn give(self) -> T {
+        self.v.clone()
+    }
+}
+
+impl<T: Clone> Pair<T> for Wrap<T> {}
+
+fn main() {
+    println(Digits {}.last(1, 2));
+    println(Wrap { v: 7 }.last("x", "y"));
+    println(Wrap { v: "again" }.regive());
+    let (a, b) = Wrap { v: 3 }.pair();
+    println(a + b);
+}

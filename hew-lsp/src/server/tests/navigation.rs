@@ -986,3 +986,89 @@ fn references_include_qualified_calls_and_methods_from_other_files() {
     assert_eq!(sorted(references(&shapes_uri, 2, 18)), size);
     assert_eq!(sorted(references(&main_uri, 2, 61)), size);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_refuses_to_leave_uses_behind() {
+    use tower_lsp_server::ls_types::{DidOpenTextDocumentParams, RenameParams, TextDocumentItem};
+
+    let shapes = "pub type Box { side: i64; }\n\
+                  impl Box { pub fn size(self) -> i64 { self.side } }\n\
+                  pub trait Shown { fn show(self) -> i64; }\n\
+                  impl Shown for Box { fn show(self) -> i64 { 1 } }\n\
+                  pub type Private { depth: i64; }\n\
+                  impl Private { fn deep(self) -> i64 { self.depth } }\n\
+                  fn inner(p: Private) -> i64 { p.deep() }\n";
+    let main = "import app.shapes;\n\
+                fn main() { let b = shapes.Box { side: 3 }; println(b.size()); }\n\
+                fn other() { let deep = 1; println(deep); }\n";
+    let root = make_temp_workspace_dir(&[
+        (
+            "hew.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        ),
+        ("shapes.hew", shapes),
+        ("main.hew", main),
+    ]);
+    let shapes_uri = Url::from_checked_file_path(root.join("shapes.hew")).unwrap();
+    let main_uri = Url::from_checked_file_path(root.join("main.hew")).unwrap();
+    let (service, _socket) = tower_lsp_server::LspService::new(|client| {
+        HewLanguageServer::new_with_options(client, Vec::new())
+    });
+    let server = service.inner();
+    *server.workspace_roots.write().unwrap() = vec![root];
+    let rename = async |uri: &Url, text: &str, at: &str| {
+        let offset = text.find(at).unwrap();
+        server
+            .did_open(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri.clone(),
+                    language_id: "hew".into(),
+                    version: 1,
+                    text: text.into(),
+                },
+            })
+            .await;
+        server
+            .rename(RenameParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: offset_range_to_lsp(
+                        text,
+                        &compute_line_offsets(text),
+                        offset,
+                        offset,
+                    )
+                    .start,
+                },
+                new_name: "renamed".into(),
+                work_done_progress_params: WorkDoneProgressParams::default(),
+            })
+            .await
+    };
+
+    // main.hew is closed for the first requests.
+    for (at, left) in [
+        ("Box", "main.hew: line 2 also uses `Box`"),
+        ("side", "main.hew: line 2 also uses `side`"),
+        ("size", "main.hew: line 2 also uses `size`"),
+        ("show", "shapes.hew: line 4 also uses `show`"),
+    ] {
+        let error = rename(&shapes_uri, shapes, at).await.unwrap_err();
+        assert!(error.message.contains(left), "{at}: {}", error.message);
+    }
+    // The local `deep` in main.hew is another name.
+    let edit = rename(&shapes_uri, shapes, "deep").await.unwrap().unwrap();
+    let changes = edit.changes.unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[&shapes_uri].len(), 2);
+
+    // A use does not leave its declaration behind either.
+    let error = rename(&main_uri, main, "size").await.unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("shapes.hew: line 2 also uses `size`"),
+        "{}",
+        error.message
+    );
+}

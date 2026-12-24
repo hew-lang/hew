@@ -3,6 +3,9 @@
 //! Each frontend run mints its own IDs. Only the physical source and exact
 //! declaration occurrence cross that boundary; rendered names never identify
 //! references. The proposed overlay is checked again to detect binding capture.
+//!
+//! Every other declaration is renamed within the files the editor-level plan
+//! reaches. That plan is refused when it would leave a use behind.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -832,14 +835,23 @@ pub(super) async fn rename(
         &server.workspace_index,
     )? {
         None => return Ok(None),
-        Some(PreparedRename::Legacy(planned)) => {
+        Some(PreparedRename::Legacy(planned, None)) => {
             return complete_rename(server, &snapshot, planned);
         }
-        Some(PreparedRename::Project(project)) => project,
+        Some(PreparedRename::Legacy(planned, Some(declaration))) => {
+            let roots = roots
+                .clone()
+                .ok_or_else(|| refused(&planned.path, "workspace roots are unavailable"))?;
+            match unedited_tokens(planned, declaration, uri, &snapshot, &roots)? {
+                Unedited::None(planned) => return complete_rename(server, &snapshot, *planned),
+                Unedited::Some(unedited) => RenameJob::Unedited(unedited),
+            }
+        }
+        Some(PreparedRename::Project(project)) => RenameJob::Project(Box::new(project)),
     };
     drop(analysis);
     let roots =
-        roots.ok_or_else(|| refused(&project.query.path, "workspace roots are unavailable"))?;
+        roots.ok_or_else(|| refused(Path::new("workspace"), "workspace roots are unavailable"))?;
     // Preserve the request's authored text and position even if another job
     // occupies the worker. A queued request must not select a new declaration
     // at the same position after an intervening edit.
@@ -877,8 +889,11 @@ pub(super) async fn rename(
                     .read()
                     .is_ok_and(|open| *open == planned_snapshot))
     };
-    let planned = spawn_rename_job(permit, move || {
-        plan_project(project, &worker_name, roots, &pkg_paths, &current)
+    let planned = spawn_rename_job(permit, move || match project {
+        RenameJob::Project(project) => {
+            plan_project(*project, &worker_name, roots, &pkg_paths, &current)
+        }
+        RenameJob::Unedited(unedited) => unedited.prove(roots, &pkg_paths, &current),
     })
     .await
     .map_err(|_| {
@@ -1005,7 +1020,292 @@ struct ProjectPlan {
 
 enum PreparedRename {
     Project(ProjectRenameInputs),
-    Legacy(PlannedRename),
+    /// An editor-level plan, and the declaration it renames when other files
+    /// can use that.
+    Legacy(PlannedRename, Option<Declaration>),
+}
+
+/// The part of a rename that analyzes other files, on a worker.
+enum RenameJob {
+    Project(Box<ProjectRenameInputs>),
+    Unedited(Box<UneditedTokens>),
+}
+
+/// A declaration that other files can name, by the place of its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Declaration {
+    source: PathBuf,
+    span: OffsetSpan,
+    name: String,
+    /// A trait and its implementations declare a method together.
+    in_trait: bool,
+}
+
+/// The declaration a checker identity stands for. Its file is read from
+/// `overlay` before the disk.
+fn declaration(
+    output: &TypeCheckOutput,
+    resolution: Resolution,
+    overlay: &hew_compile::SourceSet,
+) -> Option<Declaration> {
+    let target = hew_analysis::identity::declaration_target(output, resolution)?;
+    let source = physical_path(target.source.as_deref()?);
+    let text = match overlay.get(&source) {
+        Some(text) => text.to_string(),
+        None => std::fs::read_to_string(&source).ok()?,
+    };
+    let parsed = hew_parser::parse(&text);
+    let span = hew_analysis::identity::declaration_name_span(&text, &parsed, &target)?;
+    let in_trait = parsed.program.items.iter().any(|(item, item_span)| {
+        item_span.start < span.start
+            && span.end < item_span.end
+            && match item {
+                Item::Trait(item) => item.name.name.as_str() != target.name,
+                Item::Impl(item) => item.trait_bound.is_some(),
+                _ => false,
+            }
+    });
+    Some(Declaration {
+        source,
+        span,
+        name: target.name,
+        in_trait,
+    })
+}
+
+/// The checker identity of one identifier: what it uses, or what it declares.
+fn token_identity(checked: &Checked, token: OffsetSpan) -> Option<Resolution> {
+    let output = checked.doc.type_output.as_ref()?;
+    output
+        .resolutions
+        .iter()
+        .filter(|(key, _)| key.module_idx == 0 && key.start <= token.start && token.end <= key.end)
+        .filter(|(key, _)| {
+            let whole = OffsetSpan {
+                start: key.start,
+                end: key.end,
+            };
+            reference_leaf(checked, whole) == Some(token)
+        })
+        .min_by_key(|(key, _)| key.end - key.start)
+        .map(|(_, resolution)| *resolution)
+        .or_else(|| {
+            hew_analysis::identity::declaration_at(
+                output,
+                &checked.doc.source,
+                &checked.doc.parse_result,
+                token.start,
+            )
+            .filter(|(span, _)| *span == token)
+            .map(|(_, resolution)| resolution)
+        })
+}
+
+/// The declaration a single-file rename at `offset` stands for. A local, a
+/// parameter and an import alias have none that another file can name.
+fn shared_declaration(
+    checked: &Checked,
+    offset: usize,
+    overlay: &hew_compile::SourceSet,
+) -> Option<Declaration> {
+    let (name, token) = hew_analysis::util::simple_word_at_offset(&checked.doc.source, offset)?;
+    // An alias can be spelled like the item it names.
+    let qualified = checked
+        .tokens
+        .iter()
+        .rfind(|(_, before)| before.end <= token.start)
+        .is_some_and(|(role, _)| *role == TokenRole::Dot);
+    let alias = !qualified
+        && checked
+            .imports
+            .iter()
+            .filter_map(|(import, _)| import.spec.as_ref())
+            .flat_map(hew_parser::ast::ImportSpec::items)
+            .any(|item| item.alias.is_some_and(|alias| alias.name.as_str() == name));
+    if alias {
+        return None;
+    }
+    let output = checked.doc.type_output.as_ref()?;
+    declaration(output, token_identity(checked, token)?, overlay)
+        .filter(|declaration| declaration.name == name)
+}
+
+/// Whether some checked name can be another spelling of a method that a trait
+/// and its implementations share.
+fn is_method(output: &TypeCheckOutput, resolution: Resolution) -> bool {
+    matches!(resolution, Resolution::Def(id) | Resolution::Member(id)
+    if matches!(
+        output.defs.kind(id),
+        DeclarationKind::TraitMethod | DeclarationKind::ImplMethod
+    ))
+}
+
+/// The identifiers a plan leaves alone although they are spelled like the
+/// declaration it renames.
+struct UneditedTokens {
+    planned: PlannedRename,
+    declaration: Declaration,
+    open: BTreeMap<PathBuf, Source>,
+    sources: BTreeMap<PathBuf, Source>,
+    root_paths: Vec<PathBuf>,
+    overlay: hew_compile::SourceSet,
+    tokens: BTreeMap<PathBuf, Vec<OffsetSpan>>,
+}
+
+enum Unedited {
+    None(Box<PlannedRename>),
+    Some(Box<UneditedTokens>),
+}
+
+fn unedited_tokens(
+    planned: PlannedRename,
+    declaration: Declaration,
+    uri: &Uri,
+    snapshot: &HashMap<Uri, OpenDocument>,
+    workspace_roots: &[PathBuf],
+) -> Result<Unedited, RenameError> {
+    let Some(changes) = planned.edit.as_ref().and_then(|edit| edit.changes.as_ref()) else {
+        return Ok(Unedited::None(Box::new(planned)));
+    };
+    let edited: HashMap<PathBuf, &Vec<tower_lsp_server::ls_types::TextEdit>> = changes
+        .iter()
+        .filter_map(|(uri, edits)| Some((physical_path(&uri.to_checked_file_path()?), edits)))
+        .collect();
+    let (open, mut overlay) = source_snapshot(snapshot)?;
+    let mut root_paths = workspace_roots.to_vec();
+    if root_paths.is_empty() {
+        root_paths.extend(super::workspace::find_workspace_root_for_uri(uri));
+    }
+    let sources = project_sources(&root_paths, &open, &mut overlay)?;
+    let mut tokens = BTreeMap::new();
+    for (path, source) in &sources {
+        if !source.text.contains(&declaration.name) {
+            continue;
+        }
+        let lines = hew_analysis::util::compute_line_offsets(&source.text);
+        let left: Vec<_> = hew_lexer::lex(&source.text)
+            .into_iter()
+            .filter(|(token, _)| {
+                matches!(token, hew_lexer::Token::Identifier(name) if *name == declaration.name)
+            })
+            .map(|(_, span)| OffsetSpan {
+                start: span.start,
+                end: span.end,
+            })
+            .filter(|token| {
+                let start =
+                    offset_range_to_lsp(&source.text, &lines, token.start, token.end).start;
+                !edited
+                    .get(path)
+                    .is_some_and(|edits| edits.iter().any(|edit| edit.range.start == start))
+            })
+            .collect();
+        if !left.is_empty() {
+            tokens.insert(path.clone(), left);
+        }
+    }
+    if tokens.is_empty() {
+        return Ok(Unedited::None(Box::new(planned)));
+    }
+    Ok(Unedited::Some(Box::new(UneditedTokens {
+        planned,
+        declaration,
+        open,
+        sources,
+        root_paths,
+        overlay,
+        tokens,
+    })))
+}
+
+impl UneditedTokens {
+    /// Accept the plan when every identifier it leaves alone means something
+    /// else, and refuse it otherwise.
+    fn prove(
+        self,
+        roots: Vec<PathBuf>,
+        pkg_paths: &[PathBuf],
+        current: &dyn Fn() -> bool,
+    ) -> Result<PlannedRename, RenameError> {
+        let query = self.planned.path.clone();
+        let name = &self.declaration.name;
+        let mut batch =
+            hew_compile::SourceAnalysisBatch::new(frontend_options(&self.overlay, pkg_paths));
+        for (path, tokens) in &self.tokens {
+            if !current() {
+                return Err(refused(
+                    path,
+                    "open documents changed during rename; retry the request",
+                ));
+            }
+            let checked = check_batched(&self.sources[path], &mut batch);
+            for token in tokens {
+                let line = checked.doc.source[..token.start].matches('\n').count() + 1;
+                match self.leaves_behind(path, &checked, *token) {
+                    Some(true) => {
+                        return Err(refused(
+                            path,
+                            format!(
+                                "line {line} also uses `{name}`, and this rename would not change it"
+                            ),
+                        ));
+                    }
+                    None if *path != query => {
+                        return Err(refused(
+                            path,
+                            format!("cannot tell whether line {line} uses this `{name}`; fix the errors in this file first"),
+                        ));
+                    }
+                    Some(false) | None => {}
+                }
+            }
+        }
+        verify_source_snapshot(&query, &self.sources, &self.root_paths, &self.open)?;
+        Ok(PlannedRename {
+            roots: Some(roots),
+            physical_snapshot: Some(ProjectSnapshot {
+                roots: self
+                    .root_paths
+                    .iter()
+                    .map(|root| physical_path(root))
+                    .collect(),
+                sources: self.sources,
+                root_paths: self.root_paths,
+            }),
+            ..self.planned
+        })
+    }
+
+    /// Whether `token` names the renamed declaration, or `None` when errors
+    /// in a file that can see the declaration hide what it names.
+    fn leaves_behind(&self, path: &Path, checked: &Checked, token: OffsetSpan) -> Option<bool> {
+        if *path == *self.declaration.source && token == self.declaration.span {
+            return Some(true);
+        }
+        let imported = checked.imports.iter().any(|(import, span)| {
+            span.start <= token.start
+                && token.end <= span.end
+                && import.spec.is_some()
+                && import
+                    .resolved_source_paths
+                    .iter()
+                    .any(|path| physical_path(path) == self.declaration.source)
+        });
+        if imported {
+            return Some(true);
+        }
+        let output = checked.doc.type_output.as_ref()?;
+        if let Some(resolution) = token_identity(checked, token) {
+            return Some(
+                (self.declaration.in_trait && is_method(output, resolution))
+                    || declaration(output, resolution, &self.overlay).as_ref()
+                        == Some(&self.declaration),
+            );
+        }
+        let sees_declaration =
+            !checked.resolved || checked.dependencies.contains(&self.declaration.source);
+        (checked.failure.is_none() || !sees_declaration).then_some(false)
+    }
 }
 
 struct ProjectRenameInputs {
@@ -1071,12 +1371,16 @@ fn prepare_rename(
             &legacy_documents(snapshot),
             workspace_index,
         )?;
-        PreparedRename::Legacy(PlannedRename {
-            edit,
-            roots: None,
-            path,
-            physical_snapshot: None,
-        })
+        let declaration = shared_declaration(&checked, offset, &overlay);
+        PreparedRename::Legacy(
+            PlannedRename {
+                edit,
+                roots: None,
+                path,
+                physical_snapshot: None,
+            },
+            declaration,
+        )
     };
     Ok(Some(prepared))
 }
@@ -1125,7 +1429,7 @@ fn rename_snapshot(
                 .ok_or_else(|| refused(&project.query.path, "workspace roots are unavailable"))?;
             plan_project(project, new_name, roots, pkg_paths, &|| true).map(Some)
         }
-        Some(PreparedRename::Legacy(planned)) => Ok(Some(planned)),
+        Some(PreparedRename::Legacy(planned, _)) => Ok(Some(planned)),
         None => Ok(None),
     }
 }

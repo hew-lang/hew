@@ -520,6 +520,14 @@ impl Checker {
                                 })
                                 .cloned()
                                 .collect();
+                            // What the trait's own binders mean in this impl.
+                            let mut bindings: HashMap<_, _> = trait_methods
+                                .type_params
+                                .iter()
+                                .copied()
+                                .zip(trait_ref.args.iter().cloned())
+                                .collect();
+                            bindings.insert(crate::ParamHead::receiver(trait_id), target.clone());
                             for m in defaults {
                                 let skip =
                                     usize::from(m.params.first().is_some_and(|p| p.is_receiver));
@@ -531,7 +539,6 @@ impl Checker {
                                     .collect();
                                 self.register_trait_method_sig(trait_id, &m, span);
                                 let consumes_receiver = m.consumes_self;
-                                let concrete_self = target.clone();
                                 let registered = self
                                     .trait_method_ids_of(trait_id, m.name.name.as_str())
                                     .and_then(|(_, method)| self.fn_sigs.get(&method).cloned());
@@ -582,17 +589,11 @@ impl Checker {
                                             .skip(sig_skip)
                                             .map(|parameter| {
                                                 parameter.map(|ty| {
-                                                    ty.substitute_type_param(
-                                                        crate::ParamHead::receiver(trait_id),
-                                                        &concrete_self,
-                                                    )
+                                                    ty.substitute_type_params_parallel(&bindings)
                                                 })
                                             })
                                             .collect::<Vec<_>>(),
-                                        sig.return_type.substitute_type_param(
-                                            crate::ParamHead::receiver(trait_id),
-                                            &concrete_self,
-                                        ),
+                                        sig.return_type.substitute_type_params_parallel(&bindings),
                                     )
                                 } else {
                                     (

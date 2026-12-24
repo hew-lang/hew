@@ -49,7 +49,7 @@ fn timeout_zero_is_rejected() {
 #[test]
 fn bounded_exec_helper_kills_infinite_output_child() {
     let mut command = Command::new("sh");
-    command.args(["-c", "while :; do printf '0123456789abcdef'; done"]);
+    command.args(["-c", "while sleep 0.01; do printf '0123456789abcdef'; done"]);
 
     let start = Instant::now();
     let result = support::try_run_bounded_command(
@@ -78,11 +78,7 @@ fn run_timeout_exit_code_is_non_zero() {
 
     let dir = support::tempdir();
     let path = dir.path().join("timeout_run.hew");
-    std::fs::write(
-        &path,
-        "fn main() {\n    var i = 0;\n    loop {\n        i = i + 1;\n    }\n}\n",
-    )
-    .unwrap();
+    std::fs::write(&path, "fn main() {\n    sleep(1h);\n}\n").unwrap();
 
     let mut command = Command::new(hew_binary());
     command

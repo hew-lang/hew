@@ -917,6 +917,12 @@ struct InstanceService<'a> {
     /// a back edge widens it.
     loop_headers:
         HashMap<(CallableId, hew_hir::HirNodeId, deferred::SeatState), deferred::SeatState>,
+    /// Generic matches the current body reads whole, each with the operations
+    /// that made the read.
+    whole_matches: Vec<(hew_hir::SiteId, std::ops::Range<u32>)>,
+    /// Generic matches whose scrutinee is still needed afterwards, so that
+    /// reading it whole would copy it.
+    loaned_matches: std::collections::HashSet<(CallableId, hew_hir::SiteId)>,
     /// A body lowering widened a loop header and must run again.
     loop_header_widened: bool,
     /// Dispatch tables demanded by the erasure sites this module lowered.

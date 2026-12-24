@@ -81,7 +81,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   and `UnexpectedEof` separately from `Malformed(detail)`.
 - **Metrics.** Replace `std.metrics.MetricsError.Rejected` with
   `InvalidName`, `ReservedName`, `Collision` or `CapacityExceeded`. Each
-  carries the metric name.
+  carries the metric name. `string.retains_total` is now a built-in series,
+  so a program cannot declare a metric whose rendered name is
+  `string_retains_total`.
 - **Files and standard I/O.** Replace `std.io.IoError` with
   `std.fs.IoError`, including for `scanner.from_stdin()`. Match the cause
   in place of `Read` or `Write`. Add arms for `InvalidUtf8(error)` and
@@ -351,6 +353,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   the protected prelude types `MetaKey`, `TraceContext`, `TraceId` or
   `SpanId` (`E_PRELUDE_DECL_COLLISION`).
 - `TrapKind` gains `MetadataLimit`. Handle it when matching trap kinds.
+- A call inside a trait's default method now runs that trait's own method.
+  When a type implements two traits that each declare a method of the same
+  name, a default in trait `A` that calls `self.go()` runs `A`'s `go`, where
+  it previously ran the other trait's. When the type also has an inherent
+  method of that name, the default runs the trait's method, as a generic
+  function bounded by the trait already did; a direct `value.go()` still
+  takes the inherent method. To call the other method from a default, give
+  it a distinct name.
 
 ### Behaviour changes
 
@@ -712,12 +722,13 @@ Old spellings and layouts quoted below are history, not current guidance.
   together.
 
 - **Rust callers of `hew-runtime`:** `hew_runtime::observe::HotCounterSnapshot`
-  gains nine public fields (`collection_retains_total`,
+  gains ten public fields (`collection_retains_total`,
   `collection_detaches_total`, `string_copied_bytes_total`,
+  `string_retains_total`,
   `dyn_copied_bytes_total`, `dyn_detaches_total`, `dyn_retains_total`,
   `collection_copied_elements_total`, `collection_copied_bytes_total` and
   `collection_traversed_slots_total`). Struct literals and exhaustive
-  destructuring must handle all nine fields.
+  destructuring must handle all ten fields.
 - `hew_actor_submit_native*` signatures changed; rebuild native clients and
   regenerate sandbox packages. The outer distributed wire protocol moves
   from version 14 to version 15: tag 2 becomes declared submission, tag 3

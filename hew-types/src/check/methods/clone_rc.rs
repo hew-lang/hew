@@ -235,7 +235,7 @@ impl Checker {
     ) -> Option<CloneCapabilityBlocker> {
         use hew_parser::ast::ResourceMarker;
 
-        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        let resolved = self.normalize_for_use(ty).materialize_literal_defaults();
         if !walk.explored.insert(resolved.clone()) {
             return None;
         }

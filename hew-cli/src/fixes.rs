@@ -7,15 +7,54 @@ use hew_analysis::code_actions::{
     apply_edits, machine_applicable_edits, source_hash, source_hash_bytes, DiagnosticInfo,
 };
 use hew_compile::{FrontendDiagnostic, FrontendDiagnosticKind, FrontendOptions};
+use hew_parser::diagnostic::Applicability;
 use hew_types::module_registry::ModuleAnchor;
 
-pub(crate) fn apply(
+/// One source file with its machine-applicable fixes applied.
+struct FixedSource {
+    path: PathBuf,
+    original: String,
+    updated: String,
+    diagnostics: usize,
+}
+
+/// How many reported diagnostics `hew fix` would repair.
+pub(crate) fn repairable(
     input: &Path,
     options: &FrontendOptions,
     diagnostics: &[FrontendDiagnostic],
     inputs: &[hew_types::compile_time::CompilationInput],
-    dry_run: bool,
-) -> Result<usize, String> {
+) -> usize {
+    plan(input, options, diagnostics, inputs)
+        .map_or(0, |fixed| fixed.iter().map(|file| file.diagnostics).sum())
+}
+
+/// Whether the diagnostic stops the program from compiling.
+fn is_error(diagnostic: &FrontendDiagnostic) -> bool {
+    match &diagnostic.kind {
+        FrontendDiagnosticKind::Parse(error) => error.severity == hew_parser::Severity::Error,
+        FrontendDiagnosticKind::Type(error) => error.severity == hew_types::error::Severity::Error,
+        FrontendDiagnosticKind::Message(_) | FrontendDiagnosticKind::Hir(_) => true,
+    }
+}
+
+fn parse_errors(source: &str) -> usize {
+    hew_parser::parse(source)
+        .errors
+        .iter()
+        .filter(|error| error.severity == hew_parser::Severity::Error)
+        .count()
+}
+
+fn plan(
+    input: &Path,
+    options: &FrontendOptions,
+    diagnostics: &[FrontendDiagnostic],
+    inputs: &[hew_types::compile_time::CompilationInput],
+) -> Result<Vec<FixedSource>, String> {
+    // A program with errors is analysed only in part, so a warning about it,
+    // such as a `var` that never changes, may be wrong once it compiles.
+    let has_errors = diagnostics.iter().any(is_error);
     let selected = selected_sources(input, options, inputs);
     let mut grouped: BTreeMap<PathBuf, (String, Vec<DiagnosticInfo>)> = BTreeMap::new();
     for diagnostic in diagnostics {
@@ -24,7 +63,7 @@ pub(crate) fn apply(
             FrontendDiagnosticKind::Type(error) => &error.fixes,
             _ => continue,
         };
-        if fixes.is_empty() {
+        if fixes.is_empty() || (has_errors && !is_error(diagnostic)) {
             continue;
         }
         let (Some(source), Some(filename)) = (&diagnostic.source, &diagnostic.filename) else {
@@ -68,10 +107,43 @@ pub(crate) fn apply(
             .map_err(|error| format!("cannot fix {}: {error}", path.display()))?;
         let updated = apply_edits(&source, &edits)
             .map_err(|error| format!("cannot fix {}: {error}", path.display()))?;
-        if source != updated {
-            planned.push((path, source.into_bytes(), updated));
+        if source == updated {
+            continue;
         }
+        if parse_errors(&updated) > parse_errors(&source) {
+            return Err(format!(
+                "the fixes for {} do not combine into a program that parses; apply them by hand",
+                path.display()
+            ));
+        }
+        planned.push(FixedSource {
+            path,
+            diagnostics: diagnostics
+                .iter()
+                .filter(|diagnostic| {
+                    diagnostic
+                        .fixes
+                        .iter()
+                        .filter(|fix| fix.applicability == Applicability::MachineApplicable)
+                        .count()
+                        == 1
+                })
+                .count(),
+            original: source,
+            updated,
+        });
     }
+    Ok(planned)
+}
+
+pub(crate) fn apply(
+    input: &Path,
+    options: &FrontendOptions,
+    diagnostics: &[FrontendDiagnostic],
+    inputs: &[hew_types::compile_time::CompilationInput],
+    dry_run: bool,
+) -> Result<usize, String> {
+    let planned = plan(input, options, diagnostics, inputs)?;
     if planned.is_empty() {
         return Ok(0);
     }
@@ -92,7 +164,13 @@ pub(crate) fn apply(
     }
     let changes = planned
         .iter()
-        .map(|(path, original, updated)| (path, original.clone(), updated.clone()))
+        .map(|file| {
+            (
+                &file.path,
+                file.original.clone().into_bytes(),
+                file.updated.clone(),
+            )
+        })
         .collect::<Vec<_>>();
     let stale = crate::stale_source_inputs(&changes);
     if !stale.is_empty() {
@@ -102,8 +180,8 @@ pub(crate) fn apply(
         ));
     }
     if dry_run {
-        for (path, _, _) in &planned {
-            eprintln!("Would fix {}", path.display());
+        for file in &planned {
+            eprintln!("Would fix {}", file.path.display());
         }
     } else {
         crate::write_source_changes(&changes, "Fixed")

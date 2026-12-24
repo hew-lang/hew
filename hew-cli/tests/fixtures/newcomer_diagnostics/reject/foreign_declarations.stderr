@@ -1,0 +1,49 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew:1:8: error[E_PATH_LEGACY_SEPARATOR]: a path is written with `.`, not `::`
+ 1 | use std::math;
+   |        ^^
+  = help: write `std.math`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew:1:1: error[E_SYNTAX]: Hew imports a module with `import`, not `use`
+ 1 | use std::math;
+   | ^^^
+  = help: write `import path.to.module;`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew:3:1: error[E_SYNTAX]: Hew declares a record with `type`, not `struct`
+ 3 | struct Point {
+   | ^^^^^^
+  = help: write `type Name { field: Type; }`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew:4:11: error[E_MEMBER_TERMINATOR]: a field ends with `;`, not `,`
+ 4 |     x: i64,
+   |           ^
+  = help: replace `,` with `;`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew:5:11: error[E_MEMBER_TERMINATOR]: a field ends with `;`
+ 5 |     y: i64
+   |           ^
+  = help: insert `;` after it
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew:8:5: error[E_SYNTAX]: Hew declares a record with `type`, not `struct`
+ 8 | pub struct Line {
+   |     ^^^^^^
+  = help: write `type Name { field: Type; }`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew:9:17: error[E_MEMBER_TERMINATOR]: a field ends with `;`, not `,`
+ 9 |     start: Point,
+   |                 ^
+  = help: replace `,` with `;`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew:10:15: error[E_MEMBER_TERMINATOR]: a field ends with `;`, not `,`
+ 10 |     end: Point,
+    |               ^
+  = help: replace `,` with `;`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew:13:1: error[E_SYNTAX]: Hew declares a function with `fn`, not `func`
+ 13 | func add(a: i64, b: i64) -> i64 {
+    | ^^^^
+  = help: write `fn name(value: Type) -> Type { ... }`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew:17:1: error[E_SYNTAX]: Hew makes a declaration public with `pub`, not `export`
+ 17 | export fn shown() {}
+    | ^^^^^^
+  = help: write `pub` before the declaration
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew:19:1: error[E_SYNTAX]: Hew has no `private` keyword
+ 19 | private fn hidden() {}
+    | ^^^^^^^^
+  = help: a declaration is private to its module unless it is marked `pub`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew:21:5: error[E_SYNTAX]: Hew has no `async` functions
+ 21 | pub async fn load() {}
+    |     ^^^^^^
+  = help: any function can wait, so write `fn`; `fork f()` runs a call concurrently and `await` takes its result
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_declarations.hew` to apply 12 fixes

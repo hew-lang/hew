@@ -1002,8 +1002,7 @@ pub(crate) fn verify_clone_action(
         && own == OwnKind::of_class(facts.class)
         && match action {
             CloneAction::User(id) => module.callables.get(id.0 as usize).is_some_and(|callee| {
-                !callee.is_resumable
-                    && callee.has_return_slot()
+                callee.has_return_slot()
                     && callee.return_ty == *ty
                     && matches!(callee.params.as_slice(), [receiver] if
                         receiver.ty == *ty && receiver.passing == SemParamPassing::Borrow)

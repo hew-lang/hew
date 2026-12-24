@@ -144,7 +144,7 @@ fn main() { work(); }
 
 #[test]
 fn cancelled_scope_closes_abandoned_result_before_parent_defer() {
-    run_task(
+    run_timed_task(
         &format!(
             "{STARTED}{}",
             r#"
@@ -165,6 +165,22 @@ fn main() {
 }
 
 fn run_task(source: &str, expected: &str, status: i32, diagnostic: &str) {
+    run_task_with(None, source, expected, status, diagnostic);
+}
+
+/// Run a program whose deadlines and timers decide its output on the
+/// deterministic driver's clock, so a slow host cannot reorder them.
+fn run_timed_task(source: &str, expected: &str, status: i32, diagnostic: &str) {
+    run_task_with(Some(""), source, expected, status, diagnostic);
+}
+
+fn run_task_with(
+    driver: Option<&str>,
+    source: &str,
+    expected: &str,
+    status: i32,
+    diagnostic: &str,
+) {
     require_codegen();
     let dir = tempdir();
     let input = dir.path().join("tasks.hew");
@@ -179,7 +195,11 @@ fn run_task(source: &str, expected: &str, status: i32, diagnostic: &str) {
             .arg(&binary);
         let output = run_bounded_command(build, format!("build native task O{opt}"));
         assert!(output.status.success(), "{}", describe_output(&output));
-        let output = run_bounded_command(Command::new(binary), format!("run native task O{opt}"));
+        let mut run = Command::new(binary);
+        if let Some(schedule) = driver {
+            run.env("HEW_DETERMINISTIC", schedule);
+        }
+        let output = run_bounded_command(run, format!("run native task O{opt}"));
         assert_eq!(
             output.status.code(),
             Some(status),

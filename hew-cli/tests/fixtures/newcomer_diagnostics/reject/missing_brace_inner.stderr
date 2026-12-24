@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/missing_brace_inner.hew:7:1: error[E_UNEXPECTED_TOKEN]: expected `}`, found `fn`
+ 7 | fn second() -> i64 {
+   | ^^
+  = help: the `{` on line 2 has no `}` of its own: the `}` on line 5 is indented for an outer block

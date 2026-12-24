@@ -1145,6 +1145,7 @@ fn installed_state(
     let complete = lock.packages.iter().all(|entry| {
         crate::paths::package_link(&packages, &entry.name)
             .ok()
+            .filter(|link| links_to_locked_path(root, link, entry))
             .and_then(|link| manifest::parse_manifest(&link.join("hew.toml")).ok())
             .is_some_and(|installed| {
                 installed.package.name == entry.name && installed.package.version == entry.version
@@ -1154,6 +1155,22 @@ fn installed_state(
         InstalledState::Complete
     } else {
         InstalledState::Missing
+    }
+}
+
+/// Whether the installed `link` still leads to the directory that `entry`
+/// locks. A copied project keeps links into the project it was copied from.
+fn links_to_locked_path(root: &Path, link: &Path, entry: &lockfile::LockedPackage) -> bool {
+    let Some(path) = entry.path.as_deref() else {
+        return true;
+    };
+    // A package that could not be linked is a copy, with no target to compare.
+    if std::fs::read_link(link).is_err() {
+        return true;
+    }
+    match (link.canonicalize(), root.join(path).canonicalize()) {
+        (Ok(linked), Ok(locked)) => linked == locked,
+        _ => false,
     }
 }
 
@@ -1464,7 +1481,7 @@ pub(crate) fn install_dependencies(
         }
     }
     if let Some(lockfile) = &locked_lockfile {
-        validate_locked_resolution(lockfile, &resolved)?;
+        validate_locked_resolution(root, lockfile, &resolved)?;
     }
     let local_packages = project_packages_path(root);
     std::fs::create_dir_all(&local_packages)
@@ -1539,7 +1556,7 @@ pub(crate) fn install_dependencies(
                     package
                         .direct_path
                         .clone()
-                        .unwrap_or_else(|| path.to_string_lossy().into_owned()),
+                        .unwrap_or_else(|| resolver::workspace_lock_path(root, path)),
                 ),
                 None,
                 None,
@@ -1881,6 +1898,7 @@ fn verify_locked_registry_packages(
 }
 
 fn validate_locked_resolution(
+    root: &Path,
     lockfile: &lockfile::LockFile,
     resolved: &BTreeMap<String, resolver::ResolvedPackage>,
 ) -> Result<(), String> {
@@ -1917,7 +1935,8 @@ fn validate_locked_resolution(
         if let resolver::PackageSource::Path(resolved_path) = &package.source {
             let path_matches = entry.path.as_deref().is_some_and(|locked_path| {
                 package.direct_path.as_deref() == Some(locked_path)
-                    || Path::new(locked_path)
+                    || root
+                        .join(locked_path)
                         .canonicalize()
                         .is_ok_and(|path| &path == resolved_path)
             });
@@ -3017,99 +3036,124 @@ fn cmd_info(
     }
 }
 
-/// A dependency of the package, and what it requires in turn.
+/// A dependency of the package, and what it depends on in turn.
 struct TreeNode {
     name: String,
     requirement: String,
     /// `None` when no installed version satisfies the requirement.
     version: Option<String>,
-    dependencies: Vec<(String, String)>,
+    /// The local directory it is built from, relative to the package.
+    path: Option<String>,
+    dependencies: Vec<TreeNode>,
 }
 
-fn dependency_tree(
-    root: &Path,
-    m: &manifest::HewManifest,
-    registry: &registry::Registry,
-) -> Vec<TreeNode> {
-    let locked = lockfile::read_lockfile(&root.join(crate::project::LOCK_FILE))
-        .map(|lock| lock.packages)
-        .unwrap_or_default();
-    let installed = project_packages_path(root);
-    m.dependencies
-        .iter()
-        .map(|(name, spec)| {
-            let requirement = spec.version_req().to_string();
-            // The lock knows path, workspace and named-registry packages too.
-            let version = locked
-                .iter()
-                .find(|entry| entry.name == *name)
-                .map(|entry| entry.version.clone())
-                .or_else(
-                    || match resolver::resolve_version(name, &requirement, registry) {
-                        Ok(version) => Some(version),
-                        Err(resolver::ResolveError::NoMatchingVersion { .. }) => None,
-                        Err(error) => failure::exit(
-                            Kind::Dependencies,
-                            format!("dependency {name}@{requirement}: {error}"),
-                        ),
-                    },
-                );
-            let manifest = crate::paths::package_link(&installed, name)
-                .ok()
-                .filter(|link| link.join("hew.toml").is_file())
-                .unwrap_or_else(|| {
-                    registry.package_dir_for(
-                        &config::default_registry_identity(),
-                        name,
-                        version.as_deref().unwrap_or(&requirement),
-                    )
-                })
-                .join("hew.toml");
-            let dependencies = manifest::parse_manifest(&manifest)
-                .map(|m| {
-                    m.dependencies
-                        .iter()
-                        .map(|(name, spec)| (name.clone(), spec.version_req().to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            TreeNode {
-                name: name.clone(),
-                requirement,
-                version,
-                dependencies,
-            }
+impl TreeNode {
+    fn json(&self) -> serde_json::Value {
+        json!({
+            "name": self.name,
+            "requirement": self.requirement,
+            "version": self.version,
+            "path": self.path,
+            "dependencies": self.dependencies.iter().map(Self::json).collect::<Vec<_>>(),
         })
-        .collect()
+    }
+
+    fn print(&self, indent: &str, last: bool) {
+        let branch = if last { "└── " } else { "├── " };
+        let resolved = self.version.as_ref().unwrap_or(&self.requirement);
+        let source = self
+            .path
+            .as_ref()
+            .map_or_else(String::new, |path| format!(" ({path})"));
+        println!("{indent}{branch}{}@{resolved}{source}", self.name);
+        let indent = format!("{indent}{}", if last { "    " } else { "│   " });
+        for (index, node) in self.dependencies.iter().enumerate() {
+            node.print(&indent, index + 1 == self.dependencies.len());
+        }
+    }
+}
+
+/// Reads the dependency tree of one package from its lock and what is
+/// installed.
+struct TreeReader<'a> {
+    root: &'a Path,
+    locked: Vec<lockfile::LockedPackage>,
+    registry: &'a registry::Registry,
+    /// The packages above the one being read, so that a cycle ends.
+    above: Vec<String>,
+}
+
+impl TreeReader<'_> {
+    fn nodes(&mut self, m: &manifest::HewManifest) -> Vec<TreeNode> {
+        m.dependencies
+            .iter()
+            .map(|(name, spec)| self.node(name, spec.version_req()))
+            .collect()
+    }
+
+    fn node(&mut self, name: &str, requirement: &str) -> TreeNode {
+        // The lock knows path, workspace and named-registry packages too.
+        let locked = self.locked.iter().find(|entry| entry.name == name);
+        let path = locked.and_then(|entry| entry.path.clone());
+        let version = locked.map(|entry| entry.version.clone()).or_else(|| {
+            match resolver::resolve_version(name, requirement, self.registry) {
+                Ok(version) => Some(version),
+                Err(resolver::ResolveError::NoMatchingVersion { .. }) => None,
+                Err(error) => failure::exit(
+                    Kind::Dependencies,
+                    format!("dependency {name}@{requirement}: {error}"),
+                ),
+            }
+        });
+        let manifest = crate::paths::package_link(&project_packages_path(self.root), name)
+            .ok()
+            .filter(|link| link.join("hew.toml").is_file())
+            .unwrap_or_else(|| {
+                self.registry.package_dir_for(
+                    &config::default_registry_identity(),
+                    name,
+                    version.as_deref().unwrap_or(requirement),
+                )
+            })
+            .join("hew.toml");
+        let mut dependencies = Vec::new();
+        if !self.above.iter().any(|above| above == name) {
+            if let Ok(manifest) = manifest::parse_manifest(&manifest) {
+                self.above.push(name.to_string());
+                dependencies = self.nodes(&manifest);
+                self.above.pop();
+            }
+        }
+        TreeNode {
+            name: name.to_string(),
+            requirement: requirement.to_string(),
+            version,
+            path,
+            dependencies,
+        }
+    }
 }
 
 fn cmd_tree(registry: &registry::Registry, format: FormatArgs) {
     let root = package_root_or_exit();
     let m = manifest_or_exit(&root.join("hew.toml"));
-    let nodes = dependency_tree(&root, &m, registry);
+    let locked = lockfile::read_lockfile(&root.join(crate::project::LOCK_FILE))
+        .map(|lock| lock.packages)
+        .unwrap_or_default();
+    let nodes = TreeReader {
+        root: &root,
+        locked,
+        registry,
+        above: Vec::new(),
+    }
+    .nodes(&m);
 
     if format.is_json() {
-        let dependencies: Vec<_> = nodes
-            .iter()
-            .map(|node| {
-                let nested: Vec<_> = node
-                    .dependencies
-                    .iter()
-                    .map(|(name, requirement)| json!({"name": name, "requirement": requirement}))
-                    .collect();
-                json!({
-                    "name": node.name,
-                    "requirement": node.requirement,
-                    "version": node.version,
-                    "dependencies": nested,
-                })
-            })
-            .collect();
         let document = json!({
             "schema": "hew.tree/1",
             "name": m.package.name,
             "version": m.package.version,
-            "dependencies": dependencies,
+            "dependencies": nodes.iter().map(TreeNode::json).collect::<Vec<_>>(),
         });
         println!("{document}");
         return;
@@ -3118,18 +3162,9 @@ fn cmd_tree(registry: &registry::Registry, format: FormatArgs) {
     println!("{} v{}", m.package.name, m.package.version);
     if nodes.is_empty() {
         println!("  (no dependencies)");
-        return;
     }
-    let branch = |last: bool| if last { "└── " } else { "├── " };
-    for (i, node) in nodes.iter().enumerate() {
-        let last = i == nodes.len() - 1;
-        let resolved = node.version.as_ref().unwrap_or(&node.requirement);
-        println!("{}{}@{resolved}", branch(last), node.name);
-        let indent = if last { "    " } else { "│   " };
-        for (j, (name, requirement)) in node.dependencies.iter().enumerate() {
-            let last = j == node.dependencies.len() - 1;
-            println!("{indent}{}{name}@{requirement}", branch(last));
-        }
+    for (index, node) in nodes.iter().enumerate() {
+        node.print("", index + 1 == nodes.len());
     }
 }
 
@@ -3262,27 +3297,41 @@ fn collect_manifest_issues(
 }
 
 fn cmd_outdated(registry: &registry::Registry, format: FormatArgs) {
-    let m = manifest_or_exit(&package_root_or_exit().join("hew.toml"));
+    let root = package_root_or_exit();
+    let m = manifest_or_exit(&root.join("hew.toml"));
+    let members = workspace_sources(resolver::RegistrySources::default_source(), &root)
+        .unwrap_or_else(|error| failure::exit(Kind::Manifest, error))
+        .workspace_lock_paths(&root);
     let packages = registry.list_packages();
     let rows: Vec<_> = m
         .dependencies
         .iter()
         .map(|(name, spec)| {
             let current = spec.version_req();
-            let latest = find_latest_version(&packages, name);
-            let outdated = latest.as_deref() != Some(current);
-            (name, current, latest, outdated)
+            // A local package is always the one in its directory.
+            let path = match spec {
+                manifest::DepSpec::Table(table) if table.path.is_some() => table.path.clone(),
+                _ if crate::workspace::is_explicit_source(spec) => None,
+                _ => members.get(name).cloned(),
+            };
+            let latest = path
+                .is_none()
+                .then(|| find_latest_version(&packages, name))
+                .flatten();
+            let outdated = path.is_none() && latest.as_deref() != Some(current);
+            (name, current, latest, outdated, path)
         })
         .collect();
     if format.is_json() {
         let dependencies: Vec<_> = rows
             .iter()
-            .map(|(name, current, latest, outdated)| {
+            .map(|(name, current, latest, outdated, path)| {
                 json!({
                     "name": name,
                     "requirement": current,
                     "latest": latest,
                     "outdated": outdated,
+                    "path": path,
                 })
             })
             .collect();
@@ -3301,7 +3350,11 @@ fn cmd_outdated(registry: &registry::Registry, format: FormatArgs) {
         "Package", "Current", "Latest"
     );
     println!("{}", "\u{2500}".repeat(75));
-    for (name, current, latest, outdated) in rows {
+    for (name, current, latest, outdated, path) in rows {
+        if let Some(path) = path {
+            println!("{name:<30} {current:<15} {:<15} local ({path})", "-");
+            continue;
+        }
         let latest = latest.as_deref().unwrap_or("(not found)");
         let status = if outdated { "outdated" } else { "up-to-date" };
         println!("{name:<30} {current:<15} {latest:<15} {status}");
@@ -3760,7 +3813,7 @@ fn project_packages_path(cwd: &Path) -> PathBuf {
 
 #[derive(Debug, Clone, Copy)]
 enum LocalPackageMaterialization {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     Linked,
     Copied,
 }
@@ -3768,7 +3821,7 @@ enum LocalPackageMaterialization {
 impl LocalPackageMaterialization {
     fn verb(self) -> &'static str {
         match self {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             Self::Linked => "linked",
             Self::Copied => "copied",
         }
@@ -3786,6 +3839,11 @@ fn replace_local_package_materialization(
     }
     #[cfg(not(unix))]
     {
+        #[cfg(windows)]
+        if replace_local_package_junction(link, target).is_ok() {
+            return Ok(LocalPackageMaterialization::Linked);
+        }
+        // A junction cannot reach a network share or live on every filesystem.
         replace_local_package_copy(link, target)?;
         Ok(LocalPackageMaterialization::Copied)
     }
@@ -3913,6 +3971,33 @@ fn replace_local_package_link(link: &Path, target: &Path) -> std::io::Result<()>
     crate::atomic_fs::replace_symlink_atomic(link, target)
 }
 
+/// Link `link` to the package at `target` with a directory junction, which,
+/// unlike a symbolic link, needs no privilege.
+#[cfg(windows)]
+fn replace_local_package_junction(link: &Path, target: &Path) -> std::io::Result<()> {
+    let target = target.canonicalize()?;
+    let existing = std::fs::symlink_metadata(link).ok();
+    if existing
+        .as_ref()
+        .is_some_and(|metadata| metadata.file_type().is_symlink())
+        && link.canonicalize().is_ok_and(|current| current == target)
+    {
+        return Ok(());
+    }
+    let staged = unique_materialization_path(link, "link")?;
+    std::fs::create_dir(&staged)?;
+    let installed = crate::atomic_fs::set_junction(&staged, &target).and_then(|()| {
+        if existing.is_some() {
+            remove_path_for_replacement(link)?;
+        }
+        std::fs::rename(&staged, link)
+    });
+    if installed.is_err() {
+        let _ = std::fs::remove_dir(&staged);
+    }
+    installed
+}
+
 #[cfg_attr(
     unix,
     allow(
@@ -3969,6 +4054,10 @@ fn replace_local_package_copy(link: &Path, target: &Path) -> std::io::Result<()>
 )]
 fn remove_path_for_replacement(path: &Path) -> std::io::Result<()> {
     let metadata = std::fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&metadata.file_type()) {
+        return std::fs::remove_dir(path);
+    }
     if metadata.file_type().is_symlink() || metadata.is_file() {
         std::fs::remove_file(path)
     } else if metadata.is_dir() {
@@ -4168,6 +4257,39 @@ mod tests {
             "pub fn answer() -> i64 { 2 }"
         );
         assert!(!link.join("stale.hew").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_replaces_the_copy_of_a_local_package() {
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("x.hew"), "new").unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let link = project.path().join(".hew").join("packages").join("x");
+        std::fs::create_dir_all(&link).unwrap();
+        std::fs::write(link.join("stale.hew"), "old").unwrap();
+
+        for _ in 0..2 {
+            replace_local_package_junction(&link, src.path()).unwrap();
+            assert_eq!(
+                link.canonicalize().unwrap(),
+                src.path().canonicalize().unwrap()
+            );
+        }
+        let other = tempfile::tempdir().unwrap();
+        replace_local_package_junction(&link, other.path()).unwrap();
+        assert_eq!(
+            link.canonicalize().unwrap(),
+            other.path().canonicalize().unwrap()
+        );
+        // Neither replacing the link nor removing it reaches the package.
+        remove_path_for_replacement(&link).unwrap();
+        assert!(src.path().join("x.hew").exists());
+        assert!(other.path().exists());
+        assert_eq!(
+            std::fs::read_dir(link.parent().unwrap()).unwrap().count(),
+            0
+        );
     }
 
     #[test]

@@ -299,7 +299,9 @@ pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
     let waker = WaitSignal::descriptor(&signal);
     // SAFETY: the published invocation is live while code that belongs to it
     // runs; the state retains the waker, which keeps the signal.
-    unsafe { crate::coro_state::wait_child(super::published_invocation(), &waker) }
+    unsafe {
+        crate::coro_state::wait_child(super::published_invocation(), &waker, super::suppressed())
+    }
 }
 
 /// Whether the invocation ordinary code runs for is cancelled, as a wait
@@ -307,6 +309,9 @@ pub extern "C" fn hew_stackful_wait_begin() -> *mut HewCoroState {
 /// completes without waiting checks this instead of making a wait state.
 #[no_mangle]
 pub extern "C" fn hew_stackful_cancelled() -> i32 {
+    if super::suppressed() {
+        return 0;
+    }
     let parent = super::published_invocation();
     if !parent.is_null() {
         // SAFETY: the published invocation is live while code that belongs
@@ -336,6 +341,13 @@ pub extern "C" fn hew_stackful_cancelled() -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn hew_stackful_publish(state: *mut HewCoroState) -> *mut HewCoroState {
     super::publish_invocation(state)
+}
+
+/// Enter (`1`) or leave (`-1`) a deferred region of an ordinary function,
+/// where generated code has no poll slot of its own to count it in.
+#[no_mangle]
+pub extern "C" fn hew_stackful_suppress(change: i32) {
+    super::suppress(change);
 }
 
 /// Enter an authored `close` that runs as an ordinary function: its polls

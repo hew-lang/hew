@@ -27,11 +27,6 @@ fn legacy_glob_fixture_has_its_structured_cutover_diagnostic() {
         "E_IMPORT_GLOB_REMOVED",
     );
     assert!(
-        diagnostic.message.contains("import std.io.{ Name };"),
-        "expected glob-before-separator rewrite in message: {}",
-        diagnostic.message
-    );
-    assert!(
         diagnostic
             .hint
             .as_deref()

@@ -1,0 +1,45 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_statements.hew:2:5: error[E_SYNTAX]: `const` declares a module-level constant, not a local
+ 2 |     const limit = 5;
+   |     ^^^^^
+  = help: write `let` for a local that never changes, or move the `const` out of the function
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_statements.hew:3:5: error[E_SYNTAX]: a local is declared with `let` or `var`
+ 3 |     int count = 0;
+   |     ^^^
+  = help: write `let name = ...;`, or `var` if it changes; the type is inferred
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_statements.hew:4:15: error[E_SYNTAX]: Hew has no `:=`
+ 4 |     var total := 1;
+   |               ^^
+  = help: write `=`; the type is inferred
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_statements.hew:5:5: error[E_SYNTAX]: a call needs parentheses around its arguments
+ 5 |     print "hello";
+   |     ^^^^^
+  = help: write `println("...");`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_statements.hew:6:5: error[E_SYNTAX]: Hew has no `switch` statement
+ 6 |     switch count {
+   |     ^^^^^^
+  = help: write `match value { 1 => ..., 2 => ..., _ => ... }`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_statements.hew:9:5: error[E_SYNTAX]: Hew has no exceptions, so no `throw`
+ 9 |     throw "failed";
+   |     ^^^^^
+  = help: declare the failure, as in `fn load() -> i64 fails string`, and leave with `return error "reason";`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_statements.hew:10:5: error[E_SYNTAX]: Hew has no `try` or `catch`
+ 10 |     try {
+    |     ^^^
+  = help: a call that can fail returns a `Result`: pass the failure on with `call()?`, or recover with `call() handle error { ... }` or `match`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_statements.hew:17:5: error[E_SYNTAX]: Hew has no `do` loop
+ 17 |     do {
+    |     ^^
+  = help: write `loop { ... if done { break; } }`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_statements.hew:20:5: error[E_SYNTAX]: Hew has no `unless`
+ 20 |     unless count > 3 {
+    |     ^^^^^^
+  = help: write `if !(condition) { ... }`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_statements.hew:23:5: error[E_SYNTAX]: a function cannot be declared inside another function
+ 23 |     fn inner() -> i64 { 1 }
+    |     ^^
+  = help: move it to the top level, or bind a closure: `let double = |x: i64| x * 2;`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_statements.hew:24:18: error[E_SYNTAX]: a function value is written with `|...|`, not `fn`
+ 24 |     let double = fn(x: i64) -> i64 { x * 2 };
+    |                  ^^
+  = help: write `|x: i64| x * 2`
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/foreign_statements.hew` to apply 2 fixes

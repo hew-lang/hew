@@ -1390,9 +1390,10 @@ pub fn resolve_dependency_from_root(
     }
 }
 
-/// The path a lockfile in `project_root` records for the workspace member at
+/// The path a lockfile in `project_root` records for the local package at
 /// `member_dir`: relative and `/`-separated, so the lockfile does not depend
-/// on where the checkout lives.
+/// on where the checkout lives. A package on another Windows drive has no
+/// relative path and keeps its absolute one.
 #[must_use]
 pub fn workspace_lock_path(project_root: &Path, member_dir: &Path) -> String {
     let from = project_root
@@ -1405,6 +1406,9 @@ pub fn workspace_lock_path(project_root: &Path, member_dir: &Path) -> String {
         .zip(&to)
         .take_while(|(left, right)| left == right)
         .count();
+    if common == 0 {
+        return member_dir.to_string_lossy().into_owned();
+    }
     let mut parts: Vec<String> = vec!["..".to_string(); from.len() - common];
     parts.extend(
         to[common..]

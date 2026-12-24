@@ -4664,6 +4664,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_coro_run_hook( HewRootStart, *mut c_void, *mut c_void, *mut *mut HewFault, ) -> i32",
+        "wasm32-wasip1": "fn hew_coro_run_hook( HewRootStart, *mut c_void, *mut c_void, *mut *mut HewFault, ) -> i32"
+      },
+      "symbol": "hew_coro_run_hook"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_coro_run_root( HewRootStart, *mut c_void, *mut c_void, *mut *mut HewFault, ) -> i32",
         "wasm32-wasip1": "fn hew_coro_run_root( HewRootStart, *mut c_void, *mut c_void, *mut *mut HewFault, ) -> i32"
       },
@@ -4953,6 +4968,21 @@
         "wasm32-wasip1": "fn hew_coro_state_rc_sweep( *mut HewCoroState, ) -> *mut HewReleaseCursor"
       },
       "symbol": "hew_coro_state_rc_sweep"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_coro_state_recovery_cancelled( *const HewCoroState) -> i32",
+        "wasm32-wasip1": "fn hew_coro_state_recovery_cancelled( *const HewCoroState) -> i32"
+      },
+      "symbol": "hew_coro_state_recovery_cancelled"
     },
     {
       "availability": [
@@ -18743,6 +18773,21 @@
         "wasm32-wasip1": "fn hew_stackful_publish( *mut HewCoroState) -> *mut HewCoroState"
       },
       "symbol": "hew_stackful_publish"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "not-applicable",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_stackful_suppress( i32)",
+        "wasm32-wasip1": "fn hew_stackful_suppress( i32)"
+      },
+      "symbol": "hew_stackful_suppress"
     },
     {
       "availability": [

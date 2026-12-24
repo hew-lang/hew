@@ -1,0 +1,12 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/actor_members.hew:2:5: error[E_ACTOR_FIELD_BINDING]: actor state is declared with `let` or `var`
+ 2 |     count: i64 = 0;
+   |     ^
+  = help: insert `let ` before the field
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/actor_members.hew:4:5: error[E_SYNTAX]: an actor's functions take no `pub`
+ 4 |     pub fn get() -> i64 { count }
+   |     ^^^
+  = help: write `receive fn` for a handler other code can call, or `fn` for a helper only the actor calls
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/actor_members.hew:6:13: error[E_SYNTAX]: expected `fn` after `receive`
+ 6 |     receive total() -> i64 { count }
+   |             ^^^^^
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/actor_members.hew` to apply 2 fixes

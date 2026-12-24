@@ -1,0 +1,10 @@
+fn main() {
+    let a = 1;
+    if a == 1 {
+        println("one");
+    } elif a == 2 {
+        println("two");
+    } else {
+        println("many");
+    }
+}

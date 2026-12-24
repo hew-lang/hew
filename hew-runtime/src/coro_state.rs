@@ -758,7 +758,8 @@ unsafe fn owned_child_context(
 /// belongs to, but woken through `waker`. Cancellation reaches it through the
 /// parent's token, which it shares; with no parent, it shares the running
 /// execution context's token, if any. Work that a deferred region does is
-/// `uncancelled`: it runs to its end although its function is unwinding.
+/// `uncancelled`: it runs to its end although its function is unwinding. It
+/// still sees that function's deadline, as the region itself does.
 ///
 /// # Safety
 /// `parent` is null or live through this call, and `waker` obeys the
@@ -798,13 +799,12 @@ pub(crate) unsafe fn wait_child(
         context.actor_caller = execution.actor_caller;
         context.incoming.clone_from(&execution.incoming);
         context.trace = execution.trace;
-        if !uncancelled {
-            context.request_deadline = execution.request_deadline;
-            context.io_deadline.set(execution.io_deadline.get());
-        }
+        context.request_deadline = execution.request_deadline;
+        context.io_deadline.set(execution.io_deadline.get());
     }
     if uncancelled {
-        context.request_deadline = crate::request_deadline::RequestDeadline::default();
+        // The token it leaves behind also carried the enclosing scopes' deadlines.
+        context.request_deadline = crate::request_deadline::RequestDeadline::ambient();
     }
     // A report that faults this wait, such as a closed wait cycle, must wake
     // it through `waker`: resuming its actor's turn does not reach the stack.

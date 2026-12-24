@@ -211,7 +211,13 @@ pub unsafe extern "C" fn hew_coro_run_hook(
             // SAFETY: as above; `drive` destroys the frame before the free.
             return unsafe {
                 let state = crate::coro_state::hew_coro_state_cleanup_child(parent);
-                (*state).execution_mut().value_owner = crate::owned_value_budget::current_owner();
+                let execution = (*state).execution_mut();
+                execution.value_owner = crate::owned_value_budget::current_owner();
+                // The region itself still sees its function's deadline.
+                execution.request_deadline = crate::request_deadline::RequestDeadline::ambient();
+                execution
+                    .io_deadline
+                    .set(parent.execution().io_deadline.get());
                 let status = drive(state);
                 hew_coro_state_free(state);
                 status

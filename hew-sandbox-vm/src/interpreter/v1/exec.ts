@@ -8312,10 +8312,9 @@ class ExecutorV1 {
 
   private requestDeadline(act: Activation): number | undefined {
     const maker = act.context.copiedFor;
-    let deadline =
-      maker && !this.pollsSuppressed(maker.context)
-        ? this.requestDeadline(maker)
-        : act.context.requestDeadline;
+    let deadline = maker
+      ? this.requestDeadline(maker)
+      : act.context.requestDeadline;
     for (
       let frame: Activation | null = act;
       frame?.context === act.context;

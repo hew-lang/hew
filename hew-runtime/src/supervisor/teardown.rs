@@ -860,6 +860,7 @@ impl SupervisorTeardown {
         let mut s = unsafe { Box::from_raw(self.sup) }; // ALLOCATOR-PAIRING: GlobalAlloc
         s.book.finish_sets();
         if !s.self_actor.is_null() {
+            drop(s.actor_name.take());
             // SAFETY: self_actor was stopped and waited for; it is no longer
             // dispatching. Its state is this allocation, so it is detached
             // before the runtime frees the actor once its last holder lets go.

@@ -1356,6 +1356,8 @@ pub struct HewSupervisor {
     local_pid_id: crate::lifetime::local_handles::HewLocalPidId,
     /// Source-declared supervisor type name when spawned natively (`Tree`, `Cache`).
     type_name: Option<String>,
+    /// Gives reports that name for `self_actor`.
+    actor_name: Option<crate::actor_names::SupervisorName>,
     strategy: c_int,
     max_restarts: u64,
     window_ns: u64,

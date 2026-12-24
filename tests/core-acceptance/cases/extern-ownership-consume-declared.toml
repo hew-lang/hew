@@ -1,0 +1,10 @@
+[[case]]
+id = "extern-ownership-consume-declared"
+intent = "Externs spelled as the runtime symbols treat their parameters compile, run and release once."
+source = "cases/extern-ownership-consume-declared.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+
+[case.expected]
+exit = 0
+stdout = "released\n"

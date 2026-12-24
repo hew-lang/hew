@@ -724,9 +724,10 @@ fn test_processes_get_isolated_scratch_and_keep_failed_run() {
     write_file(
         project.path(),
         "scratch_test.hew",
-        "import std.os;\n\
+        "import std.fs;\nimport std.os;\n\
          #[test]\nfn passes() { assert(os.temp_dir() != \"\"); }\n\
-         #[test]\nfn fails() { panic(os.temp_dir()); }\n",
+         #[test]\nfn fails_without_writing() { panic(\"nothing to keep\"); }\n\
+         #[test]\nfn fails() {\n    let dir = os.temp_dir();\n    fs.write(f\"{dir}/left.txt\", \"left\").expect(\"write\");\n    panic(dir);\n}\n",
     );
     let output = Command::new(hew_binary())
         .args(["test", "scratch_test.hew", "--color=never", "--jobs", "1"])
@@ -747,14 +748,20 @@ fn test_processes_get_isolated_scratch_and_keep_failed_run() {
         .map(Path::new)
         .expect("failed test reports its scratch directory");
     assert!(kept.starts_with(&pool), "{stdout}");
-    assert!(kept.is_dir(), "failed test scratch must remain inspectable");
+    assert!(
+        kept.join("left.txt").is_file(),
+        "failed test scratch must remain inspectable"
+    );
     assert!(
         stdout
             .lines()
-            .any(|line| line.contains("UserPanic (212) at ")
-                && line.contains("scratch_test.hew:5:")
-                && line.ends_with(&format!(": {}", kept.display()))),
+            .any(|line| line.starts_with("  at ") && line.contains("scratch_test.hew:11:")),
         "{stdout}"
+    );
+    assert_eq!(
+        stdout.matches("nothing to keep").count(),
+        1,
+        "a failure is shown once: {stdout}"
     );
     let retained: Vec<_> = std::fs::read_dir(&pool)
         .expect("read test scratch pool")
@@ -764,7 +771,11 @@ fn test_processes_get_isolated_scratch_and_keep_failed_run() {
                 .is_some_and(|name| name.to_string_lossy().starts_with("hew_test_run_"))
         })
         .collect();
-    assert_eq!(retained.len(), 1, "passing test scratch must be removed");
+    assert_eq!(
+        retained.len(),
+        1,
+        "scratch is kept only when a failed test wrote to it"
+    );
 }
 
 #[test]
@@ -962,7 +973,7 @@ fn filter_narrows_to_matching_tests() {
 
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("hew test (1 tests)"));
+    assert!(stdout.contains("hew test (1 test)"));
     assert!(has_test_line(&stdout, "keeps_me", "ok"));
     assert!(!stdout.contains("skip_me"));
     assert!(stdout.contains("1 passed, 0 failed, 0 ignored"));

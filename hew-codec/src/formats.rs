@@ -148,6 +148,39 @@ fn is_toml_table_like(value: &Value) -> bool {
     }
 }
 
+/// Whether the TOML parser reads back the document written for `root`: it
+/// bounds the keys of a table header, and the containers of one value.
+pub(crate) fn toml_reads(root: &Value) -> bool {
+    fn header(value: &Value, keys: usize) -> bool {
+        keys <= crate::MAX_TOML_DEPTH
+            && match value {
+                Value::Map(entries) => entries.iter().all(|(_, value)| {
+                    if is_toml_table_like(value) {
+                        header(value, keys + 1)
+                    } else {
+                        levels(value) <= crate::MAX_TOML_DEPTH
+                    }
+                }),
+                Value::Seq(tables) => tables.iter().all(|table| header(table, keys)),
+                _ => true,
+            }
+    }
+    fn levels(value: &Value) -> usize {
+        match value {
+            Value::Map(entries) => {
+                1 + entries
+                    .iter()
+                    .map(|(_, value)| levels(value))
+                    .max()
+                    .unwrap_or(0)
+            }
+            Value::Seq(items) => 1 + items.iter().map(levels).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    header(root, 0)
+}
+
 /// Recursively stably partition every table's entries so non-table values
 /// precede `[table]` and `[[array_of_tables]]` entries, preserving declaration
 /// order within each group so `toml::to_string` never fails with

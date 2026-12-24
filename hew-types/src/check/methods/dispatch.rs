@@ -510,7 +510,7 @@ impl Checker {
                             }
                             let acc_module_str =
                                 acc_module_owned.as_deref().unwrap_or("(root)").to_string();
-                            let err = TypeError::visibility_violation(
+                            let mut err = TypeError::visibility_violation(
                                 vis,
                                 span.clone(),
                                 method,
@@ -519,6 +519,9 @@ impl Checker {
                                 decl_span_owned,
                                 acc_module_owned,
                             );
+                            if let Some(declaration) = self.lookup_declaration(&key) {
+                                self.note_declaring_file(&mut err, declaration);
+                            }
                             self.errors.push(err);
                             return Ty::Error;
                         }
@@ -538,10 +541,13 @@ impl Checker {
                         } else {
                             TypeErrorKind::PathMemberNotFound
                         };
-                        self.report_error(
+                        let similar = self.similar_module_members(name.name.as_str(), method);
+                        self.report_error_with_suggestions_at(
                             kind,
                             span,
+                            method_span,
                             format!("no function `{method}` in module `{name}`"),
+                            similar,
                         );
                         return Ty::Error;
                     }
@@ -2597,7 +2603,13 @@ impl Checker {
                         ],
                     )
                 } else {
-                    (self.similar_methods(&resolved, method), Vec::new())
+                    (
+                        self.similar_methods(&resolved, method),
+                        crate::check::advice::foreign_method_advice(&resolved, method)
+                            .map(str::to_string)
+                            .into_iter()
+                            .collect(),
+                    )
                 };
                 self.report_error_with_spelling_suggestions(
                     TypeErrorKind::UndefinedMethod,
@@ -2855,6 +2867,9 @@ impl Checker {
         message: String,
     ) {
         let mut error = TypeError::new(TypeErrorKind::UndefinedMethod, span.clone(), message);
+        if matches!(method, "to_string" | "toString" | "to_str") {
+            error = error.with_suggestion("put the value into text with `f\"{value}\"`");
+        }
         error.source_module = self.current_diagnostic_source_module();
         if let Expr::Ident(binding) = &receiver.0 {
             if self.env.lookup_ref(*binding).is_some()

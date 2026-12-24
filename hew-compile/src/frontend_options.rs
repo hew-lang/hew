@@ -57,6 +57,10 @@ pub struct FrontendOptions {
     /// When unset, use the nearest manifest above the input file, or the
     /// input's directory when it belongs to no package.
     pub project_dir: Option<PathBuf>,
+    /// Directories, besides its own, where a source that is not a file on
+    /// disk finds what it imports. A line typed at a prompt has no place of
+    /// its own, so it sees the package's entry and the files loaded so far.
+    pub import_dirs: Vec<PathBuf>,
     /// Exact roots used to resolve `std.*` modules, and the only roots whose
     /// sources are the canonical standard library. File-backed runs default
     /// to `HEW_STD` or the toolchain. An in-memory run defaults to its own
@@ -95,9 +99,6 @@ pub struct FrontendOptions {
     pub test_entry_selections: Vec<hew_types::DeclarationOccurrence>,
     /// Compile-time host-operation admission for the selected execution profile.
     pub host_admission: HostAdmission,
-    /// The sole deterministic production peer for a selected `_test.hew`
-    /// root. Arbitrary sibling discovery is intentionally not supported.
-    pub companion: Option<PathBuf>,
     /// Resolve imports without the project's `hew.lock`. `hew pkg publish`
     /// checks a package against the dependencies it has just installed,
     /// which the package's own lock does not govern and which consumers never

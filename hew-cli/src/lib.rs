@@ -16,7 +16,7 @@
 //! hew wire emit file.hew --actor Name
 //!                                  # Print a public service interface
 //! hew fmt file.hew                 # Format source file in-place
-//! hew fmt .                        # Format a project recursively
+//! hew fmt                          # Format the enclosing package
 //! hew fmt --stdin < file.hew       # Format source from stdin to stdout
 //! hew fmt --check file.hew         # Check formatting (CI mode)
 //! hew init [name] [--lib|--actor]  # Scaffold a manifest-first project (hew.toml + source)
@@ -51,7 +51,6 @@ mod host;
 mod host_text;
 mod inspection;
 mod link;
-mod live;
 mod machine;
 mod members;
 mod native_link;
@@ -860,55 +859,16 @@ pub(crate) struct NativeBuildPaths {
     pub(crate) hew_lib: PathBuf,
 }
 
-pub(crate) fn compile_native_from_program(
-    program: hew_parser::ast::Program,
-    source: &str,
-    source_label: &str,
+/// Lower, emit and link a program whose frontend run succeeded.
+pub(crate) fn build_checked_program(
+    state: &hew_compile::ProgramFrontendState,
+    target: &target::TargetSpec,
+    inputs: &native_link::ProgramInputs,
     output_path: &Path,
-    options: &compile::CompileOptions,
 ) -> Result<(), DiagChannel> {
-    compile_native_from_program_with_paths(
-        program,
-        source,
-        source_label,
-        output_path,
-        options,
-        None,
-        &[],
-    )
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "cohesive frontend->MIR->emit->link pipeline already at the line boundary; \
-              splitting it would obscure the linear flow"
-)]
-pub(crate) fn compile_native_from_program_with_paths(
-    program: hew_parser::ast::Program,
-    source: &str,
-    source_label: &str,
-    output_path: &Path,
-    options: &compile::CompileOptions,
-    paths: Option<&NativeBuildPaths>,
-    extra_libs: &[String],
-) -> Result<(), DiagChannel> {
-    let target = target::TargetSpec::from_requested(options.target.as_deref())
-        .map_err(|e| failure::report_channel(&Failure::new(Kind::Usage, e)))?;
-    let mut frontend_options = compile::frontend_options(&target, options);
-    frontend_options.module_search_paths = paths.map(|paths| paths.module_search_paths.clone());
-    let state = hew_compile::run_program_frontend_to_typecheck(
-        program,
-        source,
-        source_label,
-        &frontend_options,
-    )
-    .map_err(|failure| {
-        let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
-        if failure.diagnostics.is_empty() {
-            failure::report_frontend("", &failure.message);
-        }
-        channel.unwrap_or(DiagChannel::User)
-    })?;
+    if target.is_wasm() {
+        refuse_native_for_wasm(inputs)?;
+    }
     compile::render_frontend_diagnostics(&state.diagnostics);
 
     let tco = state.typecheck_result.tco.as_ref().ok_or_else(|| {
@@ -923,7 +883,7 @@ pub(crate) fn compile_native_from_program_with_paths(
         &state.program,
         tco,
         &state.typecheck_result.sources,
-        &target,
+        target,
         hew_compile::CheckSet::Build,
     )?;
     let pipeline = lower_session_to_physical(&output)?;
@@ -956,12 +916,16 @@ pub(crate) fn compile_native_from_program_with_paths(
     match emit_target {
         CompileEmitTarget::Native => {
             let objects = native_objects(&artefacts)?;
-            link_native_objects_with_hew_lib_and_extra(
-                &objects,
-                output_path,
-                paths.map(|paths| paths.hew_lib.as_path()),
-                extra_libs,
-            )
+            {
+                let native =
+                    link_program_native(inputs, target, false, hew_codegen_rs::OptLevel::O0)?;
+                link_native_objects_with_hew_lib_and_extra(
+                    &objects,
+                    output_path,
+                    None,
+                    &native.libraries(&[]),
+                )
+            }
         }
         CompileEmitTarget::Wasm => {
             let obj = artefacts.wasm_obj_path.as_deref().ok_or_else(|| {
@@ -983,7 +947,7 @@ pub(crate) fn compile_native_from_program_with_paths(
                     "WASM output path is not valid UTF-8",
                 ))
             })?;
-            crate::link::link_executable(obj_str, output_str, &target, &[], false)
+            crate::link::link_executable(obj_str, output_str, target, &[], false)
                 .map_err(|e| failure::report_channel(&e))
         }
     }
@@ -2986,14 +2950,12 @@ fn cmd_fmt(a: &args::FmtArgs) {
         return;
     }
 
-    if a.files.is_empty() {
-        failure::exit(
-            Kind::Usage,
-            "Usage: hew fmt [--check] (--stdin | <path>...)",
-        );
-    }
-
-    let files = match format_input_files(&a.files) {
+    let inputs = if a.files.is_empty() {
+        vec![enclosing_package_path()]
+    } else {
+        a.files.clone()
+    };
+    let files = match format_input_files(&inputs) {
         Ok(files) => files,
         Err(error) => {
             failure::exit(Kind::Usage, error);
@@ -3156,6 +3118,16 @@ fn format_files_parallel(files: &[PathBuf]) -> Vec<FormatFileOutcome<'_>> {
         .into_iter()
         .map(|o| o.expect("all slots filled"))
         .collect()
+}
+
+/// The package around the current directory, relative to it where it can be, so
+/// messages name files the way the user would.
+fn enclosing_package_path() -> PathBuf {
+    let root = hew_pkg::cli::package_root_or_exit();
+    match std::env::current_dir() {
+        Ok(cwd) if cwd == root => PathBuf::from("."),
+        _ => root,
+    }
 }
 
 /// Expand explicit formatter inputs into a stable source list.
@@ -3344,24 +3316,7 @@ fn format_for_display(input_name: &str, source: &str) -> Option<String> {
 /// are skipped, and `.gitignore` entries are merged — there is no overwrite
 /// mode at all.
 fn cmd_init(a: &args::InitArgs) {
-    let project_dir = if let Some(ref name) = a.name {
-        let dir = std::path::PathBuf::from(name);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            failure::exit(
-                Kind::File,
-                format!("cannot create directory '{}': {e}", dir.display()),
-            );
-        }
-        dir
-    } else {
-        std::env::current_dir().unwrap_or_else(|e| {
-            failure::exit(
-                Kind::File,
-                format!("cannot determine current directory: {e}"),
-            );
-        })
-    };
-
+    let project_dir = PathBuf::from(a.name.as_deref().unwrap_or("."));
     let template = if a.lib {
         hew_pkg::manifest::ManifestTemplate::Lib
     } else if a.actor {
@@ -3379,14 +3334,7 @@ fn cmd_init(a: &args::InitArgs) {
 /// sits inside a repository. `hew init` never touches git; this is the only
 /// site that runs `git init`.
 fn cmd_new(a: &args::NewArgs) {
-    let project_dir = std::path::PathBuf::from(&a.name);
-    if let Err(e) = std::fs::create_dir_all(&project_dir) {
-        failure::exit(
-            Kind::File,
-            format!("cannot create directory '{}': {e}", project_dir.display()),
-        );
-    }
-
+    let project_dir = PathBuf::from(&a.name);
     let template = if a.lib {
         hew_pkg::manifest::ManifestTemplate::Lib
     } else if a.actor {

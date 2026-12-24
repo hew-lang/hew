@@ -2789,8 +2789,10 @@ statements.
   to the merged module from outside imports, but peer files are not isolated
   from one another.
 - A test file `foo_test.hew` compiles with the directory module it sits in, or
-  else with `foo.hew` beside it. Importing that module by name as well is
-  allowed and adds nothing.
+  else with `foo.hew` beside it: it sees that module's `pub` items without an
+  import. Importing that module by name as well is allowed and adds nothing. An
+  import that renames it, or names its file, alone decides which names the test
+  binds.
 - `hew check`, the language server, `hew test`, `hew build` and migration all
   assign each file to the same module. Checking an entry or a peer checks the
   whole directory module, and checking a package's root module checks it as
@@ -4214,6 +4216,12 @@ order:
 3. a collection's elements in index order, then the collection's own storage;
 4. a record's or an enum payload's fields in reverse declaration order.
 
+The last strong owner of an `Rc` releases its payload in that owner's place in
+this order. Everything a `close` body drops is released before that body
+goes on. Because this order is observable, releasing values nested in one another
+uses stack for each level whose release runs a `close`. Vectors, maps, sets,
+`indirect enum` nodes and `Rc` payloads that run none may nest to any depth.
+
 A temporary that a statement creates without naming it, such as the value
 of `issue(1)` in `let n = issue(1).id;`, ends with that statement in every
 block and function body: it is released before the next statement runs. Only
@@ -4522,12 +4530,12 @@ the checked `Send` rule.
 
 ```hew,ignore
 // Error: T might not be Send
-receive fn forward_unsafe<T>(message: T, target: Handler<T>) {
+fn forward_unsafe<T>(message: T, target: Handler<T>) {
     let _ = target.process(message);    // Compile error: T not bounded by Send
 }
 
 // Correct: T is bounded by Send
-receive fn forward<T: Send>(message: T, target: Handler<T>) {
+fn forward<T: Send>(message: T, target: Handler<T>) {
     let _ = target.process(message);    // OK: T: Send verified at instantiation
 }
 ```

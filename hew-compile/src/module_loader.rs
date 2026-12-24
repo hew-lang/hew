@@ -33,10 +33,37 @@ pub struct ImportResolutionContext<'a> {
     pub locked_versions: Option<&'a [(String, String)]>,
     pub package_name: Option<&'a str>,
     pub project_dir: &'a Path,
+    /// See [`FrontendOptions::import_dirs`].
+    pub import_dirs: &'a [PathBuf],
     /// The run's standard-library roots, from [`FrontendOptions::std_roots`].
     pub std_roots: &'a [PathBuf],
     /// Open buffers that override on-disk content while resolving imports.
     pub documents: &'a SourceSet,
+}
+
+impl ImportResolutionContext<'_> {
+    fn import_dirs_of(&self, importer: &Path) -> impl Iterator<Item = &Path> {
+        let shared = if self.import_dirs.is_empty() || importer.is_file() {
+            &[]
+        } else {
+            self.import_dirs
+        };
+        shared.iter().map(PathBuf::as_path)
+    }
+}
+
+fn ambiguous_import(import: &str, found: &[PathBuf]) -> FrontendFailure {
+    let paths = found
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join("` and `");
+    FrontendFailure::coded_message(
+        "E_IMPORT_AMBIGUOUS",
+        format!(
+            "Error: import `{import}` is ambiguous: both `{paths}` exist.\n  Rename or remove one to resolve the ambiguity."
+        ),
+    )
 }
 
 /// The module imports of a package's root file that its manifest does not
@@ -420,6 +447,7 @@ pub fn resolve_module_import(
         locked_versions: locked_versions.as_deref(),
         package_name: package_name.as_deref(),
         project_dir: &project_dir,
+        import_dirs: &options.import_dirs,
         std_roots: &std_roots,
         documents: &options.documents,
     };
@@ -440,6 +468,100 @@ pub fn resolve_module_import(
         return None;
     };
     Some(found.clone())
+}
+
+/// The next segments that `import <prefix>.` can be continued with in
+/// `importer`, sorted: modules the import resolver finds, and directories that
+/// hold some. An empty prefix lists what an import can start with.
+#[must_use]
+pub fn importable_segments(
+    importer: &Path,
+    prefix: &[&str],
+    options: &FrontendOptions,
+) -> Vec<String> {
+    let std_dirs = options
+        .std_roots()
+        .into_iter()
+        .map(|root| root.join("std"))
+        .filter(|dir| dir.is_dir())
+        .collect::<Vec<_>>();
+    let below = prefix.iter().collect::<PathBuf>();
+    let directories = if let ["std", rest @ ..] = prefix {
+        let rest = rest.iter().collect::<PathBuf>();
+        std_dirs.iter().map(|dir| dir.join(&rest)).collect()
+    } else {
+        let here = importer.parent().unwrap_or(Path::new("."));
+        let mut directories = vec![here.join(&below)];
+        directories.extend(
+            here.ancestors()
+                .find(|dir| dir.join("hew.toml").is_file())
+                .map(|package| package.join(".hew/packages").join(&below)),
+        );
+        directories.extend(options.pkg_path.as_ref().map(|dir| dir.join(&below)));
+        directories
+    };
+    let resolves = |segment: &str| {
+        let spelled = [prefix, &[segment]].concat().join(".");
+        let parsed = hew_parser::parse(&format!("import {spelled};"));
+        parsed.errors.is_empty()
+            && matches!(parsed.program.items.as_slice(), [(Item::Import(import), _)]
+                if resolve_module_import(importer, &import.path, options)
+                    .is_some_and(|found| found.canonicalize().ok() != importer.canonicalize().ok()))
+    };
+    let mut segments = std::collections::BTreeSet::new();
+    if prefix.is_empty() && !std_dirs.is_empty() {
+        segments.insert("std".to_string());
+    }
+    for directory in directories {
+        // The files beside a directory module's entry are part of that module.
+        let is_module = !prefix.is_empty()
+            && directory
+                .file_name()
+                .is_some_and(|name| directory.join(name).with_extension("hew").is_file());
+        for entry in std::fs::read_dir(&directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let path = entry.path();
+            let Some(name) = path.file_stem().and_then(std::ffi::OsStr::to_str) else {
+                continue;
+            };
+            let offered = if path.is_dir() {
+                path.extension().is_none() && (resolves(name) || holds_modules(&path, 3))
+            } else {
+                !is_module
+                    && path.extension().is_some_and(|extension| extension == "hew")
+                    && !name.ends_with("_test")
+                    && resolves(name)
+            };
+            if offered {
+                segments.insert(name.to_string());
+            }
+        }
+    }
+    segments.into_iter().collect()
+}
+
+/// Whether a source file lies in `directory`, at most `depth` levels down.
+fn holds_modules(directory: &Path, depth: usize) -> bool {
+    let named_like_a_module = directory
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(hew_parser::is_import_path_segment);
+    named_like_a_module
+        && std::fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    depth > 1 && holds_modules(&path, depth - 1)
+                } else {
+                    path.extension().is_some_and(|extension| extension == "hew")
+                }
+            })
 }
 
 /// The shape a dotted import path was turned into a candidate file with: the
@@ -689,6 +811,14 @@ fn module_candidates(
         CandidateRoot::Relative,
         true,
     );
+    for directory in ctx.import_dirs_of(importer) {
+        push(
+            &mut out.candidates,
+            module_forms(directory, &segments),
+            CandidateRoot::Relative,
+            true,
+        );
+    }
     if let ModuleAnchor::Package { dir, .. } = anchor {
         if importer_dir != dir.as_path() {
             push(
@@ -954,8 +1084,16 @@ pub(crate) fn resolve_file_imports_internal(
                     ));
                 }
                 let resolved = source_dir.join(file_path);
-                if let Some(canonical) = resolve_candidate(ctx.documents, &resolved) {
-                    canonical
+                let mut found: Vec<_> = std::iter::once(source_dir)
+                    .chain(ctx.import_dirs_of(source_file))
+                    .filter_map(|dir| resolve_candidate(ctx.documents, &dir.join(file_path)))
+                    .collect();
+                found.sort();
+                found.dedup();
+                if let [canonical] = found.as_slice() {
+                    canonical.clone()
+                } else if !found.is_empty() {
+                    return Err(ambiguous_import(file_path, &found));
                 } else {
                     return Err(FrontendFailure::message_only(format!(
                         "Error: imported file not found: {file_path} (resolved to {})",
@@ -1001,17 +1139,8 @@ pub(crate) fn resolve_file_imports_internal(
                 resolved.sort_by(|(left, _, _), (right, _, _)| left.cmp(right));
 
                 if resolved.len() > 1 {
-                    let paths = resolved
-                        .iter()
-                        .map(|(path, _, _)| path.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join("` and `");
-                    return Err(FrontendFailure::coded_message(
-                        "E_IMPORT_AMBIGUOUS",
-                        format!(
-                            "Error: import `{source_module}` is ambiguous: both `{paths}` exist.\n  Rename or remove one to resolve the ambiguity."
-                        ),
-                    ));
+                    let paths: Vec<_> = resolved.into_iter().map(|(path, _, _)| path).collect();
+                    return Err(ambiguous_import(&source_module, &paths));
                 }
 
                 if let Some((canonical, form, origin)) = resolved.into_iter().next() {

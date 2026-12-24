@@ -10,6 +10,7 @@ mod compile_time;
 pub mod cost;
 mod coverage;
 mod diagnostics;
+pub mod echo;
 mod frontend_options;
 mod host;
 mod host_admission;
@@ -42,7 +43,8 @@ pub use manifest::{
 };
 pub use module_graph::{attach_prelude_std_modules, build_module_graph, inject_implicit_imports};
 pub use module_loader::{
-    module_membership, resolve_module_import, ImportResolutionContext, ResolvedImport,
+    importable_segments, module_membership, resolve_module_import, ImportResolutionContext,
+    ResolvedImport,
 };
 pub use pipeline::{
     check_file, check_file_with_state, check_program, parse_source, run_document_frontend,

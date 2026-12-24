@@ -3,12 +3,14 @@
 //! may nest to any depth.
 
 use core::ffi::c_void;
-use hew_cabi::managed::{HewManagedStorageVisitor, HewManagedValueVisit, UNDESCRIBED};
+use hew_cabi::managed::{
+    HewManagedStorageVisitor, HewManagedValueVisit, HewManagedWalkKind as Kind, UNDESCRIBED,
+};
 use hew_cabi::value::HewValueLayout;
 
 /// What is left to visit of one container.
 #[derive(Clone, Copy)]
-pub(super) enum Nested {
+pub(crate) enum Nested {
     Vector {
         vector: *const hew_cabi::vec::HewVec,
         next: usize,
@@ -26,6 +28,22 @@ pub(super) enum Nested {
         visit: HewManagedValueVisit,
         slot: *const c_void,
     },
+    /// The payload of a counted cell, which `leave` sees again once everything
+    /// below it was visited.
+    Shared {
+        layout: *const HewValueLayout,
+        slot: *const c_void,
+        leave: Leave,
+    },
+    Leave(Leave),
+}
+
+/// A counted cell whose payload is being visited.
+#[derive(Clone, Copy)]
+pub(crate) struct Leave {
+    /// The walk outside the payload. A copy only retains what is inside it.
+    pub(crate) kind: Kind,
+    pub(crate) header: *mut crate::rc::HewRcInner,
 }
 
 #[derive(Default)]
@@ -64,7 +82,7 @@ pub(crate) unsafe fn postpone(
 ///
 /// # Safety
 /// The walk retains the container, its layout and everything below it.
-pub(super) unsafe fn descend(nested: Nested, visitor: *const HewManagedStorageVisitor) -> i32 {
+pub(crate) unsafe fn descend(nested: Nested, visitor: *const HewManagedStorageVisitor) -> i32 {
     // SAFETY: a non-null list belongs to the enclosing call below, which holds
     // no borrow of it while a slot is visited.
     unsafe {
@@ -76,18 +94,54 @@ pub(super) unsafe fn descend(nested: Nested, visitor: *const HewManagedStorageVi
         let mut storage = Pending::default();
         storage.nested.push(nested);
         let pending = &raw mut storage;
-        let visitor = HewManagedStorageVisitor {
+        let mut visitor = HewManagedStorageVisitor {
             pending: pending.cast(),
             ..*visitor
         };
         while let Some(nested) = (*pending).nested.pop() {
-            let status = visit(nested, pending, &visitor);
-            if status != 0 {
+            let status = match nested {
+                Nested::Shared {
+                    layout,
+                    slot,
+                    leave,
+                } => {
+                    (*pending).nested.push(Nested::Leave(leave));
+                    if leave.kind == Kind::ClonePlan {
+                        visitor.kind = Kind::Retain;
+                    }
+                    visit(Nested::Value { layout, slot }, pending, &visitor)
+                }
+                Nested::Leave(leave) => {
+                    visitor.kind = leave.kind;
+                    crate::rc::leave_managed(leave.header, &raw const visitor);
+                    0
+                }
+                nested => visit(nested, pending, &visitor),
+            };
+            if status != 0 && !recover(pending, &visitor) {
                 return status;
             }
         }
         0
     }
+}
+
+/// Give up on what is left of the innermost cell. Each cell a finished
+/// transfer entered must still be left, and an aborted one goes on after it.
+unsafe fn recover(pending: *mut Pending, visitor: &HewManagedStorageVisitor) -> bool {
+    // SAFETY: the walk retains every cell it entered and holds no borrow of
+    // the list between two visits.
+    unsafe {
+        while let Some(nested) = (*pending).nested.pop() {
+            if let Nested::Leave(leave) = nested {
+                crate::rc::leave_managed(leave.header, visitor);
+                if visitor.kind == Kind::AbortTransfer {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Visit one container's slots until one of them holds another container, then
@@ -150,6 +204,9 @@ unsafe fn visit(nested: Nested, pending: *mut Pending, visitor: &HewManagedStora
                 if status != 0 {
                     return status;
                 }
+            }
+            Nested::Shared { .. } | Nested::Leave(_) => {
+                unreachable!("the walk enters and leaves a cell itself")
             }
         }
         let nested = &mut (*pending).nested;

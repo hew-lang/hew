@@ -1,0 +1,11 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_std_function.hew:4:13: error[E_PATH_MEMBER_NOT_FOUND]: no function `sqr` in module `math`
+ 4 |     println(math.sqr(4.0));
+   |             ^^^^^^^^^^^^^
+  = help: did you mean `sqrt`?
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_std_function.hew:5:13: error[E_PATH_MEMBER_NOT_FOUND]: module `math` has no exported value `PI`
+ 5 |     println(math.PI);
+   |             ^^^^^^^
+  = help: did you mean `pi`?
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_std_function.hew:6:13: error[E_PATH_MEMBER_NOT_FOUND]: no function `squareroot` in module `math`
+ 6 |     println(math.squareroot(2.0));
+   |             ^^^^^^^^^^^^^^^^^^^^

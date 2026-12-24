@@ -220,14 +220,7 @@ impl Checker {
                                 None,
                             );
                         }
-                        let similar = crate::error::find_similar(
-                            field,
-                            self.env
-                                .all_names()
-                                .map(Symbol::as_str)
-                                .filter_map(|k| k.strip_prefix(&format!("{name}.")))
-                                .filter(|k| !k.contains('.')),
-                        );
+                        let similar = self.similar_module_members(name.name.as_str(), field);
                         if self
                             .resolve_module_type(name.name.as_str(), field)
                             .is_some()
@@ -239,9 +232,10 @@ impl Checker {
                             );
                             return Ty::Error;
                         }
-                        self.report_error_with_suggestions(
+                        self.report_error_with_suggestions_at(
                             TypeErrorKind::PathMemberNotFound,
                             span,
+                            field_span,
                             format!("module `{name}` has no exported value `{field}`"),
                             similar,
                         );
@@ -481,14 +475,7 @@ impl Checker {
                         Ty::Error
                     }
                 } else {
-                    self.report_error(
-                        TypeErrorKind::UndefinedField,
-                        span,
-                        format!(
-                            "cannot access field `{field}` on `{}`",
-                            resolved.user_facing()
-                        ),
-                    );
+                    self.report_missing_field(resolved, field, span, field_span);
                     Ty::Error
                 }
             }
@@ -522,14 +509,7 @@ impl Checker {
             }
             _ => {
                 if *resolved != Ty::Error {
-                    self.report_error(
-                        TypeErrorKind::UndefinedField,
-                        span,
-                        format!(
-                            "cannot access field `{field}` on `{}`",
-                            resolved.user_facing()
-                        ),
-                    );
+                    self.report_missing_field(resolved, field, span, field_span);
                 }
                 Ty::Error
             }
@@ -1029,18 +1009,20 @@ impl Checker {
         self.in_generator = false;
 
         // Check arity mismatch: lambda parameter count must match expected function type
-        if let Some((expected_params, _)) = &expected {
-            if params.len() != expected_params.len() {
-                self.errors.push(TypeError::new(
-                    TypeErrorKind::ArityMismatch,
-                    span.clone(),
-                    format!(
-                        "lambda has {} parameters but expected function type has {}",
-                        params.len(),
-                        expected_params.len()
-                    ),
-                ));
-            }
+        let wrong_arity = expected
+            .as_ref()
+            .is_some_and(|(expected_params, _)| params.len() != expected_params.len());
+        if let Some((expected_params, _)) = expected.as_ref().filter(|_| wrong_arity) {
+            let count = |n: usize| format!("{n} parameter{}", if n == 1 { "" } else { "s" });
+            self.report_error(
+                TypeErrorKind::ArityMismatch,
+                span,
+                format!(
+                    "this closure has {}, but one with {} is expected here",
+                    count(params.len()),
+                    count(expected_params.len())
+                ),
+            );
         }
 
         let mut param_tys = Vec::new();
@@ -1258,6 +1240,9 @@ impl Checker {
 
         // Every literal has a concrete environment type, including an empty one.
         // Callable guarantees do not erase the identity needed by HIR and SIR.
+        if wrong_arity {
+            return Ty::Error;
+        }
         let callable = Ty::Closure {
             capabilities,
             params: param_tys,
@@ -1735,6 +1720,9 @@ impl Checker {
         }
         if let Some((nominal, td)) = definition {
             let head = self.head_of_declaration(nominal);
+            if matches!(td.kind, TypeDefKind::Actor | TypeDefKind::Supervisor) {
+                return self.report_missing_spawn(head, &td, name, fields, span);
+            }
             // Track inferred type arguments for generic structs.
             // If the caller supplied explicit type args (e.g. `Wrapper<String> { ... }`),
             // pre-seed the map from them so field checking constrains against the
@@ -1751,11 +1739,10 @@ impl Checker {
                     self.report_error(
                         TypeErrorKind::ArityMismatch,
                         span,
-                        format!(
-                            "{} `{name}` has {} type parameter(s) but {} type argument(s) were supplied",
-                            value_type_kind_label(td.kind),
+                        crate::error::type_argument_count_message(
+                            &format!("{} `{name}`", value_type_kind_label(td.kind)),
                             td.type_params.len(),
-                            explicit_args.len()
+                            explicit_args.len(),
                         ),
                     );
                 }
@@ -1776,6 +1763,7 @@ impl Checker {
                     .or_insert_with(|| Ty::Var(TypeVar::fresh()));
             }
 
+            let mut misspelt: Vec<String> = Vec::new();
             for (field_index, (field_name, (expr, es))) in fields.iter().enumerate() {
                 if let Some(declared_ty) = td.fields.get(field_name.name.as_str()) {
                     // Substitute already-inferred type params into the expected type.
@@ -1804,10 +1792,12 @@ impl Checker {
                         }
                     }
                 } else {
-                    let similar = crate::error::find_similar(
+                    let similar = super::super::advice::similar_unfilled(
                         field_name.name.as_str(),
                         td.fields.keys().map(String::as_str),
+                        fields,
                     );
+                    misspelt.extend(similar.iter().cloned());
                     self.report_error_with_suggestions_at(
                         TypeErrorKind::UndefinedField,
                         span,
@@ -1844,7 +1834,7 @@ impl Checker {
                 // No base: all fields must be explicitly provided.
                 let provided: HashSet<&str> = fields.iter().map(|(n, _)| n.name.as_str()).collect();
                 for declared in &td.field_order {
-                    if !provided.contains(declared.as_str()) {
+                    if !provided.contains(declared.as_str()) && !misspelt.contains(declared) {
                         self.report_error(
                             TypeErrorKind::MissingField,
                             span,
@@ -1910,10 +1900,10 @@ impl Checker {
                     self.report_error(
                         TypeErrorKind::ArityMismatch,
                         span,
-                        format!(
-                            "enum variant `{name}` has {} type parameter(s) but {} type argument(s) were supplied",
+                        crate::error::type_argument_count_message(
+                            &format!("enum variant `{name}`"),
                             enum_type_params.len(),
-                            explicit_args.len()
+                            explicit_args.len(),
                         ),
                     );
                 }
@@ -1929,6 +1919,7 @@ impl Checker {
                     .or_insert_with(|| Ty::Var(TypeVar::fresh()));
             }
 
+            let mut misspelt: Vec<String> = Vec::new();
             for (field_index, (field_name, (expr, es))) in fields.iter().enumerate() {
                 if let Some((_, declared_ty)) = variant_fields
                     .iter()
@@ -1956,10 +1947,12 @@ impl Checker {
                         }
                     }
                 } else {
-                    let similar = crate::error::find_similar(
+                    let similar = super::super::advice::similar_unfilled(
                         field_name.name.as_str(),
                         variant_fields.iter().map(|(n, _)| n.as_str()),
+                        fields,
                     );
+                    misspelt.extend(similar.iter().cloned());
                     self.report_error_with_suggestions_at(
                         TypeErrorKind::UndefinedField,
                         span,
@@ -1974,6 +1967,7 @@ impl Checker {
             let variant_name = variant.name.as_str();
             for (index, (declared, _)) in variant_fields.iter().enumerate() {
                 if !provided.contains(declared.as_str())
+                    && !misspelt.contains(declared)
                     && !self.is_implicit_variant_field(
                         self.head_of_declaration(owner),
                         variant_name,
@@ -2233,6 +2227,15 @@ impl Checker {
                                 .expect("checked constructor default"),
                         ));
                     }
+                    // A misspelt key already names this one as its fix.
+                    None if key.required
+                        && self.suggested_by_error(
+                            key.name.as_str(),
+                            &TypeErrorKind::SpawnArgUnknown,
+                        ) =>
+                    {
+                        slots.push(SpawnSlot::Default);
+                    }
                     None if key.required => {
                         let noun = self.spawn_key_noun(&registered, key.name);
                         self.report_error(
@@ -2249,6 +2252,61 @@ impl Checker {
             }
             self.spawn_argument_slots
                 .insert(SpanKey::in_module(span, self.current_module_idx), slots);
+        }
+    }
+
+    /// An actor written like a record: `Counter { start: 1 }` without the
+    /// `spawn` that starts it.
+    fn report_missing_spawn(
+        &mut self,
+        head: crate::TypeHead,
+        definition: &TypeDef,
+        name: &str,
+        fields: &[(Ident, Spanned<Expr>)],
+        span: &Span,
+    ) -> Ty {
+        for (_, (value, value_span)) in fields {
+            self.synthesize(value, value_span);
+        }
+        let what = if definition.kind == TypeDefKind::Supervisor {
+            "supervisor"
+        } else {
+            "actor"
+        };
+        // `spawn A {}` is refused in its turn: no keys, no braces.
+        let (help, fix) = if fields.is_empty() {
+            let written = format!("spawn {name}");
+            let replaces_all = definition.type_params.is_empty() && !name.contains('.');
+            (
+                format!("write `{written}`"),
+                replaces_all.then(|| (span.clone(), written)),
+            )
+        } else {
+            (
+                format!("write `spawn {name} {{ ... }}`"),
+                Some((span.start..span.start, "spawn ".to_string())),
+            )
+        };
+        let mut error = TypeError::new(
+            TypeErrorKind::TypeUsedAsValue,
+            span.clone(),
+            format!("{what} `{name}` has to be started with `spawn`"),
+        )
+        .with_suggestion(help);
+        if let Some((at, text)) = fix {
+            error = error.with_fix(hew_parser::diagnostic::DiagnosticFix::replace(
+                "Add `spawn`",
+                at,
+                text,
+                hew_parser::diagnostic::Applicability::MachineApplicable,
+            ));
+        }
+        error.source_module.clone_from(&self.current_module);
+        self.errors.push(error);
+        if definition.type_params.is_empty() {
+            Ty::named_head(head, Vec::new())
+        } else {
+            Ty::Error
         }
     }
 
@@ -2638,8 +2696,13 @@ impl Checker {
             };
             if resolved_type_args.len() != declared_arity {
                 self.report_error(
-                    TypeErrorKind::ArityMismatch, span,
-                    format!("{owner_kind} `{name}` has {declared_arity} type parameter(s) but {} type argument(s) were supplied", resolved_type_args.len()),
+                    TypeErrorKind::ArityMismatch,
+                    span,
+                    crate::error::type_argument_count_message(
+                        &format!("{owner_kind} `{name}`"),
+                        declared_arity,
+                        resolved_type_args.len(),
+                    ),
                 );
                 return Ty::Error;
             }

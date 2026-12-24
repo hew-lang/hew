@@ -1,0 +1,7 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/machine_refused_beside_other_mistake.hew:7:19: error[E_MACHINE_DECLARATION]: this machine has no state `Gren`
+ 7 |     on Go: Red => Gren;
+   |                   ^^^^
+  = help: did you mean `Green`?
+hew-cli/tests/fixtures/newcomer_diagnostics/machine_refused_beside_other_mistake.hew:26:17: error[E_CONTEXT_VARIANT_NO_TYPE]: contextual variant `.Nope` requires an expected enum or machine type
+ 26 |     let other = .Nope;
+    |                 ^^^^^

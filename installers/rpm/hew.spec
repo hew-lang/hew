@@ -72,6 +72,7 @@ crash by the binary's build-id.
 
 %install
 install -Dm755 bin/hew          %{buildroot}%{_bindir}/hew
+install -Dm755 bin/hew-live-host %{buildroot}%{_bindir}/hew-live-host
 
 install -Dm644 lib/libhew.a %{buildroot}%{_libdir}/hew/libhew.a
 if [ -d lib/wasm32-wasip1 ]; then
@@ -127,6 +128,7 @@ install -Dm644 NOTICE         %{buildroot}%{_licensedir}/%{name}/NOTICE
 %files -f %{_builddir}/completions.lst
 %license LICENSE-MIT LICENSE-APACHE NOTICE
 %{_bindir}/hew
+%{_bindir}/hew-live-host
 %{_libdir}/hew/
 %{_datadir}/hew/
 %{_includedir}/hew.h

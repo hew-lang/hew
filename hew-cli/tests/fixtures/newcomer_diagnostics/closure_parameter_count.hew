@@ -1,0 +1,8 @@
+fn ap(f: fn(i64) -> i64) -> i64 {
+    f(1)
+}
+
+fn main() {
+    println(ap(|x, y| x + y));
+    println(ap(|x| "a"));
+}

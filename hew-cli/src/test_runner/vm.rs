@@ -47,7 +47,6 @@ pub(super) fn compile_test(
     let source = std::fs::read_to_string(source_path)
         .map_err(|error| format!("cannot read {}: {error}", source_path.display()))?;
     let selections = tests.iter().map(|test| test.occurrence).collect::<Vec<_>>();
-    let companion = test.companion.as_deref().map(Path::new);
     // The test file's own package, wherever `hew test` was run from.
     let source_dir = source_path.parent().unwrap_or(Path::new("."));
     let project_dir = test.doc.as_ref().map_or_else(
@@ -63,7 +62,6 @@ pub(super) fn compile_test(
         &source,
         source_path,
         &selections,
-        companion,
         project_dir,
         coverage_enabled,
     )

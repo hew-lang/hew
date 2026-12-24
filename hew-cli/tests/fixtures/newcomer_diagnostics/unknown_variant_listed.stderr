@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/unknown_variant_listed.hew:9:24: error[E_PATH_MEMBER_NOT_FOUND]: type `Shade` has no variant `Zebra`
+ 9 |     let shade: Shade = .Zebra;
+   |                        ^^^^^^
+  = help: `Shade` has `.Alpha`, `.Bravo`, `.Delta`, `.Charlie`

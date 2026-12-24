@@ -108,7 +108,7 @@ pub(crate) fn format_timeout(timeout: Duration) -> String {
 /// Use [`BoundedChild::spawn`] to create, then either:
 /// - [`BoundedChild::wait_with_timeout`] for interactive runs (stdout/stderr
 ///   flow to the terminal; no pipe draining needed), or
-/// - the [`run_binary_with_timeout`] helper for captured output.
+/// - the [`run_command_captured`] helper for captured output.
 pub(crate) struct BoundedChild {
     child: Child,
     /// A test hosted in an outer sandbox may inherit that sandbox's group.
@@ -427,7 +427,7 @@ impl BoundedChild {
     /// Wait up to `timeout` for the child to exit, ending it as
     /// [`Self::expire`] does with `report` if the deadline is reached.
     ///
-    /// Unlike [`run_binary_with_timeout`], this method does not capture
+    /// Unlike [`run_command_captured`], this method does not capture
     /// stdout/stderr — they flow to the terminal as-is, the report included.
     pub(crate) fn wait_with_timeout(
         &mut self,
@@ -1068,19 +1068,6 @@ fn terminating_signal(_status: ExitStatus) -> Option<i32> {
     None
 }
 
-/// Execute a native binary with bounded wall-clock time.
-///
-/// Both stdout and stderr are drained concurrently in background threads to
-/// prevent pipe-buffer deadlocks when a process produces large output on
-/// either stream before exiting.
-pub(crate) fn run_binary_with_timeout(
-    binary: &Path,
-    timeout: Duration,
-) -> Result<BinaryRunOutcome, String> {
-    let mut command = Command::new(binary);
-    run_command_captured(&mut command, timeout)
-}
-
 /// Execute a native binary with bounded wall-clock time under an explicit
 /// driver configuration: `Some` sets `HEW_DETERMINISTIC`, `None` removes it so
 /// the program runs on the threaded scheduler.
@@ -1165,11 +1152,11 @@ fn run_command_uncaptured_with_group(
     }
 }
 
-/// Execute an arbitrary command with bounded wall-clock time, capturing output.
+/// Execute a command with bounded wall-clock time, capturing output.
 ///
-/// Identical to [`run_binary_with_timeout`] but accepts a pre-configured
-/// `Command` so callers such as `wasi_runner` can add extra arguments (e.g.
-/// `wasmtime run <module>`) without duplicating the bounded-child logic.
+/// Both stdout and stderr are drained concurrently in background threads to
+/// prevent pipe-buffer deadlocks when a process produces large output on
+/// either stream before exiting.
 pub(crate) fn run_command_captured(
     command: &mut Command,
     timeout: Duration,

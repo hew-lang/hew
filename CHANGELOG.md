@@ -84,6 +84,14 @@
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
+- A `Clone` that panics while a record, enum, closure, array, vector, map or
+  set is being copied runs the `defer`s and closes of the code that asked for
+  the copy. They were skipped, and an actor whose handler failed this way
+  never finished stopping, so `stopped(actor)` waited forever.
+- An actor's heap limit counts what a `Clone` builds while a larger copy is
+  still being made. The limit used to see only the size of the original.
+- Decoding a set or map moves each decoded key and value into it instead of
+  copying the key and releasing the original.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
 - Renaming a method, field, type or enum in the editor no longer changes only

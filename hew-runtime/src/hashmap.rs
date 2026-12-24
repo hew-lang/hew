@@ -720,8 +720,7 @@ fn require_clone(layout: &HewValueLayout, label: &str) {
     }
 }
 
-/// Copy one value through the shared descriptor. The callback replaces owning
-/// leaves after the complete representation is seeded, exactly as for vectors.
+/// Copy one value where the caller has no status to return.
 unsafe fn clone_layout_blob(layout: HewValueLayout, src: *const u8, dst: *mut u8, label: &str) {
     // SAFETY: the caller supplies a readable source and an uninitialized destination.
     if let Err(status) = unsafe { try_clone_blob(layout, src, dst, label) } {
@@ -729,6 +728,9 @@ unsafe fn clone_layout_blob(layout: HewValueLayout, src: *const u8, dst: *mut u8
     }
 }
 
+/// Copy one value through the shared descriptor. The callback replaces owning
+/// leaves after the complete representation is seeded, exactly as for vectors.
+/// A refused copy leaves `dst` without an owner.
 unsafe fn try_clone_blob(
     layout: HewValueLayout,
     src: *const u8,
@@ -748,6 +750,22 @@ unsafe fn try_clone_blob(
         }
     }
     Ok(())
+}
+
+/// Copy an entry's key and value, or neither.
+unsafe fn try_clone_pair(
+    map: &HewLayoutHashMap,
+    (key, value): (*const u8, *const u8),
+    (key_out, value_out): (*mut u8, *mut u8),
+) -> Result<(), i32> {
+    let key_layout = map.key_layout.value;
+    // SAFETY: the caller lends one live entry and disjoint writable outputs.
+    unsafe {
+        try_clone_blob(key_layout, key, key_out, "map key")?;
+        try_clone_blob(map.val_layout, value, value_out, "map value").inspect_err(|_| {
+            crate::owned_value_budget::copying::abandon_value(key_out.cast(), key_layout);
+        })
+    }
 }
 
 /// Retain one independent owner of the map without copying any slots.
@@ -786,7 +804,12 @@ pub(crate) unsafe fn handle(slot: *mut *mut HewLayoutHashMap) -> *mut HewLayoutH
 
 /// Detach from the original table or from the probe's borrowed rehash. Each
 /// field is cloned exactly once into its final position without re-probing.
-unsafe fn copy_map(src: &HewLayoutHashMap, entries: *mut u8, cap: usize) -> *mut HewLayoutHashMap {
+/// A field that refuses its copy releases the entries copied before it.
+unsafe fn copy_map(
+    src: &HewLayoutHashMap,
+    entries: *mut u8,
+    cap: usize,
+) -> Result<*mut HewLayoutHashMap, i32> {
     crate::observe::record_collection_detach(
         src.len,
         src.key_layout.value.size + src.val_layout.size,
@@ -811,23 +834,9 @@ unsafe fn copy_map(src: &HewLayoutHashMap, entries: *mut u8, cap: usize) -> *mut
                 let dst_val = slot_val(output, idx, src.stride, src.val_offset);
                 // Publish occupancy only after both owners are initialized.
                 // The walker then sees exactly the successfully copied prefix.
-                if let Err(status) =
-                    try_clone_blob(src.key_layout.value, src_key, dst_key, "map key")
-                {
-                    crate::owned_value_budget::with_value_owner(&None, || {
-                        release_map(cloned, false);
-                    });
-                    abort_layout_clone(format!("map key: clone callback returned {status}"));
-                }
-                if let Err(status) = try_clone_blob(src.val_layout, src_val, dst_val, "map value") {
-                    crate::owned_value_budget::with_value_owner(&None, || {
-                        release_walker::hew_release_sync(HewReleaseCursor::detached(
-                            dst_key.cast(),
-                            src.key_layout.value,
-                        ));
-                        release_map(cloned, false);
-                    });
-                    abort_layout_clone(format!("map value: clone callback returned {status}"));
+                if let Err(status) = try_clone_pair(src, (src_key, src_val), (dst_key, dst_val)) {
+                    abandon_map(cloned);
+                    return Err(status);
                 }
                 (*cloned).len += 1;
             } else if state == TOMBSTONE {
@@ -835,7 +844,27 @@ unsafe fn copy_map(src: &HewLayoutHashMap, entries: *mut u8, cap: usize) -> *mut
             }
             *slot_state(output, idx, src.stride) = state;
         }
-        cloned
+        Ok(cloned)
+    }
+}
+
+/// Release a map whose copy was never charged, entries and all.
+///
+/// # Safety
+/// The caller transfers the map's only owner.
+unsafe fn abandon_map(map: *mut HewLayoutHashMap) {
+    // SAFETY: forwarded exclusive ownership.
+    unsafe {
+        if let Some(owner) = crate::owned_value_budget::current_owner() {
+            crate::owned_value_budget::charge_built_map(&owner, map);
+        }
+        let layouts = [(*map).key_layout.value, (*map).val_layout];
+        if layouts.iter().any(|layout| layout.release_start.is_some()) {
+            let cursor = HewReleaseCursor::new(vec![ReleaseItem::Map { map }]);
+            crate::vec::release_abandoned(cursor);
+        } else {
+            release_map(map, false);
+        }
     }
 }
 
@@ -1611,11 +1640,12 @@ pub unsafe extern "C" fn hew_hashmap_clear_checked(
 // retained backing and a private next-slot index.
 
 /// Collect one field from each occupied slot using the vector's copy protocol.
+/// A field that refuses its copy releases the ones copied before it.
 unsafe fn collect_layout_field(
     map: &HewLayoutHashMap,
     layout: HewValueLayout,
     offset: usize,
-) -> *mut HewVec {
+) -> Result<*mut HewVec, i32> {
     require_clone(&layout, "map projection");
     // SAFETY: the descriptor was validated by the map constructor and is copied by the vector.
     let mut result = unsafe { crate::vec::hew_vec_new_with_elem_layout(&raw const layout) };
@@ -1628,9 +1658,20 @@ unsafe fn collect_layout_field(
         // SAFETY: an occupied slot contains a live value at the supplied field offset.
         let source = unsafe { map.entries.add(index * map.stride + offset) };
         // SAFETY: push borrows the field and creates an independent value through the same descriptor.
-        unsafe { crate::vec::hew_vec_push_owned(&raw mut result, source.cast()) };
+        if let Err(status) = unsafe { crate::vec::try_push_owned(&raw mut result, source.cast()) } {
+            // SAFETY: the partial projection is this call's own.
+            unsafe { crate::vec::abandon_vector(result) };
+            return Err(status);
+        }
     }
-    result
+    Ok(result)
+}
+
+/// Unwrap a projection whose caller has no status to return.
+fn projected(result: Result<*mut HewVec, i32>) -> *mut HewVec {
+    result.unwrap_or_else(|status| {
+        abort_layout_clone(format!("map projection: clone callback returned {status}"))
+    })
 }
 
 /// Collect all keys of a layout-backed map into a new `HewVec`.
@@ -1651,8 +1692,13 @@ unsafe fn collect_layout_field(
 /// `m` must have been returned by [`hew_hashmap_new_with_layout`] (or be null).
 #[no_mangle]
 pub unsafe extern "C" fn hew_hashmap_keys_layout(m: *const HewLayoutHashMap) -> *mut HewVec {
+    // SAFETY: forwarded map contract.
+    projected(unsafe { try_keys(m) })
+}
+
+unsafe fn try_keys(m: *const HewLayoutHashMap) -> Result<*mut HewVec, i32> {
     if m.is_null() {
-        return ptr::null_mut();
+        return Ok(ptr::null_mut());
     }
     // SAFETY: the caller supplies a live map.
     unsafe { validate_op_map(m) };
@@ -1680,8 +1726,17 @@ pub unsafe extern "C" fn hew_hashmap_entries_layout(
     pair_layout: *const HewValueLayout,
     v_offset: u64,
 ) -> *mut HewVec {
+    // SAFETY: forwarded map and descriptor contracts.
+    projected(unsafe { try_entries(m, pair_layout, v_offset) })
+}
+
+unsafe fn try_entries(
+    m: *const HewLayoutHashMap,
+    pair_layout: *const HewValueLayout,
+    v_offset: u64,
+) -> Result<*mut HewVec, i32> {
     if m.is_null() || pair_layout.is_null() {
-        return core::ptr::null_mut();
+        return Ok(core::ptr::null_mut());
     }
     // SAFETY: m is non-null (checked above) and, per this fn's contract, a
     // valid codegen-produced map descriptor.
@@ -1704,7 +1759,7 @@ pub unsafe extern "C" fn hew_hashmap_entries_layout(
     // exactly this constructor's precondition.
     let mut vec = unsafe { crate::vec::hew_vec_new_with_elem_layout(pair_layout) };
     if vec.is_null() {
-        return core::ptr::null_mut();
+        return Ok(core::ptr::null_mut());
     }
     // Logical empty pairs still need a non-null aligned address for callbacks
     // and the vector's move protocol. Only allocation geometry is enlarged.
@@ -1736,18 +1791,18 @@ pub unsafe extern "C" fn hew_hashmap_entries_layout(
         // that single owned copy into the Vec, after which the scratch storage
         // holds no owning references and is deallocated with its own layout.
         unsafe {
-            clone_layout_blob(map.key_layout.value, key, scratch, "map key");
-            clone_layout_blob(
-                map.val_layout,
-                val,
-                scratch.add(v_offset),
-                "hew_hashmap_entries_layout value",
-            );
-            crate::vec::hew_vec_push_owned_move(&raw mut vec, scratch.cast::<c_void>());
+            let copied = try_clone_pair(map, (key, val), (scratch, scratch.add(v_offset)));
+            if copied.is_ok() {
+                crate::vec::hew_vec_push_owned_move(&raw mut vec, scratch.cast::<c_void>());
+            }
             std::alloc::dealloc(scratch, scratch_layout);
+            if let Err(status) = copied {
+                crate::vec::abandon_vector(vec);
+                return Err(status);
+            }
         }
     }
-    vec
+    Ok(vec)
 }
 
 /// Collect all values of a layout-backed map into a new `HewVec`.
@@ -1768,8 +1823,13 @@ pub unsafe extern "C" fn hew_hashmap_entries_layout(
 /// `m` must have been returned by [`hew_hashmap_new_with_layout`] (or be null).
 #[no_mangle]
 pub unsafe extern "C" fn hew_hashmap_values_layout(m: *const HewLayoutHashMap) -> *mut HewVec {
+    // SAFETY: forwarded map contract.
+    projected(unsafe { try_values(m) })
+}
+
+unsafe fn try_values(m: *const HewLayoutHashMap) -> Result<*mut HewVec, i32> {
     if m.is_null() {
-        return ptr::null_mut();
+        return Ok(ptr::null_mut());
     }
     // SAFETY: the caller supplies a live map.
     unsafe { validate_op_map(m) };

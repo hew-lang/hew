@@ -304,6 +304,16 @@ impl ValueOwner {
         })
     }
 
+    /// Start a reservation for a result nobody planned the size of. Copying
+    /// against it keeps count of what authored clones build.
+    pub(crate) fn reserve_unplanned(&self) -> StorageReservation {
+        StorageReservation {
+            owner: self.clone(),
+            bytes: 0,
+            committed: false,
+        }
+    }
+
     /// Reserve one container replacement without holding the ledger while
     /// typed copy callbacks execute. Unique growth credits existing capacity;
     /// COW retains old storage until the final replacement commits.

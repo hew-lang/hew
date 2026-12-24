@@ -24,14 +24,42 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         )
     }
 
+    /// Call a runtime operation that may copy an element, key or value. When
+    /// `copies` says such a copy runs an authored `clone`, a fault it raises
+    /// becomes this frame's.
+    pub(super) fn copying_call(
+        &self,
+        copies: bool,
+        function: FunctionValue<'ctx>,
+        arguments: &[BasicMetadataValueEnum<'ctx>],
+        name: &str,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let call = || self.runtime_call_value(function, arguments, name);
+        if copies {
+            self.value_emitter().emit_release_in_sink(call)
+        } else {
+            call()
+        }
+    }
+
+    fn recipes_call_clone(&self, recipes: &[&PhysicalValueRecipe]) -> bool {
+        let values = self.value_emitter();
+        recipes
+            .iter()
+            .filter_map(|recipe| recipe.clone)
+            .any(|action| values.calls_clone(action))
+    }
+
     fn make_vector_unique(
         &self,
+        copies: bool,
         slot: PointerValue<'ctx>,
         failure: &PhysicalEdge,
     ) -> CodegenResult<()> {
         let function = runtime_abi::declare(self.ctx, self.llvm, "hew_vec_make_unique_managed")?;
         let status = self
-            .runtime_call_value(
+            .copying_call(
+                copies,
                 function,
                 &[slot.into(), self.invocation_state().into()],
                 "vector.detach.status",
@@ -352,6 +380,57 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         Ok(())
     }
 
+    pub(super) fn array_repeat_calls_clone(&self, glue: PhysicalVectorId) -> CodegenResult<bool> {
+        let values = self.value_emitter();
+        let glue = values.vector_glue(glue)?;
+        Ok(!matches!(glue.ty, ResolvedTy::Array(_, 0 | 1))
+            && self.recipes_call_clone(&[&glue.element]))
+    }
+
+    /// Fill an array whose element copy can fail. The runtime takes the seed
+    /// only once every copy exists.
+    pub(super) fn emit_checked_array_repeat(
+        &self,
+        dest: StorageId,
+        seed: StorageId,
+        glue: PhysicalVectorId,
+        failure: &PhysicalEdge,
+    ) -> CodegenResult<()> {
+        let values = self.value_emitter();
+        let descriptor = values.vector_glue(glue)?;
+        let ResolvedTy::Array(_, length) = &descriptor.ty else {
+            return Err(CodegenError::FailClosed(
+                "array repeat has a non-array descriptor".into(),
+            ));
+        };
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let output = values.entry_scratch(pointer.into(), "array.repeat.output")?;
+        let repeat = runtime_abi::declare(self.ctx, self.llvm, "hew_array_repeat_checked")?;
+        let status = self
+            .copying_call(
+                true,
+                repeat,
+                &[
+                    self.invocation_state().into(),
+                    self.managed_value_layout(&descriptor.ty)?.into(),
+                    self.descriptor_pointer(&vector_descriptor_symbol(glue))?
+                        .into(),
+                    self.slots[seed.0 as usize].into(),
+                    self.ctx.i64_type().const_int(*length, false).into(),
+                    output.into(),
+                ],
+                "array.repeat.status",
+            )?
+            .into_int_value();
+        self.enter_acquired(status, failure)?;
+        let array = self
+            .builder
+            .build_load(pointer, output, "array.repeat.value")
+            .llvm_ctx("take the filled array")?;
+        self.store(dest, array)?;
+        self.clear_owned(seed)
+    }
+
     /// Load the compiled `*HewRegex` for the literal slot named by `index`.
     /// Every regex action addresses the module's handle array this way; the
     /// patterns are compiled once when the native module loads.
@@ -483,6 +562,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             CodegenError::FailClosed("vector element lacks its target layout".into())
         })?;
         let scalar = glue.has_inline_scalar_access(element_layout);
+        let copies = self.recipes_call_clone(&[&glue.element]);
         if operation == PhysicalVectorOp::New {
             let descriptor = self
                 .llvm
@@ -559,7 +639,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     )?;
                     let state = self.invocation_state();
                     let status = self
-                        .runtime_call_value(
+                        .copying_call(
+                            copies,
                             function,
                             &[
                                 slot.into(),
@@ -573,26 +654,10 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                             "vector.push.status",
                         )?
                         .into_int_value();
-                    let refused = self
-                        .ctx
-                        .append_basic_block(self.value, "vector.push.refused");
-                    let ok = self
-                        .builder
-                        .build_int_compare(
-                            IntPredicate::EQ,
-                            status,
-                            self.ctx.i32_type().const_zero(),
-                            "vector.push.ok",
-                        )
-                        .llvm_ctx("inspect checked vector growth")?;
+                    self.check_budget_status(status, failure()?)?;
                     self.builder
-                        .build_conditional_branch(ok, accepted, refused)
-                        .llvm_ctx("preserve vector inputs before quota failure")?;
-                    self.builder.position_at_end(refused);
-                    self.initialize_active_fault(
-                        hew_runtime::internal::types::HEW_TRAP_HEAP_EXCEEDED,
-                    )?;
-                    self.emit_edge(failure()?)?;
+                        .build_unconditional_branch(accepted)
+                        .llvm_ctx("finish checked vector growth")?;
                     self.builder.position_at_end(accepted);
                     if moved {
                         self.clear_owned(source(1)?)?;
@@ -614,7 +679,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 let right = self.load(source(2)?, "vector.swap.right")?.into_int_value();
                 self.emit_vector_index_guard(vector, left, failure()?, true)?;
                 self.emit_vector_index_guard(vector, right, failure()?, true)?;
-                self.make_vector_unique(slot, failure()?)?;
+                self.make_vector_unique(copies, slot, failure()?)?;
                 let function = get_or_declare_external(
                     self.llvm,
                     "hew_vec_swap",
@@ -632,7 +697,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             PhysicalVectorOp::OpenSlot { result: pair } => {
                 let index = self.load(source(1)?, "vector.open.index")?.into_int_value();
                 self.emit_vector_index_guard(vector, index, failure()?, false)?;
-                self.make_vector_unique(slot, failure()?)?;
+                self.make_vector_unique(copies, slot, failure()?)?;
                 let element_ty = llvm_type(self.ctx, &element_layout.repr)?;
                 let output = values.entry_scratch(element_ty, "vector.open.element")?;
                 let open = runtime_abi::declare(self.ctx, self.llvm, "hew_vec_open_slot")?;
@@ -734,7 +799,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 )?;
                 let state = self.invocation_state();
                 let status = self
-                    .runtime_call_value(
+                    .copying_call(
+                        copies,
                         function,
                         &[
                             slot.into(),
@@ -824,7 +890,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         self.ctx.bool_type().fn_type(&types, false),
                     )?;
                     let found = self
-                        .runtime_call_value(function, &arguments, "vector.found")?
+                        .copying_call(copies && !borrowed, function, &arguments, "vector.found")?
                         .into_int_value();
                     if let Some(status) = status {
                         let status = self
@@ -897,7 +963,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     .into_pointer_value();
                 let state = self.invocation_state();
                 let status = self
-                    .runtime_call_value(
+                    .copying_call(
+                        copies,
                         function,
                         &[slot.into(), source_vector.into(), state.into()],
                         "vector.append.status",
@@ -991,11 +1058,23 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     "hew_vec_slice_range_owned",
                     pointer.fn_type(&[pointer.into(), i64_ty.into(), i64_ty.into()], false),
                 )?;
-                let sliced = self.runtime_call_value(
+                let sliced = self.copying_call(
+                    copies,
                     function,
                     &[vector.into(), start.into(), end.into()],
                     "vector.slice",
                 )?;
+                if copies {
+                    let refused = self
+                        .builder
+                        .build_is_null(sliced.into_pointer_value(), "vector.slice.refused")
+                        .llvm_ctx("test the finished slice")?;
+                    let status = self
+                        .builder
+                        .build_int_z_extend(refused, self.ctx.i32_type(), "vector.slice.status")
+                        .llvm_ctx("classify the finished slice")?;
+                    self.check_budget_status(status, failure()?)?;
+                }
                 self.store(result, sliced)?;
                 self.publish_managed_result(result, failure()?)?;
             }
@@ -1026,7 +1105,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     failure()?,
                     false,
                 )?;
-                self.make_vector_unique(slot, failure()?)?;
+                self.make_vector_unique(copies, slot, failure()?)?;
                 let status = if let Some(index) = index {
                     let function = get_or_declare_external(
                         self.llvm,
@@ -1127,6 +1206,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         index: StorageId,
         result: StorageId,
         option: PhysicalVariantId,
+        copies: bool,
         failure: Option<&PhysicalEdge>,
     ) -> CodegenResult<()> {
         let values = self.value_emitter();
@@ -1146,7 +1226,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         let status = values.entry_scratch(self.ctx.i32_type().into(), "cursor.status")?;
         let function = runtime_abi::declare(self.ctx, self.llvm, "hew_hashmap_cursor_next_layout")?;
         let found = self
-            .runtime_call_value(
+            .copying_call(
+                copies,
                 function,
                 &[
                     collection.into(),
@@ -1237,6 +1318,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         failure: Option<&PhysicalEdge>,
     ) -> CodegenResult<()> {
         let (operation, glue) = action;
+        let recipes = &self.module.map_glue[glue.0 as usize];
+        let copies = self.recipes_call_clone(&[&recipes.key, &recipes.value]);
         let source = |index: usize| {
             transfers.get(index).map(argument_source).ok_or_else(|| {
                 CodegenError::FailClosed(format!("map action lacks argument {index}"))
@@ -1247,6 +1330,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             let key = self.descriptor_pointer(&map_key_descriptor_symbol(glue))?;
             let value = self.descriptor_pointer(&map_value_descriptor_symbol(glue))?;
             let map = self.checked_managed_pointer_call(
+                false,
                 "hew_hashmap_new_with_layout_checked",
                 vec![key.into(), value.into()],
                 result,
@@ -1295,7 +1379,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 self.publish_collection(receiver, result)?;
             }
             PhysicalMapOp::CursorNext { result: option } => {
-                self.emit_cursor_next(map, source(1)?, result, option, failure)?;
+                self.emit_cursor_next(map, source(1)?, result, option, copies, failure)?;
             }
             PhysicalMapOp::Len => {
                 let function = get_or_declare_external(
@@ -1318,6 +1402,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         commit_args: &[],
                         releases: false,
                         budget_checked: false,
+                        copies: false,
                     },
                     failure,
                 )?;
@@ -1346,6 +1431,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                             ],
                             releases: true,
                             budget_checked: true,
+                            copies,
                         },
                         failure,
                     )?;
@@ -1367,7 +1453,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     "hew_hashmap_values_layout_checked"
                 };
                 let vector =
-                    self.checked_managed_pointer_call(symbol, vec![map], result, failure)?;
+                    self.checked_managed_pointer_call(copies, symbol, vec![map], result, failure)?;
                 self.store(result, vector)?;
             }
             PhysicalMapOp::Entries { result: vector } => {
@@ -1383,6 +1469,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 })?;
                 let descriptor = self.descriptor_pointer(&vector_descriptor_symbol(vector))?;
                 let entries = self.checked_managed_pointer_call(
+                    copies,
                     "hew_hashmap_entries_layout_checked",
                     vec![
                         map,
@@ -1497,6 +1584,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 budget_checked: opening
                     || removing
                     || matches!(operation, PhysicalMapOp::Get { .. } | PhysicalMapOp::Index),
+                copies: self.recipes_call_clone(&[&glue.key, &glue.value]),
             },
             failure,
         )?;
@@ -1583,6 +1671,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         failure: Option<&PhysicalEdge>,
     ) -> CodegenResult<()> {
         let (operation, glue) = action;
+        let copies = self.recipes_call_clone(&[&self.module.set_glue[glue.0 as usize].element]);
         let source = |index: usize| {
             transfers.get(index).map(argument_source).ok_or_else(|| {
                 CodegenError::FailClosed(format!("set action lacks argument {index}"))
@@ -1592,6 +1681,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         if operation == PhysicalSetOp::New {
             let descriptor = self.descriptor_pointer(&set_key_descriptor_symbol(glue))?;
             let set = self.checked_managed_pointer_call(
+                false,
                 "hew_hashset_new_with_layout_checked",
                 vec![descriptor.into()],
                 result,
@@ -1605,7 +1695,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         match operation {
             PhysicalSetOp::New => unreachable!("constructor already emitted"),
             PhysicalSetOp::CursorNext { result: option } => {
-                self.emit_cursor_next(set, source(1)?, result, option, failure)?;
+                self.emit_cursor_next(set, source(1)?, result, option, copies, failure)?;
             }
             PhysicalSetOp::Len => {
                 let function = get_or_declare_external(
@@ -1649,6 +1739,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                         },
                         releases: operation != PhysicalSetOp::Contains,
                         budget_checked: operation != PhysicalSetOp::Contains,
+                        copies: copies && operation != PhysicalSetOp::Contains,
                     },
                     failure,
                 )?;
@@ -1672,6 +1763,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             }
             PhysicalSetOp::Elements => {
                 let vector = self.checked_managed_pointer_call(
+                    copies,
                     "hew_hashset_to_vec_layout_checked",
                     vec![set],
                     result,

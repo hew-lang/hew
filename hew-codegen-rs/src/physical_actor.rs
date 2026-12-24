@@ -1122,7 +1122,22 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 layout,
                 "actor.state",
             )?;
-            let copied = values.clone_loaded_value(loaded, layout, action)?;
+            let failure = if values.calls_clone(action) {
+                let status = builder
+                    .build_alloca(self.ctx.i32_type(), "clone.failure.status")
+                    .llvm_ctx("allocate actor snapshot status")?;
+                let entry = builder.get_insert_block().expect("actor snapshot entry");
+                let block = self.ctx.append_basic_block(clone, "clone.failed");
+                builder.position_at_end(block);
+                builder
+                    .build_return(Some(&ptr.const_null()))
+                    .llvm_ctx("refuse an actor snapshot whose copy failed")?;
+                builder.position_at_end(entry);
+                Some(value_emitter::CloneFailure { status, block })
+            } else {
+                None
+            };
+            let copied = values.clone_with_failure(loaded, layout, action, failure)?;
             let allocation = allocate(
                 self.ctx,
                 self.target_data,

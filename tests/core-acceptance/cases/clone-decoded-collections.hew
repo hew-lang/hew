@@ -1,0 +1,70 @@
+// Decoding moves each element into its set or map, so an element that refuses
+// to be copied can still be decoded, and a repeated one is released.
+
+import std.encoding.json;
+
+#[wire]
+type Item {
+    name: string;
+    bad: bool;
+}
+
+impl Hash for Item {
+    fn hash(self) -> i64 {
+        self.name.len()
+    }
+}
+
+impl Eq for Item {
+    fn eq(self, other: Item) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        if self.bad {
+            panic(f"copy {self.name}");
+        }
+        Item { name: self.name + "'", bad: false }
+    }
+}
+
+#[wire]
+type Bag {
+    items: HashSet<Item>;
+    named: HashMap<string, Item>;
+}
+
+actor Reader {
+    receive fn read(text: string) -> i64 {
+        defer println("reader left");
+        match json.decode<Bag>(text) {
+            .Ok(bag) => {
+                println(f"{bag.items.len()} {bag.named.len()}");
+                println(bag.items.contains(Item { name: "b", bad: false }));
+                bag.items.len() + bag.named.len()
+            }
+            .Err(e) => {
+                println(e);
+                0
+            }
+        }
+    }
+}
+
+fn main() {
+    let reader = spawn Reader;
+    let a = "{\"name\":\"a\",\"bad\":false}";
+    let b = "{\"name\":\"b\",\"bad\":true}";
+    for text in [
+        f"\{\"items\":[{a},{b}],\"named\":\{\"x\":{b},\"y\":{a}}}",
+        f"\{\"items\":[{b},{b}],\"named\":\{}}",
+        f"\{\"items\":[{a}],\"named\":\{\"x\":{b},\"x\":{a}}}",
+    ] {
+        match reader.read(text) {
+            .Ok(n) => println(n),
+            .Err(e) => println(e),
+        }
+    }
+}

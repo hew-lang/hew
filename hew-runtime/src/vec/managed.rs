@@ -2,12 +2,13 @@
 //! implementation remains the authority for allocation and element semantics.
 
 use super::{
-    abort_oob, bounds::checked_index, buffer_start, capacity_for, handle, hew_vec_append,
-    hew_vec_get_clone, hew_vec_make_unique, hew_vec_set_owned_move_release,
-    hew_vec_set_owned_release, owned_descriptor, HewValueLayout, HewVec, OldVector,
+    abort_oob, bounds::checked_index, buffer_start, capacity_for, handle, owned_descriptor,
+    set_owned_release, try_append, try_get_clone, try_push_owned, try_push_owned_move, try_unique,
+    HewValueLayout, HewVec, OldVector,
 };
 use crate::coro_state::HewCoroState;
 use crate::owned_value_budget::{
+    copying::abandon_value,
     materialize::{invocation_owner, HewManagedInput, MaterializationPermit},
     BackingChange, ManagedStorage, ValueOwner,
 };
@@ -31,9 +32,12 @@ pub(super) unsafe fn detach_prefix(
         let backing = owner
             .prepare_backing_change(None, bytes, false)
             .map_err(|_| HEAP_EXCEEDED)?;
-        let children = crate::owned_value_budget::prepare_vector_detach(owner, vector, len)?;
-        let detached = super::copy_vector(vector, len, capacity);
-        children.commit_vector(detached);
+        let mut children = crate::owned_value_budget::prepare_vector_detach(owner, vector, len)?;
+        let detached = children.copying(|| super::copy_vector(vector, len, capacity))?;
+        if let Err(status) = children.commit_vector(detached) {
+            super::abandon_vector(detached);
+            return Err(status);
+        }
         backing.commit(buffer_start(detached) as usize);
         slot.write(detached);
         Ok(OldVector(vector))
@@ -99,6 +103,7 @@ unsafe fn element_permit(
 }
 
 /// Push through a checked managed-storage boundary before changing any input.
+/// An element that refuses its copy also returns its status here.
 /// # Safety
 /// Vector slot, element and invocation are live and match the compiler descriptor.
 #[no_mangle]
@@ -117,12 +122,18 @@ pub unsafe extern "C" fn hew_vec_push_managed(
         if let Some(owner) = invocation_owner(invocation) {
             return push_bounded(slot, data, moved, &owner);
         }
-        if moved != 0 {
-            super::hew_vec_push_owned_move(slot, data);
+        push(slot, data, moved).err().unwrap_or(0)
+    }
+}
+
+unsafe fn push(slot: *mut *mut HewVec, data: *const c_void, moved: u32) -> Result<(), i32> {
+    // SAFETY: the caller lends the receiver slot and matching source.
+    unsafe {
+        if moved == 0 {
+            try_push_owned(slot, data)
         } else {
-            super::hew_vec_push_owned(slot, data);
+            try_push_owned_move(slot, data)
         }
-        0
     }
 }
 
@@ -141,7 +152,7 @@ unsafe fn push_bounded(
         let Some(needed) = index.checked_add(1) else {
             return HEAP_EXCEEDED;
         };
-        let element = match element_permit(owner.clone(), &layout, data, moved != 0) {
+        let mut element = match element_permit(owner.clone(), &layout, data, moved != 0) {
             Ok(permit) => permit,
             Err(status) => return status,
         };
@@ -149,19 +160,21 @@ unsafe fn push_bounded(
             Ok(prepared) => prepared,
             Err(status) => return status,
         };
-        if moved != 0 {
-            super::hew_vec_push_owned_move(slot, data);
+        let pushed = if moved != 0 {
+            try_push_owned_move(slot, data)
         } else {
-            super::hew_vec_push_owned(slot, data);
-        }
+            element.copying(|| try_push_owned(slot, data))
+        };
         if let Some(growth) = growth {
             growth.commit(buffer_start(*slot) as usize);
         }
-        if element
-            .commit(&layout, (**slot).data.add(index * layout.size).cast())
-            .is_err()
-        {
-            std::process::abort();
+        if let Err(status) = pushed {
+            return status;
+        }
+        let copy = (**slot).data.add(index * layout.size).cast();
+        if let Err(status) = element.commit_copy(&layout, copy) {
+            super::abandon_tail(*slot, index);
+            return status;
         }
         0
     }
@@ -181,8 +194,7 @@ pub unsafe extern "C" fn hew_vec_make_unique_managed(
     // SAFETY: source ownership is unchanged until exact preflight succeeds.
     unsafe {
         let Some(owner) = invocation_owner(invocation) else {
-            hew_vec_make_unique(slot);
-            return 0;
+            return try_unique(slot, 0).err().unwrap_or(0);
         };
         if let Err(status) = prepare_backing(&owner, slot, (*vector).len) {
             return status;
@@ -215,17 +227,20 @@ pub unsafe extern "C-unwind" fn hew_vec_set_managed(
     }
     // SAFETY: the caller retains the original inputs until success.
     unsafe {
-        let Some(element_index) = checked_index(index, (*vector).len) else {
+        if checked_index(index, (*vector).len).is_none() {
             abort_oob("Vec.set()", index as usize, (*vector).len);
-        };
+        }
         let owner = invocation_owner(invocation);
         let layout = *owned_descriptor(vector);
         let element = match &owner {
-            Some(owner) => match element_permit(owner.clone(), &layout, data, moved != 0) {
-                Ok(element) => Some(element),
-                Err(status) => return status,
-            },
-            None => None,
+            // A moved replacement brings its own charge.
+            Some(owner) if moved == 0 => {
+                match element_permit(owner.clone(), &layout, data, false) {
+                    Ok(element) => Some(element),
+                    Err(status) => return status,
+                }
+            }
+            _ => None,
         };
         let _old = if let Some(owner) = owner {
             match prepare_backing(&owner, slot, (*vector).len) {
@@ -235,23 +250,10 @@ pub unsafe extern "C-unwind" fn hew_vec_set_managed(
         } else {
             None
         };
-        let displaced = if moved != 0 {
-            hew_vec_set_owned_move_release(slot, index, data)
-        } else {
-            hew_vec_set_owned_release(slot, index, data)
+        let displaced = match set_owned_release(slot, index, data, moved == 0, element) {
+            Ok(displaced) => displaced,
+            Err(status) => return status,
         };
-        let vector = *slot;
-        if let Some(element) = element {
-            if element
-                .commit(
-                    &layout,
-                    (*vector).data.add(element_index * layout.size).cast(),
-                )
-                .is_err()
-            {
-                std::process::abort();
-            }
-        }
         cleanup.write(displaced);
         0
     }
@@ -275,8 +277,7 @@ pub unsafe extern "C" fn hew_vec_append_managed(
     // SAFETY: every source element remains borrowed until all plans succeed.
     unsafe {
         let Some(owner) = invocation_owner(invocation) else {
-            hew_vec_append(slot, source);
-            return 0;
+            return try_append(slot, source).err().unwrap_or(0);
         };
         let count = (*source).len;
         if count == 0 {
@@ -286,37 +287,32 @@ pub unsafe extern "C" fn hew_vec_append_managed(
             return HEAP_EXCEEDED;
         };
         let layout = *owned_descriptor(destination);
-        let mut elements = Vec::with_capacity(count);
-        for index in 0..count {
-            let slot = (*source).data.add(index * layout.size).cast();
-            match element_permit(owner.clone(), &layout, slot, false) {
-                Ok(permit) => elements.push(permit),
-                Err(status) => return status,
-            }
-        }
+        let copies: Vec<_> = (0..count)
+            .map(|index| {
+                let element: *const u8 = (*source).data.add(index * layout.size);
+                (&layout, element.cast::<c_void>(), 1)
+            })
+            .collect();
+        let mut elements = match owner.reserve_materialization(0, &copies) {
+            Ok(reservation) => reservation,
+            Err(status) => return status,
+        };
         let first = (*destination).len;
         let (backing, _old) = match prepare_backing(&owner, slot, needed) {
             Ok(backing) => backing,
             Err(status) => return status,
         };
-        hew_vec_append(slot, source);
+        let appended = elements.copying(|| try_append(slot, source));
         let destination = *slot;
         if let Some(backing) = backing {
             backing.commit(buffer_start(destination) as usize);
         }
-        for (index, permit) in elements.into_iter().enumerate() {
-            if permit
-                .commit(
-                    &layout,
-                    (*destination)
-                        .data
-                        .add((first + index) * layout.size)
-                        .cast(),
-                )
-                .is_err()
-            {
-                std::process::abort();
-            }
+        if let Err(status) = appended {
+            return status;
+        }
+        if let Err(status) = elements.commit_elements(destination, first) {
+            super::abandon_tail(destination, first);
+            return status;
         }
         0
     }
@@ -343,22 +339,35 @@ pub unsafe extern "C" fn hew_vec_get_clone_managed(
             return false;
         };
         let Some(owner) = invocation_owner(invocation) else {
-            return hew_vec_get_clone(vector, index, output);
+            return match try_get_clone(vector, index, output) {
+                Ok(found) => found,
+                Err(refused) => {
+                    status.write(refused);
+                    false
+                }
+            };
         };
         let layout = owned_descriptor(vector);
         let source = (*vector).data.add(index_in_vec * layout.size).cast();
-        let permit = match owner.reserve_clone(layout, source) {
+        let mut permit = match owner.reserve_clone(layout, source) {
             Ok(permit) => permit,
             Err(failure) => {
                 status.write(failure);
                 return false;
             }
         };
-        if !hew_vec_get_clone(vector, index, output) {
-            std::process::abort();
+        match permit.copying(|| try_get_clone(vector, index, output)) {
+            Ok(true) => {}
+            Ok(false) => std::process::abort(),
+            Err(refused) => {
+                status.write(refused);
+                return false;
+            }
         }
-        if permit.commit_value(layout, output).is_err() {
-            std::process::abort();
+        if let Err(refused) = permit.commit_copy(layout, output) {
+            abandon_value(output, *layout);
+            status.write(refused);
+            return false;
         }
         true
     }

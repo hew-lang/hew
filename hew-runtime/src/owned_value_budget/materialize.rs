@@ -1,6 +1,7 @@
 //! Checked native value publication. Inputs remain intact on a refused reserve;
 //! successful constructors transfer their typed obligations after adoption.
 
+use super::copying::{abandon_value, copying};
 use super::{current_owner, StorageReservation, ValueOwner};
 use crate::coro_state::HewCoroState;
 use core::ffi::c_void;
@@ -105,13 +106,41 @@ impl MaterializationPermit {
     /// # Errors
     /// Returns a descriptor refusal if the unpublished result differs from its plan.
     pub unsafe fn commit(self, layout: &HewValueLayout, result: *const c_void) -> Result<(), i32> {
+        // SAFETY: forwarded result contract.
+        unsafe { self.adopt(|reservation| reservation.commit_value(layout, result)) }
+    }
+
+    /// Build the copy this permit was prepared for.
+    pub(crate) fn copying<R>(&mut self, copy: impl FnOnce() -> R) -> R {
+        self.reservation.copying(copy)
+    }
+
+    /// Adopt a finished copy, which may hold more than the source it was
+    /// planned from. A refusal leaves the copy uncharged.
+    ///
+    /// # Safety
+    /// The copy matches layout and is still unpublished.
+    /// # Errors
+    /// Returns a quota refusal when the copy does not fit.
+    pub(crate) unsafe fn commit_copy(
+        self,
+        layout: &HewValueLayout,
+        copy: *const c_void,
+    ) -> Result<(), i32> {
+        // SAFETY: forwarded copy contract.
+        unsafe { self.adopt(|reservation| reservation.commit_copy(layout, copy)) }
+    }
+
+    unsafe fn adopt(
+        self,
+        publish: impl FnOnce(StorageReservation) -> Result<(), i32>,
+    ) -> Result<(), i32> {
         let Self {
             owner,
             reservation,
             moved,
         } = self;
-        // SAFETY: result remains unpublished through its typed adoption.
-        unsafe { reservation.commit_value(layout, result) }?;
+        publish(reservation)?;
         for input in moved {
             // SAFETY: result adoption retains all payloads transferred from input.
             if unsafe { owner.release_value(&*input.layout, input.slot) }.is_err() {
@@ -161,6 +190,127 @@ pub unsafe extern "C" fn hew_budget_publish_value(
             unsafe { cleanup.write(cursor) };
             failure
         }
+    }
+}
+
+/// Copy a value whose recipe runs an authored `clone`, and charge the copy.
+/// Returns zero, the status `clone` failed with, or a quota refusal; `output`
+/// holds an owner only on zero. The caller arms the fault sink that receives
+/// the fault of a failing `clone`.
+///
+/// # Safety
+/// The optional invocation, layout and initialized source slot remain live.
+/// `output` is disjoint writable storage for one value of `layout`.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn hew_value_copy(
+    state: *const HewCoroState,
+    layout: *const HewValueLayout,
+    source: *const c_void,
+    output: *mut c_void,
+) -> i32 {
+    // SAFETY: the caller retains its invocation, descriptor and both slots.
+    unsafe {
+        let layout = &*layout;
+        let mut permit = match copy_permit(state, 0, layout, source, 1) {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
+        let status = copying(&mut permit, || {
+            core::ptr::copy_nonoverlapping(source.cast::<u8>(), output.cast(), layout.size);
+            layout.clone_fn.map_or(0, |clone| clone(source, output))
+        });
+        if status != 0 {
+            return status;
+        }
+        if let Some(permit) = permit {
+            if let Err(refused) = permit.commit_copy(layout, output) {
+                abandon_value(output, *layout);
+                return refused;
+            }
+        }
+        0
+    }
+}
+
+/// Reserve what `copies` copies of one source take, plus `fresh` bytes of new
+/// storage around them. An unbounded execution needs no permit.
+unsafe fn copy_permit(
+    state: *const HewCoroState,
+    fresh: u64,
+    layout: *const HewValueLayout,
+    slot: *const c_void,
+    copies: u64,
+) -> Result<Option<MaterializationPermit>, i32> {
+    let input = HewManagedInput {
+        layout,
+        slot,
+        copies,
+        consume: 0,
+    };
+    // SAFETY: the caller retains its invocation, descriptor and source.
+    unsafe {
+        invocation_owner(state)
+            .map(|owner| MaterializationPermit::prepare(owner, fresh, &[input]))
+            .transpose()
+    }
+}
+
+/// Build an array of `length` elements from a seed whose recipe can refuse a
+/// copy, and charge it. Returns zero, the status a copy refused with, or a
+/// quota refusal. The seed moves into the array only on zero; until then the
+/// caller keeps it and `out` is untouched.
+///
+/// # Safety
+/// The optional invocation and both layouts remain live. `seed` is one owned
+/// element of `element_layout`, `length` is not negative, and `out` is
+/// writable.
+#[no_mangle]
+pub unsafe extern "C-unwind" fn hew_array_repeat_checked(
+    state: *const HewCoroState,
+    array_layout: *const HewValueLayout,
+    element_layout: *const HewValueLayout,
+    seed: *const c_void,
+    length: i64,
+    out: *mut *mut hew_cabi::vec::HewVec,
+) -> i32 {
+    // SAFETY: the caller retains both descriptors, the seed and the output.
+    unsafe {
+        let element = &*element_layout;
+        let slots = u64::try_from(length).unwrap_or(0);
+        let fresh = if invocation_owner(state).is_some() {
+            match super::visit::slot_bytes(element) {
+                Ok(width) => match width.checked_mul(slots) {
+                    Some(bytes) => bytes,
+                    None => return hew_cabi::managed::HEAP_EXCEEDED,
+                },
+                Err(refused) => return refused,
+            }
+        } else {
+            0
+        };
+        let mut permit = match copy_permit(state, fresh, element, seed, slots.saturating_sub(1)) {
+            Ok(permit) => permit,
+            Err(refused) => return refused,
+        };
+        let mut array = crate::vec::hew_vec_new_with_elem_layout_capacity(element_layout, length);
+        let filled = copying(&mut permit, || {
+            (1..length).try_for_each(|_| crate::vec::try_push_owned(&raw mut array, seed))
+        });
+        let charged = filled.and_then(|()| {
+            permit.map_or(Ok(()), |permit| {
+                permit.commit_copy(&*array_layout, (&raw const array).cast())
+            })
+        });
+        if let Err(status) = charged {
+            crate::vec::abandon_vector(array);
+            return status;
+        }
+        // The seed brings its own charge, and the array has room for it.
+        if length > 0 {
+            crate::vec::hew_vec_push_owned_move(&raw mut array, seed);
+        }
+        out.write(array);
+        0
     }
 }
 
@@ -649,6 +799,126 @@ mod tests {
             }
         });
         assert_eq!(owner.live_bytes(), 0);
+    }
+
+    const REFUSED: i32 = 77;
+
+    /// Models an authored `clone`: "bad" refuses, anything else gains a byte.
+    unsafe extern "C" fn clone_longer(source: *const c_void, output: *mut c_void) -> i32 {
+        // SAFETY: both slots hold one string carrier of this layout.
+        unsafe {
+            let text = hew_cabi::string::string_as_str(*source.cast());
+            if text == "bad" {
+                return REFUSED;
+            }
+            output
+                .cast::<*mut hew_cabi::string::HewString>()
+                .write(hew_cabi::string::string_from_str(&format!("{text}+")));
+        }
+        0
+    }
+
+    unsafe extern "C-unwind" fn drop_text(slot: *mut c_void) {
+        // SAFETY: the caller owns the initialized string carrier in the slot.
+        unsafe {
+            crate::string::hew_string_drop_managed(
+                slot.cast::<*mut hew_cabi::string::HewString>().read(),
+            );
+        }
+    }
+
+    fn authored_text_layout() -> HewValueLayout {
+        let mut layout = crate::layout_intrinsics::hew_layout_val_string;
+        layout.clone_fn = Some(clone_longer);
+        layout.drop_fn = Some(drop_text);
+        layout
+    }
+
+    #[test]
+    fn a_copy_is_charged_for_what_its_clone_built_or_not_at_all() {
+        let layout = authored_text_layout();
+        // The source takes four bytes and its copy five.
+        for (text, limit, status, live) in [
+            ("text", 9, 0, 9),
+            ("text", 8, HEAP_EXCEEDED, 4),
+            ("bad", 9, REFUSED, 3),
+        ] {
+            let owner = ValueOwner::new(Some(limit));
+            super::super::with_value_owner(&Some(owner.clone()), || {
+                // SAFETY: the source stays owned here, and a copy is released
+                // only when the call reports that it made one.
+                unsafe {
+                    let source = hew_cabi::string::string_from_str(text);
+                    owner
+                        .acquire_value(&layout, (&raw const source).cast())
+                        .unwrap()
+                        .commit();
+                    let mut copy: *mut hew_cabi::string::HewString = core::ptr::null_mut();
+                    assert_eq!(
+                        hew_value_copy(
+                            core::ptr::null(),
+                            &raw const layout,
+                            (&raw const source).cast(),
+                            (&raw mut copy).cast(),
+                        ),
+                        status
+                    );
+                    assert_eq!(owner.live_bytes(), live);
+                    if status == 0 {
+                        crate::string::hew_string_drop_managed(copy);
+                    }
+                    crate::string::hew_string_drop_managed(source);
+                }
+            });
+            assert_eq!(owner.live_bytes(), 0);
+        }
+    }
+
+    #[test]
+    fn a_refused_repeat_releases_its_elements_and_leaves_the_seed() {
+        let element = authored_text_layout();
+        let array_layout = vector_layout();
+        // Three slots, the seed's four bytes and two five-byte copies.
+        for (text, limit, status) in [
+            ("text", 38, 0),
+            ("text", 37, HEAP_EXCEEDED),
+            ("bad", 38, REFUSED),
+        ] {
+            let owner = ValueOwner::new(Some(limit));
+            super::super::with_value_owner(&Some(owner.clone()), || {
+                // SAFETY: the seed moves into the array only on success, and
+                // each owner is released exactly once.
+                unsafe {
+                    let seed = hew_cabi::string::string_from_str(text);
+                    owner
+                        .acquire_value(&element, (&raw const seed).cast())
+                        .unwrap()
+                        .commit();
+                    let mut array = core::ptr::null_mut();
+                    assert_eq!(
+                        hew_array_repeat_checked(
+                            core::ptr::null(),
+                            &raw const array_layout,
+                            &raw const element,
+                            (&raw const seed).cast(),
+                            3,
+                            &raw mut array,
+                        ),
+                        status
+                    );
+                    if status == 0 {
+                        assert_eq!((*array).len, 3);
+                        assert_eq!(owner.live_bytes(), limit);
+                        crate::vec::hew_vec_free_owned(array);
+                    } else {
+                        assert!(array.is_null());
+                        assert_eq!(owner.live_bytes(), text.len() as u64);
+                        crate::string::hew_string_drop_managed(seed);
+                    }
+                }
+            });
+            assert_eq!(owner.live_bytes(), 0);
+        }
     }
 
     #[test]

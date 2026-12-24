@@ -1737,16 +1737,16 @@ MUTATIONS = [
         "vector_width_push_move",
         "vector_width",
         "vec/managed.rs",
-        "return push_bounded(slot, data, moved, &owner);\n        }\n        if moved != 0 {",
-        "return push_bounded(slot, data, moved, &owner);\n        }\n        if moved == 0 {",
+        "if moved == 0 {\n            try_push_owned(slot, data)",
+        "if moved != 0 {\n            try_push_owned(slot, data)",
         None,
     ),
     (
         "vector_width_set_move",
         "vector_width",
         "vec/managed.rs",
-        "let displaced = if moved != 0 {",
-        "let displaced = if moved == 0 {",
+        "set_owned_release(slot, index, data, moved == 0, element)",
+        "set_owned_release(slot, index, data, moved != 0, element)",
         None,
     ),
     (
@@ -1857,8 +1857,8 @@ MUTATIONS = [
         "vector_miss_writes_output",
         "vector",
         "vec.rs",
-        "let Some(idx) = checked_index(index, (*v).len) else {\n            return false;",
-        "let Some(idx) = checked_index(index, (*v).len) else {\n            out.cast::<u8>().write(1);\n            return false;",
+        "let Some(idx) = checked_index(index, (*v).len) else {\n            return Ok(false);",
+        "let Some(idx) = checked_index(index, (*v).len) else {\n            out.cast::<u8>().write(1);\n            return Ok(false);",
         "vector_failed_owned",
     ),
     (
@@ -1930,7 +1930,6 @@ MUTATIONS = [
 # the complete live range through the ordinary owner-slot operation.
 DETACH = "let (v, _old) = unique(slot, 0);"
 DETACHES = {
-    "set": 'armed: !copy,\n        };\n        let index = require_index(index, (*v).len, "Vec.set()");',
     "remove_owned": 'let idx = require_index(index, len, "Vec.remove()");',
     "swap": "if i == j {\n            return;\n        }",
     "pop": "if (*v).len == 0 {\n            return 0;\n        }",
@@ -1948,6 +1947,14 @@ MUTATIONS += [
 ]
 MUTATIONS += [
     (
+        "vector_width_set_detach",
+        "vector_width",
+        "vec.rs",
+        "let (v, _old) = match try_unique(slot, 0) {\n            Ok(private) => private,",
+        "let v = match try_unique(slot, 0) {\n            Ok(_) => v,",
+        None,
+    ),
+    (
         "vector_width_truncate_detach",
         "vector_width",
         "vec.rs",
@@ -1959,15 +1966,15 @@ MUTATIONS += [
         "vector_width_managed_detach",
         "vector_width",
         "vec/managed.rs",
-        "else {\n            hew_vec_make_unique(slot);",
-        "else {",
+        "return try_unique(slot, 0).err().unwrap_or(0);",
+        "return 0;",
         None,
     ),
     (
         "vector_width_append_detach",
         "vector_width",
         "vec.rs",
-        "let (dst, _old) = unique(slot, new_len);",
+        "let (dst, _old) = try_unique(slot, new_len)?;",
         "// Deliberately write into shared storage.",
         None,
     ),
@@ -1975,7 +1982,7 @@ MUTATIONS += [
         "vector_width_push_detach",
         "vector_width",
         "vec.rs",
-        "let (v, _old) = unique(slot, new_len);\n        let data = ensure_cap_with_source(v, new_len, data);\n        let dst = (*v).data.add(len * elem_size);\n        // Memcpy first",
+        "let (v, _old) = try_unique(slot, new_len)?;\n        let data = ensure_cap_with_source(v, new_len, data);\n        let dst = (*v).data.add(len * elem_size);\n        // Memcpy first",
         "let data = ensure_cap_with_source(v, new_len, data);\n        let dst = (*v).data.add(len * elem_size);\n        // Memcpy first",
         None,
     ),

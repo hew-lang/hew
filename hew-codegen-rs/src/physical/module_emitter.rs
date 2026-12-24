@@ -1072,26 +1072,10 @@ fn emit_value_clone_function<'ctx>(
     let original = builder
         .build_load(llvm_type(ctx, &layout.repr)?, source, "element.source")
         .llvm_ctx("load borrowed value")?;
-    let failure = if emitter.calls_clone(action) {
-        let (fault, status) = glue_fault_record(ctx, &builder)?;
-        let block = ctx.append_basic_block(function, "clone.failed");
-        builder.position_at_end(block);
-        raise_glue_fault_record(ctx, llvm, &builder, function, (fault, status))?;
-        let code = builder
-            .build_load(ctx.i32_type(), status, "clone.code")
-            .llvm_ctx("load clone status")?;
-        builder
-            .build_return(Some(&code))
-            .llvm_ctx("return failed clone status")?;
-        builder.position_at_end(body);
-        Some(value_emitter::CloneFailure {
-            fault,
-            status,
-            block,
-        })
-    } else {
-        None
-    };
+    let failure = emitter
+        .calls_clone(action)
+        .then(|| emitter.glue_clone_failure())
+        .transpose()?;
     let cloned = emitter.clone_with_failure(original, layout, action, failure)?;
     builder
         .build_store(destination, cloned)

@@ -130,7 +130,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         } else {
             let drop = self.emit_environment_drop(&format!("{name}_drop"), glue, layout)?;
             let clone = if glue.cloneable {
-                self.emit_environment_clone(&format!("{name}_clone"), glue, layout, drop)?
+                self.emit_environment_clone(&format!("{name}_clone"), glue, layout)?
                     .as_global_value()
                     .as_pointer_value()
             } else {
@@ -314,12 +314,53 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         Ok(function)
     }
 
+    /// Release the captures an environment copy made before capture `failed`
+    /// refused, newest first.
+    fn abandon_copied_captures(
+        &self,
+        builder: &Builder<'ctx>,
+        function: FunctionValue<'ctx>,
+        glue: &PhysicalEnvironmentGlue,
+        layout: &PhysicalLayout,
+        failed: u32,
+    ) -> CodegenResult<()> {
+        let destination = function.get_nth_param(1).unwrap().into_pointer_value();
+        let values = ValueEmitter {
+            module: self.module,
+            target_data: self.target_data,
+            ctx: self.ctx,
+            llvm: &self.llvm,
+            builder,
+            value: function,
+            fault_sink: None,
+            node_walk: None,
+        };
+        for (index, field) in (0..failed).zip(&glue.fields).rev() {
+            if field.destroy.is_none() {
+                continue;
+            }
+            let copied = environment_mask_bit(self.ctx, builder, destination, index)?;
+            let abandon = self.ctx.append_basic_block(function, "capture.abandon");
+            let next = self.ctx.append_basic_block(function, "capture.abandoned");
+            builder
+                .build_conditional_branch(copied, abandon, next)
+                .llvm_ctx("test copied capture")?;
+            builder.position_at_end(abandon);
+            let slot = environment_field(self.ctx, builder, layout, destination, index)?;
+            values.abandon_copy(slot, &field.ty)?;
+            builder
+                .build_unconditional_branch(next)
+                .llvm_ctx("finish abandoned capture")?;
+            builder.position_at_end(next);
+        }
+        Ok(())
+    }
+
     fn emit_environment_clone(
         &self,
         name: &str,
         glue: &PhysicalEnvironmentGlue,
         layout: &PhysicalLayout,
-        drop: FunctionValue<'ctx>,
     ) -> CodegenResult<FunctionValue<'ctx>> {
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let function = self.llvm.add_function(
@@ -400,9 +441,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     .build_conditional_branch(ok, complete, failed)
                     .llvm_ctx("branch on capture copy")?;
                 builder.position_at_end(failed);
-                builder
-                    .build_call(drop, &[destination.into()], "")
-                    .llvm_ctx("roll back initialized capture copies")?;
+                self.abandon_copied_captures(&builder, function, glue, layout, index)?;
                 builder
                     .build_return(Some(&status))
                     .llvm_ctx("forward capture clone failure")?;
@@ -536,6 +575,7 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
         &self,
         value: BasicValueEnum<'ctx>,
         layout: &PhysicalLayout,
+        failure: Option<value_emitter::CloneFailure<'ctx>>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let ty = llvm_type(self.ctx, &layout.repr)?;
         let source = self.entry_scratch(ty, "callable.clone.source")?;
@@ -556,6 +596,13 @@ impl<'ctx> ValueEmitter<'_, 'ctx> {
             .basic()
             .ok_or_else(|| CodegenError::FailClosed("callable clone returned no status".into()))?
             .into_int_value();
+        if let Some(failure) = failure {
+            self.check_clone_status(status, failure, || Ok(()))?;
+            return self
+                .builder
+                .build_load(ty, destination, "callable.clone.value")
+                .llvm_ctx("load initialized callable copy");
+        }
         let ok = self
             .builder
             .build_int_compare(
@@ -1356,13 +1403,46 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     fault_sink: None,
                     node_walk: None,
                 };
-                value = values.clone_loaded_value(
-                    value,
-                    parameter_layout,
-                    recipe.clone.ok_or_else(|| {
-                        CodegenError::FailClosed("staged receiver lacks its copy recipe".into())
-                    })?,
-                )?;
+                let action = recipe.clone.ok_or_else(|| {
+                    CodegenError::FailClosed("staged receiver lacks its copy recipe".into())
+                })?;
+                value = if values.calls_clone(action) {
+                    let (output, status) = self.copy_staged_receiver(
+                        &builder,
+                        function,
+                        &parameter.ty,
+                        environment,
+                        (state, fault_out),
+                    )?;
+                    let accepted = self.ctx.append_basic_block(function, "receiver.copied");
+                    let refused = self.ctx.append_basic_block(function, "receiver.refused");
+                    let ok = builder
+                        .build_int_compare(
+                            IntPredicate::EQ,
+                            status,
+                            self.ctx.i32_type().const_zero(),
+                            "receiver.copy.ok",
+                        )
+                        .llvm_ctx("check staged receiver copy")?;
+                    builder
+                        .build_conditional_branch(ok, accepted, refused)
+                        .llvm_ctx("branch on staged receiver copy")?;
+                    builder.position_at_end(refused);
+                    self.release_consumed_arguments(
+                        &builder,
+                        function,
+                        frame.as_ref(),
+                        &body.params[1..],
+                        slots,
+                        fault_out,
+                        status,
+                    )?;
+                    self.finish_adapter(&builder, synchronous, state, frame.as_ref(), status)?;
+                    builder.position_at_end(accepted);
+                    values.load_value(output, parameter_layout, "method.receiver.copy")?
+                } else {
+                    values.clone_loaded_value(value, parameter_layout, action)?
+                };
             }
             arguments.push(match parameter.carrier {
                 ParamCarrier::Direct => value.into(),
@@ -1707,11 +1787,132 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 .build_call(drop, &[slot.into()], "")
                 .llvm_ctx("release consumed function code")?;
         }
+        self.finish_adapter(&builder, synchronous, state, frame.as_ref(), status)?;
+        Ok(function)
+    }
+
+    /// Copy the receiver a staged method works on. A refusal puts its fault in
+    /// `fault_out` and returns a nonzero status with nothing copied.
+    fn copy_staged_receiver(
+        &self,
+        builder: &Builder<'ctx>,
+        function: FunctionValue<'ctx>,
+        ty: &ResolvedTy,
+        source: PointerValue<'ctx>,
+        (state, fault_out): (PointerValue<'ctx>, PointerValue<'ctx>),
+    ) -> CodegenResult<(PointerValue<'ctx>, IntValue<'ctx>)> {
+        let i32_ty = self.ctx.i32_type();
+        let fault_status = builder
+            .build_alloca(i32_ty, "receiver.fault.status")
+            .llvm_ctx("allocate staged receiver outcome")?;
+        builder
+            .build_store(fault_status, i32_ty.const_zero())
+            .llvm_ctx("clear staged receiver outcome")?;
+        builder
+            .build_store(
+                fault_out,
+                self.ctx.ptr_type(AddressSpace::default()).const_null(),
+            )
+            .llvm_ctx("clear staged receiver fault")?;
+        let output = builder
+            .build_alloca(
+                llvm_type(self.ctx, &self.layout(ty)?.repr)?,
+                "receiver.copy",
+            )
+            .llvm_ctx("allocate staged receiver copy")?;
+        let values = ValueEmitter {
+            module: self.module,
+            target_data: self.target_data,
+            ctx: self.ctx,
+            llvm: &self.llvm,
+            builder,
+            value: function,
+            fault_sink: Some((fault_out, fault_status)),
+            node_walk: None,
+        };
+        let status = values.copy_checked(state, ty, source, output)?;
+        Ok((output, status))
+    }
+
+    /// Release the arguments a body would have consumed. The caller already
+    /// gave them up, and a refused receiver means the body never runs.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one cleanup step of the adapter that owns every operand"
+    )]
+    fn release_consumed_arguments(
+        &self,
+        builder: &Builder<'ctx>,
+        function: FunctionValue<'ctx>,
+        frame: Option<&coro::Frame<'ctx>>,
+        parameters: &[hew_mir::physical::PhysicalParam],
+        slots: PointerValue<'ctx>,
+        fault_out: PointerValue<'ctx>,
+        status: IntValue<'ctx>,
+    ) -> CodegenResult<()> {
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let status_slot = builder
+            .build_alloca(self.ctx.i32_type(), "receiver.refused.status")
+            .llvm_ctx("allocate refused call outcome")?;
+        builder
+            .build_store(status_slot, status)
+            .llvm_ctx("retain refused call outcome")?;
+        let values = ValueEmitter {
+            module: self.module,
+            target_data: self.target_data,
+            ctx: self.ctx,
+            llvm: &self.llvm,
+            builder,
+            value: function,
+            fault_sink: Some((fault_out, status_slot)),
+            node_walk: None,
+        };
+        for (index, parameter) in parameters.iter().enumerate().rev() {
+            if parameter.passing != hew_mir::physical::SemParamPassing::Consume {
+                continue;
+            }
+            let Some(action) = self.module.managed_types[&parameter.ty].recipe.destroy else {
+                continue;
+            };
+            // SAFETY: the typed physical call supplies exactly this argument array.
+            let argument = unsafe {
+                builder.build_in_bounds_gep(
+                    pointer,
+                    slots,
+                    &[self.ctx.i64_type().const_int(index as u64, false)],
+                    "argument.slot.address",
+                )
+            }
+            .llvm_ctx("address erased argument slot")?;
+            let slot = builder
+                .build_load(pointer, argument, "argument.slot")
+                .llvm_ctx("load erased argument address")?
+                .into_pointer_value();
+            let layout = self.layout(&parameter.ty)?;
+            if let Some(frame) = frame {
+                release::slot(&values, frame, slot, layout, action)?;
+            } else {
+                let value = values.load_value(slot, layout, "argument.abandoned")?;
+                values.destroy_loaded_value(value, layout, action)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_adapter(
+        &self,
+        builder: &Builder<'ctx>,
+        synchronous: bool,
+        state: PointerValue<'ctx>,
+        frame: Option<&coro::Frame<'ctx>>,
+        status: IntValue<'ctx>,
+    ) -> CodegenResult<()> {
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
         if synchronous {
             builder
                 .build_return(Some(&status))
                 .llvm_ctx("return synchronous invocation status")?;
-            return Ok(function);
+            return Ok(());
         }
         let finish = get_or_declare_external(
             &self.llvm,
@@ -1732,7 +1933,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 .build_return(Some(&pointer.const_null()))
                 .llvm_ctx("finish synchronous callable")?;
         }
-        Ok(function)
+        Ok(())
     }
 }
 

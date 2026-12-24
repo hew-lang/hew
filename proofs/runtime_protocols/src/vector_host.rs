@@ -34,6 +34,22 @@ pub mod owned_value_budget {
         assert!(owner.is_none(), "vector: quota path outside proof");
         run()
     }
+    pub unsafe fn charge_built_vector(_: &ValueOwner, _: *const hew_cabi::vec::HewVec) {
+        panic!("vector: quota path outside proof")
+    }
+    pub mod copying {
+        use super::*;
+        pub fn copying<R>(
+            permit: &mut Option<materialize::MaterializationPermit>,
+            copy: impl FnOnce() -> R,
+        ) -> R {
+            assert!(permit.is_none(), "vector: quota path outside proof");
+            copy()
+        }
+        pub unsafe fn abandon_value(slot: *const c_void, layout: HewValueLayout) {
+            crate::vec::release_abandoned_value(slot, layout);
+        }
+    }
     pub unsafe fn prepare_vector_detach(
         _: &ValueOwner,
         _: *const hew_cabi::vec::HewVec,
@@ -53,7 +69,10 @@ pub mod owned_value_budget {
         }
     }
     impl DetachPermit {
-        pub unsafe fn commit_vector(self, _: *const hew_cabi::vec::HewVec) {
+        pub fn copying<R>(&mut self, _: impl FnOnce() -> R) -> R {
+            panic!("vector: quota path outside proof")
+        }
+        pub unsafe fn commit_vector(self, _: *const hew_cabi::vec::HewVec) -> Result<(), i32> {
             panic!("vector: quota path outside proof")
         }
     }
@@ -73,6 +92,16 @@ pub mod owned_value_budget {
         pub fn release_backing(&self, _: *mut c_void, _: u64) {
             panic!("vector: quota path outside proof")
         }
+        pub fn reserve_unplanned(&self) -> ClonePermit {
+            panic!("vector: quota path outside proof")
+        }
+        pub unsafe fn reserve_materialization(
+            &self,
+            _: u64,
+            _: &[(&HewValueLayout, *const c_void, u64)],
+        ) -> Result<ClonePermit, i32> {
+            panic!("vector: quota path outside proof")
+        }
         pub unsafe fn reserve_clone(
             &self,
             _: &HewValueLayout,
@@ -87,7 +116,17 @@ pub mod owned_value_budget {
         }
     }
     impl ClonePermit {
-        pub unsafe fn commit_value(self, _: &HewValueLayout, _: *mut c_void) -> Result<(), i32> {
+        pub fn copying<R>(&mut self, _: impl FnOnce() -> R) -> R {
+            panic!("vector: quota path outside proof")
+        }
+        pub unsafe fn commit_elements(
+            self,
+            _: *const hew_cabi::vec::HewVec,
+            _: usize,
+        ) -> Result<(), i32> {
+            panic!("vector: quota path outside proof")
+        }
+        pub unsafe fn commit_copy(self, _: &HewValueLayout, _: *mut c_void) -> Result<(), i32> {
             panic!("vector: quota path outside proof")
         }
     }
@@ -112,6 +151,9 @@ pub mod owned_value_budget {
             current_owner()
         }
         impl MaterializationPermit {
+            pub fn copying<R>(&mut self, _: impl FnOnce() -> R) -> R {
+                panic!("vector: quota path outside proof")
+            }
             pub unsafe fn prepare(
                 _: ValueOwner,
                 _: u64,
@@ -119,7 +161,7 @@ pub mod owned_value_budget {
             ) -> Result<Self, i32> {
                 panic!("vector: quota path outside proof")
             }
-            pub unsafe fn commit(self, _: &HewValueLayout, _: *mut c_void) -> Result<(), i32> {
+            pub unsafe fn commit_copy(self, _: &HewValueLayout, _: *mut c_void) -> Result<(), i32> {
                 panic!("vector: quota path outside proof")
             }
         }

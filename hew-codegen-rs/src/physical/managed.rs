@@ -770,7 +770,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     }
                     let tag = values.load_variant_tag(object, layout)?;
                     let invalid = self.ctx.append_basic_block(function, "invalid");
-                    let arms: Vec<_> = cases
+                    let mut arms: Vec<_> = cases
                         .iter()
                         .enumerate()
                         .map(|(index, _)| {
@@ -780,10 +780,18 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                             )
                         })
                         .collect();
+                    let unfilled = values.unfilled_case(layout, tag, "unfilled");
+                    arms.extend(unfilled);
                     builder
                         .build_switch(tag, invalid, &arms)
                         .llvm_ctx("select managed variant payload")?;
-                    for (index, (_, arm)) in arms.iter().enumerate() {
+                    if let Some((_, unfilled)) = unfilled {
+                        builder.position_at_end(unfilled);
+                        builder
+                            .build_return(Some(&self.ctx.i32_type().const_zero()))
+                            .llvm_ctx("finish unfilled node")?;
+                    }
+                    for (index, (_, arm)) in arms.iter().take(cases.len()).enumerate() {
                         builder.position_at_end(*arm);
                         let payload = values.variant_payload_ptr(object, layout)?;
                         self.managed_fields(

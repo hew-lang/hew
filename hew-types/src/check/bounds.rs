@@ -706,7 +706,7 @@ impl Checker {
     }
 
     /// The key an impl files its conformance under: its target with the type
-    /// arguments erased.
+    /// arguments erased. A tuple keeps its arity and an array its length.
     pub(in crate::check) fn impl_self_key(ty: &Ty) -> Option<ResolvedTy> {
         let erased = match ty {
             Ty::Generator { .. } => Ty::named_head(
@@ -714,6 +714,8 @@ impl Checker {
                 Vec::new(),
             ),
             Ty::Named { head, .. } => Ty::named_head(*head, Vec::new()),
+            Ty::Tuple(elements) => Ty::Tuple(vec![Ty::Unit; elements.len()]),
+            Ty::Array(_, length) => Ty::Array(Box::new(Ty::Unit), *length),
             Ty::IntLiteral { .. } => Ty::I64,
             Ty::FloatLiteral(_) => Ty::F64,
             other => other.clone(),

@@ -1221,10 +1221,7 @@ impl Checker {
         let Some(origin) = &sig.impl_method else {
             return true;
         };
-        let args = match receiver {
-            Ty::Named { args, .. } => args.as_slice(),
-            _ => &[],
-        };
+        let args = receiver.impl_receiver_args();
         let Some(mut substitutions) = crate::method_resolution::impl_receiver_substitution(
             &origin.receiver_parameters,
             &origin.receiver_args,

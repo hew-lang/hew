@@ -6,15 +6,7 @@ trait Other {
     fn other(self) -> i64;
 }
 
-type Alias = (i64, string);
-
-impl Tag for (i64, i64) {
-    fn tag(self) -> i64 { 1 }
-}
-
-impl Tag for [i64; 2] {
-    fn tag(self) -> i64 { 2 }
-}
+type Alias = fn(i64) -> i64;
 
 impl Tag for fn(i64) -> i64 {
     fn tag(self) -> i64 { 3 }
@@ -36,8 +28,8 @@ impl Tag for Alias {
     fn tag(self) -> i64 { 7 }
 }
 
-impl<T> Tag for (T, T) {
+fn main() {}
+
+impl Tag for (instant, i64) {
     fn tag(self) -> i64 { 8 }
 }
-
-fn main() {}

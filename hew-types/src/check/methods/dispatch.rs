@@ -899,7 +899,11 @@ impl Checker {
                 type_args,
                 method,
             )
-            .is_none() =>
+            .is_none()
+                && !matches!(
+                    self.select_method(&resolved, method),
+                    crate::check::dispatch_table::MethodSelection::Unique(..)
+                ) =>
             {
                 self.alias_target_for_instance(*head, type_args)
                     .unwrap_or(resolved)
@@ -3010,7 +3014,12 @@ impl Checker {
                 } else {
                     format!("no method `{method}` on `{}`", resolved.user_facing())
                 };
+                let errors = self.errors.len();
                 self.report_missing_method_with_shadow_note(receiver, method, span, message);
+                let unimported = self.unimported_trait_methods(&resolved, method);
+                if let Some(error) = self.errors.get_mut(errors) {
+                    error.suggestions.extend(unimported);
+                }
                 Ty::Error
             }
         }

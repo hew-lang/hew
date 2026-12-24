@@ -1025,7 +1025,10 @@ impl Checker {
         span: &Span,
     ) -> Option<DynCoercion> {
         if concrete_type.canonical_lowering_name().is_none()
-            && !matches!(concrete_type, Ty::Named { .. } | Ty::Generator { .. })
+            && !matches!(
+                concrete_type,
+                Ty::Named { .. } | Ty::Generator { .. } | Ty::Tuple(_) | Ty::Array(..)
+            )
         {
             return None;
         }

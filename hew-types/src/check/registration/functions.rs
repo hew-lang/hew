@@ -437,7 +437,7 @@ impl Checker {
                     self.report_unsupported_impl_drop(span);
                     return;
                 }
-                if matches!(&id.target_type.0, TypeExpr::Named { .. }) {
+                if id.target_type.0.is_impl_target() {
                     // Do NOT push generic_ctx here — type params like T should remain
                     // as Ty::Named so that substitute_type_param can replace them
                     // at method call sites with concrete type arguments.
@@ -675,7 +675,7 @@ impl Checker {
                                                         self.trait_impl_type_identity(type_name)
                                                     }),
                                             ),
-                                            receiver_args: Self::impl_target_args(&target),
+                                            receiver_args: target.impl_receiver_args().to_vec(),
                                             receiver_parameters: default_binders
                                                 .impl_params
                                                 .clone(),
@@ -1538,7 +1538,7 @@ impl Checker {
                         .canonical_nominal_name(type_name)
                         .unwrap_or_else(|| self.trait_impl_type_identity(type_name)),
                 ),
-                receiver_args: Self::impl_target_args(&receiver),
+                receiver_args: receiver.impl_receiver_args().to_vec(),
                 receiver_parameters: all_type_params
                     .iter()
                     .take(impl_type_params.map_or(0, Vec::len))
@@ -1730,6 +1730,8 @@ impl Checker {
                 crate::TypeHead::Param(param) => param.spelling.to_string(),
             },
             Ty::Generator { .. } => crate::BuiltinType::Generator.canonical_name().to_string(),
+            // The elements are the identity, so they keep their full paths.
+            Ty::Tuple(_) | Ty::Array(..) => self_ty.to_string(),
             _ => self_ty.user_facing().to_string(),
         }
     }
@@ -1790,7 +1792,8 @@ impl Checker {
             .current_self_type
             .as_ref()
             .filter(|(self_type_name, _)| self_type_name == type_name)
-            .map(|(_, self_ty)| Self::impl_target_args(self_ty))
+            .filter(|(_, self_ty)| !self_ty.is_structural_impl_receiver())
+            .map(|(_, self_ty)| self_ty.impl_receiver_args().to_vec())
             .filter(|args| !args.is_empty());
         let Some(self_type_args) = concrete_receiver_args.filter(|_| is_concrete_specialised_impl)
         else {
@@ -1843,6 +1846,30 @@ impl Checker {
         }
     }
 
+    /// The receiver spelling of an impl whose target has no declaration of its
+    /// own in scope.
+    fn undeclared_impl_receiver(&self, type_name: &str) -> String {
+        let structural = self
+            .current_self_type
+            .as_ref()
+            .is_some_and(|(_, self_ty)| self_ty.is_structural_impl_receiver());
+        if structural {
+            self.current_module.as_ref().map_or_else(
+                || type_name.to_string(),
+                |module| format!("{module}.{type_name}"),
+            )
+        } else if type_name.contains('.') {
+            type_name.to_string()
+        } else {
+            self.canonical_nominal_name(type_name).unwrap_or_else(|| {
+                self.current_module.as_ref().map_or_else(
+                    || type_name.to_string(),
+                    |module| format!("{module}.{type_name}"),
+                )
+            })
+        }
+    }
+
     /// Allocate an implementation-method declaration identity while its source
     /// impl is in scope. The declared self pattern distinguishes a generic
     /// `impl<T> Trait for Box<T>` from `impl Trait for Box<i64>`; concrete call
@@ -1859,23 +1886,13 @@ impl Checker {
             .nominal_in_scope(Ident::new(type_name))
             .or_else(|| self.nominal_at_path(type_name));
         let declared_type = receiver_id.map(|id| self.defs.path(id.declaration()).to_string());
-        let receiver = if let Some(declared) = declared_type {
-            declared
-        } else if type_name.contains('.') {
-            type_name.to_string()
-        } else {
-            self.canonical_nominal_name(type_name).unwrap_or_else(|| {
-                self.current_module.as_ref().map_or_else(
-                    || type_name.to_string(),
-                    |module| format!("{module}.{type_name}"),
-                )
-            })
-        };
+        let receiver = declared_type.unwrap_or_else(|| self.undeclared_impl_receiver(type_name));
         let declared_args = self
             .current_self_type
             .as_ref()
             .filter(|(self_type_name, _)| self_type_name == type_name)
-            .map(|(_, self_ty)| Self::impl_target_args(self_ty))
+            .filter(|(_, self_ty)| !self_ty.is_structural_impl_receiver())
+            .map(|(_, self_ty)| self_ty.impl_receiver_args().to_vec())
             .filter(|args| !args.is_empty())
             .map(|args| {
                 args.iter()

@@ -8,6 +8,10 @@ the one that declares the type. Otherwise two packages could each provide
 their own implementation, and a program that used both would have two
 conflicting answers.
 
+No package declares a tuple or a fixed array, even one that holds a type of
+yours. Only the package that declares the trait can implement it for them, and
+they cannot have an inherent `impl`. Declare a trait of your own instead.
+
 ## Example
 
 ```hew,compile_fail

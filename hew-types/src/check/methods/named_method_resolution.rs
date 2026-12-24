@@ -105,10 +105,12 @@ impl Checker {
     pub(in crate::check) fn dispatch_receiver(
         &self,
         receiver: &Ty,
-    ) -> Option<(crate::TypeHead, Option<crate::ReceiverInstance>)> {
+    ) -> Option<(crate::ReceiverHead, Option<crate::ReceiverInstance>)> {
         let resolved = self.subst.resolve(receiver);
         let head_only = match &resolved {
             Ty::Named { head, .. } => Ty::named_head(*head, Vec::new()),
+            Ty::Tuple(elements) => Ty::Tuple(vec![Ty::Unit; elements.len()]),
+            Ty::Array(_, length) => Ty::Array(Box::new(Ty::Unit), *length),
             other => other.clone(),
         };
         let head = ResolvedTy::from_ty(&head_only)

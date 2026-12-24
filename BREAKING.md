@@ -34,11 +34,15 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Source changes
 
-- An `impl` for a tuple, an array, a function type, `()`, `dyn Trait` or
-  `instant` is refused with `E_IMPL_RECEIVER`, because these impls are not
-  supported yet. Most of them compiled before, but their methods could not be
-  called. Declare a record for the value, such as
-  `type Pair { a: i64; b: i64; }`, and write the impl for the record.
+- An `impl` for a function type, `()`, `dyn Trait` or `instant` is refused with
+  `E_IMPL_RECEIVER`, because these impls are not supported yet. Most of them
+  compiled before, but their methods could not be called. Declare a record for
+  the value, such as `type Callback { call: fn(i64) -> i64; }`, and write the
+  impl for the record.
+- An inherent `impl` for a tuple or an array, or an impl of another package's
+  trait for one, is refused with `E_ORPHAN_IMPL`. These compiled before, but
+  their methods could not be called. Declare a trait of your own and implement
+  it for the type.
 - Remove `#[returns_receiver]`. Use `var self` for a method that mutates
   its receiver in place. If the method consumes the receiver and returns
   an updated value, assign it back explicitly, as in `b = b.push(x);`.

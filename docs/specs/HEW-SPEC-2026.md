@@ -2913,10 +2913,10 @@ match.
 Traits define shared behaviour that types can implement. Hew has built-in marker traits and supports user-defined traits.
 
 An explicit trait impl must belong to the package defining the trait or the
-outer receiver type. An impl for a tuple, an array, a function
-type, `()`, `dyn Trait` or `instant` is not supported yet and is refused with
-`E_IMPL_RECEIVER`; a named record holding the value can have one. A local type argument does not make a foreign receiver
-local: `Vec<Local>` still belongs to the standard library. Package identity is
+outer receiver type. An impl for a function type, `()`, `dyn Trait` or
+`instant` is not supported yet and is refused with `E_IMPL_RECEIVER`; a named
+record holding the value can have one. A local type argument does not make a
+foreign receiver local: `Vec<Local>` still belongs to the standard library. Package identity is
 the canonical `hew.toml` anchor, independent of module depth or import aliases;
 sources without a manifest share the compilation package. The authenticated
 standard library is a distinct package. Explicit replacements of implicit
@@ -2928,6 +2928,46 @@ trait arguments by unification. Bounds do not establish disjointness. Thus
 `impl<T> Render for Wrapped<T>` conflicts with `impl Render for Wrapped<i64>`,
 while `impl Render for Wrapped<i64>` and `impl Render for Wrapped<string>` are
 permitted. Hew has no specialization or declaration-order tie breaker.
+
+**Tuples and fixed arrays.** A trait may be implemented for a tuple type or a
+fixed array type, whose element types may be the impl's own parameters. The
+arity and the length are part of the head, so `(A, B)`, `(A, B, C)` and
+`[T; 2]` are three disjoint receivers. The impl's bounds decide which values
+have the trait:
+
+```hew
+trait Encode {
+    fn encode(self) -> string;
+}
+
+impl Encode for i64 {
+    fn encode(self) -> string { f"{self}" }
+}
+
+impl<A: Encode, B: Encode> Encode for (A, B) {
+    fn encode(self) -> string { f"({self.0.encode()} {self.1.encode()})" }
+}
+
+fn main() {
+    println((1, (2, 3)).encode()); // (1 (2 3))
+}
+```
+
+No package owns a tuple or an array, whatever its elements. Three rules follow:
+
+- Only the package that defines the trait may implement it for one
+  (`E_ORPHAN_IMPL` otherwise). Every program therefore sees the same impls, and
+  overlapping heads are found where they are written.
+- An inherent `impl` on one is `E_ORPHAN_IMPL`. Methods come from a trait.
+- A dot call sees the traits of its own package, of the standard library, and
+  those its file imports by name or through their module. A trait private to a
+  module adds no methods outside it, and a trait reached only through a
+  dependency adds none until it is imported. When two visible traits provide
+  the name, the call is `E_AMBIGUOUS_METHOD`; `Trait.method(value)` or a
+  generic bound chooses.
+
+An impl whose tuple or array holds an `instant` is refused with
+`E_IMPL_RECEIVER`, like one for `instant` itself.
 
 **Trait declaration:**
 

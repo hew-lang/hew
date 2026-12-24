@@ -53,8 +53,9 @@ pub(super) fn impl_method_symbol_collisions(
 }
 
 impl LowerCtx<'_> {
-    /// Checker-published owner name for an `impl` block's `TypeExpr::Named`
-    /// target, before module-import or injected-builtin owner projection.
+    /// Checker-published owner name for an `impl` block's target, before
+    /// module-import or injected-builtin owner projection. A tuple or array is
+    /// named by its whole encoded type, as it has no declaration.
     ///
     /// Checks `resolutions` on the path's final segment first so authored type
     /// aliases retain their own alias identity (`resolved_annotation_types`
@@ -64,13 +65,14 @@ impl LowerCtx<'_> {
         &self,
         target_type: &hew_parser::ast::Spanned<TypeExpr>,
     ) -> Option<String> {
-        let TypeExpr::Named {
-            path: named_path, ..
-        } = &target_type.0
-        else {
+        if !target_type.0.is_impl_target() {
             return None;
+        }
+        let name = match &target_type.0 {
+            TypeExpr::Named { path, .. } => path.segments.last(),
+            _ => None,
         };
-        if let Some((_, span)) = named_path.segments.last() {
+        if let Some((_, span)) = name {
             match self.resolutions.get(&self.mk_key(span)) {
                 Some(Resolution::Nominal(id)) => {
                     return Some(self.defs.path(id.declaration()).to_string());
@@ -91,6 +93,9 @@ impl LowerCtx<'_> {
                 hew_types::TypeHead::Param(param) => Some(param.spelling.to_string()),
             },
             ResolvedTy::Unit => Some("()".to_string()),
+            structural @ (ResolvedTy::Tuple(_) | ResolvedTy::Array(..)) => {
+                Some(hew_types::mangle::mangle_resolved_ty(structural))
+            }
             primitive => Some(primitive.user_facing().to_string()),
         }
     }
@@ -361,8 +366,12 @@ pub(super) fn plan_impl_block_symbols(
     base_symbol_self_name: &str,
     skip_methods: &HashSet<hew_types::DefId>,
 ) {
-    let TypeExpr::Named { path: _, type_args } = &impl_decl.target_type.0 else {
+    if !impl_decl.target_type.0.is_impl_target() {
         return;
+    }
+    let type_args = match &impl_decl.target_type.0 {
+        TypeExpr::Named { type_args, .. } => type_args.as_deref(),
+        _ => None,
     };
     if matches!(
         ctx.lower_type(&impl_decl.target_type),
@@ -377,7 +386,6 @@ pub(super) fn plan_impl_block_symbols(
     let impl_type_params = impl_type_parameters(ctx, impl_decl);
     let concrete_args: Vec<ResolvedTy> = if impl_type_params.is_empty() {
         type_args
-            .as_deref()
             .unwrap_or(&[])
             .iter()
             .map(|arg| ctx.lower_type(arg))

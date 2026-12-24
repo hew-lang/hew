@@ -1388,6 +1388,24 @@ impl Ty {
         matches!(self, Ty::TraitObject { .. }) || self.any_child(&Ty::contains_trait_object)
     }
 
+    /// The type arguments an impl receiver of this type binds: a named type's
+    /// arguments, a tuple's elements or an array's element type.
+    #[must_use]
+    pub fn impl_receiver_args(&self) -> &[Ty] {
+        match self {
+            Self::Named { args, .. } => args,
+            Self::Tuple(elements) => elements,
+            Self::Array(element, _) => std::slice::from_ref(element),
+            _ => &[],
+        }
+    }
+
+    /// Whether an impl receiver of this type has no declaration of its own.
+    #[must_use]
+    pub fn is_structural_impl_receiver(&self) -> bool {
+        matches!(self, Self::Tuple(_) | Self::Array(..))
+    }
+
     #[must_use]
     pub fn has_inference_var(&self) -> bool {
         match self {

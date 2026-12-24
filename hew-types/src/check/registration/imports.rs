@@ -1540,82 +1540,78 @@ impl Checker {
                     self.current_module_idx = saved_importer_file;
                     self.publish_file_import_type_name(owner, sd.name.name.as_str());
                 }
-                Item::Impl(id) => {
-                    if let TypeExpr::Named {
-                        path: named_path, ..
-                    } = &id.target_type.0
+                Item::Impl(id) if id.target_type.0.is_impl_target() => {
+                    if matches!(&id.target_type.0, TypeExpr::Named { path, .. }
+                            if path_matches_skipped(path, &skipped_type_names))
                     {
-                        if path_matches_skipped(named_path, &skipped_type_names) {
-                            continue;
-                        }
-                        let importer_module = self.current_module.take();
-                        self.current_module =
-                            Some(owner.to_string()).filter(|owner| !owner.is_empty());
-                        let importer_file = self.current_module_idx;
-                        self.current_module_idx = self
-                            .current_item_source
-                            .as_ref()
-                            .and_then(|source| self.file_span_indices.path_index(source))
-                            .unwrap_or(importer_file);
-                        // The impl's `Self` type arguments (e.g. `[E]` for
-                        // `impl<E> Index for Vec<E>`), resolved so a later
-                        // dispatch on a concrete receiver can bind the impl's
-                        // type parameters: `E` resolves to a bare
-                        // `Ty::Named { name: "E" }`, which is exactly the
-                        // placeholder the dispatch-time binding zips against
-                        // the receiver's concrete args.
-                        let self_ty = self.resolve_impl_target(id);
-                        let type_name = self.impl_target_identity(&self_ty);
-                        let primitive_key = id
-                            .trait_bound
-                            .as_ref()
-                            .and_then(|_| Self::canonical_primitive_or_builtin_key(&self_ty));
-                        // The enclosing impl's self type, as every other
-                        // registration path publishes it. `register_impl_method`
-                        // reads it to tell `impl Render for Box<i64>` from
-                        // `impl<T> Render for Box<T>`: without it a flat-file
-                        // import's specialization looks generic, so it claims the
-                        // shared `Box::render` dispatch key the generic
-                        // declaration owns instead of taking only its own
-                        // mangled key.
-                        let prev_self_type =
-                            self.current_self_type.replace((type_name.clone(), self_ty));
-                        if !self.admit_source_impl(id, span, SourceImplOrigin::Source) {
-                            self.current_self_type = prev_self_type;
-                            self.current_module = importer_module;
-                            self.current_module_idx = importer_file;
-                            continue;
-                        }
-                        let impl_trait = self.impl_trait_ref(id);
-                        for method in &id.methods {
-                            if !method.visibility.is_pub() {
-                                continue;
-                            }
-                            let sig = self.register_impl_method(
-                                &type_name,
-                                method,
-                                id.type_params.as_ref(),
-                                id.where_clause.as_ref(),
-                                id.trait_bound.as_ref(),
-                            );
-                            if let (Some(canonical), Some(trait_ref)) =
-                                (primitive_key.clone(), impl_trait.as_ref())
-                            {
-                                self.record_primitive_trait_impl_method(
-                                    canonical,
-                                    trait_ref.trait_id,
-                                    method.name.to_string(),
-                                    sig,
-                                );
-                            }
-                        }
-                        if let Some(trait_ref) = &impl_trait {
-                            self.record_trait_impl_from_decl(id, trait_ref, span);
-                        }
+                        continue;
+                    }
+                    let importer_module = self.current_module.take();
+                    self.current_module = Some(owner.to_string()).filter(|owner| !owner.is_empty());
+                    let importer_file = self.current_module_idx;
+                    self.current_module_idx = self
+                        .current_item_source
+                        .as_ref()
+                        .and_then(|source| self.file_span_indices.path_index(source))
+                        .unwrap_or(importer_file);
+                    // The impl's `Self` type arguments (e.g. `[E]` for
+                    // `impl<E> Index for Vec<E>`), resolved so a later
+                    // dispatch on a concrete receiver can bind the impl's
+                    // type parameters: `E` resolves to a bare
+                    // `Ty::Named { name: "E" }`, which is exactly the
+                    // placeholder the dispatch-time binding zips against
+                    // the receiver's concrete args.
+                    let self_ty = self.resolve_impl_target(id);
+                    let type_name = self.impl_target_identity(&self_ty);
+                    let primitive_key = id
+                        .trait_bound
+                        .as_ref()
+                        .and_then(|_| Self::canonical_primitive_or_builtin_key(&self_ty));
+                    // The enclosing impl's self type, as every other
+                    // registration path publishes it. `register_impl_method`
+                    // reads it to tell `impl Render for Box<i64>` from
+                    // `impl<T> Render for Box<T>`: without it a flat-file
+                    // import's specialization looks generic, so it claims the
+                    // shared `Box::render` dispatch key the generic
+                    // declaration owns instead of taking only its own
+                    // mangled key.
+                    let prev_self_type =
+                        self.current_self_type.replace((type_name.clone(), self_ty));
+                    if !self.admit_source_impl(id, span, SourceImplOrigin::Source) {
                         self.current_self_type = prev_self_type;
                         self.current_module = importer_module;
                         self.current_module_idx = importer_file;
+                        continue;
                     }
+                    let impl_trait = self.impl_trait_ref(id);
+                    for method in &id.methods {
+                        if !method.visibility.is_pub() {
+                            continue;
+                        }
+                        let sig = self.register_impl_method(
+                            &type_name,
+                            method,
+                            id.type_params.as_ref(),
+                            id.where_clause.as_ref(),
+                            id.trait_bound.as_ref(),
+                        );
+                        if let (Some(canonical), Some(trait_ref)) =
+                            (primitive_key.clone(), impl_trait.as_ref())
+                        {
+                            self.record_primitive_trait_impl_method(
+                                canonical,
+                                trait_ref.trait_id,
+                                method.name.to_string(),
+                                sig,
+                            );
+                        }
+                    }
+                    if let Some(trait_ref) = &impl_trait {
+                        self.record_trait_impl_from_decl(id, trait_ref, span);
+                    }
+                    self.current_self_type = prev_self_type;
+                    self.current_module = importer_module;
+                    self.current_module_idx = importer_file;
                 }
                 _ => {}
             }

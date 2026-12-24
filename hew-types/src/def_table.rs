@@ -1907,7 +1907,7 @@ mod tests {
             implementation,
             method,
             &crate::ReceiverInstance {
-                head: crate::TypeHead::Builtin(crate::BuiltinType::I64),
+                head: crate::TypeHead::Builtin(crate::BuiltinType::I64).into(),
                 args: Vec::new(),
             },
             &[],

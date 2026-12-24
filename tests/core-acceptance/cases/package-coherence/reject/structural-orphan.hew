@@ -1,0 +1,25 @@
+import "../shapes/area.hew";
+
+type Local {
+    side: i64;
+}
+
+impl Area for Local {
+    fn measure(self) -> i64 {
+        self.side
+    }
+}
+
+impl Area for (Local, i64) {
+    fn measure(self) -> i64 {
+        self.1
+    }
+}
+
+impl (i64, i64) {
+    fn sum(self) -> i64 {
+        self.0 + self.1
+    }
+}
+
+fn main() {}

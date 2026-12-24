@@ -4,6 +4,11 @@
 
 ### Added
 
+- Traits can be implemented for tuples and fixed arrays, so `(1, 2).area()`
+  works, and `impl<A: Area, B: Area> Area for (A, B)` gives a pair the trait
+  when both parts have it. Only the package that declares the trait can do
+  this, and its methods appear only in files that can see the trait.
+
 - `hew run` and `hew test` take `--opt-level 0` or `--opt-level 2`, and
   `hew test --format junit` records the level in each `<testsuite>`.
 
@@ -160,9 +165,8 @@ Pass<W>`), in a bound, in a signature or in a default. A default or impl that
 - A call inside a trait's default method runs that trait's own method. It
   previously ran a same-named method from another trait the type implements,
   or the type's inherent method of that name.
-- An `impl` for a tuple, an array, a function type, `()`, `dyn Trait` or
-  `instant` is refused with `E_IMPL_RECEIVER`: these impls are not supported
-  yet. Declare a named record that holds the value.
+- An `impl` for a function type, `()`, `dyn Trait` or `instant` is refused with
+  `E_IMPL_RECEIVER`: these impls are not supported yet. Declare a named record that holds the value.
 - A trait default declared `consume self` takes its receiver. A borrowing
   default can no longer call it on a resource or another type that cannot be
   copied (`E_OWN_CONSUME_BORROWED`).

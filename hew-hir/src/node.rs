@@ -227,7 +227,7 @@ pub struct HirImplBlock {
     /// Checker-owned receiver type head of the impl target, as a receiver of
     /// that type dispatches through it (`ResolvedTy::impl_receiver_instance`).
     /// `None` when the target cannot anchor trait dispatch.
-    pub self_type: Option<hew_types::TypeHead>,
+    pub self_type: Option<hew_types::ReceiverHead>,
     /// Outer type parameters on the impl, e.g. `["T"]` for
     /// `impl<T> Iterator for VecIter<T>`.
     pub type_params: Vec<hew_types::ParamHead>,

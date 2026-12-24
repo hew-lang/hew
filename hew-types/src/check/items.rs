@@ -3303,31 +3303,24 @@ impl Checker {
         from.is_some() && self.resolve_trait_path(&bound.path) == from
     }
 
-    /// Refuse a `From` impl the failure-edge rule cannot use: the
-    /// identity conversion, a trait-object target (erasure owns that edge)
-    /// and a blanket impl over a bare type parameter.
-    /// Refuse an impl for a type that methods cannot be attached to yet: one
-    /// with no declaration of its own, or `instant`, which is an `i64` once
+    /// Refuse an impl for a type that methods cannot be attached to yet: a
+    /// function, unit or trait-object type, or `instant`, which is an `i64` once
     /// checked and so could not be told from it. Returns whether it was refused.
     fn refuse_impl_receiver(&mut self, id: &ImplDecl) -> bool {
+        fn contains_instant(ty: &Ty) -> bool {
+            matches!(
+                ty,
+                Ty::Named {
+                    head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
+                    ..
+                }
+            ) || ty.any_child(&contains_instant)
+        }
         let resolved = self.resolve_impl_target(id);
         let target = self.normalize_for_use(&resolved);
         let shown = target.user_facing().to_string();
         let (kind, record) = match &target {
-            Ty::Tuple(elements) if !elements.is_empty() => {
-                let fields: Vec<_> = elements
-                    .iter()
-                    .zip('a'..='z')
-                    .map(|(ty, name)| format!("{name}: {};", ty.user_facing()))
-                    .collect();
-                (
-                    "tuple types",
-                    format!("type Pair {{ {} }}", fields.join(" ")),
-                )
-            }
-            Ty::Array(..) | Ty::Slice(_) => {
-                ("array types", format!("type Row {{ items: {shown}; }}"))
-            }
+            Ty::Slice(_) => ("slice types", format!("type Row {{ items: {shown}; }}")),
             Ty::Function { .. } | Ty::Closure { .. } | Ty::GenericCallable { .. } => (
                 "function types",
                 format!("type Callback {{ call: {shown}; }}"),
@@ -3336,13 +3329,17 @@ impl Checker {
                 "trait object types",
                 format!("type Holder {{ value: {shown}; }}"),
             ),
-            Ty::Unit | Ty::Tuple(_) => ("the unit type", "type Marker {}".to_string()),
+            Ty::Unit => ("the unit type", "type Marker {}".to_string()),
             Ty::Named {
                 head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
                 ..
             } if id.trait_bound.is_some() => {
                 ("`instant`", "type Moment { at: instant; }".to_string())
             }
+            Ty::Tuple(_) | Ty::Array(..) if contains_instant(&target) => (
+                "a type that holds an `instant`",
+                format!("type Moment {{ value: {shown}; }}"),
+            ),
             _ => return false,
         };
         let (subject, action) = if id.trait_bound.is_some() {
@@ -3361,6 +3358,9 @@ impl Checker {
         true
     }
 
+    /// Refuse a `From` impl the failure-edge rule cannot use: the
+    /// identity conversion, a trait-object target (erasure owns that edge)
+    /// and a blanket impl over a bare type parameter.
     fn check_from_impl(&mut self, id: &ImplDecl, span: &Span) {
         if !id
             .trait_bound
@@ -3423,20 +3423,21 @@ impl Checker {
         if self.errors.len() == reported && self.refuse_impl_receiver(id) {
             return;
         }
-        if let TypeExpr::Named {
-            path: named_path,
-            type_args: _,
-        } = &id.target_type.0
-        {
-            let type_name = &self
-                .canonical_impl_target_identity(named_path)
-                .unwrap_or_else(|| named_path.to_string());
+        if id.target_type.0.is_impl_target() {
+            let named = match &id.target_type.0 {
+                TypeExpr::Named { path, .. } => Some(
+                    self.canonical_impl_target_identity(path)
+                        .unwrap_or_else(|| path.to_string()),
+                ),
+                _ => None,
+            };
             // Resolve the whole target once, with the impl's parameters and
             // their bounds in scope: the bounds satisfy the target's declared
             // bounds (`impl<T: Clone> St<T>` for `St<T: Clone>`), and the
             // resolved type keeps the receiver's identity (a source `Option<T>`
             // is never rebuilt as the builtin).
             let self_ty = self.resolve_impl_target(id);
+            let type_name = &named.unwrap_or_else(|| self.impl_target_identity(&self_ty));
             let trait_id = id
                 .trait_bound
                 .as_ref()

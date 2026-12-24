@@ -23,8 +23,9 @@ use hew_types::error::TypeErrorKind;
 use hew_types::Checker;
 use tower_lsp_server::ls_types::{
     CodeActionContext, CodeActionKind, CodeActionOrCommand, CompletionItemKind, DiagnosticSeverity,
-    DocumentSymbol, InlayHintTooltip, InsertTextFormat, OneOf, PartialResultParams, SemanticToken,
-    SemanticTokenModifier, SymbolKind, WorkDoneProgressParams,
+    DocumentSymbol, InlayHintTooltip, InsertTextFormat, OneOf, PartialResultParams,
+    ReferenceContext, SemanticToken, SemanticTokenModifier, SymbolKind, TextDocumentPositionParams,
+    WorkDoneProgressParams,
 };
 
 use super::analysis::tests::make_temp_workspace_dir;

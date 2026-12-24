@@ -854,9 +854,8 @@ fn cross_file_navigation_and_document_links_propagate_extra_pkg_path() {
 #[tokio::test]
 async fn navigation_waits_for_open_and_changed_buffers() {
     use tower_lsp_server::ls_types::{
-        DidChangeTextDocumentParams, DidOpenTextDocumentParams, ReferenceContext,
-        TextDocumentContentChangeEvent, TextDocumentItem, TextDocumentPositionParams,
-        VersionedTextDocumentIdentifier,
+        DidChangeTextDocumentParams, DidOpenTextDocumentParams, TextDocumentContentChangeEvent,
+        TextDocumentItem, VersionedTextDocumentIdentifier,
     };
     let (service, _socket) = tower_lsp_server::LspService::new(|client| {
         HewLanguageServer::new_with_options(client, Vec::new())
@@ -919,4 +918,71 @@ async fn navigation_waits_for_open_and_changed_buffers() {
     let mut lines: Vec<_> = locations.iter().map(|loc| loc.range.start.line).collect();
     lines.sort_unstable();
     assert_eq!(lines, [1, 2]);
+}
+
+#[test]
+fn references_include_qualified_calls_and_methods_from_other_files() {
+    let root = make_temp_workspace_dir(&[("hew.toml", "")]);
+    let write = |name: &str, source: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, source).unwrap();
+        Url::from_checked_file_path(&path).unwrap()
+    };
+    write(
+        "hew.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
+    let shapes = "pub fn area(side: i64) -> i64 { side }\n\
+                  pub type Box { side: i64; }\n\
+                  impl Box { pub fn size(self) -> i64 { area(self.side) } }\n";
+    // The local `area` only shares the function's spelling.
+    let main = "import app.shapes;\n\
+                fn main() { println(shapes.area(2)); }\n\
+                fn other() { let area = shapes.Box { side: 3 }; println(area.size()); }\n";
+    let shapes_uri = write("shapes.hew", shapes);
+    let main_uri = write("main.hew", main);
+    let (service, _socket) = tower_lsp_server::LspService::new(|client| {
+        HewLanguageServer::new_with_options(client, Vec::new())
+    });
+    let server = service.inner();
+    for (uri, source) in [(&shapes_uri, shapes), (&main_uri, main)] {
+        let document = analyze_document(uri, source, &DashMap::new(), &[]);
+        server.documents.insert(uri.clone(), document);
+    }
+    let references = |uri: &Url, line: u32, character: u32| -> Vec<(bool, u32, u32)> {
+        handlers::navigation::references(
+            server,
+            &ReferenceParams {
+                text_document_position: TextDocumentPositionParams {
+                    text_document: TextDocumentIdentifier { uri: uri.clone() },
+                    position: Position::new(line, character),
+                },
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                partial_result_params: PartialResultParams::default(),
+                context: ReferenceContext {
+                    include_declaration: true,
+                },
+            },
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .map(|found| {
+            (
+                found.uri == main_uri,
+                found.range.start.line,
+                found.range.start.character,
+            )
+        })
+        .collect()
+    };
+    let sorted = |mut found: Vec<(bool, u32, u32)>| {
+        found.sort_unstable();
+        found
+    };
+    let area = vec![(false, 0, 7), (false, 2, 38), (true, 1, 27)];
+    assert_eq!(sorted(references(&shapes_uri, 0, 7)), area);
+    assert_eq!(sorted(references(&main_uri, 1, 27)), area);
+    let size = vec![(false, 2, 18), (true, 2, 61)];
+    assert_eq!(sorted(references(&shapes_uri, 2, 18)), size);
+    assert_eq!(sorted(references(&main_uri, 2, 61)), size);
 }

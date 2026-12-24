@@ -288,9 +288,10 @@ fn find_param_in_decl(
 }
 
 fn param_name_span(param: &Param) -> OffsetSpan {
-    let end = param.ty.1.start.saturating_sub(2);
-    let start = end.saturating_sub(param.name.name.as_str().len());
-    OffsetSpan { start, end }
+    OffsetSpan {
+        start: param.name_span.start,
+        end: param.name_span.end,
+    }
 }
 
 pub(crate) fn find_field_receiver_end(source: &str, field_start: usize) -> Option<usize> {
@@ -299,7 +300,7 @@ pub(crate) fn find_field_receiver_end(source: &str, field_start: usize) -> Optio
     while dot_pos > 0 && bytes[dot_pos - 1].is_ascii_whitespace() {
         dot_pos -= 1;
     }
-    (dot_pos > 0 && bytes[dot_pos - 1] == b'.').then_some(dot_pos - 1)
+    dot_pos.checked_sub(1).filter(|dot| bytes[*dot] == b'.')
 }
 
 #[cfg(test)]
@@ -492,6 +493,26 @@ mod tests {
         let param_offset = source.find("x: i32").expect("param should exist");
         assert_eq!(result.start, param_offset);
         assert_eq!(&source[result.start..result.end], "x");
+    }
+
+    #[test]
+    fn definition_finds_param_without_a_space_after_the_colon() {
+        for source in [
+            "fn f(xy:i64) -> i64 { xy }",
+            "fn f(xy  :  i64) -> i64 { xy }",
+        ] {
+            let pr = parse(source);
+            let found = find_param_definition(&pr, "xy", source.rfind("xy").unwrap())
+                .expect("should find parameter");
+            assert_eq!(found.start, source.find("xy").unwrap(), "{source}");
+            assert_eq!(&source[found.start..found.end], "xy", "{source}");
+        }
+    }
+
+    #[test]
+    fn field_receiver_end_is_absent_at_the_start_of_the_source() {
+        assert_eq!(find_field_receiver_end("import", 0), None);
+        assert_eq!(find_field_receiver_end(".x", 1), Some(0));
     }
 
     #[test]

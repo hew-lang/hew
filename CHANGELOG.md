@@ -51,6 +51,8 @@
 
 ### Fixed
 
+- "Find references" in the editor finds qualified calls such as
+  `shapes.area(n)` and methods called from another file.
 - `/api/actors` gives the state of an actor that waits inside a handler as
   `suspended`; it said `running` for a sleep or a call in progress.
 - `--trim-paths` and `hew pkg native build` no longer leave local

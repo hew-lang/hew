@@ -1012,7 +1012,7 @@ impl Checker {
                 if !validated {
                     return false;
                 }
-                if method == "to_vec"
+                if matches!(method, "to_vec" | "clone")
                     && !self.validate_collection_value_clone_type(
                         &cx.elem,
                         BuiltinType::HashSet,
@@ -1021,9 +1021,6 @@ impl Checker {
                     )
                 {
                     return false;
-                }
-                if method == "clone" {
-                    self.require_element_copy("HashSet.clone", "set's elements", &cx.elem, span);
                 }
                 // Every known HashSet arm records a lowering fact (HashMap/Vec
                 // do not) — a genuine per-collection hook.

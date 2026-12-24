@@ -20,7 +20,7 @@ fn dup_map<K: Hash + Eq>(m: HashMap<K, i64>) -> HashMap<K, i64> {
     m.clone()
 }
 
-fn dup_set<K: Hash + Eq>(s: HashSet<K>) -> HashSet<K> {
+fn dup_set<K: Hash + Eq + Clone>(s: HashSet<K>) -> HashSet<K> {
     s.clone()
 }
 

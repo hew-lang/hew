@@ -1,0 +1,84 @@
+// A Clone may make new counted values. What a refused copy made is given up
+// before its actor carries on, so the closes that run then have its room.
+
+#[resource]
+type Door {
+    name: string;
+}
+
+impl Door {
+    fn close(consume self) {
+        // Takes 9,000 bytes for a moment.
+        let banner = "-".repeat(9000);
+        println(f"close {self.name} {banner.len()}");
+    }
+}
+
+type Room {
+    door: Rc<Door>;
+    name: string;
+    size: i64;
+}
+
+impl Clone for Room {
+    fn clone(self) -> Room {
+        Room { door: Rc.new(Door { name: f"copy {self.name}" }), name: "x".repeat(self.size), size: self.size }
+    }
+}
+
+type House {
+    first: Room;
+    last: Room;
+}
+
+fn room(name: string, size: i64) -> Room {
+    Room { door: Rc.new(Door { name: name }), name: name, size: size }
+}
+
+#[max_heap(20000)]
+actor Limited {
+    receive fn record() -> i64 {
+        let house = House { first: room("a", 9000), last: room("b", 90000) };
+        scope {
+            let copy = house.clone();
+            copy.first.size
+        } handle failure { -1 }
+    }
+    receive fn slice() -> i64 {
+        let rooms = [room("c", 9000), room("d", 90000)];
+        scope {
+            let part = rooms[0..2];
+            part.len()
+        } handle failure { -1 }
+    }
+    receive fn many() -> i64 {
+        let one = room("e", 500);
+        var total = 0;
+        for _ in 0..3 {
+            let copy = one.clone();
+            total += copy.name.len();
+        }
+        total
+    }
+    receive fn whole() -> i64 {
+        "x".repeat(19000).len()
+    }
+}
+
+fn show(name: string, outcome: Result<i64, ActorError>) {
+    match outcome {
+        .Ok(n) => println(f"{name} {n}"),
+        .Err(e) => println(f"{name} {e}"),
+    }
+}
+
+fn main() {
+    let limited = spawn Limited;
+    show("record", limited.record());
+    show("slice", limited.slice());
+    show("many", limited.many());
+    show("whole", limited.whole());
+    stop(limited);
+    stopped(limited);
+    println("done");
+}

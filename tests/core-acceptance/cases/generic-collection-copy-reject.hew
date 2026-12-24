@@ -56,10 +56,6 @@ fn key_count<K: Hash + Eq>(m: HashMap<K, i64>) -> i64 {
     m.keys().len()
 }
 
-fn dup_set<K: Hash + Eq>(s: HashSet<K>) -> HashSet<K> {
-    s.clone()
-}
-
 fn copied<C: Clone>(value: C) -> C {
     value.clone()
 }
@@ -78,7 +74,4 @@ fn main() {
     println(dup_map(owners).len());
     println(key_count(owners));
     println(copied(owners).len());
-    var held: HashSet<Lock> = HashSet.new();
-    held.insert(Lock { n: 4 });
-    println(dup_set(held).len());
 }

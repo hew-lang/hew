@@ -779,7 +779,7 @@ fn compile_native_binary_with_paths(
     let target = target::TargetSpec::from_requested(options.target.as_deref())
         .map_err(|error| failure::report_channel(&Failure::new(Kind::Usage, error)))?;
     let (pipeline, inputs, sources) = lower_file_to_physical_for_target(input, &target, options)?;
-    let opt_level = options.opt_level.unwrap_or(hew_codegen_rs::OptLevel::O0);
+    let opt_level = options.opt_level.unwrap_or(hew_codegen_rs::OptLevel::O2);
     let native = link_program_native(&inputs, &target, false, opt_level)?;
     let emit_dir = bin_path.parent().unwrap_or_else(|| Path::new("."));
     let module_name = bin_path
@@ -1766,14 +1766,14 @@ fn compile_temp_run_artifact(
     input: &str,
     options: &compile::CompileOptions,
     target: &target::ExecutionTarget,
+    debug: bool,
     extra_libs: &[String],
 ) -> Result<CompiledTempExecutable, DiagChannel> {
-    // `hew run` is the fast-exec path; no debug info.
     compile_temp_artifact(
         input,
         create_run_temp_artifact(input, target),
         options,
-        false,
+        debug,
         extra_libs,
     )
 }
@@ -1822,7 +1822,7 @@ fn compile_temp_wasi_module(
             &target_spec,
             false,
             false,
-            options.opt_level.unwrap_or(hew_codegen_rs::OptLevel::O0),
+            options.opt_level.unwrap_or(hew_codegen_rs::OptLevel::O2),
             false,
             None,
             Some(sources.root()),
@@ -1896,7 +1896,11 @@ fn compile_temp_artifact(
         artifact.path(),
         &target,
         debug,
-        options.opt_level.unwrap_or(hew_codegen_rs::OptLevel::O0),
+        options.opt_level.unwrap_or(if debug {
+            hew_codegen_rs::OptLevel::O0
+        } else {
+            hew_codegen_rs::OptLevel::O2
+        }),
         false,
         extra_libs,
         options,
@@ -2133,7 +2137,7 @@ fn cmd_run_native(
     link_libs: &[String],
     timeout: Option<std::time::Duration>,
 ) -> ! {
-    let artifact = compile_temp_run_artifact(input, options, target, link_libs)
+    let artifact = compile_temp_run_artifact(input, options, target, a.debug, link_libs)
         .unwrap_or_else(|channel| std::process::exit(channel.exit_code()));
     let artifact = write_run_deps(a, artifact);
 

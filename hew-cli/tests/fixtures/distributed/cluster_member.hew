@@ -1,0 +1,47 @@
+// One member of a cluster that `cluster_scale_e2e` starts at the design bound.
+//
+// It publishes a name of its own and prints how many live members and how many
+// registered names it sees, each time either count changes.
+import std.net.cluster;
+import std.os;
+
+actor Marker {
+    #[wire]
+    receive fn ping() {}
+}
+
+fn main() {
+    let member = os.env("HEW_DIST_ROLE").expect("member name");
+    let kx = os.env("HEW_DIST_KX_DIR").expect("credential directory");
+    let listen = os.env("HEW_DIST_LISTEN").expect("listen URI");
+    var seeds: Vec<string> = [];
+    if let .Some(seed) = os.env("HEW_DIST_SEED") {
+        seeds.push(seed);
+    }
+    Node.start(NodeConfig { listen: [listen], key: f"{kx}/{member}.key", cluster: f"{kx}/{member}.enrollment", seeds: seeds }).expect("member start");
+    let marker = spawn Marker;
+    let _published = Node.publish(f"member.{member}", marker, visibility: .Cluster).expect("publish");
+    let watch = cluster.watch().expect("watch");
+    var snapshot = watch.snapshot().expect("snapshot");
+    var last = "";
+    loop {
+        var alive = 0;
+        for other in snapshot.members {
+            match other.state {
+                .Alive => {
+                    alive += 1;
+                }
+                _ => {}
+            }
+        }
+        let view = f"VIEW {alive} {snapshot.registrations.len()}";
+        if view != last {
+            println(view);
+            last = view;
+        }
+        if watch.changes.recv().is_none() {
+            break;
+        }
+        snapshot = watch.snapshot().expect("snapshot");
+    }
+}

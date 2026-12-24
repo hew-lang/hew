@@ -294,6 +294,15 @@ to another node's identity. Circuit identifiers, ordered byte offsets and the
 carrier's exact publication fence replay and endpoint reuse. Carrier loss
 closes its dependent logical sessions and pending admission attempts.
 
+One carrier can join every pair of a cluster at the design bound: a node holds
+up to 128 relayed sessions of its own, and forwards up to 128 circuits for each
+peer it is connected to, at most 8 of them between the same two peers. A node
+opens at most 16 relayed sessions at once and starts with one. The number grows
+while sessions open about as fast as the fastest has, and shrinks when they are
+slower or time out, so a cluster on busy hosts forms slowly instead of timing
+out together. A node whose connection or relayed session table is full says so
+once on standard error.
+
 A new authenticated publication sends the origin's current local name snapshot,
 including names whose transition gossip has aged out. Name updates are accepted
 only from their exact authenticated origin session and publication. Delayed
@@ -1039,8 +1048,9 @@ becomes DEAD at the first period strictly past `suspect_timeout_ms` after its
 last contact, and never in the period that suspected it.
 
 A DEAD or LEFT member is buried. Within its durable session it returns only
-through its own SWIM traffic or gossip at a strictly higher incarnation; a
-reconnect, or any claim at or below the buried incarnation, cannot revive it.
+through its own SWIM traffic or gossip at a strictly higher incarnation, which
+may report it ALIVE or SUSPECT; a reconnect, or any claim at or below the
+buried incarnation, cannot revive it.
 A strictly higher durable session can be admitted. Either readmission clears
 quarantine and then resumes registry and routing publication.
 
@@ -1059,6 +1069,15 @@ A member told by a peer that it is DEAD answers once per local incarnation on
 that connection: a SWIM frame carrying its refutation, then its registered
 names, which the peer dropped. The refutation goes first, so the peer has
 readmitted the member before the names arrive.
+
+A member can return without having heard of its burial: another node reports
+both the burial and the refutation, or the refutation answers another node's
+obituary. A node that readmits a connected member, or publishes a refuting
+connection, therefore sends it a `GOSSIP` frame with a DEAD entry one below the
+incarnation that readmitted it. The member answers this notice even if it has
+answered an obituary at the same incarnation, because the peer drops names that
+reach it before the connection is published. It does not advance its
+incarnation again.
 
 Quarantine blocks sends, asks, monitors, and links until a valid readmission.
 SWIM frames are not blocked, so the protocol can reach a buried member.

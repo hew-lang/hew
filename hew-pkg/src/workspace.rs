@@ -307,6 +307,43 @@ pub fn find_enclosing(package_root: &Path) -> Result<Option<Workspace>, Workspac
     load(&root).map(Some)
 }
 
+/// The directories of the local packages that the package at `root` builds
+/// from: its path dependencies and workspace members, and theirs. A package
+/// that does not load contributes nothing; the build reports why.
+#[must_use]
+pub fn local_dependencies(root: &Path) -> BTreeSet<PathBuf> {
+    let mut found = BTreeSet::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(package) = pending.pop() {
+        let Ok(manifest) = manifest::parse_manifest(&package.join(MANIFEST_FILE)) else {
+            continue;
+        };
+        let workspace = find_enclosing(&package).ok().flatten();
+        for (name, spec) in manifest
+            .dependencies
+            .iter()
+            .chain(&manifest.dev_dependencies)
+        {
+            let directory = match spec {
+                manifest::DepSpec::Table(manifest::DepTable {
+                    path: Some(path), ..
+                }) => package.join(path).canonicalize().ok(),
+                _ if is_explicit_source(spec) => None,
+                _ => workspace
+                    .as_ref()
+                    .and_then(|workspace| workspace.member(name))
+                    .map(|member| member.dir.clone()),
+            };
+            if let Some(directory) = directory {
+                if found.insert(directory.clone()) {
+                    pending.push(directory);
+                }
+            }
+        }
+    }
+    found
+}
+
 impl Workspace {
     /// The member named `name`, if any.
     #[must_use]

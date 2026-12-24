@@ -97,6 +97,16 @@ schema` also says what each command writes, contacts and runs.
   changes a `var` that code with a mistake in it still reassigns. It writes
   nothing when its fixes would leave a file that does not parse. `hew check`
   ends with the `hew fix` command when there are fixes to apply.
+- `hew.lock` holds no absolute paths, so `--locked` works in another checkout
+  of packages that depend on each other by path. A copied project no longer
+  builds against the dependencies of the original.
+- `--watch` follows local dependencies, `hew.toml` and, from a subdirectory,
+  the whole package.
+- A test beside a module may import that module by name.
+- `hew tree` shows every level with resolved versions and local paths, and
+  `hew pkg outdated` no longer calls local dependencies outdated.
+- A library without a `main` field starts in the file named after its package
+  in every command, as it did in `hew pkg publish`.
 - On Windows a path dependency is linked into the project, as on other
   platforms, instead of copied. Importing a module of a package kept inside
   the project no longer fails with `E_IMPORT_AMBIGUOUS`.
@@ -229,6 +239,9 @@ schema` also says what each command writes, contacts and runs.
 - `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
   `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
   runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.
+- `hew check` and `hew pkg publish` check every module of a package, including
+  those its entry does not import. `hew check DIR` checks the modules in a
+  directory of the package.
 - A trait's methods are as visible as the trait. Another module can no longer
   call a private trait's methods, or another package a `package trait`'s
   (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).

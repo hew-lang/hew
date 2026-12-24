@@ -178,7 +178,9 @@
   required methods used to be accepted and failed inside the compiler when a
   default was called. A `self` method standing in for a `consume self` one
   closed its resource late, and failed inside the compiler through `dyn`.
-  Write `impl Trait for Type` to inherit the defaults.
+  An actor's `receive fn` no longer counts as the trait's method; calling it
+  through the trait failed inside the compiler. Write `impl Trait for Type`
+  to inherit the defaults.
 - A call that leaves a type parameter open is refused with
   `E_TYPE_ANNOTATION_NEEDED` where it is written. It failed inside the
   compiler, or passed unnoticed in a function that was never called.

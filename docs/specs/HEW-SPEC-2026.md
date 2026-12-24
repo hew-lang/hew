@@ -4368,7 +4368,8 @@ trait when it declares every method the trait declares, with the trait's
 signature and receiver (`self`, `var self` or `consume self`), whether those
 declarations come from an `impl Trait for T` block or from an inherent
 `impl T` block. A default is inherited only through an `impl` block, so a type
-that declares only the required methods does not satisfy the trait. A
+that declares only the required methods does not satisfy the trait. An actor's
+`receive fn` is a message handler, not such a declaration. A
 `dyn Trait` slot names the declaration that satisfies it,
 so an inherent method fills the slot exactly as an `impl Trait for T` method
 does. A trait with no required method of its own - a marker trait, or one

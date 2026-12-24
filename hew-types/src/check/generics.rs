@@ -1006,6 +1006,13 @@ impl Checker {
                 continue;
             };
 
+            if self.is_actor_handler(ty, method_name, &type_sig) {
+                return vec![format!(
+                    "`{type_name}.{method_name}` is a message handler, which does not satisfy a \
+                     trait; write `impl {trait_display} for {type_name}`"
+                )];
+            }
+
             let (required, declared) = (receiver_mode(&trait_sig), receiver_mode(&type_sig));
             if required != declared {
                 return vec![format!(
@@ -1222,7 +1229,9 @@ impl Checker {
                 return false;
             };
 
-            if !self.structural_method_receiver_applies(&concrete_ty, &type_sig) {
+            if !self.structural_method_receiver_applies(&concrete_ty, &type_sig)
+                || self.is_actor_handler(&concrete_ty, method_name, &type_sig)
+            {
                 return false;
             }
 
@@ -1271,6 +1280,17 @@ impl Checker {
             }
         }
         true
+    }
+
+    /// Whether `method` on `receiver` is a `receive fn`. A caller sends that a
+    /// message and gets a `Result`, so it never has a trait method's signature;
+    /// only an `impl` block declares a method the trait can call.
+    fn is_actor_handler(&self, receiver: &Ty, method: &str, signature: &FnSig) -> bool {
+        receiver.as_actor_handle().is_some()
+            && signature.impl_method.is_none()
+            && self
+                .inherent_impl_method_declaration(receiver, method)
+                .is_none()
     }
 
     fn structural_method_receiver_applies(&mut self, receiver: &Ty, sig: &FnSig) -> bool {

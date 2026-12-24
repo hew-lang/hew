@@ -99,6 +99,10 @@ impl Prompt {
                 engine.declare(script, label)?;
                 None
             }
+            Engine::Fresh { .. } if script.only_calls_main() && self.definitions.has_main() => {
+                let program = Script::new("", label)?.remembering(self.definitions.source());
+                Some(program.check(&self.context)?)
+            }
             Engine::Fresh { .. } => {
                 let remembered = self.definitions.source_without(script.items());
                 Some(

@@ -712,6 +712,18 @@ fn repl_loads_and_runs_hello_world_file() {
 }
 
 #[test]
+fn a_script_that_calls_main_is_refused() {
+    let output = run_eval_with_stdin(&["eval", "main()"], "");
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("statements cannot call `main` here"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn repl_accepts_multiline_function_and_keeps_it_in_session() {
     require_codegen();
 

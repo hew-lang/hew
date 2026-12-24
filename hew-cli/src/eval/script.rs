@@ -263,6 +263,61 @@ impl<'a> Script<'a> {
                 .any(|chunk| chunk.kind == InputKind::Item && main(&self.text[chunk.span.clone()]))
     }
 
+    fn calls_main(&self, chunk: &Chunk) -> bool {
+        use hew_lexer::Token;
+        let tokens = hew_lexer::lex(&self.text[chunk.span.clone()]);
+        chunk.kind != InputKind::Item
+            && tokens.iter().enumerate().any(|(at, (token, _))| {
+                matches!(token, Token::Identifier("main"))
+                    && matches!(tokens.get(at + 1), Some((Token::LeftParen, _)))
+                    && !(at > 0 && matches!(tokens[at - 1].0, Token::Dot | Token::Fn))
+            })
+    }
+
+    /// Whether the script is `main()` and nothing else.
+    pub fn only_calls_main(&self) -> bool {
+        use hew_lexer::Token;
+        let tokens: Vec<_> = hew_lexer::lex(self.text)
+            .into_iter()
+            .map(|(token, _)| token)
+            .collect();
+        matches!(
+            tokens.as_slice(),
+            [
+                Token::Identifier("main"),
+                Token::LeftParen,
+                Token::RightParen,
+            ] | [
+                Token::Identifier("main"),
+                Token::LeftParen,
+                Token::RightParen,
+                Token::Semicolon,
+            ]
+        )
+    }
+
+    /// Drop errors about the generated code when one in the author's text
+    /// explains the failure.
+    fn keep_authored(&self, failure: &mut hew_compile::FrontendFailure) {
+        let generated = |diagnostic: &hew_compile::FrontendDiagnostic| {
+            diagnostic.filename.as_deref() == Some(self.label)
+                && diagnostic
+                    .span()
+                    .is_some_and(|span| span.start >= self.text.len())
+        };
+        let explained = failure.diagnostics.iter().any(|diagnostic| {
+            let warning = matches!(&diagnostic.kind,
+                hew_compile::FrontendDiagnosticKind::Type(error)
+                    if error.severity == hew_types::error::Severity::Warning);
+            !warning && !generated(diagnostic)
+        });
+        if explained {
+            failure
+                .diagnostics
+                .retain(|diagnostic| !generated(diagnostic));
+        }
+    }
+
     /// Check the script, choosing how each expression shows its value.
     pub fn check(&self, context: &Context) -> Result<Checked, EvalError> {
         let options = context.frontend_options()?;
@@ -273,6 +328,14 @@ impl<'a> Script<'a> {
                 self.label
             )));
         }
+        // The statements become a `main` of their own, so this would never end.
+        if self.runs() && self.chunks.iter().any(|chunk| self.calls_main(chunk)) {
+            return Err(EvalError::Message(
+                "statements cannot call `main` here, because they run as the program's `main`; \
+                 enter `main()` alone at the prompt, or use `hew run` on a file"
+                    .into(),
+            ));
+        }
         let mut echoes = vec![Echo::default(); self.chunks.len()];
         let mut types: Option<Vec<Option<Ty>>> = None;
         loop {
@@ -281,7 +344,7 @@ impl<'a> Script<'a> {
             if !accepted(&woven.parsed.errors) {
                 return Err(self.malformed(&echoes, &woven));
             }
-            let state = hew_compile::run_program_frontend(
+            let mut state = hew_compile::run_program_frontend(
                 woven.parsed.program,
                 &woven.source,
                 self.label,
@@ -316,6 +379,9 @@ impl<'a> Script<'a> {
                 self.label,
                 &woven.parsed.errors,
             );
+            if let Some(failure) = &mut state.stopped {
+                self.keep_authored(failure);
+            }
             return Checked::new(state, listing(self.text, &pieces));
         }
     }
@@ -360,14 +426,15 @@ impl<'a> Script<'a> {
         if !accepted(&woven.parsed.errors) {
             return Err(self.malformed(&echoes, &woven));
         }
-        let state = hew_compile::run_program_frontend(
+        let mut state = hew_compile::run_program_frontend(
             woven.parsed.program,
             &woven.source,
             self.label,
             &context.frontend_options()?,
         );
         let ty = self.expression_types(&state).pop().flatten();
-        if let Some(failure) = &state.stopped {
+        if let Some(failure) = &mut state.stopped {
+            self.keep_authored(failure);
             return Err(refused(failure));
         }
         ty.map(|ty| ty.user_facing().to_string())

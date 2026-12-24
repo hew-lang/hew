@@ -69,6 +69,20 @@ impl Definitions {
             .fold(String::new(), |text, kept| text + &kept.source + "\n")
     }
 
+    /// Every declaration, a remembered `main` included, as one source text.
+    pub fn source(&self) -> String {
+        self.0
+            .iter()
+            .fold(String::new(), |text, kept| text + &kept.source + "\n")
+    }
+
+    pub fn has_main(&self) -> bool {
+        self.0
+            .iter()
+            .flat_map(|definition| &definition.identities)
+            .any(|identity| identity == "fn main")
+    }
+
     /// Each definition's first line, without its body.
     pub fn headers(&self) -> impl Iterator<Item = String> + '_ {
         self.0

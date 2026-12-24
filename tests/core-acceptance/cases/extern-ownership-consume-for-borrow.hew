@@ -1,0 +1,7 @@
+extern "C" {
+    fn hew_io_write(consume s: string) -> i32;
+}
+
+fn main() {
+    unsafe { hew_io_write("never\n") };
+}

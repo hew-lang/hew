@@ -1,0 +1,10 @@
+[[case]]
+id = "extern-ownership-uncalled"
+intent = "A mismatched extern that only unreached bodies call stays accepted."
+source = "cases/extern-ownership-uncalled.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[case.expected]
+diagnostics = []

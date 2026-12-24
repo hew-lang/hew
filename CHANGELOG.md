@@ -39,7 +39,7 @@
 - `hew agent context` prints the project's packages, dependencies and source
   files as JSON. `hew agent mcp` serves the commands as Model Context
   Protocol tools. `hew agent init` adds a Hew section to AGENTS.md. `hew agent
-  schema` also says what each command writes, contacts and runs.
+schema` also says what each command writes, contacts and runs.
 - `hew clean` removes build output, and `hew doctor` checks that the machine
   can build, run and debug Hew programs.
 - `hew -C DIR` runs a command in another directory. `check`, `fix`, `build`
@@ -194,6 +194,9 @@
 
 ### Changed (breaking)
 
+- `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
+  `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
+  runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.
 - A trait's methods are as visible as the trait. Another module can no longer
   call a private trait's methods, or another package a `package trait`'s
   (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).

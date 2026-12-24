@@ -524,6 +524,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- **Rust tools matching `hew_sir::SirOwnershipError`** handle the new
+  `ExternOwnership` variant. No Hew program that compiled is newly refused.
+- **Rust tools constructing `HirExternFn` or `SirRefusalDetail` literals**
+  set `param_sites` and `return_site`, or `source`.
 - Rebuild sandbox packages and native clients. Supervisor construction
   now takes an `i64` restart count and a nanosecond window. The runtime
   entry point `hew_actor_mailbox_limits` replaces `hew_actor_set_mailbox_bound`.

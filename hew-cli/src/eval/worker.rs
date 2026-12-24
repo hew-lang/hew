@@ -105,7 +105,18 @@ impl Worker {
                     }
                 }
             })?;
-        let connected = receive.recv_timeout(timeout);
+        // A worker the system refuses to run never connects.
+        let mut ended = None;
+        let connected = loop {
+            let connected = receive.recv_timeout(Duration::from_millis(20));
+            if connected.is_ok() || std::time::Instant::now() >= deadline {
+                break connected;
+            }
+            ended = child.0.try_wait()?;
+            if ended.is_some() {
+                break connected;
+            }
+        };
         if connected.is_err() {
             // End the one native wait before returning; no polling or retry.
             let _ = child.0.kill();
@@ -115,7 +126,10 @@ impl Worker {
         accepted
             .join()
             .map_err(|_| "the prompt's worker connection failed")?;
-        let (connection, _) = connected.map_err(|_| "the prompt's worker did not start")??;
+        let (connection, _) = connected.map_err(|_| match ended {
+            Some(status) => format!("its worker ended before it was ready ({status})"),
+            None => "its worker did not start in time".to_owned(),
+        })??;
         connection.set_nodelay(true)?;
         Ok(Self {
             connection: BufReader::new(connection),
@@ -256,5 +270,26 @@ mod control_tests {
         let started = std::time::Instant::now();
         assert!(!presents_token(&server, &token, soon()));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_worker_that_ends_before_it_connects_is_reported() {
+        let refused = Worker::start(&Installation {
+            // It refuses the worker's arguments.
+            worker: "/bin/sh".into(),
+            runtime: PathBuf::new(),
+            target: String::new(),
+            terminal: false,
+        });
+        let error = refused.err().expect("the worker never connects");
+        assert!(
+            error.to_string().contains("ended before it was ready"),
+            "{error}"
+        );
     }
 }

@@ -91,11 +91,38 @@ impl Interrupts {
     }
 }
 
+/// Whether a submission runs and whether the parent is still there. Each side
+/// records its own fact before it reads the other's, so a submission that
+/// starts as the parent goes away is seen by at least one of them.
+#[derive(Default)]
+struct Parent {
+    executing: AtomicBool,
+    gone: AtomicBool,
+}
+
+impl Parent {
+    /// Start a submission, unless nobody is left to stop it.
+    fn begin(&self) -> bool {
+        self.executing.store(true, Ordering::SeqCst);
+        !self.gone.load(Ordering::SeqCst)
+    }
+
+    fn finish(&self) {
+        self.executing.store(false, Ordering::SeqCst);
+    }
+
+    /// Record the disconnect. Returns whether a submission may be running.
+    fn leave(&self) -> bool {
+        self.gone.store(true, Ordering::SeqCst);
+        self.executing.load(Ordering::SeqCst)
+    }
+}
+
 /// Pass requests on, ending the process when the parent goes away during a
 /// submission that may never return.
 fn receive_requests(
     reader: BufReader<TcpStream>,
-    executing: Arc<AtomicBool>,
+    parent: Arc<Parent>,
 ) -> mpsc::Receiver<std::io::Result<String>> {
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
@@ -104,7 +131,7 @@ fn receive_requests(
                 return;
             }
         }
-        if executing.load(Ordering::Acquire) {
+        if parent.leave() {
             std::process::exit(1);
         }
     });
@@ -128,8 +155,8 @@ fn run(args: &Args) -> Result<()> {
     control.write_all(token.as_bytes())?;
     control.write_all(b"\n")?;
     control.flush()?;
-    let executing = Arc::new(AtomicBool::new(false));
-    let requests = receive_requests(BufReader::new(control.try_clone()?), executing.clone());
+    let parent = Arc::new(Parent::default());
+    let requests = receive_requests(BufReader::new(control.try_clone()?), parent.clone());
     // SAFETY: the trusted local worker links no static runtime and is launched
     // by the same-build compiler with private prepared artefacts.
     let host = unsafe { NativeHost::open(&args.runtime, &args.compiler, &args.target)? };
@@ -160,13 +187,15 @@ fn run(args: &Args) -> Result<()> {
                 } => {
                     let generation = generations.get(&id).ok_or("unknown generation")?;
                     let entry = CString::new(entry)?;
-                    executing.store(true, Ordering::Release);
+                    if !parent.begin() {
+                        return Err("the prompt has gone away".into());
+                    }
                     // SAFETY: the compiler supplies the exact session ABI,
                     // retained types/slots and executable-provenance tracking.
                     let execution = interrupts.release_during(|| unsafe {
                         session.execute(generation, &entry, slot_count)
                     });
-                    executing.store(false, Ordering::Release);
+                    parent.finish();
                     let execution = execution?;
                     json!({ "execution": execution })
                 }
@@ -203,5 +232,26 @@ fn main() {
     if let Err(error) = run(&Args::parse()) {
         eprintln!("hew-live-host: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Parent;
+
+    #[test]
+    fn nothing_starts_once_the_parent_is_gone() {
+        let parent = Parent::default();
+        assert!(parent.begin());
+        parent.finish();
+        assert!(!parent.leave());
+        assert!(!parent.begin());
+    }
+
+    #[test]
+    fn a_parent_that_leaves_sees_the_running_submission() {
+        let parent = Parent::default();
+        assert!(parent.begin());
+        assert!(parent.leave());
     }
 }

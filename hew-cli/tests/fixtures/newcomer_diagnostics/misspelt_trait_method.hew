@@ -1,0 +1,20 @@
+trait Shape {
+    fn area(self) -> f64;
+}
+
+type Sq {
+    s: f64;
+}
+
+impl Shape for Sq {
+    fn area(self) -> f64 {
+        self.s * self.s
+    }
+    fn aera(self) -> f64 {
+        1.0
+    }
+}
+
+fn main() {
+    println(Sq { s: 1.0 }.area());
+}

@@ -1,0 +1,6 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/double_close.hew:15:5: error[E_USE_AFTER_CONSUME]: resource `c` cannot be closed more than once
+ 15 |     c.close();
+    |     ^
+hew-cli/tests/fixtures/newcomer_diagnostics/double_close.hew:14:5: note: resource was first closed here
+ 14 |     c.close();
+    |     ^

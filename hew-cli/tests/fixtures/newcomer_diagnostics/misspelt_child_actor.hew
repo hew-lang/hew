@@ -1,0 +1,11 @@
+supervisor S {
+    child w: Workr;
+}
+
+actor Worker {
+    receive fn g() {}
+}
+
+fn main() {
+    let s = spawn S;
+}

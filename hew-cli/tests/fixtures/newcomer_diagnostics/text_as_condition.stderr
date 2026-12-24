@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/text_as_condition.hew:3:8: error[E_TYPE_MISMATCH]: type mismatch: expected `bool`, found `string`
+ 3 |     if x {
+   |        ^
+  = help: a condition is a `bool`; test the text, as in `!text.is_empty()`

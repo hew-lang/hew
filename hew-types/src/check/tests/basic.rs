@@ -156,8 +156,7 @@ fn contextual_variant_missing_from_expected_enum_is_rejected() {
     let output =
         check_source("enum Choice {\n    Ready;\n}\n\nfn make() -> Choice {\n    .Missing\n}\n");
     assert!(output.errors.iter().any(|error| {
-        error.kind == TypeErrorKind::PathMemberNotFound
-            && error.message.contains("E_PATH_MEMBER_NOT_FOUND")
+        error.kind == TypeErrorKind::PathMemberNotFound && error.message.contains("has no variant")
     }));
 }
 

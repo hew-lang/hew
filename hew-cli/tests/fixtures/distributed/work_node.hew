@@ -3,7 +3,7 @@
 // One program, two roles, chosen by environment variables:
 //
 //   HEW_DIST_ROLE      "server" (the hub) | "client" (a helper)
-//   HEW_DIST_SCENARIO  "late_helper" | "killed_helper" | "mismatched_helper" | "mismatched_reply"
+//   HEW_DIST_SCENARIO  "late_helper" | "killed_helper" | "mismatched_helper" | "mismatched_reply" | "deep_job" | "deep_reply"
 //   HEW_DIST_KX_DIR    shared directory: keys, enrolments and markers
 //
 // The hub binds an ephemeral port, publishes it in `<kx>/server.ready` and
@@ -32,6 +32,7 @@ type Scan {
 type Thumb {
     seq: i64 @1;
     host: string @2;
+    parts: Vec<Chain> @3;
 }
 
 /// A job type that differs from `Scan`, for the mismatched helper.
@@ -39,6 +40,13 @@ type Thumb {
 type Sketch {
     seq: i64 @1;
     width: i64 @2;
+}
+
+/// A value that can nest too deep to send between the hub and a helper.
+#[wire]
+type Chain {
+    seq: i64 @1;
+    next: Vec<Chain> @2;
 }
 
 const JOBS: i64 = 300;
@@ -93,10 +101,26 @@ fn scans() -> Vec<Scan> {
     all
 }
 
+fn chains() -> Vec<Chain> {
+    var all: Vec<Chain> = [];
+    for seq in 0..JOBS {
+        all.push(if seq % 10 == 0 { deep(seq) } else { Chain { seq: seq, next: [] } });
+    }
+    all
+}
+
+fn deep(seq: i64) -> Chain {
+    var chain = Chain { seq: seq, next: [] };
+    for _ in 0..200 {
+        chain = Chain { seq: seq, next: [chain] };
+    }
+    chain
+}
+
 /// The hub is slow, so a helper always has work to take.
 fn on_hub(scan: Scan) -> Thumb {
     sleep(10ms);
-    Thumb { seq: scan.seq, host: host() }
+    Thumb { seq: scan.seq, host: host(), parts: [] }
 }
 
 fn hub(kx: string, scenario: string) -> i64 {
@@ -113,7 +137,12 @@ fn hub(kx: string, scenario: string) -> i64 {
     var duplicates = 0;
     var by_helper = 0;
     let _ = wait_for_file(f"{kx}/client.started");
-    for thumb in work.map("scans", scans().into_iter(), |scan: Scan| on_hub(scan), local: 1) {
+    let thumbs = if scenario == "deep_job" {
+        work.map("scans", chains().into_iter(), |chain: Chain| on_hub(Scan { seq: chain.seq, path: "" }), local: 1)
+    } else {
+        work.map("scans", scans().into_iter(), |scan: Scan| on_hub(scan), local: 1)
+    };
+    for thumb in thumbs {
         results = results + 1;
         if seen[thumb.seq] {
             duplicates = duplicates + 1;
@@ -170,13 +199,18 @@ fn on_helper(scan: Scan, tally: Tally, hold: bool) -> Thumb {
         let _ = tally.announce();
         sleep(1h);
     }
-    Thumb { seq: scan.seq, host: host() }
+    Thumb { seq: scan.seq, host: host(), parts: [] }
 }
 
 // This helper can decode every job. An incompatible result must prevent
 // admission before the first job reaches the transform.
 fn incompatible_reply(scan: Scan) -> Sketch {
     panic(f"worker with an incompatible result received job {scan.seq}")
+}
+
+fn nested_reply(scan: Scan) -> Thumb {
+    let parts = if scan.seq % 10 == 0 { [deep(scan.seq)] } else { [] };
+    Thumb { seq: scan.seq, host: host(), parts: parts }
 }
 
 fn helper(kx: string, scenario: string) -> i64 {
@@ -191,9 +225,13 @@ fn helper(kx: string, scenario: string) -> i64 {
     }
     publish(kx, "client.started", "1");
     let outcome = if scenario == "mismatched_helper" {
-        work.serve("scans", |sketch: Sketch| Thumb { seq: sketch.seq, host: host() }, workers: 4)
+        work.serve("scans", |sketch: Sketch| Thumb { seq: sketch.seq, host: host(), parts: [] }, workers: 4)
     } else if scenario == "mismatched_reply" {
         work.serve("scans", |scan: Scan| incompatible_reply(scan), workers: 1)
+    } else if scenario == "deep_job" {
+        work.serve("scans", |chain: Chain| Thumb { seq: chain.seq, host: host(), parts: [] }, workers: 4)
+    } else if scenario == "deep_reply" {
+        work.serve("scans", |scan: Scan| nested_reply(scan), workers: 4)
     } else {
         let tally = spawn Tally;
         let hold = scenario == "killed_helper";

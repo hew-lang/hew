@@ -1,0 +1,84 @@
+// Types that never contain themselves can still nest past a document's limit.
+
+import std.encoding.json;
+import std.encoding.toml;
+
+type Leaf {
+    id: i64;
+}
+
+type One<T> {
+    v: T;
+}
+
+type Three<T> {
+    v: One<One<T>>;
+}
+
+type Seven<T> {
+    v: Three<Three<T>>;
+}
+
+type Fifteen<T> {
+    v: Seven<Seven<T>>;
+}
+
+type ThirtyOne<T> {
+    v: Fifteen<Fifteen<T>>;
+}
+
+type SixtyThree<T> {
+    v: ThirtyOne<ThirtyOne<T>>;
+}
+
+fn one<T>(consume value: T) -> One<T> {
+    One { v: value }
+}
+
+fn three<T>(consume value: T) -> Three<T> {
+    Three { v: one(one(value)) }
+}
+
+fn seven<T>(consume value: T) -> Seven<T> {
+    Seven { v: three(three(value)) }
+}
+
+fn fifteen<T>(consume value: T) -> Fifteen<T> {
+    Fifteen { v: seven(seven(value)) }
+}
+
+fn thirty_one<T>(consume value: T) -> ThirtyOne<T> {
+    ThirtyOne { v: fifteen(fifteen(value)) }
+}
+
+fn sixty_three<T>(consume value: T) -> SixtyThree<T> {
+    SixtyThree { v: thirty_one(thirty_one(value)) }
+}
+
+fn refuse(name: string, encode: fn() -> i64) {
+    let written = scope {
+        encode()
+    } handle failure {
+        match failure {
+            .Fault { message } => println(f"{name}: {message}"),
+            _ => println(f"{name}: another failure"),
+        }
+        -1
+    };
+    if written >= 0 {
+        println(f"{name}: wrote {written}");
+    }
+}
+
+fn main() {
+    let deep = fifteen(sixty_three(Leaf { id: 7 }));
+    // The TOML parser reads 80 tables below the root.
+    let fits = one(one(deep));
+    println(toml.decode<One<One<Fifteen<SixtyThree<Leaf>>>>>(toml.encode(fits)).expect("toml") == fits);
+    let past = one(one(one(deep)));
+    refuse("toml", || toml.encode(past).len());
+    // Every format stops at 127 containers.
+    let long = thirty_one(fifteen(deep));
+    refuse("json", || json.encode(one(one(long))).len());
+    refuse("json", || json.encode(three(long)).len());
+}

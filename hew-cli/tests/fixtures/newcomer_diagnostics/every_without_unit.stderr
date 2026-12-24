@@ -1,0 +1,11 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/every_without_unit.hew:2:5: error[E_INVALID_DURATION]: `#[every]` takes a duration, as in `#[every(100ms)]`
+ 2 |     #[every(5)]
+   |     ^^^^^^^^^^^
+hew-cli/tests/fixtures/newcomer_diagnostics/every_without_unit.hew:10:11: error[E_TYPE_MISMATCH]: type mismatch: expected `duration`, found `i64`
+ 10 |     sleep(1);
+    |           ^
+  = help: write the unit, as in `100ms`, `5s` or `2m`
+hew-cli/tests/fixtures/newcomer_diagnostics/every_without_unit.hew:9:9: warning: unused variable `a`
+ 9 |     let a = spawn A;
+   |         ^
+  = help: prefix with underscore: `_a`

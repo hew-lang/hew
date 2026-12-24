@@ -9,4 +9,4 @@ kind = "reject"
 [[case.expected.diagnostics]]
 code = "E_MACHINE_DECLARATION"
 line = 20
-column = 5
+column = 20

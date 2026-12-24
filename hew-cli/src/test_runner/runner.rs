@@ -822,7 +822,6 @@ fn compile_test(
                 .map(|test| test.occurrence)
                 .collect(),
         ),
-        companion: test.companion.as_deref().map(PathBuf::from),
         ..crate::compile::CompileOptions::default()
     };
 
@@ -1176,7 +1175,12 @@ fn run_compiled_test_input(
                 }
                 if first_failure.is_none() {
                     if let Some(dir) = report_dir.filter(|_| preserve_failure) {
-                        if dir.path().join("tmp").is_dir() {
+                        if dir
+                            .path()
+                            .join("tmp")
+                            .read_dir()
+                            .is_ok_and(|mut entries| entries.next().is_some())
+                        {
                             let scratch = dir.keep().join("tmp");
                             let _ =
                                 write!(failure.message, "\ntest scratch: {}", scratch.display());
@@ -2155,7 +2159,6 @@ fn held_open() {
                     hew_types::DeclarationKind::Function,
                     0,
                 ),
-                companion: None,
                 ignored: true,
                 ignore_reason: None,
                 should_panic: false,
@@ -2174,7 +2177,6 @@ fn held_open() {
                     hew_types::DeclarationKind::Function,
                     0,
                 ),
-                companion: None,
                 ignored: true,
                 ignore_reason: None,
                 should_panic: false,
@@ -2193,7 +2195,6 @@ fn held_open() {
                     hew_types::DeclarationKind::Function,
                     0,
                 ),
-                companion: None,
                 ignored: true,
                 ignore_reason: None,
                 should_panic: false,

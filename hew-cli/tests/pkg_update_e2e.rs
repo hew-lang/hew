@@ -1,0 +1,256 @@
+//! What moves a locked version: `hew update` does, and an install or a change
+//! to `hew.toml` moves only what it has to.
+
+mod support;
+
+use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use hew_pkg::tarball::PackResult;
+use support::hew_command;
+
+struct Published {
+    name: String,
+    version: String,
+    yanked: bool,
+    archive: PackResult,
+}
+
+/// A registry on the loopback interface that packages can be added to.
+struct Registry {
+    address: SocketAddr,
+    packages: Arc<Mutex<Vec<Published>>>,
+    server: Option<JoinHandle<()>>,
+}
+
+impl Registry {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let packages = Arc::new(Mutex::new(Vec::new()));
+        let listed = Arc::clone(&packages);
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if !answer(stream.unwrap(), address, &listed.lock().unwrap()) {
+                    break;
+                }
+            }
+        });
+        Self {
+            address,
+            packages,
+            server: Some(server),
+        }
+    }
+
+    fn publish(&self, name: &str, version: &str, dependencies: &str) {
+        let source = support::tempdir();
+        std::fs::write(
+            source.path().join("hew.toml"),
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"{version}\"\n\n\
+                 [dependencies]\n{dependencies}"
+            ),
+        )
+        .unwrap();
+        std::fs::write(source.path().join(format!("{name}.hew")), "pub fn f() {}\n").unwrap();
+        self.packages.lock().unwrap().push(Published {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            yanked: false,
+            archive: hew_pkg::tarball::pack(source.path(), &[], &[]).unwrap(),
+        });
+    }
+
+    fn yank(&self, name: &str, version: &str) {
+        for package in self.packages.lock().unwrap().iter_mut() {
+            package.yanked |= package.name == name && package.version == version;
+        }
+    }
+}
+
+impl Drop for Registry {
+    fn drop(&mut self) {
+        // A connection without a request ends the server.
+        drop(TcpStream::connect(self.address));
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+    }
+}
+
+/// Answer one request; `false` if the connection carried none.
+fn answer(mut stream: TcpStream, address: SocketAddr, packages: &[Published]) -> bool {
+    let mut request = Vec::new();
+    let mut buffer = [0_u8; 1024];
+    while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => return false,
+            Ok(read) => request.extend_from_slice(&buffer[..read]),
+        }
+    }
+    let request = String::from_utf8_lossy(&request);
+    let path = request.split_whitespace().nth(1).unwrap();
+    let archive = packages
+        .iter()
+        .find(|package| path == format!("/archives/{}-{}", package.name, package.version));
+    let versions: Vec<_> = packages
+        .iter()
+        .filter(|package| path.ends_with(&format!("/packages/{}", package.name)))
+        .map(|package| {
+            serde_json::json!({
+                "name": package.name,
+                "vers": package.version,
+                "yanked": package.yanked,
+                "cksum": package.archive.checksum,
+                "sig": "",
+                "key_fp": "",
+                "dl": format!("http://{address}/archives/{}-{}", package.name, package.version),
+            })
+        })
+        .collect();
+    let (status, body) = match archive {
+        Some(package) => ("200 OK", package.archive.data.clone()),
+        None if versions.is_empty() => ("404 Not Found", br#"{"error":"not found"}"#.to_vec()),
+        None => (
+            "200 OK",
+            serde_json::json!({ "versions": versions })
+                .to_string()
+                .into_bytes(),
+        ),
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .and_then(|()| stream.write_all(&body))
+    .unwrap();
+    true
+}
+
+struct Project {
+    root: tempfile::TempDir,
+    registry: Registry,
+}
+
+impl Project {
+    fn new(dependencies: &str) -> Self {
+        let project = Self {
+            root: support::tempdir(),
+            registry: Registry::start(),
+        };
+        std::fs::create_dir(project.root.path().join("app")).unwrap();
+        project.manifest(dependencies);
+        std::fs::write(project.root.path().join("app/main.hew"), "fn main() {}\n").unwrap();
+        project
+    }
+
+    fn manifest(&self, dependencies: &str) {
+        std::fs::write(
+            self.root.path().join("app/hew.toml"),
+            format!(
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\n{dependencies}"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn hew(&self, args: &[&str]) -> String {
+        let mut command = hew_command();
+        command
+            .args(args)
+            .current_dir(self.root.path().join("app"))
+            .env("HEW_HOME", self.root.path().join("home"))
+            .env("HEW_REGISTRY", format!("http://{}", self.registry.address))
+            .env("NO_PROXY", "127.0.0.1")
+            .env_remove("HEW_FORMAT");
+        let output = support::run_bounded_command(command, format!("hew {}", args.join(" ")));
+        support::assert_success(&output, &args.join(" "));
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Each locked package and its version.
+    fn locked(&self) -> Vec<String> {
+        let lock = std::fs::read_to_string(self.root.path().join("app/hew.lock")).unwrap();
+        let lock: toml::Table = toml::from_str(&lock).unwrap();
+        let mut packages: Vec<_> = lock["package"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|package| {
+                let text = |key: &str| package[key].as_str().unwrap().to_owned();
+                format!("{} {}", text("name"), text("version"))
+            })
+            .collect();
+        packages.sort();
+        packages
+    }
+}
+
+#[test]
+fn only_an_update_moves_a_locked_version() {
+    let project = Project::new("top = \"^1.0.0\"\n");
+    project.registry.publish("base", "1.0.0", "");
+    project
+        .registry
+        .publish("top", "1.0.0", "base = \"^1.0.0\"\n");
+    project.hew(&["pkg", "install"]);
+    assert_eq!(project.locked(), ["base 1.0.0", "top 1.0.0"]);
+
+    project.registry.publish("base", "1.1.0", "");
+    project
+        .registry
+        .publish("top", "1.1.0", "base = \"^1.0.0\"\n");
+    project.registry.publish("top", "2.0.0", "");
+    project.registry.publish("new", "0.3.0", "");
+    project.registry.yank("base", "1.0.0");
+    let added = project.hew(&["add", "new"]);
+    assert_eq!(added, "Added new@^0.3.0 to hew.toml\n");
+    project.hew(&["check"]);
+    assert_eq!(project.locked(), ["base 1.0.0", "new 0.3.0", "top 1.0.0"]);
+    project.hew(&["pkg", "install"]);
+    assert_eq!(project.locked(), ["base 1.0.0", "new 0.3.0", "top 1.0.0"]);
+
+    let listed = project.hew(&["pkg", "outdated", "--format", "json"]);
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(
+        listed["dependencies"][1],
+        serde_json::json!({
+            "name": "top", "requirement": "^1.0.0", "locked": "1.0.0", "compatible": "1.1.0",
+            "latest": "2.0.0", "outdated": true, "path": null,
+        })
+    );
+
+    let manifest = std::fs::read(project.root.path().join("app/hew.toml")).unwrap();
+    assert_eq!(
+        project.hew(&["update", "top"]),
+        "Updated top 1.0.0 \u{2192} 1.1.0\n"
+    );
+    assert_eq!(
+        project.hew(&["update"]),
+        "Updated base 1.0.0 \u{2192} 1.1.0\n"
+    );
+    assert_eq!(project.hew(&["update"]), "Everything is up to date.\n");
+    let table = project.hew(&["pkg", "outdated"]);
+    assert!(table.contains("newer than `^1.0.0` admits"), "{table}");
+    assert_eq!(
+        std::fs::read(project.root.path().join("app/hew.toml")).unwrap(),
+        manifest
+    );
+}
+
+#[test]
+fn a_requirement_that_excludes_the_locked_version_moves_it() {
+    let project = Project::new("base = \"^1.0.0\"\ntop = \"^1.0.0\"\n");
+    project.registry.publish("base", "1.0.0", "");
+    project.registry.publish("top", "1.0.0", "");
+    project.hew(&["pkg", "install"]);
+    project.registry.publish("base", "1.2.0", "");
+    project.registry.publish("top", "1.1.0", "");
+    project.manifest("base = \"^1.1.0\"\ntop = \"^1.0.0\"\n");
+    project.hew(&["check"]);
+    assert_eq!(project.locked(), ["base 1.2.0", "top 1.0.0"]);
+}

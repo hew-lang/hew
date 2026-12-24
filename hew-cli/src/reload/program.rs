@@ -937,13 +937,18 @@ fn accept(
     while Instant::now() < limit {
         match listener.accept() {
             Ok((control, _)) => {
-                control
+                // macOS refuses this once the program has ended.
+                let ready = control
                     .set_nonblocking(false)
-                    .and_then(|()| control.set_read_timeout(Some(REPLY_LIMIT)))
-                    .map_err(command_failure)?;
-                return Ok(Some(BufReader::new(control)));
+                    .and_then(|()| control.set_read_timeout(Some(REPLY_LIMIT)));
+                return Ok(ready.is_ok().then(|| BufReader::new(control)));
             }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::ConnectionAborted
+                ) =>
+            {
                 if child.try_wait().map_err(command_failure)?.is_some() {
                     return Ok(None);
                 }
@@ -999,4 +1004,21 @@ fn report(replacement: &Replacement, actors: usize, started: Instant) -> String 
         join(&replacement.changed),
         seconds(started)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_ended_after_it_connected_is_no_failure() {
+        let directory = tempfile::tempdir().expect("create directory");
+        let socket = directory.path().join("control");
+        let listener = UnixListener::bind(&socket).expect("bind socket");
+        listener.set_nonblocking(true).expect("set nonblocking");
+        drop(UnixStream::connect(&socket).expect("connect"));
+        let mut child =
+            LiveChild::spawn(&mut std::process::Command::new("true")).expect("start program");
+        accept(&listener, &mut child).expect("the program may end at any time");
+    }
 }

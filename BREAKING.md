@@ -445,6 +445,15 @@ Old spellings and layouts quoted below are history, not current guidance.
   in the array of diagnostics for the commands that print one. Match the code
   rather than the text. A flag that does not parse keeps its `error: ...` line
   in text output.
+- **`hew eval` keeps values and has no default time limit.** The prompt runs
+  each `let` and `var` once and keeps the value, so a later line that repeats
+  a consumed name is refused instead of making a fresh one. An evaluation used
+  to stop after 30 seconds; pass `--timeout 30` to keep that. Output appears
+  as the program writes it, and `hew eval` ends with the program's own exit
+  status. A missing file is exit 2. `:items` is gone; `:session` lists
+  definitions and values.
+- `hew tool live` is removed. Run `hew eval`, and select another project with
+  `hew -C DIR eval`.
 - Replace `hew check --explain-cow FILE` with `hew query cow FILE`, and
   `--project-dir DIR` with `hew -C DIR`.
 - `hew explain --format json` without a topic has the kind `index` instead of

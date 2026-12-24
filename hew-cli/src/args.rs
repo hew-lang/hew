@@ -9,29 +9,19 @@ use crate::failure::{self, Kind};
 use crate::members::MemberArgs;
 
 const EVAL_AFTER_HELP: &str = "\
-`hew eval` is a lightweight, one-shot evaluator: it runs a single expression, a
-piped snippet, or a program from `-f <file>`, and offers an interactive session
-for quick exploration.
+Without an expression or a file, `hew eval` opens a prompt. Definitions and
+values stay for later lines, an expression prints its value, and `:help` lists
+the prompt's commands.
 
-Persistence model: top-level definitions (fn/struct/enum/actor/impl/trait) are
-remembered across lines so you can define a function then call it on the next
-line. let/var bindings and bare expression-statements are evaluated fresh each
-line and do NOT carry over — their side effects (file writes, channel sends, …)
-execute exactly once and never replay. For a multi-statement program with
-persistent state, use `hew eval -f <file>` or `hew run`.
+A script is a file of declarations, statements and expressions with no `main`.
+It runs as one program from top to bottom, and each expression on its own prints
+its value.
 
-`hew eval --lines 'println(line);'` compiles once and processes standard input
-in order, with each line bound as an immutable string. Use `--show-wrapper` to
-inspect the generated program. For retained resources, closures and actors across
-submissions, the experimental live SDK provides `hew tool live`.
-
-REPL commands:
-  :help, :h           Show command help
-  :session, :show     List remembered top-level definitions
-  :items              List remembered top-level items
-  :type <expr>        Show the inferred type of an expression
-  :load <file>        Evaluate a file in the current session
-  :clear, :reset      Drop all remembered definitions
+Examples:
+  hew eval '[3, 1, 2].len()'          Print a value
+  hew eval report.hew                 Run a script
+  hew eval - < report.hew             Run a script from standard input
+  hew eval --lines 'line.len()'       Run once for each line of standard input
 ";
 
 /// The Hew programming language compiler.
@@ -89,7 +79,7 @@ pub enum Command {
     /// its cause and fixes. Without a code, list every code. The same pages
     /// are published at <https://docs.hew.sh/err/>.
     Explain(ExplainArgs),
-    /// Interactive REPL or evaluate expression.
+    /// Print an expression's value, run a script, or open a prompt.
     Eval(EvalArgs),
     /// Run tests.
     Test(TestArgs),
@@ -1038,18 +1028,19 @@ pub struct DocArgs {
 #[derive(Debug, Args)]
 #[command(after_help = EVAL_AFTER_HELP)]
 pub struct EvalArgs {
-    /// Execute file in REPL context (`-` reads from stdin).
-    #[arg(short = 'f')]
+    /// Run a script (`-` reads it from standard input).
+    #[arg(short = 'f', long, value_name = "FILE")]
     pub file: Option<PathBuf>,
-    /// Compile once and run the body for each standard-input line, bound as `line`.
+    /// Compile once and run for each line of standard input, bound as `line`.
     #[arg(long)]
     pub lines: bool,
-    /// Show the generated line-processing program on stderr before compilation.
+    /// Print the whole line-processing program on stderr first.
     #[arg(long, requires = "lines")]
     pub show_wrapper: bool,
-    /// Per-evaluation timeout (`500ms`, `30s`, `1m`; bare integers mean seconds).
-    #[arg(long, default_value = "30", value_name = "DURATION")]
-    pub timeout: String,
+    /// Stop a run after this long (`500ms`, `30s`, `1m`; bare integers mean
+    /// seconds). At the prompt it applies to each line.
+    #[arg(long, value_name = "DURATION")]
+    pub timeout: Option<String>,
     /// Compilation target triple (e.g. `wasm32-wasi`).
     #[arg(long, value_name = "TRIPLE")]
     pub target: Option<String>,
@@ -1064,18 +1055,15 @@ pub struct EvalArgs {
     /// On `"compile_error"` the object also contains:
     ///   `diagnostics` — rendered compiler diagnostic text
     ///
-    /// Incompatible with interactive REPL mode; requires `-f` or an inline
-    /// expression.
+    /// Needs an expression or a file; the prompt prints text.
     #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
     pub format: OutputFormat,
-    /// Suppress the interactive REPL's startup banner and help line.
-    ///
-    /// The banner is already suppressed automatically when stdout is not a
-    /// terminal (piped or redirected); this flag suppresses it explicitly,
-    /// including in an interactive terminal.
+    /// Open the prompt without its greeting.
     #[arg(long, short = 'q')]
     pub quiet: bool,
-    /// Expression to evaluate (if no -f given).
+    /// An expression, statements, or a script file (`.hew`, or `-` for
+    /// standard input).
+    #[arg(value_name = "EXPR|FILE")]
     pub expr: Vec<String>,
 }
 
@@ -1424,8 +1412,6 @@ pub struct ToolCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ToolSubcommand {
-    /// Experimental persistent native session using a same-build shared runtime.
-    Live(LiveArgs),
     /// Show macro-expanded source with hygiene context annotations.
     Expand(ExpandArgs),
     /// Inspect compiler stages or emit native and WebAssembly artefacts for a .hew file.
@@ -1434,28 +1420,6 @@ pub enum ToolSubcommand {
     /// against the checked-in `.expected` file.
     #[command(name = "playground-verify")]
     PlaygroundVerify(PlaygroundVerifyArgs),
-}
-
-#[derive(Debug, Args)]
-pub struct LiveArgs {
-    /// Shared libhew from this compiler build.
-    #[arg(long)]
-    pub runtime: PathBuf,
-    /// Execution worker. Defaults to hew-live-host beside this compiler.
-    #[arg(long)]
-    pub worker: Option<PathBuf>,
-    /// Source directory for ordinary package and module resolution.
-    #[arg(long)]
-    pub project: Option<PathBuf>,
-    /// Maximum time to wait for one worker operation; an uncertain run is never retried.
-    #[arg(long, default_value = "5m")]
-    pub timeout: String,
-    /// Optimize prepared submissions with the ordinary O2 pipeline.
-    #[arg(long)]
-    pub release: bool,
-    /// Show compiler-generated submission wrappers on stderr.
-    #[arg(long)]
-    pub show_wrapper: bool,
 }
 
 #[derive(Debug, Args)]

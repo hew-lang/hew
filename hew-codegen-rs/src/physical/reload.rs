@@ -419,7 +419,7 @@ pub(super) fn emit<'ctx>(
         );
         let builder = ctx.create_builder();
         builder.position_at_end(ctx.append_basic_block(function, "entry"));
-        emitter.emit_actor_observe_registration(&builder)?;
+        emitter.emit_actor_observe_registration(&builder, str::to_owned)?;
         builder
             .build_return(None)
             .llvm_ctx("finish patch registration")?;

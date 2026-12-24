@@ -695,6 +695,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
     pub(super) fn emit_actor_observe_registration(
         &self,
         builder: &Builder<'ctx>,
+        source_name: fn(&str) -> String,
     ) -> CodegenResult<()> {
         if self.module.actors.is_empty() {
             return Ok(());
@@ -722,7 +723,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     actor.id.0, actor.handle_ty
                 )));
             };
-            let name = head.registry_key();
+            let name = &source_name(head.registry_key());
             let dispatch = self
                 .llvm
                 .get_function(&symbol(actor.id, "dispatch"))

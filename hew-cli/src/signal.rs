@@ -88,13 +88,22 @@ pub(crate) struct RunSignals {
 
 impl RunSignals {
     pub(crate) fn install() -> Result<Self, String> {
+        Self::install_for(&RUN_SIGNALS)
+    }
+
+    /// Outlive Ctrl-C alone, which a prompt answers by dropping the line.
+    pub(crate) fn install_interrupt() -> Result<Self, String> {
+        Self::install_for(&[libc::SIGINT])
+    }
+
+    fn install_for(signals: &[libc::c_int]) -> Result<Self, String> {
         if GUARDS.fetch_add(1, Ordering::SeqCst) == 0 {
             clear();
         }
         let mut guard = Self {
             previous: Vec::new(),
         };
-        for signal in RUN_SIGNALS {
+        for &signal in signals {
             // SAFETY: both actions are valid C structs; the handler performs
             // only lock-free atomic operations and retains no process handles.
             unsafe {

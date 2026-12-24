@@ -8,6 +8,7 @@ pub type Counts {
     allocations: i64;
     frees: i64;
     string_bytes: i64;
+    string_retains: i64;
     slots: i64;
     retains: i64;
     detaches: i64;
@@ -23,6 +24,7 @@ fn counts() -> Counts {
         allocations: read("heap.allocations_total"),
         frees: read("heap.frees_total"),
         string_bytes: read("string.copied_bytes_total"),
+        string_retains: read("string.retains_total"),
         slots: read("collection.traversed_slots_total"),
         retains: read("collection.retains_total"),
         detaches: read("collection.detaches_total"),
@@ -37,7 +39,7 @@ fn window(label: string, rounds: i64, round: fn[suspends]() -> i64) {
         checksum += round();
     }
     let after = counts();
-    println(f"WINDOW {label} rounds={rounds} allocations={after.allocations - before.allocations} frees={after.frees - before.frees} string_bytes={after.string_bytes - before.string_bytes} slots={after.slots - before.slots} retains={after.retains - before.retains} detaches={after.detaches - before.detaches} element_bytes={after.element_bytes - before.element_bytes} checksum={checksum}");
+    println(f"WINDOW {label} rounds={rounds} allocations={after.allocations - before.allocations} frees={after.frees - before.frees} string_bytes={after.string_bytes - before.string_bytes} string_retains={after.string_retains - before.string_retains} slots={after.slots - before.slots} retains={after.retains - before.retains} detaches={after.detaches - before.detaches} element_bytes={after.element_bytes - before.element_bytes} checksum={checksum}");
 }
 
 /// Warm one-time state, then print five pairs of short and long windows. The

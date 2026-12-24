@@ -1185,6 +1185,17 @@ impl HewCluster {
                 }
             };
             self.deliver_member_transition(&transition);
+            // The member table changed when this was staged, even where its
+            // delivery was refused or cut short.
+            self.notify_observer();
+        }
+    }
+
+    /// Tell watchers that the member table changed. Hold no cluster lock.
+    pub(crate) fn notify_observer(&self) {
+        let observer = self.observer.lock_or_recover().upgrade();
+        if let Some(observer) = observer {
+            observer.notify();
         }
     }
 
@@ -1562,12 +1573,6 @@ impl HewCluster {
             return;
         }
         Self::apply_member_transition_side_effects(transition);
-        if may_emit() {
-            let observer = self.observer.lock_or_recover().upgrade();
-            if let Some(observer) = observer {
-                observer.notify();
-            }
-        }
     }
 
     /// A stale DEAD may settle resources that still carry its exact owner, but
@@ -2121,6 +2126,12 @@ impl HewCluster {
             detector.heartbeat_anchor_only(now);
         } else {
             detector.heartbeat(now);
+        }
+        drop(detectors);
+        drop(members);
+        // No transition reports this recovery, so watchers hear of it here.
+        if was_suspect {
+            self.notify_observer();
         }
     }
 
@@ -2972,10 +2983,7 @@ impl HewCluster {
         for member in &retired {
             crate::hew_node::retire_member_quarantine(member.route_slot, member.session);
         }
-        let observer = self.observer.lock_or_recover().upgrade();
-        if let Some(observer) = observer {
-            observer.notify();
-        }
+        self.notify_observer();
         retired
     }
 }

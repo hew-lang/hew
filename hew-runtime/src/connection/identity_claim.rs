@@ -972,8 +972,14 @@ fn commit_publication(
         }
         return false;
     }
-    if let Some(cluster) = cluster.filter(|_| drain) {
-        cluster.drain_member_transitions();
+    if let Some(cluster) = cluster {
+        if drain {
+            cluster.drain_member_transitions();
+        } else {
+            // A member that was already ALIVE can become observable here with
+            // no transition to report it.
+            cluster.notify_observer();
+        }
     }
     #[cfg(test)]
     if settled == ClaimState::Published && !mgr.routing_table.is_null() {

@@ -631,16 +631,20 @@ impl Checker {
             MethodForm::Dot {
                 name_span,
                 type_args,
-            } => self.dispatch_typed_method(
-                &call.receiver,
-                receiver,
-                &call.name,
-                name_span.as_ref(),
-                type_args.as_deref(),
-                &call.args,
-                span,
-                &mut false,
-            ),
+            } => {
+                let result = self.dispatch_typed_method(
+                    &call.receiver,
+                    receiver,
+                    &call.name,
+                    name_span.as_ref(),
+                    type_args.as_deref(),
+                    &call.args,
+                    span,
+                    &mut false,
+                );
+                self.check_trait_method_visible(&call.name, span);
+                result
+            }
         };
         self.env = env;
         self.call_result_expectations.pop();

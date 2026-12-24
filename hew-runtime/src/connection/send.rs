@@ -343,8 +343,15 @@ pub(super) fn claim_swim_send_to_route(manager: &HewConnMgr, route_slot: u16) ->
         .0
         .lock_or_recover()
         .values()
-        .find(|owner| owner.state.holds_connection() && owner.route_slot == route_slot)?
-        .conn_id;
+        .filter(|owner| owner.route_slot == route_slot)
+        .find_map(|owner| {
+            if owner.state.holds_connection() {
+                return Some(owner.conn_id);
+            }
+            // A redial that is still authenticating leaves the old connection
+            // in use, and may yet fail.
+            owner.carrier().map(|(conn_id, _)| conn_id)
+        })?;
     let claim = claim_send_admitted(manager, conn_id, None, ClaimState::holds_connection)?;
     (claim.route_slot == route_slot && super::supports_gossip(claim.peer_feature_flags))
         .then_some(claim)

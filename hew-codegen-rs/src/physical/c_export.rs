@@ -137,6 +137,7 @@ fn emit_one<'ctx>(
         builder: &builder,
         value: wrapper,
         fault_sink: None,
+        node_walk: None,
     };
     let mut incoming = wrapper.get_param_iter();
     let return_layout = emitter.callable_return_layout(body)?;

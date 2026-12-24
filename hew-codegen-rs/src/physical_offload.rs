@@ -79,6 +79,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             builder,
             value: function,
             fault_sink: None,
+            node_walk: None,
         }
     }
 

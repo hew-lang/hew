@@ -39,7 +39,7 @@
 - `hew agent context` prints the project's packages, dependencies and source
   files as JSON. `hew agent mcp` serves the commands as Model Context
   Protocol tools. `hew agent init` adds a Hew section to AGENTS.md. `hew agent
-  schema` also says what each command writes, contacts and runs.
+schema` also says what each command writes, contacts and runs.
 - `hew clean` removes build output, and `hew doctor` checks that the machine
   can build, run and debug Hew programs.
 - `hew -C DIR` runs a command in another directory. `check`, `fix`, `build`
@@ -82,11 +82,40 @@
 - A natively built program whose `main` holds an actor through a stream and
   joins two or more tasks that ask that actor from ordinary functions no
   longer hangs: each such ask fails with `CrashKind.WaitCycle`, as on WASI.
+- Two packages can give one type a method of the same name through different
+  traits. A trait the calling file cannot see no longer makes the call
+  ambiguous, and calls through a bound no longer fail inside the compiler.
+- Copying a very long list built from an `indirect enum`, or sending one to
+  another actor, no longer overflows the stack.
+- Sending a value nested very deeply through vectors, maps, sets, tuples or
+  closures no longer overflows the stack, on its way to an actor or back.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
+- A `Clone` that panics while a record, enum, closure, array, vector, map or
+  set is being copied runs the `defer`s and closes of the code that asked for
+  the copy. They were skipped, and an actor whose handler failed this way
+  never finished stopping, so `stopped(actor)` waited forever.
+- An actor's heap limit counts what a `Clone` builds while a larger copy is
+  still being made. The limit used to see only the size of the original.
+- Decoding a set or map moves each decoded key and value into it instead of
+  copying the key and releasing the original.
+- `Rc.new(point.x)` and `rc.set(point.x)` compile when `point` holds only
+  plain data. They used to fail with an internal compiler error.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
+- A cluster whose nodes all use one seed converges up to the 64-node design
+  bound. It stopped at about 20 nodes, when the seed ran out of relayed
+  sessions, and printed nothing. A node whose connection table is full now
+  says so on standard error.
+- A node that restarts, or loses its seed for a while, gets back every peer's
+  published names and sees every connected peer as a member. Some names could
+  stay missing for as long as both nodes ran.
+- A node retries a seed that is down every 2 s or so. The wait used to grow to
+  30 s, so a cluster could stay apart that long after its seed was back.
+- An idle node listener waits for connections instead of waking about a
+  thousand times a second, and a node holds up to 128 direct connections
+  instead of 64.
 - Renaming a method, field, type or enum in the editor no longer changes only
   some of its uses. A rename that would leave one behind is refused, with the
   file and line.
@@ -165,8 +194,17 @@
   location to the call expression rather than the last argument or the
   `select` keyword.
 
+- `--opt-level 2` builds of large programs are much faster on every native
+  platform. A 4,200-line distributed program on four cores went from 44 to
+  about 10 seconds, and from 15 to about 8 without optimization. The compiler
+  divides a large program and compiles its parts in parallel, unless the build
+  uses `-g`, AddressSanitizer, `--emit-llvm` or `--emit-obj`.
+
 ### Changed (breaking)
 
+- A trait's methods are as visible as the trait. Another module can no longer
+  call a private trait's methods, or another package a `package trait`'s
+  (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).
 - `hew build`, `hew check`, `hew run` and `hew test` install missing
   dependencies. Pass `--locked` or `--offline` to forbid it.
 - `hew` exits with 5 when the machine, network or credentials are at fault,
@@ -177,6 +215,9 @@
 - A call inside a trait's default method runs that trait's own method. It
   previously ran a same-named method from another trait the type implements,
   or the type's inherent method of that name.
+- `hew build`, `hew run` and `hew test` optimize by default. `-g` builds for a
+  debugger, without optimization, and `--opt-level 0` compiles fastest.
+  `--release` still trims paths and writes to `target/release`.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could
@@ -194,6 +235,8 @@
   of encoded values traps with `TrapKind.MetadataLimit`. Rebuild for the
   changed native ABI and upgrade peers together for the extended wire
   version 15 envelope (keys 9 and 10).
+- Copying an `indirect enum` calls an authored `Clone` for a node's own
+  values before those of the nodes below it.
 - Interceptors may wait only through `call.proceed()`
   (`E_INTERCEPT_WAIT`). Inside an interceptor, a one-way `.Reject`
   submission reports acceptance or returns the unaccepted request at once.

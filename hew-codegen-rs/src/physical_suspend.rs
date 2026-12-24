@@ -598,13 +598,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("select safepoint outcome")?;
         self.builder.position_at_end(yielding);
-        frame.suspend(
-            self.ctx,
-            &self.builder,
-            TurnWait::Unchanged,
-            resumed,
-            cancelled,
-        )?;
+        frame.suspend(self.ctx, &self.builder, TurnWait::Unchanged, resumed)?;
         self.builder.position_at_end(resumed);
         if let Some(cancel) = cancel {
             let cancellation = self.state_value("hew_coro_state_is_cancelled", frame.state)?;
@@ -728,18 +722,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.builder.position_at_end(waiting);
         match wait {
             Wait::Frame(frame) => {
-                let destroyed = self.ctx.append_basic_block(self.value, "sleep.destroyed");
-                frame.suspend(
-                    self.ctx,
-                    &self.builder,
-                    TurnWait::Sleep(operation),
-                    poll,
-                    destroyed,
-                )?;
-                self.builder.position_at_end(destroyed);
-                self.builder
-                    .build_unconditional_branch(cancelled)
-                    .llvm_ctx("run sleep cancellation cleanup")?;
+                frame.suspend(self.ctx, &self.builder, TurnWait::Sleep(operation), poll)?;
             }
             Wait::Stack(state) => {
                 self.stack_wait(state, TurnWait::Sleep(operation), poll)?;
@@ -864,20 +847,16 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
     }
 
     /// Wait for `wait`'s operation to make progress, then poll again at
-    /// `resumed`: a resumable body suspends its frame, continuing at
-    /// `destroyed` when the frame is destroyed instead; an ordinary function
-    /// parks the turn's stack, and `destroyed` stays unreachable.
+    /// `resumed`: a resumable body suspends its frame, and an ordinary function
+    /// parks the turn's stack.
     pub(super) fn wait_here(
         &self,
         wait: Wait<'_, 'ctx>,
         recorded: TurnWait<'ctx>,
         resumed: BasicBlock<'ctx>,
-        destroyed: BasicBlock<'ctx>,
     ) -> CodegenResult<()> {
         match wait {
-            Wait::Frame(frame) => {
-                frame.suspend(self.ctx, &self.builder, recorded, resumed, destroyed)
-            }
+            Wait::Frame(frame) => frame.suspend(self.ctx, &self.builder, recorded, resumed),
             Wait::Stack(state) => self.stack_wait(state, recorded, resumed),
         }
     }
@@ -1061,9 +1040,7 @@ pub(super) fn await_child<'ctx>(
     let poll = ctx.append_basic_block(function, "call.child.poll");
     let wait = ctx.append_basic_block(function, "call.child.wait");
     let resume = ctx.append_basic_block(function, "call.child.resume");
-    let destroy = ctx.append_basic_block(function, "call.child.destroy");
     let done = ctx.append_basic_block(function, "call.child.done");
-    let outcome = ctx.append_basic_block(function, "call.child.outcome");
     builder
         .build_unconditional_branch(poll)
         .llvm_ctx("poll child call")?;
@@ -1081,23 +1058,14 @@ pub(super) fn await_child<'ctx>(
         .build_conditional_branch(pending, wait, done)
         .llvm_ctx("select child call completion")?;
     builder.position_at_end(wait);
-    frame.suspend(ctx, builder, TurnWait::Unchanged, resume, destroy)?;
+    frame.suspend(ctx, builder, TurnWait::Unchanged, resume)?;
     builder.position_at_end(resume);
     frame_operation("llvm.coro.resume")?;
     builder
         .build_unconditional_branch(poll)
         .llvm_ctx("poll resumed child")?;
-    builder.position_at_end(destroy);
-    frame_operation("llvm.coro.destroy")?;
-    builder
-        .build_unconditional_branch(outcome)
-        .llvm_ctx("finish cancelled child")?;
     builder.position_at_end(done);
     frame_operation("llvm.coro.destroy")?;
-    builder
-        .build_unconditional_branch(outcome)
-        .llvm_ctx("finish completed child")?;
-    builder.position_at_end(outcome);
     let status = state_value(true)?;
     let state = builder
         .build_load(pointer, state_slot, "call.child.handle")

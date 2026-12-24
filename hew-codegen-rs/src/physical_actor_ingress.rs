@@ -232,6 +232,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 builder: &builder,
                 value: function,
                 fault_sink: None,
+                node_walk: None,
             }
             .destroy_loaded_value(value, layout, action)?;
             builder

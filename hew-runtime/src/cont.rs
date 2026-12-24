@@ -1398,10 +1398,10 @@ pub unsafe extern "C" fn hew_cont_poll(handle: *mut c_void, out_value: *mut c_vo
 
 /// Destroy a completed continuation through its synchronous cleanup entry.
 ///
-/// Generated cleanup releases park registrations and frame-owned values,
-/// then calls [`hew_cont_frame_free`]. Checked invocations must cooperatively
-/// drain any suspending cleanup before destruction. A completed frame has
-/// already released its values; its destroy entry only frees the allocation.
+/// A completed frame has already released its values, so its destroy entry
+/// only calls [`hew_cont_frame_free`]. Cancellation resumes a suspended body,
+/// which drains its own cleanup and completes; the destroy entry of a body
+/// that is still suspended aborts.
 ///
 /// # Safety
 ///

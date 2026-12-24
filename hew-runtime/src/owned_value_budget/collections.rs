@@ -15,6 +15,8 @@ use hew_cabi::{
 enum Collection {
     Dynamic(*const crate::trait_object::HewTraitObject),
     Vector(*const HewVec, usize),
+    /// The elements from this index on, without the backing.
+    Elements(*const HewVec, usize),
     Map(*const HewLayoutHashMap),
 }
 
@@ -29,6 +31,9 @@ impl Collection {
                 }
                 Self::Vector(v, len) => {
                     visit::visit_vector_range(v, 0, len, backing, &raw const visitor)
+                }
+                Self::Elements(v, start) => {
+                    visit::visit_vector_range(v, start, (*v).len, false, &raw const visitor)
                 }
                 Self::Map(m) => visit::visit_map_range(m, 0, backing, &raw const visitor),
             }
@@ -145,30 +150,87 @@ pub(crate) unsafe fn prepare_map_detach(
     unsafe { prepare_detach(owner, Collection::Map(map), Collection::Map(map)) }
 }
 
+impl StorageReservation {
+    /// Charge the elements copied in from `start` on, or none of them.
+    ///
+    /// # Safety
+    /// The caller exclusively holds the vector, and those elements are uncharged.
+    /// # Errors
+    /// Returns a quota refusal when the elements do not fit.
+    pub(crate) unsafe fn commit_elements(
+        mut self,
+        vector: *const HewVec,
+        start: usize,
+    ) -> Result<(), i32> {
+        let mut ledger = self.owner.ledger();
+        ledger.reserved -= self.bytes;
+        let mut walk = Walk::new(&self.owner, &mut ledger, HewManagedWalkKind::Retain);
+        // SAFETY: forwarded exclusive ownership of the copied elements.
+        let status = unsafe { Collection::Elements(vector, start).visit(&mut walk, false) };
+        if status != 0 {
+            walk.rollback();
+            ledger.reserved += self.bytes;
+            return Err(status);
+        }
+        self.committed = true;
+        Ok(())
+    }
+}
+
+unsafe fn charge_built(owner: &ValueOwner, built: Collection) {
+    // SAFETY: the caller exclusively holds this uncharged collection.
+    super::copying::charge_abandoned(owner, |walk| unsafe { built.visit(walk, true) });
+}
+
+/// Charge an abandoned vector and its elements, so that releasing it refunds
+/// exactly what the account paid.
+pub(crate) unsafe fn charge_built_vector(owner: &ValueOwner, vector: *const HewVec) {
+    // SAFETY: forwarded exclusive ownership.
+    unsafe { charge_built(owner, Collection::Vector(vector, (*vector).len)) };
+}
+
+/// As [`charge_built_vector`], for a map or set.
+pub(crate) unsafe fn charge_built_map(owner: &ValueOwner, map: *const HewLayoutHashMap) {
+    // SAFETY: forwarded exclusive ownership.
+    unsafe { charge_built(owner, Collection::Map(map)) };
+}
+
 impl DetachPermit {
-    unsafe fn commit(mut self, new: Collection) {
+    /// Copy the retained elements against this permit's reservation.
+    pub(crate) fn copying<R>(&mut self, copy: impl FnOnce() -> R) -> R {
+        self.reservation.copying(copy)
+    }
+
+    /// Charge the detached elements for what they hold. Only an authored
+    /// `clone` can build more than its source, and one that no longer fits
+    /// is refused with nothing charged.
+    unsafe fn commit(mut self, new: Collection) -> Result<(), i32> {
         let permit = &mut self.reservation;
         let mut ledger = permit.owner.ledger();
         ledger.reserved -= permit.bytes;
-        let before = ledger.live;
         let mut walk = Walk::new(&permit.owner, &mut ledger, HewManagedWalkKind::Retain);
         // SAFETY: both backings are live and immutable. The caller reserves
         // and publishes the new outer capacity separately.
         unsafe {
-            assert_eq!(new.visit(&mut walk, false), 0);
-            assert!(walk.ledger.live - before <= permit.bytes);
+            let status = new.visit(&mut walk, false);
+            if status != 0 {
+                walk.rollback();
+                ledger.reserved += permit.bytes;
+                return Err(status);
+            }
             walk.kind = HewManagedWalkKind::Release;
             assert_eq!(self.old.visit(&mut walk, true), 0);
         }
         permit.committed = true;
+        Ok(())
     }
 
-    pub(crate) unsafe fn commit_vector(self, vector: *const HewVec) {
+    pub(crate) unsafe fn commit_vector(self, vector: *const HewVec) -> Result<(), i32> {
         // SAFETY: the caller supplies the complete unpublished clone.
         unsafe { self.commit(Collection::Vector(vector, (*vector).len)) }
     }
 
-    pub(crate) unsafe fn commit_map(self, map: *const HewLayoutHashMap) {
+    pub(crate) unsafe fn commit_map(self, map: *const HewLayoutHashMap) -> Result<(), i32> {
         // SAFETY: the caller supplies the complete unpublished clone.
         unsafe { self.commit(Collection::Map(map)) }
     }

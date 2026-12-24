@@ -1,0 +1,117 @@
+// A copy counts what it holds while it is still being made: elements already
+// copied, the storage they go into, and parts no `Clone` replaces.
+
+type Item {
+    name: string;
+    size: i64;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        println(f"copy {self.name} {self.size}");
+        Item { name: "x".repeat(self.size), size: self.size }
+    }
+}
+
+type Wide {
+    item: Item;
+    a: i64;
+    b: i64;
+    c: i64;
+    d: i64;
+    e: i64;
+}
+
+type Crate {
+    items: Vec<Item>;
+}
+
+impl Clone for Crate {
+    fn clone(self) -> Crate {
+        // The copy in here is its own, apart from the one it is part of.
+        Crate { items: self.items[0..1] }
+    }
+}
+
+type Shelf {
+    first: Item;
+    crate: Crate;
+}
+
+fn item(size: i64) -> Item {
+    Item { name: "i", size: size }
+}
+
+#[max_heap(20000)]
+actor Limited {
+    receive fn slice() -> i64 {
+        let items = [item(6000), item(6000), item(6000), item(6000), item(6000), item(6000)];
+        scope {
+            let part = items[0..6];
+            part.len()
+        } handle failure { -1 }
+    }
+    receive fn array() -> i64 {
+        // The elements alone take 12,800 of the 20,000 bytes.
+        let one = Wide { item: item(3000), a: 1, b: 2, c: 3, d: 4, e: 5 };
+        scope {
+            let many: [Wide; 200] = [one; 200];
+            many.len()
+        } handle failure { -1 }
+    }
+    receive fn vector() -> i64 {
+        var items = [item(6000), item(6000), item(6000), item(6000), item(6000), item(6000)];
+        let shared = items;
+        let grown = scope {
+            items.push(item(1));
+            1
+        } handle failure { -1 };
+        grown * shared.len()
+    }
+    receive fn wide_slice() -> i64 {
+        // The slice's own storage takes 3,584 bytes, as its source's does.
+        var items: Vec<Wide> = [];
+        for n in 0..40 {
+            items.push(Wide { item: item(5000), a: n, b: 2, c: 3, d: 4, e: 5 });
+        }
+        scope {
+            let part = items[0..40];
+            part.len()
+        } handle failure { -1 }
+    }
+    receive fn plain_array() -> i64 {
+        // Fits only when its storage is counted once.
+        let zeros: [i64; 1500] = [0; 1500];
+        zeros.len()
+    }
+    receive fn nested() -> i64 {
+        let shelf = Shelf { first: item(6000), crate: Crate { items: [item(6000), item(6000), item(6000)] } };
+        let copy = shelf.clone();
+        copy.first.name.len() + copy.crate.items.len()
+    }
+    receive fn whole() -> i64 {
+        // Nothing above is still counted.
+        "x".repeat(19000).len()
+    }
+}
+
+fn show(name: string, outcome: Result<i64, ActorError>) {
+    match outcome {
+        .Ok(n) => println(f"{name} {n}"),
+        .Err(e) => println(f"{name} {e}"),
+    }
+}
+
+fn main() {
+    let limited = spawn Limited;
+    show("slice", limited.slice());
+    show("array", limited.array());
+    show("vector", limited.vector());
+    show("wide_slice", limited.wide_slice());
+    show("plain_array", limited.plain_array());
+    show("nested", limited.nested());
+    show("whole", limited.whole());
+    stop(limited);
+    stopped(limited);
+    println("done");
+}

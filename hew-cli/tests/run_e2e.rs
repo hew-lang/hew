@@ -32,6 +32,39 @@ fn closed_enum_alias_matches_declared_variants() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_debug_run_carries_debug_information() {
+    use object::Object as _;
+
+    require_codegen();
+    let dir = support::tempdir();
+    let source = dir.path().join("keep.hew");
+    std::fs::write(
+        &source,
+        r#"
+        import std.fs;
+        import std.os;
+        fn main() {
+            match fs.copy(os.args()[0], "kept") { .Ok(_) => {}, .Err(e) => panic(f"{e}") }
+        }
+    "#,
+    )
+    .unwrap();
+    let has_debug_info = |flags: &[&str]| {
+        let mut args = vec!["run"];
+        args.extend_from_slice(flags);
+        args.push(source.to_str().unwrap());
+        let output = support::bounded_hew_command(args, dir.path(), "hew run");
+        support::assert_success(&output, "run a program that keeps its executable");
+        let image = std::fs::read(dir.path().join("kept")).unwrap();
+        let file = object::File::parse(&*image).unwrap();
+        file.section_by_name(".debug_info").is_some()
+    };
+    assert!(has_debug_info(&["-g"]));
+    assert!(!has_debug_info(&[]));
+}
+
 #[test]
 fn timeout_zero_is_rejected() {
     let output = support::bounded_hew_command(

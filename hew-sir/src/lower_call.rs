@@ -214,6 +214,17 @@ impl Builder<'_, '_> {
         self.lower_place_read(expr, loans, false)
     }
 
+    /// Handing over a value without an owner only reads the place it is in.
+    fn require_projection_read(&self, expr: &HirExpr) -> Result<(), SirLoweringError> {
+        if expr.intent == IntentKind::Consume
+            && OwnKind::of_ty(&self.ty(&expr.ty), self.service.checked_facts.rows())?
+                == OwnKind::None
+        {
+            return Ok(());
+        }
+        require_initial_scalar_read(expr.intent)
+    }
+
     pub(super) fn lower_place_read(
         &mut self,
         expr: &HirExpr,
@@ -295,19 +306,19 @@ impl Builder<'_, '_> {
         let (object, shape, field) = match &expr.kind {
             HirExprKind::FieldAccess { object, field } => {
                 if !exclusive {
-                    require_initial_scalar_read(expr.intent)?;
+                    self.require_projection_read(expr)?;
                 }
                 let (shape, field) = self.aggregate_projection_shape(expr, object, field)?;
                 (object.as_ref(), shape, field)
             }
             HirExprKind::TupleIndex { tuple, index } => {
                 if !exclusive {
-                    require_initial_scalar_read(expr.intent)?;
+                    self.require_projection_read(expr)?;
                 }
                 let field = self.tuple_projection_index(expr, tuple, *index)?;
                 let ty = self.ty(&tuple.ty);
                 if is_initial_value_type(&ty) && !exclusive {
-                    return self.lower_read_operand(expr, "borrowed call argument");
+                    return self.lower_expr(expr).map(|value| Operand { value });
                 }
                 (
                     tuple.as_ref(),

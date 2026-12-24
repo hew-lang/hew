@@ -169,6 +169,7 @@ impl From<&crate::client::ApiError> for Kind {
     fn from(error: &crate::client::ApiError) -> Self {
         match error {
             crate::client::ApiError::NotAuthenticated => Self::NotLoggedIn,
+            crate::client::ApiError::Server { status: 404, .. } => Self::PackageNotFound,
             _ => Self::Registry,
         }
     }

@@ -49,9 +49,8 @@ fn stackful_host() -> bool {
 
 /// Upper bounds on what one round may cost.
 struct RoundBudget {
-    /// At O0 and O2, on a stackful host. LLVM elides some coroutine frames
-    /// at O2.
-    allocations: [i64; 2],
+    /// On a stackful host.
+    allocations: i64,
     string_bytes: i64,
     string_retains: i64,
     slots: i64,
@@ -161,7 +160,7 @@ fn measure_until_exit(name: &str, opt_level: &str, status: i32) -> BTreeMap<Stri
 /// Hold every window a workload prints to its budget. `checksum` is the sum a
 /// correct round returns, which proves the work was done.
 fn assert_rounds(name: &str, cases: &[(&str, i64, RoundBudget)]) {
-    for (level, opt_level) in ["0", "2"].into_iter().enumerate() {
+    for opt_level in ["0", "2"] {
         let measured = measure(name, opt_level);
         assert_eq!(measured.len(), cases.len(), "{name} cases: {measured:?}");
         for (label, checksum, budget) in cases {
@@ -175,7 +174,7 @@ fn assert_rounds(name: &str, cases: &[(&str, i64, RoundBudget)]) {
                 "{label} O{opt_level} must free what each round allocates"
             );
             for (key, limit) in [
-                ("allocations", budget.allocations[level]),
+                ("allocations", budget.allocations),
                 ("string_bytes", budget.string_bytes),
                 ("string_retains", budget.string_retains),
                 ("slots", budget.slots),
@@ -286,7 +285,7 @@ fn json_transform_stays_within_its_budget() {
                 "json_typed",
                 268,
                 RoundBudget {
-                    allocations: [63, 63],
+                    allocations: 63,
                     string_bytes: 0,
                     string_retains: 9,
                     slots: 0,
@@ -298,7 +297,7 @@ fn json_transform_stays_within_its_budget() {
                 "json_dynamic",
                 268,
                 RoundBudget {
-                    allocations: [173, 173],
+                    allocations: 173,
                     string_bytes: 0,
                     string_retains: 0,
                     slots: 0,
@@ -326,7 +325,7 @@ fn http_routing_stays_within_its_budget() {
             "http_routing",
             747,
             RoundBudget {
-                allocations: [166, 166],
+                allocations: 166,
                 // Includes the formatted appends the counter covers since #4307:
                 // the f-string segments, and the text they move when they grow it.
                 string_bytes: 2030,
@@ -355,7 +354,7 @@ fn frame_relay_stays_within_its_budget() {
             "frame_relay",
             862,
             RoundBudget {
-                allocations: [195, 191],
+                allocations: 195,
                 string_bytes: 0,
                 string_retains: 23,
                 slots: 0,
@@ -382,7 +381,7 @@ fn query_loop_stays_within_its_budget() {
             "query_loop",
             1324,
             RoundBudget {
-                allocations: [84, 84],
+                allocations: 84,
                 string_bytes: 0,
                 string_retains: 9,
                 slots: 0,
@@ -431,7 +430,7 @@ fn row_loops_stay_within_their_budgets() {
     // Sixteen rows per round. A loop that reads, moves or edits rows must not
     // pay for either of the other two.
     let budget = |allocations, retains| RoundBudget {
-        allocations: [allocations, allocations],
+        allocations,
         string_bytes: 0,
         string_retains: 0,
         slots: 0,

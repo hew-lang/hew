@@ -212,6 +212,10 @@ pub unsafe extern "C" fn hew_managed_visit_sink(
 ) -> i32 {
     cabi_guard!(slot.is_null(), 0);
     cabi_guard!(visitor.is_null(), hew_cabi::managed::UNDESCRIBED);
+    // SAFETY: the walk retains this slot.
+    if unsafe { crate::owned_value_budget::postpone(hew_managed_visit_sink, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the endpoint pins the shared adapter until its semantic release expands it.
     unsafe {
         let sink = slot.cast::<*const HewSink>().read();

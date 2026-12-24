@@ -75,6 +75,8 @@ export interface VmVector {
     detached: boolean,
     appended?: readonly VmValue[],
   ) => void;
+  /** Count a new backing of this type until the returned call. */
+  reserveBacking?: (capacity: number) => () => void;
 }
 
 /** A set uses the same slot table with a unit value. Tombstones and
@@ -221,6 +223,8 @@ export type VmValue =
   | {
       kind: "enum";
       cloneImpl?: (value: VmValue) => VmValue;
+      /** Set for an `indirect enum`, whose copy fills its nodes in a loop. */
+      indirect?: boolean;
       typeId: string;
       shape: number;
       tag: number;
@@ -303,7 +307,45 @@ export function cloneItems(
   return result;
 }
 
-export function cloneValue(value: VmValue): VmValue {
+/** Copy an indirect enum's nodes from a queue, each node before the nodes it
+ * reaches, which keeps the order of authored copies the compiled one. */
+function cloneNodes(root: VmEnum): VmValue {
+  const pending: NodeCopy[] = [];
+  const copied = cloneNode(root, pending);
+  try {
+    while (pending.length) {
+      const { source, target } = pending.pop()!;
+      const children: NodeCopy[] = [];
+      chargeAllocation(source.payload.length * ELEMENT_BYTES);
+      for (const field of source.payload)
+        target.payload.push(cloneValue(field, children));
+      pending.push(...children.reverse());
+    }
+  } catch (error) {
+    if (error instanceof FailedCopy) error.partial.push(copied);
+    throw error;
+  }
+  return copied;
+}
+
+type VmEnum = Extract<VmValue, { kind: "enum" }>;
+type NodeCopy = { source: VmEnum; target: VmEnum };
+
+function cloneNode(source: VmEnum, nodes: NodeCopy[]): VmValue {
+  const target: VmEnum = {
+    kind: "enum",
+    indirect: true,
+    typeId: source.typeId,
+    shape: source.shape,
+    tag: source.tag,
+    payload: [],
+  };
+  nodes.push({ source, target });
+  return target;
+}
+
+/** `nodes` collects the indirect enum nodes for the copy in progress. */
+export function cloneValue(value: VmValue, nodes?: NodeCopy[]): VmValue {
   switch (value.kind) {
     case "encoding":
       return cloneEncoding(value);
@@ -366,18 +408,20 @@ export function cloneValue(value: VmValue): VmValue {
         managedCaptures: value.managedCaptures,
         delivery: value.delivery,
         fields: cloneItems(value.fields.length, (i) =>
-          cloneValue(value.fields[i]!),
+          cloneValue(value.fields[i]!, nodes),
         ),
       };
     case "enum":
       if (value.cloneImpl) return value.cloneImpl(value);
+      if (value.indirect)
+        return nodes ? cloneNode(value, nodes) : cloneNodes(value);
       return {
         kind: "enum",
         typeId: value.typeId,
         shape: value.shape,
         tag: value.tag,
         payload: cloneItems(value.payload.length, (i) =>
-          cloneValue(value.payload[i]!),
+          cloneValue(value.payload[i]!, nodes),
         ),
       };
     case "vector":
@@ -504,6 +548,21 @@ export function sliceByteVector(
 }
 
 /** Establish uniqueness before any mutation, preserving native capacity rules. */
+/** Copy elements of `source` while the backing they go into counts against
+ * its heap. */
+export function cloneIntoBacking<R>(
+  source: VmVector,
+  capacity: number,
+  copy: () => R,
+): R {
+  const release = source.reserveBacking?.(capacity);
+  try {
+    return copy();
+  } finally {
+    release?.();
+  }
+}
+
 export function mutableVector(
   value: VmVector,
   needed = vectorLength(value),
@@ -532,8 +591,10 @@ export function mutableVector(
   if (changed || appended?.length)
     value.prepareMutation?.(capacity, detached, appended);
   if (detached) {
-    const items = cloneItems(vectorLength(value), (i) =>
-      cloneValue(vectorElement(value, i)!),
+    const items = cloneIntoBacking(value, capacity, () =>
+      cloneItems(vectorLength(value), (i) =>
+        cloneValue(vectorElement(value, i)!),
+      ),
     );
     storage.owners--;
     const { observation } = storage;
@@ -826,7 +887,16 @@ export function renderStdout(value: VmValue): string {
   }
 }
 
-export function toJsonValue(value: VmValue): JsonValue {
+/// Levels of a value that a trace event shows. A program may nest values far
+/// deeper than JSON readers, or this recursion, can follow.
+const TRACED_LEVELS = 64;
+
+export function toJsonValue(
+  value: VmValue,
+  levels: number = TRACED_LEVELS,
+): JsonValue {
+  if (levels === 0) return "...";
+  const inner = (item: VmValue) => toJsonValue(item, levels - 1);
   switch (value.kind) {
     case "deque":
       return "Deque";
@@ -867,23 +937,23 @@ export function toJsonValue(value: VmValue): JsonValue {
     case "regex":
       return value.source;
     case "record":
-      return { type: value.typeId, fields: value.fields.map(toJsonValue) };
+      return { type: value.typeId, fields: value.fields.map(inner) };
     case "enum":
       return {
         type: value.typeId,
         tag: value.tag,
-        payload: value.payload.map(toJsonValue),
+        payload: value.payload.map(inner),
       };
     case "vector":
-      return vectorItems(value).map(toJsonValue);
+      return vectorItems(value).map(inner);
     case "rc":
       return "Rc";
     case "weak":
       return "Weak";
     case "map":
-      return mapEntriesJson(value);
+      return mapEntriesJson(value, levels - 1);
     case "dyn":
-      return toJsonValue(value.storage.value);
+      return inner(value.storage.value);
     case "function":
       return value.id;
     case "closure":
@@ -894,10 +964,11 @@ export function toJsonValue(value: VmValue): JsonValue {
 /// A map renders as its entries in slot order, each a `[key, value]` pair.
 export function mapEntriesJson(
   value: Extract<VmValue, { kind: "map" }>,
+  levels: number = Infinity,
 ): JsonValue {
   return [...occupiedSlots(value.storage)].map((entry) => [
-    toJsonValue(entry.key),
-    toJsonValue(entry.value),
+    toJsonValue(entry.key, levels),
+    toJsonValue(entry.value, levels),
   ]);
 }
 

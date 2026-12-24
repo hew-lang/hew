@@ -275,6 +275,7 @@ pub unsafe extern "C" fn hew_checked_scope_new(
         ),
         rc_owner: crate::rc::current_allocations(),
         value_owner: crate::owned_value_budget::current_owner(),
+        turn_scopes: crate::actor_native::open_turn_scope(),
     }))
 }
 
@@ -376,7 +377,8 @@ impl CheckedTaskInvocation {
                 failure => return failure,
             }
             if self.consuming {
-                hew_managed_visit_callable(ptr::from_ref(&self.value).cast(), visitor)
+                let complete = (*visitor).complete();
+                hew_managed_visit_callable(ptr::from_ref(&self.value).cast(), &raw const complete)
             } else {
                 0
             }
@@ -401,6 +403,10 @@ pub unsafe extern "C" fn hew_managed_visit_task(
     use hew_cabi::managed::{
         visit_value, HewManagedWalkKind, DESCEND, SKIP_DESCENDANTS, TRANSFER_PENDING,
     };
+    // SAFETY: the walk retains this slot.
+    if unsafe { crate::owned_value_budget::postpone(hew_managed_visit_task, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the owning handle retains the task and its typed metadata.
     unsafe {
         let task = slot.cast::<*mut HewTask>().read();
@@ -1240,6 +1246,9 @@ pub unsafe extern "C" fn hew_checked_scope_close(scope: *mut HewTaskScope) {
             task = (*task).next;
         }
         free_scope_tasks(&mut scope);
+        if let Some(open) = scope.turn_scopes.as_ref() {
+            open.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 

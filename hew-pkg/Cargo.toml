@@ -24,8 +24,9 @@ ed25519-dalek = "3"
 rand = "0.10.1"
 base64.workspace = true
 libc.workspace = true
-tar = "0.4"
-zstd = "0.14"
+# Packages carry no extended attributes and only current zstd frames.
+tar = { version = "0.4", default-features = false }
+zstd = { version = "0.14", default-features = false }
 reqwest = { workspace = true, features = ["gzip", "http2", "json"] }
 object = "0.40"
 
@@ -43,7 +44,7 @@ tiny_http = "0.12"
 serde_json.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-proptest = "1"
+proptest.workspace = true
 
 [lints]
 workspace = true

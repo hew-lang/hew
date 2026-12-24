@@ -67,6 +67,7 @@ tracing-subscriber = { version = "0.3", features = ["fmt"] }
 toml = "1"
 libc = "0.2"
 tempfile = "3"
+proptest = { version = "1", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 base64 = "0.22"

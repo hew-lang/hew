@@ -1,0 +1,76 @@
+// The heap limit holds while a copy is being made, not only once it is done.
+
+type Item {
+    size: i64;
+}
+
+type Big {
+    size: i64;
+    text: string;
+}
+
+impl Clone for Big {
+    fn clone(self) -> Big {
+        Big { size: self.size, text: "x".repeat(self.size) }
+    }
+}
+
+type Pair {
+    a: Big;
+    b: Big;
+}
+
+fn show(name: string, outcome: Result<i64, ActorError>) {
+    match outcome {
+        .Ok(n) => println(f"{name} {n}"),
+        .Err(e) => println(f"{name} {e}"),
+    }
+}
+
+#[max_heap(20000)]
+actor Limited {
+    receive fn grows() -> i64 {
+        // Each element's copy is far larger than its source.
+        let one = Big { size: 5000, text: "" };
+        let many = [one; 3];
+        many.len()
+    }
+    receive fn too_many() -> i64 {
+        let one = Big { size: 5000, text: "" };
+        scope {
+            let many = [one; 100000];
+            many.len()
+        } handle failure { -1 }
+    }
+    receive fn huge() -> i64 {
+        let one = Big { size: 1, text: "" };
+        scope {
+            let many = [one; 4000000000];
+            many.len()
+        } handle failure { -1 }
+    }
+    receive fn fits() -> i64 {
+        // The copy leaves less room than one more copy would take.
+        let value = Pair { a: Big { size: 4000, text: "x".repeat(4000) }, b: Big { size: 5000, text: "x".repeat(5000) } };
+        let copy = value.clone();
+        copy.a.text.len() + copy.b.text.len()
+    }
+    receive fn slices() -> i64 {
+        let items = [Big { size: 9000, text: "" }, Big { size: 9000, text: "" }, Big { size: 9000, text: "" }];
+        scope {
+            let part = items[0..3];
+            part.len()
+        } handle failure { -1 }
+    }
+}
+
+fn main() {
+    let limited = spawn Limited;
+    for _ in 0..2 {
+        show("grows", limited.grows());
+        show("too_many", limited.too_many());
+        show("huge", limited.huge());
+        show("fits", limited.fits());
+        show("slices", limited.slices());
+    }
+}

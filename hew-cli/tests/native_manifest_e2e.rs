@@ -194,12 +194,13 @@ fn assert_trimmed_missing_input(output: &Output, root: &Path) {
         .unwrap_or_else(|error| panic!("invalid JSON: {error}\n{details}"));
     assert_eq!(diagnostics.as_array().map(Vec::len), Some(1), "{details}");
     assert_eq!(diagnostics[0]["code"], "E_USAGE", "{details}");
-    assert_eq!(diagnostics[0]["file"], "./missing.hew", "{details}");
+    let missing = Path::new(".").join("missing.hew").display().to_string();
+    assert_eq!(diagnostics[0]["file"], missing, "{details}");
     assert!(
         diagnostics[0]["message"]
             .as_str()
             .unwrap()
-            .starts_with("cannot read ./missing.hew: "),
+            .starts_with(&format!("cannot read {missing}: ")),
         "{details}"
     );
     assert!(
@@ -447,6 +448,9 @@ fn trimmed_rust_archive(root: &Path) -> Vec<u8> {
             .current_dir(root)
             .args(args)
             .env("CARGO_TARGET_DIR", &target)
+            // Make's shell puts Git's `link.exe`, which is not a linker, first
+            // on PATH.
+            .env("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", "lld-link")
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("CARGO_BUILD_RUSTFLAGS")
@@ -880,7 +884,10 @@ fn objects_rebuild_when_a_header_changes() {
          int32_t calc_answer(int32_t extra);\n",
     );
     let later = std::time::SystemTime::now() + std::time::Duration::from_mins(1);
-    filetime::set_file_mtime(&header, filetime::FileTime::from_system_time(later))
+    std::fs::File::options()
+        .write(true)
+        .open(&header)
+        .and_then(|file| file.set_modified(later))
         .expect("set header time");
     let run = hew(dir.path(), &["run", "main.hew"]);
     assert_ok(&run, "hew run after a header change");

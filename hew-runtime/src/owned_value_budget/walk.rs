@@ -26,6 +26,8 @@ pub(super) struct Walk<'a> {
     pub(super) undo: Undo,
     edges: smallvec::SmallVec<[ManagedStorage; 1]>,
     pub(super) fresh: u64,
+    /// Count storage that is already paid for whatever the limit says.
+    pub(super) over_limit: bool,
 }
 
 pub(super) fn rollback(ledger: &mut Ledger, undo: &mut Undo) {
@@ -55,6 +57,7 @@ impl<'a> Walk<'a> {
             undo: Undo::new(),
             edges: smallvec::SmallVec::new(),
             fresh: 0,
+            over_limit: false,
         }
     }
 
@@ -67,6 +70,7 @@ impl<'a> Walk<'a> {
             context: (self as *mut Self).cast(),
             storage: edge,
             leaf_edges: (self.record.is_some() || self.replay.is_some()).then_some(leaf_edges),
+            pending: core::ptr::null_mut(),
             kind: self.kind,
         }
     }
@@ -79,7 +83,7 @@ impl<'a> Walk<'a> {
             let Some(fresh) = self.fresh.checked_add(bytes) else {
                 return HEAP_EXCEEDED;
             };
-            if self.owner.check(self.ledger, fresh).is_err() {
+            if !self.over_limit && self.owner.check(self.ledger, fresh).is_err() {
                 return HEAP_EXCEEDED;
             }
             self.fresh = fresh;
@@ -112,9 +116,10 @@ impl<'a> Walk<'a> {
                     None => return HEAP_EXCEEDED,
                 }
             } else {
-                if bytes
-                    .checked_add(self.fresh)
-                    .is_none_or(|charge| self.owner.check(self.ledger, charge).is_err())
+                if !self.over_limit
+                    && bytes
+                        .checked_add(self.fresh)
+                        .is_none_or(|charge| self.owner.check(self.ledger, charge).is_err())
                 {
                     return HEAP_EXCEEDED;
                 }
@@ -135,7 +140,7 @@ impl<'a> Walk<'a> {
         }
     }
 
-    unsafe fn value(&mut self, layout: &HewValueLayout, slot: *const c_void) -> i32 {
+    pub(super) unsafe fn value(&mut self, layout: &HewValueLayout, slot: *const c_void) -> i32 {
         let visitor = self.visitor();
         // SAFETY: the caller retains the concrete slot and its defining layout.
         unsafe { visit_value(layout, slot, &raw const visitor) }
@@ -322,6 +327,7 @@ impl ValueOwner {
             undo: Undo::new(),
             edges: smallvec::SmallVec::new(),
             fresh,
+            over_limit: false,
         };
         let mut status = 0;
         'sources: for (layout, slot, count) in copies {
@@ -358,9 +364,37 @@ impl StorageReservation {
     /// # Errors
     /// Returns a refusal if the actual result exceeds its reservation or has an invalid descriptor.
     pub unsafe fn commit_value(
+        self,
+        layout: &HewValueLayout,
+        slot: *const c_void,
+    ) -> Result<(), i32> {
+        let reserved = self.bytes;
+        // SAFETY: forwarded result contract.
+        unsafe { self.adopt(layout, slot, reserved) }
+    }
+
+    /// Charge a finished copy for what it holds. The reservation came from the
+    /// source, and an authored `clone` may build something larger, so only the
+    /// account's limit refuses the copy.
+    ///
+    /// # Safety
+    /// The copy matches layout and remains unpublished until this succeeds.
+    /// # Errors
+    /// Returns a refusal, charging nothing, when the copy does not fit.
+    pub unsafe fn commit_copy(
+        self,
+        layout: &HewValueLayout,
+        slot: *const c_void,
+    ) -> Result<(), i32> {
+        // SAFETY: forwarded copy contract.
+        unsafe { self.adopt(layout, slot, u64::MAX) }
+    }
+
+    unsafe fn adopt(
         mut self,
         layout: &HewValueLayout,
         slot: *const c_void,
+        most: u64,
     ) -> Result<(), i32> {
         let mut ledger = self.owner.ledger();
         ledger.reserved -= self.bytes;
@@ -368,7 +402,7 @@ impl StorageReservation {
         let mut walk = Walk::new(&self.owner, &mut ledger, HewManagedWalkKind::Retain);
         // SAFETY: the caller retains the freshly constructed, unpublished value.
         let status = unsafe { walk.value(layout, slot) };
-        if status != 0 || walk.ledger.live - before > self.bytes {
+        if status != 0 || walk.ledger.live - before > most {
             walk.rollback();
             ledger.reserved += self.bytes;
             return Err(if status == 0 { UNDESCRIBED } else { status });

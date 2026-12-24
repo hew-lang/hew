@@ -530,7 +530,7 @@ fn find_next(expr: Expr, after_value: timestamp) -> timestamp fails CronError {
     }
 }
 
-trait ExprMethods {
+pub trait ExprMethods {
     fn next(self, after: timestamp) -> Result<timestamp, CronError>;
     fn to_string(self) -> string;
 }

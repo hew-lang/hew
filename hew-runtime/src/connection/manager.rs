@@ -195,9 +195,18 @@ pub unsafe extern "C" fn hew_connmgr_free(mgr: *mut HewConnMgr) {
         let drained: Vec<ConnectionActor> = mgr.connections.access(std::mem::take);
         drop(drained);
         mgr.reader_lifecycle.wait_for_idle();
-        let workers: Vec<JoinHandle<()>> = mgr.reconnect_workers.access(std::mem::take);
-        for worker in workers {
-            crate::util::report_join_panic("connection reconnect worker", worker.join());
+        // A worker that read the shutdown flag just before it was set can still
+        // start a successor, which is registered before that worker ends.
+        loop {
+            let workers: Vec<JoinHandle<()>> = mgr.reconnect_workers.access(std::mem::take);
+            if workers.is_empty() {
+                break;
+            }
+            for worker in workers {
+                #[cfg(test)]
+                crate::hew_node::CONNMGR_FREE_JOIN_HOOK.hit();
+                crate::util::report_join_panic("connection reconnect worker", worker.join());
+            }
         }
         // mgr is dropped here, freeing the HewConnMgr.
     }

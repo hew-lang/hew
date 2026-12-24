@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rerun-if-changed=src/partition_shim.cpp");
     println!("cargo:rerun-if-changed=src/physical_debug_shim.cpp");
     println!("cargo:rerun-if-changed=llvm_flags.rs");
     // llvm-sys is the single authority on the LLVM release this crate binds:
@@ -31,7 +32,7 @@ fn main() {
         llvm_config_output(llvm_config, "--bindir")
     );
 
-    // The debug shim calls LLVM's C++ IR API directly, so it must
+    // The shims call LLVM's C++ IR API directly, so they must
     // see the headers and the ABI flags of the very install llvm-sys links —
     // `DEP_LLVM_<major>_CONFIG_PATH` is that install, and `--cxxflags` carries the
     // `LLVM_ENABLE_ABI_BREAKING_CHECKS` and RTTI settings its libraries were
@@ -42,22 +43,16 @@ fn main() {
     let cxx_flags = llvm_config_output(llvm_config, "--cxxflags");
     let flags = llvm_flags::cxx_flags(&cxx_flags, &include_dir)
         .expect("cannot parse llvm-config C++ flags");
-    let mut build = cc::Build::new();
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
-        && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
-    {
-        println!("cargo:rerun-if-changed=src/split_object_shim.cpp");
-        build.file("src/split_object_shim.cpp");
-    }
-    build
+    cc::Build::new()
         .cpp(true)
+        .file("src/partition_shim.cpp")
         .file("src/physical_debug_shim.cpp")
         .include(include_dir)
         .flags(flags)
         .flag_if_supported("-std=c++17")
         .flag_if_supported("/std:c++17")
         .warnings(false)
-        .compile("hew_physical_debug_shim");
+        .compile("hew_llvm_shims");
 }
 
 /// The LLVM major llvm-sys selected and its `llvm-config` path, read from

@@ -181,7 +181,7 @@ block-beta
         columns 5
         wire["envelope.rs<br/>CBOR EnvelopeFrame<br/>ControlFrame"]
         transport["transport.rs<br/>HewTransportOps vtable<br/>Protected channels"]
-        connection["connection/mod.rs<br/>Connection Manager<br/>MAX_CONNS=64"]
+        connection["connection/mod.rs<br/>Connection Manager<br/>MAX_CONNS=128"]
         hew_node["hew_node/mod.rs<br/>HewNode<br/>HewRegistry"]
         remote_sup["hew_node/monitor_link.rs<br/>Cross-node Monitor & Link"]
     end
@@ -236,7 +236,7 @@ block-beta
 | `HEW_MSG_BUDGET`         | 256    | `actor/mod.rs` |
 | `SAFEPOINT_BUDGET` | 4000 | `hew-sir` |
 | `HEW_MAX_WORKERS`        | 256    | `actor/mod.rs` |
-| `MAX_CONNS`              | 64     | `transport.rs` |
+| `MAX_CONNS`              | 128    | `transport.rs` |
 | `MAX_FRAME_SIZE`         | 16 MiB | `transport.rs` |
 | `PARK_TIMEOUT`           | 10 ms  | `scheduler.rs` |
 

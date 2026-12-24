@@ -1,0 +1,29 @@
+import "vault/store.hew";
+
+trait Label {
+    fn code(self) -> string;
+}
+
+impl Label for Safe {
+    fn code(self) -> string {
+        "label"
+    }
+}
+
+impl Label for i64 {
+    fn code(self) -> string {
+        "number"
+    }
+}
+
+fn total_of<T: Public>(value: T) -> i64 {
+    value.total()
+}
+
+fn main() {
+    println(safe(4).total());
+    println(total_of(safe(4)));
+    println(reveal(7));
+    println(safe(4).code());
+    println(7.code());
+}

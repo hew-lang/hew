@@ -924,6 +924,9 @@ class ExecutorV1 {
   private nextFaultDebt = 0;
   private readonly consumedResources = new WeakSet<object>();
   private running = false;
+  /// What the current operation's copy has built so far, which counts against
+  /// the heap while later authored clones run. The next operation lets it go.
+  private building: ManagedLease[] = [];
   private readonly root: FrameContext;
   private rootComplete = false;
   private rootReturnedAt = 0;
@@ -1516,7 +1519,10 @@ class ExecutorV1 {
     const budget = actor?.budget;
     this.managed.stamp(value, type);
     if (value.kind === "record" || value.kind === "enum") {
-      const implementation = this.managed.row(type).clone_impl;
+      const row = this.managed.row(type);
+      if (value.kind === "enum" && row.kind === "variant" && row.indirect)
+        value.indirect = true;
+      const implementation = row.clone_impl;
       if (implementation != null)
         value.cloneImpl ??= (source) =>
           this.cloneConcrete(implementation, source);
@@ -1572,6 +1578,10 @@ class ExecutorV1 {
             budget.checkMapMutation(value, type, staged, copiedKey)
         : undefined;
     } else if (value.kind === "vector") {
+      value.reserveBacking =
+        budget && !vectorStorage(value).bytes
+          ? (capacity) => this.reserveBacking(budget, type, capacity)
+          : undefined;
       value.prepareMutation = budget
         ? (capacity, detached, appended) => {
             const row = this.managed.row(type);
@@ -2139,6 +2149,7 @@ class ExecutorV1 {
   // ── instructions ─────────────────────────────────────────────────────────
 
   private execute(act: Activation, op: OpV1): void {
+    this.settleCopy();
     try {
       this.executeOperation(act, op);
     } finally {
@@ -2341,13 +2352,21 @@ class ExecutorV1 {
       case "array.repeat": {
         const seed = this.stored(act, op.value);
         const count = this.arrayRepeatLength(op);
-        this.define(act, op.dst, {
-          kind: "vector",
-          elementType: "",
-          items: count
+        const type = op.definitions?.[0]?.managed_type;
+        const budget = act.context.actor?.budget;
+        const release =
+          budget && type != null
+            ? this.reserveBacking(budget, type, count)
+            : undefined;
+        let items: VmValue[];
+        try {
+          items = count
             ? cloneItems(count - 1, () => cloneValue(seed), [seed])
-            : [],
-        });
+            : [];
+        } finally {
+          release?.();
+        }
+        this.define(act, op.dst, { kind: "vector", elementType: "", items });
         this.invalidate(act, op.value);
         this.passOn(act, this.read(act, op.dst));
         return;
@@ -2894,7 +2913,28 @@ class ExecutorV1 {
 
   // ── terminators ──────────────────────────────────────────────────────────
 
+  /** Count a sequence backing of `capacity` slots until the returned call. */
+  private reserveBacking(
+    budget: ManagedBudget,
+    type: number,
+    capacity: number,
+  ): () => void {
+    const items: VmValue[] = [];
+    const storage = { items, capacity, owners: 1, bytes: false };
+    const lease = budget.retain({
+      value: { kind: "vector", elementType: "", items, storage },
+      type,
+    });
+    return () => lease.release();
+  }
+
+  private settleCopy(): void {
+    if (!this.building.length) return;
+    for (const lease of this.building.splice(0)) lease.release();
+  }
+
   private terminate(act: Activation, term: TermV1): void {
+    this.settleCopy();
     const mutable = [
       "runtime.call",
       "extern.call",
@@ -4363,6 +4403,8 @@ class ExecutorV1 {
   private cloneConcrete(implementation: number, source: VmValue): VmValue {
     const caller = this.current;
     const running = this.running;
+    const building = this.building;
+    this.building = [];
     let result: VmValue | undefined;
     let failure: Fault | undefined;
     try {
@@ -4388,11 +4430,18 @@ class ExecutorV1 {
       this.runFrame(this.current);
       while (steps.length) steps.shift()!();
     } finally {
+      this.settleCopy();
+      this.building = building;
       this.current = caller;
       this.running = running;
     }
     if (failure) throw new CloneFailure(failure);
     if (!result) throw new Error("a concrete Clone cannot suspend");
+    const budget = caller.context.actor?.budget;
+    if (budget)
+      building.push(
+        budget.retain({ value: result, type: this.managed.type(source) }),
+      );
     return result;
   }
 

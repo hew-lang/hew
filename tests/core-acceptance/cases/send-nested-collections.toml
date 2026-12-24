@@ -1,0 +1,18 @@
+[[case]]
+id = "send-nested-collections"
+intent = "A value nested 40,000 levels deep through vectors, maps and tuples is sent, taken back and counted against a heap limit without using the stack for its nesting."
+source = "cases/send-nested-collections.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+plain 40000
+limited 40000
+small refused
+plain back 40000
+limited back 100
+kept 40000
+"""
+exit = 1

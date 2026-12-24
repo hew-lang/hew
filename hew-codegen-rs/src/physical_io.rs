@@ -62,9 +62,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let poll = self.ctx.append_basic_block(self.value, "io.drain.poll");
         let pending = self.ctx.append_basic_block(self.value, "io.drain.pending");
         let drained = self.ctx.append_basic_block(self.value, "io.drained");
-        let destroyed = self
-            .ctx
-            .append_basic_block(self.value, "io.drain.invalid.destroy");
         self.builder
             .build_unconditional_branch(poll)
             .llvm_ctx("poll I/O quiescence")?;
@@ -94,9 +91,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             .build_conditional_branch(ready, drained, pending)
             .llvm_ctx("wait for I/O producer release")?;
         self.builder.position_at_end(pending);
-        self.wait_here(wait, TurnWait::Named(HewTurnWait::Io), poll, destroyed)?;
-        self.builder.position_at_end(destroyed);
-        self.reject_invalid_task_state()?;
+        self.wait_here(wait, TurnWait::Named(HewTurnWait::Io), poll)?;
         self.builder.position_at_end(drained);
         Ok(())
     }
@@ -224,7 +219,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             )
             .llvm_ctx("select I/O readiness")?;
         self.builder.position_at_end(pending);
-        self.wait_here(wait, TurnWait::Named(HewTurnWait::Io), poll, invalid)?;
+        self.wait_here(wait, TurnWait::Named(HewTurnWait::Io), poll)?;
         self.builder.position_at_end(invalid);
         self.reject_invalid_task_state()?;
         Ok((completed, cancelled))

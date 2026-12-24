@@ -2,10 +2,11 @@
 
 use super::*;
 
-/// Unpublished copies can abandon their partially initialized payload.
+/// Where a copy goes when an authored `clone` refuses it. By then the fault is
+/// in the release sink the caller armed, and every owner the copy had made is
+/// released. `status` is always set.
 #[derive(Clone, Copy)]
 pub(super) struct CloneFailure<'ctx> {
-    pub(super) fault: PointerValue<'ctx>,
     pub(super) status: PointerValue<'ctx>,
     pub(super) block: BasicBlock<'ctx>,
 }
@@ -259,6 +260,82 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             .into_pointer_value())
     }
 
+    /// Mark a node that is not filled yet. A walk stops at the first authored
+    /// `clone` that fails, with any other node still in its queue. The tag names
+    /// no case, so releasing the node frees its storage alone.
+    fn mark_unfilled_node(
+        &self,
+        node: PointerValue<'ctx>,
+        layout: &PhysicalVariantLayout,
+    ) -> CodegenResult<()> {
+        let object_ty = llvm_type(self.ctx, &layout.object.repr)?.into_struct_type();
+        let slot = self
+            .builder
+            .build_struct_gep(object_ty, node, 0, "variant.unfilled.tag")
+            .llvm_ctx("address the tag of an unfilled node")?;
+        let tag = object_ty
+            .get_field_type_at_index(0)
+            .ok_or_else(|| CodegenError::FailClosed("variant object has no tag field".into()))?
+            .into_int_type()
+            .const_int(layout.variants.len() as u64, false);
+        self.builder
+            .build_store(slot, tag)
+            .llvm_ctx("mark an unfilled node")?;
+        Ok(())
+    }
+
+    /// The switch case of a node [`Self::mark_unfilled_node`] marked. Only an
+    /// abandoned copy leaves one, so a module without an authored `clone` has
+    /// no such case.
+    pub(super) fn unfilled_case(
+        &self,
+        layout: &PhysicalVariantLayout,
+        tag: IntValue<'ctx>,
+        block: &str,
+    ) -> Option<(IntValue<'ctx>, BasicBlock<'ctx>)> {
+        (layout.is_indirect && self.has_authored_clone()).then(|| {
+            (
+                tag.get_type()
+                    .const_int(layout.variants.len() as u64, false),
+                self.ctx.append_basic_block(self.value, block),
+            )
+        })
+    }
+
+    /// Run `step` on one indirect enum node, or queue it on `walk` when that is
+    /// not null. A null walk returns the status of the whole subtree.
+    pub(super) fn walk_node(
+        &self,
+        step: FunctionValue<'ctx>,
+        node: PointerValue<'ctx>,
+        other: PointerValue<'ctx>,
+        walk: PointerValue<'ctx>,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let run = get_or_declare_external(
+            self.llvm,
+            "hew_variant_walk",
+            self.ctx.i32_type().fn_type(&[pointer.into(); 4], false),
+        )?;
+        Ok(self
+            .builder
+            .build_call(
+                run,
+                &[
+                    walk.into(),
+                    step.as_global_value().as_pointer_value().into(),
+                    node.into(),
+                    other.into(),
+                ],
+                "variant.walk.status",
+            )
+            .llvm_ctx("walk indirect variant node")?
+            .try_as_basic_value()
+            .basic()
+            .ok_or_else(|| CodegenError::FailClosed("variant walk returned no status".into()))?
+            .into_int_value())
+    }
+
     pub(super) fn free_variant_node(
         &self,
         node: PointerValue<'ctx>,
@@ -339,6 +416,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             builder: &builder,
             value: function,
             fault_sink: None,
+            node_walk: None,
         };
         body(&emitter, function)?;
         Ok(function)
@@ -498,54 +576,23 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         status: IntValue<'ctx>,
     ) -> CodegenResult<()> {
         let pointer = self.ctx.ptr_type(AddressSpace::default());
-        let name = "__hew_record_release_fault";
-        let thunk = if let Some(thunk) = self.llvm.get_function(name) {
-            thunk
-        } else {
-            let thunk = self.llvm.add_function(
-                name,
-                self.ctx.void_type().fn_type(
-                    &[
-                        pointer.into(),
-                        pointer.into(),
-                        pointer.into(),
-                        self.ctx.i32_type().into(),
-                    ],
-                    false,
-                ),
-                Some(Linkage::Internal),
-            );
-            for attribute in ["noinline", "cold"] {
-                thunk.add_attribute(
-                    inkwell::attributes::AttributeLoc::Function,
-                    self.ctx.create_enum_attribute(
-                        inkwell::attributes::Attribute::get_named_enum_kind_id(attribute),
-                        0,
-                    ),
-                );
-            }
-            let builder = self.ctx.create_builder();
-            builder.position_at_end(self.ctx.append_basic_block(thunk, "entry"));
-            let values = ValueEmitter {
-                module: self.module,
-                target_data: self.target_data,
-                ctx: self.ctx,
-                llvm: self.llvm,
-                builder: &builder,
-                value: thunk,
-                fault_sink: None,
-            };
-            values.fold_release_fault(
-                thunk.get_nth_param(0).unwrap().into_pointer_value(),
-                thunk.get_nth_param(1).unwrap().into_pointer_value(),
-                thunk.get_nth_param(2).unwrap(),
-                thunk.get_nth_param(3).unwrap().into_int_value(),
-            )?;
-            builder
-                .build_return(None)
-                .llvm_ctx("finish the release fault fold")?;
-            thunk
-        };
+        let thunk = self.cold_helper(
+            "__hew_record_release_fault",
+            &[
+                pointer.into(),
+                pointer.into(),
+                pointer.into(),
+                self.ctx.i32_type().into(),
+            ],
+            |values| {
+                values.fold_release_fault(
+                    values.value.get_nth_param(0).unwrap().into_pointer_value(),
+                    values.value.get_nth_param(1).unwrap().into_pointer_value(),
+                    values.value.get_nth_param(2).unwrap(),
+                    values.value.get_nth_param(3).unwrap().into_int_value(),
+                )
+            },
+        )?;
         self.builder
             .build_call(
                 thunk,
@@ -559,6 +606,49 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
             )
             .llvm_ctx("record the release fault")?;
         Ok(())
+    }
+
+    /// A module-wide function for a sequence many cold paths repeat, defined
+    /// by `body` at its first use.
+    pub(super) fn cold_helper(
+        &self,
+        name: &str,
+        parameters: &[inkwell::types::BasicMetadataTypeEnum<'ctx>],
+        body: impl FnOnce(&ValueEmitter<'_, 'ctx>) -> CodegenResult<()>,
+    ) -> CodegenResult<FunctionValue<'ctx>> {
+        if let Some(helper) = self.llvm.get_function(name) {
+            return Ok(helper);
+        }
+        let helper = self.llvm.add_function(
+            name,
+            self.ctx.void_type().fn_type(parameters, false),
+            Some(Linkage::Internal),
+        );
+        for attribute in ["noinline", "cold"] {
+            helper.add_attribute(
+                inkwell::attributes::AttributeLoc::Function,
+                self.ctx.create_enum_attribute(
+                    inkwell::attributes::Attribute::get_named_enum_kind_id(attribute),
+                    0,
+                ),
+            );
+        }
+        let builder = self.ctx.create_builder();
+        builder.position_at_end(self.ctx.append_basic_block(helper, "entry"));
+        body(&ValueEmitter {
+            module: self.module,
+            target_data: self.target_data,
+            ctx: self.ctx,
+            llvm: self.llvm,
+            builder: &builder,
+            value: helper,
+            fault_sink: None,
+            node_walk: None,
+        })?;
+        builder
+            .build_return(None)
+            .llvm_ctx("finish a cold helper")?;
+        Ok(helper)
     }
 
     pub(super) fn fold_release_fault(
@@ -690,7 +780,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         value: BasicValueEnum<'ctx>,
         layout: &PhysicalLayout,
         id: CallableId,
-        failure: Option<CloneFailure<'ctx>>,
+        failure: CloneFailure<'ctx>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let callee = callable(self.module, id)?;
         let function = self
@@ -712,6 +802,12 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         self.builder
             .build_store(fault, pointer.const_null())
             .llvm_ctx("clear clone fault")?;
+        let descriptor = self.managed_layout(&callee.params[0].ty)?;
+        self.store_value(result, layout, value)?;
+        let begin = runtime_abi::declare(self.ctx, self.llvm, "hew_budget_clone_begin")?;
+        self.builder
+            .build_call(begin, &[descriptor.into(), result.into()], "")
+            .llvm_ctx("open the account to an authored clone")?;
         let status = self
             .builder
             .build_call(
@@ -738,40 +834,133 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         self.builder
             .build_conditional_branch(ok, success, refused)
             .llvm_ctx("branch on clone status")?;
+        let end = runtime_abi::declare(self.ctx, self.llvm, "hew_budget_clone_end")?;
         self.builder.position_at_end(refused);
-        let raised = self
-            .builder
-            .build_load(pointer, fault, "clone.raised")
-            .llvm_ctx("take clone fault")?;
-        if let Some(failure) = failure {
-            self.builder
-                .build_store(failure.fault, raised)
-                .llvm_ctx("transfer clone fault")?;
-            self.builder
-                .build_store(failure.status, status)
-                .llvm_ctx("transfer clone status")?;
-            self.builder
-                .build_unconditional_branch(failure.block)
-                .llvm_ctx("abandon failed clone")?;
-        } else {
-            let trap = get_or_declare_external(
-                self.llvm,
-                "hew_fault_trap",
-                self.ctx
-                    .void_type()
-                    .fn_type(&[self.ctx.i32_type().into(), pointer.into()], false),
-            )?;
-            self.builder
-                .build_call(trap, &[status.into(), raised.into()], "")
-                .llvm_ctx("raise clone fault")?;
-            self.builder
-                .build_unreachable()
-                .llvm_ctx("stop failed clone")?;
-        }
+        self.builder
+            .build_call(end, &[descriptor.into(), pointer.const_null().into()], "")
+            .llvm_ctx("return to the copy a clone refused")?;
+        self.builder
+            .build_store(failure.status, status)
+            .llvm_ctx("transfer clone status")?;
+        raise_glue_fault_record(
+            self.ctx,
+            self.llvm,
+            self.builder,
+            self.value,
+            (fault, failure.status),
+        )?;
+        self.builder
+            .build_unconditional_branch(failure.block)
+            .llvm_ctx("abandon failed clone")?;
         self.builder.position_at_end(success);
+        self.builder
+            .build_call(end, &[descriptor.into(), result.into()], "")
+            .llvm_ctx("make the cloned value part of this copy")?;
         self.load_value(result, layout, "clone.value")
     }
 
+    fn managed_layout(&self, ty: &ResolvedTy) -> CodegenResult<PointerValue<'ctx>> {
+        managed::ensure_value_layout(self.ctx, self.target_data, self.llvm, self.module, ty)
+    }
+
+    /// Release the copy of one part in `slot`, whose whole will not be finished.
+    pub(super) fn abandon_copy(
+        &self,
+        slot: PointerValue<'ctx>,
+        ty: &ResolvedTy,
+    ) -> CodegenResult<()> {
+        let abandon = runtime_abi::declare(self.ctx, self.llvm, "hew_budget_abandon_copy")?;
+        self.builder
+            .build_call(abandon, &[self.managed_layout(ty)?.into(), slot.into()], "")
+            .llvm_ctx("release an abandoned copy")?;
+        Ok(())
+    }
+
+    /// Continue on zero. Any other status leaves through `failure`, after
+    /// `abandon` released what the caller still holds.
+    pub(super) fn check_clone_status(
+        &self,
+        status: IntValue<'ctx>,
+        failure: CloneFailure<'ctx>,
+        abandon: impl FnOnce() -> CodegenResult<()>,
+    ) -> CodegenResult<()> {
+        let accepted = self.ctx.append_basic_block(self.value, "clone.accepted");
+        let refused = self.ctx.append_basic_block(self.value, "clone.refused");
+        let ok = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                status,
+                self.ctx.i32_type().const_zero(),
+                "clone.ok",
+            )
+            .llvm_ctx("check clone status")?;
+        self.builder
+            .build_conditional_branch(ok, accepted, refused)
+            .llvm_ctx("branch on clone status")?;
+        self.builder.position_at_end(refused);
+        abandon()?;
+        self.builder
+            .build_store(failure.status, status)
+            .llvm_ctx("transfer clone status")?;
+        self.builder
+            .build_unconditional_branch(failure.block)
+            .llvm_ctx("abandon failed clone")?;
+        self.builder.position_at_end(accepted);
+        Ok(())
+    }
+
+    /// Give glue that returns a status its failure exit.
+    pub(super) fn glue_clone_failure(&self) -> CodegenResult<CloneFailure<'ctx>> {
+        let resume = self
+            .builder
+            .get_insert_block()
+            .ok_or_else(|| CodegenError::FailClosed("clone glue has no insertion block".into()))?;
+        let status = self
+            .builder
+            .build_alloca(self.ctx.i32_type(), "clone.failure.status")
+            .llvm_ctx("allocate clone status")?;
+        let block = self.ctx.append_basic_block(self.value, "clone.failed");
+        self.builder.position_at_end(block);
+        let code = self
+            .builder
+            .build_load(self.ctx.i32_type(), status, "clone.code")
+            .llvm_ctx("load clone status")?;
+        self.builder
+            .build_return(Some(&code))
+            .llvm_ctx("return failed clone status")?;
+        self.builder.position_at_end(resume);
+        Ok(CloneFailure { status, block })
+    }
+
+    /// Copy a value whose recipe can fail. A nonzero status leaves `output`
+    /// without an owner and the fault, if any, in this emitter's sink.
+    pub(super) fn copy_checked(
+        &self,
+        state: PointerValue<'ctx>,
+        ty: &ResolvedTy,
+        source: PointerValue<'ctx>,
+        output: PointerValue<'ctx>,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        let descriptor = self.managed_layout(ty)?;
+        let copy = runtime_abi::declare(self.ctx, self.llvm, "hew_value_copy")?;
+        self.emit_release_in_sink(|| {
+            Ok(suspend::call_value(
+                self.builder,
+                copy,
+                &[
+                    state.into(),
+                    descriptor.into(),
+                    source.into(),
+                    output.into(),
+                ],
+                "value.copy.status",
+            )?
+            .into_int_value())
+        })
+    }
+
+    /// Copy a value whose recipe only shares or duplicates runtime owners.
     pub(super) fn clone_loaded_value(
         &self,
         value: BasicValueEnum<'ctx>,
@@ -781,16 +970,80 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         self.clone_with_failure(value, layout, action, None)
     }
 
+    /// Whether copying a value runs an authored `clone`, which can fail. A
+    /// collection, shared handle or erased box shares its backing instead.
     pub(super) fn calls_clone(&self, action: CloneAction) -> bool {
+        self.reaches_clone(action, &mut HashSet::new())
+    }
+
+    fn reaches_clone(&self, action: CloneAction, seen: &mut HashSet<PhysicalVariantId>) -> bool {
         match action {
             CloneAction::User(_) => true,
+            // A callable type does not name what its environment captured.
+            CloneAction::Callable => self.has_authored_clone(),
             CloneAction::Aggregate(id) => self.module.aggregate_glue[id.0 as usize]
                 .fields
                 .iter()
                 .filter_map(|field| field.clone)
-                .any(|action| self.calls_clone(action)),
+                .any(|action| self.reaches_clone(action, seen)),
+            CloneAction::Variant(id) => {
+                seen.insert(id)
+                    && self.module.variant_glue[id.0 as usize]
+                        .variants
+                        .iter()
+                        .flat_map(|case| &case.fields)
+                        .filter_map(|field| field.clone)
+                        .any(|action| self.reaches_clone(action, seen))
+            }
             _ => false,
         }
+    }
+
+    pub(super) fn has_authored_clone(&self) -> bool {
+        self.module
+            .managed_types
+            .values()
+            .any(|ty| matches!(ty.recipe.clone, Some(CloneAction::User(_))))
+    }
+
+    /// The failure path of a field copy: release the `copied` fields that
+    /// precede it, newest first, then leave through `failure`.
+    fn failure_after(
+        &self,
+        copies: inkwell::values::StructValue<'ctx>,
+        copied: &[PhysicalValueRecipe],
+        next: CloneAction,
+        failure: Option<CloneFailure<'ctx>>,
+    ) -> CodegenResult<Option<CloneFailure<'ctx>>> {
+        let Some(exit) = failure.filter(|_| !copied.is_empty() && self.calls_clone(next)) else {
+            return Ok(failure);
+        };
+        let resume = self
+            .builder
+            .get_insert_block()
+            .ok_or_else(|| CodegenError::FailClosed("field copy has no insertion block".into()))?;
+        let block = self.ctx.append_basic_block(self.value, "clone.rollback");
+        self.builder.position_at_end(block);
+        for (index, field) in copied.iter().enumerate().rev() {
+            if field.destroy.is_none() {
+                continue;
+            }
+            let index = u32::try_from(index)
+                .map_err(|_| CodegenError::FailClosed("copied field index exceeds u32".into()))?;
+            let owner = self
+                .builder
+                .build_extract_value(copies, index, "clone.rollback.field")
+                .llvm_ctx("take a copied field")?;
+            let layout = target_layout(&self.module.target, &field.ty)?;
+            let slot = self.entry_scratch(owner.get_type(), "clone.rollback.slot")?;
+            self.store_value(slot, layout, owner)?;
+            self.abandon_copy(slot, &field.ty)?;
+        }
+        self.builder
+            .build_unconditional_branch(exit.block)
+            .llvm_ctx("finish clone rollback")?;
+        self.builder.position_at_end(resume);
+        Ok(Some(CloneFailure { block, ..exit }))
     }
 
     pub(super) fn clone_with_failure(
@@ -801,7 +1054,14 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         failure: Option<CloneFailure<'ctx>>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         match action {
-            CloneAction::User(id) => self.emit_authored_clone(value, layout, id, failure),
+            CloneAction::User(id) => self.emit_authored_clone(
+                value,
+                layout,
+                id,
+                failure.ok_or_else(|| {
+                    CodegenError::FailClosed("authored clone lacks its failure path".into())
+                })?,
+            ),
             CloneAction::Encoding(format) => {
                 let function = external_unary_ptr(
                     self.ctx,
@@ -823,7 +1083,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 self.shared_dyn_op(value, "hew_dyn_shared_retain")?;
                 Ok(value)
             }
-            CloneAction::Callable => self.clone_callable_value(value, layout),
+            CloneAction::Callable => self.clone_callable_value(value, layout, failure),
             CloneAction::Bitwise => Ok(value),
             CloneAction::ActorRetain => {
                 let token = value.into_int_value();
@@ -942,43 +1202,8 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                             id.0
                         ))
                     })?;
-                    let mut field_failure = failure;
-                    if let Some(exit) = failure.filter(|_| index != 0 && self.calls_clone(action)) {
-                        let rollback = self.ctx.append_basic_block(self.value, "clone.rollback");
-                        let resume = self
-                            .builder
-                            .get_insert_block()
-                            .expect("emitting aggregate clone");
-                        self.builder.position_at_end(rollback);
-                        for (previous, field) in
-                            glue.fields[..index as usize].iter().enumerate().rev()
-                        {
-                            if let Some(drop) = field.destroy {
-                                let child = self
-                                    .builder
-                                    .build_extract_value(
-                                        clone,
-                                        u32::try_from(previous)
-                                            .expect("previous field precedes a u32 index"),
-                                        "clone.rollback.field",
-                                    )
-                                    .llvm_ctx("take initialized field")?;
-                                self.destroy_loaded_value(
-                                    child,
-                                    target_layout(&self.module.target, &field.ty)?,
-                                    drop,
-                                )?;
-                            }
-                        }
-                        self.builder
-                            .build_unconditional_branch(exit.block)
-                            .llvm_ctx("finish clone rollback")?;
-                        self.builder.position_at_end(resume);
-                        field_failure = Some(CloneFailure {
-                            block: rollback,
-                            ..exit
-                        });
-                    }
+                    let field_failure =
+                        self.failure_after(clone, &glue.fields[..index as usize], action, failure)?;
                     let value = self.clone_with_failure(value, layout, action, field_failure)?;
                     clone = match self
                         .builder
@@ -995,7 +1220,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 }
                 Ok(clone.into())
             }
-            CloneAction::Variant(id) => self.clone_variant_value(value, layout, id),
+            CloneAction::Variant(id) => self.clone_variant_value(value, id, failure),
             CloneAction::Array(_)
             | CloneAction::Vector(_)
             | CloneAction::Map(_)
@@ -1337,39 +1562,67 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
     fn clone_variant_value(
         &self,
         value: BasicValueEnum<'ctx>,
-        _layout: &PhysicalLayout,
         id: PhysicalVariantId,
+        failure: Option<CloneFailure<'ctx>>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let glue = self.variant_glue(id)?;
         let variant_layout = self.variant_layout(&glue.ty)?;
-        if variant_layout.is_indirect {
-            let pointer = self.ctx.ptr_type(AddressSpace::default());
-            let clone = self.glue_function(
-                &format!("__hew_variant_clone_{}", id.0),
-                pointer.fn_type(&[pointer.into()], false),
+        let pointer = self.ctx.ptr_type(AddressSpace::default());
+        let fallible = self.calls_clone(CloneAction::Variant(id));
+        let failure = failure.filter(|_| fallible);
+        if fallible && failure.is_none() {
+            return Err(CodegenError::FailClosed(
+                "variant copy lacks its failure path".into(),
+            ));
+        }
+        let copy_glue = |name: String| {
+            self.glue_function(
+                &name,
+                self.ctx.i32_type().fn_type(&[pointer.into(); 3], false),
                 |emitter, function| {
-                    let source = function
-                        .get_nth_param(0)
-                        .ok_or_else(|| {
-                            CodegenError::FailClosed("variant clone lacks its node".into())
-                        })?
-                        .into_pointer_value();
-                    let destination = emitter.alloc_variant_node(variant_layout)?;
-                    emitter.clone_variant_object(source, destination, glue, variant_layout)?;
+                    let [source, destination, walk] = [0, 1, 2]
+                        .map(|at| function.get_nth_param(at).unwrap().into_pointer_value());
+                    let emitter = ValueEmitter {
+                        node_walk: Some(walk),
+                        ..*emitter
+                    };
+                    let failure = fallible.then(|| emitter.glue_clone_failure()).transpose()?;
+                    emitter.clone_variant_object(
+                        source,
+                        destination,
+                        glue,
+                        variant_layout,
+                        failure,
+                    )?;
                     emitter
                         .builder
-                        .build_return(Some(&destination))
-                        .llvm_ctx("finish indirect variant clone")?;
+                        .build_return(Some(&emitter.ctx.i32_type().const_zero()))
+                        .llvm_ctx("finish variant copy")?;
                     Ok(())
                 },
-            )?;
-            return self
-                .builder
-                .build_call(clone, &[value.into()], "variant.clone.node")
-                .llvm_ctx("clone indirect variant")?
-                .try_as_basic_value()
-                .basic()
-                .ok_or_else(|| CodegenError::FailClosed("variant clone returned void".into()));
+            )
+        };
+        let walk = self.node_walk.unwrap_or_else(|| pointer.const_null());
+        if variant_layout.is_indirect {
+            // The step fills a node whose storage already exists, so a parent
+            // can hold its child before the child's own fields are copied and
+            // a value of any depth copies in constant native stack.
+            let fill = copy_glue(format!("__hew_variant_fill_{}", id.0))?;
+            let destination = self.alloc_variant_node(variant_layout)?;
+            if self.has_authored_clone() {
+                self.mark_unfilled_node(destination, variant_layout)?;
+            }
+            let status = self.walk_node(fill, value.into_pointer_value(), destination, walk)?;
+            if let Some(failure) = failure {
+                self.check_clone_status(status, failure, || {
+                    let root = self.entry_scratch(pointer.into(), "clone.unfinished.node")?;
+                    self.builder
+                        .build_store(root, destination)
+                        .llvm_ctx("address the unfinished nodes")?;
+                    self.abandon_copy(root, &glue.ty)
+                })?;
+            }
+            return Ok(destination.into());
         }
         let object_ty = llvm_type(self.ctx, &variant_layout.object.repr)?.into_struct_type();
         let source = self.entry_scratch(object_ty.into(), "variant.clone.source")?;
@@ -1377,41 +1630,23 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         self.builder
             .build_store(source, value)
             .llvm_ctx("store physical variant clone source")?;
-        if self
-            .module
-            .releases
-            .runs_user_code(DestroyAction::Variant(id))
-        {
-            self.clone_variant_object(source, destination, glue, variant_layout)?;
-        } else {
-            let pointer = self.ctx.ptr_type(AddressSpace::default());
-            let clone = self.glue_function(
-                &format!("__hew_variant_copy_{}", id.0),
-                self.ctx.void_type().fn_type(&[pointer.into(); 2], false),
-                |emitter, function| {
-                    emitter.clone_variant_object(
-                        function.get_nth_param(0).unwrap().into_pointer_value(),
-                        function.get_nth_param(1).unwrap().into_pointer_value(),
-                        glue,
-                        variant_layout,
-                    )?;
-                    emitter
-                        .builder
-                        .build_return(None)
-                        .llvm_ctx("finish variant copy")?;
-                    Ok(())
-                },
-            )?;
-            clone.add_attribute(
-                inkwell::attributes::AttributeLoc::Function,
-                self.ctx.create_enum_attribute(
-                    inkwell::attributes::Attribute::get_named_enum_kind_id("noinline"),
-                    0,
-                ),
-            );
-            self.builder
-                .build_call(clone, &[source.into(), destination.into()], "")
-                .llvm_ctx("copy variant through its shared recipe")?;
+        let clone = copy_glue(format!("__hew_variant_copy_{}", id.0))?;
+        clone.add_attribute(
+            inkwell::attributes::AttributeLoc::Function,
+            self.ctx.create_enum_attribute(
+                inkwell::attributes::Attribute::get_named_enum_kind_id("noinline"),
+                0,
+            ),
+        );
+        let status = suspend::call_value(
+            self.builder,
+            clone,
+            &[source.into(), destination.into(), walk.into()],
+            "variant.clone.status",
+        )?
+        .into_int_value();
+        if let Some(failure) = failure {
+            self.check_clone_status(status, failure, || Ok(()))?;
         }
         self.builder
             .build_load(object_ty, destination, "variant.clone.result")
@@ -1419,13 +1654,15 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
     }
 
     /// Copy the active case of `source` into the uninitialized `destination`
-    /// object; both are tag-and-payload objects of one variant layout.
+    /// object; both are tag-and-payload objects of one variant layout. A field
+    /// that refuses its copy leaves `destination` unwritten.
     fn clone_variant_object(
         &self,
         source: PointerValue<'ctx>,
         destination: PointerValue<'ctx>,
         glue: &PhysicalVariantGlue,
         variant_layout: &PhysicalVariantLayout,
+        failure: Option<CloneFailure<'ctx>>,
     ) -> CodegenResult<()> {
         let id = glue.id;
         let object_ty = llvm_type(self.ctx, &variant_layout.object.repr)?.into_struct_type();
@@ -1459,11 +1696,15 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 .build_insert_value(object_ty.const_zero(), tag_value, 0, "variant.clone.object")
                 .llvm_ctx("write cloned physical variant tag")?
                 .into_struct_value();
-            self.builder
-                .build_store(destination, object)
-                .llvm_ctx("initialize cloned physical variant")?;
+            let write_object = || {
+                self.builder
+                    .build_store(destination, object)
+                    .llvm_ctx("initialize cloned physical variant")
+            };
             let recipe = &glue.variants[index];
-            if !recipe.fields.is_empty() {
+            if recipe.fields.is_empty() {
+                write_object()?;
+            } else {
                 let payload_layout = &variant_layout.variants[index];
                 let payload_ty = llvm_type(self.ctx, &payload_layout.repr)?.into_struct_type();
                 let source_ptr = self.variant_payload_ptr(source, variant_layout)?;
@@ -1488,7 +1729,14 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     let field_layout = self.module.target.layout(&field.ty).ok_or_else(|| {
                         CodegenError::FailClosed("variant clone field has no target layout".into())
                     })?;
-                    let cloned = self.clone_loaded_value(field_value, field_layout, action)?;
+                    let field_failure = self.failure_after(
+                        destination_payload,
+                        &recipe.fields[..field_index as usize],
+                        action,
+                        failure,
+                    )?;
+                    let cloned =
+                        self.clone_with_failure(field_value, field_layout, action, field_failure)?;
                     destination_payload = self
                         .builder
                         .build_insert_value(
@@ -1500,6 +1748,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                         .llvm_ctx("insert physical variant clone field")?
                         .into_struct_value();
                 }
+                write_object()?;
                 let destination_ptr = self.variant_payload_ptr(destination, variant_layout)?;
                 self.store_value(destination_ptr, payload_layout, destination_payload.into())?;
             }
@@ -1635,7 +1884,7 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
         let complete = self
             .ctx
             .append_basic_block(self.value, "variant.destroy.complete");
-        let cases = glue
+        let mut cases = glue
             .variants
             .iter()
             .enumerate()
@@ -1647,10 +1896,21 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                 )
             })
             .collect::<Vec<_>>();
+        let unfilled = self.unfilled_case(variant_layout, tag, "variant.destroy.unfilled");
+        cases.extend(unfilled);
         self.builder
             .build_switch(tag, invalid, &cases)
             .llvm_ctx("dispatch physical variant destroy")?;
-        for (index, (_, case_block)) in cases.iter().enumerate() {
+        if let Some((_, unfilled)) = unfilled {
+            self.builder.position_at_end(unfilled);
+            if let Some(node) = node {
+                self.free_variant_node(node, variant_layout)?;
+            }
+            self.builder
+                .build_unconditional_branch(complete)
+                .llvm_ctx("finish releasing an unfilled node")?;
+        }
+        for (index, (_, case_block)) in cases.iter().take(glue.variants.len()).enumerate() {
             self.builder.position_at_end(*case_block);
             let recipe = &glue.variants[index];
             if recipe.fields.is_empty() {

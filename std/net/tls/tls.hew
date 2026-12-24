@@ -148,7 +148,7 @@ pub trait TlsHandler {
 
 // ── TlsStream methods ────────────────────────────────────────────────
 /// Methods available on a `TlsStream`.
-trait TlsStreamMethods {
+pub trait TlsStreamMethods {
     /// Write raw bytes to the TLS stream.
     ///
     /// Returns the number of bytes written, or `Err(net.NetError)` on failure.

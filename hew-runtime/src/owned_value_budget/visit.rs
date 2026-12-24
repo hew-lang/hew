@@ -1,10 +1,11 @@
 //! Concrete storage visits for canonical value descriptors. Container
 //! algorithms and allocation capacities remain with their existing owners.
 
+use super::descend::{descend, postpone, Nested};
 use core::ffi::c_void;
 use hew_cabi::managed::{
-    visit_value, HewManagedStorageVisitor, HewManagedWalkKind, DESCEND, HEAP_EXCEEDED,
-    SKIP_DESCENDANTS, UNDESCRIBED,
+    HewManagedStorageVisitor, HewManagedWalkKind, DESCEND, HEAP_EXCEEDED, SKIP_DESCENDANTS,
+    UNDESCRIBED,
 };
 use hew_cabi::value::HewValueLayout;
 
@@ -132,6 +133,10 @@ pub unsafe extern "C" fn hew_managed_visit_vector(
 ) -> i32 {
     cabi_guard!(visitor.is_null(), UNDESCRIBED);
     cabi_guard!(slot.is_null(), 0);
+    // SAFETY: the walk retains this slot.
+    if unsafe { postpone(hew_managed_visit_vector, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the descriptor supplies the live container handle.
     let pointer = unsafe { slot.cast::<*const hew_cabi::vec::HewVec>().read() };
     // SAFETY: the slot owner retains this immutable header throughout the visit.
@@ -207,20 +212,22 @@ pub(crate) unsafe fn visit_vector_range(
                 failure => return failure,
             }
         }
-        for index in start..end {
-            let status = visit_value(
-                layout,
-                value.data.add(index * value.elem_size).cast(),
-                visitor,
-            );
-            if status != 0 {
-                return status;
-            }
-        }
+        let elements = Nested::Vector {
+            vector: value,
+            next: start,
+            end,
+        };
         if let Some(edges) = cache {
-            return edges((*visitor).context, identity, true);
+            // Leaf edges are recorded as one run, so finish them here.
+            let complete = (*visitor).complete();
+            let status = descend(elements, &raw const complete);
+            return if status == 0 {
+                edges((*visitor).context, identity, true)
+            } else {
+                status
+            };
         }
-        0
+        descend(elements, visitor)
     }
 }
 
@@ -233,6 +240,10 @@ pub unsafe extern "C" fn hew_managed_visit_map(
 ) -> i32 {
     cabi_guard!(visitor.is_null(), UNDESCRIBED);
     cabi_guard!(slot.is_null(), 0);
+    // SAFETY: the walk retains this slot.
+    if unsafe { postpone(hew_managed_visit_map, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the descriptor supplies the live container handle.
     let pointer = unsafe {
         slot.cast::<*const crate::hashmap::HewLayoutHashMap>()
@@ -295,22 +306,20 @@ pub(crate) unsafe fn visit_map_range(
                 failure => return failure,
             }
         }
-        for index in start..value.cap {
-            if let Some((key_slot, value_slot)) = value.managed_slot(index) {
-                let status = visit_value(key, key_slot, visitor);
-                if status != 0 {
-                    return status;
-                }
-                let status = visit_value(&value.val_layout, value_slot, visitor);
-                if status != 0 {
-                    return status;
-                }
-            }
-        }
+        let entries = Nested::Map {
+            map: value,
+            next: start,
+        };
         if let Some(edges) = cache {
-            return edges((*visitor).context, identity, true);
+            let complete = (*visitor).complete();
+            let status = descend(entries, &raw const complete);
+            return if status == 0 {
+                edges((*visitor).context, identity, true)
+            } else {
+                status
+            };
         }
-        0
+        descend(entries, visitor)
     }
 }
 
@@ -332,6 +341,10 @@ pub unsafe extern "C" fn hew_managed_visit_shared(
     slot: *const c_void,
     visitor: *const HewManagedStorageVisitor,
 ) -> i32 {
+    // SAFETY: the walk retains this slot.
+    if unsafe { postpone(hew_managed_visit_shared, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the strong reference retains this exact cell throughout the typed walk.
     unsafe { crate::rc::visit_managed(slot.cast::<*mut u8>().read(), visitor) }
 }
@@ -343,6 +356,10 @@ pub unsafe extern "C" fn hew_managed_visit_callable(
     slot: *const c_void,
     visitor: *const HewManagedStorageVisitor,
 ) -> i32 {
+    // SAFETY: the walk retains this slot.
+    if unsafe { postpone(hew_managed_visit_callable, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the carrier retains its environment and exact masked descriptor.
     unsafe {
         let value = &*slot.cast::<hew_cabi::callable::HewCallableValue>();
@@ -369,7 +386,13 @@ pub unsafe extern "C" fn hew_managed_visit_callable(
             DESCEND => {}
             failure => return failure,
         }
-        visit_value(layout, value.environment.cast_const(), visitor)
+        descend(
+            Nested::Value {
+                layout,
+                slot: value.environment.cast_const(),
+            },
+            visitor,
+        )
     }
 }
 
@@ -380,6 +403,10 @@ pub unsafe extern "C" fn hew_managed_visit_dynamic(
     slot: *const c_void,
     visitor: *const HewManagedStorageVisitor,
 ) -> i32 {
+    // SAFETY: the walk retains this slot.
+    if unsafe { postpone(hew_managed_visit_dynamic, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: forwarded live slot and visitor.
     unsafe { visit_dynamic(slot, visitor, false) }
 }
@@ -392,6 +419,10 @@ pub unsafe extern "C" fn hew_managed_visit_shared_dynamic(
     slot: *const c_void,
     visitor: *const HewManagedStorageVisitor,
 ) -> i32 {
+    // SAFETY: the walk retains this slot.
+    if unsafe { postpone(hew_managed_visit_shared_dynamic, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: forwarded live slot and visitor.
     unsafe { visit_dynamic(slot, visitor, true) }
 }
@@ -431,7 +462,13 @@ unsafe fn visit_dynamic(
             DESCEND => {}
             failure => return failure,
         }
-        visit_value(layout, value.data.cast(), visitor)
+        descend(
+            Nested::Value {
+                layout,
+                slot: value.data.cast(),
+            },
+            visitor,
+        )
     }
 }
 
@@ -463,6 +500,7 @@ mod tests {
     fn visitor(walk: &mut Walk, kind: HewManagedWalkKind) -> HewManagedStorageVisitor {
         HewManagedStorageVisitor {
             leaf_edges: None,
+            pending: core::ptr::null_mut(),
             context: (&raw mut *walk).cast(),
             storage: collect,
             kind,

@@ -11,7 +11,7 @@ type TestResult {
     handle: i64;
 }
 
-trait TestResultMethods {
+pub trait TestResultMethods {
     /// Number of rows; -1 for an error result.
     fn rows(self) -> i32;
 

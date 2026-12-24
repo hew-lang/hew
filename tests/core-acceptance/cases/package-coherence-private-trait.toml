@@ -1,0 +1,10 @@
+[[case]]
+id = "package-coherence-private-trait"
+source = "cases/package-coherence/private-trait.hew"
+intent = "A package calls its private traits' methods on its own types and on `i64`, while another package gives the same types a same-named method through its own trait."
+suites = ["acceptance"]
+timeout_seconds = 30
+
+[case.expected]
+stdout = "12\n12\n7\nlabel\nnumber\n"
+exit = 0

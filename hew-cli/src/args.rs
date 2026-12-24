@@ -68,7 +68,7 @@ pub enum Command {
     Fix(FixArgs),
     /// Compile a .hew file to a native binary on disk (like `go build`).
     ///
-    /// Uses O0 by default; pass `--release` to use the O2 release pipeline.
+    /// Builds are optimized. `-g` builds for a debugger, without optimization.
     Build(BuildArgs),
     /// Run declared source generators, or check their committed output.
     Generate(GenerateArgs),
@@ -194,9 +194,8 @@ pub struct CompileArgs {
     /// Compilation target. Omit for native; pass `wasm32-unknown-unknown` for WASM.
     #[arg(long, value_name = "TRIPLE")]
     pub target: Option<String>,
-    /// LLVM middle-end optimization level: `0` (default, no optimization) or
-    /// `2` (the `default<O2>` release pipeline — inlining, SROA, GVN, loop opts).
-    #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "0", value_name = "LEVEL")]
+    /// Optimization level: `2` (default) or `0`, which compiles fastest.
+    #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "2", value_name = "LEVEL")]
     pub opt_level: String,
     /// Refuse a program that reaches host operations the deterministic driver
     /// cannot schedule, as `hew run --deterministic` does.
@@ -525,11 +524,18 @@ pub struct RunArgs {
     /// previous run first.
     #[arg(long)]
     pub watch: bool,
-    /// Build with debug info (no optimization, no stripping).
+    /// Build with debug info and without stripping or, by default, optimization.
     #[arg(long, short = 'g')]
     pub debug: bool,
-    /// Optimization level: `0` (default) or `2`.
-    #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "0", value_name = "LEVEL")]
+    /// Optimization level: `2` (default) or `0`, which compiles fastest. `-g`
+    /// selects `0`.
+    #[arg(
+        long = "opt-level",
+        value_parser = ["0", "2"],
+        default_value = "2",
+        default_value_if("debug", "true", "0"),
+        value_name = "LEVEL"
+    )]
     pub opt_level: String,
     /// Enable the built-in runtime profiler.
     /// On Unix sets `HEW_PPROF=auto` (per-user unix socket, auto-discovered by `hew observe`).
@@ -822,7 +828,8 @@ pub struct BuildArgs {
     /// Retain the textual LLVM IR used for object emission beside the output.
     #[arg(long = "emit-llvm")]
     pub emit_llvm: bool,
-    /// Use the O2 release pipeline. Explicit `--opt-level` takes precedence.
+    /// Build for distribution: optimized even with `-g`, with checkout paths
+    /// trimmed, under `target/release`. Explicit `--opt-level` takes precedence.
     #[arg(long, short = 'r')]
     pub release: bool,
     /// Remove checkout prefixes from diagnostics and compiled source paths.
@@ -836,8 +843,8 @@ pub struct BuildArgs {
     /// info and diagnostics. Repeatable; the longest matching FROM wins.
     #[arg(long = "remap-path-prefix", value_name = "FROM=TO", value_parser = parse_path_remap)]
     pub remap_path_prefix: Vec<PathRemap>,
-    /// Keep symbols and source locations for debugging. For an optimized
-    /// profiling build, combine `-g` with `--opt-level 2`.
+    /// Keep symbols and source locations for debugging, without optimization.
+    /// For an optimized profiling build, combine `-g` with `--opt-level 2`.
     ///
     /// Linux and FreeBSD: DWARF in the ELF binary, found by its build-id.
     /// macOS: DWARF gathered into `<out>.dSYM` beside the binary. Windows
@@ -855,15 +862,14 @@ pub struct BuildArgs {
     /// `.gnu_debuglink` and the build-id, leaving a binary without DWARF.
     #[arg(long = "split-debug", requires = "debug")]
     pub split_debug: bool,
-    /// LLVM middle-end optimization level: `0` (default, no optimization) or
-    /// `2` (the `default<O2>` release pipeline). Independent of `-g`: `-g`
-    /// remains O0 unless `--opt-level 2` is also passed (which produces
-    /// lower-fidelity DWARF — inlined frames, optimized-out locals).
+    /// Optimization level: `2` (default) or `0`, which compiles fastest. `-g`
+    /// selects `0`; with `2` as well, a debugger sees inlined frames and
+    /// optimized-out locals.
     #[arg(
         long = "opt-level",
         value_parser = ["0", "2"],
-        default_value = "0",
-        default_value_if("release", "true", "2"),
+        default_value = "2",
+        default_value_ifs([("release", "true", "2"), ("debug", "true", "0")]),
         value_name = "LEVEL"
     )]
     pub opt_level: String,
@@ -1137,8 +1143,8 @@ pub struct TestArgs {
     /// Execute on the native runtime or the sandbox VM.
     #[arg(long, value_enum, default_value = "native")]
     pub engine: TestEngine,
-    /// Optimization level of the native engine: `0` (default) or `2`.
-    #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "0", value_name = "LEVEL")]
+    /// Optimization level of the native engine: `2` (default) or `0`.
+    #[arg(long = "opt-level", value_parser = ["0", "2"], default_value = "2", value_name = "LEVEL")]
     pub opt_level: String,
     /// Per-test timeout (`500ms`, `30s`, `1m`; bare integers mean seconds).
     #[arg(long, default_value = "30", value_name = "DURATION")]

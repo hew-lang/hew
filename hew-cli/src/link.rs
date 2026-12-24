@@ -188,7 +188,7 @@ pub fn link_executable(
     debug: bool,
 ) -> Result<(), Failure> {
     link_executable_with_hew_lib(
-        object_path,
+        &[object_path.into()],
         output_path,
         target,
         extra_libs,
@@ -198,7 +198,7 @@ pub fn link_executable(
     )
 }
 
-/// Link a native object with an optional, already-resolved Hew runtime archive.
+/// Link a program's objects with an optional, already-resolved Hew runtime archive.
 ///
 /// Supplying `hew_lib` prevents in-process callers from accidentally resolving
 /// the archive relative to their host executable rather than the compiler
@@ -208,7 +208,7 @@ pub fn link_executable(
     reason = "the link plan is assembled and executed at one boundary"
 )]
 pub(crate) fn link_executable_with_hew_lib(
-    object_path: &str,
+    objects: &[std::path::PathBuf],
     output_path: &str,
     target: &TargetSpec,
     extra_libs: &[String],
@@ -219,7 +219,7 @@ pub(crate) fn link_executable_with_hew_lib(
     let dynamic = link.runtime == RuntimeLink::Dynamic;
     validate_link_options(target, link).map_err(|error| Failure::new(Kind::Usage, error))?;
     if target.is_wasm() {
-        return link_wasm(object_path, output_path, target.normalized_triple());
+        return link_wasm(objects, output_path, target.normalized_triple());
     }
 
     if !target.can_link_with_host_tools() {
@@ -332,7 +332,7 @@ pub(crate) fn link_executable_with_hew_lib(
     // libhew.a is the only provider of runtime and stdlib symbols. Any second
     // runtime-carrying archive (a staticlib bundles its transitive rlibs)
     // fails the link on duplicate `hew_*` symbols.
-    cmd.arg(object_path).arg(&hew_lib);
+    cmd.args(objects).arg(&hew_lib);
 
     cmd.arg("-o").arg(&safe_output);
 
@@ -1495,14 +1495,18 @@ pub(crate) fn link_wasm_side_module(
     .map_err(|e| Failure::new(Kind::File, format!("cannot write `{output_path}`: {e}")))
 }
 
-fn link_wasm(object_path: &str, output_path: &str, target: &str) -> Result<(), Failure> {
+fn link_wasm(
+    objects: &[std::path::PathBuf],
+    output_path: &str,
+    target: &str,
+) -> Result<(), Failure> {
     let wasm_ld = find_wasm_ld().map_err(missing_tool)?;
 
     let mut cmd = std::process::Command::new(&wasm_ld);
 
     // The program object file comes before libraries so its symbols (including
     // `main`) are visible and libraries can satisfy its undefined references.
-    cmd.arg(object_path);
+    cmd.args(objects);
 
     let exe =
         std::env::current_exe().map_err(|e| missing_tool(format!("cannot find self: {e}")))?;

@@ -54,7 +54,8 @@
 //!   jobs wait; local workers always take first.
 //! - **Payloads.** Jobs and results travel to helpers as CBOR, so both types
 //!   must be data (`Serializable`); a `#[wire]` type keeps its encoding stable
-//!   across versions. The transform never crosses the wire: every helper runs
+//!   across versions. The hub's own workers run a job that nests too deep to
+//!   send, or whose result does. The transform never crosses the wire: every helper runs
 //!   its own copy. The pool's interface check refuses a helper whose job or
 //!   result type differs from the hub's.
 //! - **Failure.** A transform fault on the hub fails `map` through its scope,
@@ -78,8 +79,7 @@ pub enum ServeError {
     NotRunning;
     /// The hub's node departed or its connection was lost.
     HubLost;
-    /// The hub offered a pool whose job or result type differs, or a job or
-    /// its result nests too deep to send.
+    /// The hub offered a pool whose job or result type differs.
     Refused;
 }
 
@@ -88,7 +88,7 @@ impl Display for ServeError {
         match self {
             .NotRunning => "no node is running",
             .HubLost => "the hub departed",
-            .Refused => "the hub offered a different job or result type, or one too deep to send",
+            .Refused => "the hub offered a different job or result type",
         }
     }
 }
@@ -142,6 +142,8 @@ actor Backlog<J: Send + Clone, R: Send> {
     let permits: semaphore.Semaphore;
     let spill_after: i64;
     var queue: Vec<i64> = [];
+    /// Jobs that only a local worker can finish. They run ahead of the queue.
+    var kept: Vec<i64> = [];
     var entries: HashMap<i64, Entry<J>> = HashMap.new();
     var next: i64 = 0;
     var closed: bool = false;
@@ -159,13 +161,14 @@ actor Backlog<J: Send + Clone, R: Send> {
     }
 
     receive fn take(lane: i64, remote: bool) -> Take<J> {
-        if queue.is_empty() || (remote && queue.len() <= spill_after) {
+        let local = !remote && !kept.is_empty();
+        if !local && (queue.is_empty() || (remote && queue.len() <= spill_after)) {
             if closed && entries.is_empty() {
                 return .Closed;
             }
             return .Idle;
         }
-        let seq = queue.remove(0);
+        let seq = if local { kept.remove(0) } else { queue.remove(0) };
         match entries.get(seq) {
             .Some(entry) => {
                 let job = entry.job.clone();
@@ -184,6 +187,19 @@ actor Backlog<J: Send + Clone, R: Send> {
         permits.release();
         let _ = out.send(result);
         finish_if_done();
+    }
+
+    /// Leave a job that `lane` holds to the local workers.
+    receive fn keep(lane: i64, seq: i64) {
+        match entries.get(seq) {
+            .Some(entry) => {
+                if entry.holder == lane {
+                    entries.insert(seq, Entry { job: entry.job, holder: -1, losses: entry.losses });
+                    kept.push(seq);
+                }
+            }
+            .None => {}
+        }
     }
 
     /// Put back every job `lane` holds, ahead of the rest of the queue.
@@ -236,11 +252,25 @@ actor Lane<J: Send + Clone + Serializable, R: Send + Serializable> {
     #[wire]
     receive fn take() -> Offer {
         match backlog.take(id, true) {
-            // A helper that cannot decode its job leaves, and the hub runs it.
-            .Ok(.Work(job)) => .Work(Ticket { seq: job.seq, payload: packed(job.value) ?? b"" }),
+            .Ok(.Work(job)) => {
+                let Job { seq, value } = job;
+                match packed(value) {
+                    .Some(payload) => .Work(Ticket { seq: seq, payload: payload }),
+                    .None => {
+                        let _ = backlog.keep(id, seq);
+                        .Idle
+                    }
+                }
+            }
             .Ok(.Idle) => .Idle,
             _ => .Closed,
         }
+    }
+
+    /// Hand back a job whose result cannot be sent.
+    #[wire]
+    receive fn decline(seq: i64) {
+        let _ = backlog.keep(id, seq);
     }
 
     /// Preparing a Closed reply does not mean it reached the helper.
@@ -294,8 +324,7 @@ enum Drained {
     Withdrawn;
     /// The hub's node or the connection to it was lost.
     Lost;
-    /// A job did not decode as this helper's job type, or its result nests too
-    /// deep to send.
+    /// A job did not decode as this helper's job type.
     Mismatch;
 }
 
@@ -342,11 +371,11 @@ fn work_remotely<J: Send + Clone + Serializable, R: Send + Serializable>(lane: L
                     .Ok(value) => value,
                     .Err(_) => return .Mismatch,
                 };
-                let result = match packed(transform(value)) {
-                    .Some(result) => result,
-                    .None => return .Mismatch,
+                let settled = match packed(transform(value)) {
+                    .Some(result) => lane.done(ticket.seq, result),
+                    .None => lane.decline(ticket.seq),
                 };
-                match lane.done(ticket.seq, result) {
+                match settled {
                     .Ok(_) => {}
                     .Err(error) => return ended(error),
                 }
@@ -657,6 +686,39 @@ fn test_lane_close_requires_receipt() {
         _ => false,
     });
     assert(lane.acknowledged().expect("after receipt"));
+    stop(lane);
+    stop(backlog);
+}
+
+#[test]
+#[real_time]
+fn test_local_workers_run_a_job_that_no_helper_can_finish() {
+    let (out, results): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(2).expect("pipe");
+    let permits = semaphore.new(2).expect("permits");
+    let backlog = spawn Backlog<i64, i64> { out: out, permits: permits, spill_after: 0 };
+    let lane = spawn Lane<i64, i64> { backlog: backlog, id: REMOTE_LANE_BASE };
+    backlog.submit(7).expect("submit");
+    let declined = match lane.take().expect("take") {
+        .Work(ticket) => ticket.seq,
+        _ => -1,
+    };
+    // Another lane does not hold the job.
+    backlog.keep(1, declined).expect("keep");
+    assert(match backlog.take(0, false).expect("take") {
+        .Idle => true,
+        _ => false,
+    });
+    lane.decline(declined).expect("decline");
+    assert(match lane.take().expect("take") {
+        .Idle => true,
+        _ => false,
+    });
+    // Losing the helper later does not count against the job.
+    assert(backlog.release(REMOTE_LANE_BASE).expect("release") == 0);
+    backlog.close().expect("close");
+    work_locally(backlog, 0, |value: i64| value * 2);
+    assert(results.recv() == .Some(14));
+    assert(results.recv().is_none());
     stop(lane);
     stop(backlog);
 }

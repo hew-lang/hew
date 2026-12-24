@@ -104,7 +104,7 @@ fn scans() -> Vec<Scan> {
 fn chains() -> Vec<Chain> {
     var all: Vec<Chain> = [];
     for seq in 0..JOBS {
-        all.push(deep(seq));
+        all.push(if seq % 10 == 0 { deep(seq) } else { Chain { seq: seq, next: [] } });
     }
     all
 }
@@ -158,8 +158,8 @@ fn hub(kx: string, scenario: string) -> i64 {
             missing = missing + 1;
         }
     }
-    // A helper that cannot take the jobs leaves, so the hub does every one.
-    let helped = if ["mismatched_helper", "mismatched_reply", "deep_job", "deep_reply"].contains(scenario) {
+    // A mismatched helper is refused, so the hub does every job itself.
+    let helped = if scenario == "mismatched_helper" || scenario == "mismatched_reply" {
         by_helper == 0
     } else {
         by_helper > 0
@@ -208,6 +208,11 @@ fn incompatible_reply(scan: Scan) -> Sketch {
     panic(f"worker with an incompatible result received job {scan.seq}")
 }
 
+fn nested_reply(scan: Scan) -> Thumb {
+    let parts = if scan.seq % 10 == 0 { [deep(scan.seq)] } else { [] };
+    Thumb { seq: scan.seq, host: host(), parts: parts }
+}
+
 fn helper(kx: string, scenario: string) -> i64 {
     start(kx, "client", "tcp://127.0.0.1:0");
     let port = wait_for_file(f"{kx}/server.ready");
@@ -226,7 +231,7 @@ fn helper(kx: string, scenario: string) -> i64 {
     } else if scenario == "deep_job" {
         work.serve("scans", |chain: Chain| Thumb { seq: chain.seq, host: host(), parts: [] }, workers: 4)
     } else if scenario == "deep_reply" {
-        work.serve("scans", |scan: Scan| Thumb { seq: scan.seq, host: host(), parts: [deep(scan.seq)] }, workers: 4)
+        work.serve("scans", |scan: Scan| nested_reply(scan), workers: 4)
     } else {
         let tally = spawn Tally;
         let hold = scenario == "killed_helper";

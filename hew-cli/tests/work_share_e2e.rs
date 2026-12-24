@@ -134,14 +134,20 @@ fn run(scenario: &str, kill_helper: bool) -> (String, String) {
     (hub_out, helper_out)
 }
 
-#[test]
-fn work_map_shares_jobs_with_a_helper_that_joins() {
-    let (hub, helper) = run("late_helper", false);
+fn assert_shared(scenario: &str) {
+    let (hub, helper) = run(scenario, false);
     assert!(
-        hub.contains("PASS work late_helper results=300 missing=0 duplicates=0 helper_shared=true"),
+        hub.contains(&format!(
+            "PASS work {scenario} results=300 missing=0 duplicates=0 helper_shared=true"
+        )),
         "{hub}"
     );
     assert!(helper.contains("SERVED ok"), "{helper}");
+}
+
+#[test]
+fn work_map_shares_jobs_with_a_helper_that_joins() {
+    assert_shared("late_helper");
 }
 
 #[test]
@@ -182,10 +188,10 @@ fn work_serve_refuses_an_incompatible_result_before_dispatch() {
 
 #[test]
 fn work_map_runs_the_jobs_that_nest_too_deep_to_send() {
-    assert_refused("deep_job");
+    assert_shared("deep_job");
 }
 
 #[test]
 fn work_map_runs_the_jobs_whose_results_nest_too_deep_to_send() {
-    assert_refused("deep_reply");
+    assert_shared("deep_reply");
 }

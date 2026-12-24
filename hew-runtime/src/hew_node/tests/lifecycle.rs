@@ -1085,6 +1085,80 @@ fn node_stop_is_bounded_by_a_peer_frozen_during_a_dial() {
     }
 }
 
+/// Stop frees the transport and manager only after a dial in flight on a
+/// caller's thread has returned.
+#[test]
+fn node_stop_waits_for_a_dial_in_flight_before_freeing_the_node_transport() {
+    use crate::hew_node::inbound::{
+        NODE_CONNECT_AFTER_DIAL_HOOK, NODE_STOP_BEFORE_CONNMGR_FREE_HOOK,
+    };
+    struct HookReset;
+    impl Drop for HookReset {
+        fn drop(&mut self) {
+            for hook in [
+                &NODE_CONNECT_AFTER_DIAL_HOOK,
+                &NODE_STOP_BEFORE_CONNMGR_FREE_HOOK,
+            ] {
+                hook.release();
+                hook.reset();
+            }
+        }
+    }
+
+    let _guard = crate::runtime_test_guard();
+    let _hooks = HookReset;
+    let dir = tempfile::tempdir().expect("dial-in-flight keydir");
+    let path = dir.path().join("node.key");
+    let identity =
+        crate::node_signer::NodeSigner::load_or_create(&path).expect("mint node identity");
+    let peer = crate::node_signer::NodeSigner::ephemeral()
+        .unwrap()
+        .public();
+    let (node, _) = start_tcp_node_pinning(134, identity, &path, &[(135, peer)]);
+    // The kernel completes the dial's connect from the backlog; nothing answers.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind silent peer");
+    let port = listener.local_addr().expect("silent peer address").port();
+
+    NODE_CONNECT_AFTER_DIAL_HOOK.arm(true);
+    NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.arm(false);
+    let node_addr = node.as_ptr() as usize;
+    let dialler = thread::spawn(move || {
+        let target = CString::new(format!("127.0.0.1:{port}")).expect("dial target");
+        // SAFETY: the node stays allocated until this thread is joined.
+        unsafe { hew_node_connect(node_addr as *mut HewNode, target.as_ptr()) }
+    });
+    assert!(
+        NODE_CONNECT_AFTER_DIAL_HOOK.wait_for_enter(Duration::from_secs(10)),
+        "the dial never reached admission"
+    );
+
+    let stopper = thread::spawn(move || {
+        // SAFETY: the node stays allocated until this thread is joined.
+        unsafe { hew_node_stop(node_addr as *mut HewNode) }
+    });
+    // SAFETY: the node allocation outlives both threads; the gate has its own lock.
+    let dials = unsafe { &(*(node_addr as *const HewNode)).dials };
+    super::inbound::wait_for("stop to close the dial gate", || !dials.is_open());
+    assert!(
+        !NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_for_enter(Duration::from_millis(200)),
+        "hew_node_stop freed the manager while a dial still used it"
+    );
+
+    NODE_CONNECT_AFTER_DIAL_HOOK.release();
+    assert_ne!(
+        dialler.join().expect("dial thread"),
+        0,
+        "a dial overtaken by stop fails"
+    );
+    assert_eq!(stopper.join().expect("stop thread"), 0);
+    assert!(
+        NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_for_enter(Duration::ZERO),
+        "stop frees the manager once the dial returns"
+    );
+    drop(listener);
+    drop(node);
+}
+
 /// Forward each dial attempt until its handshake fails or the test freezes
 /// the published pair. A frozen pair stays open until the sender is dropped.
 fn freezable_proxy(

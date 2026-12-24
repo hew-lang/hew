@@ -127,6 +127,10 @@ pub(super) static INBOUND_ASK_ERROR_REPLY_HOOK: std::sync::LazyLock<TestGate> =
 #[cfg(test)]
 pub(super) static NODE_STOP_BEFORE_CONNMGR_FREE_HOOK: std::sync::LazyLock<TestGate> =
     std::sync::LazyLock::new(TestGate::default);
+/// Parks a caller's dial after its transport connect, before admission.
+#[cfg(test)]
+pub(super) static NODE_CONNECT_AFTER_DIAL_HOOK: std::sync::LazyLock<TestGate> =
+    std::sync::LazyLock::new(TestGate::default);
 /// Fires in `node_inbound_router` AFTER the per-manager counter increment and
 /// BEFORE the spawn-gate re-check. Lets a test wedge a router exactly in the
 /// Dekker window: counter already incremented, gate not yet re-read. A

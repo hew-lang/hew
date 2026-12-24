@@ -224,6 +224,19 @@ fn decode_is_resumable(
     false
 }
 
+/// Whether an encoder can refuse a value: one holding a variant it doesn't
+/// know, or one that nests deeper than a document may.
+fn may_refuse(plans: &SemWirePlans) -> bool {
+    // A plan writes at most two containers around the plans it is made of, and
+    // without recursion each plan is entered once on any path.
+    const SHALLOWEST_LIMIT: usize = 80;
+    plans.plans.len() * 2 > SHALLOWEST_LIMIT
+        || plans.plans.values().any(|plan| {
+            matches!(&plan.kind, SemWireKind::Enum { table, .. } if table.open)
+                || contains_itself(plans, &plan.ty)
+        })
+}
+
 /// Whether a value of `ty` can hold another, and so nest without bound.
 fn contains_itself(plans: &SemWirePlans, ty: &ResolvedTy) -> bool {
     let mut seen = BTreeSet::new();
@@ -2033,10 +2046,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     "",
                 )
                 .llvm_ctx("encode borrowed codec value")?;
-            if plans.plans.values().any(|plan| {
-                matches!(&plan.kind, SemWireKind::Enum { table, .. } if table.open)
-                    || contains_itself(plans, &plan.ty)
-            }) {
+            if may_refuse(plans) {
                 let json = self
                     .ctx
                     .i8_type()

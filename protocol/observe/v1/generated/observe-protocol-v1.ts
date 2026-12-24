@@ -78,6 +78,17 @@ export interface ActorInfo {
   mbox_hwm: bigint;
   origin?: ActorOrigin | null;
   mailbox?: MailboxStats | null;
+  activity?: ActorActivity | null;
+  [key: string]: unknown;
+}
+
+export interface ActorActivity {
+  kind: string;
+  handler?: string | null;
+  wait?: string | null;
+  wakes_in_ns?: bigint | null;
+  elapsed_ns?: bigint | null;
+  waiting_for: ActorIdentity[];
   [key: string]: unknown;
 }
 
@@ -295,6 +306,19 @@ export interface CrashEntry {
   [key: string]: unknown;
 }
 
+export interface Recording {
+  uptime_ns: bigint;
+  metrics: Metrics;
+  actors: ActorInfo[];
+  supervisors: SupervisorRow[];
+  crashes: CrashEntry[];
+  traces: TraceBatch[];
+  members: ClusterMember[];
+  connections: ConnectionInfo[];
+  routing: RoutingSnapshot;
+  [key: string]: unknown;
+}
+
 function asRecord(value: unknown): Record<string, unknown> { if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new TypeError('expected object'); return value as Record<string, unknown>; }
 function asArray(value: unknown): unknown[] { if (!Array.isArray(value)) throw new TypeError('expected array'); return value; }
 function asString(value: unknown): string { if (typeof value !== 'string') throw new TypeError('expected string'); return value; }
@@ -370,7 +394,21 @@ export function decodeActorInfo(value: unknown): ActorInfo {
     mbox_hwm: asBoundedBigInt(input.mbox_hwm, -9223372036854775808n, 9223372036854775807n),
     origin: input.origin === undefined ? null : (input.origin === null ? null : decodeActorOrigin(input.origin)),
     mailbox: input.mailbox === undefined ? null : (input.mailbox === null ? null : decodeMailboxStats(input.mailbox)),
+    activity: input.activity === undefined ? null : (input.activity === null ? null : decodeActorActivity(input.activity)),
   } as ActorInfo;
+  return output;
+}
+
+export function decodeActorActivity(value: unknown): ActorActivity {
+  const input = asRecord(value);
+  const output = { ...input,
+    kind: asString(input.kind),
+    handler: input.handler === undefined ? null : (input.handler === null ? null : asString(input.handler)),
+    wait: input.wait === undefined ? null : (input.wait === null ? null : asString(input.wait)),
+    wakes_in_ns: input.wakes_in_ns === undefined ? null : (input.wakes_in_ns === null ? null : asBoundedBigInt(input.wakes_in_ns, 0n, 18446744073709551615n)),
+    elapsed_ns: input.elapsed_ns === undefined ? null : (input.elapsed_ns === null ? null : asBoundedBigInt(input.elapsed_ns, 0n, 18446744073709551615n)),
+    waiting_for: asArray(input.waiting_for).map((item) => decodeActorIdentity(item)),
+  } as ActorActivity;
   return output;
 }
 
@@ -651,6 +689,22 @@ export function decodeCrashEntry(value: unknown): CrashEntry {
     line: input.line === undefined ? null : (input.line === null ? null : asBoundedNumber(input.line, 0, 4294967295)),
     col: input.col === undefined ? null : (input.col === null ? null : asBoundedNumber(input.col, 0, 4294967295)),
   } as CrashEntry;
+  return output;
+}
+
+export function decodeRecording(value: unknown): Recording {
+  const input = asRecord(value);
+  const output = { ...input,
+    uptime_ns: asBoundedBigInt(input.uptime_ns, 0n, 18446744073709551615n),
+    metrics: decodeMetrics(input.metrics),
+    actors: asArray(input.actors).map((item) => decodeActorInfo(item)),
+    supervisors: asArray(input.supervisors).map((item) => decodeSupervisorRow(item)),
+    crashes: asArray(input.crashes).map((item) => decodeCrashEntry(item)),
+    traces: asArray(input.traces).map((item) => decodeTraceBatch(item)),
+    members: asArray(input.members).map((item) => decodeClusterMember(item)),
+    connections: asArray(input.connections).map((item) => decodeConnectionInfo(item)),
+    routing: decodeRoutingSnapshot(input.routing),
+  } as Recording;
   return output;
 }
 

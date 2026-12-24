@@ -20,8 +20,8 @@ permissions:
 
 env:
   # Pinned wasmtime release tag for the coverage job's WASI provisioning step,
-  # matching ci.yml's single pin (see ci.yml's WASMTIME_VERSION comment for
-  # why it is pinned rather than resolved as "latest").
+  # matching tools/toolchain.env. An unpinned runtime would change the tested
+  # surface without a commit.
   WASMTIME_VERSION: "v47.0.2"
   CARGO_TERM_COLOR: always
 

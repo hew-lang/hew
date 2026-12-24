@@ -1,0 +1,22 @@
+name: Setup wasmtime
+description: >
+  Install the Linux x86_64 wasmtime release pinned in tools/toolchain.env,
+  with retry and checksum verification.
+
+runs:
+  using: composite
+  steps:
+    - name: Install wasmtime
+      shell: bash
+      run: |
+        set -euo pipefail
+        # shellcheck source=/dev/null
+        . "${GITHUB_ACTION_PATH}/../../../tools/toolchain.env"
+        dir="wasmtime-${WASMTIME_VERSION}-x86_64-linux"
+        "${GITHUB_ACTION_PATH}/../../scripts/retry-download.sh" \
+          curl -fsSL -o "${RUNNER_TEMP}/${dir}.tar.xz" \
+          "https://github.com/bytecodealliance/wasmtime/releases/download/${WASMTIME_VERSION}/${dir}.tar.xz"
+        echo "${WASMTIME_SHA256_LINUX_X64}  ${RUNNER_TEMP}/${dir}.tar.xz" | sha256sum -c -
+        tar -xJf "${RUNNER_TEMP}/${dir}.tar.xz" -C "${RUNNER_TEMP}"
+        echo "${RUNNER_TEMP}/${dir}" >> "${GITHUB_PATH}"
+        "${RUNNER_TEMP}/${dir}/wasmtime" --version

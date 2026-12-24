@@ -35,9 +35,30 @@
   `collection.copied_bytes_total` and `collection.traversed_slots_total`, and
   a deterministic `N` versus `4N` end-to-end suite checks the normative
   cost-model guarantees.
+- `/api/actors` reports each actor's `activity`: the handler its turn runs,
+  what a waiting turn waits on and for which actors, how long a sleep has
+  left, and how long the turn has taken.
+- `hew observe` shows what each actor is doing: its handler, how long the
+  turn has taken, what it waits for and which actors wait behind it. Rows
+  open in place, wait cycles come first in the Waits view, and the last state
+  stays after the program ends. Four views (Actors, Waits, Events, Node)
+  replace the seven tabs.
+- `hew observe app.hew` builds a program, starts it and follows it past its
+  end, with its output, exit status and the source around each crash.
+- `HEW_OBSERVE_RECORD=<file>` makes a program write its last state, with its
+  actors as they were before the end stopped them. `hew observe <file>.json`
+  opens it.
 
 ### Fixed
 
+- `/api/actors` gives the state of an actor that waits inside a handler as
+  `suspended`; it said `running` for a sleep or a call in progress.
+- `--trim-paths` and `hew pkg native build` no longer leave local
+  directories in a `[native]` Rust crate's library. A `CARGO_TARGET_DIR`
+  outside the package, or named through a link or Windows short name, was
+  recorded in objects with debug info on Windows and by generated sources
+  everywhere. Registry sources kept the Cargo home, and an enclosing
+  workspace or an outside path dependency kept its checkout.
 - A decode error for a repeated map key or set element names that key or
   element. When a type's own `Eq` made two distinct keys equal, it could
   name the last value nested inside the entry instead.

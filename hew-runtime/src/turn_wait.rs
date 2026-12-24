@@ -41,6 +41,17 @@ pub(crate) enum Wait {
 }
 
 impl Wait {
+    /// Its name in the Observe protocol.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Sleep { .. } => "sleep",
+            Self::Reply => "reply",
+            Self::Stream => "stream",
+            Self::Io => "io",
+            Self::Task => "task",
+        }
+    }
+
     pub(crate) fn text(self) -> String {
         match self {
             Self::Sleep { left } => format!(

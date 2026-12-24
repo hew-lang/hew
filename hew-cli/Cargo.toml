@@ -69,6 +69,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
+hew-observe-protocol = { path = "../hew-observe-protocol" }
 memchr = "2"
 url = "2"
 ipnet = "2"
@@ -82,9 +83,29 @@ finl_unicode = { version = "=1.5.0", default-features = false, features = [
 hew-compile = { path = "../hew-compile" }
 hew-hir = { path = "../hew-hir" }
 hew-mir = { path = "../hew-mir" }
-hew-types = { path = "../hew-types" }
+hew-types = { path = "../hew-types", features = ["sandbox-schema"] }
 hew-codegen-rs = { path = "../hew-codegen-rs" }
 cc = "1"
+# The build script does not use these. They enable the features that the CLI's
+# own dependencies enable, so that Cargo compiles the compiler crates once for
+# both. hew-testutil's `shared_build_units` test names a feature missing here.
+digest = { version = "0.11", features = ["mac", "zeroize"] }
+hashbrown = { version = "0.17", features = ["serde"] }
+hew-codec = { path = "../hew-codec", features = [
+  "markdown",
+  "sandbox-schema",
+  "xml",
+] }
+idna = "1"
+indexmap = { version = "2", features = ["serde"] }
+libc = { version = "0.2", features = ["extra_traits"] }
+stable_deref_trait = { version = "1", default-features = false, features = [
+  "alloc",
+  "std",
+] }
+stacker = "0.1"
+ts-rs = { version = "12", features = ["serde-json-impl"] }
+zeroize = { version = "1", features = ["derive"] }
 
 [lints]
 workspace = true

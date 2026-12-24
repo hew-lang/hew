@@ -163,14 +163,19 @@ pub(crate) fn current_shard() -> usize {
 
 /// Configure the hot observe tier from `HEW_OBSERVE`.
 ///
-/// Accepted true values are `1`, `true`, `yes`, `on`, and `hot`. Empty/unset
-/// leaves the tier disabled. A program reads it as its image registers,
+/// Accepted true values are `1`, `true`, `yes`, `on`, and `hot`. Unset, the tier
+/// follows whether `HEW_PPROF` or `HEW_OBSERVE_RECORD` asks for observation. A program reads it as its image registers,
 /// before any Hew code runs, whether or not it starts a scheduler; an
 /// embedder reads it as it creates its runtime.
 pub(crate) fn configure_from_env() {
     let enabled = match std::env::var("HEW_OBSERVE") {
         Ok(value) => matches!(value.as_str(), "1" | "true" | "yes" | "on" | "hot"),
-        Err(_) => cfg!(not(target_arch = "wasm32")) && std::env::var_os("HEW_PPROF").is_some(),
+        Err(_) => {
+            cfg!(not(target_arch = "wasm32"))
+                && ["HEW_PPROF", "HEW_OBSERVE_RECORD"]
+                    .into_iter()
+                    .any(|name| std::env::var_os(name).is_some())
+        }
     };
     set_hot_tier_enabled(enabled);
     #[cfg(not(target_arch = "wasm32"))]

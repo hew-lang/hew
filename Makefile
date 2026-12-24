@@ -411,14 +411,17 @@ endif
 NEXTEST_WORKSPACE_FILTER ?=
 NEXTEST_WORKSPACE_EXCLUDE ?=
 NEXTEST_WORKSPACE_SELECTION_ARGS := --workspace --exclude hew-cabi $(foreach package,$(NEXTEST_WORKSPACE_EXCLUDE),--exclude $(package)) --profile ci
-# Reuse the test executables after CI installs the shared compiler and SDK.
+# CI builds the test executables once, in an archive that each shard unpacks
+# over the repository root before it installs the shared compiler and SDK.
 # Cargo selection flags apply only when building the binaries.
-NEXTEST_BINARIES = $(CARGO_TARGET_ROOT)/nextest-binaries.json
+NEXTEST_ARCHIVE ?= $(CARGO_TARGET_ROOT)/nextest.tar.zst
+NEXTEST_BINARIES = target/nextest/binaries-metadata.json
 ifdef NEXTEST_USE_BINARIES
 NEXTEST_WORKSPACE_SELECTION_ARGS = --profile ci --binaries-metadata "$(NEXTEST_BINARIES)"
 endif
 NEXTEST_WORKSPACE_ARGS := $(NEXTEST_WORKSPACE_SELECTION_ARGS) --no-fail-fast
 NEXTEST_FULL_INVENTORY = $(CARGO_TARGET_ROOT)/nextest-full-inventory.json
+NEXTEST_PLAN_INVENTORY = $(CARGO_TARGET_ROOT)/nextest-plan-inventory.json
 NEXTEST_SELECTED_INVENTORY = $(CARGO_TARGET_ROOT)/nextest-selected-inventory.json
 NEXTEST_RATCHET_INVENTORY_ARGS =
 NEXTEST_PREPARE_FULL_INVENTORY := :
@@ -1033,20 +1036,20 @@ PLAYGROUND_CHECK_TESTS := \
 # The local browser package supplies the same codec bridge used by the VM.
 SANDBOX_PARITY_SKIP_PLAYGROUND ?= 0
 SANDBOX_PARITY_ARGS ?= $(if $(filter 1,$(SANDBOX_PARITY_SKIP_PLAYGROUND)),$(addprefix --test ,$(filter-out $(PLAYGROUND_CHECK_TESTS),$(basename $(notdir $(wildcard hew-wasm/tests/*.rs))))),)
-SANDBOX_PARITY_RUNNER ?= cargo test -p hew-wasm
+SANDBOX_PARITY_FILTER ?=
+SANDBOX_PARITY_RUNNER ?= cargo test -p hew-wasm $(HOST_BUILD_ARGS)
 sandbox-parity: hew-native sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Test: native `hew run` against sandbox VM parity harness
 	npm --prefix hew-sandbox-vm run build
-	$(TEST_RUN_ENV) $(SANDBOX_PARITY_RUNNER) $(SANDBOX_PARITY_ARGS)
+	$(TEST_RUN_ENV) $(SANDBOX_PARITY_RUNNER) $(SANDBOX_PARITY_ARGS) $(SANDBOX_PARITY_FILTER)
 ifeq ($(strip $(SANDBOX_PARITY_SKIP_PLAYGROUND)),1)
 	$(TEST_RUN_ENV) $(SANDBOX_PARITY_RUNNER) --doc
 endif
 
 # Browser analysis and source-to-VM execution need Node and the built VM, but
 # not LLVM. Native comparisons run with the complete package in sandbox-parity.
-playground-check: playground-manifest-check sandbox-vm-deps ## Build: test and build the playground package
+playground-check: playground-manifest-check sandbox-vm-deps $(if $(strip $(HEW_WASM_MODULE)),,wasm) ## Build: test and build the playground package
 	npm --prefix hew-sandbox-vm run build
-	$(MAKE) wasm
-	$(TEST_RUN_ENV) cargo test -p hew-wasm --lib $(addprefix --test ,$(PLAYGROUND_CHECK_TESTS))
+	$(TEST_RUN_ENV) cargo test -p hew-wasm $(HOST_BUILD_ARGS) --lib $(addprefix --test ,$(PLAYGROUND_CHECK_TESTS))
 	node --test hew-wasm/tests/project_wasm.mjs
 
 # Run the curated examples through the actual WASI runner. Fail if the
@@ -1413,16 +1416,38 @@ assemble-release: require-host-cargo-target release-host libhew-cross-release-li
 
 # ── Tests ───────────────────────────────────────────────────────────────────
 
-.PHONY: nextest-binaries test-weighted
-nextest-binaries:
+.PHONY: nextest-archive nextest-plan-inventory test-weighted
+nextest-archive:
 	@mkdir -p "$(CARGO_TARGET_ROOT)"
-	$(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --list-type binaries-only --message-format json > "$(NEXTEST_BINARIES)"
+	$(TEST_RUN_ENV) cargo nextest archive $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset 'not package(hew-wasm)' --archive-file "$(NEXTEST_ARCHIVE)"
 
-test-weighted:
+# The tests a change needs, as a nextest filterset. The test-plan program in
+# hew-testutil chooses it; the default is every test.
+NEXTEST_PLAN ?= all()
+nextest-plan-inventory:
+	@$(TEST_RUN_ENV) cargo nextest list --profile ci --binaries-metadata "$(NEXTEST_BINARIES)" --filterset '$(NEXTEST_PLAN)' --message-format json > "$(NEXTEST_PLAN_INVENTORY)"
+
+test-weighted: nextest-plan-inventory
+	@filter="$$($(PYTHON) scripts/ci-shards.py nextest "$(NEXTEST_SHARD)" "$(NEXTEST_PLAN_INVENTORY)" --shards "$(NEXTEST_SHARDS)")" && \
+		$(MAKE) -o test-artifacts test NEXTEST_USE_BINARIES=1 NEXTEST_WORKSPACE_FILTER="($(NEXTEST_PLAN)) & ($$filter)"
+
+# Compares the working tree, untracked files included, with the point where
+# the branch left AFFECTED_BASE.
+AFFECTED_BASE ?= origin/main
+AFFECTED_PLAN = $(CARGO_TARGET_ROOT)/test-plan
+.PHONY: test-affected
+test-affected: ## Test: run the workspace tests this branch's changes can affect
+	@mkdir -p "$(CARGO_TARGET_ROOT)"
 	@set -e; \
-		$(TEST_RUN_ENV) cargo nextest list --profile ci --binaries-metadata "$(NEXTEST_BINARIES)" --message-format json > "$(NEXTEST_FULL_INVENTORY)"; \
-		filter="$$($(PYTHON) scripts/ci-shards.py nextest "$(NEXTEST_SHARD)" "$(NEXTEST_FULL_INVENTORY)" --shards "$(NEXTEST_SHARDS)")"; \
-		$(MAKE) -o test-artifacts test NEXTEST_USE_BINARIES=1 NEXTEST_WORKSPACE_FILTER="$$filter"
+		base="$$(git merge-base "$(AFFECTED_BASE)" HEAD)"; \
+		{ git diff --no-renames --name-only "$$base"; git ls-files --others --exclude-standard; } | \
+			cargo run --quiet -p hew-testutil --bin test-plan -- paths > "$(AFFECTED_PLAN)"; \
+		filter="$$(sed -n 's/^nextest=//p' "$(AFFECTED_PLAN)")"; \
+		if [ -n "$$filter" ]; then $(MAKE) test NEXTEST_WORKSPACE_FILTER="$$filter"; \
+		else echo "No workspace test covers these changes."; fi; \
+		for lane in acceptance:core-acceptance suites:test-hew-ratchet corpus:hew-check-all docs:test-doc-examples; do \
+			if grep -qx "$${lane%%:*}=true" "$(AFFECTED_PLAN)"; then echo "CI will also run: make $${lane#*:}"; fi; \
+		done
 
 # Build the combined runtime+stdlib static lib, the native runtime staticlib,
 # and the WASM runtime before running the full workspace test suite.  Several
@@ -1811,8 +1836,10 @@ tsan: ## Test: the nightly Rust runtime TSan command
 # MIRIFLAGS:
 #   -Zmiri-disable-isolation       — timer/clock/random reads need host time/entropy.
 #
-# The filters select module test names.
+# The filters select module test names. MIRI_JOBS is the number of interpreter
+# processes, of about 1.5 GB each.
 MIRI_TOOLCHAIN ?= nightly
+MIRI_JOBS ?= $(shell echo $$(( ($$(getconf _NPROCESSORS_ONLN) + 1) / 2 )))
 MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vecdeque:: vec:: cont:: mailbox:: reply_channel:: await_cancel:: read_slot:: string:: hashmap:: blocking_pool:: link:: hashset:: iter:: random:: layout_intrinsics:: timer_wheel::entry::index:: \
 	profiler::actor_registry::tests:: profiler::allocator::tests::zeroed_growth_shrink_and_same_size_reallocation_keep_accounting_balanced \
 	actor_native::wait_graph::tests:: runtime::tests::test_runtime_waits_for_scheduler_readers_before_drop \
@@ -1823,11 +1850,7 @@ MIRI_ALLOWLIST := send_ptr:: rc:: arc:: bytes:: vecdeque:: vec:: cont:: mailbox:
 miri: ## Test: the curated Rust runtime Miri allowlist
 	CARGO_TARGET_DIR=$(RUNTIME_MIRI_TARGET_DIR) \
 	MIRIFLAGS="-Zmiri-disable-isolation" \
-	cargo +$(MIRI_TOOLCHAIN) miri test \
-		-p hew-runtime \
-		--no-default-features \
-		--lib \
-		-- $(MIRI_ALLOWLIST)
+	scripts/miri-tests.sh $(MIRI_TOOLCHAIN) $(MIRI_JOBS) $(MIRI_ALLOWLIST)
 
 # ── Lint ────────────────────────────────────────────────────────────────────
 

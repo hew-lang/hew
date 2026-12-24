@@ -1398,6 +1398,14 @@ MUTATIONS = [
         "core_timer_index_radix_four_keys_nested_drop",
     ),
     (
+        "timer_index_leak",
+        "timer",
+        "timer_index.rs",
+        "        pending.drain();\n        drop(leaf);",
+        "        // Deliberately leave the detached branches allocated.\n        drop(leaf);",
+        "core_timer_index_radix_three_keys_branching",
+    ),
+    (
         "wheel_generation",
         "timer",
         "timer_wheel.rs",
@@ -2160,10 +2168,17 @@ def check(proof, name, feature, harness):
             name == "timer_index_duplicate_accepted"
             and "Failed Checks: dereference failure: pointer NULL" in result.stdout
         )
+        # `run.command` turns on the solver's leak check where a harness owns
+        # everything it allocates, so a leak there is always the defect's.
+        leaked = (
+            "--memory-leak-check" in args
+            and "Failed Checks: dynamically allocated memory never freed"
+            in result.stdout
+        )
         return (
             result.returncode == 1
             and "VERIFICATION:- FAILED" in result.stdout
-            and (named or freed or aborted or returned)
+            and (named or freed or leaked or aborted or returned)
         )
 
     return args, detected

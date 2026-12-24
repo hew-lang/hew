@@ -656,6 +656,57 @@
               { "$ref": "#/components/schemas/MailboxStats" },
               { "type": "null" }
             ]
+          },
+          "activity": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ActorActivity" },
+              { "type": "null" }
+            ],
+            "description": "What the actor's turn is doing now. Null between turns, and from producers that do not report it."
+          }
+        }
+      },
+      "ActorActivity": {
+        "type": "object",
+        "x-hew-model": true,
+        "additionalProperties": true,
+        "required": ["kind", "waiting_for"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "x-known-values": ["running", "runnable", "waiting", "stopping"]
+          },
+          "handler": {
+            "type": ["string", "null"],
+            "description": "The handler the turn runs, as Type.handler. Null when its message has no registered handler."
+          },
+          "wait": {
+            "type": ["string", "null"],
+            "x-known-values": ["reply", "stream", "io", "task", "sleep"],
+            "description": "What a waiting turn waits on. Null when the turn is not waiting or its wait has no name."
+          },
+          "wakes_in_ns": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/UInt64Decimal" },
+              { "type": "null" }
+            ],
+            "x-unit": "ns",
+            "x-clock": "duration",
+            "description": "The time a sleep has left."
+          },
+          "elapsed_ns": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/UInt64Decimal" },
+              { "type": "null" }
+            ],
+            "x-unit": "ns",
+            "x-clock": "duration",
+            "description": "The time since the turn began its message, waits included. Null when the producer does not time turns."
+          },
+          "waiting_for": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ActorIdentity" },
+            "description": "The live actors whose reply, end or mailbox room the turn and its tasks wait for."
           }
         }
       },
@@ -1493,6 +1544,56 @@
             ],
             "description": "One-based source column; zero if unknown."
           }
+        }
+      },
+      "Recording": {
+        "type": "object",
+        "x-hew-model": true,
+        "additionalProperties": true,
+        "description": "The state of a program as it ended, in the file that HEW_OBSERVE_RECORD names. Actors and supervisors are read before anything is stopped or cancelled; the rest is read last.",
+        "required": [
+          "uptime_ns",
+          "metrics",
+          "actors",
+          "supervisors",
+          "crashes",
+          "traces",
+          "members",
+          "connections",
+          "routing"
+        ],
+        "properties": {
+          "uptime_ns": {
+            "description": "Time from the start of the actor runtime to this recording.",
+            "$ref": "#/components/schemas/UInt64Decimal"
+          },
+          "metrics": { "$ref": "#/components/schemas/Metrics" },
+          "actors": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ActorInfo" }
+          },
+          "supervisors": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/SupervisorRow" }
+          },
+          "crashes": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/CrashEntry" }
+          },
+          "traces": {
+            "type": "array",
+            "description": "Consecutive batches of the latest retained events, oldest first.",
+            "items": { "$ref": "#/components/schemas/TraceBatch" }
+          },
+          "members": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ClusterMember" }
+          },
+          "connections": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ConnectionInfo" }
+          },
+          "routing": { "$ref": "#/components/schemas/RoutingSnapshot" }
         }
       },
       "MetricsEnvelope": { "$ref": "#/components/schemas/EnvelopeMetrics" },

@@ -753,6 +753,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 let t0 = (crate::observe::observe_hot_tier_enabled()
                     || crate::profiler::consumer_configured())
                 .then(std::time::Instant::now);
+                let began_ns = t0.map_or(0, |_| crate::clock::runtime_now_ns());
                 // SAFETY: `msg` is exclusively owned by this worker.
                 let msg_ref = unsafe { &*msg };
                 #[cfg(not(target_arch = "wasm32"))]
@@ -792,6 +793,7 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 // timer, since the node itself is embedded in the envelope.
                 let timer = unsafe { (*msg_ref.envelope).timer.take() };
                 let _delivery = DeliveryGuard(a);
+                a.turn().set_began_ns(began_ns);
                 a.turn().set_dispatch(match timer.as_deref() {
                     Some(crate::timer_actor::TimerDelivery::Periodic(_)) => DispatchKind::Periodic,
                     _ => DispatchKind::Ordinary,

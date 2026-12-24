@@ -1,0 +1,124 @@
+//! `HEW_OBSERVE_RECORD` leaves the state a program ended in: its actors as they
+//! were before the end stopped or cancelled them, and every crash.
+
+mod support;
+
+use std::process::Command;
+
+use hew_observe_protocol::{decode_envelope, ActorInfo, Recording};
+use support::{describe_output, hew_command, require_codegen, tempdir};
+
+/// Build `source`, run it to its end and read its recording.
+fn record(source: &str) -> (Option<i32>, Recording) {
+    require_codegen();
+    let dir = tempdir();
+    let input = dir.path().join("recorded.hew");
+    std::fs::write(&input, source).unwrap();
+    let binary = hew_testutil::compiled_binary_path(dir.path(), "recorded");
+    let built = hew_command()
+        .arg("build")
+        .arg(&input)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .expect("invoke hew build");
+    assert!(built.status.success(), "{}", describe_output(&built));
+    let recording = dir.path().join("recording.json");
+    let ended = Command::new(&binary)
+        .env("HEW_OBSERVE_RECORD", &recording)
+        .env_remove("HEW_PPROF")
+        .env_remove("HEW_OBSERVE")
+        .current_dir(dir.path())
+        .output()
+        .expect("run the program");
+    let bytes = std::fs::read(&recording)
+        .unwrap_or_else(|error| panic!("no recording: {error}\n{}", describe_output(&ended)));
+    let recording = decode_envelope(&bytes).expect("a v1 recording");
+    (ended.status.code(), recording)
+}
+
+fn actor<'a>(recording: &'a Recording, name: &str) -> &'a ActorInfo {
+    recording
+        .actors
+        .iter()
+        .find(|actor| actor.actor_type == name)
+        .unwrap_or_else(|| panic!("no {name} in {:?}", recording.actors))
+}
+
+#[test]
+fn a_finished_program_leaves_its_actors_crashes_and_messages() {
+    let (code, recording) = record(
+        r"
+actor Counter {
+    receive fn add(n: i64) -> i64 { n + 1 }
+}
+
+actor Parser {
+    receive fn parse(items: Vec<i64>, at: i64) -> i64 { items[at] }
+}
+
+fn main() {
+    let counter = spawn Counter;
+    let _ = counter.add(1);
+    let parser = spawn Parser;
+    let _ = parser.parse([1, 2, 3], 3);
+}
+",
+    );
+    assert_eq!(code, Some(1));
+    assert_eq!(actor(&recording, "Counter").msgs, 1);
+    let [crash] = recording.crashes.as_slice() else {
+        panic!("one crash in {:?}", recording.crashes);
+    };
+    assert_eq!(crash.trap_kind, "IndexOutOfBounds");
+    assert_eq!(crash.line, Some(7));
+    let handlers: Vec<&str> = recording
+        .traces
+        .iter()
+        .flat_map(|batch| &batch.events)
+        .filter(|event| event.event_type == "send")
+        .filter_map(|event| event.handler_name.as_deref())
+        .collect();
+    assert!(
+        ["Counter.add", "Parser.parse"]
+            .iter()
+            .all(|sent| handlers.contains(sent)),
+        "{handlers:?}"
+    );
+    assert!(recording.uptime_ns > 0);
+}
+
+#[test]
+fn a_cut_program_leaves_the_waits_that_the_cut_cancelled() {
+    let (code, recording) = record(
+        r"
+actor Db {
+    receive fn query() -> i64 {
+        sleep(1h);
+        1
+    }
+}
+
+actor Api {
+    let db: Db;
+    receive fn get() {
+        let _ = db.query();
+    }
+}
+
+fn main() {
+    let api = spawn Api { db: spawn Db };
+    let _ = mailbox(api).get();
+    sleep(100ms);
+    shutdown(within: 1ms);
+}
+",
+    );
+    assert_ne!(code, Some(0));
+    let db = actor(&recording, "Db");
+    let api = actor(&recording, "Api");
+    let activity = |info: &ActorInfo| info.activity.clone().expect("a turn");
+    assert_eq!(activity(db).wait.as_deref(), Some("sleep"));
+    assert_eq!(activity(api).wait.as_deref(), Some("reply"));
+    assert_eq!(activity(api).waiting_for[0].actor_id, db.id);
+}

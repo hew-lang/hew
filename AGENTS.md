@@ -92,9 +92,15 @@ make test-runtime-unit                      # runtime without QUIC/TLS (fast)
 make core-acceptance                        # native acceptance cases, O0 and O2
 make test-hew-ratchet                       # tests/hew/ through `hew test`
 make lint                                   # rustfmt, Clippy, source contracts, hew fmt
+make test-affected                          # the workspace tests this branch can affect
 make test                                   # whole workspace, ratcheted
 make preflight                              # the local equivalent of Linux CI
 ```
+
+Before a pull request, run the focused tests, `make lint` and
+`make test-affected`. Leave the whole suite to CI, which runs it on main;
+run `make test` or `make preflight` for changes that reach across crates in
+ways the plan cannot see.
 
 `make test` and the other ratcheted suites compare against
 `tests/expected-failures.tsv`, one ledger for nextest, core-acceptance,
@@ -149,9 +155,18 @@ checks; PRs are squash-merged.
 
 `ci.yml` gates every pull request. The required checks are `Clippy & format`
 and `Build & test (Linux)`, the aggregate of the Linux build, nextest,
-acceptance, documentation-example, corpus and sandbox-parity jobs. Nightly
-workflows (sanitizers, coverage, FreeBSD, macOS and Windows tests and
-Clippy, formal verification) run on main only; `dev-image.yml` rebuilds
+acceptance, documentation-example, corpus and sandbox-parity jobs.
+
+A pull request runs only the jobs and tests its changes can affect. The
+rules are in `hew-testutil/src/test_plan.rs`, `make test-affected` shares
+them, and a path without a rule runs everything. Main, the merge queue,
+`release/` branches and pull requests labelled `full-ci` always run
+everything. Whoever merges a pull request watches main's run and fixes or
+reverts a failure there first. A new crate or top-level directory needs a
+rule.
+
+Nightly workflows (sanitizers, coverage, FreeBSD, macOS and Windows tests
+and Clippy, formal verification) run on main only; `dev-image.yml` rebuilds
 the dev image when a pin changes.
 
 ## Releases

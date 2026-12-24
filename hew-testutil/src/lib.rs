@@ -1,5 +1,7 @@
 //! Shared integration-test helpers.
 
+pub mod test_plan;
+
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};

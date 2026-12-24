@@ -141,37 +141,25 @@ if [[ "$mode" == "screenshot" ]]; then
     # These markers are lightweight guards against the harness drifting from
     # hew-observe's actual tab order again.
     screenshot_files=(
-        "01-overview.txt"
-        "02-actors.txt"
-        "03-supervisors.txt"
-        "04-crashes.txt"
-        "05-cluster.txt"
-        "06-messages.txt"
-        "07-timeline.txt"
+        "01-actors.txt"
+        "02-waits.txt"
+        "03-events.txt"
+        "04-node.txt"
     )
     screenshot_labels=(
-        "Overview"
         "Actors"
-        "Supervisors"
-        "Crashes"
-        "Cluster"
-        "Messages"
-        "Timeline"
+        "Waits"
+        "Events"
+        "Node"
     )
     screenshot_markers=(
-        "System Overview"
-        "Actor List"
-        "Supervision Tree"
-        "Crash Log"
-        "Cluster Topology"
-        "[f] filter actor"
-        "[+/-] zoom"
+        "WAITS FOR"
+        "WAITED FOR"
+        "EVENT"
+        "live_bytes"
     )
     screenshot_delays=(
         "3"
-        "1.5"
-        "1"
-        "1"
         "1"
         "1.5"
         "1"
@@ -199,12 +187,12 @@ if [[ "$mode" == "screenshot" ]]; then
     # Help overlay
     tmux send-keys -t "$SESSION" '?'
     sleep 0.5
-    capture_screenshot "08-help.txt" "Help" "Key Bindings"
+    capture_screenshot "05-help.txt" "Help" "freeze"
 
     tmux send-keys -t "$SESSION" q
     echo ""
     echo "Screenshots saved to: $SCREENSHOT_DIR/"
-    echo "View with: cat $SCREENSHOT_DIR/01-overview.txt"
+    echo "View with: cat $SCREENSHOT_DIR/01-actors.txt"
 else
     # Interactive: attach to tmux with split panes
     tmux kill-session -t "$SESSION" 2>/dev/null || true
@@ -217,7 +205,7 @@ else
     echo ""
     echo "▸ tmux session '$SESSION' ready.  Profiler: $OBSERVE_ADDR"
     echo "  Attach with: tmux attach -t $SESSION"
-    echo "  Keys: Tab=switch tabs, ↑↓=scroll, s=sort, /=filter, ?=help, q=quit"
+    echo "  Keys: Tab=switch views, ↑↓=scroll, s=sort, /=filter, ?=help, q=quit"
     echo ""
 
     tmux attach -t "$SESSION"

@@ -58,7 +58,7 @@ static PAYLOAD_LAYOUT: HewValueLayout = HewValueLayout {
 #[derive(Debug)]
 pub struct HewNativeReply {
     payload: ReplyPayload,
-    inline_value: [u8; 16],
+    inline_value: [u8; super::super::slot::INLINE_BYTES],
     is_inline: bool,
     owner: Option<ValueOwner>,
     channel: *mut HewReplyChannel,
@@ -99,19 +99,15 @@ impl HewNativeReply {
         unsafe {
             let size = (*self.payload.layout).size;
             if self.is_inline {
-                ptr::copy_nonoverlapping(
-                    self.inline_value.as_ptr(),
-                    (*channel).inline_value.as_mut_ptr(),
-                    size,
-                );
-                (*channel).value = ptr::null_mut();
-                (*channel).value_is_inline = true;
+                (*channel)
+                    .reply
+                    .deposit_inline(self.inline_value.as_ptr(), size);
             } else {
-                (*channel).value = ptr::replace(&raw mut self.payload.value, ptr::null_mut());
+                let value = ptr::replace(&raw mut self.payload.value, ptr::null_mut());
+                (*channel).reply.deposit(value, size);
                 native.payload_owned = true;
                 (*channel).payload_owned.store(true, Ordering::Release);
             }
-            (*channel).value_size = size;
             // A caller can observe readiness without waiting for the wake.
             // End the reported turn first, while retaining worker ownership
             // until the adapter and its activation finish.
@@ -120,7 +116,7 @@ impl HewNativeReply {
                     .turn()
                     .set_dispatch(crate::actor_native::wait_graph::DispatchKind::Replied);
             }
-            (*channel).ready.store(true, Ordering::Release);
+            (*channel).reply.publish();
         }
         self.taken = true;
     }
@@ -173,11 +169,11 @@ pub unsafe extern "C" fn hew_actor_reply_start_native(
         let size = (*layout).size;
         let can_inline = owner.is_none()
             && size > 0
-            && size <= 16
+            && size <= super::super::slot::INLINE_BYTES
             && (*layout).ownership_kind == HewTypeOwnershipKind::Plain
             && (*layout).drop_fn.is_none()
             && (*layout).release_start.is_none();
-        let mut inline_value = [0u8; 16];
+        let mut inline_value = [0u8; super::super::slot::INLINE_BYTES];
         let copied = if size == 0 || can_inline {
             if can_inline {
                 ptr::copy_nonoverlapping(value.cast::<u8>(), inline_value.as_mut_ptr(), size);
@@ -346,7 +342,7 @@ pub unsafe extern "C-unwind" fn hew_actor_reply_poll_native(
                     let mut owner = (*channel).native.lock();
                     if !(*channel).cancelled.load(Ordering::Acquire) {
                         super::super::hew_reply_channel_mark_allocation_failed(channel);
-                        (*channel).ready.store(true, Ordering::Release);
+                        (*channel).reply.publish();
                     }
                     operation.taken = true;
                     owner.waker.take()

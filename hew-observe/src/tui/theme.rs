@@ -6,7 +6,8 @@
 
 use ratatui::style::{Color, Modifier, Style};
 
-use crate::events::{trace_event_meta, TraceEventTone};
+use crate::engine::events::TraceEventTone;
+use crate::engine::system::Phase;
 
 // ---------------------------------------------------------------------------
 // Named colour constants
@@ -42,32 +43,14 @@ pub const TEXT_MUTED: Color = Color::Gray;
 /// Dim text (empty-state messages, disabled elements).
 pub const TEXT_DIM: Color = Color::DarkGray;
 
-/// Memory-related metric values.
-pub const METRIC_MEMORY: Color = Color::Magenta;
-
 /// Table / section header background.
 pub const HEADER_BG: Color = Color::Black;
-
-/// Table / section header foreground.
-pub const HEADER_FG: Color = Color::Yellow;
 
 /// Selected-row background.
 pub const SELECTED_BG: Color = Color::DarkGray;
 
 /// Keyboard shortcut foreground.
 pub const KEY_FG: Color = Color::Cyan;
-
-/// Status bar background.
-pub const STATUS_BAR_BG: Color = Color::DarkGray;
-
-/// Status bar foreground.
-pub const STATUS_BAR_FG: Color = Color::White;
-
-/// Bar chart value text background.
-pub const BAR_VALUE_BG: Color = Color::Cyan;
-
-/// Bar chart value text foreground.
-pub const BAR_VALUE_FG: Color = Color::White;
 
 /// Connection status: connected.
 pub const CONN_CONNECTED: Color = Color::Green;
@@ -79,20 +62,8 @@ pub const CONN_DISCONNECTED: Color = Color::Red;
 pub const CONN_CONNECTING: Color = Color::Yellow;
 
 // ---------------------------------------------------------------------------
-// Lane colours for swimlane / timeline views
-// ---------------------------------------------------------------------------
-
-/// Rotating palette for per-node swimlane colouring.
-pub const LANE_COLOURS: [Color; 4] = [Color::Cyan, Color::Green, Color::Yellow, Color::Magenta];
-
-// ---------------------------------------------------------------------------
 // Reusable style functions
 // ---------------------------------------------------------------------------
-
-/// Style for table/section headers: bold, yellow foreground.
-pub fn header_style() -> Style {
-    Style::default().fg(HEADER_FG).add_modifier(Modifier::BOLD)
-}
 
 /// Style for the currently selected row.
 pub fn selected_style() -> Style {
@@ -116,16 +87,16 @@ pub fn dim_style() -> Style {
     Style::default().fg(TEXT_DIM)
 }
 
-/// Map an actor state string to its display colour.
-pub fn actor_state_colour(state: &str) -> Color {
-    match state {
-        "idle" => STATE_IDLE,
-        "runnable" => STATE_WARNING,
-        "running" => STATE_HEALTHY,
-        "stopping" => STATE_STOPPING,
-        "crashed" => STATE_ERROR,
-        "stopped" => STATE_STOPPED,
-        _ => TEXT_PRIMARY,
+pub const fn phase_colour(phase: Phase) -> Color {
+    match phase {
+        Phase::Crashed => STATE_ERROR,
+        Phase::Stopping => STATE_STOPPING,
+        Phase::Waiting => STATE_WARNING,
+        Phase::Sleeping => ACCENT,
+        Phase::Running | Phase::Ready => STATE_HEALTHY,
+        Phase::Idle => STATE_IDLE,
+        Phase::Stopped => STATE_STOPPED,
+        Phase::Unknown => TEXT_PRIMARY,
     }
 }
 
@@ -159,10 +130,4 @@ pub fn trace_event_tone_colour(tone: TraceEventTone) -> Color {
         TraceEventTone::Stopped => STATE_STOPPED,
         TraceEventTone::Primary => TEXT_PRIMARY,
     }
-}
-
-/// Map a trace event type to its (glyph, colour) pair for the timeline chart.
-pub fn timeline_event_glyph(event_type: &str) -> (char, Color) {
-    let meta = trace_event_meta(event_type);
-    (meta.glyph, trace_event_tone_colour(meta.tone))
 }

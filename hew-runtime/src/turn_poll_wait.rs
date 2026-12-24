@@ -16,10 +16,11 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 
 use crate::coro_state::HewCoroState;
-use crate::util::{CondvarExt, MutexExt};
+use crate::runtime_sync::{InlineCondvar, InlineMutex};
+use crate::util::MutexExt;
 use crate::wake::HewWaker;
 
 /// How a parked wait resumes: run once, by the wake that ends it.
@@ -70,8 +71,8 @@ enum Signal {
 
 /// The wake target of one wait in an ordinary function.
 pub(crate) struct WaitSignal {
-    state: Mutex<Signal>,
-    woken: Condvar,
+    state: InlineMutex<Signal>,
+    woken: InlineCondvar,
     /// The continuation whose wait the wake withdraws first.
     waiter: crate::actor_native::wait_graph::Waiter,
 }
@@ -90,8 +91,8 @@ impl WaitSignal {
 
     fn for_waiter(waiter: crate::actor_native::wait_graph::Waiter) -> Self {
         Self {
-            state: Mutex::new(Signal::Running),
-            woken: Condvar::new(),
+            state: InlineMutex::new(Signal::Running),
+            woken: InlineCondvar::new(),
             waiter,
         }
     }
@@ -103,7 +104,7 @@ impl WaitSignal {
         // the turn is on its way back.
         self.waiter.ready();
         let deliver = {
-            let mut state = self.state.lock_or_recover();
+            let mut state = self.state.lock();
             match std::mem::replace(&mut *state, Signal::Woken) {
                 Signal::Armed(deliver) => Some(deliver),
                 Signal::Blocked => {
@@ -122,7 +123,7 @@ impl WaitSignal {
     /// Returns `false`, dropping `deliver` outside the lock, when a wake
     /// already arrived: the turn is ready to resume now.
     pub(crate) fn arm(&self, deliver: Deliver) -> bool {
-        let mut state = self.state.lock_or_recover();
+        let mut state = self.state.lock();
         if matches!(*state, Signal::Parking) {
             *state = Signal::Armed(deliver);
             true
@@ -135,7 +136,7 @@ impl WaitSignal {
 
     /// Start parking, unless a wake already arrived.
     fn begin_park(&self) -> bool {
-        let mut state = self.state.lock_or_recover();
+        let mut state = self.state.lock();
         if matches!(*state, Signal::Woken) {
             *state = Signal::Running;
             return false;
@@ -146,7 +147,7 @@ impl WaitSignal {
 
     /// Consume a wake, if one arrived.
     fn take_wake(&self) -> bool {
-        let mut state = self.state.lock_or_recover();
+        let mut state = self.state.lock();
         let woken = matches!(*state, Signal::Woken);
         if woken {
             *state = Signal::Running;
@@ -156,11 +157,11 @@ impl WaitSignal {
 
     /// Wait on this thread until a wake arrives.
     fn block(&self) {
-        let mut state = self.state.lock_or_recover();
+        let mut state = self.state.lock();
         if !matches!(*state, Signal::Woken) {
             *state = Signal::Blocked;
             while !matches!(*state, Signal::Woken) {
-                state = self.woken.wait_or_recover(state);
+                self.woken.wait(&mut state);
             }
         }
         *state = Signal::Running;

@@ -1,0 +1,1555 @@
+//! Drawing: dense tables whose rows open in place.
+
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Clear, Paragraph};
+use ratatui::Frame;
+
+use hew_observe_protocol::actor_serial;
+
+use super::format::{bytes, count, duration, rate, spark};
+use super::theme;
+use super::view::{App, Cursor, Listed, RowKey, Sort, Tab};
+use crate::engine::client::{ActorIdentity, ConnectionStatus, CrashEntry, TraceEvent};
+use crate::engine::events::{trace_event_matches_actor, trace_event_meta};
+use crate::engine::program::{End, Program, Stream};
+use crate::engine::session::Snapshot;
+use crate::engine::system::{actor_name, Actor, Node, Phase, System};
+use crate::engine::trace::ObservedTraceEvent;
+
+/// A turn that has taken this long is worth a look.
+const LONG_TURN_NS: u64 = 5_000_000_000;
+/// Events an open actor shows.
+const OPEN_EVENTS: usize = 8;
+/// Events the list holds, newest first.
+const LISTED_EVENTS: usize = 1_000;
+
+/// Between columns.
+const GAP: &str = "  ";
+
+/// One row and the lines it shows below itself while open.
+struct Row {
+    key: RowKey,
+    line: Line<'static>,
+    open: Vec<Line<'static>>,
+}
+
+#[derive(Clone, Copy)]
+enum Align {
+    Left,
+    Right,
+}
+
+struct Column {
+    title: &'static str,
+    width: usize,
+    align: Align,
+}
+
+/// Cut or pad `text` to `width` characters, with an ellipsis where it is cut.
+fn fit(text: &str, width: usize, align: Align) -> String {
+    let length = text.chars().count();
+    if length > width {
+        let mut cut: String = text.chars().take(width.saturating_sub(1)).collect();
+        if width > 0 {
+            cut.push('…');
+        }
+        return cut;
+    }
+    match align {
+        Align::Left => format!("{text:<width$}"),
+        Align::Right => format!("{text:>width$}"),
+    }
+}
+
+fn dim(text: impl Into<String>) -> Span<'static> {
+    Span::styled(text.into(), theme::dim_style())
+}
+
+fn coloured(text: impl Into<String>, colour: Color) -> Span<'static> {
+    Span::styled(text.into(), Style::default().fg(colour))
+}
+
+fn header(columns: &[Column], sorted: &str) -> Line<'static> {
+    let mut spans = vec![Span::raw("  ")];
+    for column in columns {
+        let title = if column.title == sorted {
+            format!("{}▾", column.title)
+        } else {
+            column.title.to_owned()
+        };
+        spans.push(dim(fit(&title, column.width, column.align)));
+        spans.push(Span::raw(GAP));
+    }
+    Line::from(spans)
+}
+
+/// Lay out `cells` under `columns`. A row that opens carries a marker.
+fn row(marker: &str, columns: &[Column], cells: Vec<(String, Style)>) -> Line<'static> {
+    let mut spans = vec![dim(format!("{marker:<2}"))];
+    for (column, (text, style)) in columns.iter().zip(cells) {
+        spans.push(Span::styled(fit(&text, column.width, column.align), style));
+        spans.push(Span::raw(GAP));
+    }
+    Line::from(spans)
+}
+
+/// A labelled line below an open row.
+fn detail(label: &'static str, spans: Vec<Span<'static>>) -> Line<'static> {
+    let mut line = vec![dim(format!("      {label:<11}"))];
+    line.extend(spans);
+    Line::from(line)
+}
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let [top, tabs, body, keys] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(f.area());
+    f.render_widget(Paragraph::new(summary(app)), top);
+    f.render_widget(Paragraph::new(tab_line(app)), tabs);
+    f.render_widget(Paragraph::new(key_line(app)), keys);
+    if app.session.is_waiting() {
+        draw_waiting(f, body);
+    } else {
+        draw_view(f, app, body);
+    }
+    if app.help {
+        draw_help(f, body);
+    }
+}
+
+fn status(app: &App) -> (&'static str, String, Color) {
+    match app.session.program().map(|program| program.end) {
+        Some(Some(End::Exit(0))) => return ("○", " exit 0".to_owned(), theme::CONN_CONNECTED),
+        Some(Some(End::Exit(code))) => {
+            return ("○", format!(" exit {code}"), theme::STATE_ERROR);
+        }
+        Some(Some(End::Signal(signal))) => {
+            return ("○", format!(" signal {signal}"), theme::STATE_ERROR);
+        }
+        Some(None) => return ("●", String::new(), theme::CONN_CONNECTED),
+        None => {}
+    }
+    match app.session.status {
+        ConnectionStatus::Connected => ("●", String::new(), theme::CONN_CONNECTED),
+        ConnectionStatus::Connecting => ("◌", " connecting".to_owned(), theme::CONN_CONNECTING),
+        ConnectionStatus::Disconnected if app.session.has_state() => {
+            ("○", " ended".to_owned(), theme::CONN_DISCONNECTED)
+        }
+        ConnectionStatus::Disconnected => {
+            let error = app
+                .session
+                .last_error()
+                .map_or_else(String::new, |error| format!(" {error}"));
+            ("○", error, theme::CONN_DISCONNECTED)
+        }
+    }
+}
+
+fn summary(app: &App) -> Line<'static> {
+    let shown = app.shown();
+    let (glyph, text, colour) = status(app);
+    let name = if app.session.is_waiting() {
+        "no program".to_owned()
+    } else {
+        app.session.active_node().to_owned()
+    };
+    let mut spans = vec![
+        Span::styled(
+            format!(" {name} "),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        coloured(format!("{glyph}{text}"), colour),
+    ];
+    if app.session.is_multi_node() {
+        spans.push(dim(format!(
+            " {}/{} {}",
+            app.session.connected_nodes(),
+            app.session.configured_nodes(),
+            if app.session.is_multi_process() {
+                "processes"
+            } else {
+                "nodes"
+            },
+        )));
+    }
+    if app.session.is_waiting() {
+        return Line::from(spans);
+    }
+    let system = &shown.system;
+    let mut number = |label: &str, value: String, colour: Color| {
+        spans.push(dim(format!("  {label} ")));
+        spans.push(coloured(value, colour));
+    };
+    let plain = theme::TEXT_PRIMARY;
+    let when = |on: bool, colour: Color| if on { colour } else { plain };
+    number("up", duration(shown.uptime_ns), plain);
+    number("actors", count(system.actors.len() as u64), plain);
+    for phase in [Phase::Running, Phase::Waiting, Phase::Sleeping] {
+        number(phase.label(), system.count(phase).to_string(), plain);
+    }
+    let crashes: usize = crashes(system).count();
+    number(
+        "crashes",
+        crashes.to_string(),
+        when(crashes > 0, theme::STATE_ERROR),
+    );
+    if !system.cycles.is_empty() {
+        number(
+            "cycles",
+            system.cycles.len().to_string(),
+            theme::STATE_ERROR,
+        );
+    }
+    let queued = system.actors.iter().map(Actor::queued).sum();
+    number("queued", count(queued), plain);
+    number(
+        "msg/s",
+        shown.message_rate.map_or_else(|| "–".to_owned(), rate),
+        plain,
+    );
+    number("mem", bytes(shown.metrics.bytes_live), plain);
+    Line::from(spans)
+}
+
+fn crashes(system: &System) -> impl Iterator<Item = &CrashEntry> {
+    let vacant = system.tree.iter().flat_map(|node| match node {
+        Node::Vacant { crashes, .. } => crashes.as_slice(),
+        Node::Supervisor { .. } | Node::Actor { .. } => &[],
+    });
+    system
+        .actors
+        .iter()
+        .flat_map(|actor| &actor.crashes)
+        .chain(vacant)
+}
+
+fn tab_line(app: &App) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (at, tab) in app.tabs().iter().enumerate() {
+        let style = if *tab == app.tab {
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
+            theme::muted_style()
+        };
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(format!("{} {}", at + 1, tab.title()), style));
+        spans.push(Span::raw(" "));
+    }
+    if app.frozen.is_some() {
+        spans.push(coloured("  ‖ frozen", theme::STATE_WARNING));
+    }
+    if app.filter_active || !app.filter.is_empty() {
+        let cursor = if app.filter_active { "▏" } else { "" };
+        spans.push(coloured(
+            format!("  /{}{cursor}", app.filter),
+            theme::ACCENT,
+        ));
+    }
+    if let (Tab::Events, Some(key)) = (app.tab, &app.events_of) {
+        spans.push(coloured(
+            format!("  actor #{}", actor_serial(key.actor_id)),
+            theme::ACCENT,
+        ));
+    }
+    Line::from(spans)
+}
+
+fn key_line(app: &App) -> Line<'static> {
+    let mut keys = match app.tab {
+        _ if app.filter_active => vec![("⏎", "keep"), ("esc", "clear")],
+        Tab::Actors => vec![
+            ("⏎", "open"),
+            ("e", "events"),
+            ("s", "sort"),
+            ("/", "filter"),
+        ],
+        Tab::Waits => vec![("⏎", "open"), ("e", "events")],
+        Tab::Events => vec![("⏎", "open"), ("g", "group"), ("e", "all actors")],
+        Tab::Node | Tab::Output => vec![],
+    };
+    if !app.filter_active {
+        keys.push(("space", "freeze"));
+        if app.session.is_multi_node() {
+            keys.push(("[ ]", "node"));
+        }
+        keys.extend([("?", "keys"), ("q", "quit")]);
+    }
+    let mut spans = Vec::new();
+    for (key, text) in keys {
+        spans.push(Span::styled(format!(" {key} "), theme::key_style()));
+        spans.push(dim(format!("{text} ")));
+    }
+    Line::from(spans)
+}
+
+fn draw_view(f: &mut Frame, app: &mut App, area: Rect) {
+    let width = usize::from(area.width);
+    let (head, rows) = match app.tab {
+        Tab::Actors => actors_view(app, width),
+        Tab::Waits => waits_view(app, width),
+        Tab::Events if app.grouped => edges_view(app, width),
+        Tab::Events => events_view(app, width),
+        Tab::Node => node_view(app.shown(), width),
+        Tab::Output => output_view(app),
+    };
+    app.rows = rows.iter().map(|row| row.key.clone()).collect();
+    let keys = std::mem::take(&mut app.rows);
+    let follow = app.tab == Tab::Output;
+    let cursor = app.cursor();
+    if follow && cursor.key.is_none() {
+        cursor.row = keys.len().saturating_sub(1);
+    }
+    cursor.settle(&keys);
+    app.rows = keys;
+    let height = usize::from(area.height).saturating_sub(1);
+    let lines = window(app.cursor(), rows, height, width);
+    let mut all = vec![head];
+    all.extend(lines);
+    f.render_widget(Paragraph::new(all), area);
+}
+
+/// The lines of `rows` that fit in `height`, moved only as far as it takes to
+/// show the selected row and what it opened.
+fn window(cursor: &mut Cursor, rows: Vec<Row>, height: usize, width: usize) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    let mut selected = 0..0;
+    for (at, row) in rows.into_iter().enumerate() {
+        let start = lines.len();
+        let mut line = row.line;
+        if at == cursor.row {
+            let used = line.width();
+            line.push_span(" ".repeat(width.saturating_sub(used)));
+            line = line.style(theme::selected_style());
+        }
+        lines.push(line);
+        lines.extend(row.open);
+        if at == cursor.row {
+            selected = start..lines.len();
+        }
+    }
+    if selected.end > cursor.top + height {
+        cursor.top = selected.end - height;
+    }
+    cursor.top = cursor
+        .top
+        .min(selected.start)
+        .min(lines.len().saturating_sub(height));
+    lines.into_iter().skip(cursor.top).take(height).collect()
+}
+
+fn marker(app: &App, key: &RowKey) -> &'static str {
+    if app.expanded.contains(key) {
+        "▾"
+    } else {
+        "▸"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Actors
+// ---------------------------------------------------------------------------
+
+/// The actor columns that fit `width`, with room for names of `longest`
+/// characters where there is any.
+fn actor_columns(width: usize, longest: usize) -> Vec<Column> {
+    use Align::{Left, Right};
+    let mut columns = vec![
+        ("ACTOR", 0, Left),
+        ("STATE", 9, Left),
+        ("HANDLER", 14, Left),
+        ("FOR", 7, Right),
+        ("WAITS FOR", 20, Left),
+        ("QUEUE", 7, Right),
+        ("", 10, Left),
+        ("MSG/S", 7, Right),
+        ("TURN", 7, Right),
+        ("CRASH", 5, Right),
+    ];
+    let left = |columns: &[(&str, usize, Align)]| {
+        let used: usize = columns.iter().map(|(_, width, _)| width + GAP.len()).sum();
+        width.saturating_sub(used + 2)
+    };
+    for title in ["", "TURN", "MSG/S", "CRASH", "FOR"] {
+        if left(&columns) >= longest.min(24) {
+            break;
+        }
+        columns.retain(|(other, _, _)| *other != title);
+    }
+    columns[0].1 = left(&columns).min(longest).max(12);
+    columns
+        .into_iter()
+        .map(|(title, width, align)| Column {
+            title,
+            width,
+            align,
+        })
+        .collect()
+}
+
+fn actors_view(app: &App, width: usize) -> (Line<'static>, Vec<Row>) {
+    let system = &app.shown().system;
+    let longest = system
+        .tree
+        .iter()
+        .map(|node| match node {
+            Node::Actor { depth, index } => depth * 2 + actor_label(&system.actors[*index]).len(),
+            Node::Supervisor { .. } | Node::Vacant { .. } => 0,
+        })
+        .max()
+        .unwrap_or(0);
+    let columns = actor_columns(width, longest.max(16));
+    let sorted = match app.sort {
+        Sort::Tree => "ACTOR",
+        Sort::State => "STATE",
+        Sort::Queue => "QUEUE",
+        Sort::Rate => "MSG/S",
+        Sort::Turn => "TURN",
+    };
+    let rows = app
+        .listed()
+        .into_iter()
+        .map(|listed| match listed {
+            Listed::Actor(actor) => actor_row(app, &columns, actor, 0),
+            Listed::Node(Node::Actor { depth, index }) => {
+                actor_row(app, &columns, &app.shown().system.actors[*index], *depth)
+            }
+            Listed::Node(Node::Supervisor {
+                depth,
+                name,
+                strategy,
+                actor,
+            }) => Row {
+                key: actor.map_or_else(|| RowKey::Role(name.clone()), RowKey::Actor),
+                line: Line::from(vec![
+                    Span::raw(format!("{:width$}", "", width = 2 + depth * 2)),
+                    Span::styled(name.clone(), theme::muted_style()),
+                    dim(format!(" {strategy}")),
+                ]),
+                open: Vec::new(),
+            },
+            Listed::Node(Node::Vacant {
+                depth,
+                role,
+                state,
+                restarts,
+                crashes,
+            }) => vacant_row(app, *depth, role, state, *restarts, crashes),
+        })
+        .collect();
+    (header(&columns, sorted), rows)
+}
+
+fn vacant_row(
+    app: &App,
+    depth: usize,
+    role: &str,
+    state: &str,
+    restarts: Option<u64>,
+    crashes: &[CrashEntry],
+) -> Row {
+    let key = RowKey::Role(role.to_owned());
+    let open = if app.expanded.contains(&key) {
+        crash_details(app, crashes)
+    } else {
+        Vec::new()
+    };
+    Row {
+        line: Line::from(vec![
+            dim(marker(app, &key)),
+            Span::raw(format!("{:width$}", "", width = 1 + depth * 2)),
+            coloured(format!("{role} "), theme::STATE_ERROR),
+            dim(format!("{state}  restarts {}", restarts.unwrap_or(0))),
+        ]),
+        key,
+        open,
+    }
+}
+
+fn actor_row(app: &App, columns: &[Column], actor: &Actor, depth: usize) -> Row {
+    let key = RowKey::Actor(actor.key);
+    let cells = columns
+        .iter()
+        .map(|column| actor_cell(app, column.title, actor, depth))
+        .collect();
+    let open = if app.expanded.contains(&key) {
+        actor_details(app, actor)
+    } else {
+        Vec::new()
+    };
+    Row {
+        line: row(marker(app, &key), columns, cells),
+        key,
+        open,
+    }
+}
+
+fn actor_cell(app: &App, title: &str, actor: &Actor, depth: usize) -> (String, Style) {
+    let plain = Style::default();
+    match title {
+        "ACTOR" => {
+            let indent = "  ".repeat(depth);
+            (format!("{indent}{}", actor_label(actor)), plain)
+        }
+        "STATE" => (
+            actor.phase.label().to_owned(),
+            Style::default().fg(theme::phase_colour(actor.phase)),
+        ),
+        "HANDLER" => (actor.handler().unwrap_or("").to_owned(), plain),
+        "FOR" => elapsed_cell(actor),
+        "WAITS FOR" => (waits_for(&app.shown().system, actor), plain),
+        "QUEUE" if actor.is_gone() => ("–".to_owned(), plain),
+        "QUEUE" => (count(actor.queued()), queue_style(actor)),
+        "MSG/S" => (actor.rate.map_or_else(|| "–".to_owned(), rate), plain),
+        "TURN" => (
+            actor.turn_ns.map_or_else(|| "–".to_owned(), duration),
+            plain,
+        ),
+        "CRASH" if !actor.crashes.is_empty() => (
+            actor.crashes.len().to_string(),
+            Style::default().fg(theme::STATE_ERROR),
+        ),
+        "" if actor.queue.iter().any(|queued| *queued > 0) => {
+            (spark(actor.queue.iter().copied(), 10), queue_style(actor))
+        }
+        _ => (String::new(), plain),
+    }
+}
+
+/// The actor's name, and its role where that says more than its type.
+fn actor_label(actor: &Actor) -> String {
+    match &actor.role {
+        Some(role) if !actor.info.actor_type.eq_ignore_ascii_case(role) => {
+            format!("{} {role}", actor.name)
+        }
+        _ => actor.name.clone(),
+    }
+}
+
+fn elapsed_cell(actor: &Actor) -> (String, Style) {
+    let Some(elapsed) = actor.activity().and_then(|activity| activity.elapsed_ns) else {
+        return (String::new(), Style::default());
+    };
+    let long = elapsed >= LONG_TURN_NS && actor.phase != Phase::Sleeping;
+    let style = if long {
+        Style::default().fg(theme::STATE_WARNING)
+    } else {
+        Style::default()
+    };
+    (duration(elapsed), style)
+}
+
+/// Yellow from four fifths of its room, red once it is full.
+fn queue_style(actor: &Actor) -> Style {
+    let (queued, room) = (actor.queued(), actor.capacity().unwrap_or(u64::MAX));
+    if queued >= room {
+        Style::default().fg(theme::STATE_ERROR)
+    } else if queued >= room / 5 * 4 {
+        Style::default().fg(theme::STATE_WARNING)
+    } else {
+        Style::default()
+    }
+}
+
+/// `reply Db#2`, `stream`, or the time a sleep has left.
+fn waits_for(system: &System, actor: &Actor) -> String {
+    if let Some(left) = actor.activity().and_then(|activity| activity.wakes_in_ns) {
+        return format!("{} left", duration(left));
+    }
+    let mut parts: Vec<&str> = actor.wait().into_iter().collect();
+    parts.extend(
+        actor
+            .waits_for
+            .iter()
+            .map(|&index| system.actors[index].name.as_str()),
+    );
+    parts.join(" ")
+}
+
+fn actor_details(app: &App, actor: &Actor) -> Vec<Line<'static>> {
+    let shown = app.shown();
+    if actor.is_gone() {
+        let mut lines = crash_details(app, &actor.crashes);
+        lines.extend(event_details(app, actor));
+        return lines;
+    }
+    let mut lines = vec![detail("mailbox", mailbox_spans(actor))];
+    let info = &actor.info;
+    let mut turns = vec![Span::raw(count(info.msgs))];
+    if info.time_ns > 0 {
+        turns.push(dim("  total "));
+        turns.push(Span::raw(duration(info.time_ns)));
+    }
+    if let Some(mean) = info.time_ns.checked_div(info.msgs) {
+        turns.push(dim("  mean "));
+        turns.push(Span::raw(duration(mean)));
+    }
+    if let Some(restarts) = actor.restarts.filter(|restarts| *restarts > 0) {
+        turns.push(dim("  restarts "));
+        turns.push(Span::raw(restarts.to_string()));
+    }
+    lines.push(detail("turns", turns));
+    if !actor.waits_for.is_empty() {
+        lines.push(detail("waits", chain_spans(&shown.system, actor)));
+    }
+    if !actor.waited_by.is_empty() {
+        let names: Vec<&str> = actor
+            .waited_by
+            .iter()
+            .map(|&index| shown.system.actors[index].name.as_str())
+            .collect();
+        lines.push(detail("waited by", vec![Span::raw(names.join("  "))]));
+    }
+    lines.extend(crash_details(app, &actor.crashes));
+    lines.extend(event_details(app, actor));
+    lines
+}
+
+fn mailbox_spans(actor: &Actor) -> Vec<Span<'static>> {
+    let mut spans = vec![Span::styled(count(actor.queued()), queue_style(actor))];
+    let mut number = |label: &str, value: String| {
+        spans.push(dim(format!("  {label} ")));
+        spans.push(Span::raw(value));
+    };
+    if let Some(mailbox) = &actor.info.mailbox {
+        let room = actor
+            .capacity()
+            .map_or_else(|| "unbounded".to_owned(), count);
+        number("of", room);
+        number("overflow", mailbox.policy.clone());
+        for (label, lost) in [
+            ("dropped new", mailbox.dropped_new),
+            ("dropped old", mailbox.dropped_old),
+            ("coalesced", mailbox.coalesced),
+            ("dropped at stop", mailbox.dropped_on_stop),
+        ] {
+            if lost > 0 {
+                number(label, count(lost));
+            }
+        }
+    }
+    number("peak", count(actor.info.mbox_hwm.max(0).cast_unsigned()));
+    if let Some(growth) = actor.queue_rate.filter(|growth| *growth != 0.0) {
+        number(
+            "change/s",
+            format!("{}{}", if growth > 0.0 { "+" } else { "" }, rate(growth)),
+        );
+        if let (true, Some(room)) = (growth > 0.0, actor.capacity()) {
+            #[expect(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "an estimate, and the cast saturates"
+            )]
+            let left = (room.saturating_sub(actor.queued()) as f64 / growth * 1e9) as u64;
+            number("full in", duration(left));
+        }
+    }
+    spans
+}
+
+/// `Web#7 get → Orders#1 place → Payments#12 charge running`.
+fn chain_spans(system: &System, from: &Actor) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut at = from;
+    let mut seen = vec![from.key];
+    while let Some(&next) = at.waits_for.first() {
+        at = &system.actors[next];
+        spans.push(dim(if spans.is_empty() { "→ " } else { " → " }));
+        spans.push(Span::raw(format!(
+            "{} {}",
+            at.name,
+            at.handler().unwrap_or("")
+        )));
+        if seen.contains(&at.key) {
+            spans.push(coloured(" ↺", theme::STATE_ERROR));
+            return spans;
+        }
+        seen.push(at.key);
+    }
+    spans.push(coloured(
+        format!(" {}", at.phase.label()),
+        theme::phase_colour(at.phase),
+    ));
+    spans.push(dim(format!(" {}", waits_for(system, at))));
+    spans
+}
+
+/// Crashes before the latest that an open row lists.
+const EARLIER_CRASHES: usize = 4;
+
+/// The latest crash in full, then one line for each before it.
+fn crash_details(app: &App, crashes: &[CrashEntry]) -> Vec<Line<'static>> {
+    let Some(crash) = crashes.last() else {
+        return Vec::new();
+    };
+    let uptime = std::time::Duration::from_nanos(app.shown().uptime_ns).as_secs_f64();
+    let ended = app.session.status == ConnectionStatus::Disconnected;
+    // Once the program has ended, a time counts from its start.
+    let since = |crash: &CrashEntry| {
+        let since = std::time::Duration::try_from_secs_f64(crash.time_s).unwrap_or_default();
+        duration(u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
+    };
+    let ago = |crash: &CrashEntry| {
+        let ago = std::time::Duration::try_from_secs_f64(uptime - crash.time_s).unwrap_or_default();
+        duration(u64::try_from(ago.as_nanos()).unwrap_or(u64::MAX))
+    };
+    let mut spans = vec![coloured(crash.trap_kind.clone(), theme::STATE_ERROR)];
+    if let Some(place) = crash_place(crash) {
+        spans.push(Span::raw(format!("  {place}")));
+    }
+    if let Some(handler) = &crash.handler {
+        spans.push(Span::raw(format!("  {handler}")));
+    }
+    if crash.trap_kind == "Signal" {
+        spans.push(Span::raw(format!(
+            "  signal {} at {:#x}",
+            crash.signal, crash.fault_addr
+        )));
+    }
+    spans.push(dim(if ended {
+        format!("  at +{}", since(crash))
+    } else {
+        format!("  {} ago", ago(crash))
+    }));
+    let mut lines = vec![detail("crash", spans)];
+    for text in crash.message.iter().flat_map(|message| message.lines()) {
+        lines.push(detail("", vec![Span::raw(text.to_owned())]));
+    }
+    lines.extend(source_lines(app, crash));
+    let earlier = &crashes[..crashes.len() - 1];
+    for crash in earlier.iter().rev().take(EARLIER_CRASHES) {
+        let mut spans = vec![dim(format!(
+            "{:>8}  ",
+            if ended {
+                format!("+{}", since(crash))
+            } else {
+                format!("-{}", ago(crash))
+            }
+        ))];
+        spans.push(Span::raw(crash.trap_kind.clone()));
+        if let Some(place) = crash_place(crash) {
+            spans.push(dim(format!("  {place}")));
+        }
+        let message = crash
+            .message
+            .as_deref()
+            .and_then(|text| text.lines().next());
+        if let Some(message) = message {
+            spans.push(dim(format!("  {message}")));
+        }
+        lines.push(detail("", spans));
+    }
+    if earlier.len() > EARLIER_CRASHES {
+        let more = earlier.len() - EARLIER_CRASHES;
+        lines.push(detail("", vec![dim(format!("{:>8}", format!("+{more}")))]));
+    }
+    lines
+}
+
+/// The source around a crash of a program that this observer started, whose
+/// files are the ones on disk.
+fn source_lines(app: &App, crash: &CrashEntry) -> Vec<Line<'static>> {
+    const AROUND: usize = 1;
+    let (Some(_), Some(file), Some(line)) = (app.session.program(), &crash.file, crash.line) else {
+        return Vec::new();
+    };
+    let (Ok(source), Ok(line)) = (std::fs::read_to_string(file), usize::try_from(line)) else {
+        return Vec::new();
+    };
+    let first = line.saturating_sub(AROUND).max(1);
+    let mut lines = Vec::new();
+    for (number, text) in source.lines().enumerate().map(|(at, text)| (at + 1, text)) {
+        if number < first || number > line + AROUND {
+            continue;
+        }
+        let gutter = dim(format!("{number:>4} │ "));
+        if number != line {
+            lines.push(detail("", vec![gutter, dim(text.replace('\t', " "))]));
+            continue;
+        }
+        lines.push(detail("", vec![gutter, Span::raw(text.replace('\t', " "))]));
+        if let Some(col) = crash.col.and_then(|col| usize::try_from(col).ok()) {
+            let caret = format!("{}^", " ".repeat(col.saturating_sub(1)));
+            lines.push(detail(
+                "",
+                vec![dim("     │ "), coloured(caret, theme::STATE_ERROR)],
+            ));
+        }
+    }
+    lines
+}
+
+fn crash_place(crash: &CrashEntry) -> Option<String> {
+    let file = crash.file.as_deref()?;
+    let here = std::env::current_dir().ok();
+    let file = here
+        .and_then(|here| std::path::Path::new(file).strip_prefix(here).ok()?.to_str())
+        .unwrap_or(file);
+    let file = file.strip_prefix("./").unwrap_or(file);
+    Some(match (crash.line, crash.col) {
+        (Some(line), Some(col)) => format!("{file}:{line}:{col}"),
+        (Some(line), None) => format!("{file}:{line}"),
+        _ => file.to_owned(),
+    })
+}
+
+fn event_details(app: &App, actor: &Actor) -> Vec<Line<'static>> {
+    let Some(key) = app.trace_key(actor) else {
+        return Vec::new();
+    };
+    let log = &app.shown().trace;
+    let latest = log
+        .events
+        .last()
+        .map_or(0, |event| event.correlated_unix_ns);
+    let mut lines: Vec<Line<'static>> = log
+        .events
+        .iter()
+        .rev()
+        .filter(|event| trace_event_matches_actor(&event.producer_instance_id, event, &key))
+        .take(OPEN_EVENTS)
+        .map(|event| {
+            let ago = latest.saturating_sub(event.correlated_unix_ns);
+            let mut spans = vec![dim(format!("{:>8}  ", format!("-{}", duration(ago))))];
+            spans.extend(event_spans(event));
+            detail("", spans)
+        })
+        .collect();
+    if let Some(first) = lines.first_mut().and_then(|line| line.spans.first_mut()) {
+        *first = dim(format!("      {:<11}", "events"));
+    }
+    lines
+}
+
+fn event_spans(event: &TraceEvent) -> Vec<Span<'static>> {
+    let meta = trace_event_meta(&event.event_type);
+    let colour = theme::trace_event_tone_colour(meta.tone);
+    let mut spans = vec![coloured(format!("{} ", meta.glyph), colour)];
+    if event.event_type == "send" {
+        spans.push(Span::raw(end_name(
+            event.source_actor.as_ref(),
+            &event.source_attribution,
+        )));
+        spans.push(dim(" → "));
+        spans.push(Span::raw(end_name(
+            event.destination_actor.as_ref(),
+            &event.destination_attribution,
+        )));
+        spans.push(Span::raw(format!(" {}", handler_of(event))));
+    } else {
+        spans.push(coloured(event.event_type.clone(), colour));
+        let text = event_text(event);
+        if !text.is_empty() {
+            spans.push(Span::raw(format!(" {text}")));
+        }
+    }
+    spans
+}
+
+/// One end of a message. Outside an actor there is only an attribution.
+fn end_name(actor: Option<&ActorIdentity>, attribution: &str) -> String {
+    match (actor, attribution) {
+        (Some(actor), _) => actor_name(actor),
+        (None, "external") => "outside".to_owned(),
+        (None, "remote_unknown") => "remote".to_owned(),
+        (None, _) => "–".to_owned(),
+    }
+}
+
+fn handler_of(event: &TraceEvent) -> String {
+    event.handler_name.as_deref().map_or_else(
+        || format!("#{}", event.msg_type),
+        |name| name.rsplit('.').next().unwrap_or(name).to_owned(),
+    )
+}
+
+fn event_text(event: &TraceEvent) -> String {
+    if let Some(sweep) = &event.rc_sweep {
+        let kinds: Vec<String> = sweep
+            .by_type
+            .iter()
+            .map(|kind| format!("{} {}", kind.count, kind.type_name))
+            .collect();
+        return kinds.join("  ");
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    parts.extend(event.handler_name.as_deref());
+    parts.extend(event.reason.as_deref());
+    if let Some(live) = &event.live_execution {
+        parts.extend([live.phase.as_str(), live.mode.as_str()]);
+    }
+    parts.join("  ")
+}
+
+// ---------------------------------------------------------------------------
+// Waits
+// ---------------------------------------------------------------------------
+
+/// Each actor that others wait for, with those behind it below. Rings first.
+fn waits_view(app: &App, width: usize) -> (Line<'static>, Vec<Row>) {
+    use Align::{Left, Right};
+    let system = &app.shown().system;
+    let name = width
+        .saturating_sub(2 + 11 + 18 + 10 + 24 + 10)
+        .clamp(16, 32);
+    let columns = [
+        ("WAITED FOR", name, Left),
+        ("STATE", 9, Left),
+        ("HANDLER", 16, Left),
+        ("FOR", 8, Right),
+        ("WAITS FOR", 22, Left),
+        ("BEHIND", 6, Right),
+    ]
+    .map(|(title, width, align)| Column {
+        title,
+        width,
+        align,
+    });
+    let mut rows = Vec::new();
+    let mut push = |index: usize, lead: String, style: Style| {
+        let actor = &system.actors[index];
+        let key = RowKey::Actor(actor.key);
+        let behind = system.behind(index).len();
+        let cells = vec![
+            (format!("{lead}{}", actor.name), style),
+            actor_cell(app, "STATE", actor, 0),
+            actor_cell(app, "HANDLER", actor, 0),
+            actor_cell(app, "FOR", actor, 0),
+            actor_cell(app, "WAITS FOR", actor, 0),
+            (
+                if behind > 0 {
+                    behind.to_string()
+                } else {
+                    String::new()
+                },
+                Style::default(),
+            ),
+        ];
+        let open = if app.expanded.contains(&key) {
+            actor_details(app, actor)
+        } else {
+            Vec::new()
+        };
+        rows.push(Row {
+            line: row(marker(app, &key), &columns, cells),
+            key,
+            open,
+        });
+    };
+    let plain = Style::default();
+    for cycle in &system.cycles {
+        let error = Style::default().fg(theme::STATE_ERROR);
+        let last = cycle.len() - 1;
+        for (at, &index) in cycle.iter().enumerate() {
+            let lead = match at {
+                _ if last == 0 => "↺ ",
+                0 => "┌ ",
+                _ if at == last => "└ ",
+                _ => "│ ",
+            };
+            push(index, lead.to_owned(), error);
+        }
+        // Actors outside the ring that wait for one inside it.
+        for &index in cycle {
+            for &waiter in &system.actors[index].waited_by {
+                if !cycle.contains(&waiter) {
+                    for (index, lead) in wait_tree(system, waiter, cycle) {
+                        push(index, format!("  {lead}"), plain);
+                    }
+                }
+            }
+        }
+    }
+    for root in system.wait_roots() {
+        for (index, lead) in wait_tree(system, root, &[]) {
+            push(index, lead, plain);
+        }
+    }
+    (header(&columns, ""), rows)
+}
+
+/// `root` and every actor behind it, depth first, each with its branch.
+fn wait_tree(system: &System, root: usize, skip: &[usize]) -> Vec<(usize, String)> {
+    fn walk(
+        system: &System,
+        at: usize,
+        prefix: &str,
+        seen: &mut Vec<usize>,
+        out: &mut Vec<(usize, String)>,
+    ) {
+        let waiters: Vec<usize> = system.actors[at]
+            .waited_by
+            .iter()
+            .copied()
+            .filter(|index| !seen.contains(index))
+            .collect();
+        for (nth, &waiter) in waiters.iter().enumerate() {
+            if seen.contains(&waiter) {
+                continue;
+            }
+            seen.push(waiter);
+            let last = nth + 1 == waiters.len();
+            let (branch, below) = if last {
+                ("└ ", "  ")
+            } else {
+                ("├ ", "│ ")
+            };
+            out.push((waiter, format!("{prefix}{branch}")));
+            walk(system, waiter, &format!("{prefix}{below}"), seen, out);
+        }
+    }
+    let mut seen = skip.to_vec();
+    seen.push(root);
+    let mut out = vec![(root, String::new())];
+    walk(system, root, "", &mut seen, &mut out);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+
+fn event_columns(width: usize) -> [Column; 5] {
+    use Align::{Left, Right};
+    let left = width.saturating_sub(2 + 11 + 26);
+    let end = (left / 4).clamp(12, 28);
+    [
+        ("AGO", 9, Right),
+        ("EVENT", 24, Left),
+        ("FROM", end, Left),
+        ("TO", end, Left),
+        ("HANDLER", left.saturating_sub(2 * end + 6).max(10), Left),
+    ]
+    .map(|(title, width, align)| Column {
+        title,
+        width,
+        align,
+    })
+}
+
+fn output_view(app: &App) -> (Line<'static>, Vec<Row>) {
+    let lines = app.session.program().map_or_else(Vec::new, Program::output);
+    let head = Line::from(dim(format!("  {:>6}  OUTPUT", "LINE")));
+    let rows = lines
+        .into_iter()
+        .map(|line| {
+            let colour = match line.stream {
+                Stream::Out => theme::TEXT_PRIMARY,
+                Stream::Err => theme::STATE_WARNING,
+            };
+            Row {
+                key: RowKey::Line(line.number),
+                line: Line::from(vec![
+                    dim(format!("  {:>6}  ", line.number + 1)),
+                    coloured(line.text, colour),
+                ]),
+                open: Vec::new(),
+            }
+        })
+        .collect();
+    (head, rows)
+}
+
+fn events_view(app: &App, width: usize) -> (Line<'static>, Vec<Row>) {
+    let log = &app.shown().trace;
+    let columns = event_columns(width);
+    let latest = log
+        .events
+        .last()
+        .map_or(0, |event| event.correlated_unix_ns);
+    let rows = log
+        .events
+        .iter()
+        .rev()
+        .filter(|event| {
+            app.events_of.as_ref().is_none_or(|key| {
+                trace_event_matches_actor(&event.producer_instance_id, event, key)
+            })
+        })
+        .take(LISTED_EVENTS)
+        .map(|event| event_row(app, &columns, event, latest))
+        .collect();
+    let mut head = header(&columns, "");
+    let lost = log.overrun.saturating_add(log.discarded);
+    if lost > 0 || log.has_more {
+        head.push_span(coloured(
+            format!(" {} not shown", count(lost)),
+            theme::STATE_WARNING,
+        ));
+    }
+    (head, rows)
+}
+
+fn event_row(app: &App, columns: &[Column], event: &ObservedTraceEvent, latest: u64) -> Row {
+    let meta = trace_event_meta(&event.event_type);
+    let colour = Style::default().fg(theme::trace_event_tone_colour(meta.tone));
+    let plain = Style::default();
+    let subject = event
+        .subject
+        .as_ref()
+        .and_then(|subject| subject.actor.as_ref());
+    let (from, to, text) = if event.event_type == "send" {
+        (
+            end_name(event.source_actor.as_ref(), &event.source_attribution),
+            end_name(
+                event.destination_actor.as_ref(),
+                &event.destination_attribution,
+            ),
+            handler_of(event),
+        )
+    } else {
+        (
+            subject
+                .or(event.source_actor.as_ref())
+                .map_or_else(String::new, actor_name),
+            event
+                .destination_actor
+                .as_ref()
+                .map_or_else(String::new, actor_name),
+            event_text(event),
+        )
+    };
+    let ago = latest.saturating_sub(event.correlated_unix_ns);
+    let cells = vec![
+        (duration(ago), theme::dim_style()),
+        (format!("{} {}", meta.glyph, event.event_type), colour),
+        (from, plain),
+        (to, plain),
+        (text, plain),
+    ];
+    let key = RowKey::Event(event.producer_instance_id.clone(), event.sequence);
+    let open = if app.expanded.contains(&key) {
+        event_fields(event)
+    } else {
+        Vec::new()
+    };
+    Row {
+        line: row(marker(app, &key), columns, cells),
+        key,
+        open,
+    }
+}
+
+fn event_fields(event: &ObservedTraceEvent) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        detail("trace", vec![Span::raw(event.trace_id.clone())]),
+        detail(
+            "span",
+            vec![
+                Span::raw(event.span_id.to_string()),
+                dim("  parent "),
+                Span::raw(event.parent_span_id.to_string()),
+                dim("  sequence "),
+                Span::raw(event.sequence.to_string()),
+                dim("  message type "),
+                Span::raw(event.msg_type.to_string()),
+            ],
+        ),
+        detail(
+            "producer",
+            vec![
+                Span::raw(event.endpoint.clone()),
+                dim("  clock ±"),
+                Span::raw(duration(event.clock_uncertainty_ns)),
+            ],
+        ),
+    ];
+    if let Some(live) = &event.live_execution {
+        lines.push(detail(
+            "live",
+            vec![Span::raw(format!(
+                "deployment {}  epoch {}  code {}  coverage {}",
+                live.deployment_id, live.activation_epoch, live.code_id, live.coverage
+            ))],
+        ));
+    }
+    lines
+}
+
+/// Message counts by sender, receiver and handler over the kept events.
+fn edges_view(app: &App, width: usize) -> (Line<'static>, Vec<Row>) {
+    use Align::{Left, Right};
+    let log = &app.shown().trace;
+    let end = (width.saturating_sub(2 + 10 + 13 + 10 + 14 + 6) / 3).clamp(12, 30);
+    let columns = [
+        ("FROM", end, Left),
+        ("TO", end, Left),
+        ("HANDLER", end, Left),
+        ("COUNT", 8, Right),
+        ("SHARE", 11, Left),
+        ("AGO", 8, Right),
+    ]
+    .map(|(title, width, align)| Column {
+        title,
+        width,
+        align,
+    });
+    let latest = log
+        .events
+        .last()
+        .map_or(0, |event| event.correlated_unix_ns);
+    let edges = log.edges();
+    let most = edges.first().map_or(1, |edge| edge.count.max(1));
+    let plain = Style::default();
+    let id = |actor: &Option<ActorIdentity>| actor.as_ref().map(|actor| actor.actor_id);
+    let selected = |end: &Option<ActorIdentity>| {
+        app.events_of
+            .as_ref()
+            .is_none_or(|key| id(end) == Some(key.actor_id))
+    };
+    let rows = edges
+        .iter()
+        .filter(|edge| selected(&edge.from) || selected(&edge.to))
+        .map(|edge| {
+            let name = |end: &Option<ActorIdentity>, other: &str| {
+                end.as_ref().map_or_else(|| other.to_owned(), actor_name)
+            };
+            let bar = usize::try_from(edge.count * 10 / most).unwrap_or(10);
+            let handler = edge.handler.rsplit('.').next().unwrap_or("").to_owned();
+            let cells = vec![
+                (name(&edge.from, "outside"), plain),
+                (name(&edge.to, "–"), plain),
+                (handler, plain),
+                (count(edge.count), plain),
+                ("█".repeat(bar.max(1)), Style::default().fg(theme::ACCENT)),
+                (
+                    duration(latest.saturating_sub(edge.last_unix_ns)),
+                    theme::dim_style(),
+                ),
+            ];
+            Row {
+                key: RowKey::Edge(id(&edge.from), id(&edge.to), edge.handler.clone()),
+                line: row("", &columns, cells),
+                open: Vec::new(),
+            }
+        })
+        .collect();
+    let mut head = header(&columns, "");
+    head.push_span(dim(format!(" over {}", duration(log.span_ns()))));
+    (head, rows)
+}
+
+// ---------------------------------------------------------------------------
+// Node
+// ---------------------------------------------------------------------------
+
+/// The cluster as this node sees it, then its runtime counters by group.
+fn node_view(shown: &Snapshot, width: usize) -> (Line<'static>, Vec<Row>) {
+    let mut lines = member_lines(shown);
+    lines.extend(counter_lines(shown, width));
+    let rows = lines
+        .into_iter()
+        .enumerate()
+        .map(|(at, line)| Row {
+            key: RowKey::Line(at),
+            line,
+            open: Vec::new(),
+        })
+        .collect();
+    let routing = &shown.routing;
+    let head = if routing.local_route_slot == 0 && shown.members.is_empty() {
+        dim("  no cluster")
+    } else {
+        dim(format!(
+            "  {}  slot {}  incarnation {}",
+            routing.local_node_id, routing.local_route_slot, routing.session_incarnation
+        ))
+    };
+    (Line::from(head), rows)
+}
+
+fn member_lines(shown: &Snapshot) -> Vec<Line<'static>> {
+    use Align::{Left, Right};
+    if shown.members.is_empty() {
+        return Vec::new();
+    }
+    let columns = [
+        ("SLOT", 5, Right),
+        ("MEMBER", 9, Left),
+        ("ADDRESS", 24, Left),
+        ("SEEN", 7, Right),
+        ("LINK", 10, Left),
+        ("ACTIVE", 7, Right),
+        ("NODE", 40, Left),
+    ]
+    .map(|(title, width, align)| Column {
+        title,
+        width,
+        align,
+    });
+    let ms = |ms: u64| duration(ms.saturating_mul(1_000_000));
+    let plain = Style::default();
+    let mut lines = vec![header(&columns, "")];
+    for member in &shown.members {
+        let link = shown
+            .connections
+            .iter()
+            .find(|link| link.peer_route_slot == member.route_slot);
+        let route = shown
+            .routing
+            .routes
+            .iter()
+            .find(|route| route.route_slot == member.route_slot);
+        let link_colour = link.map_or(theme::TEXT_DIM, |link| {
+            theme::connection_state_colour(&link.state)
+        });
+        let cells = vec![
+            (member.route_slot.to_string(), plain),
+            (
+                member.state.clone(),
+                Style::default().fg(theme::member_state_colour(&member.state)),
+            ),
+            (member.addr.clone(), plain),
+            (ms(member.last_seen_ms), plain),
+            (
+                link.map_or_else(|| "–".to_owned(), |link| link.state.clone()),
+                Style::default().fg(link_colour),
+            ),
+            (
+                link.map_or_else(String::new, |link| ms(link.last_activity_ms)),
+                plain,
+            ),
+            (
+                route.map_or_else(String::new, |route| route.node_id.clone()),
+                theme::dim_style(),
+            ),
+        ];
+        lines.push(row("", &columns, cells));
+    }
+    lines.push(Line::default());
+    lines
+}
+
+fn counter_lines(shown: &Snapshot, width: usize) -> Vec<Line<'static>> {
+    const CELL: usize = 38;
+    let series = shown.metrics.runtime_series.as_deref().unwrap_or_default();
+    let across = (width / CELL).max(1);
+    let mut lines = Vec::new();
+    let mut groups: Vec<(&str, Vec<(&str, String)>)> = Vec::new();
+    for metric in series {
+        let (group, name) = metric.name.split_once('.').unwrap_or(("", &metric.name));
+        let value = if name.contains("bytes") {
+            bytes(metric.value)
+        } else if name.contains("_ns") {
+            duration(metric.value)
+        } else {
+            count(metric.value)
+        };
+        match groups.iter_mut().find(|(other, _)| *other == group) {
+            Some((_, cells)) => cells.push((name, value)),
+            None => groups.push((group, vec![(name, value)])),
+        }
+    }
+    for (group, cells) in groups {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(group.to_owned(), theme::muted_style()),
+        ]));
+        for chunk in cells.chunks(across) {
+            let mut spans = vec![Span::raw("  ")];
+            for (name, value) in chunk {
+                let label = CELL - 12;
+                spans.push(dim(fit(name, label, Align::Left)));
+                spans.push(Span::raw(fit(value, 9, Align::Right)));
+                spans.push(Span::raw("   "));
+            }
+            lines.push(Line::from(spans));
+        }
+    }
+    lines
+}
+
+// ---------------------------------------------------------------------------
+// Waiting and keys
+// ---------------------------------------------------------------------------
+
+fn draw_waiting(f: &mut Frame, area: Rect) {
+    let lines = [
+        ("hew observe app.hew", "build, start and follow"),
+        ("HEW_PPROF=auto ./app", "a built program"),
+        ("hew observe --list", "programs found"),
+        ("hew observe --addr host:6060", "a program elsewhere"),
+    ]
+    .map(|(command, text)| Line::from(vec![Span::raw(format!("  {command:<32}")), dim(text)]));
+    let mut all = vec![Line::default()];
+    all.extend(lines);
+    f.render_widget(Paragraph::new(all), area);
+}
+
+fn draw_help(f: &mut Frame, area: Rect) {
+    const KEYS: [(&str, &str); 14] = [
+        ("1-5  tab", "view"),
+        ("↑ ↓  j k", "row"),
+        ("PgUp PgDn", "page"),
+        ("⏎  → ←", "open, close"),
+        ("e", "events of this actor, or of all"),
+        ("g", "group messages by sender and handler"),
+        ("s", "sort"),
+        ("/", "filter"),
+        ("space", "freeze"),
+        ("[ ]", "node"),
+        ("r", "read now"),
+        ("?", "keys"),
+        ("q", "quit"),
+        ("FOR", "time on this message"),
+    ];
+    let [_, side] = Layout::horizontal([Constraint::Min(0), Constraint::Length(50)]).areas(area);
+    let height = u16::try_from(KEYS.len())
+        .unwrap_or(u16::MAX)
+        .min(side.height);
+    let popup = Rect { height, ..side };
+    let lines: Vec<Line<'_>> = KEYS
+        .iter()
+        .map(|(key, text)| {
+            Line::from(vec![
+                Span::styled(format!(" {key:<11}"), theme::key_style()),
+                Span::raw(*text),
+            ])
+        })
+        .collect();
+    f.render_widget(Clear, popup);
+    f.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(theme::HEADER_BG)),
+        popup,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::session::Session;
+    use crate::tui::demo;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn render(app: &mut App, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal.draw(|frame| draw(frame, app)).expect("draw");
+        let buffer = terminal.backend().buffer().clone();
+        (0..height)
+            .map(|y| {
+                let line: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+                line.trim_end().to_owned()
+            })
+            .collect()
+    }
+
+    fn line<'a>(screen: &'a [String], part: &str) -> &'a str {
+        screen
+            .iter()
+            .find(|line| line.contains(part))
+            .unwrap_or_else(|| panic!("no {part:?} in\n{}", screen.join("\n")))
+    }
+
+    fn open(app: &mut App, name: &str) {
+        let actors = &app.session.now.system.actors;
+        let actor = actors.iter().find(|actor| actor.name == name).expect(name);
+        app.expanded.insert(RowKey::Actor(actor.key));
+    }
+
+    #[test]
+    fn an_actor_row_shows_its_handler_its_wait_and_for_how_long() {
+        let mut app = App::new(demo::session());
+        let screen = render(&mut app, 140, 30);
+        let orders = line(&screen, "Orders#1");
+        for part in ["waiting", "place", "reply Payments#12"] {
+            assert!(orders.contains(part), "{part}: {orders}");
+        }
+        assert!(line(&screen, "Mailer#3").contains("506"));
+    }
+
+    #[test]
+    fn an_open_actor_shows_its_chain_its_crash_and_its_events() {
+        let mut app = App::new(demo::session());
+        open(&mut app, "Web#7");
+        open(&mut app, "Payments#12");
+        let screen = render(&mut app, 140, 40);
+        assert!(line(&screen, "waits ").contains("→ Orders#1 place → Payments#12 charge running"));
+        assert!(line(&screen, "crash ").contains("UserPanic  shop.hew:10:39  Payments.charge"));
+        line(&screen, "card declined twice for order 210");
+        assert!(line(&screen, "waited by").contains("Orders#1"));
+        assert!(line(&screen, "events").contains("Orders#1 → Payments#12 charge"));
+    }
+
+    #[test]
+    fn the_waits_view_hangs_each_waiter_below_what_it_waits_for() {
+        let mut app = App::new(demo::session());
+        app.open(Tab::Waits);
+        let screen = render(&mut app, 120, 30);
+        assert!(line(&screen, "┌ Ledger#10").contains("reply Audit#11"));
+        line(&screen, "└ Audit#11");
+        let at = |part: &str| screen.iter().position(|line| line.contains(part));
+        assert!(at("Payments#12 ") < at("└ Orders#1"));
+        assert!(at("└ Orders#1") < at("  └ Web#7"));
+    }
+
+    #[test]
+    fn grouped_events_count_messages_by_edge() {
+        let mut app = App::new(demo::session());
+        app.open(Tab::Events);
+        app.grouped = true;
+        let screen = render(&mut app, 120, 30);
+        let edge = line(&screen, "charge");
+        assert!(
+            edge.contains("Orders#1") && edge.contains("Payments#12"),
+            "{edge}"
+        );
+    }
+
+    #[test]
+    fn narrow_terminals_keep_the_name_state_and_wait() {
+        for width in [40, 60, 80, 100] {
+            for &tab in App::new(demo::session()).tabs() {
+                let mut app = App::new(demo::session());
+                app.open(tab);
+                app.help = width == 40;
+                render(&mut app, width, 12);
+            }
+        }
+        let mut app = App::new(demo::session());
+        let screen = render(&mut app, 80, 30);
+        let orders = line(&screen, "Orders#1");
+        assert!(
+            orders.contains("waiting") && orders.contains("reply Paym"),
+            "{orders}"
+        );
+    }
+
+    #[test]
+    fn the_selection_scrolls_an_open_row_into_view() {
+        let mut app = App::new(demo::session());
+        render(&mut app, 140, 9);
+        for _ in 0..app.rows.len() {
+            app.step(1);
+        }
+        app.toggle();
+        let screen = render(&mut app, 140, 9);
+        line(&screen, "crash ");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_a_program_the_commands_that_start_one_are_listed() {
+        let mut app = App::new(Session::waiting());
+        let screen = render(&mut app, 100, 12);
+        line(&screen, "no program");
+        line(&screen, "hew observe app.hew");
+    }
+
+    #[test]
+    fn several_nodes_show_which_one_answers() {
+        let nodes = ["alpha:6060".to_owned(), "beta:6061".to_owned()];
+        let mut app = App::new(Session::tcp(&nodes).expect("session"));
+        let screen = render(&mut app, 100, 12);
+        assert!(screen[0].contains("alpha:6060") && screen[0].contains("0/2 nodes"));
+        line(&screen, "[ ]");
+    }
+}

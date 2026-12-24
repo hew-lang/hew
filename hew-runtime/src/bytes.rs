@@ -1765,7 +1765,7 @@ mod tests {
         }
 
         proptest! {
-            #![proptest_config(ProptestConfig::with_cases(64))]
+            #![proptest_config(ProptestConfig::with_cases(if cfg!(miri) { 8 } else { 64 }))]
             #[test]
             fn bytes_histories_match_vec(
                 initial in prop::collection::vec(any::<u8>(), 0..33),

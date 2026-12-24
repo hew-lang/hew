@@ -46,6 +46,7 @@ pub struct DiscoveredProfiler {
 /// Resolve the per-user discovery directory (read-only — does not create).
 ///
 /// Returns `None` if no valid discovery directory exists.
+#[must_use]
 pub fn discovery_dir() -> Option<PathBuf> {
     // SAFETY: getuid() has no preconditions and no side effects.
     let uid = unsafe { libc::getuid() };
@@ -58,6 +59,7 @@ pub fn discovery_dir() -> Option<PathBuf> {
 /// Scan for all live profilers in the discovery directory.
 ///
 /// Prunes stale entries (dead PIDs) automatically.
+#[must_use]
 pub fn scan_profilers() -> Vec<DiscoveredProfiler> {
     let Some(dir) = discovery_dir() else {
         return Vec::new();
@@ -93,6 +95,7 @@ fn scan_profilers_in(dir: &Path) -> Vec<DiscoveredProfiler> {
 }
 
 /// Look up a specific PID in the discovery directory.
+#[must_use]
 pub fn find_by_pid(pid: u32) -> Option<DiscoveredProfiler> {
     let dir = discovery_dir()?;
     find_by_pid_in(&dir, pid)

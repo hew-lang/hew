@@ -42,8 +42,9 @@ pub type Registration {
     location: Location;
 }
 
-/// A failed predicate on this node. The peer is its display NodeId.
-/// The reason is "trap" or "budget".
+/// A lookup that a filter on this node failed to decide. The peer is its
+/// display NodeId. The reason is "trap", "budget", "queue_full" or
+/// "no_worker".
 pub type PublicationFilterEvent {
     name: string;
     peer: string;

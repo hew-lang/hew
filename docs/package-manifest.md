@@ -124,8 +124,17 @@ hew build --release -g
 ```
 
 Native C, C++ and Rust compilation uses the same prefix mappings. Existing
-Cargo flags remain active. `hew pkg native build` trims the native archive when
-it is produced; a consumer keeps a signed prebuilt archive unchanged.
+Cargo flags remain active. A Rust crate also records its other build
+directories by fixed names: Cargo's target directory as `/target`, the Cargo
+home as `/cargo`, a workspace or path dependency outside the package under
+`/workspace`, and the standard library sources as `/rustc/<commit>`. The
+library is then identical from every checkout when the crate's path
+dependencies sit inside its Cargo workspace. Cargo names a path dependency
+outside the workspace by its absolute path when it derives symbol hashes, so
+those hashes differ between checkouts even though no path is recorded.
+
+`hew pkg native build` trims the native archive when it is produced; a
+consumer keeps a signed prebuilt archive unchanged.
 
 ## `[native]`
 

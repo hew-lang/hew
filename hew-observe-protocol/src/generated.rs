@@ -251,6 +251,24 @@ pub struct ActorInfo {
     pub origin: Option<ActorOrigin>,
     #[serde(default)]
     pub mailbox: Option<MailboxStats>,
+    #[serde(default)]
+    pub activity: Option<ActorActivity>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ActorActivity {
+    pub kind: String,
+    #[serde(default)]
+    pub handler: Option<String>,
+    #[serde(default)]
+    pub wait: Option<String>,
+    #[serde(default)]
+    #[serde(with = "optional_uint64_decimal")]
+    pub wakes_in_ns: Option<u64>,
+    #[serde(default)]
+    #[serde(with = "optional_uint64_decimal")]
+    pub elapsed_ns: Option<u64>,
+    pub waiting_for: Vec<ActorIdentity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -755,4 +773,18 @@ pub struct CrashEntry {
     pub line: Option<u32>,
     #[serde(default)]
     pub col: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Recording {
+    #[serde(with = "uint64_decimal")]
+    pub uptime_ns: u64,
+    pub metrics: Metrics,
+    pub actors: Vec<ActorInfo>,
+    pub supervisors: Vec<SupervisorRow>,
+    pub crashes: Vec<CrashEntry>,
+    pub traces: Vec<TraceBatch>,
+    pub members: Vec<ClusterMember>,
+    pub connections: Vec<ConnectionInfo>,
+    pub routing: RoutingSnapshot,
 }

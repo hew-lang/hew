@@ -5,22 +5,27 @@ use std::process::{Command, Stdio};
 
 /// Set up the engine before adding a program's host grants and arguments.
 pub(crate) fn run_command() -> Option<Command> {
-    let mut command = Command::new(find_wasmtime()?);
-    command.arg("run");
-    reserve_engine_stack(&mut command);
-    Some(command)
+    run_command_with_stack(ENGINE_STACK_BYTES)
 }
 
 /// Stack reserved for the engine and the host callbacks it invokes.
 const ENGINE_STACK_BYTES: u32 = 64 << 20;
 
+/// [`run_command`] with a stack reservation other than [`ENGINE_STACK_BYTES`].
+pub(crate) fn run_command_with_stack(engine_stack: u32) -> Option<Command> {
+    let mut command = Command::new(find_wasmtime()?);
+    command.arg("run");
+    reserve_engine_stack(&mut command, engine_stack);
+    Some(command)
+}
+
 /// Give wasmtime enough native stack that a module's own entry checks, which
 /// guard its 1 MiB linear-memory stack, fail a deep recursion with
 /// `StackOverflow` before the engine's call-stack limit traps the instance
 /// (HEW-SPEC-2026 §2.2). The child's main thread may grow to
-/// [`ENGINE_STACK_BYTES`], and wasm may use three quarters of it.
+/// `engine_stack` bytes, and wasm may use three quarters of it.
 #[cfg(unix)]
-fn reserve_engine_stack(command: &mut Command) {
+fn reserve_engine_stack(command: &mut Command, engine_stack: u32) {
     use std::os::unix::process::CommandExt;
 
     let mut limit = libc::rlimit {
@@ -31,7 +36,7 @@ fn reserve_engine_stack(command: &mut Command) {
     if unsafe { libc::getrlimit(libc::RLIMIT_STACK, &raw mut limit) } != 0 {
         return;
     }
-    let engine_stack = libc::rlim_t::from(ENGINE_STACK_BYTES);
+    let engine_stack = libc::rlim_t::from(engine_stack);
     let available = if limit.rlim_max == libc::RLIM_INFINITY {
         engine_stack
     } else {
@@ -67,12 +72,12 @@ fn reserve_engine_stack(command: &mut Command) {
 /// that allocation explicitly: the default Wasm limit can trap before Hew's
 /// linear-memory stack checks, bypassing actor cleanup and supervision.
 #[cfg(not(unix))]
-fn reserve_engine_stack(command: &mut Command) {
+fn reserve_engine_stack(command: &mut Command, engine_stack: u32) {
     command
         .arg("-W")
-        .arg(format!("max-wasm-stack={}", ENGINE_STACK_BYTES / 4 * 3))
+        .arg(format!("max-wasm-stack={}", engine_stack / 4 * 3))
         .arg("-W")
-        .arg(format!("async-stack-size={ENGINE_STACK_BYTES}"));
+        .arg(format!("async-stack-size={engine_stack}"));
 }
 
 fn find_wasmtime() -> Option<PathBuf> {

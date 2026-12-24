@@ -13,6 +13,15 @@ actor Ledger {
     }
 }
 
+fn served(region: string) -> bool {
+    for candidate in ["na", "eu"] {
+        if candidate == region {
+            return true;
+        }
+    }
+    false
+}
+
 fn never_returns() -> bool {
     loop {}
 }
@@ -22,7 +31,7 @@ fn main() {
     let ledger = spawn Ledger;
     let active = Node.publish("ledger", ledger, visibility: .Cluster).expect("ledger");
     let region = "eu";
-    let policy: fn[nowait, send](PeerInfo) -> bool = move |peer| peer.region == region;
+    let policy: fn[nowait, send](PeerInfo) -> bool = move |peer| peer.region == region && served(peer.region);
     let allowed = Node.publish("allowed", ledger, visibility: .Filter(policy)).expect("allowed");
     let denied = Node.publish("denied", ledger, visibility: .Filter(|peer| peer.region == "nowhere")).expect("denied");
     let hidden = Node.publish("hidden", ledger, visibility: .Local).expect("hidden");

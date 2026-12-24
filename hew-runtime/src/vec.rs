@@ -3386,7 +3386,7 @@ mod vec_owned_tests {
         }
 
         proptest! {
-            #![proptest_config(ProptestConfig::with_cases(64))]
+            #![proptest_config(ProptestConfig::with_cases(if cfg!(miri) { 8 } else { 64 }))]
             #[test]
             fn descriptor_owners_are_released_exactly_once(
                 plain in any::<bool>(),

@@ -1189,6 +1189,20 @@ pub unsafe extern "C" fn hew_coro_safepoint(state: *mut HewCoroState, budget: u3
         .execution()
         .shared_budget()
         .store(budget, Ordering::Relaxed);
+    // A publication filter has its worker to itself: it ends at its budget and
+    // has nothing to yield to.
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::hew_node::admission::evaluating() {
+        if crate::hew_node::admission::expired() {
+            // SAFETY: the state retains its live token. This invocation is
+            // the filter's own.
+            unsafe {
+                hew_cancel_token_cancel(state.execution().token, crate::fault::HEW_FAULT_DEADLINE);
+            }
+            return 2;
+        }
+        return 0;
+    }
     crate::driver::safepoint_tick();
     crate::program_end::reach_safepoint();
     crate::actor_native::poll_turn_stop();

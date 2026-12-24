@@ -174,6 +174,7 @@ pub unsafe extern "C" fn hew_connmgr_free(mgr: *mut HewConnMgr) {
                 })
                 .collect::<Vec<_>>()
         });
+        mgr.service_exports.close_lookups();
         for (conn_id, transport, _, transport_close, owns_close) in &closing {
             if *owns_close {
                 // SAFETY: transport is valid per manager contract.

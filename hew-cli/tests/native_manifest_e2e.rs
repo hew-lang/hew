@@ -417,8 +417,7 @@ fn trimmed_rust_archive(root: &Path) -> Vec<u8> {
         "[package]\nname = \"acme.paths\"\nversion = \"0.1.0\"\nedition = \"2026\"\ninclude = [\"hew.toml\", \"main.hew\", \"native/Cargo.toml\", \"native/Cargo.lock\", \"native/src/**\", \"native/.cargo/**\", \"native/dependency/**\"]\n[native]\ncrate = \"native\"\n",
     );
     write(&root.join("native/Cargo.toml"), "[workspace]\n[package]\nname = \"rustbridge\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\ncrate-type = [\"staticlib\"]\n[dependencies]\npath_dep = { path = \"dependency\" }\n[profile.release]\ndebug = 1\n");
-    // Make's shell puts Git's `link.exe`, which is not a linker, first on PATH.
-    write(&root.join("native/.cargo/config.toml"), "[build]\nrustflags = [\"--cfg\", \"hew_native_trim_flags\", \"--check-cfg=cfg(hew_native_trim_flags)\"]\n[target.x86_64-pc-windows-msvc]\nlinker = \"lld-link\"\n");
+    write(&root.join("native/.cargo/config.toml"), "[build]\nrustflags = [\"--cfg\", \"hew_native_trim_flags\", \"--check-cfg=cfg(hew_native_trim_flags)\"]\n");
     write(&root.join("native/src/lib.rs"), "#![allow(unexpected_cfgs)]\n#[cfg(not(hew_native_trim_flags))]\ncompile_error!(\"native build lost Cargo flags\");\n#[no_mangle]\npub extern \"C\" fn path_probe() -> *const u8 { path_dep::source().as_ptr() }\n#[no_mangle]\npub extern \"C\" fn generated_probe() -> *const u8 { path_dep::generated().as_ptr() }\n#[no_mangle]\npub extern \"C\" fn library_probe(index: usize) -> usize { let mut values = Vec::new(); values.insert(index, index); values.len() }\n#[no_mangle]\npub extern \"C\" fn calc_answer(extra: i32) -> i32 { 40 + extra }\n");
     write(
         &root.join("native/dependency/Cargo.toml"),
@@ -448,6 +447,9 @@ fn trimmed_rust_archive(root: &Path) -> Vec<u8> {
             .current_dir(root)
             .args(args)
             .env("CARGO_TARGET_DIR", &target)
+            // Make's shell puts Git's `link.exe`, which is not a linker, first
+            // on PATH.
+            .env("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", "lld-link")
             .env_remove("RUSTFLAGS")
             .env_remove("CARGO_ENCODED_RUSTFLAGS")
             .env_remove("CARGO_BUILD_RUSTFLAGS")

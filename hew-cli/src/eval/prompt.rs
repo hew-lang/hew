@@ -87,10 +87,6 @@ impl Prompt {
 
     /// Remember a script's definitions. An engine that starts a program for
     /// every line checks the whole script to do so.
-    #[cfg_attr(
-        not(unix),
-        expect(unused_variables, reason = "only a live engine reports by label")
-    )]
     fn declare(&mut self, script: &Script, label: &str) -> Result<Option<Checked>, EvalError> {
         let checked = match &mut self.engine {
             #[cfg(unix)]

@@ -1801,8 +1801,8 @@ MUTATIONS = [
         "vector_spurious_abort",
         "vector",
         "vec.rs",
-        "unsafe fn unique(slot: *mut *mut HewVec, needed: usize) -> (*mut HewVec, OldVector) {",
-        "unsafe fn unique(slot: *mut *mut HewVec, needed: usize) -> (*mut HewVec, OldVector) { unsafe { abort_vector() };",
+        "unsafe fn try_unique(\n    slot: *mut *mut HewVec,\n    needed: usize,\n) -> Result<(*mut HewVec, OldVector), i32> {",
+        "unsafe fn try_unique(\n    slot: *mut *mut HewVec,\n    needed: usize,\n) -> Result<(*mut HewVec, OldVector), i32> { unsafe { abort_vector() };",
         "vector_shared_set",
     ),
     (

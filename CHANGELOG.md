@@ -4,6 +4,9 @@
 
 ### Added
 
+- `hew run` and `hew test` take `--opt-level 0` or `--opt-level 2`, and
+  `hew test --format junit` records the level in each `<testsuite>`.
+
 - `#[blocking_on(conn, interrupt: hook)]` lets a blocking C call borrow
   one opaque resource on a dedicated thread pool. Cancellation waits for
   the call and optional interrupt hook to return before cleanup.

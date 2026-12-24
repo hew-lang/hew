@@ -596,7 +596,7 @@ run_hew_suite() {
     fresh_report="${junit_output}.new.$$"
     trap 'rm -f "$STDERR_FILE" "${fresh_report:-}"' EXIT
     rc=0
-    env HEW_OPT_LEVEL=0 "$HEW_BIN" test "$tests_dir" --format junit --allow-empty \
+    "$HEW_BIN" test "$tests_dir" --opt-level 0 --format junit --allow-empty \
         >"$fresh_report" 2>"$STDERR_FILE" || rc=$?
 
     # Parsing owns both XML validity and the runner-status contract. In
@@ -604,7 +604,7 @@ run_hew_suite() {
     # not an invalid report; the ratchet below decides whether those failures
     # are expected. Publish only a coherent report, atomically.
     parsed=""
-    if ! parsed="$("${PYTHON:-python3}" "$hew_junit_py" --runner-exit "$rc" "$fresh_report")"; then
+    if ! parsed="$("${PYTHON:-python3}" "$hew_junit_py" --opt-level 0 --runner-exit "$rc" "$fresh_report")"; then
         echo "error: hew test did not produce a coherent JUnit result for $tests_dir" >&2
         if [[ -s "$fresh_report" ]]; then
             invalid_report="${junit_output}.invalid.$$"

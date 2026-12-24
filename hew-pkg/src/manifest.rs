@@ -173,6 +173,20 @@ impl Package {
         self.main.as_deref().unwrap_or(DEFAULT_MAIN)
     }
 
+    /// The entry source of this package at `root`: the declared `main`, else
+    /// `main.hew`, else a library's root module, such as `http.hew` for
+    /// `acme.http`. Names `main.hew` when neither default exists.
+    #[must_use]
+    pub fn entry_source(&self, root: &Path) -> String {
+        if self.main.is_none() && !root.join(DEFAULT_MAIN).is_file() {
+            let library = package_root_source(&self.name);
+            if root.join(&library).is_file() {
+                return library;
+            }
+        }
+        self.main_source().to_string()
+    }
+
     /// The binary name for this package: the last dotted segment of the
     /// package name, so `hew.db.sqlite` builds `sqlite`.
     #[must_use]

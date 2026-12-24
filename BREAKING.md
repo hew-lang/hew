@@ -339,6 +339,18 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- `hew check` on a package, `hew check --workspace` and `hew pkg publish`
+  check every module of the package, not only those its entry imports. A
+  module with errors that nothing imported now fails them. Fix it, delete it,
+  or move a program or test helper under `tests/`, `examples/` or `benches/`,
+  which the check leaves out. `hew pkg publish` also leaves out files that
+  `include` and `exclude` keep from the archive. `hew check --target TRIPLE`
+  still checks only what the entry reaches.
+- `hew check DIR`, where `DIR` lies inside a package, checks the modules in
+  `DIR` instead of the package's entry.
+- `hew.lock` records a local package that a path dependency needs by a path
+  relative to the lock. An older lock with an absolute path keeps working
+  until the next `hew pkg install` rewrites it.
 - Copying an `indirect enum` calls an authored `Clone` for the values in a
   node before those in the nodes below it. It finished each inner node where
   its field stood before. This matters only if your `clone` has effects that

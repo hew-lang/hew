@@ -105,6 +105,10 @@ pub mod blocking {
         pub fn wait(&self) {
             panic!("blocking adapter outside model")
         }
+        #[cfg(feature = "vector")]
+        pub fn take_ready(&self) -> bool {
+            panic!("blocking adapter outside model")
+        }
     }
 }
 

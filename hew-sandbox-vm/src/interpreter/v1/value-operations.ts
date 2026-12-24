@@ -297,7 +297,7 @@ function clonePair(key: VmValue, value: VmValue): [VmValue, VmValue] {
   try {
     return [copied, cloneValue(value)];
   } catch (error) {
-    if (error instanceof FailedCopy) error.partial.push(copied);
+    if (error instanceof FailedCopy) error.partial.unshift(copied);
     throw error;
   }
 }
@@ -327,7 +327,7 @@ function publishTable(
       }
     } catch (error) {
       if (error instanceof FailedCopy)
-        error.partial.push({ kind: "map", storage: result });
+        error.partial.unshift({ kind: "map", storage: result });
       throw error;
     }
     old.owners--;

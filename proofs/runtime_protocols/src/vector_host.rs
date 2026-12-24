@@ -365,6 +365,9 @@ pub mod release_walker {
             panic!("vector: asynchronous finalizer outside proof")
         }
     }
+    pub unsafe fn held_fault(_: i32, _: *mut crate::fault::HewFault) -> bool {
+        panic!("vector: asynchronous finalizer outside proof")
+    }
     // Walker boundary: a step's items run last in, first out, and each value is
     // released once. The steps that expand a vector are the runtime's own.
     #[cfg(not(kani))]

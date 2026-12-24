@@ -323,7 +323,7 @@ function cloneGroup(
     for (let index = 0; index < count; index++) result.push(copy(index));
   } catch (error) {
     if (error instanceof FailedCopy)
-      error.partial.push(partial(start ? result.splice(start) : result));
+      error.partial.unshift(partial(start ? result.splice(start) : result));
     throw error;
   }
   return result;
@@ -344,7 +344,7 @@ function cloneNodes(root: VmEnum): VmValue {
       pending.push(...children.reverse());
     }
   } catch (error) {
-    if (error instanceof FailedCopy) error.partial.push(copied);
+    if (error instanceof FailedCopy) error.partial.unshift(copied);
     throw error;
   }
   return copied;

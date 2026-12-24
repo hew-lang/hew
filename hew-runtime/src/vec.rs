@@ -1504,7 +1504,7 @@ pub(crate) unsafe fn abandon_vector(vector: *mut HewVec) {
         crate::owned_value_budget::copying::outside_copy(|| {
             if owned_descriptor(vector).release_start.is_some() {
                 let cursor = HewReleaseCursor::new(vec![ReleaseItem::Vector { vec: vector }]);
-                release_abandoned(cursor);
+                release_abandoned_here(cursor, crate::owned_value_budget::current_owner());
             } else {
                 release_vector(vector, false);
             }
@@ -2319,6 +2319,33 @@ pub unsafe extern "C-unwind" fn hew_vec_set_owned_move_release(
 /// `ptr` must be non-null and hold an initialized value matching `layout` whose
 /// sole ownership was transferred to this cleanup path.
 pub(crate) unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValueLayout) {
+    // SAFETY: forwarded sole ownership.
+    unsafe {
+        release_detached(ptr, layout, |cursor| {
+            release_abandoned(cursor);
+        });
+    }
+}
+
+/// As [`release_abandoned_value`], for a value that a failed copy gives up. Its
+/// closes finish before the failure can be handled, so none of them is queued.
+///
+/// # Safety
+/// As [`release_abandoned_value`].
+pub(crate) unsafe fn release_abandoned_copy(ptr: *const c_void, layout: HewValueLayout) {
+    // SAFETY: forwarded sole ownership.
+    unsafe {
+        release_detached(ptr, layout, |cursor| {
+            release_abandoned_here(cursor, crate::owned_value_budget::current_owner());
+        });
+    }
+}
+
+unsafe fn release_detached(
+    ptr: *const c_void,
+    layout: HewValueLayout,
+    resumable: impl FnOnce(*mut HewReleaseCursor),
+) {
     // SAFETY: caller transfers sole ownership of the initialized value at `ptr`.
     let cursor = unsafe { HewReleaseCursor::detached(ptr.cast_mut(), layout) };
     if cursor.is_null() {
@@ -2329,15 +2356,14 @@ pub(crate) unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValu
         unsafe { crate::release_walker::hew_release_sync(cursor) };
         return;
     }
-    // SAFETY: the detached cursor is exclusively owned here.
-    unsafe { release_abandoned(cursor) };
+    resumable(cursor);
 }
 
 /// Release what `cursor` holds where a `close` in it may suspend.
 ///
 /// # Safety
 /// The caller transfers a cursor that has not started.
-pub(crate) unsafe fn release_abandoned(cursor: *mut HewReleaseCursor) {
+unsafe fn release_abandoned(cursor: *mut HewReleaseCursor) {
     let owner = crate::owned_value_budget::current_owner();
     let actor = crate::actor::hew_actor_self();
     if !actor.is_null() {
@@ -2356,6 +2382,20 @@ pub(crate) unsafe fn release_abandoned(cursor: *mut HewReleaseCursor) {
     // Fallback for test or non-native unwind contexts without an open native
     // cleanup inbox: drive the detached cursor via a local `ReleaseDriver` so
     // `release_start` completes without aborting the process or leaking.
+    // SAFETY: forwarded exclusive ownership.
+    unsafe { release_abandoned_here(cursor, owner) };
+}
+
+/// Release what `cursor` holds before returning. A `close` never waits for an
+/// event, so one that suspends has only yielded and resumes at once: nothing
+/// else may run in the middle of the operation that gave the value up.
+///
+/// # Safety
+/// The caller transfers a cursor that has not started.
+pub(crate) unsafe fn release_abandoned_here(
+    cursor: *mut HewReleaseCursor,
+    owner: Option<crate::owned_value_budget::ValueOwner>,
+) {
     let (readiness, waker) = crate::wake::blocking::Readiness::new();
     let mut driver = release_walker::ReleaseDriver::with_value_owner(cursor, owner);
     // SAFETY: `waker.descriptor()` stays valid until `state` is freed below.
@@ -2367,10 +2407,14 @@ pub(crate) unsafe fn release_abandoned(cursor: *mut HewReleaseCursor) {
     // SAFETY: `driver` and `state` remain exclusively owned until completion.
     unsafe {
         while !driver.poll(state) {
-            readiness.wait();
+            if !readiness.take_ready() {
+                readiness.wait();
+            }
         }
         let fault = driver.take_fault();
-        crate::fault::hew_fault_drop(fault);
+        if !fault.is_null() && !release_walker::held_fault((*fault).code(), fault) {
+            crate::fault::hew_fault_drop(fault);
+        }
         crate::coro_state::hew_coro_state_free(state);
     }
 }

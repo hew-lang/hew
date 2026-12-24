@@ -211,6 +211,10 @@ pub mod fault {
         pub fn with_message(_: i32, _: String) -> Self {
             panic!("blocking fault path outside host")
         }
+        #[cfg(feature = "vector")]
+        pub fn code(&self) -> i32 {
+            panic!("vector: asynchronous finalizer outside proof")
+        }
     }
     pub unsafe fn hew_fault_trap(_: i32, _: *mut HewFault) {
         panic!("blocking trap outside host")

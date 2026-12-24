@@ -50,6 +50,72 @@ fn append(consume into: Vec<Hold>) -> i64 {
     target.len()
 }
 
+type Part {
+    id: i64;
+    file: Rc<Slow>;
+}
+
+// Its close loops, so it can yield where a loop's poll may.
+#[resource]
+type Slow {
+    id: i64;
+}
+
+impl Slow {
+    fn close(consume self) {
+        var turns = 0;
+        while turns < 3 {
+            turns += 1;
+        }
+        println(f"slow close {self.id}");
+        if self.id == 201 {
+            panic("close");
+        }
+    }
+}
+
+fn slow(id: i64) -> Part {
+    Part { id: id, file: Rc.new(Slow { id: id }) }
+}
+
+impl Clone for Part {
+    fn clone(self) -> Part {
+        if self.id == 3 {
+            panic("third");
+        }
+        Part { id: self.id, file: Rc.new(Slow { id: self.id + 100 }) }
+    }
+}
+
+fn slice_slow(all: Vec<Part>) -> i64 {
+    all[0..3].len()
+}
+
+fn slice_pairs(all: Vec<Pair>) -> i64 {
+    all[0..2].len()
+}
+
+fn text(failure: ScopeFailure) -> string {
+    match failure {
+        .Fault { message } => message,
+        _ => "another failure",
+    }
+}
+
+// The copies a failed copy gives up close before the failure is handled.
+actor Copier {
+    receive fn copy() -> i64 {
+        let copied = scope {
+            slice_slow([slow(1), slow(2), slow(3)])
+        } handle failure {
+            println(text(failure));
+            -6
+        };
+        println("handled");
+        copied
+    }
+}
+
 fn main() {
     let sliced = scope {
         slice([hold(1), hold(2), hold(3)])
@@ -73,4 +139,19 @@ fn main() {
         append(target)
     } handle failure { -4 };
     println(appended);
+    let first = Pair { first: hold(1), second: hold(2), third: hold(5) };
+    let second = Pair { first: hold(6), second: hold(7), third: hold(3) };
+    let nested = scope {
+        slice_pairs([first, second])
+    } handle failure { -5 };
+    println(nested);
+    let copier = spawn Copier;
+    println(copier.copy().expect("the copier answers"));
+    let failing = scope {
+        slice_slow([slow(101), slow(2), slow(3)])
+    } handle failure {
+        println(text(failure));
+        -7
+    };
+    println(failing);
 }

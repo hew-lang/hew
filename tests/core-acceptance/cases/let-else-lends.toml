@@ -7,5 +7,5 @@ timeout_seconds = 30
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
-stdout = "unlock 2\nunlock 1\n114\nunlock 3\n106\nholds 4\nholds 4\nunlock 4\nempty\nempty\nunlock 5\n10\nunlock 6\n12\n0\nunlock 7\n228\n400\ninner 11 12 201\nunlock 201\ninner 11 12 202\nunlock 202\nouter 11\ninner 11 12 201\nunlock 201\ninner 11 12 202\nunlock 202\nouter 11\nunlock 12\nunlock 11\n24\nouter 13\nouter 13\nunlock 13\n26\n16\n42\nunlock 9\n18\n10\nunlock 10\nunlock 8\n"
+stdout = "unlock 2\nunlock 1\n114\nunlock 3\n106\nholds 4\nholds 4\nunlock 4\nempty\nempty\nunlock 5\n10\nunlock 6\n12\n0\nunlock 7\n228\n400\ninner 11 12 201\nunlock 201\ninner 11 12 202\nunlock 202\nouter 11\ninner 11 12 201\nunlock 201\ninner 11 12 202\nunlock 202\nouter 11\nunlock 12\nunlock 11\n24\nouter 13\nouter 13\nunlock 13\n26\narm 14 15\nafter 14\narm 14 15\nafter 14\nunlock 15\nunlock 14\n1015\n16\n42\nunlock 9\n18\n10\nunlock 10\nunlock 8\n"
 exit = 0

@@ -112,6 +112,35 @@ fn deferred(consume held: Option<Lock>, consume other: Option<Lock>) -> i64 {
     run() + run()
 }
 
+// The names are still there for a defer when the block fails.
+fn failing(consume held: Option<Lock>, consume other: Option<Lock>) -> i64 {
+    let run = move |limit: i64| {
+        let .Some(a) = held else {
+            return 0;
+        };
+        defer {
+            println(f"after {a.n}");
+        }
+        match other {
+            .Some(b) => {
+                defer {
+                    println(f"arm {a.n} {b.n}");
+                }
+                assert(a.n + b.n < limit);
+                b.n
+            },
+            .None => 0,
+        }
+    };
+    let passed = run(100);
+    let failed = scope {
+        run(1)
+    } handle _ {
+        1000
+    };
+    passed + failed
+}
+
 fn borrowed(held: Option<Lock>) -> i64 {
     let .Some(lock) = held else {
         return 0;
@@ -150,6 +179,7 @@ fn main() {
     println(in_loop(Entry { slot: .None, count: 200 }));
     println(deferred(.Some(Lock { n: 11 }), .Some(Lock { n: 12 })));
     println(deferred(.Some(Lock { n: 13 }), .None));
+    println(failing(.Some(Lock { n: 14 }), .Some(Lock { n: 15 })));
     let lent = Option.Some(Lock { n: 8 });
     println(borrowed(lent) + borrowed(lent));
     println(copied(.Counted(21)));

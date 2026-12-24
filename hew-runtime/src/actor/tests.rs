@@ -6065,11 +6065,24 @@ fn drain_actors_timeout_keeps_pinned_actor_retryable() {
 
 #[test]
 fn drain_actors_partial_drain_with_timeout() {
+    /// Ends the busy turn even when an assertion fails, so the scheduler
+    /// teardown can join the worker running it.
+    struct ReleaseBusyLoop;
+    impl Drop for ReleaseBusyLoop {
+        fn drop(&mut self) {
+            DRAIN_BUSY_LOOP_RELEASE.store(true, Ordering::Release);
+        }
+    }
+
     let _guard = crate::runtime_test_guard();
-    let _scheduler = NativeSchedulerGuard::new();
+    // The busy actor holds one worker for the whole drain; the cooperating
+    // actors need another to run their stops. The default count follows the
+    // CPUs available, which is one under a tight CPU quota.
+    let _scheduler = crate::scheduler::RealSchedulerForTest::install_with_workers(2);
 
     DRAIN_BUSY_LOOP_STARTED.store(false, Ordering::Release);
     DRAIN_BUSY_LOOP_RELEASE.store(false, Ordering::Release);
+    let _release = ReleaseBusyLoop;
 
     // SAFETY: null state + valid dispatch are valid spawn args.
     let stubborn_actor =

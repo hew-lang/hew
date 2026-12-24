@@ -16,12 +16,12 @@ pub use target::{HewWaker, OwnedWaker};
 /// readiness target. A notification retains each live target outside the lock.
 #[derive(Debug, Default)]
 pub(crate) struct ReadinessRegistrations {
-    waiters: std::sync::Mutex<Vec<std::sync::Weak<dyn WakeTarget>>>,
+    waiters: crate::runtime_sync::InlineMutex<Vec<std::sync::Weak<dyn WakeTarget>>>,
 }
 
 impl ReadinessRegistrations {
     pub(crate) fn register<T: WakeTarget + 'static>(&self, waker: &std::sync::Arc<T>) {
-        let mut waiters = crate::util::MutexExt::lock_or_recover(&self.waiters);
+        let mut waiters = self.waiters.lock();
         waiters.retain(|waiter| waiter.strong_count() != 0);
         let weak = std::sync::Arc::downgrade(waker);
         let weak: std::sync::Weak<dyn WakeTarget> = weak;
@@ -32,7 +32,7 @@ impl ReadinessRegistrations {
 
     pub(crate) fn notify(&self) {
         let ready: Vec<_> = {
-            let mut waiters = crate::util::MutexExt::lock_or_recover(&self.waiters);
+            let mut waiters = self.waiters.lock();
             let ready = waiters
                 .iter()
                 .filter_map(std::sync::Weak::upgrade)
@@ -47,7 +47,7 @@ impl ReadinessRegistrations {
 
     /// Wake every waiter for the last time and keep none of them.
     pub(crate) fn finish(&self) {
-        let waiters = std::mem::take(&mut *crate::util::MutexExt::lock_or_recover(&self.waiters));
+        let waiters = std::mem::take(&mut *self.waiters.lock());
         for waker in waiters.iter().filter_map(std::sync::Weak::upgrade) {
             waker.wake();
         }
@@ -57,7 +57,7 @@ impl ReadinessRegistrations {
     pub(crate) fn unregister<T: WakeTarget + 'static>(&self, waker: &std::sync::Arc<T>) {
         let weak = std::sync::Arc::downgrade(waker);
         let weak: std::sync::Weak<dyn WakeTarget> = weak;
-        let mut waiters = crate::util::MutexExt::lock_or_recover(&self.waiters);
+        let mut waiters = self.waiters.lock();
         waiters.retain(|existing| !existing.ptr_eq(&weak));
         waiters.shrink_to_fit();
     }

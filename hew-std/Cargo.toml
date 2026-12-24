@@ -81,7 +81,7 @@ hyper = { version = "1", default-features = false, features = [
   "server",
 ] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
-parking_lot = "0.12"
+parking_lot = "0.13"
 quinn = { version = "0.11", default-features = false, features = [
   "bloom",
   "log",

@@ -11,9 +11,9 @@
 //! window, so start-up cost cancels. A driver actor on one worker measures
 //! every window inside a single turn, which fixes the order of all other
 //! turns. The counters are process-wide, so a runtime thread can still add a
-//! block or two to a window; a round's cost is a whole number, and rounding the
-//! 64 extra rounds to the nearest one discards anything that does not happen
-//! every round.
+//! block or two to a window; a round's cost is a whole number, and rounding
+//! the 64 extra rounds to the nearest one discards anything that does not
+//! happen every round.
 //!
 //! `heap.allocations_total` covers every allocation made through Rust's global
 //! allocator, including those inside the JSON and URL helpers.
@@ -399,26 +399,41 @@ fn query_loop_stays_within_its_budget() {
     );
 }
 
+/// Ratchet: the measured cost of one ask made inside `scope within`, not a
+/// figure from HEW-SPEC-2026 §1.3, whose 2 allocations cover a plain ask. The
+/// scope and the scope it opens for its body each make a task scope, an
+/// invocation context, a wait and a release driver (8). The deadline makes a
+/// sleep, a timer entry and a wake target for the scope (3), and the ask its
+/// request record (1) and its own deadline sleep with a timer-index node (4).
+/// Cancellation observers that outgrow their inline slot (3) and the turn's
+/// span stack (1) make up the rest.
+const DEADLINE_MET_RATCHET: i64 = 20;
+
+/// Ratchet: the measured cost of spawning an actor, asking it once while its
+/// handler traps, and waiting for it to stop. The round pays for the actor's
+/// record, mailbox, completion, Rc ledgers, invocation and construction
+/// state; the fault, its failure record, source site and frame names; the
+/// worker's crash handling and the fault's report; the failure snapshot the
+/// caller's `ActorError.Trapped` copies; and the wait for the stop.
+const HANDLER_TRAPPED_RATCHET: i64 = 44;
+
 #[test]
 fn asks_with_a_deadline_or_a_trapped_handler_stay_within_their_budgets() {
     if !stackful_host() {
         return;
     }
-    // Starting, failing and stopping an actor boxes 19 std mutexes on Apple
-    // targets. The asks cost the same everywhere.
-    let actor_mutexes = if cfg!(target_vendor = "apple") { 19 } else { 0 };
     for opt_level in ["0", "2"] {
         // A program whose actors crashed exits with 1.
         let measured = measure_until_exit("ask_endings", opt_level, 1);
-        for (label, budget) in [
-            ("deadline_met", 20),
-            ("handler_trapped", 44 + actor_mutexes),
+        for (label, ratchet) in [
+            ("deadline_met", DEADLINE_MET_RATCHET),
+            ("handler_trapped", HANDLER_TRAPPED_RATCHET),
         ] {
             let counts = &measured[label];
             assert_eq!(counts["checksum"], 1, "{label} O{opt_level} outcome");
             assert!(
-                counts["allocations"] <= budget,
-                "{label} O{opt_level} costs {} allocations per ask; the budget is {budget}",
+                counts["allocations"] <= ratchet,
+                "{label} O{opt_level} costs {} allocations per ask; the ratchet is {ratchet}",
                 counts["allocations"]
             );
         }

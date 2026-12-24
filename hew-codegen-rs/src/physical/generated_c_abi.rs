@@ -935,6 +935,7 @@ pub(super) const FUNCTIONS: &[(&str, Option<Abi>, Option<Abi>)] = &[
     ("hew_rc_downgrade", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_rc_drop", Some(Abi::Scalar("pv", "u")), Some(Abi::Scalar("pv", "u"))),
     ("hew_rc_drop_managed", Some(Abi::Scalar("pv", "u")), Some(Abi::Scalar("pv", "u"))),
+    ("hew_rc_drop_walk", Some(Abi::Scalar("pv", "u")), Some(Abi::Scalar("pv", "u"))),
     ("hew_rc_get", Some(Abi::Scalar("pp", "")), Some(Abi::Scalar("pp", ""))),
     ("hew_rc_is_unique", Some(Abi::Scalar("pi", "")), Some(Abi::Scalar("pi", ""))),
     ("hew_rc_new", Some(Abi::Scalar("ppppp", "")), Some(Abi::Scalar("ppppp", ""))),

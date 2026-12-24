@@ -365,6 +365,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- Copying an `indirect enum` calls an authored `Clone` for the values in a
+  node before those in the nodes below it. It finished each inner node where
+  its field stood before. This matters only if your `clone` has effects that
+  depend on the order.
 - The browser and mobile sandbox ends a run with `budget_exhausted` and
   `allocation budget exhausted` once the program has allocated 512 MiB for
   strings, collections and output. The count includes memory the program has

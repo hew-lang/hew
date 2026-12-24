@@ -79,6 +79,8 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- Copying a very long list built from an `indirect enum`, or sending one to
+  another actor, no longer overflows the stack.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
@@ -214,6 +216,8 @@ schema` also says what each command writes, contacts and runs.
   of encoded values traps with `TrapKind.MetadataLimit`. Rebuild for the
   changed native ABI and upgrade peers together for the extended wire
   version 15 envelope (keys 9 and 10).
+- Copying an `indirect enum` calls an authored `Clone` for a node's own
+  values before those of the nodes below it.
 - Interceptors may wait only through `call.proceed()`
   (`E_INTERCEPT_WAIT`). Inside an interceptor, a one-way `.Reject`
   submission reports acceptance or returns the unaccepted request at once.

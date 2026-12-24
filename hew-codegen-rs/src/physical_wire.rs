@@ -289,6 +289,7 @@ pub(super) fn emit_callback<'ctx>(
         builder: &builder,
         value: function,
         fault_sink: None,
+        node_walk: None,
     };
     let cursor = function
         .get_nth_param(0)
@@ -312,6 +313,7 @@ pub(super) fn emit_callback<'ctx>(
             .llvm_ctx("initialize decode failure status")?;
         let values = ValueEmitter {
             fault_sink: Some((fault, status)),
+            node_walk: None,
             ..values
         };
         let mut emitter = DecodeEmitter {

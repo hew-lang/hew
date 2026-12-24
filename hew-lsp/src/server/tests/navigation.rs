@@ -989,7 +989,25 @@ fn references_include_qualified_calls_and_methods_from_other_files() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rename_refuses_to_leave_uses_behind() {
-    use tower_lsp_server::ls_types::{DidOpenTextDocumentParams, RenameParams, TextDocumentItem};
+    check_rename_leaves_no_uses(|root| root).await;
+}
+
+/// The editor names files below the link; the compiler resolves them.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_in_a_linked_workspace_leaves_no_uses() {
+    check_rename_leaves_no_uses(|root| {
+        let link = root.with_extension("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        link
+    })
+    .await;
+}
+
+async fn check_rename_leaves_no_uses(
+    open_as: impl FnOnce(std::path::PathBuf) -> std::path::PathBuf,
+) {
+    use tower_lsp_server::ls_types::TextDocumentItem;
 
     let shapes = "pub type Box { side: i64; }\n\
                   impl Box { pub fn size(self) -> i64 { self.side } }\n\
@@ -1009,6 +1027,7 @@ async fn rename_refuses_to_leave_uses_behind() {
         ("shapes.hew", shapes),
         ("main.hew", main),
     ]);
+    let root = open_as(root);
     let shapes_uri = Url::from_checked_file_path(root.join("shapes.hew")).unwrap();
     let main_uri = Url::from_checked_file_path(root.join("main.hew")).unwrap();
     let (service, _socket) = tower_lsp_server::LspService::new(|client| {

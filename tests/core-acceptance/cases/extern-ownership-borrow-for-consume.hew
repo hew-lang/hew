@@ -1,0 +1,12 @@
+#[opaque]
+type Handle {}
+
+extern "C" {
+    fn hew_deque_new() -> Handle;
+    fn hew_deque_free(handle: Handle);
+}
+
+fn main() {
+    let handle = unsafe { hew_deque_new() };
+    unsafe { hew_deque_free(handle) };
+}

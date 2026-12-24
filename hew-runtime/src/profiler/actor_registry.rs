@@ -101,9 +101,7 @@ pub(crate) fn actor_identity(actor: &HewActor) -> hew_observe_protocol::ActorIde
     hew_observe_protocol::ActorIdentity {
         actor_id: actor.id,
         spawn_serial: Some(actor.spawn_serial()),
-        actor_type: crate::actor_names::registered_type(
-            actor.dispatch.map_or(0, |dispatch| dispatch as usize),
-        ),
+        actor_type: crate::actor_names::type_of(actor),
     }
 }
 

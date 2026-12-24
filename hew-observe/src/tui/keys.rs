@@ -4,9 +4,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::view::{App, Tab};
 
-/// Rows a page key moves.
-const PAGE: isize = 20;
-
 /// Apply one key. False when it ends the observer.
 pub fn handle(app: &mut App, key: KeyEvent) -> bool {
     if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -27,8 +24,8 @@ pub fn handle(app: &mut App, key: KeyEvent) -> bool {
         }
         KeyCode::Up | KeyCode::Char('k') => app.step(-1),
         KeyCode::Down | KeyCode::Char('j') => app.step(1),
-        KeyCode::PageUp => app.step(-PAGE),
-        KeyCode::PageDown => app.step(PAGE),
+        KeyCode::PageUp => app.step(-app.page.cast_signed()),
+        KeyCode::PageDown => app.step(app.page.cast_signed()),
         KeyCode::Home => app.step(isize::MIN),
         KeyCode::End => app.step(isize::MAX),
         KeyCode::Enter => app.toggle(),
@@ -41,10 +38,11 @@ pub fn handle(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Char(']') => _ = app.session.switch_node(true),
         KeyCode::Char('e') => app.follow_events(),
         KeyCode::Char('s') if app.tab == Tab::Actors => app.cycle_sort(),
-        KeyCode::Char('/') if app.tab == Tab::Actors => app.filter_active = true,
+        KeyCode::Char('/') if app.can_filter() => app.filter_active = true,
         KeyCode::Esc => {
             app.help = false;
-            app.filter.clear();
+            app.filter_mut().clear();
+            app.events_of = None;
         }
         _ => {}
     }
@@ -55,11 +53,11 @@ fn edit_filter(app: &mut App, key: KeyCode) {
     match key {
         KeyCode::Esc => {
             app.filter_active = false;
-            app.filter.clear();
+            app.filter_mut().clear();
         }
         KeyCode::Enter => app.filter_active = false,
-        KeyCode::Backspace => _ = app.filter.pop(),
-        KeyCode::Char(typed) => app.filter.push(typed),
+        KeyCode::Backspace => _ = app.filter_mut().pop(),
+        KeyCode::Char(typed) => app.filter_mut().push(typed),
         _ => {}
     }
 }
@@ -78,13 +76,27 @@ mod tests {
     fn a_filter_takes_every_letter_until_it_is_kept_or_cleared() {
         let mut app = App::new(demo::session());
         assert!(press(&mut app, "/quits"));
-        assert_eq!(app.filter, "quits");
+        assert_eq!(app.filter(), "quits");
         handle(&mut app, KeyEvent::from(KeyCode::Enter));
         assert!(press(&mut app, "s/"));
-        assert_eq!((app.sort, app.filter.as_str()), (Sort::State, "quits"));
+        assert_eq!((app.sort, app.filter()), (Sort::State, "quits"));
         handle(&mut app, KeyEvent::from(KeyCode::Esc));
-        assert_eq!((app.filter.as_str(), app.filter_active), ("", false));
+        assert_eq!((app.filter(), app.filter_active), ("", false));
         assert!(!press(&mut app, "q"));
+    }
+
+    #[test]
+    fn each_view_keeps_its_own_filter() {
+        let mut app = App::new(demo::session());
+        press(&mut app, "4/crash");
+        handle(&mut app, KeyEvent::from(KeyCode::Enter));
+        press(&mut app, "1");
+        assert_eq!(app.filter(), "");
+        // The map is no list, so there is nothing to type.
+        press(&mut app, "2/");
+        assert!(!app.filter_active);
+        press(&mut app, "4");
+        assert_eq!(app.filter(), "crash");
     }
 
     #[test]

@@ -8,6 +8,11 @@
   the deterministic scheduler cannot schedule, as `hew run --deterministic`
   does.
 
+- `hew observe` alone, inside a package, builds and starts the package, and
+  lists running programs to choose from where there are any. `-p NAME` starts a
+  workspace member. The header says whether the program was started or
+  attached, and `/` filters events and output.
+
 - `hew run` and `hew test` take `--opt-level 0` or `--opt-level 2`, and
   `hew test --format junit` records the level in each `<testsuite>`.
 
@@ -83,6 +88,15 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- On Windows a path dependency is linked into the project, as on other
+  platforms, instead of copied. Importing a module of a package kept inside
+  the project no longer fails with `E_IMPORT_AMBIGUOUS`.
+- On Windows `hew pkg install` works when a package's cache path is longer than
+  260 characters.
+- `hew add --path` writes `/` in `hew.toml` on Windows, so the manifest works
+  on every platform.
+- The language server renames a field when the workspace is opened through a
+  symbolic link.
 - Two packages can give one type a method of the same name through different
   traits. A trait the calling file cannot see no longer makes the call
   ambiguous, and calls through a bound no longer fail inside the compiler.
@@ -217,6 +231,9 @@ schema` also says what each command writes, contacts and runs.
 
 - `HashSet.clone()` on a type parameter needs a `Clone` bound
   (`E_ELEMENT_NO_COPY`).
+- `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
+  `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
+  runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.
 - A trait's methods are as visible as the trait. Another module can no longer
   call a private trait's methods, or another package a `package trait`'s
   (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).

@@ -734,7 +734,7 @@ mod tests {
     use crate::test_string::ManagedString;
     use hew_cabi::string::string_release;
     use lettre::transport::smtp::client::Tls;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::ptr;
 
@@ -1183,8 +1183,13 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept probe");
             stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("set read timeout");
+            stream
                 .write_all(b"421 4.7.0 Service not available, try again later\r\n")
                 .expect("write 421 greeting");
+            // The client is still connecting: stay until it has read the greeting.
+            let _ = stream.read_to_end(&mut Vec::new());
         });
 
         let transport = SmtpTransport::builder_dangerous("127.0.0.1")

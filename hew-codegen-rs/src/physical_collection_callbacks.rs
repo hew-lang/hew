@@ -16,6 +16,8 @@ pub(super) struct CollectionProbe<'a, 'ctx> {
     pub releases: bool,
     /// Append a status output and preserve the probe on quota refusal.
     pub budget_checked: bool,
+    /// The commit may run an authored `clone` on a key or value.
+    pub copies: bool,
 }
 
 pub(super) struct CollectionCallbacks<'a, 'ctx> {
@@ -302,9 +304,13 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
             None
         };
         let commit = runtime_abi::declare(self.values.ctx, self.values.llvm, operation.commit)?;
-        let result = self
-            .call_value(commit, &arguments, "collection.probe.commit")?
-            .into_int_value();
+        let call = || self.call_value(commit, &arguments, "collection.probe.commit");
+        let result = if operation.copies {
+            self.values.emit_release_in_sink(call)?
+        } else {
+            call()?
+        }
+        .into_int_value();
         let result = self
             .values
             .builder
@@ -340,6 +346,29 @@ impl<'ctx> CollectionCallbacks<'_, 'ctx> {
                 .build_conditional_branch(ok, accepted, refused)
                 .llvm_ctx("preserve probe inputs on quota refusal")?;
             self.values.builder.position_at_end(refused);
+            if operation.copies {
+                // An authored `clone` that refused already left its fault here.
+                let fault = self
+                    .values
+                    .builder
+                    .build_load(pointer, self.fault, "collection.copy.fault")
+                    .llvm_ctx("read a refused copy's fault")?
+                    .into_pointer_value();
+                let absent = self
+                    .values
+                    .builder
+                    .build_is_null(fault, "collection.copy.quota")
+                    .llvm_ctx("test a refused copy's fault")?;
+                let quota = self
+                    .values
+                    .ctx
+                    .append_basic_block(self.values.value, "collection.budget.quota");
+                self.values
+                    .builder
+                    .build_conditional_branch(absent, quota, failed)
+                    .llvm_ctx("preserve a refused copy's fault")?;
+                self.values.builder.position_at_end(quota);
+            }
             // This owner frame authors the common fault while the callback
             // emitter retains and frees the still-borrowing probe.
             let code = i32_ty.const_int(

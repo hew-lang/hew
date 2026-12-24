@@ -6,10 +6,9 @@ mod parity_runner;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output};
 use std::sync::OnceLock;
 
-use assert_cmd::Command;
 use hew_wasm::sandbox::{compile_to_sandbox_bytecode, Diagnostic, SandboxPackage};
 use serde::Deserialize;
 

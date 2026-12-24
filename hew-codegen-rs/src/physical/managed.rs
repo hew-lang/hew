@@ -412,6 +412,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder: &builder,
             value: function,
             fault_sink: None,
+            node_walk: None,
         };
         for (index, callback) in fields {
             let slot = builder
@@ -453,6 +454,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder: &builder,
             value: function,
             fault_sink: None,
+            node_walk: None,
         };
         let mut bytes = 0_u64;
         for (index, field) in actor.fields.iter().enumerate() {
@@ -536,6 +538,31 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 CodegenError::FailClosed("managed visit declaration is missing".into())
             })?;
         Ok(Some(function))
+    }
+
+    /// Whether the generated visit of `ty` reaches an indirect enum node
+    /// without passing through a runtime visitor.
+    fn queues_nodes<'t>(&'t self, ty: &'t ResolvedTy, seen: &mut HashSet<&'t ResolvedTy>) -> bool {
+        let Some(row) = self.module.managed_types.get(ty) else {
+            return false;
+        };
+        if !row.shape.has_managed_children()
+            || runtime_managed_visit(ty, &row.shape).is_some()
+            || !seen.insert(ty)
+        {
+            return false;
+        }
+        match &row.shape {
+            Shape::Variant { indirect: true, .. } => true,
+            Shape::Variant { cases, .. } => cases
+                .iter()
+                .flatten()
+                .any(|field| self.queues_nodes(field, seen)),
+            Shape::Aggregate { fields } => {
+                fields.iter().any(|field| self.queues_nodes(field, seen))
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn emit_managed_descriptors(&self) -> CodegenResult<()> {
@@ -622,6 +649,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         present.set_linkage(Linkage::Internal);
         present.set_constant(true);
         present.set_initializer(&self.ctx.i8_type().const_int(1, false));
+        // A walk carries the queue its caller drains, so a chain of indirect
+        // enum nodes is visited in constant native stack. Only generated glue
+        // passes one on: a runtime visitor may hold a lock or measure its own
+        // children, so what it visits completes before it returns.
+        let walk = self.ctx.i32_type().fn_type(&[pointer.into(); 3], false);
         // All declarations precede bodies: recursive values reference the same
         // typed rows rather than reconstructing their descendants in codegen.
         // Runtime-visited shapes place their `hew_managed_visit_*` symbol
@@ -636,6 +668,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     .as_global_value()
                     .as_pointer_value()
             } else {
+                if self.queues_nodes(ty, &mut HashSet::new()) {
+                    self.llvm.add_function(
+                        &format!("__hew_managed_walk_{index}"),
+                        walk,
+                        Some(Linkage::Internal),
+                    );
+                }
                 self.llvm
                     .add_function(
                         &format!("__hew_managed_visit_{index}"),
@@ -666,7 +705,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             {
                 continue;
             }
-            let function = self
+            let visit = self
                 .llvm
                 .get_function(&format!("__hew_managed_visit_{}", row.id.0))
                 .ok_or_else(|| {
@@ -674,7 +713,27 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                         "managed compound type lacks its visit declaration".into(),
                     )
                 })?;
+            let walk = self
+                .llvm
+                .get_function(&format!("__hew_managed_walk_{}", row.id.0));
             let builder = self.ctx.create_builder();
+            if let Some(walk) = walk {
+                builder.position_at_end(self.ctx.append_basic_block(visit, "entry"));
+                let status = suspend::call_value(
+                    &builder,
+                    walk,
+                    &[
+                        visit.get_nth_param(0).unwrap().into(),
+                        visit.get_nth_param(1).unwrap().into(),
+                        pointer.const_null().into(),
+                    ],
+                    "managed.visit.status",
+                )?;
+                builder
+                    .build_return(Some(&status))
+                    .llvm_ctx("finish managed value visit")?;
+            }
+            let function = walk.unwrap_or(visit);
             builder.position_at_end(self.ctx.append_basic_block(function, "entry"));
             let slot = function.get_nth_param(0).unwrap().into_pointer_value();
             let visitor = function.get_nth_param(1).unwrap().into_pointer_value();
@@ -686,6 +745,9 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 builder: &builder,
                 value: function,
                 fault_sink: None,
+                node_walk: function
+                    .get_nth_param(2)
+                    .map(BasicValueEnum::into_pointer_value),
             };
             match &row.shape {
                 Shape::Aggregate { fields } => {
@@ -708,7 +770,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     }
                     let tag = values.load_variant_tag(object, layout)?;
                     let invalid = self.ctx.append_basic_block(function, "invalid");
-                    let arms: Vec<_> = cases
+                    let mut arms: Vec<_> = cases
                         .iter()
                         .enumerate()
                         .map(|(index, _)| {
@@ -718,10 +780,18 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                             )
                         })
                         .collect();
+                    let unfilled = values.unfilled_case(layout, tag, "unfilled");
+                    arms.extend(unfilled);
                     builder
                         .build_switch(tag, invalid, &arms)
                         .llvm_ctx("select managed variant payload")?;
-                    for (index, (_, arm)) in arms.iter().enumerate() {
+                    if let Some((_, unfilled)) = unfilled {
+                        builder.position_at_end(unfilled);
+                        builder
+                            .build_return(Some(&self.ctx.i32_type().const_zero()))
+                            .llvm_ctx("finish unfilled node")?;
+                    }
+                    for (index, (_, arm)) in arms.iter().take(cases.len()).enumerate() {
                         builder.position_at_end(*arm);
                         let payload = values.variant_payload_ptr(object, layout)?;
                         self.managed_fields(
@@ -775,13 +845,33 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         }
         let structure = llvm_type(self.ctx, &layout.repr)?.into_struct_type();
         for (index, ty) in fields.iter().enumerate() {
-            if let Some(callback) = self.managed_visit(ty)? {
-                let member = values
-                    .builder
-                    .build_struct_gep(structure, slot, index as u32, "managed.field")
-                    .llvm_ctx("address managed field")?;
+            let Some(callback) = self.managed_visit(ty)? else {
+                continue;
+            };
+            let member = values
+                .builder
+                .build_struct_gep(structure, slot, index as u32, "managed.field")
+                .llvm_ctx("address managed field")?;
+            let row = &self.module.managed_types[ty];
+            let step = self
+                .llvm
+                .get_function(&format!("__hew_managed_walk_{}", row.id.0));
+            let (Some(step), Some(walk)) = (step, values.node_walk) else {
                 self.managed_child(values, callback, member, visitor)?;
-            }
+                continue;
+            };
+            let status = if matches!(row.shape, Shape::Variant { indirect: true, .. }) {
+                values.walk_node(step, member, visitor, walk)?
+            } else {
+                suspend::call_value(
+                    values.builder,
+                    step,
+                    &[member.into(), visitor.into(), walk.into()],
+                    "managed.child.status",
+                )?
+                .into_int_value()
+            };
+            self.managed_continue(values, status, false)?;
         }
         Ok(())
     }
@@ -921,6 +1011,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder: &builder,
             value: callback,
             fault_sink: None,
+            node_walk: None,
         };
         for (index, field) in glue.fields.iter().enumerate() {
             let Some(child) = self.managed_visit(&field.ty)? else {

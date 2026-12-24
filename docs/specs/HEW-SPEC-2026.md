@@ -2694,7 +2694,9 @@ the owner type arguments. Method type arguments can be inferred or supplied
 separately, as in `Holder<i64>.pair<string>`.
 Selecting a private or package method from outside that boundary produces
 `E_VISIBILITY_PRIVATE` or `E_VISIBILITY_PACKAGE`. Trait methods keep the
-visibility of the trait contract.
+visibility of the trait contract, whether the call goes through a value, a
+generic bound or a trait object. When several traits provide the name, those
+the calling file cannot see are set aside before the call is ambiguous.
 
 #### 3.5.1 Directory-form modules (peer-file composition)
 
@@ -9066,6 +9068,13 @@ test` uses unless a test is marked `#[real_time]` (§12.6), and in the
 sandbox, `instant.now()` and `timestamp.now()` advance together, so code that
 schedules by the calendar, such as a cron-style job, runs under a virtual
 clock exactly as code that schedules by `instant` does.
+
+Hew's own test tooling can ask the deterministic driver to model a slow host.
+At points the seed chooses, virtual time then moves on to the next timer while
+foreground turns are still ready, up to a fixed total for the run. A program
+can meet the same order of events on a real clock, where a deadline may pass
+before the work it bounds has started. This is off unless requested, and `hew
+test` never requests it.
 
 **Report format.** Every report goes to stderr. Each line, a continuation line
 included, begins `hew: `, and a continuation line adds two further spaces after

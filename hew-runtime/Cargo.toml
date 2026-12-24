@@ -93,7 +93,6 @@ finl_unicode = { version = "=1.5.0", default-features = false, features = [
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cap-std = "4.0.3"
 crossbeam-deque = "0.8"
-crossbeam-utils = "0.8"
 socket2 = "0.6.4"
 aws-lc-rs = { version = "1.18.2", features = ["prebuilt-nasm"] }
 # The typed FetchX509SVID stream includes revocation lists, which the
@@ -129,7 +128,10 @@ quinn = { version = "0.11", optional = true, default-features = false, features 
 rustls.workspace = true
 # Require rejection of distrusted intermediate certificate public keys.
 rustls-webpki = "0.103.16"
-rcgen = "0.14.8"
+# Its default backend, ring, would be a second crypto library beside AWS-LC.
+rcgen = { version = "0.14.8", default-features = false, features = [
+  "aws_lc_rs",
+] }
 tokio = { version = "1", default-features = false, features = [
   "rt-multi-thread",
   "net",
@@ -200,16 +202,17 @@ loom = "0.7"
 hew-runtime-protocol-verification = { path = "../proofs/runtime_protocols", features = [
   "runtime_loom",
 ] }
-proptest = "1"
+proptest.workspace = true
 # Validate emitted CBOR against the published wire schemas in native tests.
 cddl-cat = { version = "0.7.1", default-features = false, features = [
   "ciborium",
 ] }
 # Microbenchmarks for the HashMap layout-kernel (Stage C0a baseline + regression
 # signal for Stage C/D). Harness is disabled per bench; see benches/. Scoped to
-# non-wasm targets: criterion pulls Rayon, which refuses to compile for
-# wasm32-wasip1. The benches are native-only, so this costs no coverage.
-criterion = { version = "0.8.2", features = ["html_reports"] }
+# non-wasm targets: the benches are native-only, so this costs no coverage.
+criterion = { version = "0.8.2", default-features = false, features = [
+  "cargo_bench_support",
+] }
 
 [build-dependencies]
 cc = "1"

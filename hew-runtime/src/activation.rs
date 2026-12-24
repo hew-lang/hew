@@ -215,11 +215,10 @@ pub(crate) unsafe fn park_suspended_activation(actor: *mut HewActor, cont: *mut 
     let a = unsafe { &*actor };
 
     if !crate::coro_exec::begin_park(a).is_ok() {
-        // The handle was never stored, so this frame still owns it; dropping
-        // it would leak the coroutine frame.
-        // SAFETY: `cont` is the live, not-yet-parked, not-yet-destroyed frame
-        // this activation produced; no other owner exists (park never stored
-        // it, so no resume/destroy edge can race it).
+        // No turn reaches this: a turn is dispatched only once the previous one
+        // has re-armed the tag to `Empty`. Destroying a suspended compiled frame
+        // aborts, which is right for a second frame on one actor.
+        // SAFETY: `cont` was never stored, so this frame is its only owner.
         unsafe { crate::cont::hew_cont_destroy(cont) };
         return false;
     }
@@ -1718,6 +1717,9 @@ unsafe fn finish_failed_resume(
     if !checked {
         // Restore reply routing before draining the dispatch-owned state escrow.
         crate::execution_context::reply_channel_swap_unwind();
+        // SAFETY: this frame owns the activation whose resume unwound, and
+        // `resume_context` is still installed.
+        unsafe { crate::actor_native::retire_unwound_turn(a) };
         // SAFETY: catch_unwind proves the dispatch stack is abandoned and this recovery
         // path exclusively owns its cleanup scope.
         let outcome = unsafe { crate::cont::recover_dispatch_crash_cleanup_with_outcome(false) };

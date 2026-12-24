@@ -1705,6 +1705,8 @@ mod tests {
 
     #[test]
     fn the_optimization_level_reaches_the_test_executable() {
+        use object::{Object as _, ObjectSection as _};
+
         if !require_codegen() {
             return;
         }
@@ -1742,16 +1744,25 @@ mod tests {
             let CompiledTestArtifact::Native { binary_path, .. } = &artifact else {
                 panic!("the native engine builds an executable");
             };
-            std::fs::read(binary_path).expect("read test executable")
+            let image = std::fs::read(binary_path).expect("read test executable");
+            // A PE header holds the link time, so only the code is comparable.
+            let code: Vec<u8> = object::File::parse(&*image)
+                .expect("parse test executable")
+                .sections()
+                .filter(|section| section.kind() == object::SectionKind::Text)
+                .flat_map(|section| section.data().expect("read executable code").to_vec())
+                .collect();
+            assert!(!code.is_empty(), "the test executable has code");
+            code
         };
         let unoptimized = executable(hew_codegen_rs::OptLevel::O0);
         assert!(
             unoptimized == executable(hew_codegen_rs::OptLevel::O0),
-            "one level builds one executable"
+            "one level emits the same code"
         );
         assert!(
             unoptimized != executable(hew_codegen_rs::OptLevel::O2),
-            "O0 and O2 built the same executable"
+            "O0 and O2 emitted the same code"
         );
     }
 

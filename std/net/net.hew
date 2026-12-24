@@ -449,7 +449,7 @@ pub type Connection {
 
 // ── Listener methods ──────────────────────────────────────────────────
 /// Methods available on a TCP `Listener`.
-trait ListenerMethods {
+pub trait ListenerMethods {
     /// Wait until a client connects and return the new `Connection`.
     fn accept(self) -> Result<Connection, NetError>;
 
@@ -535,7 +535,7 @@ impl Listener {
 // ── Connection methods ────────────────────────────────────────────────
 /// Methods available on a TCP `Connection`: the pipe verbs on one
 /// bidirectional handle. `split` gives the two halves separate owners.
-trait ConnectionMethods {
+pub trait ConnectionMethods {
     /// Receive the next chunk of bytes from the peer.
     ///
     /// Waits for data or orderly EOF (`Ok(None)`). A read failure, including

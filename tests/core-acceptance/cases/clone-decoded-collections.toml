@@ -1,0 +1,22 @@
+[[case]]
+id = "clone-decoded-collections"
+intent = "Decoding a set or map moves its elements in, so an element whose Clone panics decodes, and a repeated one is released."
+source = "cases/clone-decoded-collections.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+2 2
+true
+reader left
+4
+Duplicate: .items: map repeats
+reader left
+0
+Syntax: line 1, column 74: duplicate key "x"
+reader left
+0
+"""
+exit = 0

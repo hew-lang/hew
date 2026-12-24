@@ -247,18 +247,40 @@ unsafe fn handle(slot: *mut *mut HewVec) -> *mut HewVec {
     unsafe { slot.as_ref().copied().unwrap_or(ptr::null_mut()) }
 }
 
-unsafe fn unique(slot: *mut *mut HewVec, needed: usize) -> (*mut HewVec, OldVector) {
+/// Give the slot a private backing. When an element refuses its copy, the slot
+/// keeps the shared one and the caller gets that element's status.
+unsafe fn try_unique(
+    slot: *mut *mut HewVec,
+    needed: usize,
+) -> Result<(*mut HewVec, OldVector), i32> {
     // SAFETY: the caller exclusively owns this handle slot.
     unsafe {
         let v = handle(slot);
         if v.is_null() || hew_vec_is_unique(v) {
-            return (v, OldVector(ptr::null_mut()));
+            return Ok((v, OldVector(ptr::null_mut())));
         }
         let capacity = capacity_for((*v).cap, needed).unwrap_or_else(|| allocation_size_overflow());
-        let detached = copy_vector(v, (*v).len, capacity);
+        let detached = copy_vector(v, (*v).len, capacity)?;
         slot.write(detached);
-        (detached, OldVector(v))
+        Ok((detached, OldVector(v)))
     }
+}
+
+/// Detach where every element copy succeeds or the backing is private already.
+unsafe fn unique(slot: *mut *mut HewVec, needed: usize) -> (*mut HewVec, OldVector) {
+    // SAFETY: forwarded slot ownership.
+    copied(unsafe { try_unique(slot, needed) })
+}
+
+/// Unwrap a copy whose caller has no status to return.
+fn copied<T>(result: Result<T, i32>) -> T {
+    result.unwrap_or_else(|_| {
+        // SAFETY: the message is static, and abort accepts no arguments.
+        unsafe {
+            write_stderr(b"PANIC: Vec element clone failed\n");
+            abort_vector()
+        }
+    })
 }
 
 /// Replace shared storage with a private backing before a direct write.
@@ -881,11 +903,12 @@ unsafe fn check_slice_bounds(v: *mut HewVec, start: i64, end: i64) -> (usize, us
 /// Allocate a new `HewVec` populated from `v[start..end)` for owned
 /// descriptor-backed elements. Each selected element is acquired through the
 /// stamped `HewValueLayout.clone_fn`, so the returned vec owns independent
-/// element heaps and frees through `hew_vec_free_owned`.
+/// element heaps and frees through `hew_vec_free_owned`. When an element
+/// refuses its copy the result is null, with nothing left to free.
 ///
 /// # Safety
 ///
-/// `v` must be an owned-element `HewVec`. The returned pointer must be freed
+/// `v` must be an owned-element `HewVec`. A non-null result must be freed
 /// via [`hew_vec_free_owned`].
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_vec_slice_range_owned(
@@ -907,28 +930,63 @@ pub unsafe extern "C-unwind" fn hew_vec_slice_range_owned(
         if count == 0 {
             return out;
         }
-        ensure_cap_raw(out, count);
         let elem_size = layout.size;
-        for i in 0..count {
-            let src = (*v).data.add((start_u + i) * elem_size);
-            let dst = (*out).data.add(i * elem_size);
-            core::ptr::copy_nonoverlapping(src, dst, elem_size);
-            let status = clone_fn.map_or(0, |clone_fn| {
-                clone_fn(
-                    src.cast::<core::ffi::c_void>(),
-                    dst.cast::<core::ffi::c_void>(),
-                )
-            });
-            if status != 0 {
-                (*out).len = i;
-                hew_vec_free_owned(out);
-                let msg = b"PANIC: Vec owned slice clone failed\n\0";
-                write_stderr(&msg[..msg.len() - 1]);
-                abort_vector();
-            }
-            (*out).len = i + 1;
+        let first = (*v).data.add(start_u * elem_size);
+        let Some(clone_fn) = clone_fn else {
+            ensure_cap_raw(out, count);
+            core::ptr::copy_nonoverlapping(first, (*out).data, count * elem_size);
+            (*out).len = count;
+            return out;
+        };
+        // The caller charges the finished slice. Until then this reservation
+        // covers its backing and its elements.
+        let Ok(mut reservation) = slice_reservation(layout, first, count) else {
+            abandon_vector(out);
+            return ptr::null_mut();
+        };
+        ensure_cap_raw(out, count);
+        let copy = || {
+            (0..count).all(|i| {
+                let src = first.add(i * elem_size);
+                let dst = (*out).data.add(i * elem_size);
+                core::ptr::copy_nonoverlapping(src, dst, elem_size);
+                let copied = clone_fn(src.cast(), dst.cast()) == 0;
+                (*out).len += usize::from(copied);
+                copied
+            })
+        };
+        let finished = match &mut reservation {
+            Some(reservation) => reservation.copying(copy),
+            None => copy(),
+        };
+        if !finished {
+            drop(reservation);
+            abandon_vector(out);
+            return ptr::null_mut();
         }
         out
+    }
+}
+
+/// Reserve the backing of a slice and copies of its `count` elements.
+unsafe fn slice_reservation(
+    layout: &HewValueLayout,
+    first: *const u8,
+    count: usize,
+) -> Result<Option<crate::owned_value_budget::StorageReservation>, i32> {
+    let Some(owner) = crate::owned_value_budget::current_owner() else {
+        return Ok(None);
+    };
+    // SAFETY: the caller lends `count` live elements of `layout` from `first`.
+    unsafe {
+        let width = crate::owned_value_budget::visit::slot_bytes(layout)?;
+        let backing = capacity_for(0, count)
+            .and_then(|capacity| width.checked_mul(capacity as u64))
+            .ok_or(hew_cabi::managed::HEAP_EXCEEDED)?;
+        let copies: Vec<_> = (0..count)
+            .map(|i| (layout, first.add(i * layout.size).cast::<c_void>(), 1))
+            .collect();
+        owner.reserve_materialization(backing, &copies).map(Some)
     }
 }
 
@@ -1245,8 +1303,9 @@ pub unsafe extern "C-unwind" fn hew_array_clone(value: *const HewVec) -> *mut He
 // Clone
 // ---------------------------------------------------------------------------
 
-/// Copy just the retained prefix into a new backing on detach.
-unsafe fn copy_vector(v: *const HewVec, len: usize, capacity: usize) -> *mut HewVec {
+/// Copy just the retained prefix into a new backing on detach. An element that
+/// refuses its copy releases the elements copied before it.
+unsafe fn copy_vector(v: *const HewVec, len: usize, capacity: usize) -> Result<*mut HewVec, i32> {
     // SAFETY: caller holds an initialized source throughout the copy.
     unsafe {
         let src = &*v;
@@ -1273,7 +1332,7 @@ unsafe fn copy_vector(v: *const HewVec, len: usize, capacity: usize) -> *mut Hew
         };
         allocate_exact_capacity(new_v, capacity);
         if len == 0 {
-            return new_v;
+            return Ok(new_v);
         }
         if src.layout.is_null() {
             if src.elem_kind == ElemKind::String {
@@ -1287,7 +1346,7 @@ unsafe fn copy_vector(v: *const HewVec, len: usize, capacity: usize) -> *mut Hew
                 core::ptr::copy_nonoverlapping(src.data, (*new_v).data, byte_count);
             }
             (*new_v).len = len;
-            return new_v;
+            return Ok(new_v);
         }
 
         let layout = &*src.layout;
@@ -1298,13 +1357,8 @@ unsafe fn copy_vector(v: *const HewVec, len: usize, capacity: usize) -> *mut Hew
                 core::ptr::copy_nonoverlapping(src_slot, dst_slot, layout.size);
                 let status = clone_fn(src_slot.cast::<c_void>(), dst_slot.cast::<c_void>());
                 if status != 0 {
-                    (*new_v).len = i;
-                    crate::owned_value_budget::with_value_owner(&None, || {
-                        release_vector(new_v, false);
-                    });
-                    let msg = b"PANIC: Vec descriptor clone failed\n\0";
-                    write_stderr(&msg[..msg.len() - 1]);
-                    abort_vector();
+                    abandon_vector(new_v);
+                    return Err(status);
                 }
                 (*new_v).len = i + 1;
             }
@@ -1313,7 +1367,7 @@ unsafe fn copy_vector(v: *const HewVec, len: usize, capacity: usize) -> *mut Hew
             core::ptr::copy_nonoverlapping(src.data, (*new_v).data, byte_count);
             (*new_v).len = len;
         }
-        new_v
+        Ok(new_v)
     }
 }
 
@@ -1358,15 +1412,20 @@ pub unsafe extern "C-unwind" fn hew_vec_clone(v: *const HewVec) -> *mut HewVec {
 /// # Safety
 ///
 /// Both `dst` and `src` must be valid `HewVec` pointers (or null).
-pub(crate) unsafe extern "C" fn hew_vec_append(slot: *mut *mut HewVec, src: *const HewVec) {
+///
+/// # Errors
+///
+/// Returns the status of an element that refused its copy; `dst` keeps only
+/// the elements it had.
+pub(crate) unsafe fn try_append(slot: *mut *mut HewVec, src: *const HewVec) -> Result<(), i32> {
     // SAFETY: the mutator exclusively borrows one owning handle slot.
     let dst = unsafe { handle(slot) };
-    cabi_guard!(dst.is_null() || src.is_null());
+    cabi_guard!(dst.is_null() || src.is_null(), Ok(()));
     // SAFETY: caller guarantees both pointers are valid HewVecs with matching elem_size.
     unsafe {
         let src_len = (*src).len;
         if src_len == 0 {
-            return;
+            return Ok(());
         }
         if (*dst).elem_size != (*src).elem_size
             || (*dst).elem_kind != (*src).elem_kind
@@ -1377,8 +1436,9 @@ pub(crate) unsafe extern "C" fn hew_vec_append(slot: *mut *mut HewVec, src: *con
         let Some(new_len) = (*dst).len.checked_add(src_len) else {
             abort_vector();
         };
-        let (dst, _old) = unique(slot, new_len);
+        let (dst, _old) = try_unique(slot, new_len)?;
         ensure_cap_raw(dst, new_len);
+        let kept = (*dst).len;
         let elem_size = (*dst).elem_size;
         let dst_ptr = (*dst).data.add((*dst).len * elem_size);
         if (*dst).layout.is_null() {
@@ -1392,7 +1452,7 @@ pub(crate) unsafe extern "C" fn hew_vec_append(slot: *mut *mut HewVec, src: *con
                 core::ptr::copy_nonoverlapping((*src).data, dst_ptr, src_len * elem_size);
             }
             (*dst).len += src_len;
-            return;
+            return Ok(());
         }
         let layout = &*(*dst).layout;
         if layout.ownership_kind != HewTypeOwnershipKind::Plain && layout.clone_fn.is_none() {
@@ -1401,19 +1461,54 @@ pub(crate) unsafe extern "C" fn hew_vec_append(slot: *mut *mut HewVec, src: *con
         let Some(clone_fn) = layout.clone_fn else {
             core::ptr::copy_nonoverlapping((*src).data, dst_ptr, src_len * elem_size);
             (*dst).len += src_len;
-            return;
+            return Ok(());
         };
         for i in 0..src_len {
             let src_slot = (*src).data.add(i * layout.size);
             let dst_slot = dst_ptr.add(i * layout.size);
             core::ptr::copy_nonoverlapping(src_slot, dst_slot, layout.size);
-            if clone_fn(src_slot.cast::<c_void>(), dst_slot.cast::<c_void>()) != 0 {
-                let msg = b"PANIC: Vec descriptor clone failed\n\0";
-                write_stderr(&msg[..msg.len() - 1]);
-                abort_vector();
+            let status = clone_fn(src_slot.cast::<c_void>(), dst_slot.cast::<c_void>());
+            if status != 0 {
+                abandon_tail(dst, kept);
+                return Err(status);
             }
             (*dst).len += 1;
         }
+        Ok(())
+    }
+}
+
+/// Release the uncharged copies past the first `kept` elements.
+unsafe fn abandon_tail(vector: *mut HewVec, kept: usize) {
+    // SAFETY: the caller owns the vector and every element in it.
+    unsafe {
+        let layout = *owned_descriptor(vector);
+        while (*vector).len > kept {
+            (*vector).len -= 1;
+            let slot = (*vector).data.add((*vector).len * layout.size);
+            crate::owned_value_budget::copying::abandon_value(slot.cast(), layout);
+        }
+    }
+}
+
+/// Release a vector whose copy was never charged, elements and all.
+///
+/// # Safety
+/// The caller transfers the only owner of a descriptor-backed vector.
+pub(crate) unsafe fn abandon_vector(vector: *mut HewVec) {
+    // SAFETY: forwarded exclusive ownership.
+    unsafe {
+        if let Some(owner) = crate::owned_value_budget::current_owner() {
+            crate::owned_value_budget::charge_built_vector(&owner, vector);
+        }
+        crate::owned_value_budget::copying::outside_copy(|| {
+            if owned_descriptor(vector).release_start.is_some() {
+                let cursor = HewReleaseCursor::new(vec![ReleaseItem::Vector { vec: vector }]);
+                release_abandoned(cursor);
+            } else {
+                release_vector(vector, false);
+            }
+        });
     }
 }
 
@@ -1594,8 +1689,9 @@ pub unsafe extern "C-unwind" fn hew_vec_swap(slot: *mut *mut HewVec, i: i64, j: 
 // ---------------------------------------------------------------------------
 
 /// Truncate before exposing displaced owners for cooperative release.
-/// If a shared prefix exceeds the managed heap budget, the vector remains
-/// unchanged and the thread's last error records the refusal.
+/// If a shared prefix exceeds the managed heap budget, or one of its elements
+/// refuses its copy, the vector remains unchanged and the thread's last error
+/// records the refusal.
 /// # Safety
 /// `v` is null or an exclusively borrowed vector. The returned cursor is owned.
 pub unsafe extern "C" fn hew_vec_truncate_release(
@@ -1628,7 +1724,11 @@ pub unsafe extern "C" fn hew_vec_truncate_release(
             // Empty backing has no managed payload. Retire the old interest
             // through the normal ledger and yield teardown if we raced the
             // last other owner. No discarded slot needs a copy or a drop.
-            slot.write(copy_vector(v, new_len, new_len));
+            let Ok(prefix) = copy_vector(v, new_len, new_len) else {
+                crate::set_last_error("an element of the retained vector prefix refused its copy");
+                return ptr::null_mut();
+            };
+            slot.write(prefix);
             return if last_vector(v) {
                 HewReleaseCursor::new(vec![ReleaseItem::Vector { vec: v }])
             } else {
@@ -1921,14 +2021,24 @@ pub unsafe extern "C" fn hew_vec_push_owned(
     slot: *mut *mut HewVec,
     data: *const core::ffi::c_void,
 ) {
+    // SAFETY: forwarded vector and source contracts.
+    copied(unsafe { try_push_owned(slot, data) });
+}
+
+/// Copy an element in, or return the status it refused with. A refusal leaves
+/// every element in place.
+pub(crate) unsafe fn try_push_owned(
+    slot: *mut *mut HewVec,
+    data: *const c_void,
+) -> Result<(), i32> {
     // SAFETY: the mutator exclusively borrows one owning handle slot.
     let v = unsafe { handle(slot) };
-    cabi_guard!(v.is_null());
+    cabi_guard!(v.is_null(), Ok(()));
     // SAFETY: guards reject null `v`; descriptor presence is validated.
     unsafe {
         let layout = owned_descriptor(v);
         if data.is_null() && layout_needs_slot(layout) {
-            return;
+            return Ok(());
         }
         let elem_size = layout.size;
         let clone_fn = owned_clone_fn(layout);
@@ -1936,7 +2046,7 @@ pub unsafe extern "C" fn hew_vec_push_owned(
         let Some(new_len) = len.checked_add(1) else {
             abort_vector();
         };
-        let (v, _old) = unique(slot, new_len);
+        let (v, _old) = try_unique(slot, new_len)?;
         let data = ensure_cap_with_source(v, new_len, data);
         let dst = (*v).data.add(len * elem_size);
         // Memcpy first so BitCopy fields / enum tag bytes are correct, then run
@@ -1949,12 +2059,11 @@ pub unsafe extern "C" fn hew_vec_push_owned(
         });
         if status != 0 {
             // The clone thunk rolled back its own partial work; the slot is not
-            // live. Fail closed rather than admit a half-cloned element.
-            let msg = b"PANIC: Vec owned element clone failed\n\0";
-            write_stderr(&msg[..msg.len() - 1]);
-            abort_vector();
+            // live.
+            return Err(status);
         }
         (*v).len = new_len;
+        Ok(())
     }
 }
 
@@ -1976,21 +2085,28 @@ pub unsafe extern "C" fn hew_vec_push_owned_move(
     slot: *mut *mut HewVec,
     data: *const core::ffi::c_void,
 ) {
+    // SAFETY: forwarded vector and source contracts.
+    copied(unsafe { try_push_owned_move(slot, data) });
+}
+
+/// Move an element in, or return the status a detaching element refused its
+/// copy with. A refusal leaves the moved value with the caller.
+unsafe fn try_push_owned_move(slot: *mut *mut HewVec, data: *const c_void) -> Result<(), i32> {
     // SAFETY: the mutator exclusively borrows one owning handle slot.
     let v = unsafe { handle(slot) };
-    cabi_guard!(v.is_null());
+    cabi_guard!(v.is_null(), Ok(()));
     // SAFETY: guards reject null `v`; descriptor presence is validated.
     unsafe {
         let layout = owned_descriptor(v);
         if data.is_null() && layout_needs_slot(layout) {
-            return;
+            return Ok(());
         }
         let elem_size = layout.size;
         let len = (*v).len;
         let Some(new_len) = len.checked_add(1) else {
             abort_vector();
         };
-        let (v, _old) = unique(slot, new_len);
+        let (v, _old) = try_unique(slot, new_len)?;
         let data = ensure_cap_with_source(v, new_len, data);
         let dst = (*v).data.add(len * elem_size);
         // Move-in: byte-copy transfers the element (BitCopy fields, enum tag
@@ -2000,6 +2116,7 @@ pub unsafe extern "C" fn hew_vec_push_owned_move(
             core::ptr::copy_nonoverlapping(data.cast::<u8>(), dst, elem_size);
         }
         (*v).len = new_len;
+        Ok(())
     }
 }
 
@@ -2047,16 +2164,21 @@ pub unsafe extern "C-unwind" fn hew_vec_get_owned(
 ///
 /// `v` must be a valid `HewVec`. `out` must point to at least the element's
 /// size in writable, properly aligned bytes (the `Option` payload slot).
-pub(crate) unsafe extern "C" fn hew_vec_get_clone(
+///
+/// # Errors
+///
+/// Returns the status of an element that refused its copy, leaving `out`
+/// without an owner.
+pub(crate) unsafe fn try_get_clone(
     v: *const HewVec,
     index: i64,
-    out: *mut core::ffi::c_void,
-) -> bool {
-    cabi_guard!(v.is_null() || out.is_null(), false);
+    out: *mut c_void,
+) -> Result<bool, i32> {
+    cabi_guard!(v.is_null() || out.is_null(), Ok(false));
     // SAFETY: guards reject null pointers.
     unsafe {
         let Some(idx) = checked_index(index, (*v).len) else {
-            return false;
+            return Ok(false);
         };
         match (*v).elem_kind {
             ElemKind::String => {
@@ -2083,16 +2205,13 @@ pub(crate) unsafe extern "C" fn hew_vec_get_clone(
                         .map_or(0, |clone_fn| clone_fn(src.cast::<core::ffi::c_void>(), out));
                     if status != 0 {
                         // The clone thunk rolled back its partial work; the
-                        // payload is not live. Fail closed rather than hand a
-                        // half-cloned element to `Some`.
-                        let msg = b"PANIC: Vec owned element clone failed (get)\n\0";
-                        write_stderr(&msg[..msg.len() - 1]);
-                        abort_vector();
+                        // payload is not live.
+                        return Err(status);
                     }
                 }
             }
         }
-        true
+        Ok(true)
     }
 }
 
@@ -2169,7 +2288,7 @@ pub unsafe extern "C-unwind" fn hew_vec_set_owned_release(
     data: *const c_void,
 ) -> *mut HewReleaseCursor {
     // SAFETY: the copying variant retains ownership of the borrowed input.
-    unsafe { set_owned_release(v, index, data, true) }
+    copied(unsafe { set_owned_release(v, index, data, true, None) })
 }
 
 /// Install a moved replacement before detaching the displaced owner for release.
@@ -2182,7 +2301,7 @@ pub unsafe extern "C-unwind" fn hew_vec_set_owned_move_release(
     data: *const c_void,
 ) -> *mut HewReleaseCursor {
     // SAFETY: the moving variant transfers the independent input owner.
-    unsafe { set_owned_release(v, index, data, false) }
+    copied(unsafe { set_owned_release(v, index, data, false, None) })
 }
 
 /// Release an owned value that was never installed into a destination slot
@@ -2199,7 +2318,7 @@ pub unsafe extern "C-unwind" fn hew_vec_set_owned_move_release(
 ///
 /// `ptr` must be non-null and hold an initialized value matching `layout` whose
 /// sole ownership was transferred to this cleanup path.
-unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValueLayout) {
+pub(crate) unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValueLayout) {
     // SAFETY: caller transfers sole ownership of the initialized value at `ptr`.
     let cursor = unsafe { HewReleaseCursor::detached(ptr.cast_mut(), layout) };
     if cursor.is_null() {
@@ -2210,6 +2329,15 @@ unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValueLayout) {
         unsafe { crate::release_walker::hew_release_sync(cursor) };
         return;
     }
+    // SAFETY: the detached cursor is exclusively owned here.
+    unsafe { release_abandoned(cursor) };
+}
+
+/// Release what `cursor` holds where a `close` in it may suspend.
+///
+/// # Safety
+/// The caller transfers a cursor that has not started.
+pub(crate) unsafe fn release_abandoned(cursor: *mut HewReleaseCursor) {
     let owner = crate::owned_value_budget::current_owner();
     let actor = crate::actor::hew_actor_self();
     if !actor.is_null() {
@@ -2293,15 +2421,17 @@ unsafe fn set_owned_release(
     index: i64,
     data: *const c_void,
     copy: bool,
-) -> *mut HewReleaseCursor {
+    mut permit: Option<crate::owned_value_budget::materialize::MaterializationPermit>,
+) -> Result<*mut HewReleaseCursor, i32> {
+    use crate::owned_value_budget::copying::{abandon_value, copying};
     // SAFETY: caller lends this owning vector slot exclusively.
     let v = unsafe { handle(slot) };
-    cabi_guard!(v.is_null(), ptr::null_mut());
+    cabi_guard!(v.is_null(), Ok(ptr::null_mut()));
     // SAFETY: the caller supplies initialized, correctly laid out slots.
     unsafe {
         let layout = *owned_descriptor(v);
         if data.is_null() && layout_needs_slot(&layout) {
-            return ptr::null_mut();
+            return Ok(ptr::null_mut());
         }
         let mut moved_guard = MovedValueGuard {
             ptr: data,
@@ -2309,7 +2439,14 @@ unsafe fn set_owned_release(
             armed: !copy,
         };
         let index = require_index(index, (*v).len, "Vec.set()");
-        let (v, _old) = unique(slot, 0);
+        let (v, _old) = match try_unique(slot, 0) {
+            Ok(private) => private,
+            Err(status) => {
+                // The caller still owns a value it could not move in.
+                moved_guard.armed = false;
+                return Err(status);
+            }
+        };
         let data = ensure_cap_with_source(v, (*v).len, data);
         let slot = (*v).data.add(index * layout.size);
         if layout.ownership_kind == HewTypeOwnershipKind::Plain
@@ -2322,7 +2459,7 @@ unsafe fn set_owned_release(
                 ptr::copy(data.cast::<u8>(), slot, layout.size);
             }
             moved_guard.armed = false;
-            return ptr::null_mut();
+            return Ok(ptr::null_mut());
         }
         let scratch_size = layout.size.max(1);
         let scratch = crate::mem::hew_alloc(scratch_size as u64, layout.align as u64);
@@ -2334,20 +2471,28 @@ unsafe fn set_owned_release(
         };
         ptr::copy_nonoverlapping(data.cast::<u8>(), scratch, layout.size);
         if copy {
-            let status = owned_clone_fn(&layout).map_or(0, |clone| clone(data, scratch.cast()));
+            let status = owned_clone_fn(&layout).map_or(0, |clone| {
+                copying(&mut permit, || clone(data, scratch.cast()))
+            });
             if status != 0 {
-                write_stderr(b"PANIC: Vec owned element clone failed\n");
-                abort_vector();
+                return Err(status);
+            }
+            if let Some(permit) = permit {
+                if let Err(status) = permit.commit_copy(&layout, scratch.cast()) {
+                    abandon_value(scratch.cast(), layout);
+                    return Err(status);
+                }
             }
             scratch_guard.live = true;
         } else {
+            // A moved value brings its own charge.
             scratch_guard.live = true;
             moved_guard.armed = false;
         }
         let displaced = HewReleaseCursor::detached(slot.cast(), layout);
         ptr::copy_nonoverlapping(scratch, slot, layout.size);
         scratch_guard.live = false;
-        displaced
+        Ok(displaced)
     }
 }
 
@@ -2960,7 +3105,7 @@ mod vec_owned_tests {
             let mut copy = hew_vec_clone_owned(original);
             let slice = hew_vec_slice_range_owned(original, 2, 5);
             hew_vec_set_owned(&raw mut copy, 0, (&raw const input).cast());
-            assert!(hew_vec_get_clone(copy, 9, (&raw mut output).cast()));
+            assert!(try_get_clone(copy, 9, (&raw mut output).cast()).unwrap());
             assert_eq!(
                 hew_vec_pop_owned(&raw mut copy, (&raw mut output).cast()),
                 1
@@ -3015,26 +3160,26 @@ mod vec_owned_tests {
             hew_vec_set_owned(&raw mut copy, 0, (&raw const replacement).cast());
             hew_vec_set_owned_move(&raw mut copy, 1, (&raw const replacement).cast());
             let mut value = (0_i64, 0_i64);
-            assert!(hew_vec_get_clone(original, 0, (&raw mut value).cast()));
+            assert!(try_get_clone(original, 0, (&raw mut value).cast()).unwrap());
             assert_eq!(value, first);
-            assert!(hew_vec_get_clone(original, 1, (&raw mut value).cast()));
+            assert!(try_get_clone(original, 1, (&raw mut value).cast()).unwrap());
             assert_eq!(value, second);
             let slice = hew_vec_slice_range_owned(original, 1, 2);
             hew_vec_free_owned(original);
             assert_eq!(hew_vec_len(slice), 1);
-            assert!(hew_vec_get_clone(slice, 0, (&raw mut value).cast()));
+            assert!(try_get_clone(slice, 0, (&raw mut value).cast()).unwrap());
             assert_eq!(value, second);
             hew_vec_free_owned(slice);
 
             assert_eq!(hew_vec_pop_owned(&raw mut copy, (&raw mut value).cast()), 1);
             assert_eq!(value, replacement);
             assert_eq!(hew_vec_len(copy), 1);
-            assert!(hew_vec_get_clone(copy, 0, (&raw mut value).cast()));
+            assert!(try_get_clone(copy, 0, (&raw mut value).cast()).unwrap());
             assert_eq!(value, replacement);
             hew_vec_clear(&raw mut copy);
             value = (-1, -2);
             assert_eq!(hew_vec_pop_owned(&raw mut copy, (&raw mut value).cast()), 0);
-            assert!(!hew_vec_get_clone(copy, 0, (&raw mut value).cast()));
+            assert!(!try_get_clone(copy, 0, (&raw mut value).cast()).unwrap());
             assert_eq!(value, (-1, -2), "empty results leave output untouched");
             hew_vec_free_owned(copy);
         }
@@ -3541,7 +3686,7 @@ mod vec_owned_tests {
                         );
                     }
                     3 => hew_vec_swap(&raw mut value, 0, 2),
-                    4 => hew_vec_append(&raw mut value, saved),
+                    4 => try_append(&raw mut value, saved).unwrap(),
                     5 => {
                         assert_eq!(hew_vec_pop_owned(&raw mut value, (&raw mut out).cast()), 1);
                         assert_eq!(out, 20);

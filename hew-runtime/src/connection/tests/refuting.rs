@@ -426,12 +426,16 @@ fn reading_actor(
     actor.peer_session_incarnation = SESSION;
     actor.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
     actor.state.store(CONN_STATE_ACTIVE, Ordering::Release);
+    // SAFETY: the fixture owns the live manager and frees it only after the
+    // lifecycle guard below is dropped.
+    let reader_guard = unsafe { &*mgr }.reader_lifecycle.register();
     let mgr = SendConnMgr(mgr);
     let transport = ConnectionTransport::borrowed(transport);
     let stop = Arc::clone(&actor.reader_stop);
     let activity = Arc::clone(&actor.last_activity_ms);
     let channel = Arc::clone(&actor.channel);
     actor.reader_handle = Some(std::thread::spawn(move || {
+        let _reader_guard = reader_guard;
         super::super::reader::reader_loop(
             mgr,
             transport,
@@ -532,6 +536,11 @@ fn buried_peer_refutes_over_swim_and_is_published() {
             .name,
         "local"
     );
+    // The names the peer sent before refuting were dropped. The obituary makes
+    // it send them again, even if its refutation answered another node.
+    let told = node.next_swim();
+    assert_eq!(told.msg_type, crate::cluster::SWIM_MSG_GOSSIP);
+    assert!(obituary(&told), "the readmitted peer hears of its burial");
     assert_eq!(node.claim_state(), Some(ClaimState::Published));
     assert_eq!(node.member_state(), MEMBER_ALIVE);
     assert!(routable(node.manager()));

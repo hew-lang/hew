@@ -81,7 +81,7 @@ impl HewTraitObject {
             if layout.clone_fn.is_none() && layout.ownership_kind != HewTypeOwnershipKind::Plain {
                 return Err(UNDESCRIBED);
             }
-            let permits = if let Some(owner) = current_owner() {
+            let mut permits = if let Some(owner) = current_owner() {
                 let width = budget::visit::slot_bytes(layout)?;
                 let backing = owner
                     .prepare_backing_change(None, width, false)
@@ -97,8 +97,11 @@ impl HewTraitObject {
             };
             std::ptr::copy_nonoverlapping(self.data, data, table.size_of);
             if let Some(clone) = layout.clone_fn {
-                let status =
-                    budget::with_value_owner(&None, || clone(self.data.cast(), data.cast()));
+                let clone = || clone(self.data.cast(), data.cast());
+                let status = match &mut permits {
+                    Some((_, children)) => children.copying(clone),
+                    None => clone(),
+                };
                 if status != 0 {
                     // Failed clone glue has rolled back the partial value.
                     fresh.free_storage(false);
@@ -106,8 +109,8 @@ impl HewTraitObject {
                 }
             }
             if let Some((backing, children)) = permits {
-                if let Err(status) = children.commit_value(layout, data.cast()) {
-                    budget::with_value_owner(&None, || (table.drop_in_place)(data));
+                if let Err(status) = children.commit_copy(layout, data.cast()) {
+                    budget::copying::abandon_value(data.cast(), *layout);
                     fresh.free_storage(false);
                     return Err(status);
                 }

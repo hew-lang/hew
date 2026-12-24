@@ -740,7 +740,7 @@ fn main() {
             subject: Some("p"),
             ty: "Pt",
             conditional: false,
-            ir_needle: "@\"__hew_fn_Pt::clone\"(",
+            ir_needle: "@hew_value_copy(",
         },
         // Resource closes: explicit, replacement, abandon, select temporary
         IrCostCheck {
@@ -777,6 +777,14 @@ fn main() {
         },
     ];
 
+    // An implicit copy reaches the authored `clone` through its type's copy
+    // helper, which has no source line.
+    assert!(
+        ir_calls
+            .iter()
+            .any(|(line, call)| line.is_none() && call.contains("@\"__hew_fn_Pt::clone\"(")),
+        "expected a copy helper to call the authored clone"
+    );
     // Confirm the release helpers invoked at those lines actually call the
     // underlying generator and actor-call free functions in defined bodies.
     assert!(

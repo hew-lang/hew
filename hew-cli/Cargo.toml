@@ -45,9 +45,11 @@ hew-types = { path = "../hew-types" }
 hew-pkg = { path = "../hew-pkg" }
 clap.workspace = true
 clap_complete.workspace = true
-getrandom = "0.3"
-pulldown-cmark = "0.13.5"
-rustyline = "18"
+getrandom = "0.4"
+pulldown-cmark = { version = "0.13.5", default-features = false, features = [
+  "html",
+] }
+rustyline = { version = "18", default-features = false }
 tempfile.workspace = true
 toml.workspace = true
 serde.workspace = true
@@ -55,7 +57,7 @@ serde_json.workspace = true
 notify = "8"
 wasmparser = "0.262.0"
 object = "0.40"
-proptest = { version = "1", default-features = false, features = ["std"] }
+proptest.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -73,7 +75,6 @@ hew-observe-protocol = { path = "../hew-observe-protocol" }
 memchr = "2"
 url = "2"
 ipnet = "2"
-filetime = "0.2"
 hew-testutil = { path = "../hew-testutil" }
 finl_unicode = { version = "=1.5.0", default-features = false, features = [
   "categories",
@@ -91,6 +92,7 @@ cc = "1"
 # both. hew-testutil's `shared_build_units` test names each feature missing here.
 base64 = "0.23"
 crc32fast = "1"
+crossbeam-utils = "0.8"
 digest = { version = "0.11", features = ["mac", "zeroize"] }
 ed25519-dalek = { version = "3", features = ["digest", "hazmat", "pkcs8"] }
 futures-channel = { version = "0.3", features = ["sink"] }
@@ -132,7 +134,7 @@ stable_deref_trait = { version = "1", default-features = false, features = [
 stacker = "0.1"
 subtle = "2"
 sync_wrapper = { version = "1", features = ["futures"] }
-time = { version = "0.3", features = ["large-dates", "local-offset"] }
+time = { version = "0.3", features = ["large-dates"] }
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.5", features = ["retry", "timeout"] }
 tracing = { version = "0.1", features = ["log"] }

@@ -627,7 +627,8 @@ pub(crate) fn verify_variant_glue(
             glue.id.0
         )));
     };
-    let expected_tag_bits = super::variant_tag_bits(glue.variants.len(), &glue.ty)?;
+    let expected_tag_bits =
+        super::variant_tag_bits(glue.variants.len(), glue.is_indirect, &glue.ty)?;
     if object_fields.len() != 2
         || object_fields[0].repr
             != (PhysicalRepr::Integer {

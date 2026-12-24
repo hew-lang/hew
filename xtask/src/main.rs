@@ -9,6 +9,7 @@ mod core_acceptance;
 mod diagnostic_codes;
 mod diagnostics_docs;
 mod node_protocol;
+mod package_copy;
 mod ratchet;
 mod syntax_data;
 mod test_schedules;
@@ -64,6 +65,7 @@ fn run() -> Result<()> {
         Some("ratchet") => ratchet::run(&args[1..]),
         Some("core-acceptance") => core_acceptance::run(&args[1..]),
         Some("test-schedules") => test_schedules::run(&args[1..]),
+        Some("stage-packages") => package_copy::run(&workspace_root()?, &args[1..]),
         Some("sandbox-bytecode") => sandbox_bytecode(&args[1..]),
         Some("node-protocol") => node_protocol::run(&args[1..]),
         Some("syntax-data") => syntax_data::run(&args[1..]),
@@ -118,6 +120,7 @@ fn usage() -> String {
         "  ratchet           check|issues against the unified expected-failure ledger",
         "  core-acceptance   run audited native cases at O0 and O2",
         "  test-schedules    repeat nextest tests under seeded schedules",
+        "  stage-packages    copy the packages enclosing sources, so checking them leaves the tree alone",
         "  runtime-declarations  write or check declaration-owned FFI metadata",
         "  syntax-data       write or check checker-owned primitive syntax metadata",
         "  diagnostics-docs  check the error code pages and write docs/diagnostics/README.md",

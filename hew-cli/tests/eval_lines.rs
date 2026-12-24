@@ -142,5 +142,6 @@ fn eval_lines_exposes_wrapper_and_reserves_stdin_for_data() {
     assert!(String::from_utf8_lossy(&shown.stderr).contains("fn main()"));
     let invalid = eval(&["--lines", "-f", "-"], b"data\n");
     assert!(!invalid.status.success());
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("reserves stdin for data"));
+    assert!(String::from_utf8_lossy(&invalid.stderr)
+        .contains("--lines reads its data from standard input"));
 }

@@ -1,0 +1,15 @@
+[[case]]
+id = "rc-long-chain-limit"
+intent = "Charging a chain of Rc cells to an actor's heap limit takes no stack for each cell, and releasing the chain gives all of it back."
+source = "cases/rc-long-chain-limit.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 120
+engines = ["threads"]
+
+[case.expected]
+stdout = """
+1
+1
+1
+"""
+exit = 0

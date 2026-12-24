@@ -1,0 +1,16 @@
+[[case]]
+id = "rc-long-chain"
+intent = "Releasing a chain of Rc cells takes no stack for each cell, through lists, enums and options, with Weak references back along the chain."
+source = "cases/rc-long-chain.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 120
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+1
+1
+100001
+1
+"""
+exit = 0

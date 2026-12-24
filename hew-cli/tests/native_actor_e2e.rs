@@ -1224,7 +1224,10 @@ fn cancelling_a_ready_lookup_releases_its_untaken_handle() {
             &run_bounded_command(build, "build lookup cancellation"),
             "lookup cancellation",
         );
-        let output = run_bounded_command(Command::new(binary), "cancel a ready lookup");
+        // The probe polls from C, outside the deterministic driver's clock.
+        let mut run = Command::new(binary);
+        run.env_remove("HEW_DETERMINISTIC");
+        let output = run_bounded_command(run, "cancel a ready lookup");
         support::assert_success(&output, "cancel lookup");
         assert_eq!(output.stdout, b"cancelled\n");
     }

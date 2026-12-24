@@ -1506,6 +1506,8 @@ pub fn lower_program(
                             .cloned(),
                         is_variadic: func.is_variadic,
                         span: func.span.clone(),
+                        param_sites: extern_param_sites(&func.params),
+                        return_site: func.return_type.as_ref().map(|ty| ty.1.clone()),
                     }));
                 }
             }
@@ -1700,6 +1702,8 @@ pub fn lower_program(
                                         .cloned(),
                                     is_variadic: func.is_variadic,
                                     span: func.span.clone(),
+                                    param_sites: extern_param_sites(&func.params),
+                                    return_site: func.return_type.as_ref().map(|ty| ty.1.clone()),
                                 }));
                             }
                         }
@@ -1903,6 +1907,8 @@ pub fn lower_program(
                         offload: None,
                         is_variadic: function.is_variadic,
                         span: function.span.clone(),
+                        param_sites: extern_param_sites(&function.params),
+                        return_site: function.return_type.as_ref().map(|ty| ty.1.clone()),
                     }));
                 }
             }
@@ -2016,6 +2022,8 @@ pub fn lower_program(
             offload: None,
             is_variadic: false,
             span: hew_parser::ast::Span::default(),
+            param_sites: Vec::new(),
+            return_site: None,
         }));
     }
     items.extend(prelude_declarations.into_iter().map(HirItem::TypeDecl));
@@ -2189,6 +2197,17 @@ fn extern_runtime_capability(
         return None;
     };
     hew_types::stdlib_authority().extern_runtime_capability(module_name, declaration)
+}
+
+fn extern_param_sites(params: &[hew_parser::ast::Param]) -> Vec<crate::node::HirExternParamSite> {
+    params
+        .iter()
+        .map(|param| crate::node::HirExternParamSite {
+            name: param.name.to_string(),
+            ty: hew_parser::fmt::format_type(&param.ty),
+            span: param.name_span.start..param.ty.1.end,
+        })
+        .collect()
 }
 
 fn record_source_modules_for_items(

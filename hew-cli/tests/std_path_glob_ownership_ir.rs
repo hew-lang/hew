@@ -80,6 +80,8 @@ fn path_glob_failure_handles_are_released_once_after_detail_is_copied() {
         .args([
             "tool",
             "compile",
+            "--opt-level",
+            "0",
             "--emit-llvm",
             "--emit-dir",
             dir.path().to_str().expect("emit directory is UTF-8"),

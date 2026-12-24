@@ -1,0 +1,42 @@
+[[case]]
+id = "instant-bound-reject"
+intent = "An instant does not meet a bound through an impl for i64"
+source = "cases/instant-bound-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 30
+column = 17
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 36
+column = 17
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 39
+column = 11
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 55
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 56
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 58
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 59
+column = 16

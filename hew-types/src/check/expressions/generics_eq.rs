@@ -21,7 +21,6 @@ use crate::check::types::{
 };
 use crate::env::{PlaceConflict, PlacePath};
 use crate::BuiltinType;
-use std::collections::VecDeque;
 
 /// A callable with the actual type of each of its binders.
 type Instance = (crate::DefId, HashMap<crate::ParamHead, Ty>);
@@ -30,7 +29,7 @@ type GenericDemands = HashMap<Option<crate::DefId>, Vec<GenericRequirement>>;
 type GenericEdges = HashMap<crate::DefId, Vec<GenericCallEdge>>;
 
 impl PendingInstantiation {
-    fn follow(&self, instance: (crate::DefId, HashMap<crate::ParamHead, Ty>)) -> Self {
+    fn follow(&self, edge: &GenericCallEdge, instance: Instance) -> Self {
         let (callee, substitution) = instance;
         let mut chain = self.chain.clone();
         chain.push(callee);
@@ -39,7 +38,8 @@ impl PendingInstantiation {
             substitution,
             report_span: self.report_span.clone(),
             report_module: self.report_module.clone(),
-            depth: self.depth + 1,
+            inherited: self.inherited,
+            settled: self.settled || edge.settled,
             chain,
         }
     }
@@ -452,7 +452,7 @@ impl Checker {
         };
         let declared_params = signature.type_params.clone();
         if declared_params.is_empty() {
-            self.record_conditional_default(declaration, span);
+            self.record_inherited_default(declaration, span);
             return;
         }
         let bounds = signature.bounds.clone();
@@ -612,7 +612,7 @@ impl Checker {
             .zip(impl_arguments)
             .collect();
         if substitution.is_empty() {
-            self.record_conditional_default(declaration, span);
+            self.record_inherited_default(declaration, span);
             return;
         }
         self.record_generic_instantiation_site(
@@ -658,14 +658,10 @@ impl Checker {
     }
 
     /// Record a use of `body` that no type parameter needs, when `body` is an
-    /// inherited default its impl may not be allowed to run.
-    fn record_conditional_default(&mut self, body: crate::DefId, span: &Span) {
-        let slot = self
-            .fn_sigs
-            .get(&body)
-            .filter(|_| self.defs.kind(body) == crate::DeclarationKind::DefaultImplMethod)
-            .and_then(|signature| signature.impl_method.as_ref()?.trait_method);
-        if slot.is_some_and(|(_, slot)| self.default_is_conditional(slot)) {
+    /// inherited default. The default can reach another one that its impl may
+    /// not be allowed to run.
+    fn record_inherited_default(&mut self, body: crate::DefId, span: &Span) {
+        if self.defs.kind(body) == crate::DeclarationKind::DefaultImplMethod {
             self.record_generic_instantiation_site(
                 self.current_callable_declaration(),
                 body,
@@ -803,19 +799,22 @@ impl Checker {
             let still_abstract = substitution
                 .values()
                 .any(|ty| Self::ty_mentions_type_params(ty, &caller_params));
-            // An impl does not run the conditional default it inherits. A call
-            // of the default does.
-            let conditional = caller.is_some_and(|caller| {
-                self.defs.kind(caller) == crate::DeclarationKind::DefaultImplMethod
-            }) && self.default_is_conditional(site.callee);
-            if still_abstract || conditional {
-                if let Some(owner) = caller {
-                    edges.entry(owner).or_default().push(GenericCallEdge {
-                        callee: site.callee,
-                        dispatch: site.dispatch,
-                        substitution,
-                    });
-                }
+            // An impl for concrete types answers for the defaults it inherits,
+            // except for a conditional one, which it does not run. A call does.
+            let inheriting = caller.filter(|caller| {
+                self.defs.kind(*caller) == crate::DeclarationKind::DefaultImplMethod
+            });
+            let conditional = inheriting.is_some() && self.default_is_conditional(site.callee);
+            let rooted = !still_abstract && !conditional;
+            if let Some(owner) = if rooted { inheriting } else { caller } {
+                edges.entry(owner).or_default().push(GenericCallEdge {
+                    callee: site.callee,
+                    dispatch: site.dispatch,
+                    substitution: substitution.clone(),
+                    settled: rooted,
+                });
+            }
+            if !rooted {
                 continue;
             }
             let root = PendingInstantiation {
@@ -824,7 +823,8 @@ impl Checker {
                 substitution,
                 report_span: site.span,
                 report_module: site.source_module,
-                depth: 0,
+                inherited: inheriting.is_some(),
+                settled: false,
             };
             roots.push((site.dispatch, root));
         }
@@ -850,6 +850,7 @@ impl Checker {
                             .iter()
                             .map(|param| (*param, Ty::param(*param)))
                             .collect(),
+                        settled: false,
                     });
             }
         }
@@ -1035,44 +1036,6 @@ impl Checker {
             crate::type_facts::inherited_default_display(&self.defs, &implemented, name, receiver),
             name,
         ))
-    }
-
-    /// Fail-closed diagnostic for an instantiation chain that outruns the hop
-    /// budget.
-    ///
-    /// Dropping the obligation here would hand the un-analyzed instantiation to
-    /// codegen — the very thing this pass exists to prevent — so the budget
-    /// refuses the program and names the chain that hit it.
-    pub(super) fn generic_structural_eq_depth_error(
-        &self,
-        pending: &PendingInstantiation,
-        budget: u32,
-    ) -> crate::error::TypeError {
-        let chain = pending
-            .chain
-            .iter()
-            .map(|id| self.defs.callable_diagnostic_path(*id))
-            .collect::<Vec<_>>()
-            .join(" → ");
-        let mut err = crate::error::TypeError::new(
-            TypeErrorKind::SpecializationLimit,
-            pending.report_span.clone(),
-            format!(
-                "E_LIMIT_SPECIALIZATION: type obligations for this instantiation could not be \
-                 discharged: the generic instantiation chain exceeded {budget} hops \
-                 ({chain}). The checker refuses rather than hand an unanalysed \
-                 instantiation to codegen.",
-            ),
-        )
-        .with_suggestion(
-            "break the generic call chain — give an intermediate function a concrete type \
-             argument, or move the operation to a non-generic helper"
-                .to_string(),
-        );
-        if let Some(module) = pending.report_module.clone() {
-            err = err.with_source_module(module);
-        }
-        err
     }
 
     /// Fail-closed diagnostic for a generic instantiation that outruns the
@@ -1302,7 +1265,8 @@ impl Checker {
                 substitution: signature.type_params.into_iter().zip(arguments).collect(),
                 report_span: span.clone(),
                 report_module: module.clone(),
-                depth: pending.map_or(0, |site| site.depth + 1),
+                inherited: pending.is_some_and(|site| site.inherited),
+                settled: false,
                 chain,
             });
         }
@@ -1328,109 +1292,117 @@ impl Checker {
     /// Prove a concrete application has a demand before charging its forward
     /// walk against the instantiation budget. Potential close/transfer demands
     /// can be trivial after substitution, even along a long generic call chain.
-    /// A repeated declaration is conservatively relevant: only the bounded
-    /// discharge walk decides a recursive application's obligations.
+    /// A cycle back to the same instance is conservatively relevant, and so is
+    /// a type past the specialization bounds, which recursion that grows its
+    /// type arguments always reaches: the discharge walk decides both.
     fn generic_instantiation_is_relevant(
         &self,
         root: &GenericInstantiation,
-        requirements: &HashMap<Option<crate::DefId>, Vec<GenericRequirement>>,
+        requirements: &GenericDemands,
         edges: &GenericEdges,
         relevant: &mut HashMap<GenericInstantiation, bool>,
     ) -> bool {
         enum Visit {
             Enter(GenericInstantiation),
-            Leave(GenericInstantiation, Vec<GenericInstantiation>),
+            Leave(GenericInstantiation),
         }
         let mut work = vec![Visit::Enter(root.clone())];
+        // The path from the root to the instance being visited.
         let mut active = HashSet::new();
         let mut visited = 0usize;
         while let Some(visit) = work.pop() {
-            match visit {
-                Visit::Enter(instance) => {
-                    if relevant.contains_key(&instance) {
-                        continue;
-                    }
+            let instance = match visit {
+                Visit::Enter(instance) => instance,
+                Visit::Leave(instance) => {
+                    active.remove(&instance);
+                    relevant.insert(instance, false);
+                    continue;
+                }
+            };
+            let children = match relevant.get(&instance) {
+                Some(false) => continue,
+                Some(true) => None,
+                None => {
                     visited += 1;
-                    if visited > MAX_INSTANTIATION_COUNT
+                    let decided_by_walk = visited > MAX_INSTANTIATION_COUNT
+                        || active.contains(&instance)
                         || instance
                             .1
-                            .iter()
-                            .any(|(_, ty)| ty_specialization_bound_violation(ty).is_some())
-                    {
-                        relevant.insert(instance, true);
-                        continue;
+                            .values()
+                            .any(|ty| ty_specialization_bound_violation(ty).is_some());
+                    if decided_by_walk {
+                        None
+                    } else {
+                        self.demand_free_calls(&instance, requirements, edges)
                     }
-                    if active.contains(&instance.0) {
-                        relevant.insert(instance, true);
-                        continue;
-                    }
-                    let substitution = instance
-                        .1
-                        .iter()
-                        .map(|(parameter, ty)| (*parameter, ty.clone()))
-                        .collect();
-                    let demanded = requirements
-                        .get(&Some(instance.0))
-                        .into_iter()
-                        .flatten()
-                        .any(|requirement| {
-                            let Some(concrete) =
-                                self.instantiate_generic_requirement(requirement, &substitution)
-                            else {
-                                return false;
-                            };
-                            match requirement.kind {
-                                GenericRequirementKind::Eq
-                                | GenericRequirementKind::DefaultBounds
-                                | GenericRequirementKind::MachinePayload(_)
-                                | GenericRequirementKind::Service(_) => true,
-                                GenericRequirementKind::CaptureSnapshot { .. } => {
-                                    !self.capture_is_cloneable(&concrete)
-                                }
-                                GenericRequirementKind::ResourceClose => {
-                                    !self.resource_close_instances(&concrete).is_empty()
-                                }
-                                GenericRequirementKind::ActorOperand(operand) => self
-                                    .actor_operand_error(
-                                        &concrete,
-                                        operand,
-                                        requirement.span.clone(),
-                                    )
-                                    .is_some(),
-                            }
-                        });
-                    if demanded {
-                        relevant.insert(instance, true);
-                        continue;
-                    }
-                    let children: Result<Vec<GenericInstantiation>, _> = edges
-                        .get(&instance.0)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|edge| {
-                            self.instantiate_call_edge(edge, &substitution).transpose()
-                        })
-                        .map(|child| {
-                            child.map(|(callee, actuals)| (callee, actuals.into_iter().collect()))
-                        })
-                        .collect();
-                    // The discharge walk reports a call it cannot settle.
-                    let Ok(children) = children else {
-                        relevant.insert(instance, true);
-                        continue;
-                    };
-                    active.insert(instance.0);
-                    work.push(Visit::Leave(instance, children.clone()));
-                    work.extend(children.into_iter().rev().map(Visit::Enter));
                 }
-                Visit::Leave(instance, children) => {
-                    active.remove(&instance.0);
-                    let demanded = children.iter().any(|child| relevant[child]);
-                    relevant.insert(instance, demanded);
-                }
-            }
+            };
+            let Some(children) = children else {
+                relevant.extend(active.into_iter().map(|instance| (instance, true)));
+                relevant.insert(instance, true);
+                return true;
+            };
+            active.insert(instance.clone());
+            work.push(Visit::Leave(instance));
+            work.extend(children.into_iter().rev().map(Visit::Enter));
         }
-        relevant[root]
+        false
+    }
+
+    /// The calls `instance` makes, or `None` when its own body has a demand or
+    /// a call whose target is not settled.
+    fn demand_free_calls(
+        &self,
+        instance: &GenericInstantiation,
+        requirements: &GenericDemands,
+        edges: &GenericEdges,
+    ) -> Option<Vec<GenericInstantiation>> {
+        let (declaration, substitution) = instance;
+        let substitution = substitution
+            .iter()
+            .map(|(parameter, ty)| (*parameter, ty.clone()))
+            .collect();
+        let demanded = requirements
+            .get(&Some(*declaration))
+            .into_iter()
+            .flatten()
+            .any(|requirement| self.requirement_is_demanded(requirement, &substitution));
+        if demanded {
+            return None;
+        }
+        edges
+            .get(declaration)
+            .into_iter()
+            .flatten()
+            .filter_map(|edge| self.instantiate_call_edge(edge, &substitution).transpose())
+            .map(|call| {
+                call.map(|(callee, actuals)| (callee, actuals.into_iter().collect()))
+                    .ok()
+            })
+            .collect()
+    }
+
+    fn requirement_is_demanded(
+        &self,
+        requirement: &GenericRequirement,
+        substitution: &HashMap<crate::ParamHead, Ty>,
+    ) -> bool {
+        let Some(concrete) = self.instantiate_generic_requirement(requirement, substitution) else {
+            return false;
+        };
+        match requirement.kind {
+            GenericRequirementKind::Eq
+            | GenericRequirementKind::DefaultBounds
+            | GenericRequirementKind::MachinePayload(_)
+            | GenericRequirementKind::Service(_) => true,
+            GenericRequirementKind::CaptureSnapshot { .. } => !self.capture_is_cloneable(&concrete),
+            GenericRequirementKind::ResourceClose => {
+                !self.resource_close_instances(&concrete).is_empty()
+            }
+            GenericRequirementKind::ActorOperand(operand) => self
+                .actor_operand_error(&concrete, operand, requirement.span.clone())
+                .is_some(),
+        }
     }
 
     /// The part of the recorded call graph that can reach an obligation. An
@@ -1628,7 +1600,7 @@ impl Checker {
             return (generic, edges);
         }
         let (demanding, demanded_slots) = self.demanding_edges(&generic, &edges, &roots);
-        let mut work = VecDeque::new();
+        let mut work = Vec::new();
         for (dispatch, mut root) in roots {
             if dispatch == Dispatch::Trait {
                 if !demanded_slots.contains(&root.callee) {
@@ -1650,7 +1622,7 @@ impl Checker {
                 root.callee = callee;
                 root.substitution = substitution;
             }
-            work.push_back(root);
+            work.push(root);
         }
         work.extend(resource_roots);
         self.walk_generic_instantiations(work, &generic, &demanding, &mut service, &mut new_errors);
@@ -1685,110 +1657,108 @@ impl Checker {
 
     fn walk_generic_instantiations(
         &mut self,
-        mut work: VecDeque<PendingInstantiation>,
+        roots: Vec<PendingInstantiation>,
         requirements: &GenericDemands,
         edges: &GenericEdges,
         service: &mut TypeFactService,
         new_errors: &mut Vec<TypeError>,
     ) {
-        // Polymorphic recursion (`fn f<T>() { g<Vec<T>>() }`)
-        // generates an unbounded instantiation chain. Exceeding it is reported,
-        // never skipped — see `generic_structural_eq_depth_error`.
-        const MAX_INSTANTIATION_DEPTH: u32 = 64;
-
         let mut relevant = HashMap::new();
-        let mut visited_sites: HashMap<GenericInstantiation, HashSet<(Span, Option<String>)>> =
-            HashMap::new();
-        while let Some(pending) = work.pop_front() {
-            if let Some(reason) = pending
-                .substitution
-                .values()
-                .find_map(ty_specialization_bound_violation)
-            {
-                if pending.depth > MAX_INSTANTIATION_DEPTH {
-                    new_errors.push(
-                        self.generic_structural_eq_depth_error(&pending, MAX_INSTANTIATION_DEPTH),
+        let mut visited: HashSet<(GenericInstantiation, bool, Span, Option<String>)> =
+            HashSet::new();
+        for root in roots {
+            // Each root follows one chain of calls to its end before the next,
+            // so recursion that grows its type arguments (`fn f<T>() {
+            // g<Vec<T>>() }`) reaches a type bound at once. A limit is
+            // reported, never skipped, and ends its root.
+            let mut charged = 0usize;
+            let mut work = vec![root];
+            while let Some(mut pending) = work.pop() {
+                let mut limit = pending
+                    .substitution
+                    .values()
+                    .find_map(ty_specialization_bound_violation);
+                if let Some(reason) = limit.as_mut().filter(|_| pending.chain.len() > 1) {
+                    reason.push_str(": the type grows at each call");
+                }
+                if limit.is_none() {
+                    let instance = (
+                        pending.callee,
+                        pending
+                            .substitution
+                            .iter()
+                            .map(|(parameter, ty)| (*parameter, ty.clone()))
+                            .collect(),
                     );
-                } else {
+                    if !self.generic_instantiation_is_relevant(
+                        &instance,
+                        requirements,
+                        edges,
+                        &mut relevant,
+                    ) || !visited.insert((
+                        instance,
+                        pending.settled,
+                        pending.report_span.clone(),
+                        pending.report_module.clone(),
+                    )) {
+                        continue;
+                    }
+                    charged += 1;
+                    limit = (charged > MAX_INSTANTIATION_COUNT).then(|| {
+                        format!("exceeded {MAX_INSTANTIATION_COUNT} concrete instantiations")
+                    });
+                }
+                if let Some(reason) = limit {
                     new_errors.push(self.specialization_limit_error(
                         &pending.chain,
                         &reason,
                         pending.report_span.clone(),
                         pending.report_module.clone(),
                     ));
+                    break;
                 }
-                continue;
-            }
-            let instance = (
-                pending.callee,
-                pending
-                    .substitution
-                    .iter()
-                    .map(|(parameter, ty)| (*parameter, ty.clone()))
-                    .collect(),
-            );
-            if !self.generic_instantiation_is_relevant(
-                &instance,
-                requirements,
-                edges,
-                &mut relevant,
-            ) {
-                continue;
-            }
-            // Charge each instance once and keep its module-local diagnostic sites.
-            if !visited_sites
-                .entry(instance)
-                .or_default()
-                .insert((pending.report_span.clone(), pending.report_module.clone()))
-            {
-                continue;
-            }
-            if visited_sites.len() > MAX_INSTANTIATION_COUNT {
-                new_errors.push(self.specialization_limit_error(
-                    &pending.chain,
-                    &format!("exceeded {MAX_INSTANTIATION_COUNT} concrete instantiations"),
-                    pending.report_span.clone(),
-                    pending.report_module.clone(),
-                ));
-                break;
-            }
-            if pending.depth > MAX_INSTANTIATION_DEPTH {
-                new_errors.push(
-                    self.generic_structural_eq_depth_error(&pending, MAX_INSTANTIATION_DEPTH),
-                );
-                continue;
-            }
 
-            // A default the type may not call raises no demands of its own.
-            if self.default_is_conditional(pending.callee) && !self.enforce_default_bounds(&pending)
-            {
-                continue;
-            }
-            for requirement in requirements
-                .get(&Some(pending.callee))
-                .into_iter()
-                .flatten()
-            {
-                let Some(concrete) =
-                    self.instantiate_generic_requirement(requirement, &pending.substitution)
-                else {
-                    continue;
-                };
-                if let Some(error) =
-                    self.generic_requirement_error(requirement, &concrete, service, Some(&pending))
-                {
-                    new_errors.push(error);
-                }
-                work.extend(self.resource_close_pending(requirement, &concrete, Some(&pending)));
-            }
-
-            for edge in edges.get(&pending.callee).into_iter().flatten() {
-                match self.instantiate_call_edge(edge, &pending.substitution) {
-                    Ok(instance) => {
-                        work.extend(instance.map(|instance| pending.follow(instance)));
+                // A default the type may not call raises no demands of its own.
+                if self.default_is_conditional(pending.callee) {
+                    if pending.inherited || !self.enforce_default_bounds(&pending) {
+                        continue;
                     }
-                    Err(unsettled) => {
-                        self.report_unsettled_dispatch(&pending, &unsettled, new_errors);
+                    pending.settled = false;
+                }
+                let demands = requirements.get(&Some(pending.callee));
+                for requirement in demands.into_iter().flatten().filter(|_| !pending.settled) {
+                    let Some(concrete) =
+                        self.instantiate_generic_requirement(requirement, &pending.substitution)
+                    else {
+                        continue;
+                    };
+                    if let Some(error) = self.generic_requirement_error(
+                        requirement,
+                        &concrete,
+                        service,
+                        Some(&pending),
+                    ) {
+                        new_errors.push(error);
+                    }
+                    work.extend(self.resource_close_pending(
+                        requirement,
+                        &concrete,
+                        Some(&pending),
+                    ));
+                }
+
+                for edge in edges.get(&pending.callee).into_iter().flatten().rev() {
+                    // Another impl for concrete types answers for itself.
+                    if pending.inherited && edge.settled {
+                        continue;
+                    }
+                    match self.instantiate_call_edge(edge, &pending.substitution) {
+                        Ok(instance) => {
+                            work.extend(instance.map(|instance| pending.follow(edge, instance)));
+                        }
+                        Err(unsettled) => {
+                            self.report_unsettled_dispatch(&pending, &unsettled, new_errors);
+                        }
                     }
                 }
             }
@@ -1796,7 +1766,9 @@ impl Checker {
     }
 }
 
-const MAX_INSTANTIATION_COUNT: usize = 1024;
+/// The instances one application may reach. Recursion that never ends meets a
+/// type bound first; this bounds a finite program that fans out.
+const MAX_INSTANTIATION_COUNT: usize = 16 * 1024;
 const MAX_INSTANTIATION_TYPE_DEPTH: usize = 64;
 const MAX_INSTANTIATION_TYPE_NODES: usize = 1024;
 
@@ -1804,7 +1776,7 @@ const MAX_INSTANTIATION_TYPE_NODES: usize = 1024;
     clippy::too_many_lines,
     reason = "exhaustive match over every Ty variant bounds specialization depth and node count"
 )]
-fn ty_specialization_bound_violation(ty: &Ty) -> Option<String> {
+pub(in crate::check) fn ty_specialization_bound_violation(ty: &Ty) -> Option<String> {
     let mut stack = vec![(ty, 0usize)];
     let mut nodes = 0usize;
     while let Some((node, depth)) = stack.pop() {

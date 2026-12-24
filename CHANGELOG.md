@@ -8,6 +8,14 @@
   works, and `impl<A: Area, B: Area> Area for (A, B)` gives a pair the trait
   when both parts have it. Only the package that declares the trait can do
   this, and its methods appear only in files that can see the trait.
+- `hew tool compile --deterministic` refuses a program whose host operations
+  the deterministic scheduler cannot schedule, as `hew run --deterministic`
+  does.
+
+- `hew observe` alone, inside a package, builds and starts the package, and
+  lists running programs to choose from where there are any. `-p NAME` starts a
+  workspace member. The header says whether the program was started or
+  attached, and `/` filters events and output.
 
 - `hew run` and `hew test` take `--opt-level 0` or `--opt-level 2`, and
   `hew test --format junit` records the level in each `<testsuite>`.
@@ -86,11 +94,32 @@ schema` also says what each command writes, contacts and runs.
 
 - A dot call on a value declared with an alias of a primitive, such as
   `type Num = i64`, finds the trait methods of the primitive.
+- `hew.lock` holds no absolute paths, so `--locked` works in another checkout
+  of packages that depend on each other by path. A copied project no longer
+  builds against the dependencies of the original.
+- `--watch` follows local dependencies, `hew.toml` and, from a subdirectory,
+  the whole package.
+- A test beside a module may import that module by name.
+- `hew tree` shows every level with resolved versions and local paths, and
+  `hew pkg outdated` no longer calls local dependencies outdated.
+- A library without a `main` field starts in the file named after its package
+  in every command, as it did in `hew pkg publish`.
+- On Windows a path dependency is linked into the project, as on other
+  platforms, instead of copied. Importing a module of a package kept inside
+  the project no longer fails with `E_IMPORT_AMBIGUOUS`.
+- On Windows `hew pkg install` works when a package's cache path is longer than
+  260 characters.
+- `hew add --path` writes `/` in `hew.toml` on Windows, so the manifest works
+  on every platform.
+- The language server renames a field when the workspace is opened through a
+  symbolic link.
 - Two packages can give one type a method of the same name through different
   traits. A trait the calling file cannot see no longer makes the call
   ambiguous, and calls through a bound no longer fail inside the compiler.
 - Copying a very long list built from an `indirect enum`, or sending one to
   another actor, no longer overflows the stack.
+- Sending a value nested very deeply through vectors, maps, sets, tuples or
+  closures no longer overflows the stack, on its way to an actor or back.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
@@ -102,10 +131,34 @@ schema` also says what each command writes, contacts and runs.
   still being made. The limit used to see only the size of the original.
 - Decoding a set or map moves each decoded key and value into it instead of
   copying the key and releasing the original.
+- `HashMap.insert` takes a key its caller no longer uses instead of copying
+  it and releasing the original.
+- An authored `Clone` runs for every copy of a type that holds an `Rc`, a
+  `Weak`, or a vector or enum of them. The compiler used to ignore it for
+  explicit `.clone()` calls too, and shared the fields instead.
+- A `Clone` may call `Rc.new`, and on WASI it may contain loops and
+  recovering scopes. Both used to fail with an internal compiler error.
+- `.clone()` accepts a type whose field, tuple element or enum payload is
+  declared through a type alias.
+- `HashSet.clone()` on elements that have no copy is refused with
+  `E_ELEMENT_NO_COPY`, as `HashMap.clone()` is, instead of failing with an
+  internal compiler error.
 - `Rc.new(point.x)` and `rc.set(point.x)` compile when `point` holds only
   plain data. They used to fail with an internal compiler error.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
+- A cluster whose nodes all use one seed converges up to the 64-node design
+  bound. It stopped at about 20 nodes, when the seed ran out of relayed
+  sessions, and printed nothing. A node whose connection table is full now
+  says so on standard error.
+- A node that restarts, or loses its seed for a while, gets back every peer's
+  published names and sees every connected peer as a member. Some names could
+  stay missing for as long as both nodes ran.
+- A node retries a seed that is down every 2 s or so. The wait used to grow to
+  30 s, so a cluster could stay apart that long after its seed was back.
+- An idle node listener waits for connections instead of waking about a
+  thousand times a second, and a node holds up to 128 direct connections
+  instead of 64.
 - Renaming a method, field, type or enum in the editor no longer changes only
   some of its uses. A rename that would leave one behind is refused, with the
   file and line.
@@ -141,8 +194,8 @@ schema` also says what each command writes, contacts and runs.
   `consume self` default owns its receiver, so a resource closes when the
   default returns.
 - Bounds on associated types and on a trait's own type parameters apply
-  everywhere the type is abstract: `S.Item: Clone + Ord + Hash` can be cloned,
-  compared and used as a map key in a generic function too.
+  everywhere the type is abstract: `S.Item: Clone + Ord + Eq + Hash` can be
+  cloned, compared and used as a map key in a generic function too.
 - A type without `Eq` that reaches an `==` in an impl method through a trait
   bound, `dyn`, a `for` loop or an interpolation is refused with
   `E_NOT_COMPARABLE` at the call, not with an internal compiler error.
@@ -167,6 +220,9 @@ schema` also says what each command writes, contacts and runs.
   internal compiler error.
 - A container of a `Clone` parameter, such as `Vec<T>` or a record, satisfies a
   `Clone` bound.
+- A container of an associated type meets a bound that its trait declares for
+  the associated type, so `type Item = Vec<W.Item>` can fill
+  `type Item: Clone`. The same applies to `Eq`, `Hash`, `PartialOrd` and `Send`.
 - `Trait.method(value)` calls that trait's method on any receiver a dot call
   accepts: records, built-in types, bounded parameters and `dyn` values. The
   message for an ambiguous method names this form.
@@ -233,6 +289,14 @@ schema` also says what each command writes, contacts and runs.
 
 ### Changed (breaking)
 
+- `HashSet.clone()` on a type parameter needs a `Clone` bound
+  (`E_ELEMENT_NO_COPY`).
+- `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
+  `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
+  runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.
+- `hew check` and `hew pkg publish` check every module of a package, including
+  those its entry does not import. `hew check DIR` checks the modules in a
+  directory of the package.
 - A trait's methods are as visible as the trait. Another module can no longer
   call a private trait's methods, or another package a `package trait`'s
   (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).
@@ -254,6 +318,8 @@ schema` also says what each command writes, contacts and runs.
   conflict (`E_CONFLICTING_IMPL`). Direct calls chose the right impl, but a
   generic call ran the `i64` impl for both. Use a record that holds the
   `instant`.
+- An impl for `i64` no longer meets a bound for an `instant`, as a type argument
+  or an associated type (`E_TRAIT_BOUND`). The call ran the `i64` impl.
 - A type that contains itself by value through an associated type is refused
   with `E_RECURSIVE_TYPE`.
 - An `impl Hash` whose `hash` is not `(self) -> i64`, or an `impl Eq` whose `eq`
@@ -269,6 +335,9 @@ schema` also says what each command writes, contacts and runs.
   parameters is refused with `E_TRAIT_BOUND`. An impl that inherits a default
   using `==` must supply a type with `Eq`, or it is refused with
   `E_NOT_COMPARABLE`.
+- `hew build`, `hew run` and `hew test` optimize by default. `-g` builds for a
+  debugger, without optimization, and `--opt-level 0` compiles fastest.
+  `--release` still trims paths and writes to `target/release`.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

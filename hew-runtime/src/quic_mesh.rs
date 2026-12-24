@@ -276,6 +276,9 @@ impl QuicMeshConn {
 
 pub(crate) struct QuicMeshTransport {
     rt: Arc<Runtime>,
+    /// Set by [`cancel_io`]: wakes dials still resolving or connecting, and
+    /// fails every later one.
+    dials_cancelled: tokio::sync::watch::Sender<bool>,
     /// One owned system lookup may outlive its caller. Keep its admission
     /// until it actually exits, so retries cannot accumulate blocked resolvers.
     resolver_slot: Arc<Semaphore>,
@@ -286,6 +289,7 @@ pub(crate) struct QuicMeshTransport {
     /// Occupancy for the fixed-size [`QuicMeshTransport::conns`] slot vector.
     /// A live handle is released only by [`Self::remove_conn`].
     slot_table: std::sync::Mutex<SlotTable>,
+    full: crate::transport::FullTable,
     incoming_rx: std::sync::Mutex<Option<std::sync::mpsc::Receiver<QuicMeshConn>>>,
     /// Optional TLS override injected by tests or trusted callers before
     /// `listen` is invoked. When `Some`, `quic_mesh_listen` consumes this
@@ -311,6 +315,7 @@ impl QuicMeshTransport {
             .collect();
         Self {
             rt,
+            dials_cancelled: tokio::sync::watch::Sender::new(false),
             resolver_slot: Arc::clone(
                 ADDRESS_RESOLVER_SLOT.get_or_init(|| Arc::new(Semaphore::new(1))),
             ),
@@ -318,6 +323,7 @@ impl QuicMeshTransport {
             diallers: std::array::from_fn(|_| std::sync::Mutex::new(None)),
             conns,
             slot_table: std::sync::Mutex::new(SlotTable::new(MAX_CONNS)),
+            full: crate::transport::FullTable::default(),
             incoming_rx: std::sync::Mutex::new(None),
             tls_override: std::sync::Mutex::new(None),
             identity: std::sync::Mutex::new(None),
@@ -454,13 +460,12 @@ impl QuicMeshTransport {
             conn.peer
                 .conn
                 .close(VarInt::from_u32(0), b"quic-mesh connection table full");
-            set_last_error("quic_mesh: connection table full; refusing new connection");
-            tracing::warn!(
-                capacity = MAX_CONNS,
-                "quic_mesh: connection table full; refusing new connection"
-            );
+            self.full.refused(format_args!(
+                "quic-mesh connection table is full; refusing peers beyond {MAX_CONNS} connections"
+            ));
             return HEW_CONN_INVALID;
         };
+        self.full.has_room();
         let Some(slot) = self.conns.get(idx) else {
             return HEW_CONN_INVALID;
         };
@@ -487,6 +492,7 @@ impl QuicMeshTransport {
     /// against [`Self::store_conn`]; a connection stored afterwards belongs to
     /// an admission that next observes the manager's shutdown flag.
     fn cancel_all(&self) {
+        self.dials_cancelled.send_replace(true);
         for slot in &self.conns {
             let guard = slot
                 .lock()
@@ -527,7 +533,7 @@ impl QuicMeshTransport {
 /// [`SlotTable::alloc`] returns the first empty slot if one exists and returns
 /// `None` at capacity. Live slots are never recycled because the connection
 /// manager may still hold their numeric handles. [`Self::release`] marks a slot
-/// empty. O(N) allocation with the runtime's `MAX_CONNS = 64` is trivial.
+/// empty. O(N) allocation with the runtime's `MAX_CONNS` is trivial.
 #[derive(Debug)]
 struct SlotTable {
     occupied: Vec<bool>,
@@ -753,23 +759,43 @@ unsafe extern "C" fn quic_mesh_connect(impl_ptr: *mut c_void, address: *const c_
         set_last_error(MeshError::InvalidAddress("connect".into()).to_string());
         return HEW_CONN_INVALID;
     };
+    let mut cancelled = qmt.dials_cancelled.subscribe();
     let result = crate::transport::with_connection_attempt_deadline(|| {
         qmt.rt.block_on(connection_attempt(async {
-            let addr = parse_socket_addr(addr_str, &qmt.resolver_slot).await?;
-            let mesh = qmt.dialler(addr).map_err(|error| error.to_string())?;
-            Ok::<_, String>(mesh.connect(addr).await)
+            tokio::select! {
+                biased;
+                _ = cancelled.wait_for(|cancelled| *cancelled) => Err("node stopping".to_owned()),
+                dialled = async {
+                    let addr = parse_socket_addr(addr_str, &qmt.resolver_slot).await?;
+                    let mesh = qmt.dialler(addr).map_err(|error| error.to_string())?;
+                    Ok::<_, String>(mesh.connect(addr).await)
+                } => dialled,
+            }
         }))
     })
     .and_then(std::convert::identity);
     let result = match result {
         Ok(result) => result,
         Err(error) => {
-            set_last_error(format!("quic_mesh connect: {error}"));
+            crate::stream_error::set_last_error_with_errno_and_kind(
+                format!("quic_mesh connect: {error}"),
+                0,
+                crate::stream_error::IO_ERROR_KIND_UNCLASSIFIED,
+            );
             return HEW_CONN_INVALID;
         }
     };
     match result {
-        Ok(peer) => qmt.store_conn(QuicMeshConn::new(peer, true, &qmt.rt)),
+        Ok(peer) => {
+            let connection = peer.conn.clone();
+            let id = qmt.store_conn(QuicMeshConn::new(peer, true, &qmt.rt));
+            // Cancel marks the transport before it sweeps the slots, so a
+            // connection stored after the sweep sees the mark here.
+            if *qmt.dials_cancelled.borrow() {
+                connection.close(VarInt::from_u32(0), b"quic-mesh node stopping");
+            }
+            id
+        }
         Err(e) => {
             let kind = match &e {
                 MeshError::HandshakeTimeout(_) => crate::stream_error::IO_ERROR_KIND_TIMED_OUT,

@@ -286,9 +286,14 @@ pub unsafe fn resume_park(a: &HewActor) -> Option<ResumePoll> {
 /// Destroy the actor's parked continuation exactly once (FG1) and null the
 /// slot in the same critical section (FG4).
 ///
-/// Legal from `Done` or `Parked` (abandoning a suspended continuation, such
-/// as on cancellation). Refuses on `Resuming` (FG2), `Destroyed` (FG1) or
-/// `Empty`. Returns `Ok` when this call performed the single destroy.
+/// Legal from `Done` or `Parked`. Refuses on `Resuming` (FG2), `Destroyed`
+/// (FG1) or `Empty`, and while the turn's checked invocation is bound. Returns
+/// `Ok` when this call performed the single destroy.
+///
+/// Compiled code never has a suspended frame destroyed here, which would abort:
+/// a handler or hook binds its invocation before it can suspend and releases it
+/// as it completes, so its frame is refused until it is done. A `Parked` frame
+/// without an invocation comes only from the runtime's own test frames.
 ///
 /// # Safety
 ///

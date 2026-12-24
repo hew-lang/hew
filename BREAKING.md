@@ -47,6 +47,15 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E.from(instant.now())` and `E.from(4)`, worked and is refused too. A generic
   call ran the `i64` impl for both. Keep one impl, or use a record that holds the
   `instant`, such as `type Deadline { at: instant; }`.
+- An impl for `i64` no longer serves an `instant`. With `impl Tag for i64`, a
+  call of `fn show<T: Tag>(t: T)` with `instant.now()`, and `type Item = instant`
+  under `type Item: Tag`, are refused with `E_TRAIT_BOUND`. Both compiled and ran
+  the `i64` impl, because impl selection treats `instant` and `i64` as the same
+  type. `impl<T: Tag> Tag for Wrapper<T>` no longer applies to
+  `Wrapper<instant>` either. Use a record that holds the `instant`, such as
+  `type Deadline { at: instant; }`, and write the impl for the record.
+  Displaying, comparing, hashing, copying and sending an `instant` through a
+  bound still work.
 - A type that contains itself by value through an associated type is refused with
   `E_RECURSIVE_TYPE`, as in `type N { p: P<i64>; }` where `P<i64>` holds
   `i64.Item` and that is `N`. The type has no finite size, so no value of it could
@@ -69,6 +78,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached
   through a value, a bound or a trait object. Mark the trait `pub`, or add a
   public function or method that makes the call.
+- `HashSet.clone()` on a type parameter needs a `Clone` bound, as
+  `HashMap.clone()` does for its values. Declare `T: Clone`; without it the
+  call is refused with `E_ELEMENT_NO_COPY`.
 - Remove `#[returns_receiver]`. Use `var self` for a method that mutates
   its receiver in place. If the method consumes the receiver and returns
   an updated value, assign it back explicitly, as in `b = b.push(x);`.
@@ -389,10 +401,26 @@ Old spellings and layouts quoted below are history, not current guidance.
   returns. It used to close when the caller's binding went out of scope, after
   the statements that follow the call. Move work that needs the resource open
   before the call or into the default.
+- `hew check` on a package, `hew check --workspace` and `hew pkg publish`
+  check every module of the package, not only those its entry imports. A
+  module with errors that nothing imported now fails them. Fix it, delete it,
+  or move a program or test helper under `tests/`, `examples/` or `benches/`,
+  which the check leaves out. `hew pkg publish` also leaves out files that
+  `include` and `exclude` keep from the archive. `hew check --target TRIPLE`
+  still checks only what the entry reaches.
+- `hew check DIR`, where `DIR` lies inside a package, checks the modules in
+  `DIR` instead of the package's entry.
+- `hew.lock` records a local package that a path dependency needs by a path
+  relative to the lock. An older lock with an absolute path keeps working
+  until the next `hew pkg install` rewrites it.
 - Copying an `indirect enum` calls an authored `Clone` for the values in a
   node before those in the nodes below it. It finished each inner node where
   its field stood before. This matters only if your `clone` has effects that
   depend on the order.
+- `hew build`, `hew run`, `hew test` and `hew run --watch` optimize. A plain
+  `hew build` used to need `--release` or `--opt-level 2` for that. Pass
+  `-g` for a debugger, or `--opt-level 0` for the fastest compile. `[native]`
+  C, C++ and assembly sources follow the same level.
 - The browser and mobile sandbox ends a run with `budget_exhausted` and
   `allocation budget exhausted` once the program has allocated 512 MiB for
   strings, collections and output. The count includes memory the program has
@@ -521,7 +549,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 - A user `impl Clone` now runs for every copy that clones: explicit
   `.clone()`, copies of values that hold the type, and the detach of a
   shared `dyn (Trait + Clone)`. Side effects in a `clone` body become
-  visible where they were skipped before.
+  visible where they were skipped before. This includes a type that holds an
+  `Rc` or a `Weak`, whose `clone` was never called: if yours makes a new
+  `Rc`, copies no longer share the original's. `Vec`, `HashMap` and `HashSet`
+  are copy-on-write: a hand-written `Clone` for a plain-data record they hold
+  runs when a shared copy is first written, not at the `.clone()` call.
 - Calling an actor generator constructs a stream, and its first pull
   submits the request; closing an unopened stream discards the arguments
   without running the handler. Once started, the producer holds its actor
@@ -570,6 +602,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- **Rust tools matching `hew_sir::SirOwnershipError`** handle the new
+  `ExternOwnership` variant. No Hew program that compiled is newly refused.
+- **Rust tools constructing `HirExternFn` or `SirRefusalDetail` literals**
+  set `param_sites` and `return_site`, or `source`.
 - Rebuild sandbox packages and native clients. Supervisor construction
   now takes an `i64` restart count and a nanosecond window. The runtime
   entry point `hew_actor_mailbox_limits` replaces `hew_actor_set_mailbox_bound`.
@@ -708,6 +744,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 - **Rust callers of `hew-runtime` and C embedders:** `hew_runtime::pool`
   (`HewActorPool`, `PoolStrategy` and `hew_pool_*`) has been removed. Use a
   supervisor or track worker actors in Hew instead.
+
+- **Rust callers of `hew-cabi`:** `HewManagedStorageVisitor` has a new
+  `pending` field. Set it to null when you build a visitor. A visitor that a
+  provider hands to `visit_value` still has everything below the slot visited
+  when the call returns.
 
 - **C embedders and `extern "rt"` declarations:** most per-element typed
   vector entry points are removed. The runtime no longer exports, and

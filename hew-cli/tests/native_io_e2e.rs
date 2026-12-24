@@ -23,7 +23,11 @@ fn build(source: &str, directory: &Path, opt: &str) -> std::path::PathBuf {
 
 fn run(binary: &Path, directory: &Path, expected: &str) {
     let mut command = Command::new(binary);
-    command.current_dir(directory).env("HEW_WORKERS", "1");
+    // Real files and peers answer on the host clock.
+    command
+        .current_dir(directory)
+        .env("HEW_WORKERS", "1")
+        .env_remove("HEW_DETERMINISTIC");
     let output = run_bounded_command(command, "execute native I/O");
     assert!(output.status.success(), "{}", describe_output(&output));
     assert_eq!(

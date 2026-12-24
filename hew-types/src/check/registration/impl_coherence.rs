@@ -208,7 +208,7 @@ impl Checker {
                 .any(crate::Ty::contains_instant);
             let same_when_selected = instant && !head.same_head(&previous.head);
             let reason = if same_when_selected {
-                "; impl selection treats `instant` and `i64` as the same type"
+                super::super::types::INSTANT_SELECTION_REASON
             } else {
                 ""
             };
@@ -226,9 +226,7 @@ impl Checker {
             )
             .with_note_source(first.span(), "previous implementation here", previous.source_module);
             if same_when_selected {
-                error.with_suggestion(
-                    "use a record that holds the `instant`, such as `type Deadline { at: instant; }`",
-                )
+                error.with_suggestion(super::super::types::INSTANT_SELECTION_HELP)
             } else {
                 error
             }

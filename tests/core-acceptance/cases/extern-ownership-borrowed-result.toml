@@ -1,0 +1,13 @@
+[[case]]
+id = "extern-ownership-borrowed-result"
+intent = "An extern cannot declare a runtime symbol whose result borrows runtime memory."
+source = "cases/extern-ownership-borrowed-result.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_EXTERN_OWNERSHIP"
+line = 2
+column = 49

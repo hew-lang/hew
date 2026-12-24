@@ -1478,14 +1478,14 @@ pub(crate) unsafe fn try_append(slot: *mut *mut HewVec, src: *const HewVec) -> R
     }
 }
 
-/// Release the uncharged copies past the first `kept` elements.
+/// Release the uncharged copies past the first `kept` elements, in index order.
 unsafe fn abandon_tail(vector: *mut HewVec, kept: usize) {
     // SAFETY: the caller owns the vector and every element in it.
     unsafe {
         let layout = *owned_descriptor(vector);
-        while (*vector).len > kept {
-            (*vector).len -= 1;
-            let slot = (*vector).data.add((*vector).len * layout.size);
+        let end = std::mem::replace(&mut (*vector).len, kept);
+        for index in kept..end {
+            let slot = (*vector).data.add(index * layout.size);
             crate::owned_value_budget::copying::abandon_value(slot.cast(), layout);
         }
     }
@@ -1504,7 +1504,7 @@ pub(crate) unsafe fn abandon_vector(vector: *mut HewVec) {
         crate::owned_value_budget::copying::outside_copy(|| {
             if owned_descriptor(vector).release_start.is_some() {
                 let cursor = HewReleaseCursor::new(vec![ReleaseItem::Vector { vec: vector }]);
-                release_abandoned(cursor);
+                crate::abandoned_release::release_abandoned(cursor);
             } else {
                 release_vector(vector, false);
             }
@@ -2307,12 +2307,9 @@ pub unsafe extern "C-unwind" fn hew_vec_set_owned_move_release(
 /// Release an owned value that was never installed into a destination slot
 /// (for example on an out-of-bounds trap unwind).
 ///
-/// Synchronous layouts drain through [`release_walker::hew_release_sync`].
-/// Resumable `release_start` destructors must never enter `hew_release_sync`
-/// (which aborts the process); during an actor dispatch unwind they enqueue onto
-/// the actor's native cleanup queue so scheduler teardown drives
-/// `release_start` asynchronously, with a local `ReleaseDriver` fallback when
-/// no open native cleanup inbox is attached.
+/// Synchronous layouts drain through [`release_walker::hew_release_sync`], and
+/// the others, which must never enter it, through
+/// [`crate::abandoned_release::release_abandoned`].
 ///
 /// # Safety
 ///
@@ -2330,49 +2327,7 @@ pub(crate) unsafe fn release_abandoned_value(ptr: *const c_void, layout: HewValu
         return;
     }
     // SAFETY: the detached cursor is exclusively owned here.
-    unsafe { release_abandoned(cursor) };
-}
-
-/// Release what `cursor` holds where a `close` in it may suspend.
-///
-/// # Safety
-/// The caller transfers a cursor that has not started.
-pub(crate) unsafe fn release_abandoned(cursor: *mut HewReleaseCursor) {
-    let owner = crate::owned_value_budget::current_owner();
-    let actor = crate::actor::hew_actor_self();
-    if !actor.is_null() {
-        // SAFETY: `hew_actor_self()` returns the live actor currently installed
-        // on this dispatch thread's execution context.
-        if let Some(native) = unsafe { (*actor).native.as_ref() } {
-            if native.cleanup.register() {
-                let cleanup_owner = owner.or_else(|| native.cleanup.value_owner.clone());
-                // SAFETY: `cursor` was detached above and is exclusively owned here.
-                unsafe { (*cursor).set_value_owner(cleanup_owner) };
-                native.cleanup.enqueue(cursor);
-                return;
-            }
-        }
-    }
-    // Fallback for test or non-native unwind contexts without an open native
-    // cleanup inbox: drive the detached cursor via a local `ReleaseDriver` so
-    // `release_start` completes without aborting the process or leaking.
-    let (readiness, waker) = crate::wake::blocking::Readiness::new();
-    let mut driver = release_walker::ReleaseDriver::with_value_owner(cursor, owner);
-    // SAFETY: `waker.descriptor()` stays valid until `state` is freed below.
-    let state =
-        unsafe { crate::coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut()) };
-    if state.is_null() {
-        std::process::abort();
-    }
-    // SAFETY: `driver` and `state` remain exclusively owned until completion.
-    unsafe {
-        while !driver.poll(state) {
-            readiness.wait();
-        }
-        let fault = driver.take_fault();
-        crate::fault::hew_fault_drop(fault);
-        crate::coro_state::hew_coro_state_free(state);
-    }
+    unsafe { crate::abandoned_release::release_abandoned(cursor) };
 }
 
 struct OwnedScratchGuard {
@@ -4264,7 +4219,7 @@ mod vec_owned_tests {
         let previous = crate::execution_context::set_current_context(&raw mut ctx);
 
         // `replacement` is initialized for `layout`; simulated unwind drops
-        // `MovedValueGuard` cleanly via `release_abandoned_value`'s fallback driver.
+        // `MovedValueGuard` cleanly via `release_abandoned_value`.
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let replacement = make_source(33);
             let _guard = MovedValueGuard {
@@ -4299,7 +4254,7 @@ mod vec_owned_tests {
         let previous = crate::execution_context::set_current_context(&raw mut ctx);
 
         // SAFETY: `v` uses `resumable_test_layout()`; OOB unwinds `HewPanic` inside the
-        // installed execution context and drops `MovedValueGuard` via the fallback driver.
+        // installed execution context and drops `MovedValueGuard` through `release_abandoned_value`.
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             let mut v = hew_vec_new_with_elem_layout(layout);
             let _vec_guard = VecDropGuard(v);
@@ -4406,18 +4361,13 @@ mod vec_owned_tests {
                 crate::internal::types::HewActorState::Runnable as i32,
                 Ordering::Release,
             );
-            // Activation 1: handler traps OOB, unwinds, enqueues `MovedValueGuard` cursor
-            // onto `native.cleanup`, and begins terminal cleanup.
+            // The handler traps OOB and unwinds. `MovedValueGuard` drives the resumable
+            // release to its end before terminal cleanup begins.
             crate::scheduler::activate_actor_for_test(child);
             assert_eq!(
                 (*child).error_code.load(Ordering::Acquire),
                 HEW_TRAP_INDEX_OUT_OF_BOUNDS
             );
-            assert_eq!(live_allocations(), 1);
-            // Activation 2 & 3: `drive_actor_cleanup` starts the resumable release frame,
-            // resumes it after its self-wake, frees the replacement, and notifies `sup`.
-            run_next(child);
-            run_next(child);
             assert_eq!(RESUMABLE_TEST_POLLS.load(Ordering::SeqCst), 1);
             assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 1);
             assert_eq!(live_allocations(), 0);

@@ -180,6 +180,16 @@ impl ExternProvenance {
     }
 }
 
+/// The source spelling of one `extern` parameter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirExternParamSite {
+    pub name: String,
+    /// The type annotation as the declaring file spells it.
+    pub ty: String,
+    /// From the name through the type.
+    pub span: Span,
+}
+
 /// Lowered extern function declaration — see [`HirItem::ExternFn`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirExternFn {
@@ -207,6 +217,12 @@ pub struct HirExternFn {
     /// C's default argument promotions by the checker.
     pub is_variadic: bool,
     pub span: Span,
+    /// Each declared parameter as written, for diagnostics that point at one.
+    /// Empty for a declaration synthesized from an `#[extern_symbol]` method,
+    /// which has no `extern` block to point into.
+    pub param_sites: Vec<HirExternParamSite>,
+    /// Source span of the declared return type, when the declaration has one.
+    pub return_site: Option<Span>,
 }
 
 /// See [`HirItem::Impl`].

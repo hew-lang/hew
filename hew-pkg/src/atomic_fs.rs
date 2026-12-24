@@ -817,21 +817,34 @@ where
     unreachable!("the finite replacement loop always returns")
 }
 
+/// `path` as a NUL-terminated `\\?\` path. The standard library spells long
+/// paths this way itself; a direct Win32 call without it stops at 260 characters.
+#[cfg(windows)]
+fn verbatim_wide(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::path::{Component, Prefix};
+
+    let absolute = std::path::absolute(path)?;
+    let wide = absolute.as_os_str().encode_wide();
+    let (prefix, skipped) = match absolute.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) => (r"\\?\", 0),
+            Prefix::UNC(..) => (r"\\?\UNC", 1),
+            _ => ("", 0),
+        },
+        _ => ("", 0),
+    };
+    Ok(prefix
+        .encode_utf16()
+        .chain(wide.skip(skipped))
+        .chain(std::iter::once(0))
+        .collect())
+}
+
 #[cfg(windows)]
 fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
-    use std::iter;
-    use std::os::windows::ffi::OsStrExt as _;
-
-    let source_wide = source
-        .as_os_str()
-        .encode_wide()
-        .chain(iter::once(0))
-        .collect::<Vec<_>>();
-    let target_wide = target
-        .as_os_str()
-        .encode_wide()
-        .chain(iter::once(0))
-        .collect::<Vec<_>>();
+    let source_wide = verbatim_wide(source)?;
+    let target_wide = verbatim_wide(target)?;
     retry_windows_replace_with(
         || replace_file_once(&source_wide, &target_wide),
         |attempt| std::thread::sleep(std::time::Duration::from_millis(1_u64 << attempt)),
@@ -881,6 +894,75 @@ fn replace_file_once(source: &[u16], target: &[u16]) -> io::Result<()> {
     } else {
         Err(io::Error::last_os_error())
     }
+}
+
+/// Turn the empty directory `link` into a junction to `target`, a canonical
+/// path on a local drive.
+#[cfg(windows)]
+pub(crate) fn set_junction(link: &Path, target: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+    use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    let Some(Component::Prefix(prefix)) = target.components().next() else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    if !matches!(prefix.kind(), Prefix::VerbatimDisk(_)) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    // The reparse data spells `\\?\C:\dir` as `\??\C:\dir`.
+    let printed = target.as_os_str().encode_wide().skip(4).collect::<Vec<_>>();
+    let substitute = r"\??\"
+        .encode_utf16()
+        .chain(printed.iter().copied())
+        .collect::<Vec<_>>();
+    let too_long = |_| io::Error::from(io::ErrorKind::InvalidInput);
+    let substitute_bytes = u16::try_from(substitute.len() * 2).map_err(too_long)?;
+    let printed_bytes = u16::try_from(printed.len() * 2).map_err(too_long)?;
+    // REPARSE_DATA_BUFFER with a mount point: the four name offsets and
+    // lengths, then both names, each NUL-terminated.
+    let names = substitute.iter().chain(&[0]).chain(&printed).chain(&[0]);
+    let body = [0, substitute_bytes, substitute_bytes + 2, printed_bytes]
+        .iter()
+        .chain(names)
+        .flat_map(|unit| unit.to_le_bytes())
+        .collect::<Vec<_>>();
+    let body_bytes = u16::try_from(body.len()).map_err(too_long)?;
+    let mut data = IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes().to_vec();
+    data.extend(body_bytes.to_le_bytes());
+    data.extend([0, 0]);
+    data.extend(body);
+
+    let directory = OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(link)?;
+    let mut returned = 0;
+    // SAFETY: the handle is an open directory, `data` outlives the call, and
+    // the control code writes no output.
+    let result = unsafe {
+        DeviceIoControl(
+            directory.as_raw_handle(),
+            FSCTL_SET_REPARSE_POINT,
+            data.as_ptr().cast(),
+            u32::try_from(data.len()).map_err(too_long)?,
+            std::ptr::null_mut(),
+            0,
+            &raw mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if result == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn remove_path(path: &Path) -> io::Result<()> {
@@ -989,6 +1071,20 @@ mod tests {
         };
         dir.set_modified(stamp).unwrap();
         generation
+    }
+
+    #[test]
+    fn write_atomic_replaces_a_file_at_a_long_path() {
+        let root = tempfile::tempdir().unwrap();
+        let mut path = root.path().to_path_buf();
+        while path.as_os_str().len() < 300 {
+            path.push("a".repeat(60));
+        }
+        path.push("archive");
+        for content in ["first", "second"] {
+            write_atomic(&path, content.as_bytes(), 0o644).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        }
     }
 
     #[test]

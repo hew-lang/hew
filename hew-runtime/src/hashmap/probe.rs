@@ -1169,9 +1169,10 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_clone_checked(
     unsafe { insert_checked(probe, slot, value, InsertMode::Clone, release_out, status) }
 }
 
-/// Checked affine-value insertion; refusal preserves the probe and input owner.
+/// Checked insertion that moves the key and the value. A key the map already
+/// holds is released. Refusal preserves the probe and both input owners.
 /// # Safety
-/// Arguments satisfy insert-take and status is a writable compiler output.
+/// Arguments satisfy insert-take-entry and status is a writable compiler output.
 #[no_mangle]
 pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_take_checked(
     probe: *mut HewLayoutMapProbe,
@@ -1201,7 +1202,7 @@ pub unsafe extern "C-unwind" fn hew_hashmap_probe_insert_take_checked(
             probe,
             slot,
             value,
-            InsertMode::TakeValue,
+            InsertMode::TakeElement,
             release_out,
             status,
         )

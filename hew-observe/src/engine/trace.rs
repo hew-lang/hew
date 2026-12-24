@@ -38,6 +38,9 @@ pub struct TraceLog {
     pub overrun: u64,
     /// Events dropped here to bound the log.
     pub discarded: u64,
+    /// The latest producer's clock at the last reading, on the scale of
+    /// `correlated_unix_ns`.
+    pub read_unix_ns: u64,
     pub stream_resets: u64,
     pub producer_restarts: u64,
 }
@@ -69,6 +72,11 @@ impl TraceLog {
             }
             let batch = page.batch;
             let anchor = batch.clock_anchor;
+            self.read_unix_ns = self.read_unix_ns.max(correlate(
+                batch.batch_source_monotonic_ns,
+                anchor.monotonic_ns,
+                anchor.unix_epoch_ns,
+            ));
             self.events.extend(
                 batch
                     .events
@@ -89,11 +97,37 @@ impl TraceLog {
             );
         }
         self.events = merge(std::mem::take(&mut self.events));
-        if self.events.len() > KEPT_EVENTS {
-            let excess = self.events.len() - KEPT_EVENTS;
-            self.discarded = self.discarded.saturating_add(excess as u64);
-            self.events.drain(..excess);
-        }
+        self.discard();
+    }
+
+    /// Drop the oldest events past the bound. Sends outnumber all others, so
+    /// they go first and a crash stays, until the others fill half the log.
+    fn discard(&mut self) {
+        let Some(excess) = self.events.len().checked_sub(KEPT_EVENTS) else {
+            return;
+        };
+        self.discarded = self.discarded.saturating_add(excess as u64);
+        let is_send = |event: &ObservedTraceEvent| event.event_type == "send";
+        let sends = self.events.iter().filter(|event| is_send(event)).count();
+        let others = self.events.len() - sends;
+        let mut drop_others = excess.min(others.saturating_sub(KEPT_EVENTS / 2));
+        let mut drop_sends = excess - drop_others;
+        self.events.retain(|event| {
+            let left = if is_send(event) {
+                &mut drop_sends
+            } else {
+                &mut drop_others
+            };
+            let kept = *left == 0;
+            *left = left.saturating_sub(1);
+            kept
+        });
+    }
+
+    /// How long before the last reading `event` happened.
+    #[must_use]
+    pub fn age_ns(&self, event: &ObservedTraceEvent) -> u64 {
+        self.read_unix_ns.saturating_sub(event.correlated_unix_ns)
     }
 
     /// Add the events of a recording that no page brought already.
@@ -314,6 +348,45 @@ mod tests {
         log.ingest_recorded("shop", vec![batch(2..=4), batch(5..=6)]);
         let sequences: Vec<u64> = log.events.iter().map(|event| event.sequence).collect();
         assert_eq!(sequences, [1, 2, 3, 4, 5, 6]);
+    }
+
+    fn batch_of(events: Vec<TraceEvent>, read_at: u64) -> Vec<(String, TracePage)> {
+        let batch = TraceBatch {
+            batch_source_monotonic_ns: read_at,
+            events,
+            ..TraceBatch::default()
+        };
+        let continuity = TraceContinuity::Continuous;
+        vec![("shop".to_owned(), TracePage { batch, continuity })]
+    }
+
+    #[test]
+    fn a_crash_outlives_the_sends_that_follow_it() {
+        let mut log = TraceLog::default();
+        let sends = (2..=KEPT_EVENTS as u64 + 10).map(|at| trace_event(at, 1, 7, "send", 0, at));
+        let events = std::iter::once(trace_event(1, 1, 7, "crash", 0, 1)).chain(sends);
+        log.ingest(batch_of(events.collect(), 5_000));
+        assert_eq!((log.events.len(), log.discarded), (KEPT_EVENTS, 10));
+        assert_eq!(log.events[0].event_type, "crash");
+        assert_eq!(log.events[1].sequence, 12);
+
+        // Even crashes leave half of the log to the latest sends.
+        let crashes = (10_000..20_000).map(|at| trace_event(at, 1, 7, "crash", 0, at));
+        log.ingest(batch_of(crashes.collect(), 20_000));
+        let sends = log.events.iter().filter(|event| event.event_type == "send");
+        assert_eq!(
+            (log.events.len(), sends.count()),
+            (KEPT_EVENTS, KEPT_EVENTS / 2)
+        );
+    }
+
+    #[test]
+    fn an_event_grows_older_while_nothing_happens() {
+        let mut log = TraceLog::default();
+        log.ingest(batch_of(vec![trace_event(1, 1, 7, "send", 0, 100)], 150));
+        assert_eq!(log.age_ns(&log.events[0]), 50);
+        log.ingest(batch_of(Vec::new(), 900));
+        assert_eq!(log.age_ns(&log.events[0]), 800);
     }
 
     #[test]

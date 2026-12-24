@@ -1,0 +1,60 @@
+// An impl for `i64` does not serve an `instant`, whether a type parameter, an
+// associated type or a trait argument supplies it.
+trait Tag {
+    fn tag(self) -> string;
+}
+
+impl Tag for i64 {
+    fn tag(self) -> string {
+        "i64"
+    }
+}
+
+impl Tag for Vec<i64> {
+    fn tag(self) -> string {
+        "list"
+    }
+}
+
+trait Src {
+    type Item: Tag;
+}
+
+trait Sink<T: Tag> {}
+
+type When = instant;
+
+type Clock {}
+
+impl Src for Clock {
+    type Item = instant;
+}
+
+type List {}
+
+impl Src for List {
+    type Item = Vec<When>;
+}
+
+impl Sink<instant> for Clock {}
+
+fn show<T: Tag>(t: T) -> string {
+    t.tag()
+}
+
+fn again<T: Tag>(t: T) -> string {
+    show(t)
+}
+
+type Holder<T: Tag> {
+    value: T;
+}
+
+fn main() {
+    println(show(4));
+    println(show(instant.now()));
+    println(again(instant.now()));
+    let whens: Vec<When> = [instant.now()];
+    println(show(whens));
+    let held = Holder { value: instant.now() };
+}

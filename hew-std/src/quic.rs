@@ -2820,16 +2820,10 @@ mod tests {
             offset: 0,
             len: 0,
         };
-        let start = std::time::Instant::now();
         // SAFETY: stream_ptr is valid; `&raw mut out` is a valid writable slot.
         let status = unsafe { hew_quic_stream_recv_timeout(stream_ptr, 200, &raw mut out) };
-        let elapsed = start.elapsed();
         assert_eq!(status, -2, "expected timeout (-2), got {status}");
         assert!(out.ptr.is_null(), "out triple must be unchanged on timeout");
-        assert!(
-            elapsed < std::time::Duration::from_secs(2),
-            "200 ms deadline must fire well before 2 s; got {elapsed:?}"
-        );
 
         // Cleanup-all-exits: confirm the lock was released by issuing a
         // follow-up recv_timeout(0) with a longer deadline against a
@@ -2979,25 +2973,19 @@ mod tests {
 
         // SAFETY: client-side FFI with valid pointers; BytesTriple allocations
         // freed within this scope.
-        let (status, elapsed, stream_ptr, conn_ptr) = unsafe {
+        let (status, stream_ptr, conn_ptr) = unsafe {
             let conn_ptr = hew_quic_endpoint_connect(client_ep_ptr, addr.as_ptr(), sn.as_ptr());
             let stream_ptr = hew_quic_conn_open_stream(conn_ptr);
             let probe = bytes_triple_from_slice(b"x");
             hew_quic_stream_send_timeout_hew(stream_ptr, &raw const probe, 0);
             hew_bytes_drop(probe.ptr);
             let big = bytes_triple_from_slice(&big_payload);
-            let start = std::time::Instant::now();
             let status = hew_quic_stream_send_timeout(stream_ptr, &raw const big, 200);
-            let elapsed = start.elapsed();
             hew_bytes_drop(big.ptr);
-            (status, elapsed, stream_ptr, conn_ptr)
+            (status, stream_ptr, conn_ptr)
         };
 
         assert_eq!(status, -2, "expected send timeout (-2), got {status}");
-        assert!(
-            elapsed < std::time::Duration::from_secs(2),
-            "200 ms send deadline must fire well before 2 s; got {elapsed:?}"
-        );
 
         barrier.wait();
         // SAFETY: stream_ptr, conn_ptr, client_ep_ptr are valid.

@@ -1552,6 +1552,15 @@ impl Checker {
             return true;
         }
         let marker = self.trait_marker(bound.trait_id);
+        // An associated type inside `ty` has the capabilities its trait
+        // declares for it, as a parameter has those of its bounds.
+        let bound_ty;
+        let ty = if marker.is_some() && ty.contains_assoc_type() {
+            bound_ty = self.intern_associated_schema_type(ty);
+            &bound_ty
+        } else {
+            ty
+        };
         // An unresolved or already-errored type says nothing about Display or
         // Clone; reporting it would cascade onto the first failure.
         let unknown = matches!(self.subst.resolve(ty), Ty::Var(_) | Ty::Error);
@@ -1593,12 +1602,27 @@ impl Checker {
         if marker.is_some() {
             return self.type_satisfies_registered_bound(ty, bound);
         }
-        self.with_trait_proof(
+        if self.active_trait_proofs.is_empty() {
+            self.proven_conformance.clear();
+        }
+        let settled = !ty.has_inference_var() && !bound.args.iter().any(Ty::has_inference_var);
+        let query = settled.then(|| (ty.clone(), bound.clone()));
+        if query
+            .as_ref()
+            .is_some_and(|query| self.proven_conformance.contains(query))
+        {
+            return true;
+        }
+        let satisfied = self.with_trait_proof(
             TraitProofKind::Conformance,
             ty,
             bound,
             Self::type_satisfies_registered_bound,
-        )
+        );
+        if satisfied {
+            self.proven_conformance.extend(query);
+        }
+        satisfied
     }
 
     fn type_satisfies_registered_bound(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
@@ -1610,11 +1634,12 @@ impl Checker {
             return true;
         }
         match ty {
-            // `instant` canonicalizes to i64 and satisfies what i64 does.
+            // `instant` has the capabilities of the i64 it becomes. A trait
+            // the program implements for i64 is not one of them.
             Ty::Named {
                 head: crate::TypeHead::Builtin(crate::BuiltinType::Instant),
                 ..
-            } => self.type_satisfies_bound(&Ty::I64, bound),
+            } if marker.is_some() => self.type_satisfies_bound(&Ty::I64, bound),
             Ty::Named {
                 head: crate::TypeHead::Builtin(_) | crate::TypeHead::Actor(_),
                 ..
@@ -1647,6 +1672,13 @@ impl Checker {
                     || marker.is_some_and(|marker| self.registry.implements_marker(ty, marker))
             }
         }
+    }
+
+    /// Whether `ty` fails `bound` because only an impl for `i64` could serve
+    /// the `instant` it is or holds.
+    pub(in crate::check) fn bound_needs_i64_impl(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
+        ty.contains_instant()
+            && self.type_satisfies_bound(&super::types::lowered_instant(ty), bound)
     }
 
     /// Whether `ty` satisfies `trait_id` with no arguments.

@@ -131,6 +131,17 @@ impl FrontendDiagnostic {
         }
     }
 
+    /// What the diagnostic says, without its code, place or notes.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        match &self.kind {
+            FrontendDiagnosticKind::Message(message) => &message.message,
+            FrontendDiagnosticKind::Parse(error) => &error.message,
+            FrontendDiagnosticKind::Type(error) => &error.message,
+            FrontendDiagnosticKind::Hir(error) => &error.note,
+        }
+    }
+
     /// Primary byte span in the attributed source file, when located.
     #[must_use]
     pub fn span(&self) -> Option<Range<usize>> {
@@ -581,7 +592,8 @@ pub(crate) fn merge_prior_diagnostics(
 /// it and a diagnostic must not show it. This only ever changes the display
 /// string a caller renders; the canonical path itself remains the identity
 /// key everywhere it is used for routing or lookup.
-pub(crate) fn display_path(path: &Path) -> String {
+#[must_use]
+pub fn display_path(path: &Path) -> String {
     let text = path.display().to_string();
     text.strip_prefix(r"\\?\UNC\")
         .map(|rest| format!(r"\\{rest}"))

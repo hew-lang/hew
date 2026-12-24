@@ -285,11 +285,37 @@ export class FailedCopy extends Error {
   readonly partial: VmValue[] = [];
 }
 
-/** Publish a group of copies only once every member has succeeded. */
+/** Publish a collection's copies only once every element has succeeded. After
+ * a failure those made so far close in index order. */
 export function cloneItems(
   count: number,
   copy: (index: number) => VmValue,
   result: VmValue[] = [],
+): VmValue[] {
+  return cloneGroup(count, copy, result, (items) => ({
+    kind: "vector",
+    elementType: "",
+    items,
+  }));
+}
+
+/** As `cloneItems`, for the fields of one value, which close last to first. */
+function cloneFields(
+  count: number,
+  copy: (index: number) => VmValue,
+): VmValue[] {
+  return cloneGroup(count, copy, [], (fields) => ({
+    kind: "record",
+    typeId: "",
+    fields,
+  }));
+}
+
+function cloneGroup(
+  count: number,
+  copy: (index: number) => VmValue,
+  result: VmValue[],
+  partial: (copies: VmValue[]) => VmValue,
 ): VmValue[] {
   chargeAllocation(count * ELEMENT_BYTES);
   const start = result.length;
@@ -297,11 +323,7 @@ export function cloneItems(
     for (let index = 0; index < count; index++) result.push(copy(index));
   } catch (error) {
     if (error instanceof FailedCopy)
-      error.partial.push({
-        kind: "record",
-        typeId: "",
-        fields: start ? result.splice(start) : result,
-      });
+      error.partial.unshift(partial(start ? result.splice(start) : result));
     throw error;
   }
   return result;
@@ -322,7 +344,7 @@ function cloneNodes(root: VmEnum): VmValue {
       pending.push(...children.reverse());
     }
   } catch (error) {
-    if (error instanceof FailedCopy) error.partial.push(copied);
+    if (error instanceof FailedCopy) error.partial.unshift(copied);
     throw error;
   }
   return copied;
@@ -407,7 +429,7 @@ export function cloneValue(value: VmValue, nodes?: NodeCopy[]): VmValue {
         shape: value.shape,
         managedCaptures: value.managedCaptures,
         delivery: value.delivery,
-        fields: cloneItems(value.fields.length, (i) =>
+        fields: cloneFields(value.fields.length, (i) =>
           cloneValue(value.fields[i]!, nodes),
         ),
       };
@@ -420,7 +442,7 @@ export function cloneValue(value: VmValue, nodes?: NodeCopy[]): VmValue {
         typeId: value.typeId,
         shape: value.shape,
         tag: value.tag,
-        payload: cloneItems(value.payload.length, (i) =>
+        payload: cloneFields(value.payload.length, (i) =>
           cloneValue(value.payload[i]!, nodes),
         ),
       };
@@ -887,7 +909,16 @@ export function renderStdout(value: VmValue): string {
   }
 }
 
-export function toJsonValue(value: VmValue): JsonValue {
+/// Levels of a value that a trace event shows. A program may nest values far
+/// deeper than JSON readers, or this recursion, can follow.
+const TRACED_LEVELS = 64;
+
+export function toJsonValue(
+  value: VmValue,
+  levels: number = TRACED_LEVELS,
+): JsonValue {
+  if (levels === 0) return "...";
+  const inner = (item: VmValue) => toJsonValue(item, levels - 1);
   switch (value.kind) {
     case "deque":
       return "Deque";
@@ -928,23 +959,23 @@ export function toJsonValue(value: VmValue): JsonValue {
     case "regex":
       return value.source;
     case "record":
-      return { type: value.typeId, fields: value.fields.map(toJsonValue) };
+      return { type: value.typeId, fields: value.fields.map(inner) };
     case "enum":
       return {
         type: value.typeId,
         tag: value.tag,
-        payload: value.payload.map(toJsonValue),
+        payload: value.payload.map(inner),
       };
     case "vector":
-      return vectorItems(value).map(toJsonValue);
+      return vectorItems(value).map(inner);
     case "rc":
       return "Rc";
     case "weak":
       return "Weak";
     case "map":
-      return mapEntriesJson(value);
+      return mapEntriesJson(value, levels - 1);
     case "dyn":
-      return toJsonValue(value.storage.value);
+      return inner(value.storage.value);
     case "function":
       return value.id;
     case "closure":
@@ -955,10 +986,11 @@ export function toJsonValue(value: VmValue): JsonValue {
 /// A map renders as its entries in slot order, each a `[key, value]` pair.
 export function mapEntriesJson(
   value: Extract<VmValue, { kind: "map" }>,
+  levels: number = Infinity,
 ): JsonValue {
   return [...occupiedSlots(value.storage)].map((entry) => [
-    toJsonValue(entry.key),
-    toJsonValue(entry.value),
+    toJsonValue(entry.key, levels),
+    toJsonValue(entry.value, levels),
   ]);
 }
 

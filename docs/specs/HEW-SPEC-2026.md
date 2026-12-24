@@ -2789,7 +2789,8 @@ statements.
   to the merged module from outside imports, but peer files are not isolated
   from one another.
 - A test file `foo_test.hew` compiles with the directory module it sits in, or
-  else with `foo.hew` beside it.
+  else with `foo.hew` beside it. Importing that module by name as well is
+  allowed and adds nothing.
 - `hew check`, the language server, `hew test`, `hew build` and migration all
   assign each file to the same module. Checking an entry or a peer checks the
   whole directory module, and checking a package's root module checks it as
@@ -2935,8 +2936,10 @@ trait arguments by unification. Bounds do not establish disjointness. Thus
 `impl<T> Render for Wrapped<T>` conflicts with `impl Render for Wrapped<i64>`,
 while `impl Render for Wrapped<i64>` and `impl Render for Wrapped<string>` are
 permitted. Trait arguments that differ only in `instant` and `i64` overlap,
-because impl selection treats the two as the same type. Hew has no
-specialization or declaration-order tie breaker.
+because impl selection treats the two as the same type. An impl for `i64` does
+not serve an `instant`: a bound that only such an impl could meet is refused
+with `E_TRAIT_BOUND`. Hew has no specialization or declaration-order tie
+breaker.
 
 **Tuples and fixed arrays.** A trait may be implemented for a tuple type or a
 fixed array type, whose element types may be the impl's own parameters. The
@@ -3113,6 +3116,10 @@ before a send, a message encode. Such a method may not suspend. An impl whose
 body calls an actor, awaits a task, waits on I/O or calls anything inferred
 as suspending (§4.0) is refused at the impl, with the suspending call named in
 the diagnostic. The same rule holds for the arithmetic traits below.
+
+On WASI a `clone` that the runtime calls runs to its end before anything else
+in the program does. A loop in it observes the cancellation of the code that
+asked for the copy, but other actors and deadlines wait for it.
 
 **Arithmetic traits (normative, experimental).** `+`, binary `-`, unary `-`,
 `*`, `/` and `%` dispatch to the traits `Add`, `Sub`, `Neg`, `Mul`, `Div` and
@@ -4466,8 +4473,9 @@ a type with `Eq`, and is refused otherwise.
 A `where` clause on a default can ask more of `Self` or of an associated type
 (`fn less(self, other: Self) -> bool where Self: PartialOrd`). A type that does
 not meet the bound can still implement the trait. A call of the default for that
-type is refused, also through generic code and in a coercion to `dyn Trait`. An
-impl that writes the method itself does not need the bound.
+type is refused, also through another default, through generic code and in a
+coercion to `dyn Trait`. An impl that writes the method itself does not need the
+bound.
 
 #### 3.8.3 Trait Bounds
 
@@ -5178,6 +5186,11 @@ function's own borrowed parameters into an `extern` call that consumes it
 acquires an independent owner for an ordinary value. An affine borrowed value
 has no copy operation and produces the same `E_OWN_CONSUME_BORROWED` diagnosis,
 fixed by declaring the forwarding parameter `consume`.
+
+A symbol the Hew runtime exports has a recorded ownership contract, and a
+declaration must agree with it: `consume` exactly where the runtime takes the
+value, and no owned result where the runtime hands none over. Calling through a
+declaration that disagrees produces `E_EXTERN_OWNERSHIP`.
 
 **Blocking calls (`#[offload]`).** A C function that can block in the
 operating system, with no readiness to wait on, is declared `#[offload]`. A
@@ -9158,6 +9171,13 @@ test` uses unless a test is marked `#[real_time]` (§12.6), and in the
 sandbox, `instant.now()` and `timestamp.now()` advance together, so code that
 schedules by the calendar, such as a cron-style job, runs under a virtual
 clock exactly as code that schedules by `instant` does.
+
+Hew's own test tooling can ask the deterministic driver to model a slow host.
+At points the seed chooses, virtual time then moves on to the next timer while
+foreground turns are still ready, up to a fixed total for the run. A program
+can meet the same order of events on a real clock, where a deadline may pass
+before the work it bounds has started. This is off unless requested, and `hew
+test` never requests it.
 
 **Report format.** Every report goes to stderr. Each line, a continuation line
 included, begins `hew: `, and a continuation line adds two further spaces after

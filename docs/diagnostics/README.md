@@ -93,6 +93,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_EVENT_HEAD_PARENS`](E_EVENT_HEAD_PARENS.md)                                     | A machine transition bound its event's fields in parentheses.                                                             |
 | [`E_EXPECTED_EXPRESSION`](E_EXPECTED_EXPRESSION.md)                                 | A value was required, but the code at that position cannot start one.                                                     |
 | [`E_EXPECTED_PATTERN`](E_EXPECTED_PATTERN.md)                                       | A pattern was required, but the code at that position cannot start one.                                                   |
+| [`E_EXTERN_OWNERSHIP`](E_EXTERN_OWNERSHIP.md)                                       | An `extern` declaration disagrees with what a Hew runtime symbol does with ownership.                                     |
 | [`E_EXTERN_RT_SYMBOL`](E_EXTERN_RT_SYMBOL.md)                                       | An `extern "rt"` block declares a runtime function that is not part of the runtime's stable interface.                    |
 | [`E_EXTERN_SYMBOL_TEMPLATE`](E_EXTERN_SYMBOL_TEMPLATE.md)                           | An `#[extern_symbol(...)]` attribute has a malformed symbol template.                                                     |
 | [`E_FAILS_UNIT_ARROW`](E_FAILS_UNIT_ARROW.md)                                       | A function that returns nothing but can fail wrote `-> ()` before `fails`.                                                |

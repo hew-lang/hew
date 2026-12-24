@@ -197,6 +197,43 @@ fn scalar_replacement_succeeds_without_a_cleanup_cursor() {
 }
 
 #[test]
+fn an_ordinary_function_shares_its_callers_list_but_not_its_account() {
+    let owner = ValueOwner::new(Some(4096));
+    let (_, waker) = crate::wake::blocking::Readiness::new();
+    // SAFETY: the caller's state, the node and its descriptors outlive every use.
+    unsafe {
+        let caller = crate::coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
+        let registry = Arc::new(RcAllocations::default());
+        (*caller).execution_mut().rc_owner = Some(Arc::clone(&registry));
+        (*caller).execution_mut().value_owner = Some(owner.clone());
+        let outer = crate::turn_poll::publish_invocation(caller);
+        let node = Node {
+            next: ptr::null_mut(),
+            text: ptr::null_mut(),
+        };
+        // A release may run for no account at all while its caller has one.
+        with_value_owner(&None, || {
+            let mut status = 0;
+            let value = hew_rc_new_managed(
+                ptr::from_ref(&node).cast(),
+                &raw const NODE,
+                c"Node".as_ptr(),
+                ptr::null(),
+                &raw const RC,
+                &raw mut status,
+            );
+            assert_eq!(status, 0);
+            assert!(!registry.is_empty());
+            assert_eq!(owner.live_bytes(), 0);
+            hew_rc_drop_managed(value);
+        });
+        assert!(registry.is_empty());
+        crate::turn_poll::publish_invocation(outer);
+        crate::coro_state::hew_coro_state_free(caller);
+    }
+}
+
+#[test]
 fn synchronous_source_release_refunds_before_reuse() {
     // SAFETY: each checked constructor transfers the exact Node input to its cell.
     unsafe {

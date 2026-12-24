@@ -238,7 +238,10 @@ impl SirSourceRefusal {
                 .as_ref()
                 .map(|detail| detail.help.clone())
                 .unwrap_or_default(),
-            source: source.clone(),
+            source: detail
+                .as_ref()
+                .and_then(|detail| detail.source.clone())
+                .unwrap_or_else(|| source.clone()),
         })
     }
 }
@@ -495,6 +498,9 @@ fn sweep_unreached_bodies(
         .iter()
         .filter(|callable| unreached_callables.contains(&callable.id))
         .filter_map(|callable| SirSourceRefusal::of_status(&sweep.callable_status(callable.id)))
+        // A mismatched `extern` declaration matters only to a call the program
+        // makes, so a body nothing reaches does not report it.
+        .filter(|refusal| refusal.kind != crate::SirOwnershipError::ExternOwnership)
         .collect();
     let sweep_module = sweep.into_module(crate::SemDebugFacts::default());
     if has_lifetime_refusal_candidates(&sweep_module) {

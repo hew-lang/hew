@@ -194,12 +194,13 @@ fn assert_trimmed_missing_input(output: &Output, root: &Path) {
         .unwrap_or_else(|error| panic!("invalid JSON: {error}\n{details}"));
     assert_eq!(diagnostics.as_array().map(Vec::len), Some(1), "{details}");
     assert_eq!(diagnostics[0]["code"], "E_USAGE", "{details}");
-    assert_eq!(diagnostics[0]["file"], "./missing.hew", "{details}");
+    let missing = Path::new(".").join("missing.hew").display().to_string();
+    assert_eq!(diagnostics[0]["file"], missing, "{details}");
     assert!(
         diagnostics[0]["message"]
             .as_str()
             .unwrap()
-            .starts_with("cannot read ./missing.hew: "),
+            .starts_with(&format!("cannot read {missing}: ")),
         "{details}"
     );
     assert!(

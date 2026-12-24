@@ -26,6 +26,18 @@ use crate::runtime_call::{FloatMethodOp, IntArithKind, IntBitOp, IntMethodWidth}
 use crate::stdlib::{STD_NET_CONNECTION, STD_NET_LISTENER};
 use crate::BuiltinType;
 
+/// The methods `check_rc_method` and `check_weak_method` answer themselves.
+const RC_METHODS: &[&str] = &[
+    "clone",
+    "get",
+    "set",
+    "downgrade",
+    "strong_count",
+    "weak_count",
+    "is_unique",
+];
+const WEAK_METHODS: &[&str] = &["clone", "upgrade"];
+
 impl Checker {
     /// A dot call reaches only a method declared with a `self` receiver. An
     /// associated function is refused here and called through its type.
@@ -58,7 +70,7 @@ impl Checker {
 
     /// Mutable methods write back to the receiver's place. Record projections
     /// share their root's mutability, just as they do for field assignment.
-    pub(super) fn check_mutable_method_receiver(
+    pub(in crate::check) fn check_mutable_method_receiver(
         &mut self,
         receiver: &Spanned<Expr>,
         description: &str,
@@ -145,6 +157,7 @@ impl Checker {
     ) -> Ty {
         self.check_method_call_with_receiver_type(
             (receiver, None),
+            None,
             method,
             method_span,
             explicit_type_args,
@@ -165,6 +178,7 @@ impl Checker {
     ) -> Ty {
         self.check_method_call_with_receiver_type(
             (receiver, Some(receiver_ty)),
+            None,
             method,
             method_span,
             None,
@@ -173,9 +187,107 @@ impl Checker {
         )
     }
 
+    /// Check `Trait.method(value, ...)`: the call `value.method(...)` makes,
+    /// answered by the method `trait_id` declares and no other.
+    pub(in crate::check) fn check_trait_qualified_call(
+        &mut self,
+        trait_id: crate::DefId,
+        method: &str,
+        explicit_type_args: Option<&[Spanned<TypeExpr>]>,
+        args: &[CallArg],
+        span: &Span,
+    ) -> Ty {
+        let trait_name = self.defs.display(trait_id).into_owned();
+        let call = format!("`{trait_name}.{method}`");
+        let Some((declaring, signature)) = self.lookup_trait_method_with_origin(trait_id, method)
+        else {
+            self.synthesize_call_arguments(args);
+            self.report_error(
+                TypeErrorKind::UndefinedMethod,
+                span,
+                format!("no method `{method}` in trait `{trait_name}`"),
+            );
+            return Ty::Error;
+        };
+        if signature.associated {
+            self.synthesize_call_arguments(args);
+            self.report_error(
+                TypeErrorKind::UndefinedMethod,
+                span,
+                format!(
+                    "{call} takes no receiver, so a value cannot select its impl; call it on a \
+                     type that implements `{trait_name}`"
+                ),
+            );
+            return Ty::Error;
+        }
+        let Some((receiver, rest)) = args.split_first() else {
+            self.check_arity(args, signature.params.len() + 1, &call, span);
+            return Ty::Error;
+        };
+        if self.refuse_named_arguments(std::slice::from_ref(receiver), &call, span) {
+            self.synthesize_call_arguments(args);
+            return Ty::Error;
+        }
+        let receiver = receiver.expr();
+        let receiver_ty = self.synthesize(&receiver.0, &receiver.1);
+        if self.subst.resolve(&receiver_ty).contains_error() {
+            self.synthesize_call_arguments(rest);
+            return Ty::Error;
+        }
+        let resolved = self.method_receiver_type(&receiver_ty, method, span);
+        let implemented = match &resolved {
+            // The operand's width is still open; selecting it finds the impl.
+            Ty::Var(_) => true,
+            _ if resolved.is_numeric_literal() => true,
+            Ty::TraitObject { traits } => traits.iter().any(|bound| {
+                bound
+                    .trait_id
+                    .is_some_and(|id| self.trait_closure(id).contains(&declaring))
+            }),
+            _ if self.bound_parameter(&resolved).is_some() => self
+                .active_bounds_for_type(&resolved)
+                .iter()
+                .any(|bound| self.trait_closure(bound.trait_id).contains(&declaring)),
+            _ => !matches!(
+                self.select_trait_method_by_name(&resolved, declaring, method),
+                crate::check::dispatch_table::MethodSelection::Missing
+            ),
+        };
+        if !implemented {
+            self.synthesize_call_arguments(rest);
+            self.report_error(
+                TypeErrorKind::BoundsNotSatisfied,
+                span,
+                format!(
+                    "{call} needs a value whose type implements `{}`; `{}` does not",
+                    self.defs.display(declaring),
+                    resolved.user_facing()
+                ),
+            );
+            return Ty::Error;
+        }
+        self.trait_qualified_calls
+            .insert(SpanKey::in_module(span, self.current_module_idx));
+        self.check_method_call_with_receiver_type(
+            (receiver, Some(receiver_ty)),
+            Some(declaring),
+            method,
+            None,
+            explicit_type_args,
+            rest,
+            span,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one entry point for the dot, spine and trait-qualified forms"
+    )]
     fn check_method_call_with_receiver_type(
         &mut self,
         receiver: (&Spanned<Expr>, Option<Ty>),
+        required_trait: Option<crate::DefId>,
         method: &str,
         method_span: Option<&Span>,
         explicit_type_args: Option<&[Spanned<TypeExpr>]>,
@@ -186,6 +298,7 @@ impl Checker {
         let mut receiver_transfer_recorded = false;
         let result = self.check_method_call_inner(
             (receiver, receiver_ty),
+            required_trait,
             method,
             method_span,
             explicit_type_args,
@@ -193,8 +306,12 @@ impl Checker {
             span,
             &mut receiver_transfer_recorded,
         );
-        let result = self.finish_actor_receive_call(receiver, span, result);
         let key = SpanKey::in_module(span, self.current_module_idx);
+        // `Trait.method(value)` checked the call on its value.
+        if required_trait.is_none() && self.trait_qualified_calls.contains(&key) {
+            return result;
+        }
+        let result = self.finish_actor_receive_call(receiver, span, result);
         self.check_method_callable_place(receiver, method, span);
         let (rewrite_consumes_receiver, runtime_release) = match self.method_call_rewrites.get(&key)
         {
@@ -252,6 +369,8 @@ impl Checker {
             );
         }
 
+        self.check_builtin_impl_receiver_mutability(receiver, method, span);
+
         if rewrite_consumes_receiver {
             if runtime_release {
                 if let Expr::Ident(name) = &receiver.0 {
@@ -300,6 +419,7 @@ impl Checker {
     pub(super) fn check_method_call_inner(
         &mut self,
         receiver: (&Spanned<Expr>, Option<Ty>),
+        required_trait: Option<crate::DefId>,
         method: &str,
         method_span: Option<&Span>,
         explicit_type_args: Option<&[Spanned<TypeExpr>]>,
@@ -707,13 +827,14 @@ impl Checker {
                 &receiver_ty,
                 method,
                 args,
-                MethodForm::dot(method_span, explicit_type_args),
+                MethodForm::dot(method_span, explicit_type_args, required_trait),
                 span,
             );
         }
         self.dispatch_typed_method(
             receiver,
             receiver_ty,
+            required_trait,
             method,
             method_span,
             explicit_type_args,
@@ -732,6 +853,7 @@ impl Checker {
         &mut self,
         receiver: &Spanned<Expr>,
         receiver_ty: Ty,
+        required_trait: Option<crate::DefId>,
         method: &str,
         method_span: Option<&Span>,
         explicit_type_args: Option<&[Spanned<TypeExpr>]>,
@@ -745,6 +867,20 @@ impl Checker {
         let resolved = self
             .register_projection_bound_subject(&resolved)
             .map_or(resolved, Ty::param);
+        if required_trait.is_some()
+            && Self::canonical_primitive_or_builtin_key(&dispatch_receiver).is_some()
+        {
+            if let Some(result) = self.dispatch_primitive_trait_with_types(
+                &receiver_ty,
+                method,
+                required_trait,
+                explicit_type_args,
+                args,
+                span,
+            ) {
+                return result;
+            }
+        }
         if let Some(result) =
             self.check_actor_delivery_method(receiver, &resolved, method, args, span)
         {
@@ -902,6 +1038,28 @@ impl Checker {
             }
         }
 
+        // A trait impl on one of these is reached through the declared-method
+        // arm, once the type's own methods have had their say.
+        let own_method = match resolved.head().and_then(crate::TypeHead::builtin) {
+            Some(BuiltinType::Rc) => RC_METHODS.contains(&method),
+            Some(BuiltinType::Weak) => WEAK_METHODS.contains(&method),
+            _ => false,
+        };
+        let trait_method = match resolved.head().and_then(crate::TypeHead::builtin) {
+            Some(BuiltinType::Rc | BuiltinType::Weak) => {
+                required_trait.is_some()
+                    || !own_method
+                        && matches!(
+                            self.select_method(&resolved, method),
+                            crate::check::dispatch_table::MethodSelection::Ambiguous(_)
+                                | crate::check::dispatch_table::MethodSelection::Unique(
+                                    crate::check::dispatch_table::MethodOwner::Trait(_),
+                                    ..
+                                )
+                        )
+            }
+            _ => false,
+        };
         match (&resolved, method) {
             (Ty::Array(_, _), "len") => {
                 self.check_arity(args, 0, "fixed array len", span);
@@ -979,7 +1137,7 @@ impl Checker {
                     ..
                 },
                 _,
-            ) => self.check_rc_method(type_args, method, args, span),
+            ) if !trait_method => self.check_rc_method(type_args, method, args, span),
             // Weak<T> methods
             (
                 Ty::Named {
@@ -988,7 +1146,7 @@ impl Checker {
                     ..
                 },
                 _,
-            ) => self.check_weak_method(type_args, method, args, span),
+            ) if !trait_method => self.check_weak_method(type_args, method, args, span),
             // instant receiver methods (`.elapsed()`, `.duration_since()`) are
             // declared in the `impl instant` block in `std/builtins.hew` with
             // monomorphic `#[extern_symbol(hew_instant_*)]` annotations, mirroring
@@ -1086,7 +1244,7 @@ impl Checker {
                         &receiver_ty,
                         method,
                         args,
-                        MethodForm::dot(method_span, explicit_type_args),
+                        MethodForm::dot(method_span, explicit_type_args, required_trait),
                         span,
                     );
                 }
@@ -1142,7 +1300,7 @@ impl Checker {
                         &receiver_ty,
                         method,
                         args,
-                        MethodForm::dot(method_span, explicit_type_args),
+                        MethodForm::dot(method_span, explicit_type_args, required_trait),
                         span,
                     )
                 } else {
@@ -1205,7 +1363,7 @@ impl Checker {
                         &receiver_ty,
                         method,
                         args,
-                        MethodForm::dot(method_span, explicit_type_args),
+                        MethodForm::dot(method_span, explicit_type_args, required_trait),
                         span,
                     )
                 } else {
@@ -1272,7 +1430,7 @@ impl Checker {
                         &receiver_ty,
                         method,
                         args,
-                        MethodForm::dot(method_span, explicit_type_args),
+                        MethodForm::dot(method_span, explicit_type_args, required_trait),
                         span,
                     )
                 } else {
@@ -1314,7 +1472,7 @@ impl Checker {
                         &receiver_ty,
                         method,
                         args,
-                        MethodForm::dot(method_span, explicit_type_args),
+                        MethodForm::dot(method_span, explicit_type_args, required_trait),
                         span,
                     );
                 }
@@ -1486,7 +1644,7 @@ impl Checker {
                         &receiver_ty,
                         method,
                         args,
-                        MethodForm::dot(method_span, explicit_type_args),
+                        MethodForm::dot(method_span, explicit_type_args, required_trait),
                         span,
                     );
                 }
@@ -1968,7 +2126,16 @@ impl Checker {
                     args: type_args.clone(),
                 };
                 let selection = match builtin {
-                    Some(BuiltinType::Result | BuiltinType::Option) => {
+                    _ if required_trait.is_some() => self.select_trait_method_by_name(
+                        &receiver_named,
+                        required_trait.expect("checked by the guard"),
+                        method,
+                    ),
+                    Some(b @ (BuiltinType::Result | BuiltinType::Option))
+                        if self
+                            .lookup_builtin_result_option_method_sig(*b, type_args, method)
+                            .is_some() =>
+                    {
                         crate::check::dispatch_table::MethodSelection::Missing
                     }
                     _ => self.select_method(&receiver_named, method),
@@ -2429,7 +2596,7 @@ impl Checker {
                     method,
                     args,
                     span,
-                    None,
+                    required_trait,
                 ) {
                     return result;
                 }
@@ -2622,7 +2789,10 @@ impl Checker {
                 // them for `T: A + B`.
                 let mut matching: Vec<_> = layout
                     .into_iter()
-                    .filter(|slot| slot.method_name == method)
+                    .filter(|slot| {
+                        slot.method_name == method
+                            && required_trait.is_none_or(|id| slot.declaring_trait == id)
+                    })
                     .collect();
                 if matching.len() > 1 {
                     for arg in args {
@@ -2634,8 +2804,7 @@ impl Checker {
                         span,
                         format!(
                             "ambiguous trait method `{method}` on `{}`: traits {} each declare \
-                             it, and a call on a trait object cannot name one trait; rename \
-                             the method in all but one of them",
+                             it; call it as `Trait.{method}(value)`, naming the one you mean",
                             resolved.user_facing(),
                             matching
                                 .iter()
@@ -2751,7 +2920,7 @@ impl Checker {
                         &receiver_ty,
                         method,
                         args,
-                        MethodForm::dot(method_span, explicit_type_args),
+                        MethodForm::dot(method_span, explicit_type_args, required_trait),
                         span,
                     );
                 }
@@ -2767,6 +2936,7 @@ impl Checker {
                 if let Some(ret_ty) = self.dispatch_primitive_trait_with_types(
                     &receiver_ty,
                     method,
+                    None,
                     explicit_type_args,
                     args,
                     span,

@@ -625,6 +625,9 @@ pub struct TypeCheckOutput {
     /// Affine `close` calls that discharge the receiver's release obligation
     /// without making its closed handle bits unreadable.
     pub method_call_discharges_receiver: HashSet<SpanKey>,
+    /// Calls written `Trait.method(value, ...)`, whose first argument is the
+    /// receiver of the method call every other table records.
+    pub trait_qualified_calls: HashSet<SpanKey>,
     /// Checker-owned `#[resource]` close authority: maps each validated
     /// `#[resource]` nominal to its exact inherent `fn close(consume self)`
     /// declaration. Downstream stages read this by identity instead of
@@ -1833,7 +1836,7 @@ impl TypeCheckOutput {
     /// The type definitions, read by declaration.
     #[must_use]
     pub fn types(&self) -> TypeDefView<'_> {
-        TypeDefView::new(&self.defs, &self.type_defs)
+        TypeDefView::new(&self.defs, &self.type_defs, &self.associated_type_schemas)
     }
 
     /// Source scope for editor queries, defaulting to the root file.
@@ -3014,6 +3017,7 @@ impl PendingLoweringFact {
 pub struct TypeDefView<'a> {
     pub defs: &'a crate::DefTable,
     pub type_defs: &'a HashMap<crate::NominalId, TypeDef>,
+    associated_types: &'a super::AssociatedTypeSchemas,
 }
 
 impl<'a> TypeDefView<'a> {
@@ -3021,8 +3025,24 @@ impl<'a> TypeDefView<'a> {
     pub fn new(
         defs: &'a crate::DefTable,
         type_defs: &'a HashMap<crate::NominalId, TypeDef>,
+        associated_types: &'a super::AssociatedTypeSchemas,
     ) -> Self {
-        Self { defs, type_defs }
+        Self {
+            defs,
+            type_defs,
+            associated_types,
+        }
+    }
+
+    /// The type of a definition's member at one instance.
+    #[must_use]
+    pub(crate) fn member(self, ty: &Ty, type_params: &[crate::ParamHead], args: &[Ty]) -> Ty {
+        let bindings = type_params
+            .iter()
+            .copied()
+            .zip(args.iter().cloned())
+            .collect();
+        self.associated_types.instantiate_stored(ty, &bindings)
     }
 
     /// The definition of the declaration `head` names.
@@ -3043,10 +3063,13 @@ impl<'a> TypeDefView<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn for_test(type_defs: &'a HashMap<crate::NominalId, TypeDef>) -> Self {
-        static TABLE: std::sync::OnceLock<crate::DefTable> = std::sync::OnceLock::new();
+        static TABLE: std::sync::OnceLock<(crate::DefTable, super::AssociatedTypeSchemas)> =
+            std::sync::OnceLock::new();
+        let (defs, associated_types) = TABLE.get_or_init(Default::default);
         Self {
-            defs: TABLE.get_or_init(crate::DefTable::new),
+            defs,
             type_defs,
+            associated_types,
         }
     }
 }
@@ -3922,6 +3945,8 @@ pub struct Checker {
     pub(super) expr_type_source_modules: HashMap<SpanKey, Option<String>>,
     pub(super) method_call_receiver_kinds: HashMap<SpanKey, MethodCallReceiverKind>,
     pub(super) method_call_discharges_receiver: HashSet<SpanKey>,
+    /// See [`TypeCheckOutput::trait_qualified_calls`].
+    pub(super) trait_qualified_calls: HashSet<SpanKey>,
     /// Checker-owned `#[resource]` close authority (`NominalId -> DefId`).
     pub(super) resource_close: HashMap<crate::NominalId, crate::DefId>,
     /// Checker-owned `#[linear]` abandonment authority (`NominalId -> DefId`).
@@ -4691,7 +4716,6 @@ pub struct Checker {
     /// registering a trait method signature). The carrier is collapsed at
     /// call sites where `Self` is substituted by a concrete type.
     pub(super) current_trait_for_self_projection: Option<crate::DefId>,
-    pub(super) associated_schema_parameters: super::AssociatedTypeSchemas,
     /// Whether WASM32 capability gates (diagnostics and rejections) are enabled.
     ///
     /// Independent of [`Self::pointer_width`]: `wasm_target` governs only
@@ -5010,6 +5034,7 @@ impl Checker {
             expr_type_source_modules: HashMap::new(),
             method_call_receiver_kinds: HashMap::new(),
             method_call_discharges_receiver: HashSet::new(),
+            trait_qualified_calls: HashSet::new(),
             resource_close: HashMap::new(),
             linear_abandon: HashMap::new(),
             source_extern_declarations: Vec::new(),
@@ -5229,7 +5254,6 @@ impl Checker {
             lambda_actor_declarations: HashMap::new(),
             impl_alias_scopes: Vec::new(),
             current_trait_for_self_projection: None,
-            associated_schema_parameters: super::AssociatedTypeSchemas::default(),
             wasm_target: false,
             sandbox_target: false,
             pointer_width: crate::PointerWidth::Bits64,

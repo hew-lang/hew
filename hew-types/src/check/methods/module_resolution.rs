@@ -166,7 +166,7 @@ impl Checker {
 
     /// This compilation's type definitions, read by declaration.
     pub(in crate::check) fn type_def_view(&self) -> crate::check::TypeDefView<'_> {
-        crate::check::TypeDefView::new(&self.defs, &self.type_defs)
+        crate::check::TypeDefView::new(&self.defs, &self.type_defs, &self.registry.associated_types)
     }
 
     /// The definition a type head names: a nominal's or actor's own, a

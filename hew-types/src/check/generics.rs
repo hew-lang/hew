@@ -105,20 +105,13 @@ impl Checker {
                     .zip(bound.args.iter().cloned())
             })
             .collect();
+        let owners: Vec<_> = self.trait_closure(trait_id).into_iter().collect();
         for parameter in &mut sig.params {
-            *parameter = parameter.map(|ty| ty.substitute_type_params_parallel(&substitutions));
+            *parameter = parameter
+                .map(|ty| substitute_trait_object_bound(ty, &owners, bound, &substitutions));
         }
-        sig.return_type = sig
-            .return_type
-            .substitute_type_params_parallel(&substitutions);
-        for owner in self.trait_closure(trait_id) {
-            for param_ty in &mut sig.params {
-                *param_ty =
-                    param_ty.map(|ty| substitute_trait_object_assoc_bindings(ty, owner, bound));
-            }
-            sig.return_type =
-                substitute_trait_object_assoc_bindings(&sig.return_type, owner, bound);
-        }
+        sig.return_type =
+            substitute_trait_object_bound(&sig.return_type, &owners, bound, &substitutions);
         // Providers are ordinary generic functions with an explicit receiver
         // type argument. Keep that substitution separate from the method's
         // associated-type binding projection, which matches declaration Self.
@@ -132,10 +125,7 @@ impl Checker {
         }
         for provider in sig.param_defaults.iter_mut().flatten() {
             for argument in &mut provider.type_args {
-                for owner in self.trait_closure(trait_id) {
-                    *argument = substitute_trait_object_assoc_bindings(argument, owner, bound);
-                }
-                *argument = argument.substitute_type_params_parallel(&substitutions);
+                *argument = substitute_trait_object_bound(argument, &owners, bound, &substitutions);
             }
         }
     }
@@ -450,7 +440,7 @@ impl Checker {
         required_by: Option<&str>,
         params: &[crate::CallableParameter<Ty>],
     ) {
-        for param in self.associated_schema_parameters.binders(type_params) {
+        for param in self.registry.associated_types.binders(type_params) {
             let param_bounds: Vec<TraitRef> = bounds.of(param.id).cloned().collect();
             if param_bounds.is_empty() {
                 continue;
@@ -1694,36 +1684,36 @@ impl Checker {
     }
 }
 
-fn substitute_trait_object_assoc_bindings(
+/// Replace a trait's associated types and parameters with the ones a trait
+/// object names. The object's own types belong to the code that wrote it, where
+/// `Self.Item` can be the enclosing trait's, so they are never rewritten.
+fn substitute_trait_object_bound(
     ty: &Ty,
-    trait_id: crate::DefId,
+    owners: &[crate::DefId],
     bound: &crate::ty::TraitObjectBound,
+    parameters: &HashMap<crate::ParamHead, Ty>,
 ) -> Ty {
     match ty {
         Ty::AssocType {
             base,
-            trait_id: projected_trait,
+            trait_id,
             assoc_name,
             ..
-        } if *projected_trait == trait_id
-            && matches!(
-                base.as_ref(),
-                Ty::Named { head, args } if matches!(head, crate::TypeHead::Param(parameter) if parameter.is_receiver()) && args.is_empty()
-            ) =>
+        } if owners.contains(trait_id)
+            && Checker::bare_param(base).is_some_and(crate::ParamHead::is_receiver) =>
         {
             bound
                 .assoc_bindings
                 .iter()
                 .find(|(name, _)| name == assoc_name.as_ref())
-                .map_or_else(
-                    || ty.clone(),
-                    |(_, binding_ty)| {
-                        substitute_trait_object_assoc_bindings(binding_ty, trait_id, bound)
-                    },
-                )
+                .map_or_else(|| ty.clone(), |(_, binding)| binding.clone())
         }
+        Ty::Named {
+            head: crate::TypeHead::Param(parameter),
+            args,
+        } if args.is_empty() => parameters.get(parameter).unwrap_or(ty).clone(),
         _ => ty.map_children_pub(&|child| {
-            substitute_trait_object_assoc_bindings(child, trait_id, bound)
+            substitute_trait_object_bound(child, owners, bound, parameters)
         }),
     }
 }

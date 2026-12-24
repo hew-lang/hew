@@ -3270,7 +3270,12 @@ impl Checker {
         let trait_display = self.defs.display(trait_id).to_string();
         let target = self.normalize_for_use(target);
         for super_trait in self.trait_closure(trait_id).into_iter().skip(1) {
-            if self.has_trait_impl(&target, super_trait) {
+            // The compiler answers the marker traits: `i64` is `PartialOrd` with
+            // no impl to find.
+            if self.has_trait_impl(&target, super_trait)
+                || (self.trait_marker(super_trait).is_some()
+                    && self.type_satisfies_trait(&target, super_trait))
+            {
                 continue;
             }
             let super_display = self.defs.display(super_trait).to_string();

@@ -624,7 +624,8 @@ impl Checker {
                             );
                             let receiver = self.resolve_type_expr(&id.target_type);
                             let bindings = self
-                                .associated_schema_parameters
+                                .registry
+                                .associated_types
                                 .implementations
                                 .entry(binding_key)
                                 .or_default();
@@ -858,9 +859,6 @@ impl Checker {
         let substitutions = self.impl_bound_substitutions(trait_id, trait_args);
         let trait_display = self.defs.display(trait_id).to_string();
         for assoc in associated_types {
-            if assoc.bounds.is_empty() {
-                continue;
-            }
             let Some(entry_span) = self
                 .impl_alias_scopes
                 .last()
@@ -875,6 +873,20 @@ impl Checker {
             // Skip bounds checking when the RHS itself failed to resolve.
             // `resolve_type_expr` already emitted the primary diagnostic.
             if matches!(resolved, Ty::Error) {
+                continue;
+            }
+            let settled = self.normalize_for_use(&resolved);
+            if (settled.contains_error() && !resolved.contains_error())
+                || self.leaves_supplied_projection(&settled)
+            {
+                self.report_error(
+                    TypeErrorKind::InvalidOperation,
+                    &entry_span,
+                    format!(
+                        "associated type `Self.{}` recursively references itself",
+                        assoc.name
+                    ),
+                );
                 continue;
             }
             for bound in &assoc.bounds {
@@ -897,6 +909,30 @@ impl Checker {
                 );
             }
         }
+    }
+
+    /// Whether a settled type still projects a type that an impl supplies,
+    /// which only a definition that comes back to itself leaves.
+    fn leaves_supplied_projection(&self, ty: &Ty) -> bool {
+        if let Ty::AssocType {
+            base,
+            trait_id,
+            trait_args,
+            assoc_name,
+            ..
+        } = ty
+        {
+            let supplied = self.registry.associated_types.implementation(
+                base,
+                *trait_id,
+                (!trait_args.is_empty()).then_some(trait_args),
+                Symbol::intern(assoc_name),
+            );
+            if Checker::bare_param(base).is_none() && supplied.is_some() {
+                return true;
+            }
+        }
+        ty.any_child(&|child| self.leaves_supplied_projection(child))
     }
 
     pub(in crate::check) fn resolve_impl_associated_type(&mut self, alias: &str) -> Option<Ty> {
@@ -1138,7 +1174,7 @@ impl Checker {
                     && self.lang_trait(crate::LangItem::Index) == Some(*trait_id)
                     && **base == Ty::param(crate::ParamHead::receiver(*trait_id))
                 {
-                    if let Some(binding) = self.associated_schema_parameters.implementation(
+                    if let Some(binding) = self.registry.associated_types.implementation(
                         impl_self,
                         *trait_id,
                         Some(&[]),
@@ -2018,18 +2054,6 @@ impl Checker {
                 origin,
             });
         }
-    }
-
-    #[expect(
-        clippy::type_complexity,
-        reason = "returns the selected declaration and signature or ambiguous implementation owners"
-    )]
-    pub(in crate::check) fn lookup_primitive_trait_method(
-        &mut self,
-        receiver_ty: &Ty,
-        method: &str,
-    ) -> Result<Option<(crate::DefId, FnSig, Vec<Ty>)>, Vec<(crate::DefId, crate::DefId)>> {
-        self.select_primitive_trait_method(receiver_ty, method, None)
     }
 
     /// Look up a method on the primitive/builtin-generic impl table.

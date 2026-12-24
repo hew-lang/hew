@@ -240,12 +240,7 @@ impl Checker {
         let Some(definition) = self.head_type_def(crate::TypeHead::Actor(*head)) else {
             return;
         };
-        let substitutions = definition
-            .type_params
-            .iter()
-            .copied()
-            .zip(args.iter().cloned())
-            .collect();
+        let type_params = definition.type_params.clone();
         let actor_key = self.defs.path(head.id.declaration()).to_owned();
         let Some(protocol) = self.actor_protocol_descriptors.get(&actor_key) else {
             return;
@@ -257,9 +252,7 @@ impl Checker {
                 .iter()
                 .chain(std::iter::once(&handler.return_ty))
             {
-                let ty = self
-                    .normalize_for_use(&ty.to_ty().substitute_type_params_parallel(&substitutions));
-                let Ok(ty) = ResolvedTy::from_ty(&ty) else {
+                let Some(ty) = self.instantiate_handler_type(ty, &type_params, args) else {
                     valid = false;
                     continue;
                 };
@@ -313,6 +306,20 @@ impl Checker {
 }
 
 impl Checker {
+    /// A published handler type at the actor instance `args` select.
+    fn instantiate_handler_type(
+        &self,
+        ty: &ResolvedTy,
+        parameters: &[crate::ParamHead],
+        args: &[Ty],
+    ) -> Option<ResolvedTy> {
+        // A protocol names an associated type by its binder, which an instance
+        // of the parameter it projects from does not reach.
+        let projected = self.project_assoc_types(&ty.to_ty());
+        let instance = self.instantiate_type_def_member(&projected, parameters, args);
+        ResolvedTy::from_ty(&self.finalize_type_for_handoff(&instance)).ok()
+    }
+
     /// An actor can publish a composed interface without forwarding its
     /// messages. Keep the implementation's local indices and private members.
     pub(super) fn bind_service_interface(
@@ -336,6 +343,18 @@ impl Checker {
                 continue;
             };
             let parameters = &self.type_defs[&owner].type_params;
+            let actuals: Vec<_> = arguments.iter().map(ResolvedTy::to_ty).collect();
+            let signatures: Vec<_> = contract
+                .handlers
+                .iter()
+                .map(|required| {
+                    let instantiate =
+                        |ty: &ResolvedTy| self.instantiate_handler_type(ty, parameters, &actuals);
+                    let params: Option<Vec<_>> =
+                        required.param_tys.iter().map(instantiate).collect();
+                    params.zip(instantiate(&required.return_ty))
+                })
+                .collect();
             let Some(provider) = self.actor_protocol_descriptors.get_mut(identity) else {
                 continue;
             };
@@ -351,7 +370,7 @@ impl Checker {
             for handler in &mut provider.handlers {
                 handler.wire = false;
             }
-            for required in &contract.handlers {
+            for (required, signature) in contract.handlers.iter().zip(signatures) {
                 let Some(handler) = provider
                     .handlers
                     .iter_mut()
@@ -363,16 +382,10 @@ impl Checker {
                     ));
                     continue;
                 };
-                let substitute =
-                    |ty: &ResolvedTy| ty.substitute_type_params(parameters, &arguments);
-                if !handler
-                    .param_tys
-                    .iter()
-                    .cloned()
-                    .eq(required.param_tys.iter().map(substitute))
-                    || handler.return_ty != substitute(&required.return_ty)
-                    || self.receive_fails_methods.contains(&handler.declaration)
-                        != self.receive_fails_methods.contains(&required.declaration)
+                if signature.is_none_or(|(params, return_ty)| {
+                    handler.param_tys != params || handler.return_ty != return_ty
+                }) || self.receive_fails_methods.contains(&handler.declaration)
+                    != self.receive_fails_methods.contains(&required.declaration)
                 {
                     errors.push(format!(
                         "receive handler `{identity}.{}` has a different signature from `{}`",
@@ -456,13 +469,10 @@ impl Checker {
             return None;
         }
         self.enforce_nominal_instantiation_bounds(owner, &arguments, span);
-        let Ok(arguments) = arguments
+        let arguments = arguments
             .iter()
-            .map(ResolvedTy::from_ty)
-            .collect::<Result<Vec<_>, _>>()
-        else {
-            return None;
-        };
+            .map(|argument| ResolvedTy::from_ty(&self.intern_associated_schema_type(argument)).ok())
+            .collect::<Option<Vec<_>>>()?;
         Some((owner, contract, arguments))
     }
 }

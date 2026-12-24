@@ -4,6 +4,7 @@ intent = "An associated type in position associated-type works through a concret
 source = "cases/projection-associated-type-concrete-uncalled-module.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "i7\ni4\n"

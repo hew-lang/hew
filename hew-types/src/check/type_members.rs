@@ -143,7 +143,19 @@ impl Checker {
                 let binding = self
                     .scope_site()
                     .and_then(|site| self.scopes.type_head(&self.env, site, *surface));
+                // A trait in scope owns its name, ahead of a type elsewhere in
+                // the program that shares it.
+                let trait_id = (!matches!(binding, Some(scope::Resolution::Nominal(_))))
+                    .then(|| {
+                        self.resolve_trait_path(&hew_parser::ast::Path::single(
+                            *surface,
+                            target.1.clone(),
+                        ))
+                    })
+                    .flatten()
+                    .filter(|id| self.trait_info(*id).is_some());
                 let nominal = match binding {
+                    _ if trait_id.is_some() => None,
                     Some(scope::Resolution::Nominal(id)) => Some(id),
                     // A compiler type such as Vec can have a scope binding
                     // without a source declaration. Keep that binding so the
@@ -157,7 +169,9 @@ impl Checker {
                         .and_then(|canonical| self.nominal_at_path(&canonical)),
                 };
                 let nominal = nominal.filter(|id| self.type_defs.contains_key(id));
-                if let Some(id) = nominal {
+                if trait_id.is_some() {
+                    (surface.to_string(), None, trait_id)
+                } else if let Some(id) = nominal {
                     let head = self.head_of_declaration(id);
                     (
                         self.defs.path(id.declaration()).to_string(),
@@ -170,11 +184,6 @@ impl Checker {
                         Some(crate::TypeHead::Builtin(builtin)),
                         None,
                     )
-                } else if let Some(trait_id) = self
-                    .resolve_trait_path(&hew_parser::ast::Path::single(*surface, target.1.clone()))
-                    .filter(|id| self.trait_info(*id).is_some())
-                {
-                    (surface.to_string(), None, Some(trait_id))
                 } else {
                     self.defs
                         .lookup_builtin_callable(Symbol::intern(&format!("{surface}::{member}")))?;
@@ -298,13 +307,7 @@ impl Checker {
             }
         };
         if let Some(trait_id) = head.trait_id {
-            return Some(self.dispatch_trait_static_member(
-                trait_id,
-                &head.canonical_type,
-                member,
-                args,
-                span,
-            ));
+            return Some(self.check_trait_qualified_call(trait_id, member, None, args, span));
         }
         self.dispatch_static_type_member(head, member, args, *expected, span)
     }
@@ -546,8 +549,6 @@ impl Checker {
                     c_symbol: c_symbol.to_string(),
                 },
             );
-        } else {
-            self.defer_dotted_symbol(span, c_symbol);
         }
     }
 
@@ -618,48 +619,6 @@ impl Checker {
             return Some(result);
         }
         None
-    }
-
-    fn dispatch_trait_static_member(
-        &mut self,
-        trait_id: crate::DefId,
-        trait_name: &str,
-        method: &str,
-        args: &[CallArg],
-        span: &Span,
-    ) -> Ty {
-        if let Some(ret_ty) =
-            self.try_dispatch_ufcs_primitive_trait_method(trait_id, method, args, span)
-        {
-            let trait_path = self.defs.path(trait_id).to_string();
-            self.promote_dotted_static_call_rewrite(span, &format!("{trait_path}::{method}"));
-            return ret_ty;
-        }
-        if let Some(sig) = self.lookup_trait_method_inner(trait_id, method, false) {
-            let trait_call = format!("`{trait_name}::{method}`");
-            if self.refuse_named_arguments(args, &trait_call, span) {
-                self.synthesize_call_arguments(args);
-                return sig.return_type;
-            }
-            self.check_arity(args, sig.params.len(), &trait_call, span);
-            for (i, arg) in args.iter().enumerate() {
-                if let Some(param_ty) = sig.params.get(i) {
-                    let (expr, sp) = arg.expr();
-                    self.check_against(expr, sp, &param_ty.ty);
-                }
-            }
-            return sig.return_type;
-        }
-        for arg in args {
-            let (expr, sp) = arg.expr();
-            self.synthesize(expr, sp);
-        }
-        self.report_error(
-            TypeErrorKind::UndefinedMethod,
-            span,
-            format!("no method `{method}` in trait `{trait_name}`"),
-        );
-        Ty::Error
     }
 
     fn reject_main_mailbox_call(

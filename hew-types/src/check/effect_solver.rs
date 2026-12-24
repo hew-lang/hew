@@ -31,6 +31,10 @@ pub(in crate::check) fn contains_type(ty: &Ty, needle: &Ty) -> bool {
     false
 }
 
+/// How many times one chain of instances may ask for a larger instance of the
+/// same body before it counts as polymorphic recursion.
+const MAX_INSTANCE_GROWTH: usize = 4;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Demand {
     Cleanup,
@@ -675,22 +679,13 @@ impl<'a> EffectSolver<'a> {
         }
     }
 
-    /// Whether an instance's actual for `parameter` contains its ancestor's. A
-    /// projection's binder grows when the type it projects from does: `T.L.R`
-    /// follows `T.R` once `T` has become `T.L`.
-    fn argument_grew(&self, parameter: crate::ParamHead, old: &Ty, new: &Ty) -> bool {
-        let mut old = self.checker.project_assoc_types(old);
-        let mut new = self.checker.project_assoc_types(new);
-        let schemas = &self.checker.associated_schema_parameters;
-        for _ in 0..schemas.projection_depth(parameter) {
-            let (Ty::AssocType { base: older, .. }, Ty::AssocType { base: newer, .. }) =
-                (&old, &new)
-            else {
-                break;
-            };
-            (old, new) = (older.as_ref().clone(), newer.as_ref().clone());
-        }
-        contains_type(&new, &old)
+    fn instance_size(&self, instance: &Instance) -> usize {
+        let schemas = &self.checker.registry.associated_types;
+        instance
+            .arguments
+            .iter()
+            .map(|(_, ty)| schemas.type_size(ty))
+            .sum()
     }
 
     fn intern(&mut self, instance: Instance) -> usize {
@@ -740,6 +735,8 @@ impl<'a> EffectSolver<'a> {
             None
         };
         let mut expanding = false;
+        // The sizes of this body's instances on the way here, newest first.
+        let mut sizes = vec![self.instance_size(&instance)];
         while let Some(id) = ancestor {
             let previous = &self.instances[id];
             if previous.body == instance.body
@@ -760,15 +757,22 @@ impl<'a> EffectSolver<'a> {
                 && previous.arguments != instance.arguments
                 && previous.arguments.iter().zip(&instance.arguments).all(
                     |((old_parameter, old), (parameter, ty))| {
-                        old_parameter == parameter && self.argument_grew(*parameter, old, ty)
+                        old_parameter == parameter && contains_type(ty, old)
                     },
                 )
             {
                 expanding = true;
                 break;
             }
+            if previous.body == instance.body {
+                sizes.push(self.instance_size(previous));
+            }
             ancestor = self.nodes[id].parent;
         }
+        // The arguments of an endless recursion need not contain the previous
+        // ones, but their size has no limit.
+        let growth = crate::check::generic_schema::count_growth(sizes.into_iter().rev());
+        expanding |= growth > MAX_INSTANCE_GROWTH;
         let id = self.nodes.len();
         self.identities.insert(instance.clone(), id);
         self.instances.push(instance);

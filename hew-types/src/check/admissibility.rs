@@ -317,13 +317,7 @@ fn primitive_copy_layout_member_on_path(
             Some((elem_size.checked_mul(count)?, elem_align))
         }
         _ => {
-            let subst: HashMap<crate::ParamHead, Ty> = type_def
-                .type_params
-                .iter()
-                .zip(type_args.iter())
-                .map(|(param, arg)| (*param, arg.clone()))
-                .collect();
-            let instantiated = ty.substitute_type_params_parallel(&subst);
+            let instantiated = types.member(ty, &type_def.type_params, type_args);
             primitive_copy_layout_on_path(&instantiated, types, visiting, walk)
         }
     }
@@ -926,7 +920,7 @@ impl Checker {
         type_defs: &HashMap<crate::NominalId, TypeDef>,
         fn_sigs: &HashMap<crate::DefId, FnSig>,
     ) {
-        let types = TypeDefView::new(&self.defs, type_defs);
+        let types = TypeDefView::new(&self.defs, type_defs, &self.registry.associated_types);
         // Collect known trait names before the mutable borrow on
         // `method_call_receiver_kinds` to avoid a split-borrow conflict.
         let known_trait_names: HashSet<String> = self
@@ -1642,7 +1636,10 @@ impl Checker {
         self.validate_hashset_element_type(elem_ty, span)
     }
 
+    /// The type of a declaration's member at one instance, each associated type
+    /// it names projected where an impl answers it.
     pub(super) fn instantiate_type_def_member(
+        &self,
         ty: &Ty,
         type_params: &[crate::ParamHead],
         type_args: &[Ty],
@@ -1652,7 +1649,7 @@ impl Checker {
             .zip(type_args.iter())
             .map(|(p, a)| (*p, a.clone()))
             .collect();
-        ty.substitute_type_params_parallel(&map)
+        self.project_assoc_types(&ty.substitute_type_params_parallel(&map))
     }
 
     pub(super) fn vec_element_has_copy_layout(&self, elem_ty: &Ty) -> bool {
@@ -1725,16 +1722,16 @@ impl Checker {
                 };
                 let result = type_def.fields.values().any(|field_ty| {
                     let field_ty =
-                        Self::instantiate_type_def_member(field_ty, &type_def.type_params, args);
+                        self.instantiate_type_def_member(field_ty, &type_def.type_params, args);
                     self.vec_element_contains_fn_value_on_graph(&field_ty, walk)
                 }) || type_def.variants.values().any(|variant| match variant {
                     VariantDef::Unit => false,
                     VariantDef::Tuple(tys) => tys.iter().any(|ty| {
-                        let ty = Self::instantiate_type_def_member(ty, &type_def.type_params, args);
+                        let ty = self.instantiate_type_def_member(ty, &type_def.type_params, args);
                         self.vec_element_contains_fn_value_on_graph(&ty, walk)
                     }),
                     VariantDef::Struct(fields) => fields.iter().any(|(_, ty)| {
-                        let ty = Self::instantiate_type_def_member(ty, &type_def.type_params, args);
+                        let ty = self.instantiate_type_def_member(ty, &type_def.type_params, args);
                         self.vec_element_contains_fn_value_on_graph(&ty, walk)
                     }),
                 });
@@ -2022,7 +2019,7 @@ impl Checker {
                     }
                     let fields_ok = type_def.fields.values().all(|field| {
                         let supplied = matches!(field, Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty());
-                        let field = Self::instantiate_type_def_member(field, &type_def.type_params, args);
+                        let field = self.instantiate_type_def_member(field, &type_def.type_params, args);
                         self.rc_payload_clone_drop_supported_member(&field, supplied, walk)
                     });
                     let variants_ok = fields_ok
@@ -2030,14 +2027,14 @@ impl Checker {
                             VariantDef::Unit => true,
                             VariantDef::Tuple(fields) => fields.iter().all(|field| {
                                 let supplied = matches!(field, Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty());
-                                let field = Self::instantiate_type_def_member(field, &type_def.type_params, args);
+                                let field = self.instantiate_type_def_member(field, &type_def.type_params, args);
                                 self.rc_payload_clone_drop_supported_member(
                                     &field, supplied, walk,
                                 )
                             }),
                             VariantDef::Struct(fields) => fields.iter().all(|(_, field)| {
                                 let supplied = matches!(field, Ty::Named { head: crate::TypeHead::Param(_), args } if args.is_empty());
-                                let field = Self::instantiate_type_def_member(field, &type_def.type_params, args);
+                                let field = self.instantiate_type_def_member(field, &type_def.type_params, args);
                                 self.rc_payload_clone_drop_supported_member(
                                     &field, supplied, walk,
                                 )

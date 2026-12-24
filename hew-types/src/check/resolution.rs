@@ -2230,7 +2230,8 @@ impl Checker {
                 head: crate::TypeHead::Param(parameter),
                 ..
             } => self
-                .associated_schema_parameters
+                .registry
+                .associated_types
                 .projection_for_id(parameter.id)
                 .map_or_else(
                     || ty.clone(),
@@ -2324,7 +2325,7 @@ impl Checker {
             if args.iter().any(Ty::has_inference_var) {
                 None
             } else {
-                self.associated_schema_parameters.implementation(
+                self.registry.associated_types.implementation(
                     &resolved_base,
                     trait_id,
                     (!args.is_empty()).then_some(args.as_slice()),
@@ -2480,6 +2481,8 @@ impl Checker {
                 }) {
                     return Ty::Error;
                 }
+                // The arguments can settle the target's associated types.
+                let target = self.project_assoc_types(&target);
                 active.push(ty.clone());
                 let expanded = self.expand_type_aliases(&target, active, completed);
                 active.pop();

@@ -1,0 +1,11 @@
+[[case]]
+id = "builtin-trait-impls"
+intent = "A trait implemented for a built-in type dispatches its methods and defaults by dot, by trait name, through a bound and through a trait object"
+source = "cases/builtin-trait-impls.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "79\n<7>\n<7>\n<7>\ntrue\n<1>\n<1>\n<3>\n<3>\n<4>\n<5>\n<6>\n<2>\n<1>\n"
+exit = 0

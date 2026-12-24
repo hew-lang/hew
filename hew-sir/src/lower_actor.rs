@@ -45,7 +45,7 @@ pub(super) fn declaration<'a>(
 }
 
 fn actor_substitution(
-    _defs: &hew_types::DefTable,
+    facts: &hew_types::TypeFactService,
     source: &hew_hir::HirActorDecl,
     ty: &ResolvedTy,
 ) -> Result<TypeSubstitution, SirLoweringError> {
@@ -61,10 +61,7 @@ fn actor_substitution(
     if args.len() != source.type_params.len() {
         return Err("actor instance type arguments differ from its declared parameters".into());
     }
-    Ok(TypeSubstitution {
-        params: source.type_params.clone(),
-        args,
-    })
+    TypeSubstitution::for_declaration(facts, &source.type_params, &args)
 }
 
 fn actor_coalesce(
@@ -182,7 +179,7 @@ impl InstanceService<'_> {
             }
         };
         let ty = &handle_ty;
-        let substitution = actor_substitution(&self.module.defs, &source, ty)?;
+        let substitution = actor_substitution(&self.checked_facts, &source, ty)?;
         if !substitution.args.is_empty() {
             let actor_name = self.module.defs.path(source.declaration);
             for argument in &substitution.args {
@@ -588,7 +585,7 @@ impl InstanceService<'_> {
             return Ok(None);
         };
         let mut substitution =
-            actor_substitution(&self.module.defs, &source, &owner.handle_ty.clone())?;
+            actor_substitution(&self.checked_facts, &source, &owner.handle_ty.clone())?;
         let name = self.module.defs.path(declaration);
         if method.type_params.len() != type_args.len() {
             return Err(format!(
@@ -1389,7 +1386,7 @@ impl Builder<'_, '_> {
                         SirLoweringError::from("spawn default lacks its actor declaration"),
                     )?;
                     Some(actor_substitution(
-                        &self.service.module.defs,
+                        &self.service.checked_facts,
                         declaration,
                         &actor.handle_ty,
                     )?)
@@ -1604,7 +1601,8 @@ impl Builder<'_, '_> {
         let actor = &self.service.actors[id.0 as usize];
         let source = declaration(self.service.module, &actor.handle_ty)
             .ok_or(SirLoweringError::from("missing mailbox declaration"))?;
-        let substitution = actor_substitution(&self.service.module.defs, source, &actor.handle_ty)?;
+        let substitution =
+            actor_substitution(&self.service.checked_facts, source, &actor.handle_ty)?;
         let bounds = source
             .mailbox_bounds
             .as_ref()

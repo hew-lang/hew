@@ -235,7 +235,7 @@ impl Checker {
     ) -> Option<CloneCapabilityBlocker> {
         use hew_parser::ast::ResourceMarker;
 
-        let resolved = self.subst.resolve(ty).materialize_literal_defaults();
+        let resolved = self.normalize_for_use(ty).materialize_literal_defaults();
         if !walk.explored.insert(resolved.clone()) {
             return None;
         }
@@ -367,7 +367,7 @@ impl Checker {
                                 .fields
                                 .get(field_name)
                                 .expect("field name came from this type definition");
-                            let field_ty = Self::instantiate_type_def_member(
+                            let field_ty = self.instantiate_type_def_member(
                                 field_ty,
                                 &type_def.type_params,
                                 args,
@@ -384,7 +384,7 @@ impl Checker {
                             .iter()
                             .enumerate()
                         {
-                            let field_ty = Self::instantiate_type_def_member(
+                            let field_ty = self.instantiate_type_def_member(
                                 field_ty,
                                 &type_def.type_params,
                                 args,
@@ -407,7 +407,7 @@ impl Checker {
                                 VariantDef::Unit => None,
                                 VariantDef::Tuple(fields) => {
                                     fields.iter().enumerate().find_map(|(index, field_ty)| {
-                                        let field_ty = Self::instantiate_type_def_member(
+                                        let field_ty = self.instantiate_type_def_member(
                                             field_ty,
                                             &type_def.type_params,
                                             args,
@@ -423,7 +423,7 @@ impl Checker {
                                 }
                                 VariantDef::Struct(fields) => {
                                     fields.iter().find_map(|(field_name, field_ty)| {
-                                        let field_ty = Self::instantiate_type_def_member(
+                                        let field_ty = self.instantiate_type_def_member(
                                             field_ty,
                                             &type_def.type_params,
                                             args,
@@ -507,7 +507,7 @@ impl Checker {
         if let Some(type_def) = self.type_def_view().of(head) {
             for field_ty in type_def.fields.values() {
                 let field_ty =
-                    Self::instantiate_type_def_member(field_ty, &type_def.type_params, type_args);
+                    self.instantiate_type_def_member(field_ty, &type_def.type_params, type_args);
                 if let Some(opaque) =
                     self.ty_field_contains_opaque_on_graph(&field_ty, local_message_layouts, walk)
                 {
@@ -545,7 +545,7 @@ impl Checker {
                     VariantDef::Struct(fields) => fields.iter().map(|(_, ty)| ty.clone()).collect(),
                 };
                 for payload_ty in &payload_tys {
-                    let payload_ty = Self::instantiate_type_def_member(
+                    let payload_ty = self.instantiate_type_def_member(
                         payload_ty,
                         &type_def.type_params,
                         type_args,

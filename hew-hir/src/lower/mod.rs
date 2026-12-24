@@ -45,7 +45,6 @@ use crate::node::{
 };
 use crate::stdlib_catalog::{self, BuiltinEntry};
 use crate::{IntentKind, ResourceMarker};
-use hew_types::substitute_type_params;
 
 mod actors;
 mod binary_chain;
@@ -706,6 +705,7 @@ struct LowerCtx<'checked> {
     /// Checker-proven affine close calls. Their receiver release obligation is
     /// discharged, but their closed handle storage remains readable.
     method_call_discharges_receiver: &'checked HashSet<SpanKey>,
+    trait_qualified_calls: &'checked HashSet<SpanKey>,
     /// Check before method rewrites so width conversions lower to casts.
     width_cast_lowerings: &'checked HashMap<SpanKey, hew_types::WidthCastLowering>,
     /// Checker-owned exact numeric conversion decisions keyed by method-call

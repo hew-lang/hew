@@ -103,16 +103,14 @@ impl crate::TypeFactService {
                 let fields = fields
                     .into_iter()
                     .map(|(name, ty)| {
-                        let ty = ResolvedTy::from_ty(ty)
-                            .map_err(|error| format!("invalid data enum payload: {error:?}"))?;
-                        Ok((
-                            name,
-                            crate::resolved_ty::substitute_type_params(
-                                &ty,
+                        let ty = context
+                            .instantiate_declared_member(
+                                ty,
                                 &definition.type_params,
                                 &instance.args,
-                            ),
-                        ))
+                            )
+                            .map_err(|error| format!("invalid data enum payload: {error}"))?;
+                        Ok((name, ty))
                     })
                     .collect::<Result<_, String>>()?;
                 Ok(DataVariant {

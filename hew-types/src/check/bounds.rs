@@ -344,7 +344,7 @@ impl Checker {
             }
         }
         if let Some(((base, trait_id, associated), args)) =
-            self.associated_schema_parameters.projection_for_id(param)
+            self.registry.associated_types.projection_for_id(param)
         {
             for bound in
                 self.declared_associated_bounds(&Ty::param(base), trait_id, args, associated)
@@ -364,15 +364,15 @@ impl Checker {
             })
             .map(Ty::param)
             .or_else(|| {
-                self.associated_schema_parameters
-                    .projection_for_id(param)
-                    .map(|((base, trait_id, associated), args)| Ty::AssocType {
+                self.registry.associated_types.projection_for_id(param).map(
+                    |((base, trait_id, associated), args)| Ty::AssocType {
                         base: Box::new(Ty::param(base)),
                         trait_id,
                         trait_name: self.defs.path(trait_id).into(),
                         trait_args: args.into(),
                         assoc_name: associated.as_str().into(),
-                    })
+                    },
+                )
             });
         let mut applied = Vec::new();
         for bound in found {
@@ -1295,9 +1295,8 @@ impl Checker {
         {
             return Some(self.normalize_preserving_aliases(argument));
         }
-        let ((base, trait_id, associated), args) = self
-            .associated_schema_parameters
-            .projection_for_id(subject)?;
+        let ((base, trait_id, associated), args) =
+            self.registry.associated_types.projection_for_id(subject)?;
         let args = args
             .iter()
             .map(|argument| self.instantiate_schema_type(argument, substitutions))
@@ -1376,7 +1375,8 @@ impl Checker {
                         .map(|arg| self.normalize_for_use(arg).materialize_literal_defaults())
                         .collect();
                     return self
-                        .associated_schema_parameters
+                        .registry
+                        .associated_types
                         .implementation(
                             &receiver.materialize_literal_defaults(),
                             application.trait_id,
@@ -1572,9 +1572,7 @@ impl Checker {
                         return true;
                     }
                 }
-                return self
-                    .parameter_clone_kind(ty)
-                    .is_some_and(|clone| clone != crate::type_facts::CloneKind::None);
+                return self.has_declared_clone(ty);
             }
             Some(MarkerTrait::Serializable) => return self.satisfies_serializable(ty),
             Some(MarkerTrait::Send) => return self.type_is_send(ty),

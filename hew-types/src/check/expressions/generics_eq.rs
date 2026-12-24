@@ -308,7 +308,7 @@ impl Checker {
         if !self.enclosing_bodies.contains_key(&body) {
             return body;
         }
-        let schemas = &self.associated_schema_parameters;
+        let schemas = &self.registry.associated_types;
         std::iter::successors(Some(body), |body| self.enclosing_bodies.get(body).copied())
             .find(|body| {
                 let parameters = schemas.binders(&self.generic_body_parameters(*body));
@@ -693,7 +693,7 @@ impl Checker {
                 caller.map_or_else(Vec::new, |caller| self.generic_body_parameters(caller))
             };
             // The base of a nested projection is a binder of its own.
-            let caller_params = self.associated_schema_parameters.binders(&caller_params);
+            let caller_params = self.registry.associated_types.binders(&caller_params);
             let still_abstract = substitution
                 .values()
                 .any(|ty| Self::ty_mentions_type_params(ty, &caller_params));
@@ -1568,7 +1568,8 @@ impl Checker {
                         body.map_or_else(Vec::new, |body| self.generic_body_parameters(body));
                 }
                 demand.owner_type_params = self
-                    .associated_schema_parameters
+                    .registry
+                    .associated_types
                     .binders(&demand.owner_type_params);
                 settled.entry(body).or_default().push(demand);
             }

@@ -3129,6 +3129,23 @@ fn local_trait_implemented_for_an_imported_type_dispatches() {
         !output.sigs().contains("thing.Thing::tag"),
         "the caller's module spelling must not name a second declaration"
     );
+    let called: Vec<_> = output
+        .method_call_rewrites
+        .values()
+        .filter_map(|rewrite| match rewrite {
+            MethodCallRewrite::RewriteToFunction {
+                target: CallTarget::ImplMethod(declaration),
+                ..
+            } => Some(output.defs.path(*declaration)),
+            _ => None,
+        })
+        .filter(|path| path.ends_with("::tag"))
+        .collect();
+    assert_eq!(
+        called,
+        ["pkg.thing.Thing::<impl Tagged for pkg.thing.Thing>::tag"],
+        "the call must select the impl's declaration"
+    );
 }
 
 #[test]

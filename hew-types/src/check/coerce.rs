@@ -142,6 +142,9 @@ impl Checker {
         for (assoc_name, binding_ty) in &bound.assoc {
             let Some(projected) = self
                 .bound_associated_type(concrete_type, bound, *assoc_name)
+                // `W.Item` is a type of its own while `W` is a parameter. Any
+                // other projection found no impl to answer it.
+                .map(|ty| self.intern_associated_schema_type(&ty))
                 .filter(|ty| !matches!(ty, Ty::AssocType { .. }))
             else {
                 self.report_error(
@@ -160,7 +163,7 @@ impl Checker {
                 );
                 return false;
             };
-            if projected != *binding_ty {
+            if projected != self.intern_associated_schema_type(binding_ty) {
                 self.report_error(
                     TypeErrorKind::Mismatch {
                         expected: projected.user_facing().to_string(),
@@ -1036,8 +1039,11 @@ impl Checker {
         // that SIR queries when it builds a vtable.
         let layout = self.dyn_layout(traits, span)?;
         let mut fillers = Vec::new();
-        if let Ok(receiver) = ResolvedTy::from_ty(&self.normalize_preserving_aliases(concrete_type))
-        {
+        if let Ok(receiver) = ResolvedTy::from_ty(
+            &self
+                .intern_associated_schema_type(concrete_type)
+                .materialize_literal_defaults(),
+        ) {
             for slot in layout {
                 let written = TraitRef::from_object_bound(&traits[slot.bound])?;
                 let Some(application) = self
@@ -1050,7 +1056,10 @@ impl Checker {
                 let Some(trait_args) = application
                     .args
                     .iter()
-                    .map(|ty| ResolvedTy::from_ty(&self.normalize_for_use(ty)).ok())
+                    .map(|ty| {
+                        let ty = self.intern_associated_schema_type(&self.normalize_for_use(ty));
+                        ResolvedTy::from_ty(&ty.materialize_literal_defaults()).ok()
+                    })
                     .collect::<Option<Vec<_>>>()
                 else {
                     continue;
@@ -1359,7 +1368,7 @@ impl Checker {
                 match definition.variants.get(name.as_str())? {
                     VariantDef::Tuple(payloads) => match payloads.as_slice() {
                         [payload] if Self::bare_param(payload).is_none() => {
-                            let payload = Self::instantiate_type_def_member(
+                            let payload = self.instantiate_type_def_member(
                                 payload,
                                 &definition.type_params,
                                 args,

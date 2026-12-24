@@ -1,0 +1,11 @@
+[[case]]
+id = "projection-dyn-bindings"
+intent = "A trait object binds an associated type to the associated type of a parameter, in a default and in a generic impl"
+source = "cases/projection-dyn-bindings.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "g5\n1\ng3\n2\ng5\n1\ng3\ng5\n"
+exit = 0

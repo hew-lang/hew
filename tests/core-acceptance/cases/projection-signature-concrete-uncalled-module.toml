@@ -4,6 +4,7 @@ intent = "An associated type in position signature works through a concrete rece
 source = "cases/projection-signature-concrete-uncalled-module.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "i7\ni4\n"

@@ -13,10 +13,8 @@ pub(in crate::check) enum MethodForm {
     Dot {
         name_span: Option<Span>,
         type_args: Option<Vec<Spanned<TypeExpr>>>,
-    },
-    Qualified {
-        trait_id: crate::DefId,
-        dotted_symbol: Option<String>,
+        /// The trait `Trait.method(value)` names.
+        required_trait: Option<crate::DefId>,
     },
     Index(crate::DefId),
 }
@@ -25,16 +23,18 @@ impl MethodForm {
     pub(in crate::check) fn dot(
         name_span: Option<&Span>,
         type_args: Option<&[Spanned<TypeExpr>]>,
+        required_trait: Option<crate::DefId>,
     ) -> Self {
         Self::Dot {
             name_span: name_span.cloned(),
             type_args: type_args.map(<[_]>::to_vec),
+            required_trait,
         }
     }
     fn required_trait(&self) -> Option<crate::DefId> {
         match self {
-            Self::Dot { .. } => None,
-            Self::Qualified { trait_id, .. } | Self::Index(trait_id) => Some(*trait_id),
+            Self::Dot { required_trait, .. } => *required_trait,
+            Self::Index(trait_id) => Some(*trait_id),
         }
     }
 }
@@ -212,6 +212,20 @@ impl Checker {
     ) -> Ty {
         let mut signatures = self.numeric_method_signatures(ty, name, form.required_trait());
         let generic_args = self.instantiate_method_positions(&mut signatures, &form);
+        // The width decides whether the method writes its receiver. A binding
+        // that allows it is marked written while its scope is open; one that
+        // does not is refused once the method is known.
+        let writable = self
+            .assignment_root_binding_name(&receiver.0)
+            .and_then(|root| self.env.lookup_ref(root))
+            .is_some_and(|binding| binding.is_mutable);
+        if writable
+            && signatures
+                .iter()
+                .any(|(_, sig)| sig.requires_mutable_receiver)
+        {
+            self.check_mutable_method_receiver(receiver, &format!("method `{name}`"), span);
+        }
         if args.iter().any(|arg| arg.name().is_some()) {
             self.named_argument_calls
                 .insert(SpanKey::in_module(span, self.current_module_idx));
@@ -303,18 +317,6 @@ impl Checker {
             })),
         );
         result
-    }
-
-    pub(in crate::check) fn defer_dotted_symbol(&mut self, span: &Span, symbol: &str) {
-        if let Some((_, call_span, Pending::Call(call))) =
-            self.literal_inference.methods.pending.last_mut()
-        {
-            if call_span == span {
-                if let MethodForm::Qualified { dotted_symbol, .. } = &mut call.form {
-                    *dotted_symbol = Some(symbol.to_owned());
-                }
-            }
-        }
     }
 
     fn numeric_receiver_instances(&self, open: &Ty, method: &str) -> Vec<Ty> {
@@ -592,32 +594,6 @@ impl Checker {
             self.subst.resolve(&call.result),
         ));
         let result = match call.form {
-            MethodForm::Qualified {
-                trait_id,
-                dotted_symbol,
-            } => {
-                let mut args = vec![CallArg::Positional(call.receiver)];
-                args.extend(call.args);
-                let result = self
-                    .try_dispatch_ufcs_primitive_trait_method(trait_id, &call.name, &args, span)
-                    .unwrap_or_else(|| {
-                        self.report_error(
-                            TypeErrorKind::UndefinedMethod,
-                            span,
-                            format!(
-                                "no method `{}` on `{}` for trait `{}`",
-                                call.name,
-                                receiver.user_facing(),
-                                self.defs.display(trait_id)
-                            ),
-                        );
-                        Ty::Error
-                    });
-                if let Some(symbol) = dotted_symbol {
-                    self.promote_dotted_static_call_rewrite(span, &symbol);
-                }
-                result
-            }
             MethodForm::Index(trait_id) => self
                 .check_named_index(&receiver, call.args[0].expr(), trait_id, span)
                 .unwrap_or_else(|| {
@@ -631,16 +607,22 @@ impl Checker {
             MethodForm::Dot {
                 name_span,
                 type_args,
-            } => self.dispatch_typed_method(
-                &call.receiver,
-                receiver,
-                &call.name,
-                name_span.as_ref(),
-                type_args.as_deref(),
-                &call.args,
-                span,
-                &mut false,
-            ),
+                required_trait,
+            } => {
+                let result = self.dispatch_typed_method(
+                    &call.receiver,
+                    receiver,
+                    required_trait,
+                    &call.name,
+                    name_span.as_ref(),
+                    type_args.as_deref(),
+                    &call.args,
+                    span,
+                    &mut false,
+                );
+                self.check_builtin_impl_receiver_mutability(&call.receiver, &call.name, span);
+                result
+            }
         };
         self.env = env;
         self.call_result_expectations.pop();

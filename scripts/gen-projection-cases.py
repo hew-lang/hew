@@ -394,16 +394,14 @@ def manifest(case, position, receiver, called, module, stdout):
         f"with the trait's default {'called' if called else 'uncalled'} and its traits in "
         f"{'another' if module else 'the same'} module"
     )
-    # The playground compiles one file, and every WASI case must run in it, so
-    # a case that imports a sibling module runs natively only.
-    engines = "" if module else 'engines = ["threads", "wasi", "vm"]\n'
     return f"""[[case]]
 id = "{case}"
 intent = "{intent}"
 source = "cases/{case}.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
-{engines}
+engines = ["threads", "wasi", "vm"]
+
 [case.expected]
 stdout = "{stdout.encode("unicode_escape").decode()}"
 exit = 0

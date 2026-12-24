@@ -586,8 +586,12 @@ impl Checker {
                 .map(|param| (param.spelling.to_string(), Ty::param(*param)))
                 .collect(),
         );
+        let bounds =
+            self.collect_type_param_bounds(decl.type_params.as_ref(), None, &mut Vec::new());
+        self.current_type_param_bounds.push(bounds);
         let mut holes = Vec::new();
         let target = self.resolve_type_expr_tracking_holes(&decl.ty, &mut holes);
+        self.current_type_param_bounds.pop();
         self.generic_ctx.pop();
         self.type_aliases.insert(
             declaration,

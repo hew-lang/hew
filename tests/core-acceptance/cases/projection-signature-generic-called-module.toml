@@ -4,6 +4,7 @@ intent = "An associated type in position signature works through a generic recei
 source = "cases/projection-signature-generic-called-module.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "3i7\n3i4\n"

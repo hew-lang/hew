@@ -1148,6 +1148,24 @@ fn vm_case_inputs(case: &ParityCase) -> hew_compile::SourceSet {
                 );
             }
         }
+        return inputs;
+    }
+    // A case beside others imports only the modules it names.
+    let directory = repo_root().join(source.parent().expect("case directory"));
+    let text = std::fs::read_to_string(repo_root().join(source)).expect("read case");
+    for (item, _) in hew_parser::parse(&text).program.items {
+        let hew_parser::ast::Item::Import(import) = item else {
+            continue;
+        };
+        let module = import
+            .path
+            .iter()
+            .map(ToString::to_string)
+            .collect::<PathBuf>()
+            .with_extension("hew");
+        if let Ok(text) = std::fs::read_to_string(directory.join(&module)) {
+            inputs.insert(module, text);
+        }
     }
     inputs
 }

@@ -1,0 +1,25 @@
+[[case]]
+id = "projection-recursion-refused"
+intent = "A generic function whose recursion needs an ever longer type is refused at the call that grows it, called or not"
+source = "cases/projection-recursion-refused.hew"
+kind = "check"
+suites = ["acceptance"]
+timeout_seconds = 15
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_LIMIT_SPECIALIZATION"
+line = 36
+column = 5
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_LIMIT_SPECIALIZATION"
+line = 51
+column = 32
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_LIMIT_SPECIALIZATION"
+line = 40
+column = 5

@@ -448,7 +448,7 @@ impl<'a> InstanceService<'a> {
                 // Copy admissibility is checked separately from value admission.
                 pending.extend(arguments.iter().cloned());
                 continue;
-            } else if super::is_concrete_variant_type(self.module, &ty) {
+            } else if super::is_concrete_variant_type(self.module, &self.checked_facts, &ty) {
                 let id = self.require_variant_shape(&ty)?;
                 pending.extend(
                     self.variant_shapes[id.0 as usize]

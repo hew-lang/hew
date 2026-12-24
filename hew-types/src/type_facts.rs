@@ -525,7 +525,6 @@ pub(crate) type TraitSelection = std::sync::Arc<std::sync::Mutex<crate::Checker>
 #[derive(Debug, Clone, Default)]
 pub struct TypeFactContext {
     declarations: BTreeMap<crate::NominalId, DeclaredType>,
-    associated_types: crate::check::AssociatedTypeSchemas,
     registry: TraitRegistry,
     type_defs: HashMap<crate::NominalId, TypeDef>,
     method_binders: HashMap<crate::DefId, ImplMethodBinders>,
@@ -680,12 +679,28 @@ impl TypeFactContext {
         }
         let mut arguments = selection.impl_arguments;
         arguments.extend_from_slice(method_arguments);
-        let parameters = binders.source_parameters();
-        self.associated_types
-            .binders(&parameters)
+        let bindings = self.instance_bindings(&binders.source_parameters(), &arguments)?;
+        Ok(bindings.into_iter().map(|(_, ty)| ty).collect())
+    }
+
+    /// Everything a body of a declaration with `parameters` can name at the
+    /// instance `arguments` select: each parameter, then the associated types
+    /// the body projects from them.
+    ///
+    /// # Errors
+    /// Refuses an associated type that is not settled at this instance.
+    pub fn instance_bindings(
+        &self,
+        parameters: &[crate::ParamHead],
+        arguments: &[ResolvedTy],
+    ) -> Result<Vec<(crate::ParamHead, ResolvedTy)>, String> {
+        self.registry
+            .associated_types
+            .binders(parameters)
             .into_iter()
             .map(|parameter| {
-                self.instantiate_member(&ResolvedTy::param(parameter), &parameters, &arguments)
+                self.instantiate_member(&ResolvedTy::param(parameter), parameters, arguments)
+                    .map(|ty| (parameter, ty))
                     .map_err(|error| error.to_string())
             })
             .collect()
@@ -753,7 +768,7 @@ impl TypeFactContext {
     /// The type definitions, read by declaration.
     #[must_use]
     pub fn types(&self) -> crate::check::TypeDefView<'_> {
-        crate::check::TypeDefView::new(&self.defs, &self.type_defs)
+        crate::check::TypeDefView::new(&self.defs, &self.type_defs, &self.registry.associated_types)
     }
 
     #[must_use]
@@ -764,7 +779,6 @@ impl TypeFactContext {
     ) -> Self {
         Self {
             declarations,
-            associated_types: crate::check::AssociatedTypeSchemas::default(),
             registry,
             type_defs,
             method_binders: HashMap::new(),
@@ -778,24 +792,40 @@ impl TypeFactContext {
         }
     }
 
-    pub(crate) fn with_associated_types(
-        mut self,
-        associated: crate::check::AssociatedTypeSchemas,
-    ) -> Self {
-        self.associated_types = associated;
-        self
-    }
-
-    fn instantiate_member(
+    /// The type of a declaration's member at one instance, each associated type
+    /// it names projected through that instance's impls.
+    ///
+    /// # Errors
+    /// Refuses a member whose type still contains inference variables.
+    pub fn instantiate_member(
         &self,
         member: &ResolvedTy,
         parameters: &[crate::ParamHead],
         arguments: &[ResolvedTy],
     ) -> Result<ResolvedTy, ClassError> {
         let member = self
+            .registry
             .associated_types
-            .instantiate_resolved_member(member, parameters, arguments, &self.defs)?;
+            .instantiate_resolved_member(member, parameters, arguments)?;
         Ok(self.restore_opacity(member))
+    }
+
+    /// [`Self::instantiate_member`] for a member still in the declaration's
+    /// source form, where an associated type is a projection.
+    ///
+    /// # Errors
+    /// Refuses a member whose type still contains inference variables.
+    pub(crate) fn instantiate_declared_member(
+        &self,
+        member: &crate::Ty,
+        parameters: &[crate::ParamHead],
+        arguments: &[ResolvedTy],
+    ) -> Result<ResolvedTy, crate::resolved_ty::BoundaryError> {
+        let member = self
+            .registry
+            .associated_types
+            .instantiate_member(member, parameters, arguments);
+        Ok(self.restore_opacity(ResolvedTy::from_ty(&member)?))
     }
 
     fn restore_opacity(&self, ty: ResolvedTy) -> ResolvedTy {
@@ -907,7 +937,7 @@ impl crate::value_class::ClassDeclarations for TypeFactContext {
     }
 
     fn parameter_source(&self, parameter: crate::ParamHead) -> crate::ParamHead {
-        self.associated_types.parameter_source(parameter)
+        self.registry.associated_types.parameter_source(parameter)
     }
 
     fn generator_frame(
@@ -941,6 +971,32 @@ impl TypeFactService {
             classes: std::cell::RefCell::default(),
             value_methods: std::cell::RefCell::default(),
         }
+    }
+
+    /// See [`TypeFactContext::instance_bindings`].
+    ///
+    /// # Errors
+    /// Refuses an associated type that is not settled at this instance.
+    pub fn instance_bindings(
+        &self,
+        parameters: &[crate::ParamHead],
+        arguments: &[ResolvedTy],
+    ) -> Result<Vec<(crate::ParamHead, ResolvedTy)>, String> {
+        self.context.instance_bindings(parameters, arguments)
+    }
+
+    /// See [`TypeFactContext::instantiate_member`].
+    ///
+    /// # Errors
+    /// Refuses a member whose type still contains inference variables.
+    pub fn instantiate_member(
+        &self,
+        member: &ResolvedTy,
+        parameters: &[crate::ParamHead],
+        arguments: &[ResolvedTy],
+    ) -> Result<ResolvedTy, ClassError> {
+        self.context
+            .instantiate_member(member, parameters, arguments)
     }
 
     /// Classify an exact type against this service's immutable declarations.
@@ -1299,7 +1355,10 @@ impl TypeFactService {
             let target = alias
                 .instantiate(&args.iter().map(ResolvedTy::to_ty).collect::<Vec<_>>())
                 .ok_or_else(|| "rendering alias has inconsistent type arguments".to_string())?;
-            source = ResolvedTy::from_ty(&target).map_err(|error| error.to_string())?;
+            source = self
+                .context
+                .instantiate_declared_member(&target, &[], &[])
+                .map_err(|error| error.to_string())?;
         }
         Ok(source)
     }
@@ -1339,12 +1398,9 @@ impl TypeFactService {
             definition.fields.get(field)
         };
         ty.map(|ty| {
-            let source = ResolvedTy::from_ty(ty).map_err(|error| error.to_string())?;
-            Ok(crate::resolved_ty::substitute_type_params(
-                &source,
-                &definition.type_params,
-                args,
-            ))
+            self.context
+                .instantiate_declared_member(ty, &definition.type_params, args)
+                .map_err(|error| error.to_string())
         })
         .transpose()
     }
@@ -1728,24 +1784,11 @@ impl TypeFactService {
         types
             .into_iter()
             .map(|member| {
-                let member = self.context.associated_types.instantiate_member(
-                    member,
-                    &declaration.type_params,
-                    args,
-                    &self.context.defs,
-                );
-                let member =
-                    ResolvedTy::from_ty(&member).map_err(|_| ClassError::UnknownDeclaration {
+                self.context
+                    .instantiate_declared_member(member, &declaration.type_params, args)
+                    .map_err(|_| ClassError::UnknownDeclaration {
                         name: name.to_string(),
-                    })?;
-                let member =
-                    crate::check::restore_member_opacity(member, &self.context.defs, &|name| {
-                        self.context
-                            .declarations
-                            .get(&name)
-                            .is_some_and(|decl| decl.is_opaque)
-                    });
-                Ok(member)
+                    })
             })
             .collect()
     }

@@ -113,6 +113,9 @@ impl MarkerTrait {
 /// automatic derivation of marker traits and method lookup.
 #[derive(Debug, Clone, Default)]
 pub struct TraitRegistry {
+    /// The associated types each impl supplies and the binders of the
+    /// projections still abstract. A member's own type can be a projection.
+    pub(crate) associated_types: crate::check::AssociatedTypeSchemas,
     /// Struct/enum definitions: name → field types
     type_fields: HashMap<crate::TypeHead, Vec<Ty>>,
     /// Explicit negative impls: types that DO NOT implement a trait
@@ -926,11 +929,12 @@ impl TraitRegistry {
     ) -> Option<impl Iterator<Item = (&Ty, Ty)>> {
         let frame = self.generator_frame_types.get(&producer.body)?;
         let substitutions = producer.arguments.iter().cloned().collect();
-        Some(
-            frame
-                .iter()
-                .map(move |ty| (ty, ty.substitute_type_params_parallel(&substitutions))),
-        )
+        Some(frame.iter().map(move |ty| {
+            (
+                ty,
+                self.associated_types.instantiate_stored(ty, &substitutions),
+            )
+        }))
     }
 
     /// Check if a type is safe to send across actor boundaries.
@@ -983,12 +987,10 @@ impl TraitRegistry {
             .zip(args.iter().cloned())
             .collect();
         fields.iter().all(|field| {
-            if substitutions.is_empty() {
-                visiting.query(field, marker)
-            } else {
-                let field = field.substitute_type_params_parallel(&substitutions);
-                visiting.query(&field, marker)
-            }
+            let field = self
+                .associated_types
+                .instantiate_stored(field, &substitutions);
+            visiting.query(&field, marker)
         }) && args.iter().all(|arg| visiting.query(arg, marker))
     }
 }

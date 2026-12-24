@@ -1120,7 +1120,7 @@ impl Checker {
             return None;
         };
         let definition = self.head_type_def(head)?;
-        Some(Self::instantiate_type_def_member(
+        Some(self.instantiate_type_def_member(
             definition.fields.get(field)?,
             &definition.type_params,
             &args,

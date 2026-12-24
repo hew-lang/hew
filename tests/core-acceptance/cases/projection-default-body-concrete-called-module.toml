@@ -4,6 +4,7 @@ intent = "An associated type in position default-body works through a concrete r
 source = "cases/projection-default-body-concrete-called-module.hew"
 suites = ["acceptance"]
 timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = "i7,i7,i7,i7\ni4,i4,i4,i4\n"

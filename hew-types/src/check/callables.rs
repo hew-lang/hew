@@ -959,6 +959,21 @@ impl Checker {
             .map(|(_, clone)| clone)
     }
 
+    /// Whether `ty` has a copy operation at every instance its `Clone` bounds
+    /// admit.
+    pub(super) fn has_declared_clone(&self, ty: &Ty) -> bool {
+        let Some(resolved) = self.resolved_value_type(ty) else {
+            return false;
+        };
+        let declarations = super::CheckerClassDeclarations {
+            checker: self,
+            assume_clone_bounds: true,
+        };
+        let context = crate::value_class::ClassContext::new(&declarations);
+        crate::value_class::classify_ty(&resolved, &context)
+            .is_ok_and(|(_, clone)| clone != crate::type_facts::CloneKind::None)
+    }
+
     /// Private writes require either a replaced place or an independent entry
     /// copy. An unresolved generic type does not prove absence of Clone.
     pub(super) fn reject_borrowed_mutation(

@@ -1,0 +1,11 @@
+[[case]]
+id = "projection-recursion-finite"
+intent = "Generic functions that pass associated types along a chain, or recurse at one type, compile however many there are"
+source = "cases/projection-recursion-finite.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "9\n19\n3\n[1, 2, 3]\n"
+exit = 0

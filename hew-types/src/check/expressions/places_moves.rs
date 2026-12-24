@@ -150,7 +150,7 @@ impl Checker {
                     .map(|definition| definition.type_params.as_slice())
                     .unwrap_or_default();
                 let carries = members.iter().any(|member| {
-                    let member = Self::instantiate_type_def_member(member, parameters, args);
+                    let member = self.instantiate_type_def_member(member, parameters, args);
                     self.carries_resource_handle_on_graph(&member, walk)
                 });
                 carries
@@ -302,16 +302,10 @@ impl Checker {
         if definition.type_params.len() != args.len() {
             return None;
         }
-        let substitutions = definition
-            .type_params
-            .iter()
-            .copied()
-            .zip(args.iter().cloned())
-            .collect();
         definition
             .fields
             .get(field)
-            .map(|ty| ty.substitute_type_params_parallel(&substitutions))
+            .map(|ty| self.instantiate_type_def_member(ty, &definition.type_params, args))
     }
 
     pub(super) fn independent_record_or_tuple_field(&self, parent: &Ty, field: &str) -> Option<Ty> {
@@ -319,18 +313,11 @@ impl Checker {
             Ty::Tuple(items) => items.get(field.parse::<usize>().ok()?).cloned(),
             Ty::Named { head, args } => {
                 let definition = self.independent_record(*head, args)?;
-                let substitutions = definition
-                    .type_params
-                    .iter()
-                    .copied()
-                    .zip(args.iter().cloned())
-                    .collect();
-                Some(
-                    definition
-                        .fields
-                        .get(field)?
-                        .substitute_type_params_parallel(&substitutions),
-                )
+                Some(self.instantiate_type_def_member(
+                    definition.fields.get(field)?,
+                    &definition.type_params,
+                    args,
+                ))
             }
             _ => None,
         }
@@ -810,7 +797,7 @@ impl Checker {
                         .map(|definition| definition.type_params.as_slice())
                         .unwrap_or_default();
                     let carries = members.iter().any(|member| {
-                        let member = Self::instantiate_type_def_member(member, parameters, args);
+                        let member = self.instantiate_type_def_member(member, parameters, args);
                         self.ty_contains_affine_actor_transfer_on_graph(&member, walk)
                     });
                     carries

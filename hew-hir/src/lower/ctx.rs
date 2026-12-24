@@ -75,6 +75,7 @@ impl<'checked> LowerCtx<'checked> {
             impl_body_plan: ImplBodyPlan::default(),
             method_call_rewrites: &tc_output.method_call_rewrites,
             method_call_discharges_receiver: &tc_output.method_call_discharges_receiver,
+            trait_qualified_calls: &tc_output.trait_qualified_calls,
             width_cast_lowerings: &tc_output.width_cast_lowerings,
             try_width_cast_lowerings: &tc_output.try_width_cast_lowerings,
             actor_method_dispatch: &tc_output.actor_method_dispatch,

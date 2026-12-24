@@ -1,0 +1,13 @@
+[[case]]
+id = "extern-ownership-owned-result"
+intent = "An extern that returns an owned value from a runtime symbol that hands none over is refused at the return type."
+source = "cases/extern-ownership-owned-result.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_EXTERN_OWNERSHIP"
+line = 2
+column = 21

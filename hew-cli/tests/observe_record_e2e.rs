@@ -238,3 +238,35 @@ fn main() {
     );
     assert!(edges.contains(&(None, Some("Web.get"), 3, 3)), "{edges:?}");
 }
+
+#[test]
+fn a_supervisor_has_its_type_before_any_child_restarts() {
+    let (code, recording) = record(
+        r"
+actor Counter {
+    receive fn add(n: i64) -> i64 { n + 1 }
+}
+
+supervisor Shop {
+    strategy: one_for_one;
+    intensity: 3 within 60s;
+    child counter: Counter;
+}
+
+fn main() {
+    let shop = spawn Shop;
+    let _ = shop.counter.add(1);
+}
+",
+    );
+    assert_eq!(code, Some(0));
+    let supervisor = recording
+        .supervisors
+        .iter()
+        .filter_map(|row| row.details.as_ref())
+        .find(|details| details.kind == "supervisor")
+        .expect("the supervisor's row");
+    let identity = supervisor.actor.as_ref().expect("its own actor");
+    assert_eq!(identity.actor_type.as_deref(), Some("Shop"));
+    assert_eq!(actor(&recording, "Shop").id, identity.actor_id);
+}

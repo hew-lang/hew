@@ -39,6 +39,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached
   through a value, a bound or a trait object. Mark the trait `pub`, or add a
   public function or method that makes the call.
+- `HashSet.clone()` on a type parameter needs a `Clone` bound, as
+  `HashMap.clone()` does for its values. Declare `T: Clone`; without it the
+  call is refused with `E_ELEMENT_NO_COPY`.
 - Remove `#[returns_receiver]`. Use `var self` for a method that mutates
   its receiver in place. If the method consumes the receiver and returns
   an updated value, assign it back explicitly, as in `b = b.push(x);`.
@@ -360,6 +363,18 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- `hew check` on a package, `hew check --workspace` and `hew pkg publish`
+  check every module of the package, not only those its entry imports. A
+  module with errors that nothing imported now fails them. Fix it, delete it,
+  or move a program or test helper under `tests/`, `examples/` or `benches/`,
+  which the check leaves out. `hew pkg publish` also leaves out files that
+  `include` and `exclude` keep from the archive. `hew check --target TRIPLE`
+  still checks only what the entry reaches.
+- `hew check DIR`, where `DIR` lies inside a package, checks the modules in
+  `DIR` instead of the package's entry.
+- `hew.lock` records a local package that a path dependency needs by a path
+  relative to the lock. An older lock with an absolute path keeps working
+  until the next `hew pkg install` rewrites it.
 - Copying an `indirect enum` calls an authored `Clone` for the values in a
   node before those in the nodes below it. It finished each inner node where
   its field stood before. This matters only if your `clone` has effects that
@@ -496,7 +511,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 - A user `impl Clone` now runs for every copy that clones: explicit
   `.clone()`, copies of values that hold the type, and the detach of a
   shared `dyn (Trait + Clone)`. Side effects in a `clone` body become
-  visible where they were skipped before.
+  visible where they were skipped before. This includes a type that holds an
+  `Rc` or a `Weak`, whose `clone` was never called: if yours makes a new
+  `Rc`, copies no longer share the original's.
 - Calling an actor generator constructs a stream, and its first pull
   submits the request; closing an unopened stream discards the arguments
   without running the handler. Once started, the producer holds its actor
@@ -545,6 +562,10 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- **Rust tools matching `hew_sir::SirOwnershipError`** handle the new
+  `ExternOwnership` variant. No Hew program that compiled is newly refused.
+- **Rust tools constructing `HirExternFn` or `SirRefusalDetail` literals**
+  set `param_sites` and `return_site`, or `source`.
 - Rebuild sandbox packages and native clients. Supervisor construction
   now takes an `i64` restart count and a nanosecond window. The runtime
   entry point `hew_actor_mailbox_limits` replaces `hew_actor_set_mailbox_bound`.

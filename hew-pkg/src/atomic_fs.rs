@@ -898,9 +898,10 @@ pub fn remove_entry(path: &Path) -> io::Result<()> {
 ///
 /// # Errors
 ///
-/// On Windows a junction can only join two local volumes. A `target` or
-/// `link` on a network share is refused with `ErrorKind::Unsupported`
-/// before anything is created.
+/// On Windows a junction can only join two local volumes that support
+/// reparse points. A `target` or `link` on a network share is refused with
+/// `ErrorKind::Unsupported` before anything is created, and so is a link on
+/// a volume, such as FAT or exFAT, that cannot hold a junction.
 pub fn create_dir_link(target: &Path, link: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -965,6 +966,7 @@ fn create_junction(target: &Path, link: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
     use std::os::windows::fs::OpenOptionsExt as _;
     use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
@@ -1034,8 +1036,16 @@ fn create_junction(target: &Path, link: &Path) -> io::Result<()> {
     })();
     if let Err(error) = set {
         let _ = fs::remove_dir(link);
+        // A volume without reparse points refuses the control code itself.
+        let unsupported = [ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED]
+            .into_iter()
+            .any(|code| error.raw_os_error() == i32::try_from(code).ok());
         return Err(io::Error::new(
-            error.kind(),
+            if unsupported {
+                io::ErrorKind::Unsupported
+            } else {
+                error.kind()
+            },
             format!(
                 "cannot create a directory junction at {} to {}: {error}",
                 link.display(),

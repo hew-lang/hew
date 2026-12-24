@@ -274,6 +274,8 @@ schema` also says what each command writes, contacts and runs.
   dependency of that name uses.
 - `hew test` in a package leaves out the tests of packages nested in it that
   its workspace does not list.
+- `hew pkg install` refuses a package whose installed path lies inside a path
+  dependency's source, such as `a.b` beside a path dependency `a`.
 - A trait's methods are as visible as the trait. Another module can no longer
   call a private trait's methods, or another package a `package trait`'s
   (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).

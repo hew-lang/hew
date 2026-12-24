@@ -1468,10 +1468,12 @@ fn current_lock(
 /// With a `native_target`, registry packages with a `[native]` Rust crate
 /// also select their signed prebuilt for that target and pin it in
 /// `hew.lock`; publish passes `None` because it never links native code.
-/// Path dependencies are linked, not copied: a symbolic link on Unix and a
-/// directory junction on Windows, so a package's installed root and its
-/// source canonicalize to one directory. Returns each canonical installed
-/// root of a path dependency mapped to its resolved local source.
+/// Path dependencies are linked: a symbolic link on Unix and a directory
+/// junction on Windows, so a package's installed root and its source
+/// canonicalize to one directory. Windows copies one a junction cannot
+/// reach, on a network share or a volume without reparse points. Returns
+/// each canonical installed root of a path dependency, link or copy, mapped
+/// to its resolved local source.
 ///
 /// # Errors
 ///
@@ -4162,7 +4164,8 @@ fn replace_local_package_link(link: &Path, target: &Path) -> std::io::Result<()>
     let existing = std::fs::symlink_metadata(link);
     if let Ok(metadata) = &existing {
         if metadata.file_type().is_symlink()
-            && std::fs::canonicalize(link).ok() == std::fs::canonicalize(target).ok()
+            && std::fs::canonicalize(target)
+                .is_ok_and(|target| std::fs::canonicalize(link).is_ok_and(|link| link == target))
         {
             return Ok(());
         }
@@ -4454,6 +4457,32 @@ mod tests {
             );
         }
         assert_eq!(std::fs::read_dir(&packages).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_dependency_reached_through_a_share_is_copied() {
+        let src = local_package("0.3.0");
+        let canonical = std::fs::canonicalize(src.path()).unwrap();
+        let canonical = canonical.to_string_lossy();
+        let (drive, rest) = canonical
+            .strip_prefix(r"\\?\")
+            .and_then(|path| path.split_once(":\\"))
+            .unwrap();
+        // The same directory through the administrative share of its drive.
+        let shared = PathBuf::from(format!(r"\\localhost\{drive}$\{rest}"));
+        let project = tempfile::tempdir().unwrap();
+        let packages = project.path().join(".hew").join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        let link = packages.join("x");
+
+        let materialized = replace_local_package_materialization(&link, &shared).unwrap();
+        assert_eq!(materialized.verb(), "copied");
+        assert!(!std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_intact(&link, "0.3.0");
     }
 
     #[cfg(windows)]

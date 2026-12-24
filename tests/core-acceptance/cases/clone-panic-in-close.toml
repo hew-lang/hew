@@ -1,0 +1,24 @@
+[[case]]
+id = "clone-panic-in-close"
+intent = "A close that copies values runs normally while a refused copy is being given up."
+source = "cases/clone-panic-in-close.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+door first++ 2
+refused true
+-1
+door first++ 2
+refused true
+-1
+door first++ 2
+refused true
+-1
+door first++ 2
+refused true
+-1
+"""
+exit = 0

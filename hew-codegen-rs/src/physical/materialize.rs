@@ -141,6 +141,27 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             let status = self.detach_dyn_receiver(*receiver)?;
             self.enter_acquired(status, failure)?;
         }
+        if let [PhysicalOp::Clone { action, .. }
+        | PhysicalOp::AggregateProjectCopy { action, .. }
+        | PhysicalOp::VariantProjectCopy { action, .. }] = operations
+        {
+            if self.value_emitter().calls_clone(*action) {
+                let [input] = plan.inputs.as_slice() else {
+                    return Err(CodegenError::FailClosed(
+                        "a copy materializes exactly one input".into(),
+                    ));
+                };
+                let source = self.managed_input_slot(input)?;
+                self.copy_authored(&input.ty, source, plan.result, failure)?;
+                return self.emit_edge(normal);
+            }
+        }
+        if let [PhysicalOp::ArrayRepeat { dest, seed, glue }] = operations {
+            if self.array_repeat_calls_clone(*glue)? {
+                self.emit_checked_array_repeat(*dest, *seed, *glue, failure)?;
+                return self.emit_edge(normal);
+            }
+        }
         if let [operation @ PhysicalOp::Clone {
             dest,
             source,
@@ -148,24 +169,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         }] = operations
         {
             let ty = &self.storage(*dest)?.ty;
-            let emitter = self.value_emitter();
-            if emitter.calls_clone(*action) {
-                let block = self.ctx.append_basic_block(self.value, "clone.failed");
-                let value = emitter.clone_with_failure(
-                    self.load(*source, "clone.source")?,
-                    self.slot_layout(*source)?,
-                    *action,
-                    Some(value_emitter::CloneFailure {
-                        fault: self.active_fault,
-                        status: self.active_status,
-                        block,
-                    }),
-                )?;
-                self.store(*dest, value)?;
-                self.emit_edge(normal)?;
-                self.builder.position_at_end(block);
-                return self.emit_edge(failure);
-            }
             if matches!(
                 action,
                 CloneAction::StringRetain
@@ -401,9 +404,32 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.emit_edge(normal)
     }
 
+    /// Copy a value whose recipe runs an authored `clone` into `result`'s
+    /// storage. A refusal leaves through `failure` with the fault recorded and
+    /// `result` empty.
+    pub(super) fn copy_authored(
+        &self,
+        ty: &ResolvedTy,
+        source: PointerValue<'ctx>,
+        result: StorageId,
+        failure: &PhysicalEdge,
+    ) -> CodegenResult<()> {
+        let layout = self.slot_layout(result)?;
+        let values = self.value_emitter();
+        let output = values.entry_scratch(llvm_type(self.ctx, &layout.repr)?, "copy.output")?;
+        let status = values.copy_checked(self.invocation_state(), ty, source, output)?;
+        self.enter_acquired(status, failure)?;
+        let copy = values.load_value(output, layout, "copy.value")?;
+        self.store(result, copy)
+    }
+
     /// Continue on an accepted acquisition; a refusal leaves through `failure`
     /// with nothing published or consumed.
-    fn enter_acquired(&self, status: IntValue<'ctx>, failure: &PhysicalEdge) -> CodegenResult<()> {
+    pub(super) fn enter_acquired(
+        &self,
+        status: IntValue<'ctx>,
+        failure: &PhysicalEdge,
+    ) -> CodegenResult<()> {
         let accepted = self.ctx.append_basic_block(self.value, "budget.accepted");
         let refused = self.ctx.append_basic_block(self.value, "budget.refused");
         let success = self

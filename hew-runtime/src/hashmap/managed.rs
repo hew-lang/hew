@@ -3,10 +3,11 @@
 //! payload before executing it and adopts the result exactly once.
 
 use super::{
-    hew_hashmap_clone_layout, hew_hashmap_entries_layout, hew_hashmap_keys_layout,
-    hew_hashmap_new_with_layout, hew_hashmap_values_layout, HewLayoutHashMap, LAYOUT_INIT_CAP,
+    hew_hashmap_clone_layout, hew_hashmap_new_with_layout, try_entries, try_keys, try_values,
+    HewLayoutHashMap, LAYOUT_INIT_CAP,
 };
 use crate::owned_value_budget::{
+    copying::{abandon_value, copying},
     current_owner,
     materialize::{HewManagedInput, MaterializationPermit},
 };
@@ -64,6 +65,7 @@ fn copied(layout: *const HewValueLayout, slot: *const c_void) -> HewManagedInput
 }
 
 /// Reserve and adopt one source-visible result around its ordinary allocator.
+/// `build` fails with the status of an element that refused its copy.
 /// # Safety
 /// The supplied descriptors and slots are live; build returns their matching
 /// fresh result, and status is writable. Inputs remain borrowed throughout.
@@ -71,13 +73,13 @@ pub(crate) unsafe fn result<T>(
     layout: *const HewValueLayout,
     status: *mut i32,
     plan: impl FnOnce() -> Result<(u64, Vec<HewManagedInput>), i32>,
-    build: impl FnOnce() -> *mut T,
+    build: impl FnOnce() -> Result<*mut T, i32>,
 ) -> *mut T {
     cabi_guard!(status.is_null(), ptr::null_mut());
     // SAFETY: the generated caller retains all descriptors and outputs.
     unsafe {
         status.write(0);
-        let permit = if let Some(owner) = current_owner() {
+        let mut permit = if let Some(owner) = current_owner() {
             if layout.is_null() {
                 status.write(UNDESCRIBED);
                 return ptr::null_mut();
@@ -94,10 +96,18 @@ pub(crate) unsafe fn result<T>(
         } else {
             None
         };
-        let value = build();
+        let value = match copying(&mut permit, build) {
+            Ok(value) => value,
+            Err(error) => {
+                status.write(error);
+                return ptr::null_mut();
+            }
+        };
         if let Some(permit) = permit {
-            if permit.commit(&*layout, (&raw const value).cast()).is_err() {
-                std::process::abort();
+            if let Err(error) = permit.commit_copy(&*layout, (&raw const value).cast()) {
+                abandon_value((&raw const value).cast(), *layout);
+                status.write(error);
+                return ptr::null_mut();
             }
         }
         value
@@ -130,7 +140,7 @@ pub unsafe extern "C" fn hew_hashmap_new_with_layout_checked(
                     .ok_or(HEAP_EXCEEDED)?;
                 Ok((bytes, Vec::new()))
             },
-            || hew_hashmap_new_with_layout(key, value),
+            || Ok(hew_hashmap_new_with_layout(key, value)),
         )
     }
 }
@@ -217,7 +227,7 @@ pub unsafe extern "C" fn hew_hashmap_keys_layout_checked(
                     |map| projection_plan(map, &map.key_layout.value, true, false),
                 )
             },
-            || hew_hashmap_keys_layout(map),
+            || try_keys(map),
         )
     }
 }
@@ -242,7 +252,7 @@ pub unsafe extern "C" fn hew_hashmap_values_layout_checked(
                     |map| projection_plan(map, &map.val_layout, false, true),
                 )
             },
-            || hew_hashmap_values_layout(map),
+            || try_values(map),
         )
     }
 }
@@ -269,7 +279,7 @@ pub unsafe extern "C" fn hew_hashmap_entries_layout_checked(
                 };
                 projection_plan(map, pair, true, true)
             },
-            || hew_hashmap_entries_layout(map, pair, value_offset),
+            || try_entries(map, pair, value_offset),
         )
     }
 }

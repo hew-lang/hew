@@ -260,6 +260,68 @@ pub unsafe extern "C" fn hew_actor_coro_finish(
     unsafe { hew_actor_dispatch_set_fault(context, fault.map_or(ptr::null_mut(), Box::into_raw)) };
 }
 
+/// Count a task scope the running turn opens. A scope that one of the turn's
+/// tasks opens is that task's to close, and has no count.
+pub(crate) fn open_turn_scope() -> *const std::sync::atomic::AtomicUsize {
+    // SAFETY: an installed context and the actor it names are live.
+    let native = unsafe {
+        crate::execution_context::current_context()
+            .as_ref()
+            .filter(|context| context.task_scope.is_null())
+            .and_then(|context| context.actor.as_ref())
+            .and_then(|actor| actor.native.as_ref())
+    };
+    native.map_or(ptr::null(), |native| {
+        let open = &native.cleanup.turn_scopes;
+        open.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ptr::from_ref(open)
+    })
+}
+
+/// End the invocation of a turn that a trap unwound. The generated adapter,
+/// which otherwise ends it in [`hew_actor_coro_finish`], was unwound with the
+/// handler, and an actor with an open invocation never finishes stopping.
+///
+/// Tasks of an open scope borrow their inputs from the stack that is gone, so
+/// the program cannot go on while any may still run.
+///
+/// # Safety
+/// The caller owns the actor's activation, the turn's stack is gone, and the
+/// turn's execution context is still installed.
+pub(crate) unsafe fn retire_unwound_turn(actor: &crate::actor::HewActor) {
+    let state = actor
+        .checked_invocation
+        .swap(ptr::null_mut(), std::sync::atomic::Ordering::AcqRel)
+        .cast::<crate::coro_state::HewCoroState>();
+    if state.is_null() {
+        return;
+    }
+    let native = actor.native.as_ref();
+    if native.is_some_and(|native| {
+        native
+            .cleanup
+            .turn_scopes
+            .load(std::sync::atomic::Ordering::Relaxed)
+            != 0
+    }) {
+        crate::output::flush();
+        eprintln!("fatal: a runtime fault ended a handler whose tasks may still run");
+        std::process::abort();
+    }
+    // Ordinary code on this thread no longer belongs to the invocation.
+    crate::turn_poll::publish_invocation(ptr::null_mut());
+    // SAFETY: the activation owned this detached invocation. Its stream stays
+    // with the context until the activation publishes the crash.
+    unsafe {
+        if let Some(binding) = (*state).execution().actor_stream() {
+            (*crate::execution_context::current_context())
+                .deferred_actor_stream
+                .set(Arc::clone(&binding.core));
+        }
+        crate::coro_state::hew_coro_state_free(state);
+    }
+}
+
 /// Request cooperative cleanup while preserving the scheduler's strict turn.
 ///
 /// # Safety
@@ -923,6 +985,8 @@ pub(crate) unsafe fn finish_dispatch_failure(
         }
         DispatchFailure::Unwind(payload) => {
             crate::execution_context::reply_channel_swap_unwind();
+            // SAFETY: this activation caught the unwind under its own context.
+            unsafe { retire_unwound_turn(&*actor) };
             // SAFETY: the scheduler owns the legacy state-recovery boundary.
             let outcome =
                 unsafe { crate::cont::recover_dispatch_crash_cleanup_with_outcome(false) };
@@ -1157,6 +1221,97 @@ mod tests {
         }
         assert_eq!(crate::reply_channel::active_channel_count(), baseline);
         assert!(crate::execution_context::current_context().is_null());
+    }
+
+    unsafe extern "C-unwind" fn unwound_with_open_invocation(
+        ctx: *mut HewExecutionContext,
+        _state: *mut c_void,
+        _message: i32,
+        _data: *mut c_void,
+        _size: usize,
+        _borrow_mode: i32,
+    ) -> *mut c_void {
+        // SAFETY: the activation installed this live context and its actor.
+        unsafe {
+            let invocation = hew_actor_coro_state_new();
+            assert_eq!(
+                (*(*ctx).actor).checked_invocation.load(Ordering::Acquire),
+                invocation.cast()
+            );
+        }
+        panic!("a trap that no generated frame caught");
+    }
+
+    unsafe extern "C-unwind" fn unwound_with_open_scope(
+        ctx: *mut HewExecutionContext,
+        state: *mut c_void,
+        message: i32,
+        data: *mut c_void,
+        size: usize,
+        borrow_mode: i32,
+    ) -> *mut c_void {
+        // SAFETY: the activation installed this live context and its actor.
+        unsafe {
+            crate::task_scope::checked::hew_checked_scope_new(ptr::null_mut());
+            unwound_with_open_invocation(ctx, state, message, data, size, borrow_mode)
+        }
+    }
+
+    fn crash_one_turn(dispatch: crate::internal::types::HewDispatchFn) {
+        let _guard = crate::runtime_test_guard();
+        let _scheduler = crate::scheduler::NoWorkerSchedulerForTest::install();
+        let mut state = 3_i64;
+        let mut actor = crate::test_actor::stub_actor();
+        actor.native = Some(NativeActor::default());
+        actor.state = (&raw mut state).cast();
+        actor.state_size = std::mem::size_of::<i64>();
+        actor.dispatch = Some(dispatch);
+        // SAFETY: the actor and its mailbox outlive this one synchronous
+        // activation.
+        unsafe {
+            let mailbox = crate::mailbox::hew_mailbox_new();
+            assert!(!mailbox.is_null());
+            actor.mailbox = mailbox.cast();
+            assert_eq!(
+                crate::mailbox::hew_mailbox_send(mailbox, 1, ptr::null_mut(), 0),
+                0
+            );
+            crate::scheduler::activate_actor_for_test(&raw mut actor);
+            assert_eq!(
+                actor.actor_state.load(Ordering::Acquire),
+                crate::internal::types::HewActorState::Crashed as i32
+            );
+            assert!(actor.checked_invocation.load(Ordering::Acquire).is_null());
+            crate::mailbox::hew_mailbox_free(mailbox);
+        }
+        assert!(crate::execution_context::current_context().is_null());
+        assert!(crate::turn_poll::published_invocation().is_null());
+    }
+
+    /// Counterfactual: the invocation stayed attached to the crashed actor, so
+    /// waiting for the actor to finish stopping never completed.
+    #[test]
+    fn unwound_turn_leaves_no_open_invocation() {
+        crash_one_turn(unwound_with_open_invocation);
+    }
+
+    /// Counterfactual: the actor's state was torn down under tasks that still
+    /// ran, and they read their inputs from the freed stack.
+    #[test]
+    fn unwound_turn_with_an_open_task_scope_ends_the_program() {
+        let name = "actor_native::tests::unwound_turn_with_an_open_task_scope_ends_the_program";
+        if std::env::var("HEW_DEATH_TEST").is_ok_and(|value| value == name) {
+            crash_one_turn(unwound_with_open_scope);
+            return;
+        }
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture", "--test-threads=1"])
+            .env("HEW_DEATH_TEST", name)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "{stderr}");
+        assert!(stderr.contains("whose tasks may still run"), "{stderr}");
     }
 
     unsafe extern "C-unwind" fn cancelled_by_shutdown_before_reply(

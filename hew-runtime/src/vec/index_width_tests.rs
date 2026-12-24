@@ -24,7 +24,7 @@ fn invalid_abi_indices_preserve_elements_and_outputs() {
                 let mut output = -99i32;
                 let mut status = -99;
                 let found = match operation {
-                    0 => hew_vec_get_clone(vector, index, (&raw mut output).cast()),
+                    0 => try_get_clone(vector, index, (&raw mut output).cast()).unwrap(),
                     1 => hew_vec_borrow_owned(vector, index, (&raw mut output).cast()),
                     2 => !hew_vec_truncate_release(&raw mut vector, index).is_null(),
                     _ => hew_vec_get_clone_managed(
@@ -59,7 +59,7 @@ fn invalid_abi_indices_preserve_elements_and_outputs() {
         let mut vector = hew_vec_new();
         hew_vec_push_i32(&raw mut vector, 22);
         let mut output = -99i32;
-        assert!(hew_vec_get_clone(vector, 0, (&raw mut output).cast()));
+        assert!(try_get_clone(vector, 0, (&raw mut output).cast()).unwrap());
         assert_eq!(output, 22);
         hew_vec_free(vector);
     }

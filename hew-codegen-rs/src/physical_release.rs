@@ -989,7 +989,7 @@ fn body<'ctx>(
             let done = values
                 .ctx
                 .append_basic_block(values.value, "release.variant.done");
-            let cases = glue
+            let mut cases = glue
                 .variants
                 .iter()
                 .enumerate()
@@ -1002,11 +1002,17 @@ fn body<'ctx>(
                     )
                 })
                 .collect::<Vec<_>>();
+            // An unfilled node has no fields to release.
+            cases.extend(
+                values
+                    .unfilled_case(variant, tag, "release.variant.unfilled")
+                    .map(|(tag, _)| (tag, done)),
+            );
             values
                 .builder
                 .build_switch(tag, invalid, &cases)
                 .llvm_ctx("select consuming variant release")?;
-            for (index, (_, block)) in cases.iter().enumerate() {
+            for (index, (_, block)) in cases.iter().take(glue.variants.len()).enumerate() {
                 values.builder.position_at_end(*block);
                 {
                     let payload = values.variant_payload_ptr(node, variant)?;

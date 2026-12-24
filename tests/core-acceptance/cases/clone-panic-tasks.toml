@@ -1,0 +1,28 @@
+[[case]]
+id = "clone-panic-tasks"
+intent = "A Clone that panics after a wait, in a generator, in a forked task, over actor state or behind dyn fails like any other panic there."
+source = "cases/clone-panic-tasks.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+turn left
+wait: failed
+copy 1
+generator left
+consumer left
+generate: failed
+scope left
+fork: failed
+keep: 2
+snapshot: 5
+keep: 2
+snapshot: failed
+method left
+dyn: 1
+method left
+dyn: failed
+"""
+exit = 1

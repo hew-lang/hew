@@ -101,8 +101,8 @@
 - Interpolating a generic value, as in `f"{self}"` inside `impl<T: Display>`,
   no longer fails with an internal checker error.
 - An associated type means the same thing wherever it is written: as an impl's
-  own associated type, as a trait argument (`impl<W: Source> Keyed<W.Item> for
-Pass<W>`), in a bound, in a signature or in a default. A default or impl that
+  own associated type, as a trait argument (`impl<W: Source> Keyed<W.Item>
+for Pass<W>`), in a bound, in a signature or in a default. A default or impl that
   calls a method of an associated type can fill a `dyn` slot and run in a
   `#[nowait]` function when that method does not wait.
 - An associated type can be an enum payload, an actor field, a message, an

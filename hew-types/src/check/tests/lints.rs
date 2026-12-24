@@ -3910,7 +3910,7 @@ fn primitive_trait_dispatch_dotted_ufcs_records_method_rewrite() {
             _ => None,
         })
         .collect();
-    assert_eq!(called, ["main.i64::<impl Renderable for i64>::fmt"]);
+    assert_eq!(called, ["i64::<impl Renderable for i64>::fmt"]);
 }
 
 #[test]

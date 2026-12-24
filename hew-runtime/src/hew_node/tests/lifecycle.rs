@@ -1085,6 +1085,286 @@ fn node_stop_is_bounded_by_a_peer_frozen_during_a_dial() {
     }
 }
 
+/// Stop frees the transport and manager only after a dial in flight on a
+/// caller's thread has returned.
+#[test]
+fn node_stop_waits_for_a_dial_in_flight_before_freeing_the_node_transport() {
+    use crate::hew_node::inbound::{
+        NODE_CONNECT_AFTER_DIAL_HOOK, NODE_STOP_BEFORE_CONNMGR_FREE_HOOK, NODE_STOP_DIAL_DRAIN_HOOK,
+    };
+    let _guard = crate::runtime_test_guard();
+    let dir = tempfile::tempdir().expect("dial-in-flight keydir");
+    let path = dir.path().join("node.key");
+    let identity =
+        crate::node_signer::NodeSigner::load_or_create(&path).expect("mint node identity");
+    let peer = crate::node_signer::NodeSigner::ephemeral()
+        .unwrap()
+        .public();
+    let (node, _) = start_tcp_node_pinning(134, identity, &path, &[(135, peer)]);
+    // Declared after the node so a failed assertion releases a parked stop
+    // before the node's own drop stops it again.
+    let _hooks = HookReset(&[
+        &NODE_CONNECT_AFTER_DIAL_HOOK,
+        &NODE_STOP_BEFORE_CONNMGR_FREE_HOOK,
+        &NODE_STOP_DIAL_DRAIN_HOOK,
+    ]);
+    // The kernel completes the dial's connect from the backlog; nothing answers.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind silent peer");
+    let port = listener.local_addr().expect("silent peer address").port();
+
+    NODE_CONNECT_AFTER_DIAL_HOOK.arm(true);
+    NODE_STOP_DIAL_DRAIN_HOOK.arm(false);
+    // A stop that skips the drain parks here instead of freeing.
+    NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.arm(true);
+    let node_addr = node.as_ptr() as usize;
+    let dialler = thread::spawn(move || {
+        let target = CString::new(format!("127.0.0.1:{port}")).expect("dial target");
+        // SAFETY: the node stays allocated until this thread is joined.
+        unsafe { hew_node_connect(node_addr as *mut HewNode, target.as_ptr()) }
+    });
+    assert!(
+        NODE_CONNECT_AFTER_DIAL_HOOK.wait_for_enter(Duration::from_secs(10)),
+        "the dial never reached admission"
+    );
+
+    let stopper = thread::spawn(move || {
+        // SAFETY: the node stays allocated until this thread is joined.
+        unsafe { hew_node_stop(node_addr as *mut HewNode) }
+    });
+    assert!(
+        NODE_STOP_DIAL_DRAIN_HOOK.wait_for_enter(Duration::from_secs(10)),
+        "hew_node_stop never waited for the dial in flight"
+    );
+    assert!(
+        !NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_for_enter(Duration::ZERO),
+        "hew_node_stop reached the manager free while a dial still used it"
+    );
+
+    NODE_CONNECT_AFTER_DIAL_HOOK.release();
+    assert_ne!(
+        dialler.join().expect("dial thread"),
+        0,
+        "a dial overtaken by stop fails"
+    );
+    assert!(
+        NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.wait_for_enter(Duration::from_secs(10)),
+        "stop frees the manager once the dial returns"
+    );
+    NODE_STOP_BEFORE_CONNMGR_FREE_HOOK.release();
+    assert_eq!(stopper.join().expect("stop thread"), 0);
+    drop(listener);
+    drop(node);
+}
+
+/// Releases and resets test hooks however the test ends.
+struct HookReset<'a>(&'a [&'static std::sync::LazyLock<crate::hew_node::inbound::TestGate>]);
+
+impl Drop for HookReset<'_> {
+    fn drop(&mut self) {
+        for hook in self.0 {
+            hook.release();
+            hook.reset();
+        }
+    }
+}
+
+/// A dial is refused before start and after stop, and admitted again once
+/// the node restarts.
+#[test]
+fn a_dial_reaches_the_transport_only_while_the_node_runs() {
+    let _guard = crate::runtime_test_guard();
+    let bind_addr = CString::new("127.0.0.1:0").unwrap();
+    // SAFETY: the C string is valid for the call.
+    let node = unsafe { TestNode::new(145, &bind_addr) };
+    // Nothing listens on a port this test just released.
+    let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("reserve a port");
+    let target = CString::new(format!(
+        "127.0.0.1:{}",
+        closed.local_addr().expect("reserved address").port()
+    ))
+    .unwrap();
+    drop(closed);
+    let not_running = hew_cabi::node::NodeFailure::NotRunning as c_int;
+    // SAFETY: the node and target are live for every call.
+    unsafe {
+        assert_eq!(
+            hew_node_connect(node.as_ptr(), target.as_ptr()),
+            not_running
+        );
+        assert_eq!(hew_node_start(node.as_ptr()), 0);
+        assert_eq!(hew_node_stop(node.as_ptr()), 0);
+        assert_eq!(
+            hew_node_connect(node.as_ptr(), target.as_ptr()),
+            not_running
+        );
+        assert_eq!(hew_node_start(node.as_ptr()), 0);
+        let rc = hew_node_connect(node.as_ptr(), target.as_ptr());
+        assert!(
+            rc != 0 && rc != not_running,
+            "a restarted node dials again: {rc}"
+        );
+        assert_eq!(hew_node_stop(node.as_ptr()), 0);
+    }
+}
+
+/// Stop wakes a dial whose connect is still unanswered instead of waiting
+/// out its attempt budget, and the dial reports why it failed.
+fn stop_cancels_an_unanswered_dial(node: &TestNode, target: &str) {
+    use crate::hew_node::inbound::NODE_CONNECT_ENTERED_HOOK;
+    let _hooks = HookReset(&[&NODE_CONNECT_ENTERED_HOOK]);
+    NODE_CONNECT_ENTERED_HOOK.arm(false);
+    let node_addr = node.as_ptr() as usize;
+    let target = CString::new(target).unwrap();
+    let dialler = thread::spawn(move || {
+        // SAFETY: the node stays allocated until this thread is joined.
+        let rc = unsafe { hew_node_connect(node_addr as *mut HewNode, target.as_ptr()) };
+        // SAFETY: `hew_last_error` returns null or a live C string.
+        let error = unsafe { crate::hew_last_error().as_ref() }.map(|error| {
+            // SAFETY: a non-null last error is a live C string.
+            unsafe { CStr::from_ptr(error) }
+                .to_string_lossy()
+                .into_owned()
+        });
+        (rc, error)
+    });
+    assert!(
+        NODE_CONNECT_ENTERED_HOOK.wait_for_enter(Duration::from_secs(10)),
+        "the dial never entered the node"
+    );
+    // SAFETY: the node is live and stays allocated until the dial is joined.
+    assert_eq!(unsafe { hew_node_stop(node.as_ptr()) }, 0);
+    let (rc, error) = dialler.join().expect("dial thread");
+    assert_ne!(rc, 0, "a cancelled dial fails");
+    // A dial left to its attempt deadline reports the deadline instead.
+    let error = error.unwrap_or_default();
+    assert!(error.contains("node stopping"), "dial error: {error}");
+}
+
+#[test]
+fn node_stop_cancels_an_unanswered_tcp_dial() {
+    struct Unstall;
+    impl Drop for Unstall {
+        fn drop(&mut self) {
+            crate::transport::STALLED_CONNECT_PORT.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let _guard = crate::runtime_test_guard();
+    let bind_addr = CString::new("127.0.0.1:0").unwrap();
+    // SAFETY: the C string is valid for the call.
+    let node = unsafe { TestNode::new(146, &bind_addr) };
+    // SAFETY: the node is live.
+    assert_eq!(unsafe { hew_node_start(node.as_ptr()) }, 0);
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind peer");
+    let port = listener.local_addr().expect("peer address").port();
+    let _unstall = Unstall;
+    crate::transport::STALLED_CONNECT_PORT.store(port, std::sync::atomic::Ordering::Relaxed);
+    stop_cancels_an_unanswered_dial(&node, &format!("127.0.0.1:{port}"));
+    drop(listener);
+}
+
+#[cfg(feature = "quic")]
+#[test]
+fn node_stop_cancels_an_unanswered_quic_dial() {
+    let _guard = crate::runtime_test_guard();
+    let (node, _, peer, _) = start_authorized_quic_mesh_pair(150, 151);
+    // A bound UDP socket that never answers holds the handshake open.
+    let silent = std::net::UdpSocket::bind(("127.0.0.1", 0)).expect("bind silent peer");
+    let port = silent.local_addr().expect("silent peer address").port();
+    stop_cancels_an_unanswered_dial(&node, &format!("127.0.0.1:{port}"));
+    drop(silent);
+    drop(peer);
+}
+
+/// Stop drains every dial parked at admission, including under two
+/// concurrent stops, and the restarted node's dials reach its new transport
+/// again: a cancellation left over from the last stop would fail them before
+/// they park.
+fn stop_and_restart_with_parked_dials(node: &TestNode, targets: &[String]) {
+    use crate::hew_node::inbound::{NODE_CONNECT_AFTER_DIAL_HOOK, NODE_STOP_DIAL_DRAIN_HOOK};
+    let _hooks = HookReset(&[&NODE_CONNECT_AFTER_DIAL_HOOK, &NODE_STOP_DIAL_DRAIN_HOOK]);
+    let node_addr = node.as_ptr() as usize;
+    for stoppers in [1, 2, 1, 2] {
+        NODE_CONNECT_AFTER_DIAL_HOOK.arm(true);
+        NODE_STOP_DIAL_DRAIN_HOOK.arm(false);
+        let diallers: Vec<_> = targets
+            .iter()
+            .map(|target| {
+                let target = CString::new(target.as_str()).unwrap();
+                thread::spawn(move || {
+                    // SAFETY: the node stays allocated until this thread is joined.
+                    unsafe { hew_node_connect(node_addr as *mut HewNode, target.as_ptr()) }
+                })
+            })
+            .collect();
+        NODE_CONNECT_AFTER_DIAL_HOOK.wait_for_entries(diallers.len());
+        let barrier = Arc::new(std::sync::Barrier::new(stoppers));
+        let stops: Vec<_> = (0..stoppers)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    barrier.wait();
+                    // SAFETY: the node stays allocated until this thread is joined.
+                    unsafe { hew_node_stop(node_addr as *mut HewNode) }
+                })
+            })
+            .collect();
+        NODE_STOP_DIAL_DRAIN_HOOK.wait_until_entered();
+        assert!(
+            diallers.iter().all(|dialler| !dialler.is_finished()),
+            "every dial is still parked when stop starts draining"
+        );
+        NODE_CONNECT_AFTER_DIAL_HOOK.release();
+        for dialler in diallers {
+            assert_ne!(
+                dialler.join().expect("dial thread"),
+                0,
+                "stop fails a parked dial"
+            );
+        }
+        for stop in stops {
+            assert_eq!(stop.join().expect("stop thread"), 0);
+        }
+        NODE_CONNECT_AFTER_DIAL_HOOK.reset();
+        NODE_STOP_DIAL_DRAIN_HOOK.reset();
+        let started = {
+            // SAFETY: the node is stopped and stays allocated.
+            unsafe { hew_node_start(node.as_ptr()) }
+        };
+        assert_eq!(
+            started,
+            0,
+            "restart: {:?}",
+            crate::stream_error::take_last_error()
+        );
+    }
+    // SAFETY: the node is running and stays allocated.
+    assert_eq!(unsafe { hew_node_stop(node.as_ptr()) }, 0);
+}
+
+#[test]
+fn node_stop_drains_parked_tcp_dials_across_restarts() {
+    let _guard = crate::runtime_test_guard();
+    let (node, _, peer, peer_port) = start_authorized_tcp_pair(152, 153);
+    // The kernel completes a connect to this listener from its backlog.
+    let silent = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind silent peer");
+    let silent_port = silent.local_addr().expect("silent peer address").port();
+    let live = format!("127.0.0.1:{peer_port}");
+    let targets = [live.clone(), live, format!("127.0.0.1:{silent_port}")];
+    stop_and_restart_with_parked_dials(&node, &targets);
+    drop(silent);
+    drop(peer);
+}
+
+#[cfg(feature = "quic")]
+#[test]
+fn node_stop_drains_parked_quic_dials_across_restarts() {
+    let _guard = crate::runtime_test_guard();
+    let (node, _, peer, peer_port) = start_authorized_quic_mesh_pair(154, 155);
+    let live = format!("127.0.0.1:{peer_port}");
+    stop_and_restart_with_parked_dials(&node, &[live.clone(), live]);
+    drop(peer);
+}
+
 /// Forward each dial attempt until its handshake fails or the test freezes
 /// the published pair. A frozen pair stays open until the sender is dropped.
 fn freezable_proxy(
@@ -1191,4 +1471,161 @@ fn node_stop_is_bounded_by_a_published_peer_that_froze() {
     // SAFETY: node_b is valid.
     unsafe { assert_eq!(hew_node_stop(node_b.as_ptr()), 0) };
     crate::registry::hew_registry_clear();
+}
+
+/// A TCP node enrolled with `authority`, which admits any member it enrolled.
+fn start_enrolled_tcp_node(
+    node_id: u16,
+    authority: &std::path::Path,
+    dir: &std::path::Path,
+) -> (TestNode, u16) {
+    use crate::cluster_admission::{issue, write_bundle, Admission};
+    let key = dir.join(format!("node-{node_id}.key"));
+    let bundle = dir.join(format!("node-{node_id}.enrolment"));
+    let signer = crate::node_signer::NodeSigner::load_or_create(&key).expect("mint node identity");
+    write_bundle(
+        &bundle,
+        &issue(authority, &signer.public()).expect("enrol node"),
+    )
+    .expect("write enrolment");
+    let mut config = signed_node_config(node_id, signer, &key);
+    config.transport = Some(PeerTransport::Tcp);
+    config.admission = Some(Arc::new(Admission::load(&bundle).expect("load enrolment")));
+    let snapshot = config
+        .snapshot_for_start()
+        .expect("acquire enrolled session");
+    let bind_addr = CString::new("127.0.0.1:0").unwrap();
+    // SAFETY: the C string is valid for the call.
+    let node = unsafe { TestNode::new(node_id, &bind_addr) };
+    // SAFETY: the node is fresh and stopped; install before start.
+    unsafe {
+        assert_eq!(hew_node_set_auth_snapshot(node.as_ptr(), snapshot), 0);
+        assert_eq!(
+            hew_node_start(node.as_ptr()),
+            0,
+            "start enrolled node {node_id}: {:?}",
+            crate::stream_error::take_last_error()
+        );
+    }
+    // SAFETY: the node started on TCP.
+    let port =
+        unsafe { crate::transport::hew_transport_tcp_bound_port((*node.as_ptr()).transport) }
+            .expect("enrolled node listens");
+    (node, port)
+}
+
+/// Park a relay open at `at`, stop its node until `stop_at`, then release
+/// the open and return how it ended. The stop finishes after.
+fn relay_open_released_during_stop(
+    at: crate::connection::RelayOpenPoint,
+    stop_at: &'static std::sync::LazyLock<crate::hew_node::inbound::TestGate>,
+    block_stop: bool,
+) -> crate::connection::RelayOpenEnd {
+    use crate::connection::{RelayOpenProbe as OpenProbe, RELAY_OPEN_PROBE as OPEN_PROBE};
+    struct Reset(&'static std::sync::LazyLock<crate::hew_node::inbound::TestGate>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OPEN_PROBE.lock_or_recover().take();
+            self.0.release();
+            self.0.reset();
+        }
+    }
+    let dir = tempfile::tempdir().expect("relay keydir");
+    let authority = dir.path().join("authority.key");
+    crate::cluster_admission::authority_identity(&authority).expect("mint authority");
+    let (seed, seed_port) = start_enrolled_tcp_node(160, &authority, dir.path());
+    let (a, _) = start_enrolled_tcp_node(161, &authority, dir.path());
+    let (c, _) = start_enrolled_tcp_node(162, &authority, dir.path());
+    // Declared after the nodes so a failed assertion frees a parked stop
+    // before their own drops stop them again.
+    let _reset = Reset(stop_at);
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let (ended_tx, ended) = std::sync::mpsc::channel();
+    *OPEN_PROBE.lock_or_recover() = Some(OpenProbe::new(at, entered_tx, release_rx, ended_tx));
+    // Both members know only the seed, which tells each about the other.
+    let seed_uri = CString::new(format!("127.0.0.1:{seed_port}")).unwrap();
+    for member in [&a, &c] {
+        // SAFETY: the member is running.
+        let rc = unsafe { hew_node_connect(member.as_ptr(), seed_uri.as_ptr()) };
+        assert_eq!(rc, 0);
+    }
+    let opener = entered
+        .recv_timeout(Duration::from_secs(30))
+        .expect("a member opens a relayed session to the other");
+    let opener = [&a, &c]
+        .into_iter()
+        // SAFETY: both members are running, so their managers are live.
+        .find(|member| unsafe { (*member.as_ptr()).conn_mgr } as usize == opener)
+        .expect("the opener is a member");
+
+    stop_at.arm(block_stop);
+    let opener_addr = opener.as_ptr() as usize;
+    let (stop_done_tx, stop_done) = std::sync::mpsc::channel();
+    let stopper = thread::spawn(move || {
+        // SAFETY: the node stays allocated until this thread is joined.
+        let rc = unsafe { hew_node_stop(opener_addr as *mut HewNode) };
+        let _ = stop_done_tx.send(());
+        rc
+    });
+    assert!(
+        stop_at.wait_for_enter(Duration::from_secs(10)),
+        "stop never reached the point the open waits for"
+    );
+    if !block_stop {
+        // Stop cannot finish while the open it must wait for is parked.
+        assert!(
+            stop_done.recv_timeout(Duration::from_secs(1)).is_err(),
+            "stop returned while its relay open was still running"
+        );
+    }
+    release.send(()).expect("release the open");
+    let ended = ended.recv().expect("the open finishes");
+    stop_at.release();
+    assert_eq!(stopper.join().expect("stop thread"), 0);
+    drop(c);
+    drop(a);
+    drop(seed);
+    ended
+}
+
+/// A stopping node's relay open is refused without reaching the relay.
+fn assert_refused_quietly(ended: crate::connection::RelayOpenEnd) {
+    assert!(ended.refused, "the open was not refused: {ended:?}");
+    assert!(!ended.sent, "the open reached the relay: {ended:?}");
+}
+
+/// An open that starts once stop refuses new work is refused before it
+/// reaches the relay, though its carrier still works.
+#[test]
+fn a_relay_open_that_starts_as_its_node_stops_is_refused() {
+    let _guard = crate::runtime_test_guard();
+    assert_refused_quietly(relay_open_released_during_stop(
+        crate::connection::RelayOpenPoint::Start,
+        &crate::hew_node::inbound::NODE_STOP_BEFORE_CANCEL_HOOK,
+        true,
+    ));
+}
+
+/// An open already past that refusal when stop begins cannot reach the relay
+/// once stop has cancelled I/O, and is refused.
+#[test]
+fn node_stop_cancels_a_relay_open_under_way() {
+    let _guard = crate::runtime_test_guard();
+    assert_refused_quietly(relay_open_released_during_stop(
+        crate::connection::RelayOpenPoint::Running,
+        &crate::hew_node::inbound::NODE_STOP_AFTER_CANCEL_HOOK,
+        true,
+    ));
+}
+
+/// The manager's free waits for a relay open still running on its worker.
+#[test]
+fn node_stop_joins_a_relay_open_before_freeing_its_manager() {
+    let _guard = crate::runtime_test_guard();
+    assert_refused_quietly(relay_open_released_during_stop(
+        crate::connection::RelayOpenPoint::Start,
+        &crate::hew_node::CONNMGR_FREE_JOIN_HOOK,
+        false,
+    ));
 }

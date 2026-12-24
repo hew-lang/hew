@@ -4,7 +4,7 @@
 //! name/actor registry wiring.
 
 use crate::lifetime::{PoisonSafe, PoisonSafeRw};
-use crate::util::MutexExt;
+use crate::util::{CondvarExt, MutexExt};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::ptr;
@@ -25,6 +25,8 @@ pub(crate) mod admission;
 mod api;
 mod dist_probes;
 mod inbound;
+#[cfg(test)]
+pub(crate) use inbound::CONNMGR_FREE_JOIN_HOOK;
 mod inbound_call;
 pub(crate) mod listeners;
 pub(crate) mod lookup;
@@ -1369,8 +1371,72 @@ pub struct HewNode {
     bind_addr_owned: *mut c_char,
     accept_stop: Arc<AtomicBool>,
     accept_thread: Mutex<Option<JoinHandle<()>>>,
+    /// Dials running on their callers' threads, which stop does not join.
+    dials: DialGate,
     /// Frozen before start and shared with this node's connection manager.
     pub(crate) auth: PeerAuthSnapshot,
+}
+
+/// Admission for [`hew_node_connect`] calls in flight on a running node.
+///
+/// A dial runs on its caller's thread and uses the node's transport and
+/// connection manager until it returns. Stop closes the gate, cancels blocking
+/// I/O so a dial stalled on a peer fails promptly, and waits here before it
+/// frees either.
+#[derive(Default)]
+struct DialGate {
+    state: Mutex<DialGateState>,
+    idle: Condvar,
+}
+
+#[derive(Default)]
+struct DialGateState {
+    open: bool,
+    active: usize,
+}
+
+impl DialGate {
+    fn open(&self) {
+        self.state.lock_or_recover().open = true;
+    }
+
+    fn enter(&self) -> Option<DialGuard<'_>> {
+        let mut state = self.state.lock_or_recover();
+        if !state.open {
+            return None;
+        }
+        state.active += 1;
+        Some(DialGuard(self))
+    }
+
+    fn close(&self) {
+        self.state.lock_or_recover().open = false;
+    }
+
+    fn wait_for_idle(&self) {
+        let mut state = self.state.lock_or_recover();
+        #[cfg(test)]
+        if state.active > 0 {
+            drop(state);
+            self::inbound::NODE_STOP_DIAL_DRAIN_HOOK.hit();
+            state = self.state.lock_or_recover();
+        }
+        while state.active > 0 {
+            state = self.idle.wait_or_recover(state);
+        }
+    }
+}
+
+struct DialGuard<'a>(&'a DialGate);
+
+impl Drop for DialGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock_or_recover();
+        state.active -= 1;
+        if state.active == 0 {
+            self.0.idle.notify_all();
+        }
+    }
 }
 
 impl std::fmt::Debug for HewNode {
@@ -1781,6 +1847,7 @@ pub unsafe extern "C" fn hew_node_new(route_slot: u16, bind_addr: *const c_char)
         bind_addr_owned: bind_copy,
         accept_stop: Arc::new(AtomicBool::new(false)),
         accept_thread: Mutex::new(None),
+        dials: DialGate::default(),
         auth: PeerAuthSnapshot::unconfigured(),
     });
     let raw = Box::into_raw(node);
@@ -2084,6 +2151,7 @@ unsafe fn start_node(node: *mut HewNode, plan: Option<(&[(PeerTransport, CString
         }
     }
 
+    node.dials.open();
     node.state.store(NODE_STATE_RUNNING, Ordering::Release);
     // Atomically check-and-set CURRENT_NODE under write lock to avoid
     // the TOCTOU race where two threads both read 0 and both try to set.
@@ -2213,10 +2281,17 @@ pub unsafe extern "C" fn hew_node_stop(node: *mut HewNode) -> c_int {
                 });
             }
             // Admission is closed: wake every thread still blocked on a peer (the
-            // accept thread mid-handshake, a seed dial, a probe send) so the joins
-            // below wait only on local work.
+            // accept thread mid-handshake, a seed dial, a caller's dial, a probe
+            // send) so the waits below wait only on local work.
+            #[cfg(test)]
+            inbound::NODE_STOP_BEFORE_CANCEL_HOOK.hit();
+            node.dials.close();
             // SAFETY: the node still owns its manager; it is freed below.
             unsafe { connection::hew_connmgr_cancel_io(node.conn_mgr) };
+            #[cfg(test)]
+            inbound::NODE_STOP_AFTER_CANCEL_HOOK.hit();
+            // A caller's dial uses the transport and manager until it returns.
+            node.dials.wait_for_idle();
             if let Some(leave) = leave {
                 crate::util::report_join_panic("hew node leave announcement", leave.join());
             }

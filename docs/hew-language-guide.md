@@ -127,7 +127,10 @@ A file read by `include_str!` or `embed!` and the inputs of a source generator
 count as part of the program, so saving one of them applies it.
 
 New functions, actors and handlers can be added at any time. If the program
-crashes or ends, the next save runs it again.
+crashes or ends, the next save runs it again. An actor that crashed without a
+supervisor stays gone while the program runs, so `hew live` names it with the
+next edit it applies and offers a restart. A supervised actor comes back by
+itself, running the new code.
 
 `hew live` works on Linux with glibc, FreeBSD and macOS. Elsewhere,
 `hew run --watch` restarts the program on every save.

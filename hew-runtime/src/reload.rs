@@ -3,18 +3,45 @@
 //! `hew live` starts a program with a Unix socket named in its environment and
 //! sends the path of one patch image per line. The image is loaded, checked
 //! against the images before it, and only then takes over their slots, so a
-//! refused patch changes nothing. The reply is `ok` and the number of live
-//! actors whose code changed, or `error` and the reason.
+//! refused patch changes nothing. The reply is `ok`, the number of live actors
+//! whose code changed and the actor types of which none is left after a crash,
+//! or `error` and the reason.
 //!
 //! An image is never unloaded: a turn that began in it finishes in it, and
 //! closures and destructors it handed out stay valid.
 
+use std::collections::BTreeSet;
 use std::ffi::{c_void, CStr, CString};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
+use crate::internal::types::{HewActorState, HewDispatchFn};
+use crate::lifetime::PoisonSafe;
 use hew_cabi::reload::{HewReloadImage, RELOAD_CONTROL_ENV, SYMBOL_RELOAD_IMAGE};
+
+/// The dispatch functions of actors that crashed with no supervisor to replace
+/// them, in a program that takes patches.
+static CRASHED: PoisonSafe<Option<BTreeSet<usize>>> = PoisonSafe::new(None);
+
+/// What a loaded patch reached.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Reached {
+    /// Live actors whose code changed.
+    actors: usize,
+    /// Actor types of which every actor is gone and one had crashed.
+    crashed: BTreeSet<String>,
+}
+
+pub(crate) fn note_unsupervised_crash(dispatch: Option<HewDispatchFn>) {
+    if let Some(dispatch) = dispatch {
+        CRASHED.access(|crashed| {
+            if let Some(crashed) = crashed {
+                crashed.insert(dispatch as usize);
+            }
+        });
+    }
+}
 
 /// The images loaded so far, in generation order.
 struct Images(Vec<&'static HewReloadImage>);
@@ -54,6 +81,7 @@ pub unsafe extern "C" fn hew_reload_start(image: *const HewReloadImage) {
             return;
         }
     };
+    CRASHED.access(|crashed| *crashed = Some(BTreeSet::new()));
     let images = Images(vec![image]);
     let started = std::thread::Builder::new()
         .name("hew-reload".into())
@@ -71,7 +99,10 @@ fn serve(control: UnixStream, mut images: Images) {
     for line in BufReader::new(control).lines() {
         let Ok(path) = line else { return };
         let reply = match images.load(&path) {
-            Ok(actors) => format!("ok {actors}\n"),
+            Ok(Reached { actors, crashed }) => {
+                let crashed = crashed.into_iter().collect::<Vec<_>>().join("\t");
+                format!("ok {actors} {crashed}\n")
+            }
             Err(error) => format!("error {}\n", error.replace('\n', " ")),
         };
         if replies.write_all(reply.as_bytes()).is_err() {
@@ -82,7 +113,7 @@ fn serve(control: UnixStream, mut images: Images) {
 
 impl Images {
     /// Load the image at `path` and give it the slots it names.
-    fn load(&mut self, path: &str) -> Result<usize, String> {
+    fn load(&mut self, path: &str) -> Result<Reached, String> {
         let path = CString::new(path).map_err(|error| error.to_string())?;
         // SAFETY: `path` is a C string. The image's initializers register
         // descriptors with this runtime and run no program code.
@@ -102,7 +133,7 @@ impl Images {
         self.adopt(image)
     }
 
-    fn adopt(&mut self, image: &'static HewReloadImage) -> Result<usize, String> {
+    fn adopt(&mut self, image: &'static HewReloadImage) -> Result<Reached, String> {
         if image.generation as usize != self.0.len() {
             return Err(format!(
                 "change {} does not follow change {}",
@@ -148,14 +179,27 @@ impl Images {
             unsafe { (**slot).store(redirect.body.cast_mut(), Ordering::Release) };
         }
         self.0.push(image);
-        let mut actors = 0;
+        let mut live = Vec::new();
         crate::lifetime::live_actors::for_each_live(|actor| {
-            let dispatch = actor
-                .dispatch
-                .map_or(std::ptr::null(), |dispatch| dispatch as *const c_void);
-            actors += usize::from(slots.iter().any(|(_, entry)| *entry == dispatch));
+            let state = actor.actor_state.load(Ordering::Acquire);
+            // An ended actor stays tracked until its last handle goes.
+            if state != HewActorState::Crashed as i32 && state != HewActorState::Stopped as i32 {
+                live.extend(actor.dispatch.map(|dispatch| dispatch as usize));
+            }
         });
-        Ok(actors)
+        let entries: BTreeSet<_> = slots.iter().map(|(_, entry)| entry.addr()).collect();
+        let actors = live.iter().filter(|actor| entries.contains(actor)).count();
+        // Each image has its own dispatch function for one actor type.
+        let mut crashed: BTreeSet<_> = CRASHED
+            .access(|crashed| crashed.clone())
+            .into_iter()
+            .flatten()
+            .map(crate::actor_names::type_name)
+            .collect();
+        for actor in live {
+            crashed.remove(&crate::actor_names::type_name(actor));
+        }
+        Ok(Reached { actors, crashed })
     }
 }
 

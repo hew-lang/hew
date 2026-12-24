@@ -309,6 +309,14 @@ impl Compiler {
     }
 }
 
+/// What a loaded change found in the program.
+struct Reached {
+    /// How many live actors run new code.
+    actors: usize,
+    /// Actor types that a crash left without an actor.
+    crashed: Vec<String>,
+}
+
 /// The child process and the versions loaded into it.
 struct Running {
     child: LiveChild,
@@ -318,8 +326,8 @@ struct Running {
 }
 
 impl Running {
-    /// Load the patch at `path`. Returns how many live actors it reached.
-    fn load(&mut self, path: &Path) -> Result<usize, String> {
+    /// Load the patch at `path`.
+    fn load(&mut self, path: &Path) -> Result<Reached, String> {
         let mut control = self
             .control
             .take()
@@ -340,9 +348,17 @@ impl Running {
             });
         }
         match reply.trim_end().split_once(' ') {
-            Some(("ok", actors)) => {
+            Some(("ok", reached)) => {
                 self.control = Some(control);
-                actors.parse().map_err(|_| reply.clone())
+                let (actors, crashed) = reached.split_once(' ').unwrap_or((reached, ""));
+                Ok(Reached {
+                    actors: actors.parse().map_err(|_| reply.clone())?,
+                    crashed: crashed
+                        .split('\t')
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                })
             }
             Some((_, reason)) => {
                 self.control = Some(control);
@@ -804,10 +820,23 @@ impl<'a> Session<'a> {
             Err(_) => Err("the change could not be built".to_owned()),
         };
         match loaded {
-            Ok(actors) => {
+            Ok(reached) => {
                 running.history.push(lowered.version);
                 self.behind = false;
-                say(&report(replacement, actors, started));
+                say(&report(replacement, reached.actors, started));
+                if !reached.crashed.is_empty() {
+                    let crashed = join_with(&reached.crashed, "or");
+                    if self.args.restart {
+                        say(&format!(
+                            "restarting, because no {crashed} is running after a crash."
+                        ));
+                        return self.start();
+                    }
+                    say(&format!(
+                        "no {crashed} is running, because it crashed earlier. \
+                         Type r and Enter to restart with fresh state."
+                    ));
+                }
             }
             Err(error) if self.args.restart => {
                 say(&format!("restarting, because {error}."));
@@ -988,11 +1017,15 @@ fn seconds(started: Instant) -> String {
 }
 
 fn join(items: &[String]) -> String {
+    join_with(items, "and")
+}
+
+fn join_with(items: &[String], word: &str) -> String {
     match items {
         [] => String::new(),
         [only] => only.clone(),
-        [first, second] => format!("{first} and {second}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+        [first, second] => format!("{first} {word} {second}"),
+        [rest @ .., last] => format!("{}, {word} {last}", rest.join(", ")),
     }
 }
 

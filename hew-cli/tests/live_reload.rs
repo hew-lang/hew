@@ -318,6 +318,19 @@ fn main() {
 }
 
 #[test]
+fn an_actor_that_crashed_is_named_until_a_restart() {
+    let mut live = Live::start(&[("app.hew", COUNTER)], &[]);
+    live.wait("first ");
+    live.edit("app.hew", "count = count + 1;", "panic(\"broken\");");
+    live.wait("broken");
+    live.edit("app.hew", "panic(\"broken\");", "count = count + 100;");
+    live.wait("hew live: applied Counter.next in");
+    live.wait("hew live: no Counter is running, because it crashed earlier");
+    live.enter("r");
+    live.wait("first 100");
+}
+
+#[test]
 fn an_edit_to_an_imported_module_applies() {
     let app = r"import render;
 

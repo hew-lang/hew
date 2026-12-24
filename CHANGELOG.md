@@ -51,6 +51,13 @@
 
 ### Fixed
 
+- A cluster whose nodes all use one seed converges up to the 64-node design
+  bound. It stopped at about 20 nodes, when the seed ran out of relayed
+  sessions, and printed nothing. A node whose connection table is full now
+  says so on standard error.
+- A node that restarts, or loses its seed for a while, gets back every peer's
+  published names and sees every connected peer as a member. Some names could
+  stay missing for as long as both nodes ran.
 - `/api/actors` gives the state of an actor that waits inside a handler as
   `suspended`; it said `running` for a sleep or a call in progress.
 - `--trim-paths` and `hew pkg native build` no longer leave local

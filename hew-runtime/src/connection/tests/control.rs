@@ -634,6 +634,104 @@ fn refuting_a_death_reannounces_local_names() {
     drop(ops);
 }
 
+/// A burial and its refutation can both reach this node as gossip from a third
+/// member. This node dropped the member's names with the burial, so it must
+/// tell the member, which otherwise never learns that they are missing here.
+#[test]
+fn readmission_by_gossip_tells_the_member_it_was_buried() {
+    let sends = Box::into_raw(Box::new(Mutex::new(Vec::<(c_int, Vec<u8>)>::new())));
+    let ops = Box::new(crate::transport::HewTransportOps {
+        connect: None,
+        listen: None,
+        accept: None,
+        send: Some(record_registry_gossip_send),
+        recv: None,
+        close_conn: None,
+        destroy: None,
+    });
+    let transport_ptr = Box::into_raw(Box::new(HewTransport {
+        ops: &raw const *ops,
+        r#impl: sends.cast(),
+    }));
+    let cfg = crate::cluster::ClusterConfig {
+        local_node_id: 1,
+        ..crate::cluster::ClusterConfig::default()
+    };
+    // SAFETY: test-owned pointers remain valid until the explicit cleanup.
+    unsafe {
+        let cluster = crate::cluster::hew_cluster_new(&raw const cfg);
+        let mgr = hew_connmgr_new(transport_ptr, None, std::ptr::null_mut(), cluster, 1);
+        let mut tokens = Vec::new();
+        for (slot, conn_id) in [(2, 10), (3, 11)] {
+            let mut peer = test_actor(conn_id);
+            peer.peer_node_id = slot;
+            peer.peer_feature_flags = HEW_FEATURE_SUPPORTS_GOSSIP;
+            peer.state.store(CONN_STATE_ACTIVE, Ordering::Release);
+            (&*mgr).connections.access(|conns| conns.push(peer));
+            let token = test_publish_claim(&*mgr, slot, conn_id);
+            assert!((*cluster).admit_authenticated_session(slot, 1));
+            assert_eq!(
+                crate::cluster::hew_cluster_notify_connection_established_for_token(
+                    cluster, slot, token
+                ),
+                0
+            );
+            tokens.push(token);
+        }
+        // Member 2 reports member 3 in `state`; returns the frames it caused.
+        let report = |state: i32, incarnation: u64| {
+            let frame = SwimControlPayload {
+                msg_type: crate::cluster::SWIM_MSG_ACK,
+                from: test_node_session(2),
+                incarnation: 1,
+                target: None,
+                gossip: vec![SwimGossipEntry {
+                    member: test_node_session(3),
+                    state,
+                    incarnation,
+                }],
+            };
+            let WireFrame::Control(control) =
+                decode_wire_frame(&swim_control_frame_bytes(&frame)).expect("frame")
+            else {
+                panic!("expected control frame");
+            };
+            handle_swim_control_frame(mgr, HEW_FEATURE_SUPPORTS_GOSSIP, 10, tokens[0], &control);
+            std::mem::take(
+                &mut *(*sends)
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        };
+
+        assert!(report(crate::cluster::MEMBER_DEAD, 4).is_empty());
+        assert_eq!((*cluster).member_state(3), crate::cluster::MEMBER_DEAD);
+        let sent = report(crate::cluster::MEMBER_ALIVE, 5);
+        assert_eq!((*cluster).member_state(3), crate::cluster::MEMBER_ALIVE);
+        assert_eq!(sent.len(), 1, "one obituary, to the readmitted member");
+        assert_eq!(sent[0].0, 11);
+        let WireFrame::Control(control) = decode_wire_frame(&sent[0].1).expect("frame") else {
+            panic!("expected control frame");
+        };
+        let obituary = decode_swim_payload(&control.payload).expect("SWIM payload");
+        assert_eq!(obituary.gossip.len(), 1);
+        assert_eq!(obituary.gossip[0].member, test_node_session(3));
+        assert_eq!(obituary.gossip[0].state, crate::cluster::MEMBER_DEAD);
+        assert_eq!(
+            obituary.gossip[0].incarnation, 4,
+            "below the incarnation that already refuted it"
+        );
+        // A live member's new incarnation owes nothing.
+        assert!(report(crate::cluster::MEMBER_ALIVE, 6).is_empty());
+
+        hew_connmgr_free(mgr);
+        crate::cluster::hew_cluster_free(cluster);
+        drop(Box::from_raw(transport_ptr));
+        drop(Box::from_raw(sends));
+    }
+    drop(ops);
+}
+
 struct DownFrameCase {
     ctrl_kind: u64,
     ref_id: u64,

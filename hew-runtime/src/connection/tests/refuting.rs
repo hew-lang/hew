@@ -532,6 +532,11 @@ fn buried_peer_refutes_over_swim_and_is_published() {
             .name,
         "local"
     );
+    // The names the peer sent before refuting were dropped. The obituary makes
+    // it send them again, even if its refutation answered another node.
+    let told = node.next_swim();
+    assert_eq!(told.msg_type, crate::cluster::SWIM_MSG_GOSSIP);
+    assert!(obituary(&told), "the readmitted peer hears of its burial");
     assert_eq!(node.claim_state(), Some(ClaimState::Published));
     assert_eq!(node.member_state(), MEMBER_ALIVE);
     assert!(routable(node.manager()));

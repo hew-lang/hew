@@ -1015,10 +1015,14 @@ fn refutation_deadline(mgr: &HewConnMgr) -> u64 {
 /// Publish the refuting claim of `conn_id`'s admission once the membership
 /// table has readmitted its peer: the peer refuted its burial at a higher
 /// incarnation, so the connection now carries everything a published one
-/// does.
-pub(super) fn publish_refuted_claim(mgr: &HewConnMgr, conn_id: c_int, publication_token: u64) {
+/// does. Returns whether this call published it.
+pub(super) fn publish_refuted_claim(
+    mgr: &HewConnMgr,
+    conn_id: c_int,
+    publication_token: u64,
+) -> bool {
     if mgr.cluster.is_null() {
-        return;
+        return false;
     }
     let admission = mgr.connections.access(|connections| {
         connections
@@ -1038,7 +1042,7 @@ pub(super) fn publish_refuted_claim(mgr: &HewConnMgr, conn_id: c_int, publicatio
             })
     });
     let Some((identity, route_slot, session, feature_flags, sync, removed)) = admission else {
-        return;
+        return false;
     };
     // SAFETY: cluster is owned by the live manager.
     if unsafe { &*mgr.cluster }.member_state(route_slot) != crate::cluster::MEMBER_ALIVE
@@ -1056,7 +1060,7 @@ pub(super) fn publish_refuted_claim(mgr: &HewConnMgr, conn_id: c_int, publicatio
             ClaimState::Published,
         )
     {
-        return;
+        return false;
     }
     announce_publication(
         mgr,
@@ -1066,6 +1070,7 @@ pub(super) fn publish_refuted_claim(mgr: &HewConnMgr, conn_id: c_int, publicatio
         feature_flags,
         publication_token,
     );
+    true
 }
 
 /// Close each refuting connection whose peer has not refuted by its deadline,

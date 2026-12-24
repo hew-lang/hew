@@ -294,6 +294,14 @@ to another node's identity. Circuit identifiers, ordered byte offsets and the
 carrier's exact publication fence replay and endpoint reuse. Carrier loss
 closes its dependent logical sessions and pending admission attempts.
 
+One carrier can join every pair of a cluster at the design bound: a node holds
+up to 128 relayed sessions of its own, and forwards up to 128 circuits for each
+peer it is connected to. A node opens at most 16 relayed sessions at once and
+starts with one. The number grows while sessions open promptly and shrinks when
+they are slow or time out, so a cluster on busy hosts forms slowly instead of
+timing out together. A node whose connection or relayed session table is full
+says so once on standard error.
+
 A new authenticated publication sends the origin's current local name snapshot,
 including names whose transition gossip has aged out. Name updates are accepted
 only from their exact authenticated origin session and publication. Delayed
@@ -1059,6 +1067,13 @@ A member told by a peer that it is DEAD answers once per local incarnation on
 that connection: a SWIM frame carrying its refutation, then its registered
 names, which the peer dropped. The refutation goes first, so the peer has
 readmitted the member before the names arrive.
+
+A member can return without having heard of its burial: another node reports
+both the burial and the refutation, or the refutation answers another node's
+obituary. A node that readmits a connected member, or publishes a refuting
+connection, therefore sends it a `GOSSIP` frame with a DEAD entry one below the
+incarnation that readmitted it. The member answers as above and does not
+advance its incarnation again.
 
 Quarantine blocks sends, asks, monitors, and links until a valid readmission.
 SWIM frames are not blocked, so the protocol can reach a buried member.

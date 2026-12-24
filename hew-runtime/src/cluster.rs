@@ -151,6 +151,17 @@ pub(crate) struct RetiredMember {
     pub(crate) session: Option<u32>,
 }
 
+/// A DEAD member that came back over the connection it already had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadmittedMember {
+    /// Receiver-local route slot of the member.
+    pub(crate) route_slot: u16,
+    /// Durable session it was buried and readmitted in.
+    pub(crate) session: u32,
+    /// Incarnation it returned at, above every one it was buried at.
+    pub(crate) incarnation: u64,
+}
+
 /// A membership event for gossip dissemination.
 #[derive(Debug, Clone)]
 struct MemberEvent {
@@ -639,6 +650,9 @@ pub struct HewCluster {
     connection_tokens: Mutex<ConnectionTokens>,
     /// Deferred membership transitions waiting to notify callbacks.
     pending_member_transitions: Mutex<PendingMemberTransitions>,
+    /// Members readmitted from DEAD while connected, not yet told that this
+    /// node had buried them (see [`Self::take_readmitted`]).
+    readmitted: Mutex<Vec<ReadmittedMember>>,
     /// Recent membership events for gossip dissemination.
     events: Mutex<VecDeque<MemberEvent>>,
     /// `PING_REQ`s relayed for other members, awaiting the target's ACK.
@@ -976,6 +990,7 @@ impl HewCluster {
             observer: Mutex::new(std::sync::Weak::new()),
             connection_tokens: Mutex::new(ConnectionTokens::default()),
             pending_member_transitions: Mutex::new(PendingMemberTransitions::default()),
+            readmitted: Mutex::new(Vec::new()),
             events: Mutex::new(VecDeque::with_capacity(MAX_GOSSIP_EVENTS)),
             relayed_probes: Mutex::new(Vec::new()),
             requested_probes: Mutex::new(Vec::new()),
@@ -1087,6 +1102,22 @@ impl HewCluster {
     }
 
     fn queue_member_transition(&self, transition: MemberTransition) -> bool {
+        if let MemberTransition {
+            node_id,
+            state: MEMBER_ALIVE,
+            old_state: Some(MEMBER_DEAD),
+            incarnation,
+            session: Some(session),
+            publication_token: Some(_),
+            ..
+        } = transition
+        {
+            self.readmitted.lock_or_recover().push(ReadmittedMember {
+                route_slot: node_id,
+                session,
+                incarnation,
+            });
+        }
         let mut pending = self.pending_member_transitions.lock_or_recover();
         pending.queue.push_back(transition);
         if pending.draining {
@@ -1169,23 +1200,21 @@ impl HewCluster {
     ) -> bool {
         let _publication = publication_sync.lock_or_recover();
         let mut tokens = self.connection_tokens.lock_or_recover();
-        let should_deliver = if publication_removed.load(Ordering::Acquire) {
-            false
-        } else {
-            match tokens.current.get(&transition.node_id) {
-                Some(current) if *current == publication_token => {
-                    let members = self.members.lock_or_recover();
-                    matches!(
-                        members.iter().find(|m| m.node_id == transition.node_id),
-                        Some(member)
-                            if member.state == transition.state
-                                && member.incarnation == transition.incarnation
-                    )
-                }
-                _ => false,
+        let removed = publication_removed.load(Ordering::Acquire);
+        if !removed && tokens.current.get(&transition.node_id) == Some(&publication_token) {
+            // Membership may have moved on while this transition waited. A
+            // higher incarnation of the same state is still this session to
+            // announce. After any other change the queued successor speaks for
+            // the member, and the publication stays current: its connection is
+            // up, and a refutation over it must find the token to announce.
+            let holds = self.members.lock_or_recover().iter().any(|member| {
+                member.node_id == transition.node_id
+                    && member.state == transition.state
+                    && member.incarnation >= transition.incarnation
+            });
+            if !holds {
+                return false;
             }
-        };
-        if should_deliver {
             // Authorized, not yet observable: the emission still has to claim
             // this back, and a retirement arriving first revokes it.
             tokens
@@ -2679,6 +2708,17 @@ impl HewCluster {
         }
         events.retain(|e| e.dissemination_count < 8);
         result
+    }
+
+    /// Take the members readmitted since the last call that must be told of
+    /// their burial.
+    ///
+    /// Burying a member drops its names, and it announces them again when it
+    /// hears of the burial. The obituary on the next frame normally says so,
+    /// but both the burial and the refutation can reach this node as gossip
+    /// about the member, and then no frame goes to it in between.
+    pub(crate) fn take_readmitted(&self) -> Vec<ReadmittedMember> {
+        std::mem::take(&mut *self.readmitted.lock_or_recover())
     }
 
     /// Apply a batch of piggybacked membership-gossip entries received on a
@@ -4870,7 +4910,7 @@ mod tests {
     }
 
     #[test]
-    fn tokenized_connection_established_clears_hidden_current_when_guarded_delivery_is_stale() {
+    fn a_burial_that_overtakes_an_establishment_leaves_the_connection_current() {
         let cluster = HewCluster::new(make_config(1));
         let publication_sync = Arc::new(Mutex::new(()));
         let publication_removed = Arc::new(AtomicBool::new(false));
@@ -4910,9 +4950,10 @@ mod tests {
 
         {
             let tokens = cluster.connection_tokens.lock_or_recover();
-            assert!(
-                !tokens.current.contains_key(&2),
-                "suppressed guarded delivery must clear the hidden current token"
+            assert_eq!(
+                tokens.current.get(&2),
+                Some(&2),
+                "the connection is still up"
             );
             assert!(
                 !tokens.visible.contains_key(&2),
@@ -4924,6 +4965,40 @@ mod tests {
             let member = members.iter().find(|m| m.node_id == 2).unwrap();
             assert_eq!(member.state, MEMBER_DEAD);
             assert_eq!(member.incarnation, 3);
+        }
+    }
+
+    /// A burial or a new incarnation can reach the membership table while
+    /// another thread still delivers earlier transitions. The connected member
+    /// is announced all the same once it is alive.
+    #[test]
+    fn a_member_overtaken_while_its_establishment_waits_is_still_announced() {
+        for overtaken_by in [
+            &[(MEMBER_DEAD, 1), (MEMBER_ALIVE, 2)][..],
+            &[(MEMBER_ALIVE, 2)],
+        ] {
+            let cluster = HewCluster::new(make_config(1));
+            // Stand in for the thread that is still delivering.
+            cluster
+                .pending_member_transitions
+                .lock_or_recover()
+                .draining = true;
+            assert_eq!(
+                cluster.stage_connection(
+                    2,
+                    7,
+                    5,
+                    &Arc::new(Mutex::new(())),
+                    &Arc::new(AtomicBool::new(false)),
+                    || true,
+                ),
+                Some(false)
+            );
+            for &(state, incarnation) in overtaken_by {
+                cluster.apply_swim_gossip(&[(2, 7, state, incarnation)]);
+            }
+            cluster.drain_member_transitions();
+            assert_eq!(cluster.observation_members(), [(2, 7, MEMBER_ALIVE)]);
         }
     }
 

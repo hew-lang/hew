@@ -6,6 +6,7 @@ use std::process::Command;
 use std::rc::Rc;
 
 use hew_observe::engine::program::{Endpoint, Launch};
+use hew_pkg::cli::DependencyPolicy;
 
 use crate::{args, compile, package, process, resolve_run_target};
 
@@ -13,10 +14,8 @@ use crate::{args, compile, package, process, resolve_run_target};
 pub(crate) fn run(a: &args::ObserveArgs, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     // A build is no use to an observer that cannot draw.
     hew_observe::require_terminal()?;
-    let resolved = package::resolve(Some(path)).unwrap_or_else(|failure| {
-        eprintln!("Error: {}", failure.message);
-        std::process::exit(failure.code);
-    });
+    let resolved = package::resolve(Some(path), Some(DependencyPolicy::default()))
+        .unwrap_or_else(|failure| crate::failure::exit_with(&failure));
     let input = resolved.source().display().to_string();
     let options = compile::CompileOptions::default();
     let target = resolve_run_target(None);

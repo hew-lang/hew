@@ -231,11 +231,20 @@ pub enum DiagChannel {
     /// user's program. Exit 4, prefix `internal compiler error:`; the
     /// message carries a bug-report line.
     Internal,
+    /// The program may be fine: a tool, file or service that Hew needs is
+    /// missing or refused. Exit 5; the code names what (`E_TOOLCHAIN`,
+    /// `E_FILE_ACCESS`).
+    Environment,
 }
 
 impl DiagChannel {
-    /// Every diagnostic channel, in severity order (`User < Limitation < Internal`).
-    pub const ALL: &'static [Self] = &[Self::User, Self::Limitation, Self::Internal];
+    /// Every diagnostic channel, in exit-code order.
+    pub const ALL: &'static [Self] = &[
+        Self::User,
+        Self::Limitation,
+        Self::Internal,
+        Self::Environment,
+    ];
 
     /// Display name used in diagnostic reference tables.
     #[must_use]
@@ -244,6 +253,7 @@ impl DiagChannel {
             Self::User => "User",
             Self::Limitation => "Limitation",
             Self::Internal => "Internal",
+            Self::Environment => "Environment",
         }
     }
 
@@ -260,6 +270,9 @@ impl DiagChannel {
             Self::Internal => {
                 "Compiler stages disagree; the diagnostic includes a bug-report line."
             }
+            Self::Environment => {
+                "A tool, file or service that Hew needs is missing or refused; the program itself may be fine."
+            }
         }
     }
 
@@ -273,28 +286,30 @@ impl DiagChannel {
             Self::User => 1,
             Self::Limitation => 3,
             Self::Internal => 4,
+            Self::Environment => 5,
         }
     }
 
     /// The text prefix rendered ahead of the diagnostic's own `E_*` code.
-    /// Empty for `User` (today's rendering carries no channel prefix).
+    /// Empty for `User` and `Environment`.
     #[must_use]
     pub const fn prefix(self) -> &'static str {
         match self {
-            Self::User => "",
+            Self::User | Self::Environment => "",
             Self::Limitation => "compiler limitation: ",
             Self::Internal => "internal compiler error: ",
         }
     }
 
     /// The stable lowercase name used as the `--format json` `channel`
-    /// field (`"user"`, `"limitation"`, `"internal"`).
+    /// field (`"user"`, `"limitation"`, `"internal"`, `"environment"`).
     #[must_use]
     pub const fn as_json_str(self) -> &'static str {
         match self {
             Self::User => "user",
             Self::Limitation => "limitation",
             Self::Internal => "internal",
+            Self::Environment => "environment",
         }
     }
 }

@@ -232,7 +232,7 @@ fn timeout_zero_is_rejected() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Error: --timeout must be at least 1 second"));
+    assert!(stderr.contains("error[E_USAGE]: --timeout must be at least 1 second"));
 }
 
 #[test]
@@ -822,7 +822,7 @@ fn eval_timeout_exit_code_is_non_zero() {
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Error: evaluation timed out after 1s"));
+    assert!(stderr.contains("error[E_COMMAND_FAILED]: evaluation timed out after 1s"));
 }
 
 #[test]
@@ -2291,10 +2291,13 @@ fn eval_json_requires_non_interactive() {
         !output.status.success(),
         "expected failure for --format json in interactive mode"
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let failure: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(failure["code"], "E_USAGE", "{failure}");
     assert!(
-        stderr.contains("--format json"),
-        "expected --format json in error message: {stderr}"
+        failure["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("--format json")),
+        "expected --format json in error message: {failure}"
     );
 }
 
@@ -3275,11 +3278,17 @@ fn eval_rejects_removed_jit_flag() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "args: {args:?}");
-        assert!(output.stdout.is_empty(), "args: {args:?}");
-        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        let report = if args.contains(&"json") {
+            assert!(output.stderr.is_empty(), "args: {args:?}");
+            output.stdout
+        } else {
+            assert!(output.stdout.is_empty(), "args: {args:?}");
+            output.stderr
+        };
+        let report = strip_ansi(&String::from_utf8_lossy(&report));
         assert!(
-            stderr.contains("unexpected argument '--jit"),
-            "expected an unknown-option diagnostic for {args:?}: {stderr}"
+            report.contains("unexpected argument '--jit"),
+            "expected an unknown-option diagnostic for {args:?}: {report}"
         );
     }
 }

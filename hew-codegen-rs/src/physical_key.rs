@@ -341,6 +341,7 @@ impl<'a, 'ctx, 'm> SelectedValueEmitter<'a, 'ctx, 'm> {
             builder: &self.builder,
             value: self.function,
             fault_sink: None,
+            node_walk: None,
         }
     }
 

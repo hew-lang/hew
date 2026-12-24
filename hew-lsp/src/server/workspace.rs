@@ -342,7 +342,7 @@ fn collect_symbol_matches(
     }
 }
 
-fn workspace_symbol_paths(
+pub(super) fn workspace_symbol_paths(
     documents: &DashMap<Url, DocumentState>,
     workspace_roots: &[PathBuf],
 ) -> Vec<PathBuf> {

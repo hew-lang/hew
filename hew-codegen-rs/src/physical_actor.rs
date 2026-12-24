@@ -282,6 +282,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder,
             value: function,
             fault_sink: Some((fault_slot, status)),
+            node_walk: None,
         };
         let layout = self
             .llvm
@@ -437,6 +438,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder,
             value: function,
             fault_sink: None,
+            node_walk: None,
         };
         let inspect = self.ctx.append_basic_block(function, "reply.oneway");
         let raise = self.ctx.append_basic_block(function, "reply.unhandled");
@@ -1027,6 +1029,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     builder: &builder,
                     value: drop,
                     fault_sink: Some(record),
+                    node_walk: None,
                 }
                 .destroy_loaded_value(loaded, field_layout, action)?;
                 builder
@@ -1112,6 +1115,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 builder: &builder,
                 value: clone,
                 fault_sink: None,
+                node_walk: None,
             };
             let loaded = values.load_value(
                 clone.get_first_param().unwrap().into_pointer_value(),
@@ -1338,6 +1342,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                         builder: &builder,
                         value: function,
                         fault_sink: None,
+                        node_walk: None,
                     }
                     .destroy_loaded_value(loaded, layout, action)?;
                 }
@@ -1732,6 +1737,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     builder: &builder,
                     value: ramp,
                     fault_sink: None,
+                    node_walk: None,
                 }
                 .load_value(slot, self.layout(&parameter.ty)?, "handler.value")?
                 .into(),

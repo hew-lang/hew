@@ -80,7 +80,7 @@ fn reserve_engine_stack(command: &mut Command, engine_stack: u32) {
         .arg(format!("async-stack-size={engine_stack}"));
 }
 
-fn find_wasmtime() -> Option<PathBuf> {
+pub(crate) fn find_wasmtime() -> Option<PathBuf> {
     if tool_available("wasmtime") {
         return Some(PathBuf::from("wasmtime"));
     }

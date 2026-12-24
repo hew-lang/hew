@@ -22575,6 +22575,21 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "stable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_variant_walk( *mut HewVariantWalk, HewVariantStep, *const c_void, *mut c_void, ) -> i32",
+        "wasm32-wasip1": "fn hew_variant_walk( *mut HewVariantWalk, HewVariantStep, *const c_void, *mut c_void, ) -> i32"
+      },
+      "symbol": "hew_variant_walk"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "non-declarable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",

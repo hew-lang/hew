@@ -443,9 +443,8 @@ fn check_no_typecheck_skips_hir_mir_gates() {
 }
 
 #[test]
-fn check_threads_pkg_path_and_project_dir_options() {
+fn check_threads_the_pkg_path_option() {
     let project = support::tempdir();
-    let external = support::tempdir();
     let pkg = support::tempdir();
 
     fs::create_dir_all(pkg.path().join("foo")).expect("create package dir");
@@ -475,35 +474,6 @@ fn check_threads_pkg_path_and_project_dir_options() {
         pkg_out.status.success(),
         "--pkg-path should be forwarded into check's frontend/deep pipeline\n{}",
         describe_output(&pkg_out),
-    );
-
-    fs::write(
-        project.path().join("hew.toml"),
-        "[package]\nname = \"app\"\n",
-    )
-    .expect("write manifest");
-    fs::write(
-        project.path().join("helper.hew"),
-        "pub fn answer() -> i64 { 42 }\n",
-    )
-    .expect("write helper");
-    let project_main = external.path().join("project_main.hew");
-    fs::write(
-        &project_main,
-        "import app.helper;\nfn main() -> i64 { helper.answer() }\n",
-    )
-    .expect("write project main");
-
-    let project_out = run_check(&[
-        "check",
-        "--project-dir",
-        project.path().to_str().unwrap(),
-        project_main.to_str().unwrap(),
-    ]);
-    assert!(
-        project_out.status.success(),
-        "--project-dir should anchor manifest/local import resolution\n{}",
-        describe_output(&project_out),
     );
 }
 

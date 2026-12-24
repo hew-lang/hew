@@ -12,6 +12,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             builder: &self.builder,
             value: self.value,
             fault_sink: Some((self.active_fault, self.active_status)),
+            node_walk: None,
         }
     }
 
@@ -179,6 +180,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             builder: &builder,
             value,
             fault_sink: Some((active_fault, active_status)),
+            node_walk: None,
         };
         let mut param_index = 0u32;
         for ((parameter, storage_id), physical_param) in value

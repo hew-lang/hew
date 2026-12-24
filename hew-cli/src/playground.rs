@@ -74,8 +74,7 @@ enum EntryOutcome {
 /// Run the `hew tool playground-verify` subcommand.
 pub fn cmd_playground_verify(args: &crate::args::PlaygroundVerifyArgs) {
     let timeout = crate::util::parse_timeout(&args.timeout).unwrap_or_else(|e| {
-        eprintln!("Error: {e}");
-        std::process::exit(1);
+        crate::failure::exit(crate::failure::Kind::Usage, e);
     });
 
     let manifest_path = args
@@ -89,18 +88,16 @@ pub fn cmd_playground_verify(args: &crate::args::PlaygroundVerifyArgs) {
         .to_path_buf();
 
     let manifest_src = std::fs::read_to_string(&manifest_path).unwrap_or_else(|e| {
-        eprintln!(
-            "Error: cannot read manifest '{}': {e}",
-            manifest_path.display()
+        crate::failure::exit(
+            crate::failure::Kind::File,
+            format!("cannot read manifest '{}': {e}", manifest_path.display()),
         );
-        std::process::exit(1);
     });
     let entries: Vec<ManifestEntry> = serde_json::from_str(&manifest_src).unwrap_or_else(|e| {
-        eprintln!(
-            "Error: cannot parse manifest '{}': {e}",
-            manifest_path.display()
+        crate::failure::exit(
+            crate::failure::Kind::File,
+            format!("cannot parse manifest '{}': {e}", manifest_path.display()),
         );
-        std::process::exit(1);
     });
 
     // Run verification. An empty manifest never reaches `verify_entry` — an
@@ -111,8 +108,7 @@ pub fn cmd_playground_verify(args: &crate::args::PlaygroundVerifyArgs) {
     print_results(&results);
 
     if let Some(message) = fail_closed_reason(&results) {
-        eprintln!("Error: {message}");
-        std::process::exit(1);
+        crate::failure::exit(crate::failure::Kind::Command, message);
     }
 }
 

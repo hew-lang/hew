@@ -558,6 +558,7 @@ stable = [
   "hew_u8_to_string",
   "hew_uint_to_string",
   "hew_variant_free_walk",
+  "hew_variant_walk",
   "hew_vec_borrow_owned",
   "hew_vec_clear",
   "hew_vec_clone",

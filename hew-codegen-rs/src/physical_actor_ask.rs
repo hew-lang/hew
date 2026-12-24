@@ -844,6 +844,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             builder: &builder,
             value: function,
             fault_sink: None,
+            node_walk: None,
             ..self.value_emitter()
         };
         let layout = values.variant_layout(&glue.ty)?;
@@ -962,6 +963,7 @@ pub(super) fn ask_result_thunk<'ctx>(
         builder: &builder,
         value: function,
         fault_sink: None,
+        node_walk: None,
     };
     let out = function.get_nth_param(0).unwrap().into_pointer_value();
     let status = function.get_nth_param(1).unwrap().into_int_value();

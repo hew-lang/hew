@@ -42,17 +42,18 @@ const COMMAND_GROUPS: &[(&str, &[&str])] = &[
         "Develop",
         &[
             "build", "run", "check", "test", "bench", "fmt", "fix", "eval", "debug", "generate",
+            "clean",
         ],
     ),
     ("Dependencies", &["add", "remove", "update", "tree", "pkg"]),
-    ("Look things up", &["explain", "doc"]),
+    ("Look things up", &["explain", "query", "doc"]),
     (
         "Runtime and services",
         &["observe", "node", "wire", "machine"],
     ),
     (
         "Toolchain and agents",
-        &["agent", "lsp", "completions", "version", "env"],
+        &["agent", "lsp", "completions", "version", "env", "doctor"],
     ),
 ];
 

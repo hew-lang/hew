@@ -10,17 +10,25 @@ repository = "https://github.com/hew-lang/hew"
 keywords = ["hew", "debugging"]
 categories = ["development-tools::debugging"]
 
+[features]
+default = ["terminal"]
+# Reading running programs and recordings. Without it, the engine joins
+# answers that its user has read.
+client = ["dep:libc", "dep:reqwest", "dep:serde", "dep:serde_json"]
+# The display of `hew observe`.
+terminal = ["client", "dep:clap", "dep:crossterm", "dep:ratatui"]
+
 [dependencies]
-clap.workspace = true
-crossterm = "0.29"
-libc.workspace = true
-ratatui = { version = "0.30.1", default-features = false, features = [
+clap = { workspace = true, optional = true }
+crossterm = { version = "0.29", optional = true }
+libc = { workspace = true, optional = true }
+ratatui = { version = "0.30.1", optional = true, default-features = false, features = [
   "crossterm",
   "layout-cache",
 ] }
-reqwest = { workspace = true, features = ["http2"] }
-serde.workspace = true
-serde_json.workspace = true
+reqwest = { workspace = true, optional = true, features = ["http2"] }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 hew-observe-protocol = { path = "../hew-observe-protocol" }
 
 [dev-dependencies]

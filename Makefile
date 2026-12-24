@@ -172,6 +172,12 @@ observe-protocol-check: ## Check: validate Observe v1 generated bindings are cur
 
 LINT_GATES += observe-protocol-check
 
+.PHONY: observe-engine-check
+observe-engine-check: ## Check: Hew Observe's engine builds alone, as the desktop app uses it
+	@cargo check -p hew-observe --no-default-features
+
+LINT_GATES += observe-engine-check
+
 .PHONY: docs-links-check
 docs-links-check: ## Check: relative links and heading anchors in tracked Markdown resolve
 	@$(PYTHON) scripts/check-doc-links.py
@@ -555,10 +561,7 @@ test-debugger: require-host-cargo-target ## Test: run live debugger fixtures wit
 	$(TEST_RUN_ENV) cargo nextest run --profile ci --cargo-profile debugger -p hew-cli --test dwarf_debugger_locals_e2e $(DEBUGGER_TEST_ARGS)
 
 
-.PHONY: xtask-debug xtask-tool
-xtask-debug:
-	cargo build -p xtask $(CARGO_TARGET_FLAG)
-
+.PHONY: xtask-tool
 xtask-tool:
 	cargo build -p xtask --target-dir "$(XTASK_TARGET_DIR)"
 

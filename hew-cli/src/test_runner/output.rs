@@ -386,6 +386,17 @@ fn render_junit(summary: &TestSummary, invocation_root: &std::path::Path) -> Str
             xml_escape(&classname),
         )
         .unwrap();
+        if let Some(level) = summary.opt_level {
+            let level = match level {
+                hew_codegen_rs::OptLevel::O0 => "0",
+                hew_codegen_rs::OptLevel::O2 => "2",
+            };
+            writeln!(
+                out,
+                r#"    <properties><property name="opt-level" value="{level}"/></properties>"#
+            )
+            .unwrap();
+        }
 
         for result in results {
             let time = result.duration.as_secs_f64();
@@ -567,6 +578,7 @@ mod tests {
             failed: 0,
             ignored: 0,
             compile_failures: Vec::new(),
+            opt_level: None,
         };
         let rendered = render_results(&summary, false);
         assert!(rendered.contains("running 1 tests"));
@@ -606,6 +618,7 @@ mod tests {
             failed: 1,
             ignored: 0,
             compile_failures: Vec::new(),
+            opt_level: None,
         };
         let rendered = render_results(&summary, false);
         assert!(rendered.contains("test test_bad ... FAILED"));
@@ -698,6 +711,7 @@ mod tests {
             failed: 1,
             ignored: 1,
             compile_failures: Vec::new(),
+            opt_level: None,
         };
         let rendered = render_junit(&summary, std::path::Path::new("."));
         assert!(
@@ -710,6 +724,27 @@ mod tests {
         ));
         assert!(rendered.contains(r"<system-out>debug output</system-out>"));
         assert!(rendered.contains(r"<skipped/>"));
+    }
+
+    #[test]
+    fn junit_suites_name_the_level_native_tests_were_compiled_at() {
+        let mut summary = TestSummary {
+            results: Vec::new(),
+            passed: 0,
+            failed: 1,
+            ignored: 0,
+            compile_failures: vec![super::super::runner::FileCompileFailure {
+                file: "math_test.hew".into(),
+                tests: vec!["test_add".into()],
+                message: "refused".into(),
+                duration: std::time::Duration::ZERO,
+            }],
+            opt_level: Some(hew_codegen_rs::OptLevel::O2),
+        };
+        let property = r#"<properties><property name="opt-level" value="2"/></properties>"#;
+        assert!(render_junit(&summary, std::path::Path::new(".")).contains(property));
+        summary.opt_level = None;
+        assert!(!render_junit(&summary, std::path::Path::new(".")).contains("<properties>"));
     }
 
     #[test]

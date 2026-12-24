@@ -3248,4 +3248,13 @@ trait Neat { /// Trait tidy.
         assert!(hover(source, &pr, Some(&tc), crab + 2).is_none());
         assert!(hover(source, &pr, Some(&tc), source.len() + 10).is_none());
     }
+
+    #[test]
+    fn hover_on_the_first_character_of_a_file() {
+        let source = "import std.fs;\n\nfn main() {}\n";
+        let parsed = hew_parser::parse(source);
+        let mut checker = hew_types::Checker::new(ModuleRegistry::new(vec![]));
+        let output = checker.check_program(&parsed.program);
+        assert!(hover(source, &parsed, Some(&output), 0).is_none());
+    }
 }

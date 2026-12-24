@@ -89,22 +89,55 @@ hew-codegen-rs = { path = "../hew-codegen-rs" }
 cc = "1"
 # The build script does not use these. They enable the features that the CLI's
 # own dependencies enable, so that Cargo compiles the compiler crates once for
-# both. hew-testutil's `shared_build_units` test names a feature missing here.
+# both. hew-testutil's `shared_build_units` test names each feature missing here.
+base64 = "0.23"
+crc32fast = "1"
+crossbeam-utils = "0.8"
 digest = { version = "0.11", features = ["mac", "zeroize"] }
+ed25519-dalek = { version = "3", features = ["digest", "hazmat", "pkcs8"] }
+futures-channel = { version = "0.3", features = ["sink"] }
+futures-util = { version = "0.3", default-features = false, features = [
+  "async-await-macro",
+  "channel",
+  "io",
+  "sink",
+] }
 hashbrown = { version = "0.17", features = ["serde"] }
 hew-codec = { path = "../hew-codec", features = [
   "markdown",
   "sandbox-schema",
   "xml",
 ] }
+hew-runtime = { path = "../hew-runtime" }
+hyper-util = { version = "0.1", features = [
+  "client-proxy",
+  "client-proxy-system",
+] }
 idna = "1"
 indexmap = { version = "2", features = ["serde"] }
 libc = { version = "0.2", features = ["extra_traits"] }
+mio = "1"
+quinn = { version = "0.11", default-features = false, features = [
+  "bloom",
+  "log",
+  "platform-verifier",
+] }
+rustix = { version = "1", features = ["stdio"] }
+rustls = { version = "0.23", default-features = false, features = [
+  "logging",
+  "tls12",
+] }
 stable_deref_trait = { version = "1", default-features = false, features = [
   "alloc",
   "std",
 ] }
 stacker = "0.1"
+subtle = "2"
+sync_wrapper = { version = "1", features = ["futures"] }
+time = { version = "0.3", features = ["large-dates"] }
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["retry", "timeout"] }
+tracing = { version = "0.1", features = ["log"] }
 ts-rs = { version = "12", features = ["serde-json-impl"] }
 zeroize = { version = "1", features = ["derive"] }
 

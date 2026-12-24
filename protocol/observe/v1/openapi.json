@@ -37,6 +37,7 @@
     "/api/traces": { "$ref": "#/components/pathItems/Traces" },
     "/api/supervisors": { "$ref": "#/components/pathItems/Supervisors" },
     "/api/crashes": { "$ref": "#/components/pathItems/Crashes" },
+    "/api/edges": { "$ref": "#/components/pathItems/Edges" },
     "/api/observe/scrape": { "$ref": "#/components/pathItems/Scrape" },
     "/debug/pprof/heap": { "$ref": "#/components/pathItems/HeapProfile" },
     "/debug/pprof/profile": { "$ref": "#/components/pathItems/FlatProfile" }
@@ -197,6 +198,15 @@
           "operationId": "getCrashes",
           "responses": {
             "200": { "$ref": "#/components/responses/CrashesResponse" },
+            "404": { "$ref": "#/components/responses/NotFound" }
+          }
+        }
+      },
+      "Edges": {
+        "get": {
+          "operationId": "getEdges",
+          "responses": {
+            "200": { "$ref": "#/components/responses/EdgesResponse" },
             "404": { "$ref": "#/components/responses/NotFound" }
           }
         }
@@ -416,6 +426,19 @@
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/CrashesEnvelope" }
+          }
+        }
+      },
+      "EdgesResponse": {
+        "description": "Versioned message edges response",
+        "headers": {
+          "X-Hew-Schema-Version": {
+            "$ref": "#/components/headers/SchemaVersion"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/EdgesEnvelope" }
           }
         }
       }
@@ -1546,17 +1569,96 @@
           }
         }
       },
+      "DurationBucket": {
+        "type": "object",
+        "x-hew-model": true,
+        "additionalProperties": true,
+        "required": ["up_to_ns", "count"],
+        "properties": {
+          "up_to_ns": {
+            "description": "The longest duration the bucket holds. Bucket ends are fixed, four to each power of two.",
+            "$ref": "#/components/schemas/UInt64Decimal"
+          },
+          "count": { "$ref": "#/components/schemas/UInt64Decimal" }
+        }
+      },
+      "Durations": {
+        "type": "object",
+        "x-hew-model": true,
+        "additionalProperties": true,
+        "required": ["total_ns", "max_ns", "buckets"],
+        "properties": {
+          "total_ns": { "$ref": "#/components/schemas/UInt64Decimal" },
+          "max_ns": { "$ref": "#/components/schemas/UInt64Decimal" },
+          "buckets": {
+            "type": "array",
+            "description": "The buckets in use, shortest first. A bucket's count holds only its own durations.",
+            "items": { "$ref": "#/components/schemas/DurationBucket" }
+          }
+        }
+      },
+      "MessageEdge": {
+        "type": "object",
+        "x-hew-model": true,
+        "additionalProperties": true,
+        "description": "Every message that actors of one type took from one kind of sender for one handler, since the program started. Counts only grow, so two readings give a rate.",
+        "required": [
+          "from_kind",
+          "to_type",
+          "msg_type",
+          "started",
+          "handled",
+          "failed",
+          "queued",
+          "handling"
+        ],
+        "properties": {
+          "from_kind": {
+            "type": "string",
+            "x-known-values": ["task", "actor", "timer", "peer"],
+            "description": "A task is a sender outside any actor, such as main. A peer is another node."
+          },
+          "from_type": {
+            "type": ["string", "null"],
+            "description": "The sending actor's type. Null when no local actor sent or its type is unknown."
+          },
+          "to_type": { "type": "string" },
+          "handler": {
+            "type": ["string", "null"],
+            "description": "The handler as Type.handler. Null when the message has no registered handler."
+          },
+          "msg_type": { "$ref": "#/components/schemas/Int32" },
+          "started": {
+            "description": "Turns begun. Those neither handled nor failed are in progress.",
+            "$ref": "#/components/schemas/UInt64Decimal"
+          },
+          "handled": { "$ref": "#/components/schemas/UInt64Decimal" },
+          "failed": {
+            "description": "Turns that a fault or a stop cut short.",
+            "$ref": "#/components/schemas/UInt64Decimal"
+          },
+          "queued": {
+            "description": "From the send to the start of the turn, for each started turn. Includes the time a sender waited for mailbox room.",
+            "$ref": "#/components/schemas/Durations"
+          },
+          "handling": {
+            "description": "From the start of the turn to its end, for each handled turn, waits included.",
+            "$ref": "#/components/schemas/Durations"
+          }
+        }
+      },
       "Recording": {
         "type": "object",
         "x-hew-model": true,
         "additionalProperties": true,
-        "description": "The state of a program as it ended, in the file that HEW_OBSERVE_RECORD names. Actors and supervisors are read before anything is stopped or cancelled; the rest is read last.",
+        "description": "The state of a program as it ended, in the file that HEW_OBSERVE_RECORD names. Actors, supervisors and edges are read before anything is stopped or cancelled; the rest is read last.",
         "required": [
           "uptime_ns",
           "metrics",
           "actors",
           "supervisors",
           "crashes",
+          "edges",
           "traces",
           "members",
           "connections",
@@ -1579,6 +1681,10 @@
           "crashes": {
             "type": "array",
             "items": { "$ref": "#/components/schemas/CrashEntry" }
+          },
+          "edges": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/MessageEdge" }
           },
           "traces": {
             "type": "array",
@@ -1618,6 +1724,7 @@
         "$ref": "#/components/schemas/EnvelopeSupervisors"
       },
       "CrashesEnvelope": { "$ref": "#/components/schemas/EnvelopeCrashes" },
+      "EdgesEnvelope": { "$ref": "#/components/schemas/EnvelopeEdges" },
       "EnvelopeMetrics": {
         "type": "object",
         "additionalProperties": true,
@@ -1741,6 +1848,18 @@
           "data": {
             "type": "array",
             "items": { "$ref": "#/components/schemas/CrashEntry" }
+          }
+        }
+      },
+      "EnvelopeEdges": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["schema_version", "data"],
+        "properties": {
+          "schema_version": { "type": "string", "const": "v1" },
+          "data": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/MessageEdge" }
           }
         }
       }

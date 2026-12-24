@@ -90,7 +90,11 @@ fn attempt_socket_timeout(sock: &Socket, read: bool) -> std::io::Result<()> {
 pub const HEW_CONN_INVALID: c_int = -1;
 
 /// Maximum number of connections stored per transport.
-pub(crate) const MAX_CONNS: usize = 64;
+///
+/// Twice the 64-node design bound: a peer that reconnects holds its old and
+/// new connections at once, and a connection takes a slot before it has
+/// authenticated.
+pub(crate) const MAX_CONNS: usize = 128;
 /// Maximum accepted framed payload size (16 MiB).
 ///
 /// Shared with the deterministic simulated transport.
@@ -775,28 +779,11 @@ fn framed_recv(sock: &Socket, buf: &mut [u8]) -> c_int {
 fn accept_with_optional_timeout(listen_sock: &Socket, timeout_ms: c_int) -> Option<(Socket, bool)> {
     if timeout_ms >= 0 {
         listen_sock.set_nonblocking(true).ok()?;
-        #[expect(clippy::cast_sign_loss, reason = "guarded by >= 0")]
-        let dur = std::time::Duration::from_millis(timeout_ms as u64);
-        let start = std::time::Instant::now();
-        loop {
-            match listen_sock.accept() {
-                Ok((conn, _)) => {
-                    let _ = listen_sock.set_nonblocking(false);
-                    return Some((conn, true));
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if start.elapsed() >= dur {
-                        let _ = listen_sock.set_nonblocking(false);
-                        return None;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                Err(_) => {
-                    let _ = listen_sock.set_nonblocking(false);
-                    return None;
-                }
-            }
-        }
+        let accepted = crate::reactor::socket_readable(listen_sock, timeout_ms)
+            .then(|| listen_sock.accept().ok())
+            .flatten();
+        let _ = listen_sock.set_nonblocking(false);
+        return accepted.map(|(conn, _)| (conn, true));
     }
     listen_sock.accept().ok().map(|(conn, _)| (conn, false))
 }

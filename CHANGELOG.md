@@ -118,6 +118,11 @@
 - A node that restarts, or loses its seed for a while, gets back every peer's
   published names and sees every connected peer as a member. Some names could
   stay missing for as long as both nodes ran.
+- A node retries a seed that is down every 2 s or so. The wait used to grow to
+  30 s, so a cluster could stay apart that long after its seed was back.
+- An idle node listener waits for connections instead of waking about a
+  thousand times a second, and a node holds up to 128 direct connections
+  instead of 64.
 - Renaming a method, field, type or enum in the editor no longer changes only
   some of its uses. A rename that would leave one behind is refused, with the
   file and line.

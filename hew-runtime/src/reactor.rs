@@ -140,6 +140,12 @@ impl ByteChannel<'_> {
 /// Whether the selected operation can make progress. Does not transfer data.
 #[cfg(unix)]
 pub(crate) fn fd_ready(fd: std::os::fd::RawFd, direction: Direction) -> bool {
+    fd_ready_within(fd, direction, 0)
+}
+
+/// [`fd_ready`], waiting up to `timeout_ms` for it to become so.
+#[cfg(unix)]
+fn fd_ready_within(fd: std::os::fd::RawFd, direction: Direction, timeout_ms: c_int) -> bool {
     let mut poll = libc::pollfd {
         fd,
         events: match direction {
@@ -148,21 +154,28 @@ pub(crate) fn fd_ready(fd: std::os::fd::RawFd, direction: Direction) -> bool {
         },
         revents: 0,
     };
+    let deadline =
+        std::time::Instant::now() + Duration::from_millis(timeout_ms.max(0).unsigned_abs().into());
+    let mut left = timeout_ms;
     loop {
-        // SAFETY: one live descriptor in a local array, no wait.
-        let ready = unsafe { libc::poll(&raw mut poll, 1, 0) };
+        // SAFETY: one live descriptor in a local array.
+        let ready = unsafe { libc::poll(&raw mut poll, 1, left) };
         if ready >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             // A poll failure supplies no readiness evidence. Descriptor errors
             // and hangups still count through the positive result.
             return ready > 0;
         }
+        // Signals that keep arriving must not extend the wait.
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        left = c_int::try_from(remaining.as_millis()).unwrap_or(c_int::MAX);
     }
 }
 
-/// Whether an accept on `listener` would not wait. Accepts nothing.
+/// Whether an accept on `listener` would not wait, or stops waiting within
+/// `timeout_ms`. Accepts nothing.
 #[cfg(unix)]
-fn socket_readable(listener: &impl std::os::fd::AsRawFd) -> bool {
-    fd_ready(listener.as_raw_fd(), Direction::Read)
+pub(crate) fn socket_readable(listener: &impl std::os::fd::AsRawFd, timeout_ms: c_int) -> bool {
+    fd_ready_within(listener.as_raw_fd(), Direction::Read, timeout_ms)
 }
 
 /// The Winsock `SOCKET` behind `socket`.
@@ -176,7 +189,10 @@ fn raw_socket(socket: &impl std::os::windows::io::AsRawSocket) -> usize {
 }
 
 #[cfg(windows)]
-fn socket_readable(listener: &impl std::os::windows::io::AsRawSocket) -> bool {
+pub(crate) fn socket_readable(
+    listener: &impl std::os::windows::io::AsRawSocket,
+    timeout_ms: c_int,
+) -> bool {
     #[repr(C)]
     struct WsaPollFd {
         fd: usize,
@@ -194,8 +210,8 @@ fn socket_readable(listener: &impl std::os::windows::io::AsRawSocket) -> bool {
         events: POLL_READ_NORMAL,
         revents: 0,
     };
-    // SAFETY: one live socket in a local array, no wait.
-    let ready = unsafe { WSAPoll(&raw mut poll, 1, 0) };
+    // SAFETY: one live socket in a local array.
+    let ready = unsafe { WSAPoll(&raw mut poll, 1, timeout_ms) };
     ready != 0
 }
 
@@ -402,8 +418,8 @@ impl Slot {
         match &self.object {
             // Even MSG_PEEK can consume a pending reset. A losing select
             // must leave both data and errors for the winning receive.
-            IoObject::TcpStream(stream) => socket_readable(stream),
-            IoObject::TcpListener(listener) => socket_readable(listener),
+            IoObject::TcpStream(stream) => socket_readable(stream, 0),
+            IoObject::TcpListener(listener) => socket_readable(listener, 0),
             #[cfg(unix)]
             IoObject::Pipe(pipe) => {
                 use std::os::fd::AsRawFd;
@@ -1258,4 +1274,39 @@ pub(crate) fn waiter_count() -> usize {
 #[cfg(test)]
 pub(crate) fn wake_for_test() {
     poller().expect("readiness poller").wake();
+}
+
+// FreeBSD's libc and the standard library disagree on the type of a thread id.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+    use std::os::unix::thread::JoinHandleExt;
+
+    /// Signals that arrive faster than the timeout must not extend the wait:
+    /// restarting it in full on each one would never return.
+    #[test]
+    fn a_stream_of_signals_does_not_extend_a_timed_wait() {
+        extern "C" fn ignore(_: c_int) {}
+        // SAFETY: an all-zero sigaction is valid, and the handler does nothing.
+        let mut previous: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: as above; SIGURG is ignored by default, so nothing relies on it.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = ignore as *const () as libc::sighandler_t;
+            assert_eq!(
+                libc::sigaction(libc::SIGURG, &raw const action, &raw mut previous),
+                0
+            );
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let waiter = std::thread::spawn(move || socket_readable(&listener, 50));
+        while !waiter.is_finished() {
+            // SAFETY: the thread has not been joined, so its handle is valid.
+            unsafe { libc::pthread_kill(waiter.as_pthread_t(), libc::SIGURG) };
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!waiter.join().unwrap());
+        // SAFETY: restores the action saved above.
+        unsafe { libc::sigaction(libc::SIGURG, &raw const previous, std::ptr::null_mut()) };
+    }
 }

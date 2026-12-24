@@ -102,13 +102,9 @@
   failing inside the compiler.
 - A generic call infers a type parameter that appears only as a trait
   argument of another parameter's bound, as `K` in
-  `fn read<K, X: Keyed<K>>(x: X)`. A call that leaves a type parameter open
-  is refused with `E_TYPE_ANNOTATION_NEEDED` instead of failing inside the
-  compiler.
+  `fn read<K, X: Keyed<K>>(x: X)`.
 - `for` accepts an iterator adaptor whose item is its inner iterator's
   (`type Item = I.Item;`).
-- A method that waits, called on a literal as in `21.run()`, is refused in a
-  `#[nowait]` function. It was accepted.
 - A completion call to a local actor makes at most 2 heap allocations end
   to end, as §1.3 of the specification requires: none for a scalar or unit
   reply, and one for a reply wider than 16 bytes or one that owns heap
@@ -183,6 +179,11 @@
   default was called. A `self` method standing in for a `consume self` one
   closed its resource late, and failed inside the compiler through `dyn`.
   Write `impl Trait for Type` to inherit the defaults.
+- A call that leaves a type parameter open is refused with
+  `E_TYPE_ANNOTATION_NEEDED` where it is written. It failed inside the
+  compiler, or passed unnoticed in a function that was never called.
+- A method that waits, called on a literal as in `21.run()`, is refused in a
+  `#[nowait]` function. It was accepted.
 - `CrashInfo.stage` records where a delivery trapped, across suspension and
   remote replies. The outer distributed wire protocol moves from version 14
   to version 15 and the `failure-diagnostic` wire payload moves from

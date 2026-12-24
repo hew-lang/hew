@@ -1091,6 +1091,46 @@ fn bound_diagnostic_missing_method_hint() {
 }
 
 #[test]
+fn dyn_conversion_names_the_default_only_an_impl_inherits() {
+    let source = r"
+        trait Ping {
+            fn ping(self) -> i64;
+            fn twice(self) -> i64 { self.ping() * 2 }
+        }
+
+        type Widget {}
+
+        impl Widget {
+            fn ping(self) -> i64 { 1 }
+        }
+
+        fn main() {
+            let _w: dyn Ping = Widget {};
+        }
+    ";
+
+    let result = hew_parser::parse(source);
+    assert!(
+        result.errors.is_empty(),
+        "parse errors: {:?}",
+        result.errors
+    );
+    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
+    let output = checker.check_program(&result.program);
+
+    let err = output
+        .errors
+        .iter()
+        .find(|e| matches!(e.kind, TypeErrorKind::Mismatch { .. }))
+        .expect("expected a type mismatch");
+    let rendered = format!("{err:?}");
+    assert!(
+        rendered.contains("`twice`") && rendered.contains("impl Ping for Widget"),
+        "the mismatch should say what `Widget` is missing and how to supply it: {rendered}"
+    );
+}
+
+#[test]
 fn bound_diagnostic_arity_mismatch_hint() {
     // A type whose method has the right name but the wrong number of parameters
     // should produce a hint mentioning the arity mismatch.

@@ -212,13 +212,20 @@ Old spellings and layouts quoted below are history, not current guidance.
 - A type satisfies a trait without an `impl` only when it declares every
   method the trait declares, defaults included, and takes the receiver of
   each the way the trait does (`self`, `var self` or `consume self`).
+  A trait whose own methods all have defaults always needs an `impl`.
   Anything less is `E_TRAIT_BOUND`, or `E_TYPE_MISMATCH` when converting to
-  `dyn Trait`. Write `impl Trait for Type`, which also inherits the trait's
-  defaults.
+  `dyn Trait`. Move the methods from `impl Type` to `impl Trait for Type`,
+  which also inherits the trait's defaults, and write each receiver as the
+  trait does.
+- A call that leaves one of its callee's type parameters open is
+  `E_TYPE_ANNOTATION_NEEDED` even in a function that is never called, as in
+  `f(.Ok(3))` for `fn f<T, E>(x: Result<T, E>)`. Name the type arguments
+  (`f<i64, string>(.Ok(3))`) or give the argument a declared type.
 - `nowait` is a callable qualifier and `#[nowait]` a declaration attribute.
   A `#[nowait]` function, a `fn[nowait]` parameter and an interceptor body
   outside its delegation must finish without waiting; move waiting work out
-  of them.
+  of them. A method called on a literal, or on a variable that holds one, is
+  checked like any other: `21.run()` is refused when `run` waits.
 
 - `hew wire check --against` now fails on new required fields and on
   optional fields removed without `reserved`, even when a field carries

@@ -914,7 +914,11 @@ impl Checker {
         clippy::too_many_lines,
         reason = "each branch is a distinct failure mode with its own message"
     )]
-    fn diagnose_bound_failure_suggestions(&mut self, ty: &Ty, bound: &TraitRef) -> Vec<String> {
+    pub(super) fn diagnose_bound_failure_suggestions(
+        &mut self,
+        ty: &Ty,
+        bound: &TraitRef,
+    ) -> Vec<String> {
         let Ty::Named { head, .. } = ty else {
             return vec![];
         };

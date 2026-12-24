@@ -167,6 +167,7 @@ the scrape leaves it out.
 | `heap.allocated_total` | counter | yes | Total bytes recorded by hot-tier heap allocation probes. |
 | `heap.freed_total` | counter | yes | Total bytes recorded by hot-tier heap free probes. |
 | `string.copied_bytes_total` | counter | yes | UTF-8 bytes copied by string concatenation and append, charging the prefix on growth or detach. |
+| `string.retains_total` | counter | yes | Copies of a string that share its text. Literals and the empty string have no owner count and are not included. The browser sandbox does not count owners of strings, so it does not report this series. |
 | `collection.retains_total` | counter | yes | Collection backing retain operations. |
 | `collection.detaches_total` | counter | yes | Shared collection backings detached for a write. |
 | `collection.copied_elements_total` | counter | yes | Occupied collection elements copied into private storage during detach. |
@@ -380,6 +381,7 @@ The key endpoints for observe users are:
 | `GET /api/traces` | JSON envelope | Reads a non-destructive, cursor-addressed page from the bounded process trace stream. |
 | `GET /api/supervisors` | JSON envelope | Flattened supervision tree rows. |
 | `GET /api/crashes` | JSON envelope | Recent actor crash records and resolved trap kinds. |
+| `GET /api/edges` | JSON envelope | Every message counted by sender type, receiver type and handler, with queue-time and handling-time distributions. |
 | `GET /debug/pprof/heap` | gzip protobuf | pprof-compatible heap profile. |
 | `GET /debug/pprof/profile` | text | Flat profile text. |
 
@@ -393,6 +395,26 @@ While an actor has a turn, its `activity` says what the turn is doing:
 | `wakes_in_ns` | Time left in a sleep |
 | `elapsed_ns` | Time since the turn began its message, waits included |
 | `waiting_for` | Identities of the actors the turn and its tasks wait for |
+
+Each `/api/edges` row counts the messages that actors of one type took from one
+kind of sender for one handler, since the program started:
+
+| Field | Value |
+| --- | --- |
+| `from_kind`, `from_type` | `actor` and its type, or `task` (code outside any actor, such as `main`), `timer` or `peer` |
+| `to_type`, `handler`, `msg_type` | The receiver's type and its `Type.handler` |
+| `started`, `handled`, `failed` | Turns begun, completed, and cut short by a fault or a stop; the rest are in progress |
+| `queued` | From the send to the start of the turn, time spent waiting for mailbox room included |
+| `handling` | From the start of the turn to its end, waits included |
+
+`queued` and `handling` hold `total_ns`, `max_ns` and `buckets`. Bucket ends are
+fixed, four to each power of two, so a percentile read from them is at most a
+quarter too high, and two readings subtract into the distribution between them.
+The runtime counts edges while `HEW_PPROF`, `HEW_PROF_OUTPUT` or
+`HEW_OBSERVE_RECORD` is set.
+Each new sender, receiver and message id adds an entry that stays until the
+program ends. Compiled Hew programs have a fixed set of handlers; a C embedder
+that keeps inventing message ids grows the table while it is observed.
 
 JSON endpoints are wrapped as:
 
@@ -460,19 +482,28 @@ TCP endpoints use the system proxy settings. Set `NO_PROXY` to bypass the proxy 
 Repeat `--pid` (or use comma-separated PIDs) to watch several processes in one
 observer, and `[` and `]` to switch between them.
 
-The observer has four views: `1` actors in their supervision tree, `2` waits
-(cycles first, then who waits for whom), `3` trace events (`g` groups them by
-sender, receiver and handler), and `4` cluster state and every runtime series.
+The observer has five views: `1` actors in their supervision tree, `2` the map
+of who sends to whom, `3` waits (cycles first, then who waits for whom), `4`
+trace events, and `5` cluster state and every runtime series.
 `Enter` opens a row in place and `?` lists the keys. The last state stays on
 screen after the program ends. A program that the observer started has its
-output in view `5`, its exit status in the header and the source around each
+output in view `6`, its exit status in the header and the source around each
 crash, and quitting the observer ends it.
+
+The map hangs each actor type below the senders that reach it. `WAIT` is the
+time from a send to the start of its turn, `TURN` the time from there to the
+turn's end, `NOW` the turns in progress and `QUEUE` the fullest mailbox of the
+type against its room. Rates and percentiles cover the last ten seconds;
+percentiles of the whole run are dimmed while a path is idle. `↑` marks a type
+whose own paths are drawn elsewhere. An open row splits a path by handler, with
+one bar for each power of two. These come from the runtime's own counts, so
+they include every message however busy the program is.
 
 ### Recording how a program ended
 
 `HEW_OBSERVE_RECORD=<file>` makes a program write its last state to `<file>` in
-the v1 envelope: actors, supervisors, crashes, the latest 4,096 trace events,
-metrics and cluster state (`Recording` in the contract). The actors are read
+the v1 envelope: actors, supervisors, message edges, crashes, the latest 4,096 trace events,
+metrics and cluster state (`Recording` in the contract). The actors and edges are read
 before a stop, a stall recovery or a shutdown deadline touches them, so the
 file shows what each one was waiting for. `hew observe <file>.json` opens it.
 

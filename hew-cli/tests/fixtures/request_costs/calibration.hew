@@ -16,7 +16,9 @@ actor Driver {
             copy[0] = 7;
             // Eight bytes joined.
             let joined = text + text;
-            var total = copy[0] + values[0] + joined.len();
+            // One string held twice, by the list and by the binding.
+            let words = [joined, joined];
+            var total = copy[0] + values[0] + words.len();
             for (_, value) in entries {
                 total += value;
             }

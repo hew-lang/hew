@@ -100,6 +100,10 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_INCREMENTAL: "0"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+      # The source contracts and Hew formatting share one build of the
+      # compiler and xtask.
+      HOST_BUILD_ARGS: "-p xtask"
+      XTASK_BIN: ${{ github.workspace }}/target/debug/xtask
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -125,6 +129,7 @@ jobs:
         with:
           components: "clippy, rustfmt"
           cache-shared-key: lint
+          cache-dependencies: "true"
 
       - name: Install LLVM
         uses: ./.github/actions/setup-llvm
@@ -146,12 +151,17 @@ jobs:
         if: ${{ !cancelled() && steps.lint-tools.outcome == 'success' }}
         run: make lint-rust
 
-      - name: Source and ABI contracts
+      - name: Build the compiler and xtask
+        id: lint-build
         if: ${{ !cancelled() && steps.lint-tools.outcome == 'success' }}
+        run: make hew-native
+
+      - name: Source and ABI contracts
+        if: ${{ !cancelled() && steps.lint-build.outcome == 'success' }}
         run: make -k lint-source syntax-data-check
 
       - name: Hew source formatting
-        if: ${{ !cancelled() && steps.lint-tools.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.lint-build.outcome == 'success' }}
         run: make hew-fmt-check
 
       - name: Runtime fuzz seeds

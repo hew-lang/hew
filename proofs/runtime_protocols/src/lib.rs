@@ -177,6 +177,7 @@ mod wake;
 use environment::actor;
 #[cfg(feature = "read_slot")]
 use environment::bytes;
+use environment::edges;
 #[cfg(all(
     any(feature = "semaphore", feature = "vector"),
     not(feature = "executor")

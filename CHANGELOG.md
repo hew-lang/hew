@@ -4,6 +4,9 @@
 
 ### Added
 
+- `hew run` and `hew test` take `--opt-level 0` or `--opt-level 2`, and
+  `hew test --format junit` records the level in each `<testsuite>`.
+
 - `#[blocking_on(conn, interrupt: hook)]` lets a blocking C call borrow
   one opaque resource on a dedicated thread pool. Cancellation waits for
   the call and optional interrupt hook to return before cleanup.
@@ -32,17 +35,21 @@
   same report for hover details and opt-in cost inlay hints.
 - `std.observe` exposes the hot-tier collection counters
   `collection.retains_total`, `collection.copied_elements_total`,
-  `collection.copied_bytes_total` and `collection.traversed_slots_total`, and
-  a deterministic `N` versus `4N` end-to-end suite checks the normative
-  cost-model guarantees.
+  `collection.copied_bytes_total` and `collection.traversed_slots_total`, the
+  string counter `string.retains_total`, and a deterministic `N` versus `4N`
+  end-to-end suite checks the normative cost-model guarantees.
 - `/api/actors` reports each actor's `activity`: the handler its turn runs,
   what a waiting turn waits on and for which actors, how long a sleep has
   left, and how long the turn has taken.
 - `hew observe` shows what each actor is doing: its handler, how long the
   turn has taken, what it waits for and which actors wait behind it. Rows
   open in place, wait cycles come first in the Waits view, and the last state
-  stays after the program ends. Four views (Actors, Waits, Events, Node)
+  stays after the program ends. Five views (Actors, Map, Waits, Events, Node)
   replace the seven tabs.
+- `/api/edges` counts every message by sender type, receiver type and
+  handler, with distributions of the time it queued and the time its turn
+  took. The Map view of `hew observe` draws them with rates, percentiles and
+  how full each receiver's mailbox is.
 - `hew observe app.hew` builds a program, starts it and follows it past its
   end, with its output, exit status and the source around each crash.
 - `HEW_OBSERVE_RECORD=<file>` makes a program write its last state, with its
@@ -53,8 +60,14 @@
 
 - Copying a very long list built from an `indirect enum`, or sending one to
   another actor, no longer overflows the stack.
+- A `match` in generic code moves an owned payload out of a local at its last
+  use, as it does in other code. It used to copy the payload.
+  Encoding dynamic JSON makes about half as many allocations as before.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
+- Renaming a method, field, type or enum in the editor no longer changes only
+  some of its uses. A rename that would leave one behind is refused, with the
+  file and line.
 - `/api/actors` gives the state of an actor that waits inside a handler as
   `suspended`; it said `running` for a sleep or a call in progress.
 - `--trim-paths` and `hew pkg native build` no longer leave local
@@ -331,7 +344,7 @@
   matches and struct literals for new variants across `TypeErrorKind`,
   `SupervisorErrorKind`, `ParseErrorKind`, `ActorDecl`, `ChildClause`,
   `ActorDeliveryCall`, `SendPolicy`, `BuiltinType`, SIR/MIR enums and
-  `HotCounterSnapshot`'s nine new fields. See
+  `HotCounterSnapshot`'s ten new fields. See
   [the migration guide](BREAKING.md#unreleased).
 - A plain `fn(...)` parameter is transparent: a call waits only when the
   callback passed to it waits, so one higher-order function serves waiting

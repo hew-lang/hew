@@ -680,6 +680,7 @@ pub mod cluster_admission;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod connection;
 pub mod deterministic;
+mod edges;
 #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 pub mod env;
 pub mod link;

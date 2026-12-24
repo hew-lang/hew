@@ -1,0 +1,53 @@
+//! The three ways a loop uses the elements of a vector of vectors: reading
+//! them, moving them into another vector, and changing each one.
+import "probe.hew";
+
+const ROWS: i64 = 16;
+
+fn read_rows(rows: Vec<Vec<i64>>) -> i64 {
+    var total = 0;
+    for row in rows {
+        total += row.len();
+    }
+    total
+}
+
+fn move_rows(consume rows: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
+    var out: Vec<Vec<i64>> = Vec.new();
+    for row in rows {
+        out.push(row);
+    }
+    out
+}
+
+fn edit_rows(consume rows: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
+    var out: Vec<Vec<i64>> = Vec.new();
+    for row in rows {
+        var changed = row;
+        changed[0] += 1;
+        out.push(changed);
+    }
+    out
+}
+
+fn seed() -> Vec<Vec<i64>> {
+    var rows: Vec<Vec<i64>> = Vec.new();
+    for i in 0..ROWS {
+        rows.push([i, i + 1]);
+    }
+    rows
+}
+
+actor Driver {
+    receive fn run() {
+        let kept = seed();
+        sample("read_rows", || read_rows(kept) + kept.len());
+        sample("move_rows", || move_rows(seed()).len());
+        sample("edit_rows", || edit_rows(seed())[3][0]);
+    }
+}
+
+fn main() {
+    let driver = spawn Driver;
+    driver.run().expect("driver finishes");
+}

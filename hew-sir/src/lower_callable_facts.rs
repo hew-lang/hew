@@ -79,6 +79,17 @@ impl<'a> CallableFacts<'a> {
         }
     }
 
+    /// Drop what a discarded lowering of `owner` recorded against operation
+    /// and value ids, which the next lowering gives to other instructions.
+    pub(super) fn discard_body(&mut self, owner: CallableId) {
+        self.nonwaiting_applications
+            .retain(|(caller, ..)| *caller != owner);
+        self.nonwaiting_generators
+            .retain(|(caller, _)| *caller != owner);
+        self.indirect_sites
+            .retain(|(caller, _), _| *caller != owner);
+    }
+
     pub(super) fn record_value(
         &mut self,
         owner: CallableId,

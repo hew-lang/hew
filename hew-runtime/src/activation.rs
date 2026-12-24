@@ -1718,6 +1718,9 @@ unsafe fn finish_failed_resume(
     if !checked {
         // Restore reply routing before draining the dispatch-owned state escrow.
         crate::execution_context::reply_channel_swap_unwind();
+        // SAFETY: this frame owns the activation whose resume unwound, and
+        // `resume_context` is still installed.
+        unsafe { crate::actor_native::retire_unwound_turn(a) };
         // SAFETY: catch_unwind proves the dispatch stack is abandoned and this recovery
         // path exclusively owns its cleanup scope.
         let outcome = unsafe { crate::cont::recover_dispatch_crash_cleanup_with_outcome(false) };

@@ -466,12 +466,24 @@ impl TargetScalars {
 
 /// Select the minimal integer tag width in bits for a tagged variant type.
 ///
+/// An indirect enum keeps one tag that names no case, for a node whose copy
+/// has not been filled in yet.
+///
 /// # Errors
 /// Refuses variants with more than [`MAX_VARIANT_CASES`] (`65,536`) cases.
-pub fn variant_tag_bits(case_count: usize, ty: &ResolvedTy) -> Result<u16, PhysicalError> {
+pub fn variant_tag_bits(
+    case_count: usize,
+    is_indirect: bool,
+    ty: &ResolvedTy,
+) -> Result<u16, PhysicalError> {
     match case_count {
-        0..=256 => Ok(8),
-        257..=MAX_VARIANT_CASES => Ok(16),
+        0..=255 => Ok(8),
+        256 if !is_indirect => Ok(8),
+        MAX_VARIANT_CASES if is_indirect => Err(PhysicalError::new(format!(
+            "physical variant `{}` has too many cases to be indirect",
+            ty.user_facing()
+        ))),
+        256..=MAX_VARIANT_CASES => Ok(16),
         count => Err(PhysicalError::new(format!(
             "physical variant `{}` has unsupported case count {count}",
             ty.user_facing()
@@ -665,7 +677,7 @@ fn realize_target_for_parts<'a>(
     let variant_shapes = variants
         .into_iter()
         .map(|variant| {
-            variant_tag_bits(variant.variants.len(), &variant.ty)?;
+            variant_tag_bits(variant.variants.len(), variant.is_indirect, &variant.ty)?;
             Ok((variant.ty.clone(), variant.clone()))
         })
         .collect::<Result<BTreeMap<_, _>, PhysicalError>>()?;
@@ -809,7 +821,7 @@ fn realize_variant_layout(
     variant_shapes: &BTreeMap<ResolvedTy, PhysicalVariantDescriptor>,
     visiting: &mut BTreeSet<ResolvedTy>,
 ) -> Result<PhysicalVariantLayout, PhysicalError> {
-    let tag_bits = variant_tag_bits(shape.variants.len(), ty)?;
+    let tag_bits = variant_tag_bits(shape.variants.len(), shape.is_indirect, ty)?;
     // An indirect enum value is a pointer to its heap node, so the value
     // layout lands before the node fields: a recursive occurrence finds
     // it and terminates, and nothing behind the box is by-value containment.

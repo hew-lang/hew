@@ -16,8 +16,7 @@ pub(crate) fn cmd_node(args: &NodeCommand) {
         NodeSubcommand::Admit(args) => {
             let result = admit(args);
             if let Err(error) = result {
-                eprintln!("node admit: {error}");
-                std::process::exit(1);
+                crate::failure::exit(crate::failure::Kind::Command, error);
             }
         }
     }
@@ -27,8 +26,10 @@ fn finish(command: &str, result: std::io::Result<String>) {
     match result {
         Ok(value) => println!("{value}"),
         Err(error) => {
-            eprintln!("node {command}: {error}");
-            std::process::exit(1);
+            crate::failure::exit(
+                crate::failure::Kind::Command,
+                format!("node {command}: {error}"),
+            );
         }
     }
 }

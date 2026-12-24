@@ -7,29 +7,31 @@ use std::time::Duration;
 use hew_pkg::generate::{self, GenerateStep, Stamp};
 use hew_pkg::manifest::{DepSpec, HewManifest};
 
+use crate::failure::{self, Kind};
+
 pub(crate) fn cmd_generate(args: &crate::args::GenerateArgs) {
-    let result = package_root(args.input.as_deref()).and_then(|root| {
-        let root = root.ok_or("no hew.toml found for generation")?;
-        prepare_tree(&root, args.check, &mut BTreeSet::new())
-    });
-    if let Err(error) = result {
-        eprintln!("Error: {error}");
-        std::process::exit(1);
+    let root = package_root(args.input.as_deref())
+        .unwrap_or_else(|error| failure::exit(Kind::File, error))
+        .unwrap_or_else(|| failure::exit(Kind::NoManifest, "no hew.toml found for generation"));
+    if let Err(error) = crate::package::install_missing(&root, args.dependencies) {
+        failure::exit_with(&error);
+    }
+    if let Err(error) = prepare_tree(&root, args.check, &mut BTreeSet::new()) {
+        failure::exit(Kind::Command, error);
     }
 }
 
-pub(crate) fn prepare(input: Option<&Path>) -> Result<(), String> {
-    if let Some(root) = package_root(input)? {
-        prepare_tree(&root, false, &mut BTreeSet::new())?;
-    }
-    Ok(())
+/// Bring the generated sources of the package at `root` up to date.
+pub(crate) fn prepare(root: &Path) -> Result<(), String> {
+    prepare_tree(root, false, &mut BTreeSet::new())
 }
 
 pub(crate) fn check_package(root: &Path) -> Result<(), String> {
     prepare_tree(root, true, &mut BTreeSet::new())
 }
 
-fn package_root(input: Option<&Path>) -> Result<Option<PathBuf>, String> {
+/// The package enclosing `input`, or the current directory without one.
+pub(crate) fn package_root(input: Option<&Path>) -> Result<Option<PathBuf>, String> {
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     let path = input.map_or_else(|| cwd.clone(), |path| cwd.join(path));
     let directory = if path.is_dir() {

@@ -90,7 +90,7 @@ pub struct SearchResult {
 }
 
 /// A single search result entry.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize)]
 pub struct SearchHit {
     pub name: String,
     pub description: Option<String>,
@@ -304,10 +304,8 @@ impl RegistryClient {
     /// Loads `~/.hew/config.toml` to check for a `fallback-api` override.
     #[must_use]
     pub fn new() -> Self {
-        let cfg = config::load_config().unwrap_or_else(|error| {
-            eprintln!("hew: {error}");
-            std::process::exit(1);
-        });
+        let cfg = config::load_config()
+            .unwrap_or_else(|error| crate::failure::exit(crate::failure::Kind::File, error));
         Self::new_with_config(&cfg)
     }
 

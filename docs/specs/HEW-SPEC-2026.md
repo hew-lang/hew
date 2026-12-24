@@ -2694,7 +2694,9 @@ the owner type arguments. Method type arguments can be inferred or supplied
 separately, as in `Holder<i64>.pair<string>`.
 Selecting a private or package method from outside that boundary produces
 `E_VISIBILITY_PRIVATE` or `E_VISIBILITY_PACKAGE`. Trait methods keep the
-visibility of the trait contract.
+visibility of the trait contract, whether the call goes through a value, a
+generic bound or a trait object. When several traits provide the name, those
+the calling file cannot see are set aside before the call is ambiguous.
 
 #### 3.5.1 Directory-form modules (peer-file composition)
 

@@ -29,7 +29,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let pending = self.ctx.append_basic_block(self.value, "remote.pending");
         let completed = self.ctx.append_basic_block(self.value, "remote.completed");
         let cancelled = self.ctx.append_basic_block(self.value, "remote.cancelled");
-        let destroyed = self.ctx.append_basic_block(self.value, "remote.destroyed");
         self.builder
             .build_unconditional_branch(poll)
             .llvm_ctx("poll remote reply")?;
@@ -67,12 +66,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             TurnWait::Named(HewTurnWait::Reply),
             poll,
-            destroyed,
         )?;
-        self.builder.position_at_end(destroyed);
-        self.builder
-            .build_unconditional_branch(cancelled)
-            .llvm_ctx("abandon destroyed remote call")?;
 
         self.builder.position_at_end(completed);
         let reply = reply_layout

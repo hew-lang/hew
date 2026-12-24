@@ -1,0 +1,66 @@
+[[case]]
+id = "clone-panic-values"
+intent = "A Clone that panics inside an enum, record, list, closure, array, vector or map runs the handler's defers, and its actor finishes stopping."
+source = "cases/clone-panic-values.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+enum left
+enum 0: failed
+record left
+record 0: failed
+list left
+list 0: failed
+closure left
+closure 0: failed
+array left
+array 0: failed
+shared 3
+vector left 0
+detach 0: failed
+shared 3
+vector left 1
+detach 1: failed
+shared 3
+vector left 2
+detach 2: failed
+shared 3
+vector left 3
+detach 3: failed
+shared 3
+vector left 4
+detach 4: failed
+shared 3
+vector left 5
+detach 5: failed
+read left 0
+read 0: failed
+read left 1
+read 1: failed
+read left 2
+read 2: failed
+read left 3
+read 3: failed
+shared 2
+map left 0
+map 0: failed
+shared 2
+map left 1
+map 1: failed
+shared 2
+map left 2
+map 2: failed
+shared 2
+map left 3
+map 3: failed
+shared 2
+map left 4
+map 4: failed
+shared 2
+map left 5
+map 5: failed
+"""
+exit = 1

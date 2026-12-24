@@ -10,6 +10,7 @@ mod handlers;
 mod hierarchy;
 mod navigation;
 mod project_rename;
+pub mod query;
 mod test_runner;
 mod testing;
 #[cfg(test)]

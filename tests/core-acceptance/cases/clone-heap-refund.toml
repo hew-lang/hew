@@ -1,0 +1,18 @@
+[[case]]
+id = "clone-heap-refund"
+intent = "Copies made and refused two hundred times over give back every byte they were charged."
+source = "cases/clone-heap-refund.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+free 1230 -10 -10 -10
+limited 1230
+limited -10
+limited -10
+limited -10
+limited 1230
+"""
+exit = 0

@@ -1,0 +1,190 @@
+// Copying, detaching and sending an indirect enum visits its nodes in a loop,
+// so a list far longer than an actor's stack could nest behaves like a short one.
+
+indirect enum List {
+    Cons(i64, List);
+    Nil;
+}
+
+type Link {
+    name: string;
+    next: Option<Chain>;
+}
+
+indirect enum Chain {
+    Joined(Link);
+}
+
+indirect enum Tree {
+    Branch(Tree, string, Tree);
+    Leaf;
+}
+
+type Tag {
+    n: i64;
+}
+
+impl Clone for Tag {
+    fn clone(self) -> Tag {
+        Tag { n: self.n + 1 }
+    }
+}
+
+// The copy runs the author's code for every element.
+indirect enum Tags {
+    More(Tag, Tags);
+    Last;
+}
+
+// Two shapes that reach each other, one through a tuple.
+indirect enum Even {
+    Stop;
+    Then((i64, Odd));
+}
+
+indirect enum Odd {
+    Then(i64, Even);
+}
+
+fn numbers(n: i64) -> List {
+    var list: List = .Nil;
+    for i in 0..n {
+        list = .Cons(i, list);
+    }
+    list
+}
+
+fn total(list: List) -> i64 {
+    var sum = 0;
+    var rest = list;
+    while let .Cons(value, tail) = rest {
+        sum += value;
+        rest = tail;
+    }
+    sum
+}
+
+fn chain(n: i64) -> Chain {
+    var made: Chain = .Joined(Link { name: "end", next: .None });
+    for i in 1..n {
+        made = .Joined(Link { name: f"link {i}", next: .Some(made) });
+    }
+    made
+}
+
+fn top(value: Chain) -> string {
+    match value {
+        .Joined(link) => link.name,
+    }
+}
+
+fn tags(n: i64) -> Tags {
+    var made: Tags = .Last;
+    for i in 0..n {
+        made = .More(Tag { n: i }, made);
+    }
+    made
+}
+
+fn tag_total(value: Tags) -> i64 {
+    match value {
+        .More(tag, _) => tag.n,
+        .Last => 0,
+    }
+}
+
+fn even(n: i64) -> Even {
+    var made: Even = .Stop;
+    for i in 0..n {
+        made = .Then((i, .Then(i, made)));
+    }
+    made
+}
+
+fn first(value: Even) -> i64 {
+    match value {
+        .Then((a, _)) => a,
+        .Stop => 0,
+    }
+}
+
+fn tree(depth: i64) -> Tree {
+    if depth == 0 { .Leaf } else { .Branch(tree(depth - 1), f"d{depth}", tree(depth - 1)) }
+}
+
+fn show(value: Tree) -> string {
+    match value {
+        .Branch(left, name, right) => f"({show(left)}{name}{show(right)})",
+        .Leaf => "",
+    }
+}
+
+actor Sink {
+    receive fn list(value: List) -> i64 {
+        total(value)
+    }
+    receive fn chain(value: Chain) -> string {
+        top(value)
+    }
+    receive fn even(value: Even) -> i64 {
+        first(value)
+    }
+    receive fn tree(value: Tree) -> string {
+        show(value)
+    }
+}
+
+// Room for the short list alone: the long one is refused partway through its
+// nodes, and the sender still owns all of it.
+#[max_heap(4096)]
+actor Small {
+    receive fn list(value: List) -> i64 {
+        total(value)
+    }
+}
+
+actor Sender {
+    receive fn run(n: i64) {
+        let list = numbers(n);
+        var kept = [list, .Nil];
+        let before = kept;
+        kept[1] = numbers(2);
+        println(f"{total(before[0])} {total(kept[0])} {total(before[1])} {total(kept[1])}");
+        let sink = spawn Sink;
+        println(sink.list(list).expect("list"));
+        let joined = chain(n);
+        let again = joined;
+        println(f"{top(joined)} {sink.chain(again).expect("chain")}");
+        let pair = even(n);
+        let other = pair;
+        println(f"{first(pair)} {sink.even(other).expect("even")}");
+        let tagged = tags(n);
+        let retagged = tagged.clone();
+        println(f"{tag_total(tagged)} {tag_total(retagged)}");
+        let small = tree(3);
+        let copy = small;
+        println(f"{show(small)} {sink.tree(copy).expect("tree")}");
+    }
+
+    receive fn refused(n: i64) {
+        let small = spawn Small;
+        println(small.list(numbers(3)).expect("short list"));
+        let list = numbers(n);
+        match small.list(list) {
+            .Err(.Trapped(info)) => match info.kind {
+                .HeapExceeded => println(f"refused {total(list)}"),
+                _ => println("another trap"),
+            }
+            _ => println("accepted"),
+        }
+        stopped(small);
+    }
+}
+
+fn main() {
+    let sender = spawn Sender;
+    for n in [10, 300_000] {
+        sender.run(n).expect("run");
+    }
+    sender.refused(300_000).expect("refused");
+}

@@ -4,6 +4,7 @@ intent = "An expired scope deadline closes the generator the scope was iterating
 source = "cases/generator-deadline.hew"
 suites = ["acceptance", "safety"]
 timeout_seconds = 30
+engines = ["driver"]
 
 [case.expected]
 stdout = "PRODUCER\nPRODUCER cleaned\nCONSUMER cleaned\n"

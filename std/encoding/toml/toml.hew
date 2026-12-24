@@ -98,7 +98,7 @@ impl Eq for Value {
     }
 }
 
-trait ValueMethods {
+pub trait ValueMethods {
     fn type_of(self) -> Kind;
 
     /// Only a Table can be a document root; any other root is

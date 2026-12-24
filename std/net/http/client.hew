@@ -115,7 +115,7 @@ fn http_error_from_parts(kind: i32, limit: i64, detail: string) -> HttpError {
 
 // ── Response methods ──────────────────────────────────────────────────
 /// Methods available on an HTTP `Response`.
-trait ResponseMethods {
+pub trait ResponseMethods {
     /// Return the HTTP status code (e.g. 200, 404). The response has a valid HTTP status.
     fn status(self) -> i64;
 

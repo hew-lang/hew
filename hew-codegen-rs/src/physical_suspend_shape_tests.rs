@@ -54,7 +54,8 @@ fn a_refused_string_result_drains_without_a_child_suspension() {
     );
     let ramp = function(&ir, "@\"__hew_main_body$resume\"(");
     assert!(ramp.contains("@hew_budget_publish_value("));
-    assert!(ramp.contains("@hew_release_sync("));
+    assert!(ramp.contains("call void @__hew_release_displaced("));
+    assert!(function(&ir, "@__hew_release_displaced(").contains("@hew_release_sync("));
     assert!(!ramp.contains("@__hew_release_handle_cursor("));
 }
 

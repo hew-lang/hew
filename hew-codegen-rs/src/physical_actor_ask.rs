@@ -162,18 +162,12 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         self.check_actor_wait_cycle(wait_edge, cycle)?;
         match wait {
             suspend::Wait::Frame(frame) => {
-                let destroyed = self.ctx.append_basic_block(self.value, "ask.destroyed");
                 frame.suspend(
                     self.ctx,
                     &self.builder,
                     TurnWait::Named(HewTurnWait::Reply),
                     poll,
-                    destroyed,
                 )?;
-                self.builder.position_at_end(destroyed);
-                self.builder
-                    .build_unconditional_branch(cancelled)
-                    .llvm_ctx("abandon destroyed completion")?;
             }
             suspend::Wait::Stack(state) => {
                 self.stack_wait(state, TurnWait::Named(HewTurnWait::Reply), poll)?;
@@ -844,6 +838,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             builder: &builder,
             value: function,
             fault_sink: None,
+            node_walk: None,
             ..self.value_emitter()
         };
         let layout = values.variant_layout(&glue.ty)?;
@@ -962,6 +957,7 @@ pub(super) fn ask_result_thunk<'ctx>(
         builder: &builder,
         value: function,
         fault_sink: None,
+        node_walk: None,
     };
     let out = function.get_nth_param(0).unwrap().into_pointer_value();
     let status = function.get_nth_param(1).unwrap().into_int_value();

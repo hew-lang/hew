@@ -631,16 +631,20 @@ impl Checker {
             MethodForm::Dot {
                 name_span,
                 type_args,
-            } => self.dispatch_typed_method(
-                &call.receiver,
-                receiver.clone(),
-                &call.name,
-                name_span.as_ref(),
-                type_args.as_deref(),
-                &call.args,
-                span,
-                &mut false,
-            ),
+            } => {
+                let result = self.dispatch_typed_method(
+                    &call.receiver,
+                    receiver.clone(),
+                    &call.name,
+                    name_span.as_ref(),
+                    type_args.as_deref(),
+                    &call.args,
+                    span,
+                    &mut false,
+                );
+                self.check_trait_method_visible(&call.name, span);
+                result
+            }
         };
         // The body recorded this call's effect before its target was known.
         if self.selected_callable_target(span).is_some() {

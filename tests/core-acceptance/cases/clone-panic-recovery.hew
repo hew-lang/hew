@@ -1,0 +1,140 @@
+// Code that recovers from a refused copy keeps every value it had, and the
+// copies made before the refusal are released.
+
+type Item {
+    name: string;
+    bad: bool;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        if self.bad {
+            panic("copy refused");
+        }
+        Item { name: self.name, bad: false }
+    }
+}
+
+enum Slot {
+    Full(Item, string, Item);
+    Empty;
+}
+
+indirect enum List {
+    Cons(Item, List, Item);
+    Nil;
+}
+
+fn item(bad: bool) -> Item {
+    Item { name: f"item {bad}", bad: bad }
+}
+
+fn enums() -> i64 {
+    let slot: Slot = .Full(item(false), f"text {1}", item(true));
+    var failures = 0;
+    for _ in 0..50 {
+        failures += scope {
+            let copy = slot.clone();
+            match copy {
+                .Full(first, _, _) => first.name.len() * 0,
+                .Empty => 0,
+            }
+        } handle failure { 1 };
+    }
+    match slot {
+        .Full(first, text, _) => assert(first.name == "item false" && text == "text 1"),
+        .Empty => assert(false),
+    }
+    failures
+}
+
+fn lists() -> i64 {
+    var list: List = .Nil;
+    for n in 0..200 {
+        list = .Cons(item(false), list, item(n == 40));
+    }
+    var failures = 0;
+    for _ in 0..5 {
+        failures += scope {
+            let copy = list.clone();
+            match copy {
+                .Cons(first, _, _) => first.name.len() * 0,
+                .Nil => 0,
+            }
+        } handle failure { 1 };
+    }
+    match list {
+        .Cons(first, _, _) => assert(first.name == "item false"),
+        .Nil => assert(false),
+    }
+    failures
+}
+
+fn vectors() -> i64 {
+    var items = [item(false), item(false), item(true)];
+    let shared = items;
+    var failures = 0;
+    for how in 0..5 {
+        failures += scope {
+            match how {
+                0 => items.push(item(false)),
+                1 => {
+                    let _ = items.pop();
+                }
+                2 => {
+                    items[0] = item(false);
+                }
+                3 => {
+                    let _ = items[0..3];
+                }
+                _ => {
+                    let _ = items[2];
+                }
+            }
+            0
+        } handle failure { 1 };
+        assert(items.len() == 3 && items[0].name == "item false");
+    }
+    assert(shared.len() == 3);
+    failures
+}
+
+fn maps() -> i64 {
+    var items: HashMap<string, Item> = HashMap.new();
+    items.insert("a", item(false));
+    items.insert("b", item(true));
+    let shared = items;
+    var failures = 0;
+    for how in 0..5 {
+        failures += scope {
+            match how {
+                0 => {
+                    items.insert("c", item(false));
+                }
+                1 => {
+                    let _ = items.remove("a");
+                }
+                2 => {
+                    let _ = items.get("b");
+                }
+                3 => {
+                    let _ = items.values();
+                }
+                _ => {
+                    let _ = items.entries();
+                }
+            }
+            0
+        } handle failure { 1 };
+        assert(items.len() == 2 && items.contains_key("a") && items.contains_key("b"));
+    }
+    assert(shared.len() == 2);
+    failures
+}
+
+fn main() {
+    println(enums());
+    println(lists());
+    println(vectors());
+    println(maps());
+}

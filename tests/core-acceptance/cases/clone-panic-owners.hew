@@ -1,0 +1,159 @@
+// A refused copy releases the parts it had made and every value still
+// closes exactly once.
+
+#[resource]
+type Conn {
+    id: i64;
+}
+
+impl Conn {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Item {
+    bad: bool;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        if self.bad {
+            panic("copy refused");
+        }
+        Item { bad: false }
+    }
+}
+
+type Entry {
+    conn: Rc<Conn>;
+    item: Item;
+}
+
+indirect enum List {
+    Cons(Entry, List);
+    Nil;
+}
+
+fn entry(conn: Rc<Conn>, bad: bool) -> Entry {
+    Entry { conn: conn, item: Item { bad: bad } }
+}
+
+fn vectors(conn: Rc<Conn>) -> i64 {
+    var items = [entry(conn, false), entry(conn, false), entry(conn, true)];
+    let shared = items;
+    var failures = 0;
+    for how in 0..5 {
+        failures += scope {
+            match how {
+                0 => items.push(entry(conn, false)),
+                1 => {
+                    let _ = items.pop();
+                }
+                2 => {
+                    items[0] = entry(conn, false);
+                }
+                3 => {
+                    let _ = items[0..3];
+                }
+                _ => {
+                    var more = [entry(conn, false)];
+                    more.append(items);
+                }
+            }
+            0
+        } handle failure { 1 };
+    }
+    failures + items.len() - shared.len()
+}
+
+fn maps(conn: Rc<Conn>) -> i64 {
+    var items: HashMap<i64, Entry> = HashMap.new();
+    items.insert(1, entry(conn, false));
+    items.insert(2, entry(conn, false));
+    items.insert(3, entry(conn, true));
+    let shared = items;
+    var failures = 0;
+    for how in 0..4 {
+        failures += scope {
+            match how {
+                0 => {
+                    items.insert(4, entry(conn, false));
+                }
+                1 => {
+                    let _ = items.remove(1);
+                }
+                2 => {
+                    let _ = items.values();
+                }
+                _ => {
+                    let _ = items.entries();
+                }
+            }
+            0
+        } handle failure { 1 };
+    }
+    failures + items.len() - shared.len()
+}
+
+fn lists(conn: Rc<Conn>) -> i64 {
+    var list: List = .Nil;
+    for n in 0..20 {
+        list = .Cons(entry(conn, n == 7), list);
+    }
+    let failures = scope {
+        let copy = list.clone();
+        match copy {
+            .Cons(_, _) => 0,
+            .Nil => 0,
+        }
+    } handle failure { 1 };
+    match list {
+        .Cons(_, _) => failures,
+        .Nil => 0,
+    }
+}
+
+fn arrays(conn: Rc<Conn>) -> i64 {
+    scope {
+        let items = [entry(conn, true); 4];
+        items.len() * 0
+    } handle failure { 1 }
+}
+
+fn all(id: i64) -> i64 {
+    let conn = Rc.new(Conn { id: id });
+    let failures = vectors(conn) + maps(conn) * 10 + lists(conn) * 100 + arrays(conn) * 1000;
+    sleep(1ms);
+    failures
+}
+
+actor Free {
+    receive fn run() -> i64 {
+        all(1)
+    }
+}
+
+#[max_heap(20000)]
+actor Bounded {
+    receive fn run(id: i64) -> i64 {
+        all(id)
+    }
+}
+
+fn main() {
+    println(all(0));
+    let free = spawn Free;
+    match free.run() {
+        .Ok(n) => println(n),
+        .Err(e) => println(f"{e}"),
+    }
+    let bounded = spawn Bounded;
+    for id in 2..5 {
+        match bounded.run(id) {
+            .Ok(n) => println(n),
+            .Err(e) => println(f"{e}"),
+        }
+    }
+    println("done");
+}

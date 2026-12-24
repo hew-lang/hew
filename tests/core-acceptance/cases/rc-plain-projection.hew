@@ -1,0 +1,43 @@
+// `Rc.new` and `Rc.set` take a field, tuple element or nested value of plain
+// data straight from where it is.
+
+type Point {
+    x: i64;
+    y: i64;
+}
+
+type Line {
+    start: Point;
+    end: Point;
+}
+
+fn shared_x(point: Point) -> Rc<i64> {
+    Rc.new(point.x)
+}
+
+impl Point {
+    fn shared_y(self) -> Rc<i64> {
+        Rc.new(self.y)
+    }
+}
+
+fn main() {
+    var point = Point { x: 1, y: 2 };
+    let x = shared_x(point);
+    let y = point.shared_y();
+    println(f"{x.get()} {y.get()}");
+    x.set(point.y);
+    point.y = 9;
+    println(f"{x.get()} {point.y}");
+    let line = Line { start: point, end: Point { x: 5, y: 6 } };
+    let end = Rc.new(line.end);
+    let depth = Rc.new(line.end.y);
+    println(f"{end.get().x} {depth.get()}");
+    let pair = (7, true);
+    let first = Rc.new(pair.0);
+    let second = Rc.new(pair.1);
+    println(f"{first.get()} {second.get()}");
+    let points = [point];
+    let element = Rc.new(points[0].x);
+    println(element.get());
+}

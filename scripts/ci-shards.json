@@ -221,7 +221,7 @@
   "hew-cli::error_pages_e2e": 83.08,
   "hew-cli::eval_e2e": 317.83,
   "hew-cli::eval_lines": 9.51,
-  "hew-cli::explain_cow_e2e": 1.98,
+  "hew-cli::query_cow_e2e": 1.98,
   "hew-cli::extern_ownership_double_release_e2e": 33.78,
   "hew-cli::ffi_link_e2e": 24.38,
   "hew-cli::fmt_directory_e2e": 0.25,

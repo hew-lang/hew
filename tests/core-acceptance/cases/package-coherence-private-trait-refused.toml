@@ -1,0 +1,42 @@
+[[case]]
+id = "package-coherence-private-trait-refused"
+source = "cases/package-coherence/reject/private-trait.hew"
+intent = "Methods of another package's private or package trait are refused on a record, `i64`, a literal, a trait object and a bounded parameter."
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_VISIBILITY_PRIVATE"
+line = 4
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_VISIBILITY_PRIVATE"
+line = 8
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_VISIBILITY_PRIVATE"
+line = 9
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_VISIBILITY_PACKAGE"
+line = 10
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_VISIBILITY_PRIVATE"
+line = 12
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_VISIBILITY_PRIVATE"
+line = 13
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_VISIBILITY_PRIVATE"
+line = 14
+column = 13

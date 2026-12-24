@@ -113,7 +113,7 @@ pub enum ResponseError {
 impl Error for ResponseError {}
 
 /// Accessors for a successfully parsed HTTP response.
-trait ResponseMethods {
+pub trait ResponseMethods {
     /// The validated HTTP status code (e.g. 200, 404).
     fn status(self) -> i64;
 

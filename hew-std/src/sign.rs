@@ -463,15 +463,15 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
-    fn ring_pkcs8_document_loads_and_signs_verifiably() {
-        use ring::signature::{Ed25519KeyPair, KeyPair};
-        let rng = ring::rand::SystemRandom::new();
+    fn aws_lc_pkcs8_document_loads_and_signs_verifiably() {
+        use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+        let rng = aws_lc_rs::rand::SystemRandom::new();
         let document = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
-        let ring_key = Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
+        let aws_lc_key = Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
         let doc = triple(document.as_ref());
         let key = Key::checked(unsafe { hew_ed25519_key_from_pkcs8(&raw const doc) }).unwrap();
-        assert_eq!(key.public(), ring_key.public_key().as_ref());
-        assert_eq!(key.sign(b"hew"), ring_key.sign(b"hew").as_ref());
+        assert_eq!(key.public(), aws_lc_key.public_key().as_ref());
+        assert_eq!(key.sign(b"hew"), aws_lc_key.sign(b"hew").as_ref());
         let garbage = triple(b"not a document");
         assert!(Key::checked(unsafe { hew_ed25519_key_from_pkcs8(&raw const garbage) }).is_none());
     }

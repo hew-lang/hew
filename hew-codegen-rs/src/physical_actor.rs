@@ -282,6 +282,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder,
             value: function,
             fault_sink: Some((fault_slot, status)),
+            node_walk: None,
         };
         let layout = self
             .llvm
@@ -332,7 +333,13 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             "reply.quota.fault",
         )?;
         if let Some(site) = self.handler_return_site(handler) {
-            control::attach_fault_site(self.ctx, &self.llvm, builder, fault, site)?;
+            control::attach_fault_site(
+                self.ctx,
+                &self.llvm,
+                builder,
+                fault,
+                self.ctx.i32_type().const_int(u64::from(site), false),
+            )?;
         }
         builder
             .build_store(fault_slot, fault)
@@ -382,7 +389,6 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            invalid,
         )?;
         builder.position_at_end(invalid);
         builder
@@ -437,6 +443,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             builder,
             value: function,
             fault_sink: None,
+            node_walk: None,
         };
         let inspect = self.ctx.append_basic_block(function, "reply.oneway");
         let raise = self.ctx.append_basic_block(function, "reply.unhandled");
@@ -1027,6 +1034,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     builder: &builder,
                     value: drop,
                     fault_sink: Some(record),
+                    node_walk: None,
                 }
                 .destroy_loaded_value(loaded, field_layout, action)?;
                 builder
@@ -1112,13 +1120,29 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 builder: &builder,
                 value: clone,
                 fault_sink: None,
+                node_walk: None,
             };
             let loaded = values.load_value(
                 clone.get_first_param().unwrap().into_pointer_value(),
                 layout,
                 "actor.state",
             )?;
-            let copied = values.clone_loaded_value(loaded, layout, action)?;
+            let failure = if values.calls_clone(action) {
+                let status = builder
+                    .build_alloca(self.ctx.i32_type(), "clone.failure.status")
+                    .llvm_ctx("allocate actor snapshot status")?;
+                let entry = builder.get_insert_block().expect("actor snapshot entry");
+                let block = self.ctx.append_basic_block(clone, "clone.failed");
+                builder.position_at_end(block);
+                builder
+                    .build_return(Some(&ptr.const_null()))
+                    .llvm_ctx("refuse an actor snapshot whose copy failed")?;
+                builder.position_at_end(entry);
+                Some(value_emitter::CloneFailure { status, block })
+            } else {
+                None
+            };
+            let copied = values.clone_with_failure(loaded, layout, action, failure)?;
             let allocation = allocate(
                 self.ctx,
                 self.target_data,
@@ -1338,6 +1362,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                         builder: &builder,
                         value: function,
                         fault_sink: None,
+                        node_walk: None,
                     }
                     .destroy_loaded_value(loaded, layout, action)?;
                 }
@@ -1732,6 +1757,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                     builder: &builder,
                     value: ramp,
                     fault_sink: None,
+                    node_walk: None,
                 }
                 .load_value(slot, self.layout(&parameter.ty)?, "handler.value")?
                 .into(),
@@ -1877,7 +1903,6 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                 &builder,
                 TurnWait::Named(HewTurnWait::Unnamed),
                 poll,
-                frame.invalid_destroy,
             )?;
             builder.position_at_end(done);
         } else {
@@ -2810,9 +2835,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         let ready = self
             .ctx
             .append_basic_block(self.value, "spawn.managed.ready");
-        let invalid = self
-            .ctx
-            .append_basic_block(self.value, "spawn.managed.invalid");
         self.builder
             .build_unconditional_branch(poll)
             .llvm_ctx("prepare initial actor ownership")?;
@@ -2840,10 +2862,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
             &self.builder,
             TurnWait::Named(HewTurnWait::Unnamed),
             poll,
-            invalid,
         )?;
-        self.builder.position_at_end(invalid);
-        self.reject_invalid_task_state()?;
         self.builder.position_at_end(ready);
         for body in actor.init.iter().chain(&actor.start).copied() {
             let callable = callable(self.module, body)?;

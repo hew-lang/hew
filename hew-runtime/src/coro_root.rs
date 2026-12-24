@@ -190,8 +190,12 @@ pub unsafe extern "C" fn hew_coro_run_hook(
     result_out: *mut c_void,
     fault_out: *mut *mut HewFault,
 ) -> i32 {
+    let deferred = crate::turn_poll::suppressed();
     // SAFETY: the frame is destroyed before its state.
     let drive = |state| unsafe {
+        if deferred {
+            crate::coro_state::hew_coro_safepoint_suppress(state);
+        }
         let mut frame = start(arguments, result_out, fault_out, state);
         loop {
             if let Some(status) = poll_root(&mut frame, state, true) {
@@ -201,8 +205,7 @@ pub unsafe extern "C" fn hew_coro_run_hook(
     };
     // SAFETY: a published invocation is live while its segment runs.
     if let Some(parent) = unsafe { crate::turn_poll::published_invocation().as_ref() } {
-        // SAFETY: the parent stays live underneath this call.
-        if unsafe { crate::turn_poll::suppressed() || crate::coro_state::suppressed(parent) } {
+        if deferred {
             // A deferred region runs its copies to their end although its
             // function is unwinding, as a close does.
             // SAFETY: as above; `drive` destroys the frame before the free.

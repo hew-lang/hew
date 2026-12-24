@@ -8,6 +8,7 @@ engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = """
+deferred while waiting 1
 deferred 1
 -1
 """

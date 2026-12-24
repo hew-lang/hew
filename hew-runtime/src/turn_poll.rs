@@ -90,10 +90,14 @@ fn suppress(change: i32) {
     slots.suppressed = slots.suppressed.wrapping_add_signed(change);
 }
 
-/// Whether ordinary code on this thread is inside a deferred region.
+/// Whether the code running on this thread is inside a deferred region, its
+/// own or one of the resumable function it runs for.
 pub(crate) fn suppressed() -> bool {
     // SAFETY: this thread's own slot.
-    unsafe { (*slots()).suppressed != 0 }
+    let slots = unsafe { &*slots() };
+    let state = slots.state.cast::<HewCoroState>();
+    // SAFETY: a published invocation is live while its body runs.
+    slots.suppressed != 0 || !state.is_null() && unsafe { crate::coro_state::suppressed(state) }
 }
 
 /// Clear the poll state a nested root left behind, and give the code that
@@ -588,9 +592,7 @@ pub unsafe extern "C" fn hew_stackful_poll(budget: u32) -> i32 {
     let slots = unsafe { &mut *slots() };
     slots.budget = i32::try_from(budget).unwrap_or(i32::MAX);
     let state = slots.state.cast::<HewCoroState>();
-    // SAFETY: a published invocation is live while its body runs.
-    let invocation_suppressed = !state.is_null() && unsafe { crate::coro_state::suppressed(state) };
-    if slots.suppressed != 0 || invocation_suppressed {
+    if suppressed() {
         return 0;
     }
     #[cfg(not(target_arch = "wasm32"))]

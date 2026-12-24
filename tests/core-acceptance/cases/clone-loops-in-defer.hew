@@ -1,6 +1,8 @@
 // A deferred copy runs the value's own Clone to its end, loops and scopes
 // included, although the deadline that unwound its function has passed.
 
+import std.semaphore;
+
 fn count(turns: i64) -> i64 {
     var done = 0;
     while done != turns {
@@ -33,7 +35,21 @@ fn copy(parts: Vec<Part>) -> i64 {
     endless.len()
 }
 
+// Waits, so its deferred region is one of a resumable function.
+fn wait(parts: Vec<Part>) {
+    defer {
+        let last = parts[1..2];
+        println(f"deferred while waiting {last.len()}");
+    }
+    let never = semaphore.new(0).expect("a permit count");
+    never.acquire();
+    println("unreachable");
+}
+
 fn main() {
+    scope within 50ms {
+        wait([Part { turns: -1 }, Part { turns: 100000 }]);
+    } handle failure {};
     let outcome = scope within 50ms {
         copy([Part { turns: -1 }, Part { turns: 100000 }])
     } handle failure { -1 };

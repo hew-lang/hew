@@ -294,6 +294,24 @@ fn failures_are_coded_in_text_and_json() {
 }
 
 #[test]
+fn a_missing_source_file_is_a_usage_mistake() {
+    let fixture = Fixture::workspace();
+    for command in [
+        &["check"][..],
+        &["build"],
+        &["run"],
+        &["debug"],
+        &["fix"],
+        &["machine", "list"],
+        &["query", "cow"],
+        &["tool", "expand"],
+        &["wire", "check", "--against", "missing.hew"],
+    ] {
+        fixture.refuse(".", &[command, &["missing.hew"]].concat(), "E_USAGE", 2);
+    }
+}
+
+#[test]
 fn package_listings_have_a_json_form() {
     let fixture = Fixture::workspace();
     fixture.succeed("ws/app", &["check"]);
@@ -345,6 +363,12 @@ fn clean_removes_build_output_and_nothing_else() {
     fixture.succeed("ws", &["clean", "--deps"]);
     assert!(!fixture.path("ws/util/target").exists());
     assert!(!package_installed(&fixture.path("ws/app")));
+
+    // Without a lock, nothing could put the packages back.
+    fixture.succeed("ws/app", &["check"]);
+    std::fs::remove_file(fixture.path("ws/app/hew.lock")).unwrap();
+    fixture.succeed("ws/app", &["clean", "--deps"]);
+    assert!(package_installed(&fixture.path("ws/app")));
 }
 
 #[test]

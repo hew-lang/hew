@@ -13,7 +13,8 @@ pub struct CleanArgs {
     #[command(flatten)]
     pub members: MemberArgs,
     /// Also remove the installed packages in .hew/packages; the next build
-    /// installs them again.
+    /// installs them again. Packages placed there by hand, without a
+    /// hew.lock, stay.
     #[arg(long)]
     pub deps: bool,
     /// List what would be removed without removing it.
@@ -106,7 +107,8 @@ fn outputs(root: &Path, deps: bool) -> Vec<PathBuf> {
     // A symbolic link may lead to somebody else's files.
     if is_directory(&state) {
         found.extend(CACHES.iter().map(|cache| state.join(cache)));
-        if deps {
+        // Without a lock, packages were placed there by hand.
+        if deps && root.join(hew_pkg::project::LOCK_FILE).exists() {
             found.push(state.join("packages"));
         }
     }

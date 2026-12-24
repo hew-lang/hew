@@ -52,6 +52,13 @@ impl CompatibilityReport {
 }
 
 pub fn cmd_wire(args: &crate::args::WireCommand) {
+    let inputs = match &args.command {
+        crate::args::WireSubcommand::Emit(args) => vec![&args.input],
+        crate::args::WireSubcommand::Check(args) => vec![&args.input, &args.against],
+    };
+    for input in inputs {
+        crate::package::require(input).unwrap_or_else(|error| crate::failure::exit_with(&error));
+    }
     match &args.command {
         crate::args::WireSubcommand::Emit(args) => {
             match emit_interface(

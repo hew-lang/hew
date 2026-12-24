@@ -366,9 +366,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   `hew.lock`, as long as they satisfy every requirement.
 - **Exit statuses.** A failure of the machine, the network, the registry or
   credentials exits with 5; most of these exited with 1. A wrong command line
-  exits with 2 everywhere, including a missing input to `hew fmt` and a missing
-  `hew.toml`. A script that tests for 1 should test for any non-zero
-  status, or for the one it means.
+  exits with 2 everywhere, including a source file that does not exist and a
+  missing `hew.toml`. 3 and 4 still mean a compiler limitation and a compiler
+  bug, and `hew run` still passes on the program's own status. A script that
+  tests for 1 should test for any non-zero status, or for the one it means.
 - **Failure messages.** A failure that is not a diagnostic starts with a code,
   as in `error[E_USAGE]: ...`, instead of `Error: ...`. With `--format json`
   or `HEW_FORMAT=json` it is one `hew.error/1` object on stdout, or an entry

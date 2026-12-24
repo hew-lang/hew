@@ -78,13 +78,15 @@ fn parse_machines(path: &str, source: &str) -> Vec<MachineSource> {
 /// Machine syntax is presentation data; executable HIR contains ordinary enums
 /// and methods after normalization.
 fn check_and_lower(path: &str) -> Vec<MachineSource> {
+    crate::package::require(std::path::Path::new(path))
+        .unwrap_or_else(|error| crate::failure::exit_with(&error));
     let state = match hew_compile::run_file_frontend_to_typecheck(path, &FrontendOptions::default())
     {
         Ok(state) => state,
         Err(failure) => {
             crate::compile::render_frontend_diagnostics(&failure.diagnostics);
             if failure.diagnostics.is_empty() {
-                eprintln!("{path}: error: {}", failure.message);
+                crate::failure::report_frontend(path, &failure.message);
             }
             std::process::exit(1);
         }

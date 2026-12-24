@@ -72,6 +72,18 @@ pub(crate) fn report_native(message: &str) -> DiagChannel {
     DiagChannel::User
 }
 
+/// Report why the frontend stopped on `input` when it left no diagnostics.
+pub(crate) fn report_frontend(input: &str, message: &str) -> DiagChannel {
+    let message = message.strip_prefix("Error: ").unwrap_or(message);
+    if diagnostic_json::json_output_active() {
+        let mut diagnostic = diagnostic_json::message_diagnostic(message);
+        input.clone_into(&mut diagnostic.file);
+        diagnostic_json::push_json_diagnostic(diagnostic);
+        return DiagChannel::User;
+    }
+    report_channel(&Failure::new(Kind::Command, message))
+}
+
 fn channel(failure: &Failure) -> DiagChannel {
     if failure.kind.exit_code() == DiagChannel::Environment.exit_code() {
         DiagChannel::Environment

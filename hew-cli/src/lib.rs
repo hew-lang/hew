@@ -308,7 +308,7 @@ fn lower_file_to_semantics(
     let state = hew_compile::run_file_frontend_to_typecheck(&input, &fopts).map_err(|failure| {
         let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
         if failure.diagnostics.is_empty() {
-            diagnostic::emit_plain_diagnostic_line(&failure.message);
+            failure::report_frontend(&input, &failure.message);
         }
         channel.unwrap_or(DiagChannel::User)
     })?;
@@ -572,13 +572,7 @@ fn render_check_outcome(
         CheckOutcome::FrontendFailed(failure) => {
             let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
             if failure.diagnostics.is_empty() {
-                if diagnostic_json::json_output_active() {
-                    let mut message = diagnostic_json::message_diagnostic(&failure.message);
-                    input.clone_into(&mut message.file);
-                    diagnostic_json::push_json_diagnostic(message);
-                } else {
-                    diagnostic::emit_plain_diagnostic_line(&failure.message);
-                }
+                failure::report_frontend(input, &failure.message);
             }
             channel.unwrap_or(DiagChannel::User).exit_code()
         }
@@ -874,7 +868,7 @@ pub(crate) fn compile_native_from_program_with_paths(
     .map_err(|failure| {
         let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
         if failure.diagnostics.is_empty() {
-            failure::report(&Failure::new(Kind::Command, &failure.message));
+            failure::report_frontend("", &failure.message);
         }
         channel.unwrap_or(DiagChannel::User)
     })?;
@@ -1894,9 +1888,8 @@ fn compile_temp_artifact(
     let target = match target::TargetSpec::from_requested(options.target.as_deref()) {
         Ok(target) => target,
         Err(e) => {
-            failure::report(&Failure::new(Kind::Usage, e));
             drop(artifact);
-            std::process::exit(1);
+            failure::exit(Kind::Usage, e);
         }
     };
     match compile_build_binary(
@@ -2288,6 +2281,7 @@ fn check_one(a: &args::CheckArgs) -> i32 {
 
 /// Inspect macro expansions for a source file or position.
 fn cmd_expand(args: &args::ExpandArgs) {
+    package::require(Path::new(&args.input)).unwrap_or_else(|error| failure::exit_with(&error));
     match hew_compile::run_file_frontend_to_expansion(
         &args.input,
         &hew_compile::FrontendOptions::default(),
@@ -2301,12 +2295,19 @@ fn cmd_expand(args: &args::ExpandArgs) {
                     let lines = hew_analysis::util::compute_line_offsets(&state.source);
                     let start = *lines.get(line)?;
                     let text = state.source[start..].lines().next()?;
-                    let byte = text.char_indices().nth(column).map(|(byte, _)| byte)
+                    let byte = text
+                        .char_indices()
+                        .nth(column)
+                        .map(|(byte, _)| byte)
                         .or_else(|| (text.chars().count() == column).then_some(text.len()))?;
                     Some(start + byte)
                 });
                 offset.unwrap_or_else(|| {
-failure::exit(Kind::Usage, format!("invalid expansion position `{position}`; expected LINE:COL within the file"));
+                    let problem = format!(
+                        "invalid expansion position `{position}`; \
+                         expected LINE:COL within the file"
+                    );
+                    failure::exit(Kind::Usage, problem);
                 })
             });
             let path =
@@ -2323,7 +2324,7 @@ failure::exit(Kind::Usage, format!("invalid expansion position `{position}`; exp
         Err(failure) => {
             let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
             if failure.diagnostics.is_empty() {
-                eprintln!("{}", failure.message);
+                failure::report_frontend(&args.input, &failure.message);
             }
             std::process::exit(channel.unwrap_or(DiagChannel::User).exit_code());
         }
@@ -2828,7 +2829,7 @@ fn cmd_fmt(a: &args::FmtArgs) {
         }
     };
 
-    let mut had_errors = false;
+    let mut status = 0;
     let mut needs_formatting = false;
     let formatted_files = format_files_parallel(&files);
 
@@ -2836,11 +2837,10 @@ fn cmd_fmt(a: &args::FmtArgs) {
         match outcome {
             FormatFileOutcome::Skip => {}
             FormatFileOutcome::ReadError { file, error } => {
-                failure::report(&Failure::new(
+                status = status.max(failure::report(&Failure::new(
                     Kind::File,
                     format!("cannot read {file}: {error}"),
-                ));
-                had_errors = true;
+                )));
             }
             FormatFileOutcome::ParseError {
                 file,
@@ -2848,14 +2848,13 @@ fn cmd_fmt(a: &args::FmtArgs) {
                 errors,
             } => {
                 diagnostic::render_parse_diagnostics(&source, &file, &errors);
-                had_errors = true;
+                status = status.max(1);
             }
             FormatFileOutcome::Refused { file, error } => {
-                failure::report(&Failure::new(
+                status = status.max(failure::report(&Failure::new(
                     Kind::Command,
                     format!("{file}: formatter refused to rewrite the file: {error}"),
-                ));
-                had_errors = true;
+                )));
             }
             FormatFileOutcome::Formatted {
                 path,
@@ -2870,11 +2869,10 @@ fn cmd_fmt(a: &args::FmtArgs) {
                     }
                 } else if formatted != source {
                     if let Err(e) = std::fs::write(path, &formatted) {
-                        failure::report(&Failure::new(
+                        status = status.max(failure::report(&Failure::new(
                             Kind::File,
                             format!("cannot write {file}: {e}"),
-                        ));
-                        had_errors = true;
+                        )));
                     } else {
                         eprintln!("Formatted {file}");
                     }
@@ -2883,8 +2881,11 @@ fn cmd_fmt(a: &args::FmtArgs) {
         }
     }
 
-    if had_errors || needs_formatting {
-        std::process::exit(1);
+    if needs_formatting {
+        status = status.max(1);
+    }
+    if status != 0 {
+        std::process::exit(status);
     }
 }
 
@@ -3409,7 +3410,7 @@ mod json_diagnostic_flush_tests {
 
         // Negative control: verify the detector catches an unguarded exit call.
         assert!(body_calls_process_exit(
-            "fn bad() -> i32 {\n    std::process::exit(1)));\n}"
+            "fn bad() -> i32 {\n    std::process::exit(1);\n}"
         ));
     }
 

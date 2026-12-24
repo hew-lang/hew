@@ -934,7 +934,7 @@ pub fn ensure_installed(
     if m.dependencies.is_empty() {
         return Ok(());
     }
-    let cfg = config::load_config().map_err(|error| error.to_string())?;
+    let cfg = config::load_config().map_err(|error| Failure::new(Kind::File, error))?;
     let sources = configured_sources(&cfg, root)?;
     if installed_state(root, &m, &sources) == InstalledState::Complete {
         return Ok(());
@@ -947,20 +947,25 @@ pub fn ensure_installed(
         return Ok(());
     }
 
+    let cannot = |action: &str, path: &Path, error: &std::io::Error| {
+        Failure::new(
+            Kind::File,
+            format!("cannot {action} {}: {error}", path.display()),
+        )
+    };
     // Builds of one package may run side by side; the first installs and the
     // rest find its work done.
     let state = root.join(".hew");
-    std::fs::create_dir_all(&state)
-        .map_err(|error| format!("cannot create {}: {error}", state.display()))?;
+    std::fs::create_dir_all(&state).map_err(|error| cannot("create", &state, &error))?;
     let lock_path = state.join("install.lock");
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(&lock_path)
-        .map_err(|error| format!("cannot open {}: {error}", lock_path.display()))?;
+        .map_err(|error| cannot("open", &lock_path, &error))?;
     lock.lock()
-        .map_err(|error| format!("cannot lock {}: {error}", lock_path.display()))?;
+        .map_err(|error| cannot("lock", &lock_path, &error))?;
     let locked = match installed_state(root, &m, &sources) {
         InstalledState::Complete => return Ok(()),
         InstalledState::Missing => true,

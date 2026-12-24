@@ -73,12 +73,25 @@ pub fn resolve(
     }
 }
 
+/// Refuse an input that is not there, which is a mistake on the command line.
+pub fn require(input: &Path) -> Result<(), Failure> {
+    std::fs::metadata(input).map(drop).map_err(|error| {
+        Failure::new(
+            Kind::Usage,
+            format!("cannot read {}: {error}", input.display()),
+        )
+    })
+}
+
 /// Install the missing dependencies of the package enclosing `input`, then run
 /// its source generators, which may import them.
 pub fn prepare(
     input: Option<&Path>,
     dependencies: Option<DependencyPolicy>,
 ) -> Result<(), Failure> {
+    if let Some(path) = input {
+        require(path)?;
+    }
     let Some(root) =
         crate::generate::package_root(input).map_err(|error| Failure::new(Kind::File, error))?
     else {

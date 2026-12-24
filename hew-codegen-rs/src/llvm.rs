@@ -91,10 +91,32 @@ pub struct EmitArtefacts {
     pub wasm_obj_path: Option<PathBuf>,
     pub wasm_path: Option<PathBuf>,
 }
+/// Report how long a compile phase took when `HEW_MEASURE_TIMINGS` is set.
+pub(crate) fn measure(phase: &str, start: std::time::Instant) {
+    if std::env::var_os("HEW_MEASURE_TIMINGS").is_some() {
+        eprintln!(
+            "hew measure: {phase} {:.3} ms",
+            start.elapsed().as_secs_f64() * 1_000.0
+        );
+    }
+}
 pub(crate) fn run_module_pipeline(
     module: &Module<'_>,
     machine: &TargetMachine,
     level: OptLevel,
+) -> CodegenResult<()> {
+    let triple = machine.get_triple();
+    let triple = triple.as_str().to_string_lossy();
+    // Where every loop can suspend, nested calls are resumable, and only the
+    // main pipeline can place a callee's frame inside its caller's.
+    let split_first = triple.starts_with("wasm") || hew_mir::physical::stackful_polls(&triple);
+    run_pipeline(module, machine, level, split_first)
+}
+pub(crate) fn run_pipeline(
+    module: &Module<'_>,
+    machine: &TargetMachine,
+    level: OptLevel,
+    split_first: bool,
 ) -> CodegenResult<()> {
     let wasm = machine
         .get_triple()
@@ -133,11 +155,13 @@ pub(crate) fn run_module_pipeline(
         // do not, and this cleanup tail must not either.
         OptLevel::O2 => "default<O2>,function(loop-simplify,lcssa,loop-mssa(simple-loop-unswitch<nontrivial>),instcombine<no-verify-fixpoint>,simplifycfg,loop(loop-rotate),instcombine<no-verify-fixpoint>,simplifycfg)",
     };
-    // Split Wasm coroutines before the optimizer sinks aggregate temporaries
-    // into the resume function's linear stack. An ask in the base case would
-    // otherwise reserve its entire result in every recursive caller.
+    // Split coroutines before the main O2 pipeline, which would otherwise
+    // simplify each body whole and then simplify its parts again. On Wasm this
+    // also keeps the optimizer from sinking aggregate temporaries into the
+    // resume function's linear stack, where an ask in the base case would
+    // reserve its entire result in every recursive caller.
     let split;
-    let pipeline = if wasm && level == OptLevel::O2 {
+    let pipeline = if split_first && level == OptLevel::O2 {
         split = format!(
             "coro-cond(function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg),\
              coro-early,cgscc(coro-split),coro-cleanup,globaldce),{pipeline}"

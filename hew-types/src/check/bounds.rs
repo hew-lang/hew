@@ -1626,6 +1626,10 @@ impl Checker {
             }
             _ => {}
         }
+        if matches!(marker, Some(MarkerTrait::Ord | MarkerTrait::PartialOrd)) {
+            return self.type_satisfies_registered_bound(ty, bound)
+                && self.component_without_ordering(ty).is_none();
+        }
         if marker.is_some() {
             return self.type_satisfies_registered_bound(ty, bound);
         }
@@ -1730,6 +1734,92 @@ impl Checker {
             .implements_marker_with_bounds(&ty, requested, &|param, marker| {
                 self.param_carries_marker(param.id, marker)
             })
+    }
+
+    /// The part of `ty` that leaves it without `<`: a type that derives no
+    /// ordering and has no implementation of its own. An `indirect enum` is
+    /// ordered only by an `impl`.
+    pub(in crate::check) fn component_without_ordering(&mut self, ty: &Ty) -> Option<Ty> {
+        let mut pending = vec![self.normalize_for_use(ty).materialize_literal_defaults()];
+        let mut seen = Vec::new();
+        while let Some(current) = pending.pop() {
+            if seen.contains(&current) {
+                continue;
+            }
+            let members = match &current {
+                Ty::Tuple(members) => members.clone(),
+                Ty::Named {
+                    head:
+                        crate::TypeHead::Builtin(
+                            crate::BuiltinType::Option | crate::BuiltinType::Result,
+                        ),
+                    args,
+                } => args.clone(),
+                Ty::Named {
+                    head: head @ crate::TypeHead::Nominal(_),
+                    args,
+                } => {
+                    // An implementation orders the value, whatever it holds.
+                    match self.value_method_candidate(&current, ValueCapability::Less) {
+                        Ok(Some(_)) => continue,
+                        Ok(None) => {}
+                        Err(_) => return Some(current),
+                    }
+                    let Some(definition) = self.head_type_def(*head) else {
+                        continue;
+                    };
+                    if definition.is_indirect
+                        || !matches!(
+                            definition.kind,
+                            TypeDefKind::Struct | TypeDefKind::Record | TypeDefKind::Enum
+                        )
+                    {
+                        return Some(current);
+                    }
+                    let arguments = definition
+                        .type_params
+                        .iter()
+                        .copied()
+                        .zip(args.iter().cloned())
+                        .collect();
+                    let mut members: Vec<_> = Self::structural_member_types_for_type(definition)
+                        .iter()
+                        .map(|member| {
+                            self.normalize_for_use(
+                                &member.substitute_type_params_parallel(&arguments),
+                            )
+                        })
+                        .collect();
+                    // Fields are held unordered; name the same one every time.
+                    members.sort_by_cached_key(|member| member.user_facing().to_string());
+                    members
+                }
+                _ => continue,
+            };
+            pending.extend(members.into_iter().rev());
+            seen.push(current);
+        }
+        None
+    }
+
+    /// Why no ordering operator applies to `ty`, and what gives it one.
+    pub(in crate::check) fn ordering_advice(&mut self, ty: &Ty) -> Option<String> {
+        // A type held back by a plain member needs no advice, and one that
+        // grows without end has no finite set of members to search.
+        if !self.type_has_marker(ty, MarkerTrait::PartialOrd) {
+            return None;
+        }
+        let component = self.component_without_ordering(ty)?;
+        let indirect = self
+            .ty_type_def(&component)
+            .is_some_and(|definition| definition.is_indirect);
+        let shown = component.user_facing().to_string();
+        indirect.then(|| {
+            format!(
+                "an `indirect enum` derives no ordering; write `impl PartialOrd for {shown}`, \
+                 or `impl Ord for {shown}` when every two values are ordered"
+            )
+        })
     }
 
     /// The trait a qualified associated path (`<T as Trait>.member`) names,

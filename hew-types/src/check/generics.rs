@@ -684,6 +684,12 @@ impl Checker {
                     msg = format!("E_NOT_SERIALIZABLE: {msg}");
                 }
                 explanation.into_iter().collect()
+            } else if let Some(advice) =
+                matches!(marker, Some(MarkerTrait::Ord | MarkerTrait::PartialOrd))
+                    .then(|| self.ordering_advice(resolved_arg))
+                    .flatten()
+            {
+                vec![advice]
             } else {
                 self.diagnose_bound_failure_suggestions(resolved_arg, bound)
             };

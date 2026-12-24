@@ -184,6 +184,12 @@
 - A call that leaves a type parameter open is refused with
   `E_TYPE_ANNOTATION_NEEDED` where it is written. It failed inside the
   compiler, or passed unnoticed in a function that was never called.
+- Ordering an `indirect enum` that has no `impl Ord` or `impl PartialOrd`
+  is refused where it is written, with `E_NOT_COMPARABLE` for an operator and
+  `E_TRAIT_BOUND` for `sort`, `vec.max` or any other call that needs the
+  bound. It failed inside the compiler, or passed unnoticed when nothing ran
+  the comparison. Every operand without an ordering now reports
+  `E_NOT_COMPARABLE`.
 - A method that waits, called on a literal as in `21.run()`, is refused in a
   `#[nowait]` function. It was accepted.
 - `CrashInfo.stage` records where a delivery trapped, across suspension and

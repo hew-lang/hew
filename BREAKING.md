@@ -222,6 +222,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   `E_TYPE_ANNOTATION_NEEDED` even in a function that is never called, as in
   `f(.Ok(3))` for `fn f<T, E>(x: Result<T, E>)`. Name the type arguments
   (`f<i64, string>(.Ok(3))`) or give the argument a declared type.
+- An `indirect enum` derives no ordering. Comparing one with `<`, `<=`, `>` or
+  `>=` is `E_NOT_COMPARABLE`, even in a function that is never called, and
+  passing one where `T: Ord` or `T: PartialOrd` is required is
+  `E_TRAIT_BOUND`, even when nothing compares it. The same applies to a
+  value that holds one. Write `impl PartialOrd` or `impl Ord` for the enum,
+  or drop the bound if nothing compares.
 - `nowait` is a callable qualifier and `#[nowait]` a declaration attribute.
   A `#[nowait]` function, a `fn[nowait]` parameter and an interceptor body
   outside its delegation must finish without waiting; move waiting work out

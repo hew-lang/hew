@@ -3009,7 +3009,8 @@ by negating the reverse strict comparison.
   methods.
 - `Ord` and `PartialOrd` are derived lexicographically by field order when every
   field is itself ordered. Primitive numeric types (`i8`–`i64`, `u8`–`u64`,
-  `f32`, `f64`, `isize`, `usize`, `char`) are ordered.
+  `f32`, `f64`, `isize`, `usize`, `char`) are ordered. A recursive (indirect)
+  enum derives neither; an `impl` orders it, and every value that holds it.
 - Writing `impl Eq for T { … }` (likewise `Ord`, `PartialOrd`, `Hash`) is legal
   and **overrides** the derived implementation for `T`. A type with a real
   invariant — a case-insensitive key, a tolerance-based float comparison — states

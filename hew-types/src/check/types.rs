@@ -2864,6 +2864,8 @@ pub(super) struct GenericRequirement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
     Eq,
+    /// An ordering operator whose operand type inference had not settled.
+    Ordering(hew_parser::ast::BinaryOp),
     MachinePayload(Box<super::machine_normalize::PayloadField>),
     CaptureSnapshot {
         root: String,

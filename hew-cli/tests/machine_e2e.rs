@@ -329,7 +329,10 @@ fn machine_list_prints_summary_on_stdout() {
     assert!(stdout.contains("    On"), "stdout: {stdout}");
     assert!(stdout.contains("  Events:"), "stdout: {stdout}");
     assert!(stdout.contains("    Toggle"), "stdout: {stdout}");
-    assert!(stdout.contains("  Transitions: 2"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("  Transitions:\n    on Toggle: Off => On\n    on Toggle: On => Off\n"),
+        "stdout: {stdout}"
+    );
 }
 
 #[test]
@@ -826,7 +829,10 @@ fn machine_list_generic_lists_through_the_check_path() {
     assert!(stdout.contains("    Full { value }"), "stdout:\n{stdout}");
     assert!(stdout.contains("  Events:"), "stdout:\n{stdout}");
     assert!(stdout.contains("    Put { value }"), "stdout:\n{stdout}");
-    assert!(stdout.contains("  Transitions: 2"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("    on Put: Empty => Full\n"),
+        "stdout:\n{stdout}"
+    );
 
     assert!(
         output.stderr.is_empty(),
@@ -1002,7 +1008,10 @@ fn machine_list_renders_a_machine_reached_only_through_an_import() {
     assert!(stdout.contains("    Off"), "stdout:\n{stdout}");
     assert!(stdout.contains("    On"), "stdout:\n{stdout}");
     assert!(stdout.contains("    Flip"), "stdout:\n{stdout}");
-    assert!(stdout.contains("  Transitions: 2"), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("    on Flip: Off => On\n"),
+        "stdout:\n{stdout}"
+    );
 }
 
 #[test]
@@ -1165,4 +1174,52 @@ fn machine_commands_succeed_on_every_compiling_machine_example() {
         rejected > 0,
         "the reject fixtures are this test's negative control; none were found"
     );
+}
+
+#[test]
+fn machine_commands_cover_a_package_and_its_private_machines() {
+    let package = support::tempdir();
+    let write = |path: &str, text: &str| std::fs::write(package.path().join(path), text).unwrap();
+    write(
+        "hew.toml",
+        "[package]\nname = \"doors\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        "main.hew",
+        "import lock;\nfn main() { println(lock.count()); }\n",
+    );
+    write(
+        "lock.hew",
+        "machine Lock {\n    events { Turn { key: i64; } }\n    state Shut;\n    state Open;\n    \
+         on Turn { key }: Shut => Open when key == 7;\n    default { state }\n}\n\
+         pub fn count() -> i64 { 1 }\n",
+    );
+    let run = |args: &[&str]| {
+        let output = Command::new(hew_binary())
+            .args(args)
+            .current_dir(package.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let text = run(&["machine", "list"]);
+    assert!(
+        text.starts_with("// lock.hew\nmachine lock.Lock {\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("    on Turn: Shut => Open when key == 7\n"),
+        "{text}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&run(&["machine", "list", ".", "--format", "json"])).unwrap();
+    assert_eq!(json["schema"], "hew.machines/1");
+    assert_eq!(json["machines"][0]["file"], "lock.hew");
+    assert_eq!(json["machines"][0]["transitions"][0]["guard"], "key == 7");
+    assert!(run(&["machine", "diagram"]).contains("stateDiagram-v2"));
 }

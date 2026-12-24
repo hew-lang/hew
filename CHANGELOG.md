@@ -99,6 +99,13 @@ schema` also says what each command writes, contacts and runs.
   plain data. They used to fail with an internal compiler error.
 - "Find references" in the editor finds qualified calls such as
   `shapes.area(n)` and methods called from another file.
+- A cluster whose nodes all use one seed converges up to the 64-node design
+  bound. It stopped at about 20 nodes, when the seed ran out of relayed
+  sessions, and printed nothing. A node whose connection table is full now
+  says so on standard error.
+- A node that restarts, or loses its seed for a while, gets back every peer's
+  published names and sees every connected peer as a member. Some names could
+  stay missing for as long as both nodes ran.
 - Renaming a method, field, type or enum in the editor no longer changes only
   some of its uses. A rename that would leave one behind is refused, with the
   file and line.
@@ -205,6 +212,9 @@ schema` also says what each command writes, contacts and runs.
 - A call inside a trait's default method runs that trait's own method. It
   previously ran a same-named method from another trait the type implements,
   or the type's inherent method of that name.
+- `hew build`, `hew run` and `hew test` optimize by default. `-g` builds for a
+  debugger, without optimization, and `--opt-level 0` compiles fastest.
+  `--release` still trims paths and writes to `target/release`.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

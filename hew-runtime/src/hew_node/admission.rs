@@ -220,10 +220,11 @@ impl Shared {
     fn next(&self) -> Option<Work> {
         let mut state = self.state.lock_or_recover();
         let work = state.queue.pop_front();
-        if work.is_none() {
+        if work.is_some() {
+            state.record_drained();
+        } else {
             state.workers -= 1;
         }
-        state.record_drained();
         work
     }
 
@@ -756,6 +757,11 @@ mod tests {
         assert_eq!(fixture.events(), ["no_worker"]);
         fail(false);
         assert!(admit());
+        // The verdict arrives before its worker empties the queue, which is
+        // what ends the outage.
+        while fixture.pool.0.state.lock_or_recover().workers > 0 {
+            std::thread::yield_now();
+        }
         fixture.pool.0.state.lock_or_recover().fail_watchdog = true;
         assert!(!admit());
         assert!(!admit());

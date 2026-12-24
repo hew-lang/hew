@@ -222,11 +222,33 @@ fn report_conn_table_poison(
     set_last_error(message);
 }
 
+/// Reports a full table once, then again only after an entry has been free. A
+/// refused peer keeps retrying, and it cannot tell why it was refused.
+#[derive(Debug, Default)]
+pub(crate) struct FullTable(AtomicBool);
+
+impl FullTable {
+    pub(crate) fn has_room(&self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether this refusal is the first since the table last had room.
+    pub(crate) fn refused(&self, detail: std::fmt::Arguments<'_>) -> bool {
+        crate::set_last_error(detail.to_string());
+        let first = !self.0.swap(true, Ordering::Relaxed);
+        if first {
+            eprintln!("[cluster] {detail}");
+        }
+        first
+    }
+}
+
 /// Fixed-size socket slots shared by TCP and Unix transports.
 struct SocketSlots {
     transport: &'static str,
     conns: PoisonSafeRw<Vec<Option<Socket>>>,
     conn_poison_reported: AtomicBool,
+    full: FullTable,
 }
 
 impl SocketSlots {
@@ -235,6 +257,7 @@ impl SocketSlots {
             transport,
             conns: PoisonSafeRw::new((0..MAX_CONNS).map(|_| None).collect()),
             conn_poison_reported: AtomicBool::new(false),
+            full: FullTable::default(),
         }
     }
 
@@ -255,6 +278,14 @@ impl SocketSlots {
             }
             HEW_CONN_INVALID
         }) {
+            if conn == HEW_CONN_INVALID {
+                self.full.refused(format_args!(
+                    "{} connection table is full; refusing peers beyond {MAX_CONNS} connections",
+                    self.transport
+                ));
+            } else {
+                self.full.has_room();
+            }
             conn
         } else {
             report_conn_table_poison(
@@ -2321,9 +2352,11 @@ mod tests {
                 slots.store_conn(unconnected_test_socket()),
                 HEW_CONN_INVALID
             );
+            assert!(!slots.full.refused(format_args!("reported already")));
             slots.remove_conn(7);
             assert!(slots.get_conn(7).unwrap().is_none());
             assert_eq!(slots.store_conn(unconnected_test_socket()), 7);
+            assert!(slots.full.refused(format_args!("full again after room")));
             assert!(slots
                 .get_conn(c_int::try_from(MAX_CONNS).unwrap())
                 .unwrap()

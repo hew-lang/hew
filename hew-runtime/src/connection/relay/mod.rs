@@ -1,16 +1,20 @@
 //! Bounded relay carriage for ordinary end-to-end admitted peer sessions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_int;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use crate::envelope::{self, ControlFrame, NodeSessionIdentity};
 use crate::node_identity::NodeId;
 use crate::node_protocol_generated as wire;
 use crate::peer_binding::{ClaimState, ConnectionOrigin};
+use crate::set_last_error;
+use crate::transport::{
+    connection_attempt_remaining, with_connection_attempt_deadline, CONNECTION_ATTEMPT_TIMEOUT,
+};
 use crate::util::MutexExt;
-use crate::{set_last_error, transport::with_connection_attempt_deadline};
 
 use super::identity_claim::{local_dials_first, AdmissionStart};
 use super::reconnect::{next_publication_token, track_worker};
@@ -21,7 +25,25 @@ pub(super) mod transport;
 use transport::Endpoint;
 
 const CHUNK_BYTES: usize = 32 * 1024;
-const MAX_CIRCUITS: usize = 64;
+/// Circuits that end at this node: one per peer it reaches through a relay.
+/// Twice the 64-node design bound, because a circuit's slot stays taken until
+/// its last reader and sender let go, which can be after its successor opens.
+const MAX_ENDPOINTS: usize = 128;
+/// Circuits one carrier may take part in. A carrier leads to one peer, so in
+/// a cluster of `n` nodes at most `n - 2` circuits start or end there. The
+/// limit is per carrier so that a node that every other seeds can still join
+/// every pair of them.
+const MAX_CARRIED: usize = 128;
+/// Circuits forwarded between the same two carriers. Two members need one, or
+/// briefly more while they replace it, so that neither can use up the other's
+/// share.
+const MAX_PAIRED: usize = 8;
+/// Opens a node may have under way at once; see [`OpenWindow`].
+const OPENS: std::ops::RangeInclusive<usize> = 1..=16;
+/// An open that takes longer than this, and than twice the fastest so far,
+/// counts as a sign of overload. It is half the failure detector's probe
+/// timeout; the fastest open tells a distant peer from a busy host.
+const PROMPT_OPEN: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Carrier {
@@ -37,10 +59,12 @@ struct CircuitKey {
 
 #[derive(Debug)]
 struct Circuit {
-    conn_id: c_int,
     left: CircuitKey,
     right: Option<CircuitKey>,
+    /// Present on a circuit that ends here, which is a connection with an id.
+    /// A forwarded circuit is only the pair of keys.
     endpoint: Option<Arc<Endpoint>>,
+    conn_id: c_int,
     closed: AtomicBool,
 }
 
@@ -51,6 +75,54 @@ struct Pending {
     circuit: Weak<Circuit>,
 }
 
+/// How many circuits this node opens at once.
+///
+/// Every member of a forming cluster opens a circuit to about half the others.
+/// On hosts too slow for that many handshakes at once, all of them would run
+/// out of time together and start over, for ever, and the failure detector's
+/// probes would be late too. A session that opens promptly widens the window by
+/// one, a slow one narrows it by one, and an attempt that runs out of time
+/// halves it, so the members settle on a rate their hosts can carry.
+#[derive(Debug)]
+struct OpenWindow {
+    size: usize,
+    fastest: Duration,
+}
+
+impl Default for OpenWindow {
+    fn default() -> Self {
+        Self {
+            size: *OPENS.start(),
+            fastest: CONNECTION_ATTEMPT_TIMEOUT,
+        }
+    }
+}
+
+impl OpenWindow {
+    fn finished(&mut self, attempt: Attempt) {
+        self.size = match attempt {
+            Attempt::Opened(took) => {
+                self.fastest = self.fastest.min(took);
+                if took <= PROMPT_OPEN.max(self.fastest * 2) {
+                    self.size + 1
+                } else {
+                    self.size - 1
+                }
+            }
+            Attempt::TimedOut => self.size / 2,
+            Attempt::Refused => self.size,
+        }
+        .clamp(*OPENS.start(), *OPENS.end());
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Attempt {
+    Opened(Duration),
+    TimedOut,
+    Refused,
+}
+
 #[derive(Debug, Default)]
 struct State {
     closed: bool,
@@ -58,6 +130,69 @@ struct State {
     slots: Vec<Weak<Circuit>>,
     incoming_open: HashMap<Carrier, u64>,
     pending: HashMap<NodeId, Pending>,
+    window: OpenWindow,
+    /// Peers to open a circuit to once the window has room, oldest hint first.
+    waiting: VecDeque<(Carrier, NodeSessionIdentity)>,
+}
+
+impl State {
+    fn carried(&self, carrier: Carrier) -> usize {
+        self.circuits
+            .keys()
+            .filter(|key| key.carrier == carrier)
+            .count()
+    }
+
+    /// Circuits forwarded between `one` and `other`, whichever opened them.
+    fn paired(&self, one: Carrier, other: Carrier) -> usize {
+        let far = |key: &CircuitKey, circuit: &Circuit| {
+            let right = circuit.right?;
+            Some(if *key == right { circuit.left } else { right }.carrier)
+        };
+        self.circuits
+            .iter()
+            .filter(|(key, circuit)| key.carrier == one && far(key, circuit) == Some(other))
+            .count()
+    }
+
+    /// Keep a hint until the window has room, replacing an older one for the
+    /// same peer in place. Hints repeat, so one dropped here comes back.
+    fn wait(&mut self, carrier: Carrier, expected: NodeSessionIdentity) {
+        if let Some(waiting) = self
+            .waiting
+            .iter_mut()
+            .find(|(_, waiting)| waiting.node_id == expected.node_id)
+        {
+            if waiting.1.session_incarnation <= expected.session_incarnation {
+                *waiting = (carrier, expected);
+            }
+        } else if self.waiting.len() < MAX_ENDPOINTS {
+            self.waiting.push_back((carrier, expected));
+        }
+    }
+
+    /// The direct connection that `carrier`'s traffic leaves this node on.
+    ///
+    /// A relayed session can carry circuits too, but each one would add a
+    /// layer of TLS and pass through the same relay twice. The relay that
+    /// carries the session knows its members, so a circuit starts there.
+    fn direct(&self, mut carrier: Carrier) -> Option<Carrier> {
+        // A closed circuit may name a carrier whose slot was used again, so the
+        // steps are bounded.
+        for _ in 0..=self.slots.len() {
+            if usize::try_from(carrier.conn).ok()? < crate::hew_node::listeners::DIRECT_SLOTS {
+                return Some(carrier);
+            }
+            carrier = self
+                .slots
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|circuit| circuit.conn_id == carrier.conn)?
+                .left
+                .carrier;
+        }
+        None
+    }
 }
 
 #[derive(Debug, Default)]
@@ -66,9 +201,16 @@ pub(super) struct RelayHub {
     /// Allocating and sending opens together preserves the per-carrier high-water fence.
     opens: Mutex<()>,
     pub(super) hint_cursor: AtomicUsize,
+    full: crate::transport::FullTable,
 }
 
 impl RelayHub {
+    fn report_full(&self) {
+        self.full.refused(format_args!(
+            "relayed session table is full; ignoring peers beyond {MAX_ENDPOINTS} relayed sessions"
+        ));
+    }
+
     fn install(
         &self,
         left: CircuitKey,
@@ -86,25 +228,41 @@ impl RelayHub {
         {
             return None;
         }
-        let slot = state
-            .slots
-            .iter()
-            .position(|slot| slot.upgrade().is_none())
-            .unwrap_or(state.slots.len());
-        if slot >= MAX_CIRCUITS {
+        if std::iter::once(left)
+            .chain(right)
+            .any(|key| state.carried(key.carrier) >= MAX_CARRIED)
+            || right.is_some_and(|right| state.paired(left.carrier, right.carrier) >= MAX_PAIRED)
+        {
             return None;
         }
+        let slot = if right.is_none() {
+            let slot = state
+                .slots
+                .iter()
+                .position(|slot| slot.upgrade().is_none())
+                .unwrap_or(state.slots.len());
+            if slot >= MAX_ENDPOINTS {
+                self.report_full();
+                return None;
+            }
+            self.full.has_room();
+            Some(slot)
+        } else {
+            None
+        };
         let circuit = Arc::new(Circuit {
-            conn_id: c_int::try_from(crate::hew_node::listeners::DIRECT_SLOTS + slot).ok()?,
+            conn_id: slot.map_or(Some(crate::transport::HEW_CONN_INVALID), |slot| {
+                c_int::try_from(crate::hew_node::listeners::DIRECT_SLOTS + slot).ok()
+            })?,
             left,
             right,
             endpoint: right.is_none().then(Arc::default),
             closed: AtomicBool::new(false),
         });
-        if slot == state.slots.len() {
-            state.slots.push(Arc::downgrade(&circuit));
-        } else {
-            state.slots[slot] = Arc::downgrade(&circuit);
+        match slot {
+            Some(slot) if slot == state.slots.len() => state.slots.push(Arc::downgrade(&circuit)),
+            Some(slot) => state.slots[slot] = Arc::downgrade(&circuit),
+            None => {}
         }
         state.circuits.insert(left, Arc::clone(&circuit));
         if let Some(right) = right {
@@ -253,7 +411,7 @@ fn predecessor(manager: &HewConnMgr, expected: NodeSessionIdentity) -> Option<Re
         })
 }
 
-fn admit(manager: *mut HewConnMgr, circuit: Arc<Circuit>, expected: NodeSessionIdentity) {
+fn admit(manager: *mut HewConnMgr, circuit: Arc<Circuit>, expected: NodeSessionIdentity) -> bool {
     // SAFETY: this worker is tracked until the manager joins it at shutdown.
     let manager_ref = unsafe { &*manager };
     let previous = predecessor(manager_ref, expected);
@@ -264,7 +422,7 @@ fn admit(manager: *mut HewConnMgr, circuit: Arc<Circuit>, expected: NodeSessionI
             .local_identity
             .is_some_and(|identity| local_dials_first(identity, expected.node_id));
         let Some(io) = transport::connection(manager, circuit, initiator) else {
-            return;
+            return false;
         };
         // SAFETY: the owned I/O lease, tracked worker and exact expected origin
         // remain live throughout the common direct/relayed admission transaction.
@@ -277,8 +435,9 @@ fn admit(manager: *mut HewConnMgr, circuit: Arc<Circuit>, expected: NodeSessionI
                 previous.as_ref(),
                 admission,
             )
-        };
-    });
+        }
+        .is_some()
+    })
 }
 
 pub(super) fn observe_hint(
@@ -310,8 +469,11 @@ pub(super) fn observe_hint(
     let Some(generation) = next_publication_token(manager_ref) else {
         return;
     };
-    let displaced = {
+    let (carrier, displaced) = {
         let mut state = manager_ref.relay.state.lock_or_recover();
+        let Some(carrier) = state.direct(carrier) else {
+            return;
+        };
         if state.closed
             || state.pending.get(&expected.node_id).is_some_and(|pending| {
                 pending.expected.session_incarnation >= expected.session_incarnation
@@ -329,10 +491,17 @@ pub(super) fn observe_hint(
             .values()
             .filter(|pending| pending.circuit.upgrade().is_none())
             .count();
-        if occupied + starting >= MAX_CIRCUITS {
+        if occupied + starting >= MAX_ENDPOINTS {
+            manager_ref.relay.report_full();
             return;
         }
-        state
+        if state.pending.len() >= state.window.size
+            && !state.pending.contains_key(&expected.node_id)
+        {
+            state.wait(carrier, expected);
+            return;
+        }
+        let displaced = state
             .pending
             .insert(
                 expected.node_id,
@@ -342,7 +511,8 @@ pub(super) fn observe_hint(
                     circuit: Weak::new(),
                 },
             )
-            .and_then(|pending| pending.circuit.upgrade())
+            .and_then(|pending| pending.circuit.upgrade());
+        (carrier, displaced)
     };
     if let Some(displaced) = displaced {
         close_circuit(manager_ref, &displaced, None);
@@ -372,18 +542,34 @@ fn hint_worker(
     let manager = send.0;
     // SAFETY: this tracked worker is joined before the manager is freed.
     let manager_ref = unsafe { &*manager };
-    with_connection_attempt_deadline(|| {
-        if let Some(circuit) = open_origin(manager_ref, carrier, expected, local, generation) {
-            admit(manager, circuit, expected);
+    let started = Instant::now();
+    let attempt = with_connection_attempt_deadline(|| {
+        if open_origin(manager_ref, carrier, expected, local, generation)
+            .is_some_and(|circuit| admit(manager, circuit, expected))
+        {
+            Attempt::Opened(started.elapsed())
+        } else if connection_attempt_remaining().is_some_and(|left| left.is_zero()) {
+            Attempt::TimedOut
+        } else {
+            Attempt::Refused
         }
     });
-    let mut state = manager_ref.relay.state.lock_or_recover();
-    if state
-        .pending
-        .get(&expected.node_id)
-        .is_some_and(|pending| pending.generation == generation)
-    {
-        state.pending.remove(&expected.node_id);
+    let next = {
+        let mut state = manager_ref.relay.state.lock_or_recover();
+        if state
+            .pending
+            .get(&expected.node_id)
+            .is_some_and(|pending| pending.generation == generation)
+        {
+            state.pending.remove(&expected.node_id);
+        }
+        state.window.finished(attempt);
+        let room = state.window.size.saturating_sub(state.pending.len());
+        let ready = room.min(state.waiting.len());
+        state.waiting.drain(..ready).collect::<Vec<_>>()
+    };
+    for (carrier, expected) in next {
+        observe_hint(manager, carrier, expected);
     }
 }
 
@@ -664,10 +850,10 @@ mod tests {
         let hub = RelayHub::default();
         let first = hub.install(key(1, 1), None, &[]).unwrap();
         let mut circuits = vec![Arc::clone(&first)];
-        for id in 2..=MAX_CIRCUITS {
+        for id in 2..=MAX_ENDPOINTS {
             circuits.push(hub.install(key(1, id as u64), None, &[]).unwrap());
         }
-        assert!(hub.install(key(1, 100), None, &[]).is_none());
+        assert!(hub.install(key(1, 1000), None, &[]).is_none());
         hub.state.lock_or_recover().circuits.remove(&first.left);
         assert!(hub.install(key(2, 1), None, &[]).is_none());
         circuits.remove(0);
@@ -685,6 +871,135 @@ mod tests {
             &successor,
         ));
     }
+
+    /// Every node of a 64-node cluster seeds one of them, which then relays
+    /// each pair of the other 63.
+    #[test]
+    fn one_relay_joins_every_pair_of_a_full_cluster() {
+        let hub = RelayHub::default();
+        let on = |conn, id| CircuitKey {
+            carrier: Carrier {
+                conn,
+                publication: 1,
+            },
+            id,
+        };
+        let mut id = 0;
+        for left in 0..63 {
+            for right in left + 1..63 {
+                id += 2;
+                assert!(
+                    hub.install(on(left, id), Some(on(right, id + 1)), &[])
+                        .is_some(),
+                    "pair {left}-{right}"
+                );
+            }
+        }
+        // Two members cannot take more circuits than they need.
+        for _ in 1..MAX_PAIRED {
+            id += 2;
+            assert!(hub.install(on(1, id), Some(on(2, id + 1)), &[]).is_some());
+        }
+        for (one, other) in [(1, 2), (2, 1)] {
+            id += 2;
+            assert!(hub
+                .install(on(one, id), Some(on(other, id + 1)), &[])
+                .is_none());
+        }
+        // One carrier's share running out leaves every other carrier's alone.
+        for right in 100.. {
+            id += 2;
+            if hub
+                .install(on(0, id), Some(on(right, id + 1)), &[])
+                .is_none()
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            hub.state.lock_or_recover().carried(on(0, 0).carrier),
+            MAX_CARRIED
+        );
+        assert!(hub.install(on(1, id + 2), None, &[]).is_some());
+    }
+
+    #[test]
+    fn a_hint_over_a_relayed_session_opens_on_its_direct_carrier() {
+        let hub = RelayHub::default();
+        let direct = key(1, 1).carrier;
+        let relayed = |circuit: &Circuit| Carrier {
+            conn: circuit.conn_id,
+            publication: 2,
+        };
+        let first = hub.install(key(1, 1), None, &[]).unwrap();
+        let nested = CircuitKey {
+            carrier: relayed(&first),
+            id: 1,
+        };
+        let second = hub.install(nested, None, &[]).unwrap();
+        let state = hub.state.lock_or_recover();
+        assert_eq!(state.direct(direct), Some(direct));
+        assert_eq!(state.direct(relayed(&first)), Some(direct));
+        assert_eq!(state.direct(relayed(&second)), Some(direct));
+        let gone = Carrier {
+            conn: second.conn_id + 1,
+            publication: 2,
+        };
+        assert_eq!(state.direct(gone), None);
+        drop(state);
+
+        // The first circuit's slot is used again by one that `second` carries:
+        // following slots alone would go round for ever.
+        hub.state.lock_or_recover().circuits.remove(&first.left);
+        drop(first);
+        let nested = CircuitKey {
+            carrier: relayed(&second),
+            id: 1,
+        };
+        let third = hub.install(nested, None, &[]).unwrap();
+        let state = hub.state.lock_or_recover();
+        assert_eq!(state.direct(relayed(&third)), None);
+    }
+
+    #[test]
+    fn opens_that_run_out_of_time_narrow_the_window_and_waiting_peers_keep_their_turn() {
+        let mut window = OpenWindow::default();
+        let took = |millis| Attempt::Opened(Duration::from_millis(millis));
+        for _ in 0..2 * OPENS.end() {
+            window.finished(took(100));
+        }
+        window.finished(Attempt::Refused);
+        assert_eq!(window.size, *OPENS.end());
+        window.finished(Attempt::TimedOut);
+        assert_eq!(window.size, OPENS.end() / 2);
+        window.finished(took(300));
+        assert_eq!(window.size, OPENS.end() / 2 - 1);
+        for _ in 0..*OPENS.end() {
+            window.finished(Attempt::TimedOut);
+        }
+        assert_eq!(window.size, *OPENS.start());
+        // A distant peer is slow every time, which is no sign of overload.
+        let mut distant = OpenWindow::default();
+        for _ in 0..*OPENS.end() {
+            distant.finished(took(800));
+        }
+        assert_eq!(distant.size, *OPENS.end());
+
+        let session = |node: u8, session_incarnation| NodeSessionIdentity {
+            node_id: NodeId::from_bytes([node; 16]),
+            session_incarnation,
+        };
+        let carrier = key(1, 1).carrier;
+        let mut state = State::default();
+        for (node, incarnation) in [(1, 1), (2, 1), (1, 2), (2, 0)] {
+            state.wait(carrier, session(node, incarnation));
+        }
+        assert_eq!(
+            state.waiting,
+            [(carrier, session(1, 2)), (carrier, session(2, 1))]
+        );
+    }
+
     #[test]
     fn cancelled_carrier_and_shutdown_refuse_late_circuit_installation() {
         let hub = RelayHub::default();

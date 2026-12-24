@@ -46,9 +46,7 @@ pub fn cmd_init(args: &InitArgs) -> Result<(), Failure> {
             format!("cannot read the current directory: {error}"),
         )
     })?;
-    let root = hew_pkg::workspace::find_root(&directory)
-        .or_else(|| hew_pkg::project::find_package_root(&directory))
-        .unwrap_or(directory);
+    let root = crate::members::around(&directory)?.map_or(directory, |found| found.root);
     let path = root.join(&args.file);
     let cannot = |action: &str, error: std::io::Error| {
         Failure::new(

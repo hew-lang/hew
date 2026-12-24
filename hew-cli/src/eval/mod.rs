@@ -168,9 +168,13 @@ fn validate_eval_request(request: &EvalRequest, json: bool, target: Option<&str>
             ),
         );
     }
-    if let EvalRequest::File(path) = request {
-        crate::package::require(std::path::Path::new(path))
-            .unwrap_or_else(|error| crate::failure::exit_with(&error));
+    match request {
+        // `-` is standard input.
+        EvalRequest::File(path) if path != "-" => {
+            crate::package::require(std::path::Path::new(path))
+                .unwrap_or_else(|error| crate::failure::exit_with(&error));
+        }
+        _ => {}
     }
 }
 

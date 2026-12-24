@@ -769,17 +769,15 @@ fn from_package_root(root: &Path, path: &Path) -> PathBuf {
 fn relative_from(below: &Path, path: &Path) -> PathBuf {
     use std::path::Component;
     let mut joined = below.to_path_buf();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir
-                if matches!(joined.components().next_back(), Some(Component::Normal(_))) =>
-            {
-                joined.pop();
-            }
-            component => joined.push(component),
+    let mut rest = path.components().peekable();
+    // Past the first name, `..` may leave a symbolic link's target.
+    while let Some(component) = rest.next_if(|c| !matches!(c, Component::Normal(_))) {
+        if component == Component::ParentDir && !joined.pop() {
+            joined.push(component);
+            break;
         }
     }
+    joined.extend(rest);
     if joined.as_os_str().is_empty() {
         joined.push(".");
     }
@@ -991,10 +989,7 @@ pub fn ensure_installed(
         return Ok(());
     }
     // Packages placed by hand, without a lock, are the author's to manage.
-    if !policy.locked
-        && !root.join(crate::project::LOCK_FILE).exists()
-        && unlocked_packages_satisfy(root, &m)
-    {
+    if !policy.locked && packages_placed_by_hand(root) && unlocked_packages_satisfy(root, &m) {
         return Ok(());
     }
 
@@ -1153,6 +1148,17 @@ fn installed_state(
     } else {
         InstalledState::Missing
     }
+}
+
+/// Written before the first package, so that packages left by a publish or an
+/// interrupted install are not taken for ones that somebody placed by hand.
+pub const INSTALLED_MARKER: &str = ".hew/installed";
+
+/// Whether the packages of the package at `root` were put there by hand:
+/// Hew never installed there, and there is no lock to install from again.
+#[must_use]
+pub fn packages_placed_by_hand(root: &Path) -> bool {
+    !root.join(crate::project::LOCK_FILE).exists() && !root.join(INSTALLED_MARKER).exists()
 }
 
 /// Whether `.hew/packages` holds a version that admits every requirement of
@@ -1442,6 +1448,8 @@ pub(crate) fn install_dependencies(
     let local_packages = project_packages_path(root);
     std::fs::create_dir_all(&local_packages)
         .map_err(|e| format!("cannot create .hew/packages/: {e}"))?;
+    std::fs::write(root.join(INSTALLED_MARKER), "")
+        .map_err(|e| format!("cannot write {INSTALLED_MARKER}: {e}"))?;
     if mode.write_lock {
         ensure_gitignore_entry(root, ".hew/");
     }
@@ -3999,6 +4007,7 @@ mod tests {
             ("src/deep", "../vendor/util", "src/vendor/util"),
             ("src", "./util", "src/util"),
             ("src", "../../../far", "../../far"),
+            ("src", "link/../util", "src/link/../util"),
         ] {
             assert_eq!(
                 super::relative_from(std::path::Path::new(below), std::path::Path::new(path)),

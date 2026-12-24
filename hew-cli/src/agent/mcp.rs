@@ -149,9 +149,8 @@ impl Server {
             lock(&self.running).insert(key.clone(), Arc::clone(&call));
             return Some(std::thread::spawn(move || {
                 let answer = server.call(&id, &params, &call);
-                lock(&server.running).remove(&key);
-                // A cancelled request gets no response.
-                if !lock(&call).cancelled {
+                // A cancelled request has left the map and gets no response.
+                if lock(&server.running).remove(&key).is_some() {
                     server.send(&answer);
                 }
             }));
@@ -281,7 +280,8 @@ fn run(call: &Mutex<Call>, line: &[OsString]) -> Result<(String, bool), String> 
     // A command can close its output and run on, so leave the lock free for a
     // cancellation while waiting.
     let status = loop {
-        match poll(&mut lock(call)) {
+        let polled = poll(&mut lock(call));
+        match polled {
             Ok(None) => std::thread::sleep(POLL),
             Ok(Some(status)) => break Ok(status),
             Err(error) => break Err(error),

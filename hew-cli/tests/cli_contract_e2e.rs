@@ -366,9 +366,16 @@ fn clean_removes_build_output_and_nothing_else() {
     assert!(!fixture.path("ws/util/target").exists());
     assert!(!package_installed(&fixture.path("ws/app")));
 
-    // Without a lock, nothing could put the packages back.
+    // What Hew installed goes even without a lock, but nothing could put back
+    // packages that somebody placed there.
     fixture.succeed("ws/app", &["check"]);
     std::fs::remove_file(fixture.path("ws/app/hew.lock")).unwrap();
+    fixture.succeed("ws/app", &["clean", "--deps"]);
+    assert!(!package_installed(&fixture.path("ws/app")));
+    fixture.write(
+        "ws/app/.hew/packages/acme/util/hew.toml",
+        "[package]\nname = \"acme.util\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    );
     fixture.succeed("ws/app", &["clean", "--deps"]);
     assert!(package_installed(&fixture.path("ws/app")));
 }

@@ -86,6 +86,11 @@
   supervisor clause (`supervisor App() { }`) is kept, and a `///` comment
   inside a function body no longer moves past an operator, method call or
   list item.
+- A trait default that calls a sibling method works on a generic or
+  specialized receiver. Defaults can use the trait's own type parameters,
+  and `Self.Item` in signatures, annotations and bodies when the impl's
+  associated type does not itself project a type parameter, as
+  `type Item = W.Item` does.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A completion call to a local actor makes at most 2 heap allocations end
@@ -133,6 +138,9 @@
 
 ### Changed (breaking)
 
+- A call inside a trait's default method runs that trait's own method. It
+  previously ran a same-named method from another trait the type implements,
+  or the type's inherent method of that name.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

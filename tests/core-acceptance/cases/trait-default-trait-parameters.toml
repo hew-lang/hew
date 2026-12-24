@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-trait-parameters"
+intent = "A trait's own parameters take the impl's trait arguments in its default methods."
+source = "cases/trait-default-trait-parameters.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "d2\nx\ny\n7\nagain\n6\n"
+exit = 0

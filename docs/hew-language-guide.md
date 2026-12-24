@@ -2626,7 +2626,8 @@ and then cancels it, `main` included: the run exits 1 and writes a report of
 what was cut, so a zero never hides lost work. `shutdown(code: 2)` sets the
 exit status. The call returns at once and can be made from `main` or any
 handler. A termination signal is the same request, so a server that loops on
-`listener.incoming()` leaves the loop when SIGTERM arrives and can finish with
+`listener.incoming()`, or on an HTTP server's `server.incoming()`, leaves the
+loop when SIGTERM arrives and can finish with
 `shutdown(within: 25s)`. A request leaves data transfers in progress.
 To end an idle session, select between `item from input.recv()` and
 `_ from os.wait_for_shutdown()` before starting the next request.
@@ -6496,6 +6497,31 @@ fn main() {
 `is_ascii`. Character `to_upper`, `to_lower` and `to_title` preserve one scalar;
 use string case conversion for mappings that expand, such as `"ß".to_upper()`.
 Full example: [`examples/v05/surfaces/unicode_runes.hew`](../examples/v05/surfaces/unicode_runes.hew).
+
+### Read input line by line
+
+`io.lines()` yields the lines of standard input until it ends. Each item is a
+`Result`, because a read can fail:
+
+```hew,no_run
+import std.fs;
+import std.io;
+
+fn main() fails fs.IoError {
+    var errors = 0;
+    for line in io.lines() {
+        if (line?).contains("ERROR") {
+            errors += 1;
+        }
+    }
+    println(f"{errors} errors");
+}
+```
+
+`io.read_line()` reads one line and returns `None` at the end of input, which
+suits a prompt. `io.read_all()` reads everything into one string. For text
+already in memory, `text.lines()` returns its lines as a `Vec<string>`; a
+final newline does not add an empty line.
 
 ### Wait for a pipe to accept output
 

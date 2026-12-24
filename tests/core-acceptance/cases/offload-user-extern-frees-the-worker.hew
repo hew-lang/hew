@@ -25,7 +25,7 @@ fn writer(fifo: string) {
 }
 
 fn main() {
-    let fifo = path.combine(os.temp_dir(), f"hew-offload-worker-{os.pid()}");
+    let fifo = path.join(os.temp_dir(), f"hew-offload-worker-{os.pid()}");
     process.run(f"mkfifo {fifo}").expect("create fifo");
     var text = "";
     scope {

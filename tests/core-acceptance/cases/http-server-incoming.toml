@@ -1,0 +1,11 @@
+[[case]]
+id = "http-server-incoming"
+intent = "An HTTP server's incoming() stream yields each request, loses none to a losing select arm, and ends on a SIGTERM shutdown request so main returns and the program exits 0."
+platforms = ["linux", "macos", "freebsd"]
+source = "cases/http-server-incoming.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "served /first\nserved /second\nstopped\n"
+exit = 0

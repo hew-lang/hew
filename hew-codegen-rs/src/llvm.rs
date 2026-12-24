@@ -88,8 +88,18 @@ impl OptLevel {
 pub struct EmitArtefacts {
     pub ll_path: Option<PathBuf>,
     pub native_obj_path: Option<PathBuf>,
+    pub(crate) native_units: Option<std::sync::Arc<crate::physical::NativeUnits>>,
     pub wasm_obj_path: Option<PathBuf>,
     pub wasm_path: Option<PathBuf>,
+}
+impl EmitArtefacts {
+    /// Every native object of the program, `native_obj_path` first. The others
+    /// are deleted with the last copy of these artefacts.
+    #[must_use]
+    pub fn native_objects(&self) -> Vec<PathBuf> {
+        let units = self.native_units.iter().flat_map(|units| &units.objects);
+        self.native_obj_path.iter().chain(units).cloned().collect()
+    }
 }
 /// Report how long a compile phase took when `HEW_MEASURE_TIMINGS` is set.
 pub(crate) fn measure(phase: &str, start: std::time::Instant) {
@@ -99,6 +109,16 @@ pub(crate) fn measure(phase: &str, start: std::time::Instant) {
             start.elapsed().as_secs_f64() * 1_000.0
         );
     }
+}
+/// Remove what nothing in `module` can reach.
+pub(crate) fn drop_unreachable(module: &Module<'_>, machine: &TargetMachine) -> CodegenResult<()> {
+    module
+        .run_passes(
+            "globaldce",
+            machine,
+            inkwell::passes::PassBuilderOptions::create(),
+        )
+        .map_err(|error| CodegenError::Llvm(format!("globaldce failed: {error}")))
 }
 pub(crate) fn run_module_pipeline(
     module: &Module<'_>,

@@ -1275,9 +1275,11 @@ pub(crate) fn wake_for_test() {
     poller().expect("readiness poller").wake();
 }
 
-#[cfg(all(test, unix))]
+// FreeBSD's libc and the standard library disagree on the type of a thread id.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+    use std::os::unix::thread::JoinHandleExt;
 
     /// Signals that arrive faster than the timeout must not extend the wait:
     /// restarting it in full on each one would never return.
@@ -1296,20 +1298,13 @@ mod tests {
             );
         }
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        // SAFETY: names the calling thread, which outlives the signaller.
-        let waiter = unsafe { libc::pthread_self() } as usize;
-        let done = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !done.load(Ordering::Acquire) {
-                    // SAFETY: the waiter joins this thread before it ends.
-                    unsafe { libc::pthread_kill(waiter as libc::pthread_t, libc::SIGURG) };
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            });
-            assert!(!socket_readable(&listener, 50));
-            done.store(true, Ordering::Release);
-        });
+        let waiter = std::thread::spawn(move || socket_readable(&listener, 50));
+        while !waiter.is_finished() {
+            // SAFETY: the thread has not been joined, so its handle is valid.
+            unsafe { libc::pthread_kill(waiter.as_pthread_t(), libc::SIGURG) };
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!waiter.join().unwrap());
         // SAFETY: restores the action saved above.
         unsafe { libc::sigaction(libc::SIGURG, &raw const previous, std::ptr::null_mut()) };
     }

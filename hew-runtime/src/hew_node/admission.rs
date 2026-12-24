@@ -220,10 +220,11 @@ impl Shared {
     fn next(&self) -> Option<Work> {
         let mut state = self.state.lock_or_recover();
         let work = state.queue.pop_front();
-        if work.is_none() {
+        if work.is_some() {
+            state.record_drained();
+        } else {
             state.workers -= 1;
         }
-        state.record_drained();
         work
     }
 

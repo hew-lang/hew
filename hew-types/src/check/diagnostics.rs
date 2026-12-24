@@ -632,7 +632,7 @@ impl Checker {
 
     /// Whether an error of `kind` offered `name` as the spelling the
     /// programmer meant.
-    fn suggested_by_error(&self, name: &str, kind: &TypeErrorKind) -> bool {
+    pub(super) fn suggested_by_error(&self, name: &str, kind: &TypeErrorKind) -> bool {
         self.errors.iter().any(|error| {
             error.kind == *kind
                 && error

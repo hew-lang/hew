@@ -1258,10 +1258,12 @@ impl Checker {
             // No declaration in scope defines this trait, so there is no
             // method set to check the impl against. Accepting it would register
             // the impl's methods under a contract that does not exist.
-            self.report_error(
+            let similar = self.similar_traits(trait_name);
+            self.report_error_with_suggestions(
                 TypeErrorKind::UndefinedType,
                 impl_span,
                 format!("cannot find trait `{trait_name}` in this scope"),
+                similar,
             );
             return;
         };
@@ -1359,6 +1361,10 @@ impl Checker {
                 impl_span,
                 format!("trait `{trait_name}` declares no such method(s)"),
             );
+            if let ([name], Some(error)) = (extra.as_slice(), self.errors.last_mut()) {
+                error.suggestions =
+                    crate::error::find_similar(name, missing.iter().map(String::as_str));
+            }
         }
     }
 

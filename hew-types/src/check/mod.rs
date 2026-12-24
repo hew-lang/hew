@@ -26,6 +26,7 @@ mod actor_codec;
 mod actor_delivery;
 mod actor_intercept;
 pub(crate) mod admissibility;
+mod advice;
 pub(crate) mod assertion;
 mod bounds;
 mod branch_join;
@@ -1394,9 +1395,15 @@ impl Checker {
                     .scopes
                     .item(namespace, Ident::from_symbol(selected.name.name))
                 {
+                    let bound = selected.alias.unwrap_or(selected.name);
                     if self.binding_is_importable(file, binding) {
-                        let bound = selected.alias.unwrap_or(selected.name);
                         self.scopes.bind_import(file, bound.name, binding, site);
+                    } else if let (Some(span), Some(declaration)) =
+                        (span, Self::bound_declaration(binding))
+                    {
+                        self.check_declaration_visible(declaration, span);
+                        self.refused_import_names
+                            .insert((self.current_module.clone(), bound.name.to_string()));
                     }
                 }
             }
@@ -1404,12 +1411,15 @@ impl Checker {
     }
 
     fn binding_is_importable(&self, file: crate::ModuleId, binding: scope::Binding) -> bool {
+        Self::bound_declaration(binding)
+            .is_none_or(|declaration| self.declaration_is_visible_from(declaration, file))
+    }
+
+    fn bound_declaration(binding: scope::Binding) -> Option<crate::DefId> {
         match binding.resolution() {
-            scope::Resolution::Nominal(id) => {
-                self.declaration_is_visible_from(id.declaration(), file)
-            }
-            scope::Resolution::Def(id) => self.declaration_is_visible_from(id, file),
-            _ => true,
+            scope::Resolution::Nominal(id) => Some(id.declaration()),
+            scope::Resolution::Def(id) => Some(id),
+            _ => None,
         }
     }
 
@@ -3262,6 +3272,7 @@ impl Checker {
             reported_type_def_bound_violations: self.reported_type_def_bound_violations.clone(),
             reported_actor_handle_type_spans: self.reported_actor_handle_type_spans.clone(),
             reported_unknown_dyn_traits: self.reported_unknown_dyn_traits.clone(),
+            refused_import_names: self.refused_import_names.clone(),
             current_return_type: self.current_return_type.clone(),
             inferred_lambda: self.inferred_lambda.clone(),
             current_failure_edge: self.current_failure_edge.clone(),
@@ -4394,7 +4405,10 @@ impl Checker {
             assign_target_kinds: std::mem::take(&mut self.assign_target_kinds),
             assign_target_shapes: std::mem::take(&mut self.assign_target_shapes),
             indexed_place_operations: std::mem::take(&mut self.indexed_place_operations),
-            errors: std::mem::take(&mut self.errors),
+            errors: {
+                self.settle_errors();
+                std::mem::take(&mut self.errors)
+            },
             warnings: std::mem::take(&mut self.warnings),
             user_clone_record_seeds: std::mem::take(&mut self.user_clone_record_seeds),
             type_defs: resolved_type_defs,

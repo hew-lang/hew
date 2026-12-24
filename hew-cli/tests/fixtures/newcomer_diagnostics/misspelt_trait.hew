@@ -1,0 +1,13 @@
+type Sq {
+    s: f64;
+}
+
+impl Shpae for Sq {}
+
+trait Shape {
+    fn area(self) -> f64;
+}
+
+fn main() {
+    println("a");
+}

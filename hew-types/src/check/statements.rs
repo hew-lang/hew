@@ -2297,11 +2297,7 @@ impl Checker {
                 body,
             } => {
                 let elem_ty = self.check_for_iterable(iterable, span).unwrap_or_else(|| {
-                    self.report_error(
-                        TypeErrorKind::NotIterable,
-                        &iterable.1,
-                        "type is not iterable".to_string(),
-                    );
+                    self.report_not_iterable(iterable);
                     Ty::Error
                 });
                 let key = SpanKey::in_module(span, self.current_module_idx);

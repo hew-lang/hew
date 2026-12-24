@@ -4200,6 +4200,9 @@ pub struct Checker {
     /// during registration and again at its use, so the unknown-trait refusal
     /// reports each written spelling once.
     pub(super) reported_unknown_dyn_traits: HashSet<(String, SpanKey)>,
+    /// Names a selective import asked for that its module does not have,
+    /// with the importing module.
+    pub(super) refused_import_names: HashSet<(Option<String>, String)>,
     pub(super) current_return_type: Option<Ty>,
     /// The exits collected while a closure's result type is inferred; its
     /// failure edge opens at its first `Result` `?` or `return error`.
@@ -5090,6 +5093,7 @@ impl Checker {
             reported_type_def_bound_violations: HashSet::new(),
             reported_actor_handle_type_spans: HashSet::new(),
             reported_unknown_dyn_traits: HashSet::new(),
+            refused_import_names: HashSet::new(),
             current_return_type: None,
             inferred_lambda: None,
             current_failure_edge: None,

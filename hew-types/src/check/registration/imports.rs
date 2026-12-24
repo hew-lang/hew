@@ -672,6 +672,9 @@ impl Checker {
             {
                 continue;
             }
+            // Uses of the name follow from this mistake.
+            self.refused_import_names
+                .insert((self.current_module.clone(), name.to_string()));
             let similar = crate::error::find_similar(name, declared.iter().copied());
             self.report_error_with_suggestions(
                 TypeErrorKind::UnresolvedImport,

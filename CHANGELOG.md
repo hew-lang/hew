@@ -38,8 +38,8 @@
   and `cow` for ownership at actor sends and codec calls.
 - `hew agent context` prints the project's packages, dependencies and source
   files as JSON. `hew agent mcp` serves the commands as Model Context
-  Protocol tools. `hew agent init` adds a Hew section to AGENTS.md. `hew agent
-  schema` also says what each command writes, contacts and runs.
+  Protocol tools. `hew agent init` adds a Hew section to AGENTS.md.
+  `hew agent schema` also says what each command writes, contacts and runs.
 - `hew clean` removes build output, and `hew doctor` checks that the machine
   can build, run and debug Hew programs.
 - `hew -C DIR` runs a command in another directory. `check`, `fix`, `build`
@@ -109,6 +109,9 @@
   whether the reply was ready when the caller first looked for it.
 - On macOS, a call to an actor under a `scope within` deadline and a call
   whose handler faults each make two fewer heap allocations.
+- On macOS, spawning an actor, failing it and waiting for it to stop make
+  19 fewer heap allocations, the same number as on Linux. The locks in its
+  mailbox, cleanup and fault records no longer allocate.
 - `--trim-paths` and `hew pkg native build` no longer leave local
   directories in a `[native]` Rust crate's library. A `CARGO_TARGET_DIR`
   outside the package, or named through a link or Windows short name, was

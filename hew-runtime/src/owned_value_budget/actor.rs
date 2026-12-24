@@ -3,7 +3,6 @@
 use super::transfer::ValueTransfer;
 use super::{Acquisition, ManagedStorage};
 use crate::coro_state::HewCoroState;
-use crate::util::MutexExt;
 
 #[derive(Debug)]
 pub(crate) struct ConstructionBudget {
@@ -33,10 +32,10 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
         let actor = pin.actor();
         let native = actor.native.as_ref().expect("native actor");
         let cleanup = &native.cleanup;
-        if cleanup.state_source_owner.lock_or_recover().is_none() {
+        if cleanup.state_source_owner.lock().is_none() {
             return 1;
         }
-        let mut pending = native.construction_budget.lock_or_recover();
+        let mut pending = native.construction_budget.lock();
         if pending.is_none() {
             let layout_pointer = cleanup
                 .state_layout
@@ -63,12 +62,7 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
             } else {
                 None
             };
-            let source = cleanup
-                .state_source_owner
-                .lock_or_recover()
-                .as_ref()
-                .unwrap()
-                .clone();
+            let source = cleanup.state_source_owner.lock().as_ref().unwrap().clone();
             let mut transfer = ValueTransfer::begin(
                 source,
                 cleanup.value_owner.clone(),
@@ -94,7 +88,7 @@ pub unsafe extern "C" fn hew_actor_prepare_managed_state(
                         .state_backing_charged
                         .store(true, std::sync::atomic::Ordering::Release);
                 }
-                cleanup.state_source_owner.lock_or_recover().take();
+                cleanup.state_source_owner.lock().take();
                 (*construction)
                     .execution_mut()
                     .value_owner

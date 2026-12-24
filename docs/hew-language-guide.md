@@ -44,8 +44,10 @@ hew run hello.hew
 walking up from the current directory. You can also name a package directory,
 as in `hew build .` or `hew build path/to/package`. The optional
 `[package] main` field selects an entry point relative to the manifest and
-defaults to `main.hew`. A build writes the binary into the package root, named
-after the last dotted component of the package name; `-o PATH` overrides it.
+defaults to `main.hew`. `hew check` also checks the modules that the entry
+does not import. A build writes the binary to `target/debug`, or
+`target/release` with `--release`, named after the last dotted component of
+the package name; `-o PATH` overrides it.
 If the package declares `[native]` code (a Rust crate, C or C++ sources, or
 system libraries), Hew builds it and links it into every program that compiles
 the package; see the [package manifest reference](package-manifest.md).

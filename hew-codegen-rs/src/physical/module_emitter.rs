@@ -1329,7 +1329,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .emit(&plan)?;
             if callable.is_resumable {
                 self.emit_sync_wrapper(callable)?;
-            } else if callable.is_authored_close && self.module.target.stackful_polls() {
+            } else if callable.is_authored_close {
                 self.scope_ordinary_close(value)?;
             }
         }

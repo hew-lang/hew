@@ -1,0 +1,18 @@
+[[case]]
+id = "clone-loops-in-defer"
+intent = "A deferred block that copies a value runs its Clone to the end after a deadline unwound its function, loops and scopes included."
+source = "cases/clone-loops-in-defer.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+deferred while waiting 1
+deferred 1
+-1
+recovered after a loop 7
+-2
+recovered after a wait 8
+"""
+exit = 0

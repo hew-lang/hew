@@ -339,3 +339,26 @@ fn mcp_serves_commands_as_tools() {
     assert!(ran["content"][0]["text"].as_str().unwrap().contains("4\n9"));
     assert_eq!(reply(&replies, 5)["error"]["code"], -32601);
 }
+
+#[test]
+fn mcp_refuses_a_second_call_with_an_id_in_use_and_still_ends() {
+    require_codegen();
+    let project = Project::new();
+    project.write("wait.hew", "fn main() {\n    sleep(10m);\n}\n");
+    let mut child = project
+        .command(&["agent", "mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let call = json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {
+        "name": "run", "arguments": {"input": "wait.hew"}}});
+    writeln!(input, "{call}\n{call}").unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let refused: Value = serde_json::from_str(&output.next().unwrap().unwrap()).unwrap();
+    assert_eq!(refused["error"]["code"], -32600, "{refused}");
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    assert!(output.next().is_none(), "a cancelled call was answered");
+}

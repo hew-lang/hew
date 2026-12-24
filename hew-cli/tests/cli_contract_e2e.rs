@@ -140,6 +140,7 @@ fn a_locked_build_refuses_to_change_the_lock() {
     let document = fixture.refuse("ws/app", &["check", "--locked"], "E_DEPENDENCY_INSTALL", 1);
     assert_eq!(document[0]["code"], "E_DEPENDENCY_INSTALL");
     assert!(!fixture.path("ws/app/hew.lock").exists());
+    assert!(!fixture.path("ws/app/.hew").exists());
 
     // A new requirement needs a new lock, which only an unlocked build writes.
     fixture.succeed("ws/app", &["check"]);

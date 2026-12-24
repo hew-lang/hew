@@ -993,6 +993,10 @@ pub fn ensure_installed(
         return Ok(());
     }
 
+    if policy.locked {
+        // Refuse before leaving anything behind.
+        current_lock(root, &m, &sources)?;
+    }
     let cannot = |action: &str, path: &Path, error: &std::io::Error| {
         Failure::new(
             Kind::File,
@@ -1003,6 +1007,7 @@ pub fn ensure_installed(
     // rest find its work done.
     let state = root.join(".hew");
     std::fs::create_dir_all(&state).map_err(|error| cannot("create", &state, &error))?;
+    ensure_gitignore_entry(root, ".hew/");
     let lock_path = state.join("install.lock");
     let guard = std::fs::OpenOptions::new()
         .create(true)
@@ -1245,6 +1250,39 @@ fn fetch_locked_packages(
     fetch_packages(&missing, registry, &mut BTreeMap::new(), Select::Pinned)
 }
 
+/// The `hew.lock` of the package `m` at `root`, which `--locked` requires to
+/// match the manifest.
+fn current_lock(
+    root: &Path,
+    m: &manifest::HewManifest,
+    sources: &resolver::RegistrySources,
+) -> Result<lockfile::LockFile, Failure> {
+    let lock =
+        lockfile::read_lockfile(&root.join(crate::project::LOCK_FILE)).map_err(
+            |error| match error {
+                lockfile::LockError::Missing => {
+                    "--locked requires a hew.lock file, but none was found".to_string()
+                }
+                error => error.to_string(),
+            },
+        )?;
+    lockfile::validate_lockfile(&lock).map_err(|error| error.to_string())?;
+    if lockfile::is_lock_stale_for_registries(
+        &lock,
+        m,
+        sources.default_registry(),
+        sources.named(),
+        &sources.workspace_lock_paths(root),
+    ) {
+        return Err(format!(
+            "{}\nRun `hew pkg install` to update it.",
+            lockfile::LockError::Stale
+        )
+        .into());
+    }
+    Ok(lock)
+}
+
 /// Resolve the dependencies of the package `m` rooted at `root` and
 /// materialize them in its `.hew/packages`. Workspace members in `sources`
 /// link from their directories; registry packages are fetched and verified.
@@ -1278,26 +1316,7 @@ pub(crate) fn install_dependencies(
         .filter(|lockfile| lockfile::validate_lockfile(lockfile).is_ok());
 
     let (locked_lockfile, pinned_locked_registry) = if follows_lock {
-        let lf = lockfile::read_lockfile(&lock_path).map_err(|error| match error {
-            lockfile::LockError::Missing => {
-                "--locked requires an hew.lock file, but none was found".to_string()
-            }
-            error => error.to_string(),
-        })?;
-        lockfile::validate_lockfile(&lf).map_err(|error| error.to_string())?;
-        if lockfile::is_lock_stale_for_registries(
-            &lf,
-            m,
-            registry_sources.default_registry(),
-            registry_sources.named(),
-            &registry_sources.workspace_lock_paths(root),
-        ) {
-            return Err(format!(
-                "{}\nRun `hew pkg install` without --locked to update it.",
-                lockfile::LockError::Stale
-            )
-            .into());
-        }
+        let lf = current_lock(root, m, registry_sources)?;
         if !mode.offline {
             fetch_locked_packages(&lf, registry, registry_sources)?;
         }

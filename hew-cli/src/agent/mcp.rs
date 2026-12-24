@@ -9,7 +9,7 @@
 //! The server speaks the current protocol, where every request carries its
 //! version, and the older ones that open with `initialize`.
 
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{BufRead as _, Read as _, Write as _};
@@ -143,10 +143,25 @@ impl Server {
                 ));
                 return None;
             }
-            let server = Arc::clone(self);
             let call = Arc::new(Mutex::new(Call::default()));
             let key = id.to_string();
-            lock(&self.running).insert(key.clone(), Arc::clone(&call));
+            let fresh = match lock(&self.running).entry(key.clone()) {
+                Entry::Occupied(_) => false,
+                Entry::Vacant(entry) => {
+                    entry.insert(Arc::clone(&call));
+                    true
+                }
+            };
+            if !fresh {
+                self.send(&failure(
+                    &id,
+                    INVALID_REQUEST,
+                    "a call with this id is still running",
+                    None,
+                ));
+                return None;
+            }
+            let server = Arc::clone(self);
             return Some(std::thread::spawn(move || {
                 let answer = server.call(&id, &params, &call);
                 // A cancelled request has left the map and gets no response.
@@ -568,7 +583,11 @@ impl Tool {
             }
         }
         if let Some(flags) = arguments.get("flags") {
-            line.extend(values("flags", flags)?.into_iter().map(OsString::from));
+            let flags = values("flags", flags)?;
+            if flags.iter().any(|flag| flag.starts_with("--watch")) {
+                return Err("`--watch` never ends, so a tool cannot use it".to_string());
+            }
+            line.extend(flags.into_iter().map(OsString::from));
         }
         let mut separated = false;
         for arg in known.iter().filter(|arg| arg.is_positional()) {
@@ -674,6 +693,8 @@ mod tests {
         );
         let error = line("check", &json!({ "inputs": "a.hew" })).expect_err("unknown argument");
         assert!(error.contains("no argument `inputs`"), "{error}");
+        let error = line("check", &json!({ "flags": ["--watch"] })).expect_err("endless");
+        assert!(error.contains("--watch"), "{error}");
     }
 
     #[test]

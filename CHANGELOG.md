@@ -94,6 +94,15 @@ schema` also says what each command writes, contacts and runs.
 
 - A dot call on a value declared with an alias of a primitive, such as
   `type Num = i64`, finds the trait methods of the primitive.
+- A syntax error names the mistake and the Hew spelling, and the rest of the
+  file is still checked: a missing `;` points at the end of its own line, a
+  missing `}` names the line of the `{` it belongs to, and habits from other
+  languages (`struct`, `func`, `elif`, `switch`, `try`, `:=`, `Vec[i64]`,
+  C `for` headers and others) each give one message with its replacement.
+- `hew fix` repairs only errors while a program has errors, so it no longer
+  changes a `var` that code with a mistake in it still reassigns. It writes
+  nothing when its fixes would leave a file that does not parse. `hew check`
+  ends with the `hew fix` command when there are fixes to apply.
 - `hew.lock` holds no absolute paths, so `--locked` works in another checkout
   of packages that depend on each other by path. A copied project no longer
   builds against the dependencies of the original.

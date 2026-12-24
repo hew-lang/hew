@@ -5679,6 +5679,11 @@ application selects only a single `machine_applicable` alternative per diagnosti
 and stays within the selected package or loose module. Dependencies, the standard
 library and generated files are left for their owners.
 
+While a program has errors, `hew fix` applies the fixes for errors only: a
+warning may be wrong until the rest of the program compiles. Run it again to
+act on the warnings. `hew check` ends with the command when there are fixes to
+apply.
+
 `hew check --format json` includes each diagnostic's exact `source_hash` and
 `fixes`: a title, applicability and byte-range edits. Editors use the same
 producer-owned alternatives with document versions and UTF-16 positions. Spelling

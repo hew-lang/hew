@@ -210,6 +210,9 @@
 - A call inside a trait's default method runs that trait's own method. It
   previously ran a same-named method from another trait the type implements,
   or the type's inherent method of that name.
+- `hew build`, `hew run` and `hew test` optimize by default. `-g` builds for a
+  debugger, without optimization, and `--opt-level 0` compiles fastest.
+  `--release` still trims paths and writes to `target/release`.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

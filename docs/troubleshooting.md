@@ -97,8 +97,9 @@ system's usual debugger-attach permissions apply.
 
 The debugger stops at `hew_fault_raise` when a Hew failure is raised, before
 its stack unwinds. Use `hew build -g main.hew -o app` to keep an executable
-for a later session. Add `--release` to optimize it; optimized code can inline
-functions and remove local variables.
+for a later session. `-g` turns optimization off, because optimized code can
+inline functions and remove local variables; add `--opt-level 2` to debug or
+profile the optimized program.
 
 In CDB, one source line can map to several instructions. If a source-line
 breakpoint reports an ambiguous symbol, enable resolution for that debugger

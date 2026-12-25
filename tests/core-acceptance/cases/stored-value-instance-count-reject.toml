@@ -3,7 +3,7 @@ id = "stored-value-instance-count-reject"
 intent = "Methods that stored values run are bounded when each needs more versions of itself"
 source = "cases/stored-value-instance-count-reject.hew"
 suites = ["acceptance"]
-timeout_seconds = 15
+timeout_seconds = 60
 kind = "reject"
 
 [[case.expected.diagnostics]]

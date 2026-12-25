@@ -844,11 +844,11 @@ fn main() {
 }
 
 /// The program has no finite set of instances, and nothing else is wrong.
-fn assert_only_specialization_limit(output: &TypeCheckOutput) {
+fn assert_only_specialization_limit(output: &crate::check::TypeCheckOutput) {
     let kinds: Vec<_> = output.errors.iter().map(|error| &error.kind).collect();
     assert_eq!(
         kinds,
-        [&TypeErrorKind::SpecializationLimit],
+        [&crate::error::TypeErrorKind::SpecializationLimit],
         "{:?}",
         output.errors
     );

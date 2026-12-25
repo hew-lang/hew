@@ -16,8 +16,8 @@ use crate::package_name::{
     invalid_message as invalid_package_name_message, is_valid as is_valid_package_name,
 };
 use crate::{
-    checksum, client, config, credentials, failure, index, lockfile, manifest, package_fs, publish,
-    registry, resolver, signing, tarball,
+    checksum, client, config, credentials, failure, index, lockfile, manifest, package_fs, paths,
+    publish, registry, resolver, signing, tarball,
 };
 
 /// The everyday dependency commands, flattened into the `hew` CLI's top
@@ -934,13 +934,13 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
                 .members;
             let failure = Failure::new(
                 Kind::Usage,
-                format!("`{}` is a workspace, not a package", path.display()),
+                format!("`{}` is a workspace, not a package", paths::portable(&path)),
             );
             return Err(members.iter().fold(failure, |failure, member| {
                 let member_path = resolver::workspace_lock_path(&directory, &member.dir);
                 failure.help(format!(
                     "`hew add --path {}` adds {}",
-                    path.join(member_path).display(),
+                    paths::portable(&path.join(member_path)),
                     member.name()
                 ))
             }));
@@ -948,7 +948,10 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
         Err(error) => {
             return Err(Failure::new(
                 Kind::Manifest,
-                format!("cannot load the package at `{}`: {error}", path.display()),
+                format!(
+                    "cannot load the package at `{}`: {error}",
+                    paths::portable(&path)
+                ),
             ))
         }
     };
@@ -961,7 +964,7 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
             Kind::Manifest,
             format!(
                 "the package at `{}` is called `{}`, not `{name}`",
-                path.display(),
+                paths::portable(&path),
                 package.name
             ),
         ));
@@ -972,7 +975,7 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
                 Kind::Manifest,
                 format!(
                     "the package at `{}` is version {}, which `{requirement}` does not admit",
-                    path.display(),
+                    paths::portable(&path),
                     package.version
                 ),
             ));
@@ -986,11 +989,7 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
             features: None,
             default_features: None,
             registry: None,
-            // A manifest is shared between platforms, and all of them read `/`.
-            path: Some(
-                path.to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/"),
-            ),
+            path: Some(paths::portable(&path)),
         }),
         member: None,
     })
@@ -2830,7 +2829,7 @@ fn pack_publish_members(
                 if !archive.files.iter().any(|file| file == relative) {
                     return Err(format!(
                         "E_PUBLISH_MISSING_INPUT: compilation input `{}` is excluded from workspace dependency `{}`",
-                        relative.display(), sibling.name()
+                        paths::portable(relative), sibling.name()
                     ));
                 }
                 Ok(())

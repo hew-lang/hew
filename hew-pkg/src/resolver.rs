@@ -70,7 +70,7 @@ impl fmt::Display for PackageSource {
         match self {
             Self::Registry { registry } => write!(f, "the registry {registry}"),
             Self::Local { registry } => write!(f, "the local copy of {registry}"),
-            Self::Path(path) => write!(f, "{}", path.display()),
+            Self::Path(path) => write!(f, "{}", crate::paths::portable(path)),
         }
     }
 }
@@ -236,7 +236,7 @@ impl fmt::Display for ResolveError {
             Self::PathDependencyNotFound { package, path } => write!(
                 f,
                 "path dependency `{package}` was not found at `{}`",
-                path.display()
+                crate::paths::portable(path)
             ),
             Self::PathManifestRead {
                 package,
@@ -245,7 +245,7 @@ impl fmt::Display for ResolveError {
             } => write!(
                 f,
                 "cannot read path dependency `{package}` at `{}`: {source}",
-                path.display()
+                crate::paths::portable(path)
             ),
             Self::PathPackageNameMismatch {
                 package,
@@ -254,7 +254,7 @@ impl fmt::Display for ResolveError {
             } => write!(
                 f,
                 "path dependency `{package}` at `{}` declares package name `{declared}`",
-                path.display()
+                crate::paths::portable(path)
             ),
             Self::PathVersionMismatch {
                 package,
@@ -264,7 +264,7 @@ impl fmt::Display for ResolveError {
             } => write!(
                 f,
                 "path dependency `{package}` at `{}` has version `{version}`, which does not match [{}]",
-                path.display(),
+                crate::paths::portable(path),
                 requirements.join(", ")
             ),
             Self::ConflictingSources {
@@ -1527,7 +1527,7 @@ pub fn workspace_lock_path(project_root: &Path, member_dir: &Path) -> String {
         .take_while(|(left, right)| left == right)
         .count();
     if common == 0 {
-        return member_dir.to_string_lossy().into_owned();
+        return crate::paths::portable(member_dir);
     }
     let mut parts: Vec<String> = vec!["..".to_string(); from.len() - common];
     parts.extend(

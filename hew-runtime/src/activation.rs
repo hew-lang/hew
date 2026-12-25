@@ -340,7 +340,8 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
     let (message_type, link_target, caller, request_deadline, trace, incoming) =
         if invocation.is_null() {
             (
-                0,
+                // The handler's park recorded the message it handles.
+                a.native.as_ref().map_or(0, |native| native.turn.message()),
                 None,
                 crate::actor_caller::HewCallerStamp::default(),
                 crate::request_deadline::RequestDeadline::default(),
@@ -413,12 +414,19 @@ unsafe fn resume_suspended_activation(actor: *mut HewActor) {
     }
 
     crate::observe::record_coroutine_resume();
+    // The suspension closed the dispatch; the resumed handler runs here.
+    let outer_dispatch = crate::observe::swap_dispatch_now(crate::observe::DispatchNow::new(
+        a.id,
+        a.dispatch.map_or(0, |dispatch| dispatch as usize),
+        message_type,
+    ));
     // SAFETY: the parked handle is the executor-owned frame; `resume_park`
     // enforces FG2/FG4 internally (refuses a null slot or non-Parked tag).
     let poll = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the parked handle is owned by this activation.
         unsafe { crate::coro_exec::resume_park(a) }
     }));
+    crate::observe::swap_dispatch_now(outer_dispatch);
     let poll = match poll {
         Ok(poll) => {
             let fault = resume_context.checked_fault.take().and_then(|fault| {

@@ -1,6 +1,7 @@
 //! `/api/actors` says what each actor's turn is doing. The program prints the
 //! same document from inside a handler, which keeps its caller waiting, until
-//! the test has read a state it expects.
+//! the test has read a state it expects. The handler prints each time it
+//! resumes from a call, after another turn has run on its worker.
 
 mod support;
 
@@ -22,9 +23,19 @@ actor Sleeper {
     }
 }
 
+actor Pinger {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
 actor Db {
+    let pinger: Pinger;
     receive fn query(_id: i64) -> i64 {
         loop {
+            // The turn parks for the reply, and the pinger's turn runs on
+            // the same worker before this one resumes to print.
+            let _ = pinger.ping();
             unsafe { puts(hew_debug_dump_actors()) };
             sleep(1ms);
         }
@@ -44,7 +55,7 @@ actor Api {
 fn main() {
     let sleeper = spawn Sleeper;
     let _ = mailbox(sleeper).nap();
-    let db = spawn Db;
+    let db = spawn Db { pinger: spawn Pinger };
     let api = spawn Api { db: db };
     let _ = api.get(7);
 }
@@ -75,6 +86,7 @@ fn actors_report_their_handler_wait_and_the_actor_waited_for() {
 
     let mut program = Command::new(&binary)
         .env("HEW_PROF_OUTPUT", "flat")
+        .env("HEW_WORKERS", "1")
         .env_remove("HEW_PPROF")
         .current_dir(dir.path())
         .stdout(Stdio::piped())

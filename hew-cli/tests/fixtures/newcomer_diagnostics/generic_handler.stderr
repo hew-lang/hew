@@ -1,0 +1,8 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/generic_handler.hew:2:5: error[E_GENERIC_HANDLER]: `receive fn g` cannot have type parameters of its own; a message has one fixed type
+ 2 |     receive fn g<T>(t: T) {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: put the parameter on the actor, as in `actor A<T>`, or write the message's type
+hew-cli/tests/fixtures/newcomer_diagnostics/generic_handler.hew:6:9: warning: unused variable `a`
+ 6 |     let a = spawn A;
+   |         ^
+  = help: prefix with underscore: `_a`

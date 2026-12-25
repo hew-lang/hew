@@ -34,7 +34,7 @@ lib-dirs = ["C:/Program Files/OpenSSL/lib"]
 | `name`                                                                                                             | Required. Dotted lowercase segments (`acme.http.router`). The last segment names the binary. Each segment must be one import-path segment: it starts with a letter or `_` (`acme.three_d`, not `acme.3d`); keywords such as `type` and `actor` are accepted. |
 | `version`                                                                                                          | Required. A semantic version.                                                                                                                                                                                                                                |
 | `edition`                                                                                                          | The language edition, `"2026"`.                                                                                                                                                                                                                              |
-| `main`                                                                                                             | The entry file relative to `hew.toml`. Defaults to `main.hew`, or to a library's root module when there is no `main.hew`. It must lie inside the package: no absolute path, drive or `..` step.                                                                                                                         |
+| `main`                                                                                                             | The entry file relative to `hew.toml`. Defaults to `main.hew`, or to a library's root module when there is no `main.hew`. It must lie inside the package: no absolute path, drive or `..` step.                                                              |
 | `description`, `authors`, `license`, `keywords`, `categories`, `homepage`, `repository`, `documentation`, `readme` | Registry metadata.                                                                                                                                                                                                                                           |
 | `include`, `exclude`                                                                                               | Glob patterns that select the files `hew pkg publish` packs.                                                                                                                                                                                                 |
 | `hew`                                                                                                              | The compiler versions the package supports, as a semver range such as `">=0.6.1, <0.7.0"`.                                                                                                                                                                   |
@@ -102,8 +102,9 @@ A dependency's key also covers the modules inside it: declaring
 `"acme.http"` permits `import acme.http.client;`.
 
 Table fields are `version`, `optional`, `features`, `default-features`,
-`registry` and `path`. A `path` dependency needs no `version`; it names the
-directory of a package whose own `hew.toml` carries the dependency's name.
+`registry` and `path`. A `path` dependency names the directory of a package
+whose own `hew.toml` carries the dependency's name. It needs a `version` only
+if your own package is published; see [Local packages](#local-packages).
 `hew pkg install` links it into `.hew/packages/`, where the import finds it, and
 its `[native]` code builds with the program. `[dev-dependencies]` is used by `hew test` and never
 reaches a consumer of the package. `[features]` maps feature names to the
@@ -349,6 +350,56 @@ build/broker: broker_main.hew
 -include build/broker.d
 ```
 
+## Versions and the lock
+
+`hew add NAME` finds the newest version in the registry and requires `^` and
+that version. `^1.4.0` admits every later version below 2.0.0, and `^0.3.1`
+every later one below 0.4.0. `--version REQ` asks for something else. A bare version, such as `"1.4.0"`,
+admits only itself.
+
+`hew.lock` records the version chosen for every package in the program. Builds
+and `hew pkg install` keep it, also after a change to `hew.toml`, unless a
+requirement excludes it. Two commands move on from there:
+
+- `hew pkg outdated` compares each dependency with the registry: the locked
+  version, the newest one that its requirement admits, and the newest of all.
+- `hew update` moves every package to the newest version admitted, and
+  `hew update NAME` only that one. It changes `hew.lock` and never `hew.toml`.
+
+To move to a new major version, run `hew add NAME` again. Commit `hew.lock`
+with a program, and build with `--locked` in CI.
+
+## Local packages
+
+Two packages in two directories work together as soon as one names the other:
+
+```sh
+hew new greeter --lib
+hew new app
+cd app
+hew add --path ../greeter
+```
+
+This writes `greeter = { path = "../greeter" }` to `app/hew.toml`, and
+`import greeter;` works in `app`. A change to `greeter` reaches the next build
+of `app` with no further step, and `hew run --watch` in `app` follows both.
+
+A path in your own `hew.toml` holds for the whole program: a dependency that
+asks for `greeter`, by version or by another path, gets the one you named. So
+does adding a path for a package that you only use through another one, for
+example to try a fix in it.
+
+A local package that belongs to a workspace still finds the other members of
+that workspace, and you name only the packages you import yourself.
+
+A package that others install says which version of its local dependency they
+need: `greeter = { path = "../greeter", version = "^0.1.0" }`. Your builds use
+the path. The published package keeps only the version, which must admit the
+version in `../greeter/hew.toml`. `hew pkg publish` warns if the registry does
+not have it yet.
+
+Prefer a workspace, below, once the packages live in one repository.
+
 ## Workspaces
 
 A repository of several packages lists them in a root `hew.toml` that holds
@@ -368,6 +419,11 @@ members. Two members with one name are refused with `E_WORKSPACE_MEMBER`, and
 a `hew.toml` that declares both `[package]` and `[workspace]` is refused with
 `E_WORKSPACE_MANIFEST`.
 
+`hew new` and `hew init` add the package they create to the workspace around
+it, unless a `*` entry covers it. In a member, `hew add NAME` finds the other
+members first and writes a requirement on the version it found, such as
+`^0.1.0`.
+
 A package belongs to a workspace when the nearest ancestor `hew.toml` that
 declares `[workspace]` lists it. Inside a workspace, a plain requirement on
 another member resolves to that member's directory, for `hew pkg install`,
@@ -378,12 +434,16 @@ that source. `hew.lock` records a member at a path relative to the package.
 The manifest keeps its version requirement, so the published index entry
 still says `"hew.db.sql" = "0.4.0"`.
 
-`hew build`, `hew run` and the other package commands refuse a workspace
-root; run them in a member.
+At the workspace root, `hew build` and `hew check` work on every member, and
+`hew run` starts the only member with a `main`. If several have one, choose with
+`-p NAME`. A directory between the root and its members stands for the members
+below it. `hew pkg install` and `hew update` also work on every member. Commands
+about one package, such as `hew add` and `hew tree`, need a member: run them
+there, or pass `-C DIR`.
 
 ## Publishing
 
-`hew pkg publish` publishes the package in the current directory.
+`hew pkg publish` publishes the package around the current directory.
 `hew pkg publish --workspace` publishes every member of the enclosing workspace.
 Both run the same phases:
 

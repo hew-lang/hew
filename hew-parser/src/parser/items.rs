@@ -778,7 +778,7 @@ impl Parser<'_> {
             (empty_block, semi_end)
         } else {
             let body = self.parse_block()?;
-            let fn_end = self.peek_span().start;
+            let fn_end = self.last_token_end;
             (body, fn_end)
         };
 
@@ -1425,7 +1425,7 @@ impl Parser<'_> {
                     self.expect(&Token::Semicolon)?;
                     None
                 };
-                let fn_end = self.peek_span().start;
+                let fn_end = self.last_token_end;
                 if body.is_none() && self.expander.is_some() {
                     let unresolved: Vec<_> = attrs
                         .iter()

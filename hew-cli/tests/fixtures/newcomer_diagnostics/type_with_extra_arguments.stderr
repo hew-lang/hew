@@ -1,0 +1,3 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/type_with_extra_arguments.hew:1:9: error[E_ARGUMENT_COUNT]: type `Vec` takes 1 type argument, found 2
+ 1 | fn f(v: Vec<i64, i64>) {
+   |         ^^^^^^^^^^^^^

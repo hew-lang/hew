@@ -477,6 +477,16 @@ impl Checker {
         arguments: &[Ty],
     ) -> Option<Vec<Ty>> {
         let declaration = self.selected_callable_declaration_at(site)?;
+        self.expand_associated_schema_arguments(declaration, arguments)
+    }
+
+    /// The binders `declaration`'s body is generic over, projections of its
+    /// own parameters included, at `arguments`.
+    pub(super) fn expand_associated_schema_arguments(
+        &self,
+        declaration: crate::DefId,
+        arguments: &[Ty],
+    ) -> Option<Vec<Ty>> {
         let signature = self.fn_sigs.get(&declaration)?;
         let substitutions = signature
             .type_params

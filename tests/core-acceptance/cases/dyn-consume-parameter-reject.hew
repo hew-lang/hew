@@ -1,0 +1,31 @@
+// A `dyn` call moves the argument of a `consume` parameter.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {}
+}
+
+trait Sink {
+    fn put(self, consume lock: Lock) -> i64;
+}
+
+type Counter {
+    base: i64;
+}
+
+impl Sink for Counter {
+    fn put(self, consume lock: Lock) -> i64 {
+        self.base + lock.n
+    }
+}
+
+fn main() {
+    let sink: dyn Sink = Counter { base: 1 };
+    let lock = Lock { n: 1 };
+    println(sink.put(lock));
+    println(lock.n);
+}

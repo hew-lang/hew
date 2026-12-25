@@ -1,0 +1,12 @@
+enum C {
+    Red;
+    Green;
+}
+
+fn main() {
+    let c: C = .Red;
+    match c {
+        .Red => println("r"),
+        .Gren => println("g"),
+    }
+}

@@ -1,6 +1,6 @@
 //! Shared frontend compilation drivers for files, documents, and in-memory programs.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hew_parser::ast::{ImportDecl, Item, Program};
@@ -20,7 +20,7 @@ use crate::module_loader::{
     canonical_direct_stdlib_module_for_source, file_import, module_membership,
     resolve_module_import,
 };
-use crate::source_set::read_source;
+use crate::source_set::{read_source, resolve_candidate};
 
 #[derive(Debug)]
 pub struct TypeCheckResult {
@@ -705,17 +705,16 @@ fn run_admitted_document_frontend(
     }
 
     let entry_selection = options.entry_selection;
-    let companion = options.companion.as_deref();
-    if let Some(companion) = companion {
+    if let Some(companion) = implied_companion(Path::new(input), &state.program, options) {
         state
             .program
             .items
-            .retain(|(item, _)| !repeats_companion(item, Path::new(input), companion, options));
+            .retain(|(item, _)| !repeats_companion(item, Path::new(input), &companion, options));
         // First, as an import written at the top of the file: the test file's
         // own declarations (a trait impl) resolve against it.
         state.program.items.insert(
             0,
-            file_import(companion_import_path(Path::new(input), companion)),
+            file_import(companion_import_path(Path::new(input), &companion)),
         );
     }
 
@@ -802,6 +801,7 @@ fn run_frontend_after_parse_with_dependency_cache(
     ) {
         return state.stop(failure);
     }
+    crate::frontend_options::order_handlers(&mut state.program, &options.handler_order);
 
     let (typecheck_result, type_diagnostics) = typecheck_program_with_dependency_cache(
         &state.program,
@@ -968,6 +968,39 @@ fn finalize_check_state(
         source: state.source.to_string(),
     };
     Ok((output, state))
+}
+
+/// The source `<stem>.hew` whose public items `<stem>_test.hew` sees without an
+/// import. `None` when the test renames that module in an import or imports its
+/// file by path: that import then decides which names it binds.
+fn implied_companion(
+    input: &Path,
+    program: &Program,
+    options: &FrontendOptions,
+) -> Option<PathBuf> {
+    if !input.to_str()?.ends_with("_test.hew") {
+        return None;
+    }
+    let file = resolve_candidate(&options.documents, input)?;
+    let membership = module_membership(&file, options)?;
+    let companion = membership.test_companion(&file)?;
+    let imported = program.items.iter().any(|(item, _)| {
+        let Item::Import(import) = item else {
+            return false;
+        };
+        if repeats_companion(item, &file, companion, options) {
+            return false;
+        }
+        let source = match &import.file_path {
+            Some(path) => resolve_candidate(
+                &options.documents,
+                &file.parent().unwrap_or(Path::new(".")).join(path),
+            ),
+            None => resolve_module_import(&file, &import.path, options),
+        };
+        source.as_deref() == Some(companion)
+    });
+    (!imported).then(|| companion.to_path_buf())
 }
 
 /// Normalize a synthetic companion import path into a POSIX-style relative or

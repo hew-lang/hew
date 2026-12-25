@@ -5054,6 +5054,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_coro_state_tail_cleanup_child( *const HewCoroState, ) -> *mut HewCoroState",
+        "wasm32-wasip1": "fn hew_coro_state_tail_cleanup_child( *const HewCoroState, ) -> *mut HewCoroState"
+      },
+      "symbol": "hew_coro_state_tail_cleanup_child"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_coro_state_token( *const HewCoroState, ) -> *mut HewCancellationToken",
         "wasm32-wasip1": "fn hew_coro_state_token( *const HewCoroState, ) -> *mut HewCancellationToken"
       },
@@ -12093,6 +12108,21 @@
         "wasm32-wasip1"
       ],
       "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_json_ser_refused( *const c_void) -> i8",
+        "wasm32-wasip1": "fn hew_json_ser_refused( *const c_void) -> i8"
+      },
+      "symbol": "hew_json_ser_refused"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
       "extent": "length-or-count",
       "nul": "not-applicable",
       "ownership": "unmeasured",
@@ -16585,6 +16615,21 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_rc_drop_walk( *mut u8)",
+        "wasm32-wasip1": "fn hew_rc_drop_walk( *mut u8)"
+      },
+      "symbol": "hew_rc_drop_walk"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -17279,6 +17324,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_release_leave( *const HewCoroState, *mut HewReleaseCursor, ) -> i32",
+        "wasm32-wasip1": "fn hew_release_leave( *const HewCoroState, *mut HewReleaseCursor, ) -> i32"
+      },
+      "symbol": "hew_release_leave"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_release_next( *mut HewReleaseCursor) -> *mut c_void",
         "wasm32-wasip1": "fn hew_release_next( *mut HewReleaseCursor) -> *mut c_void"
       },
@@ -17313,6 +17373,34 @@
         "wasm32-wasip1": "fn hew_release_sync( *mut HewReleaseCursor)"
       },
       "symbol": "hew_release_sync"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_release_value_begin( *const c_void, *const HewValueLayout, ) -> *mut HewReleaseCursor",
+        "wasm32-wasip1": "fn hew_release_value_begin( *const c_void, *const HewValueLayout, ) -> *mut HewReleaseCursor"
+      },
+      "symbol": "hew_release_value_begin"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_reload_start( *const HewReloadImage)"
+      },
+      "symbol": "hew_reload_start"
     },
     {
       "availability": [
@@ -18039,6 +18127,21 @@
         "wasm32-wasip1": "fn hew_ser_record_end( *mut c_void)"
       },
       "symbol": "hew_ser_record_end"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_ser_refused( *const c_void) -> i8",
+        "wasm32-wasip1": "fn hew_ser_refused( *const c_void) -> i8"
+      },
+      "symbol": "hew_ser_refused"
     },
     {
       "availability": [

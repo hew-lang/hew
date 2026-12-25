@@ -453,7 +453,10 @@ impl Parser<'_> {
             }
             let span = expr.1.clone();
             stmts.push((Stmt::Expression(expr), span));
-        } else if self.after_unfinished_call() && self.peek_starts_statement_only() {
+        } else if self.after_unfinished_expr()
+            && !self.at_end()
+            && self.peek() != Some(&Token::RightBrace)
+        {
             let span = expr.1.clone();
             stmts.push((Stmt::Expression(expr), span));
         } else if Self::is_block_expr(&expr.0) && self.peek() != Some(&Token::RightBrace) {

@@ -1,0 +1,5 @@
+fn main() {
+    let v: Vec<i64> = [1, 2];
+    println(v.len);
+    println("a".length);
+}

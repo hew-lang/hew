@@ -430,10 +430,26 @@ pub enum CheckedSelectSource {
     },
 }
 
+/// What the later arguments of a call do with a place that the call takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LaterArguments {
+    Ignore,
+    Read,
+    /// They store a new value, so the call keeps the one it was given.
+    Replace,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PreparedAccess {
     /// An affine argument whose owner must survive later arguments.
     Argument,
+    /// A place the call takes. When a later argument reads it, the call
+    /// evaluates the place after its other arguments. `closure` is the capture
+    /// boundary around the call: a closure in an argument keeps what it reads.
+    Moved {
+        later: LaterArguments,
+        closure: Option<usize>,
+    },
     Task,
     Shared,
     Exclusive,
@@ -552,6 +568,9 @@ pub struct TypeCheckOutput {
     /// of the field names, so the two spellings cannot drift apart in one
     /// backend and not another.
     pub actor_self_state_fields: HashSet<SpanKey>,
+    /// Arguments and receivers that a call takes but a later argument of the
+    /// same call reads. The call evaluates them after its other arguments.
+    pub moves_after_arguments: HashSet<SpanKey>,
     /// Type-annotation spans of actor state fields that `init` initializes.
     /// Their storage is uninitialized until init's first store.
     pub actor_deferred_field_decls: HashSet<SpanKey>,
@@ -2864,6 +2883,9 @@ pub(super) struct GenericRequirement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
     Eq,
+    /// An ordering operator whose operand type inference had not settled, and
+    /// the bounds in force there.
+    Ordering(hew_parser::ast::BinaryOp, ParamBounds),
     MachinePayload(Box<super::machine_normalize::PayloadField>),
     CaptureSnapshot {
         root: String,
@@ -3882,6 +3904,8 @@ pub struct Checker {
     /// Checker-side accumulator for
     /// [`TypeCheckOutput::actor_self_state_fields`].
     pub(super) actor_self_state_fields: HashSet<SpanKey>,
+    /// [`TypeCheckOutput::moves_after_arguments`].
+    pub(super) moves_after_arguments: HashSet<SpanKey>,
     /// See [`TypeCheckOutput::actor_deferred_field_decls`].
     pub(super) actor_deferred_field_decls: HashSet<SpanKey>,
     /// See [`TypeCheckOutput::first_stores`].
@@ -4117,6 +4141,8 @@ pub struct Checker {
     /// than once records one obligation.
     pub(super) deferred_is_checks: BTreeMap<SpanKey, DeferredIsCheck>,
     pub(super) deferred_monomorphic_sites: Vec<DeferredMonomorphicSite>,
+    /// Inference variables an error has already told the program to settle.
+    pub(super) reported_inference_vars: HashSet<TypeVar>,
     /// Tracks the span and originating module where each function was first defined
     /// (for duplicate detection and dead-code source attribution).
     ///
@@ -4200,6 +4226,15 @@ pub struct Checker {
     /// during registration and again at its use, so the unknown-trait refusal
     /// reports each written spelling once.
     pub(super) reported_unknown_dyn_traits: HashSet<(String, SpanKey)>,
+    /// Names a selective import asked for that its module does not have,
+    /// with the importing module.
+    pub(super) refused_import_names: HashSet<(Option<String>, String)>,
+    /// The span of the `impl` target being resolved, with the `Trait for `
+    /// before it.
+    pub(super) impl_target: Option<(Span, String)>,
+    /// The type, state and event names of the program's machines, when a
+    /// refused one keeps all of them from being declared.
+    pub(super) undeclared_machine_names: HashSet<String>,
     pub(super) current_return_type: Option<Ty>,
     /// The exits collected while a closure's result type is inferred; its
     /// failure edge opens at its first `Result` `?` or `return error`.
@@ -4974,6 +5009,7 @@ impl Checker {
             canonical_std_root_sources: HashSet::new(),
             protected_prelude_declaration_collisions: HashSet::new(),
             actor_self_state_fields: HashSet::new(),
+            moves_after_arguments: HashSet::new(),
             actor_deferred_field_decls: HashSet::new(),
             first_stores: HashSet::new(),
             actor_deferred_fields: HashMap::new(),
@@ -5075,6 +5111,7 @@ impl Checker {
             deferred_range_bound_checks: Vec::new(),
             deferred_is_checks: BTreeMap::new(),
             deferred_monomorphic_sites: Vec::new(),
+            reported_inference_vars: HashSet::new(),
             fn_def_spans: HashMap::new(),
             fn_visibility: HashMap::new(),
             test_fn_names: HashSet::new(),
@@ -5090,6 +5127,9 @@ impl Checker {
             reported_type_def_bound_violations: HashSet::new(),
             reported_actor_handle_type_spans: HashSet::new(),
             reported_unknown_dyn_traits: HashSet::new(),
+            refused_import_names: HashSet::new(),
+            impl_target: None,
+            undeclared_machine_names: HashSet::new(),
             current_return_type: None,
             inferred_lambda: None,
             current_failure_edge: None,

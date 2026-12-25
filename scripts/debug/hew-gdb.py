@@ -63,40 +63,41 @@ class HewBytesPrinter:
 
 
 class HewVecPrinter:
-    """Pretty-print hew_vec (opaque pointer — show address and runtime type)."""
+    """Show a vector as its length and elements."""
 
     def __init__(self, val):
         self.val = val
 
     def to_string(self):
-        ptr = self.val
-        if int(ptr) == 0:
-            return "Vec(null)"
-        return f"Vec@{ptr}"
+        try:
+            length = int(self.val["len"]) if int(self.val) else 0
+        except gdb.error:
+            return "<unavailable Hew Vec>"
+        return f"Vec({length})"
 
+    def children(self):
+        try:
+            length = int(self.val["len"]) if int(self.val) else 0
+            elements = self.val["ptr"]
+        except gdb.error:
+            return
+        for index in range(length):
+            yield str(index), elements[index]
 
-class HewHashMapPrinter:
-    """Pretty-print hew_hashmap (opaque pointer)."""
-
-    def __init__(self, val):
-        self.val = val
-
-    def to_string(self):
-        ptr = self.val
-        if int(ptr) == 0:
-            return "HashMap(null)"
-        return f"HashMap@{ptr}"
+    def display_hint(self):
+        return "array"
 
 
 def hew_lookup_function(val):
     """GDB pretty-printer lookup for Hew types."""
     value_type = val.type.strip_typedefs()
 
-    if (
-        value_type.code == gdb.TYPE_CODE_PTR
-        and value_type.target().strip_typedefs().tag == "hew_string"
-    ):
-        return HewStringPrinter(val)
+    if value_type.code == gdb.TYPE_CODE_PTR:
+        tag = value_type.target().strip_typedefs().tag or ""
+        if tag == "hew_string":
+            return HewStringPrinter(val)
+        if tag.startswith("Vec<") and tag.endswith(".Header"):
+            return HewVecPrinter(val)
     if value_type.tag == "bytes":
         return HewBytesPrinter(val)
 

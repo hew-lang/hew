@@ -5,10 +5,12 @@
 //! through [`resolve_package`] so the manifest is the single authority on where
 //! a package starts, what it compiles, and what the produced binary is called.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::manifest::{self, HewManifest, ManifestError};
+use crate::workspace::{self, WorkspaceError};
 
 /// The manifest file name that marks a package root.
 pub const MANIFEST_FILE: &str = "hew.toml";
@@ -139,6 +141,28 @@ pub fn find_package_root(start: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// The packages whose files `directory` stands for: the one around it, or the
+/// workspace around it and its members. Empty outside any package.
+///
+/// # Errors
+///
+/// Returns why the workspace around `directory` does not load.
+pub fn packages_at(directory: &Path) -> Result<BTreeSet<PathBuf>, WorkspaceError> {
+    let Some(root) = directory
+        .canonicalize()
+        .ok()
+        .and_then(|directory| find_package_root(&directory))
+    else {
+        return Ok(BTreeSet::new());
+    };
+    let mut packages = BTreeSet::new();
+    if workspace::find_root(&root).as_ref() == Some(&root) {
+        packages.extend(workspace::load(&root)?.members.into_iter().map(|m| m.dir));
+    }
+    packages.insert(root);
+    Ok(packages)
+}
+
 /// Directories that hold a package's programs and tests rather than its
 /// modules. `hew test` checks what they contain.
 const NON_MODULE_DIRECTORIES: [&str; 3] = ["tests", "examples", "benches"];
@@ -187,7 +211,7 @@ fn collect_module_files(directory: &Path, files: &mut Vec<PathBuf>) -> std::io::
 #[derive(Debug)]
 pub struct UnreadModules {
     pending: std::collections::VecDeque<PathBuf>,
-    read: std::collections::BTreeSet<PathBuf>,
+    read: BTreeSet<PathBuf>,
 }
 
 impl UnreadModules {
@@ -199,7 +223,7 @@ impl UnreadModules {
     pub fn below(directory: &Path) -> std::io::Result<Self> {
         Ok(Self {
             pending: module_files(directory)?.into(),
-            read: std::collections::BTreeSet::new(),
+            read: BTreeSet::new(),
         })
     }
 
@@ -458,9 +482,9 @@ mod tests {
         let error = resolve_package(dir.path()).expect_err("workspace root");
 
         assert!(
-            error.to_string().ends_with(
-                "is a workspace root, not a package; run in a member or use `--workspace`"
-            ),
+            error
+                .to_string()
+                .ends_with("is a workspace root, not a package; run the command in a member"),
             "{error}"
         );
     }

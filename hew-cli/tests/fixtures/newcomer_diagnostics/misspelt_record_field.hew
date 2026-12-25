@@ -1,0 +1,9 @@
+type P {
+    width: i64;
+    y: i64;
+}
+
+fn main() {
+    let p = P { widht: 1, y: 2 };
+    println(p.width + p.y);
+}

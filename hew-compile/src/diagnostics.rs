@@ -53,9 +53,7 @@ impl DiagnosticSource {
 /// semantic lowering diagnostics).
 ///
 /// `span`/`source` are `None` for the ordinary message-only sites (the code
-/// carries the identity, but there is nowhere in the source to point at —
-/// `E_IMPORT_AMBIGUOUS` spans two files, `E_PACKAGE_ROOT_MISSING` names a
-/// missing file on disk). A site that *does* have a location — such as
+/// carries the identity, but there is nowhere in the source to point at). A site that *does* have a location — such as
 /// `E_MODULE_NOT_FOUND`, ownership refusals, or specialization limits — sets
 /// both so every surface locates it instead of falling back to a zero span.
 #[derive(Debug, Clone)]
@@ -151,18 +149,6 @@ impl FrontendDiagnostic {
             FrontendDiagnosticKind::Type(error) => Some(error.span.clone()),
             FrontendDiagnosticKind::Hir(error) => Some(error.span.clone()),
         }
-    }
-
-    pub(crate) fn message(message: impl Into<String>) -> Self {
-        Self::stage_message(
-            "E_MESSAGE",
-            hew_types::error::DiagChannel::User,
-            DiagnosticSource::Frontend,
-            message,
-            None,
-            Vec::new(),
-            Vec::new(),
-        )
     }
 
     pub(crate) fn coded_message(code: &str, message: impl Into<String>) -> Self {
@@ -336,27 +322,7 @@ impl FrontendFailure {
         )
     }
 
-    /// [`FrontendFailure::coded_message`], but the diagnostic also carries a
-    /// span and the source it indexes into, so a renderer can point at it
-    /// instead of showing a bare message. Used only by `E_MODULE_NOT_FOUND`,
-    /// which can locate the offending `import` statement.
-    pub(crate) fn coded_message_at(
-        code: &str,
-        message: impl Into<String>,
-        span: Range<usize>,
-        source: &str,
-        filename: &str,
-    ) -> Self {
-        let message = message.into();
-        Self::new(
-            message.clone(),
-            vec![FrontendDiagnostic::coded_message_at(
-                code, message, span, source, filename,
-            )],
-        )
-    }
-
-    /// [`Self::coded_message_at`], with secondary cross-file locations and
+    /// [`Self::coded_message`], with a location, secondary cross-file ones and
     /// help lines. See [`FrontendDiagnostic::coded_message_with_notes`].
     pub(crate) fn coded_message_with_notes(
         code: &str,
@@ -1237,7 +1203,9 @@ pub fn ownership_diagnostics_to_frontend(
                     message,
                     located,
                     Vec::new(),
-                    Vec::new(),
+                    vec!["on every path, call a method that takes `consume self`, pass the \
+                          value on, or return it"
+                        .to_string()],
                 )
             }
             _ => unreachable!("SessionError::Ownership contains source ownership findings"),

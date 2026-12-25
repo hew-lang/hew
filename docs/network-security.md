@@ -188,7 +188,7 @@ group.
   public internet.
 - **`std.net.tls` and the HTTP client** verify server certificates against the
   Web PKI roots and the hostname.
-- **`hew tool live`** is a local development tool. Its worker runs prepared
+- **The `hew eval` prompt** is a local development tool. Its worker runs prepared
   native code in the same trust domain as the user, and only the worker it
   started can connect to its control port.
 - **The profiler dashboard** (`HEW_PPROF`) has no authentication. `:6060`

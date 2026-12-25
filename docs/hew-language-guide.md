@@ -22,14 +22,18 @@ actor Worker {
 ## Toolchain quick-start
 
 ```
-# Scaffold an idiomatic package, then work from anywhere inside it
-hew init myproject
+# Create a package, then work from anywhere inside it
+hew new myproject
 cd myproject
 
-# Check, build, and run the entry point from hew.toml
-hew check
-hew build
+# Run the entry point from hew.toml, and the tests
 hew run
+hew test
+
+# Check without building, format every source, build the executable
+hew check
+hew fmt
+hew build
 
 # Pass arguments to your program (the -- separator is required)
 hew run -- Alice 42
@@ -45,8 +49,8 @@ walking up from the current directory. You can also name a package directory,
 as in `hew build .` or `hew build path/to/package`. The optional
 `[package] main` field selects an entry point relative to the manifest and
 defaults to `main.hew`. `hew check` also checks the modules that the entry
-does not import. A build writes the binary to `target/debug`, or
-`target/release` with `--release`, named after the last dotted component of
+does not import. A build writes the binary into `target/debug/`, or
+`target/release/` with `--release`, named after the last dotted component of
 the package name; `-o PATH` overrides it.
 If the package declares `[native]` code (a Rust crate, C or C++ sources, or
 system libraries), Hew builds it and links it into every program that compiles
@@ -63,7 +67,10 @@ compiler produced a deployed binary. WebAssembly output carries no record.
 that `hew.toml` names and `.hew/packages` lacks. In CI, pass `--locked` to fail
 instead of changing `hew.lock`, or `--offline` to fail instead of using the
 network. In a workspace, `-p NAME` selects one member and `--workspace` all of
-them, and `hew -C DIR <command>` runs as if started in `DIR`. `hew clean`
+them. At its root, `hew build` and `hew check` cover every member, and `hew run`
+starts the only program. See
+[Local packages](package-manifest.md#local-packages) to build two packages
+together. Also, `hew -C DIR <command>` runs as if started in `DIR`. `hew clean`
 removes what builds wrote, and `hew doctor` checks that the machine has what
 building and debugging need.
 
@@ -83,6 +90,54 @@ other standard library; a `std/` beside the source or in the current directory
 is never used. See
 [Module search paths & stdlib discovery](../README.md#module-search-paths--stdlib-discovery)
 for the documented resolver precedence.
+
+## Edit a running program
+
+`hew live` runs a program and replaces its code each time you save. Start the
+[live counter](../examples/live_counter.hew), a small web server with one actor
+that counts visits:
+
+```sh
+hew live examples/live_counter.hew
+# open http://127.0.0.1:8080
+```
+
+Reload the page a few times, change the text in `page`, save, and reload again.
+The new text appears and the count carries on, because the actor that holds it
+never stopped. `hew live` reports each change:
+
+```text
+hew live: applied page in 0.63 s; 1 running actor kept its state.
+```
+
+Code that is already running finishes as it was. Each message an actor takes
+next, and each function called next, runs the new version. Closures and lambda
+actors that already exist keep the code they were made with.
+
+- **An edit that does not compile** changes nothing. The errors are printed and
+  the program keeps running its last version.
+- **An edit that changes an actor's fields, or the message or reply of a
+  handler,** does not fit the actors that are running. `hew live` says so, and
+  the program keeps running its last version until you type `r` and press Enter.
+  A restart begins again from `main`, with fresh state. `hew live --restart`
+  does this without asking.
+- **An edit to a package's C, C++ or Rust code** also needs a restart.
+- **An edit to `main`,** to a supervisor or to an actor's initial values takes
+  effect at the next restart, because that code has already run. A loop that is
+  already running keeps its earlier code too. `hew live` names both when it
+  applies the rest of an edit.
+
+A file read by `include_str!` or `embed!` and the inputs of a source generator
+count as part of the program, so saving one of them applies it.
+
+New functions, actors and handlers can be added at any time. If the program
+crashes or ends, the next save runs it again. An actor that crashed without a
+supervisor stays gone while the program runs, so `hew live` names it with the
+next edit it applies and offers a restart. A supervised actor comes back by
+itself, running the new code.
+
+`hew live` works on Linux with glibc, FreeBSD and macOS. Elsewhere,
+`hew run --watch` restarts the program on every save.
 
 ## Core idioms
 
@@ -1444,6 +1499,9 @@ without requiring an immediate storage copy. Affine values have no copy
 operation and must move. This is the same rule for parameters, consuming method
 receivers and cloneable once-callables.
 
+A call takes what it consumes after its other arguments are evaluated, so they
+can read the same value: `req.respond_text(200, req.path())`.
+
 A borrowed ordinary value can supply an independent copy to an owning call,
 record, escaping closure, generator or return. A borrowed affine value cannot:
 declare its forwarding parameter `consume` to transfer ownership. Clone-free
@@ -2619,7 +2677,8 @@ and then cancels it, `main` included: the run exits 1 and writes a report of
 what was cut, so a zero never hides lost work. `shutdown(code: 2)` sets the
 exit status. The call returns at once and can be made from `main` or any
 handler. A termination signal is the same request, so a server that loops on
-`listener.incoming()` leaves the loop when SIGTERM arrives and can finish with
+`listener.incoming()`, or on an HTTP server's `server.incoming()`, leaves the
+loop when SIGTERM arrives and can finish with
 `shutdown(within: 25s)`. A request leaves data transfers in progress.
 To end an idle session, select between `item from input.recv()` and
 `_ from os.wait_for_shutdown()` before starting the next request.
@@ -2695,6 +2754,66 @@ spec:
 
 Leave several seconds between the deadline and the grace period for the stop
 hooks that run after the cut. The specification is §5.9 of HEW-SPEC-2026.
+
+### Ship a service in a container
+
+A Hew program is one executable that needs only the C library, so its image
+can hold little else. This service reads its port from the environment,
+answers a health check, and leaves its loop when the platform sends SIGTERM:
+
+```hew,no_run
+import std.net;
+import std.net.http.server as http;
+import std.os;
+
+fn main() fails net.NetError {
+    let port = os.env("PORT") ?? "8080";
+    let server = http.listen(f"0.0.0.0:{port}")?;
+    println(f"listening on {port}");
+    for req in server.incoming() {
+        let reply = match req.path() {
+            "/healthz" => "ok",
+            path => f"hello from {path}",
+        };
+        // A client that has already gone is no reason to stop serving.
+        let _ = req.respond_text(200, reply);
+    }
+    println("stopped");
+}
+```
+
+Listen on `0.0.0.0`: a server on `127.0.0.1` cannot be reached from outside
+its container. The `Dockerfile` beside `hew.toml` builds the program in the Hew
+image and copies it into a small one:
+
+```text
+FROM ghcr.io/hew-lang/hew AS build
+COPY . .
+RUN ["hew", "build", "--release", "-o", "app"]
+
+FROM gcr.io/distroless/cc-debian13
+COPY --from=build /work/app /app
+ENV HEW_SHUTDOWN_WITHIN=8s
+EXPOSE 8080
+ENTRYPOINT ["/app"]
+```
+
+List `target`, `.hew` and `.git` in `.dockerignore`. Then build it, run it and
+stop it:
+
+```sh
+docker build -t hello .
+docker run -d --name hello -p 8080:8080 hello
+curl localhost:8080/healthz
+docker stop hello
+docker logs hello
+```
+
+The log ends with `stopped`: `docker stop` waits 10 seconds before it kills the
+program, and `HEW_SHUTDOWN_WITHIN` keeps the stop inside that. The second image
+must carry a glibc at least as new as the one in the image that built the
+program, which is Ubuntu 24.04. Debian 13 and Ubuntu 24.04 do, Debian 12 does
+not, and Alpine has no glibc.
 
 ### Own a resource with an actor
 
@@ -3933,6 +4052,20 @@ initial child descent and scoped transition rules in Mermaid. Use
 guards, actions and hooks. Parent and wildcard rules appear once at their
 declared scope. The caller chooses the root state; arrows into initial children
 represent the explicit `initial` declarations.
+
+`hew machine list` prints each machine's states, events and transitions as
+text, or as JSON with `--format json`. Both commands take a file, or cover the
+whole package when you name none.
+
+To try a machine, step it at the `hew eval` prompt:
+
+```text
+hew> :load traffic_light.hew
+hew> var light = TrafficLight.Red;
+hew> let _ = light.step(.Tick);
+hew> light
+Green
+```
 
 To export an SVG:
 
@@ -5258,6 +5391,11 @@ the vector is unique. If another holder still needs the slot, the cursor
 copies only the yielded value. Dropping the last holder releases the
 remaining elements.
 
+Reading an element does not always need that copy. When the body only reads
+the element and something else keeps the vector, as with `rows[i]`, a field
+of a parameter, a captured vector or actor state, the compiler lends the
+element in place. `hew check --show-costs` lists the copies that remain.
+
 Every adapter also carries the same method surface, so a chain reads fluently
 end to end instead of nesting free-function calls after the first `.filter`
 or `.map`:
@@ -6045,7 +6183,10 @@ wire behaviour, so `hew wire check` rejects the change in either direction.
 JSON. Every format module (`cbor`, `json`, `yaml`, `toml`, `msgpack`) offers the
 same pair, and `decode` returns `Result<T, wire.DecodeError>` whose error names
 the path of the value that did not fit; the type is named at the call, and an
-unannotated `json.decode(text)` is `E_TYPE_ANNOTATION_NEEDED`. Bare values that
+unannotated `json.decode(text)` is `E_TYPE_ANNOTATION_NEEDED`. A document may
+nest 127 levels deep, and in TOML at most 80 of them may be nested tables, or
+nested arrays in one value: `decode` returns an error past that, and `encode`
+faults with `cannot encode: nesting exceeds the limit of 127`. Bare values that
 implement `Serializable`, including admitted `HashMap` and `HashSet` shapes, use
 the same functions. Ordinary records, enums and tuples are also data when
 their members are data, as are admitted `Vec`, `HashMap`, `HashSet`, `Option`
@@ -6486,6 +6627,31 @@ fn main() {
 `is_ascii`. Character `to_upper`, `to_lower` and `to_title` preserve one scalar;
 use string case conversion for mappings that expand, such as `"ß".to_upper()`.
 Full example: [`examples/v05/surfaces/unicode_runes.hew`](../examples/v05/surfaces/unicode_runes.hew).
+
+### Read input line by line
+
+`io.lines()` yields the lines of standard input until it ends. Each item is a
+`Result`, because a read can fail:
+
+```hew,no_run
+import std.fs;
+import std.io;
+
+fn main() fails fs.IoError {
+    var errors = 0;
+    for line in io.lines() {
+        if (line?).contains("ERROR") {
+            errors += 1;
+        }
+    }
+    println(f"{errors} errors");
+}
+```
+
+`io.read_line()` reads one line and returns `None` at the end of input, which
+suits a prompt. `io.read_all()` reads everything into one string. For text
+already in memory, `text.lines()` returns its lines as a `Vec<string>`; a
+final newline does not add an empty line.
 
 ### Wait for a pipe to accept output
 
@@ -7264,31 +7430,45 @@ fn add_two_positive_numbers_returns_sum() {
 ```
 
 `hew test <path>` (a file or a directory) discovers every function tagged
-`#[test]` and runs each in its own isolated compiled program. A file is a
-_test file_ — eligible for discovery at all — when its name ends in
-`_test.hew`, or when it lives inside a directory named `tests/`; a `#[test]`
-function in a plain, non-matching file is never discovered, silently.
-Running `hew test .` over a directory recurses and aggregates every
-discovered test file into one report:
+`#[test]`, in any `.hew` file, and runs each in its own process. Without a path
+it runs the tests of the package around the current directory. One report
+covers them all:
 
 ```
-running 3 tests
-test add_two_positive_numbers_returns_sum ... ok
-test divide_by_zero_traps ... ok
-test slow_integration_probe ... ignored
-test result: ok. 2 passed; 0 failed; 1 ignored
+hew test (3 tests)
+ok  math_test.hew::add_two_positive_numbers_returns_sum
+ok  math_test.hew::divide_by_zero_traps
+skip  math_test.hew::slow_integration_probe
+
+ok  2 passed, 0 failed, 1 ignored
 ```
+
+A test can sit beside the function it tests, or in a file of its own. A file
+named `foo_test.hew` sees the `pub` items of `foo.hew` beside it without an
+import, so `main_test.hew` tests `main.hew`:
+
+```hew,ignore
+// main.hew
+pub fn greeting(name: string) -> string {
+    f"Hello, {name}!"
+}
+
+// main_test.hew
+#[test]
+fn greeting_names_the_guest() {
+    assert(greeting("Ada") == "Hello, Ada!");
+}
+```
+
+An `import` of the tested file replaces that: after `import main;` the test
+calls `main.greeting`. Test a private function from inside its own file.
 
 Each test compiles and runs as its own native subprocess — one test's
 panic, timeout, or stray `std.process.exit` cannot take down another
 test in the same run, and there is no shared global state between tests by
 default.
 
-> **Discovery is per-file, not per-project.** A `#[test]` fn in a file that
-> doesn't end in `_test.hew` and isn't under `tests/` is invisible to `hew
-test` — no warning, no error, it's simply never found. If a suite's pass
-> count looks lower than expected, run `hew test <path> --list` first to see
-> exactly what was discovered before debugging individual tests.
+`hew test --list` prints what was found without running it.
 
 ### Assertions: `assert`
 

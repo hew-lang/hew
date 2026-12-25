@@ -1,0 +1,4 @@
+fn main() {
+    let numbers: Vec = Vec.new();
+    println(numbers.len());
+}

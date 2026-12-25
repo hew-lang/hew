@@ -26,6 +26,7 @@ mod actor_codec;
 mod actor_delivery;
 mod actor_intercept;
 pub(crate) mod admissibility;
+mod advice;
 pub(crate) mod assertion;
 mod bounds;
 mod branch_join;
@@ -1394,9 +1395,13 @@ impl Checker {
                     .scopes
                     .item(namespace, Ident::from_symbol(selected.name.name))
                 {
+                    let bound = selected.alias.unwrap_or(selected.name);
                     if self.binding_is_importable(file, binding) {
-                        let bound = selected.alias.unwrap_or(selected.name);
                         self.scopes.bind_import(file, bound.name, binding, site);
+                    } else if let (Some(span), Some(declaration)) =
+                        (span, Self::bound_declaration(binding))
+                    {
+                        self.refuse_private_import(file, declaration, bound, span);
                     }
                 }
             }
@@ -1404,12 +1409,15 @@ impl Checker {
     }
 
     fn binding_is_importable(&self, file: crate::ModuleId, binding: scope::Binding) -> bool {
+        Self::bound_declaration(binding)
+            .is_none_or(|declaration| self.declaration_is_visible_from(declaration, file))
+    }
+
+    fn bound_declaration(binding: scope::Binding) -> Option<crate::DefId> {
         match binding.resolution() {
-            scope::Resolution::Nominal(id) => {
-                self.declaration_is_visible_from(id.declaration(), file)
-            }
-            scope::Resolution::Def(id) => self.declaration_is_visible_from(id, file),
-            _ => true,
+            scope::Resolution::Nominal(id) => Some(id.declaration()),
+            scope::Resolution::Def(id) => Some(id),
+            _ => None,
         }
     }
 
@@ -2969,6 +2977,9 @@ impl Checker {
             Ok(normalized) => (normalized, Vec::new()),
             Err(errors) => (None, errors),
         };
+        if !normalization_errors.is_empty() {
+            self.undeclared_machine_names = advice::machine_names(program);
+        }
         self.errors.extend(normalization_errors.iter().cloned());
         let checked = normalized_program
             .as_ref()
@@ -3144,6 +3155,7 @@ impl Checker {
                 .protected_prelude_declaration_collisions
                 .clone(),
             actor_self_state_fields: self.actor_self_state_fields.clone(),
+            moves_after_arguments: self.moves_after_arguments.clone(),
             actor_deferred_field_decls: self.actor_deferred_field_decls.clone(),
             first_stores: self.first_stores.clone(),
             actor_deferred_fields: self.actor_deferred_fields.clone(),
@@ -3247,6 +3259,7 @@ impl Checker {
             deferred_range_bound_checks: self.deferred_range_bound_checks.clone(),
             deferred_is_checks: self.deferred_is_checks.clone(),
             deferred_monomorphic_sites: self.deferred_monomorphic_sites.clone(),
+            reported_inference_vars: self.reported_inference_vars.clone(),
             fn_def_spans: self.fn_def_spans.clone(),
             fn_visibility: self.fn_visibility.clone(),
             test_fn_names: self.test_fn_names.clone(),
@@ -3262,6 +3275,9 @@ impl Checker {
             reported_type_def_bound_violations: self.reported_type_def_bound_violations.clone(),
             reported_actor_handle_type_spans: self.reported_actor_handle_type_spans.clone(),
             reported_unknown_dyn_traits: self.reported_unknown_dyn_traits.clone(),
+            refused_import_names: self.refused_import_names.clone(),
+            impl_target: self.impl_target.clone(),
+            undeclared_machine_names: self.undeclared_machine_names.clone(),
             current_return_type: self.current_return_type.clone(),
             inferred_lambda: self.inferred_lambda.clone(),
             current_failure_edge: self.current_failure_edge.clone(),
@@ -3871,6 +3887,7 @@ impl Checker {
                     (k, resolved)
                 })
                 .collect();
+        self.report_unsettled_call_type_args(&resolved_call_type_args);
         self.complete_associated_schema_arguments(&mut resolved_call_type_args);
 
         // Same boundary resolution for record-init type args.
@@ -4241,6 +4258,16 @@ impl Checker {
                             *ty = self.finalize_type_for_handoff(ty);
                         }
                     }
+                    if let crate::CallTarget::ImplMethod(declaration) = call.target {
+                        if let Some(expanded) =
+                            self.expand_associated_schema_arguments(declaration, &call.impl_args)
+                        {
+                            call.impl_args = expanded
+                                .iter()
+                                .map(|ty| self.finalize_type_for_handoff(ty))
+                                .collect();
+                        }
+                    }
                 };
                 plan.item_type = self.finalize_type_for_handoff(&plan.item_type);
                 if let CheckedForLoopKind::Iterator(iterator) = &mut plan.kind {
@@ -4347,6 +4374,7 @@ impl Checker {
                 .collect(),
             extern_method_signatures: std::mem::take(&mut self.extern_method_signatures),
             actor_self_state_fields: std::mem::take(&mut self.actor_self_state_fields),
+            moves_after_arguments: std::mem::take(&mut self.moves_after_arguments),
             actor_deferred_field_decls: std::mem::take(&mut self.actor_deferred_field_decls),
             first_stores: std::mem::take(&mut self.first_stores),
             for_loop_plans,
@@ -4394,7 +4422,10 @@ impl Checker {
             assign_target_kinds: std::mem::take(&mut self.assign_target_kinds),
             assign_target_shapes: std::mem::take(&mut self.assign_target_shapes),
             indexed_place_operations: std::mem::take(&mut self.indexed_place_operations),
-            errors: std::mem::take(&mut self.errors),
+            errors: {
+                self.settle_errors();
+                std::mem::take(&mut self.errors)
+            },
             warnings: std::mem::take(&mut self.warnings),
             user_clone_record_seeds: std::mem::take(&mut self.user_clone_record_seeds),
             type_defs: resolved_type_defs,

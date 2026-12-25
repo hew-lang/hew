@@ -1,0 +1,21 @@
+trait S {
+    fn a(self) -> i64;
+}
+
+type P {
+    x: i64;
+}
+
+impl S for P {
+    fn a(self) -> i64 {
+        self.x
+    }
+}
+
+fn f(s: Box<dyn S>) -> i64 {
+    s.a()
+}
+
+fn main() {
+    println(f(P { x: 1 }));
+}

@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_trait.hew:5:1: error[E_UNDEFINED_TYPE]: cannot find trait `Shpae` in this scope
+ 5 | impl Shpae for Sq {}
+   | ^^^^^^^^^^^^^^^^^^^^
+  = help: did you mean `Shape`?

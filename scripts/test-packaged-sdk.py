@@ -96,7 +96,7 @@ def check_live_sdk(sdk, version, run):
     )
     _, stdout, stderr = run(
         "live-native-session",
-        [sdk / "bin/hew", "tool", "live", "--runtime", runtime],
+        [sdk / "bin/hew", "eval"],
         input=(
             b"actor Counter { var value: i64 = 40; receive fn next() -> i64 { value += 1; value } }\n"
             b"let counter = spawn Counter;\n"
@@ -565,8 +565,10 @@ def main():
         }
         env["PATH"] = str(sdk / "bin") + os.pathsep + env.get("PATH", "")
         expected_bins = [f"hew{suffix}"]
+        if not windows:
+            expected_bins.append("hew-live-host")
         if args.experimental_live:
-            expected_bins += ["hew-live-host", "hew-live-node"]
+            expected_bins.append("hew-live-node")
         require(
             sorted(path.name for path in (sdk / "bin").iterdir())
             == sorted(expected_bins),
@@ -580,6 +582,17 @@ def main():
                 seconds=30,
             )
             receipt[label + "_version"] = version.decode().strip()
+
+        if not windows:
+            _, values, notes = run(
+                "prompt-keeps-values",
+                [hew, "eval"],
+                input=b"var total = 40\ntotal += 2\ntotal\n",
+            )
+            require(
+                values == b"42\n" and not notes,
+                "the packaged prompt does not keep values",
+            )
 
         if args.experimental_live:
             receipt["experimental_live"] = check_live_sdk(

@@ -1,0 +1,17 @@
+[[case]]
+id = "structural-actor-handler-reject"
+intent = "An actor's receive fn does not satisfy a trait without an impl"
+source = "cases/structural-actor-handler-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 32
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TYPE_MISMATCH"
+line = 33
+column = 28

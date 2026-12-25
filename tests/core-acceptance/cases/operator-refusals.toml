@@ -8,19 +8,19 @@ timeout_seconds = 30
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_NOT_COMPARABLE"
 line = 12
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_NOT_COMPARABLE"
 line = 13
 column = 13
 
 [[case.expected.diagnostics]]
 severity = "error"
-code = "InvalidOperation"
+code = "E_NOT_COMPARABLE"
 line = 14
 column = 13
 

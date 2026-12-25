@@ -1,0 +1,11 @@
+actor A {
+    let name: i64;
+    receive fn get() -> i64 {
+        name
+    }
+}
+
+fn main() {
+    let a = spawn A { nmae: 1 };
+    println(a.get().expect("x"));
+}

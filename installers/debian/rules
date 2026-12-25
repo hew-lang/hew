@@ -55,6 +55,7 @@ override_dh_auto_install:
 	install -d $(DESTDIR)/usr/share/doc/hew
 
 	install -m755 hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/bin/hew          $(DESTDIR)/usr/bin/hew
+	install -m755 hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/bin/hew-live-host $(DESTDIR)/usr/bin/hew-live-host
 	install -m644 hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/lib/libhew.a \
 	              $(DESTDIR)/usr/lib/hew/libhew.a
 	if [ -d hew-v$(HEW_VERSION)-linux-$(HEW_ARCH)/lib/wasm32-wasip1 ]; then \

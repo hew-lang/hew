@@ -13,6 +13,7 @@ mod coverage;
 mod debug;
 mod defer;
 mod dump;
+mod element_loans;
 mod element_release;
 mod lifetime;
 mod linear;

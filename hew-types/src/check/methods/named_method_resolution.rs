@@ -809,7 +809,7 @@ impl Checker {
             self.check_against(expr, sp, &param_ty.ty);
             self.record_argument_consumption(param_ty.ownership, expr, sp);
         }
-        self.prepared_inputs.truncate(prepared_depth);
+        self.settle_prepared_inputs(prepared_depth);
         self.record_fn_field_rewrite(&resolved_field, span);
         Some(ret)
     }

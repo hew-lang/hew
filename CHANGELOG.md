@@ -138,8 +138,10 @@
 
 - A `Clone` that recurses through trait objects, by cloning or by writing to
   the next link, fails with a recoverable `StackOverflow` once the chain is
-  too deep. It used to crash the process natively and under WASI, and stop the
-  playground with an internal error.
+  too deep. It used to crash the process natively and under WASI. The
+  playground runs such a `Clone` as an ordinary call, so it reaches the same
+  depth as a direct recursion. It used to stop with an internal error after a
+  few hundred links.
 - A parameter or receiver whose type has its own `Clone` is copied where the
   body copies it, and only then. Through `dyn`, a direct call or a generic
   bound, the compiler could copy it before the call instead, so a default

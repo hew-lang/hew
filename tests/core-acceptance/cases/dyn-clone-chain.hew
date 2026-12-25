@@ -1,0 +1,88 @@
+// An authored Clone that recurses through a 1,000-link trait-object chain,
+// by cloning each next link or by writing to it, runs to the end on every
+// engine: a recursion through Clone has the same floor as a direct one.
+// Each copied link records how many links its copy holds.
+trait Link {
+    fn links(self) -> i64;
+    fn touch(var self);
+}
+
+type Cloned {
+    links: i64;
+    next: Option<dyn (Link + Clone + Send)>;
+}
+
+impl Clone for Cloned {
+    fn clone(self) -> Cloned {
+        match self.next {
+            .Some(n) => {
+                let copy = n.clone();
+                Cloned { links: copy.links() + 1, next: .Some(copy) }
+            }
+            .None => Cloned { links: 1, next: .None },
+        }
+    }
+}
+
+impl Link for Cloned {
+    fn links(self) -> i64 {
+        self.links
+    }
+    fn touch(var self) {}
+}
+
+type Written {
+    links: i64;
+    next: Option<dyn (Link + Clone + Send)>;
+}
+
+impl Clone for Written {
+    fn clone(self) -> Written {
+        match self.next {
+            .Some(n) => {
+                var copy = n;
+                copy.touch();
+                Written { links: copy.links() + 1, next: .Some(copy) }
+            }
+            .None => Written { links: 1, next: .None },
+        }
+    }
+}
+
+impl Link for Written {
+    fn links(self) -> i64 {
+        self.links
+    }
+    fn touch(var self) {}
+}
+
+actor Chains {
+    receive fn cloned(links: i64) -> string {
+        var cur: dyn (Link + Clone + Send) = Cloned { links: 0, next: .None };
+        var i = 1;
+        while i < links {
+            cur = Cloned { links: 0, next: .Some(cur) };
+            i = i + 1;
+        }
+        let copy = cur.clone();
+        f"cloned {copy.links()} {cur.links()}"
+    }
+
+    receive fn written(links: i64) -> string {
+        var cur: dyn (Link + Clone + Send) = Written { links: 0, next: .None };
+        var i = 1;
+        while i < links {
+            cur = Written { links: 0, next: .Some(cur) };
+            i = i + 1;
+        }
+        var copy = cur;
+        copy.touch();
+        f"written {copy.links()} {cur.links()}"
+    }
+}
+
+fn main() {
+    let a = spawn Chains;
+    println(a.cloned(1000).expect("cloned chain"));
+    println(a.written(1000).expect("written chain"));
+}

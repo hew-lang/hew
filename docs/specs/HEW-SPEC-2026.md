@@ -1318,11 +1318,6 @@ function:
   bytes so that recursion always reaches the limit. `hew run` lets the engine
   use up to 48 MiB of native stack, so the module's own check fails first.
 - **Sandbox VM.** A call more than 20,000 frames below its task's root fails.
-  A Clone that an operation runs, as when copying a trait object or detaching
-  a shared value, runs nested on the host's own stack, and a call more than
-  200 such nested runs deep also fails. A recursion through Clone therefore
-  reaches the limit sooner than the floor above, as it does natively, where
-  each level also holds the runtime's copy frames.
 
 Code in foreign functions is not checked. Exhausting the stack inside an
 `extern` call remains a hardware fault (§5.7).

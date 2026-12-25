@@ -1256,9 +1256,9 @@ pub struct MachineCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum MachineSubcommand {
-    /// Generate state diagram to stdout.
+    /// Draw state machines as Mermaid, Graphviz DOT or JSON.
     Diagram(MachineDiagramArgs),
-    /// List all machines with states and events.
+    /// List state machines with their states, events and transitions.
     List(MachineListArgs),
 }
 
@@ -1275,24 +1275,29 @@ pub enum MachineFormat {
 
 #[derive(Debug, Args)]
 pub struct MachineDiagramArgs {
-    /// Input .hew file.
-    pub input: PathBuf,
+    /// Input .hew file, or a package directory. Omit it to draw the package
+    /// enclosing the current directory.
+    pub input: Option<PathBuf>,
     /// Output format.
     #[arg(long, value_enum, default_value = "mermaid")]
     pub format: MachineFormat,
     /// Only render the named machine (useful for multi-machine files).
     #[arg(long = "machine", value_name = "NAME")]
     pub machine_name: Option<String>,
-    /// Skip HIR static checks before rendering. Checks run by default and fail
-    /// closed on invalid machine declarations.
+    /// Draw the file as written, without checking that it compiles. Only the
+    /// file's own machines are drawn.
     #[arg(long = "no-check", action = clap::ArgAction::SetFalse)]
     pub check: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct MachineListArgs {
-    /// Input .hew file.
-    pub input: PathBuf,
+    /// Input .hew file, or a package directory. Omit it to list the package
+    /// enclosing the current directory.
+    pub input: Option<PathBuf>,
+    /// Output format: `text` (default) or `json`.
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
+    pub format: OutputFormat,
 }
 
 // ---------------------------------------------------------------------------

@@ -12,6 +12,9 @@
   position inside a function it called. On Windows and musl the prompt still
   forgets values after each line, and nowhere can it load a package's
   `[native]` code.
+- `hew machine list` prints every transition with its guard and each machine's
+  file, takes `--format json`, and like `hew machine diagram` covers the whole
+  package when no file is named.
 - `hew eval script.hew` runs a file of definitions, statements and
   expressions, with each expression's value printed. `hew eval -` reads one
   from standard input. Scripts link a package's `[native]` code.

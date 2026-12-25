@@ -18,6 +18,16 @@ use sha2::{Digest, Sha256};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// Load `path`, naming it in a refusal: some loaders give only a reason.
+///
+/// # Safety
+/// The caller upholds [`Library::new`]'s contract.
+unsafe fn open_library(path: &Path) -> Result<Library> {
+    // SAFETY: forwarded from the caller.
+    unsafe { Library::new(path) }
+        .map_err(|error| format!("cannot load {}: {error}", path.display()).into())
+}
+
 static RUNTIME_LOADED: AtomicBool = AtomicBool::new(false);
 
 /// Exact prepared code and runtime identity. Version labels alone are insufficient.
@@ -296,11 +306,11 @@ impl NativeHost {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| "a native runtime is already loaded; clone the existing host")?;
         // SAFETY: the caller guarantees the trusted, immutable runtime boundary.
-        let library = match unsafe { Library::new(&runtime) } {
+        let library = match unsafe { open_library(&runtime) } {
             Ok(library) => library,
             Err(error) => {
                 RUNTIME_LOADED.store(false, Ordering::Release);
-                return Err(error.into());
+                return Err(error);
             }
         };
         Ok(Self {
@@ -365,7 +375,7 @@ impl NativeHost {
             });
         }
         // SAFETY: trusted preparation and immutable artefacts are caller obligations.
-        let library = unsafe { Library::new(path)? };
+        let library = unsafe { open_library(path)? };
         // SAFETY: these are the runtime's fixed lifecycle entry points. Only
         // their addresses are compared; neither is called during preparation.
         let same_runtime = unsafe {
@@ -573,6 +583,17 @@ mod tests {
         // Match the runtime registry's protection: removal waits for an
         // in-progress lookup, with no generated code called under this lock.
         drop(REGISTRY.lock().unwrap());
+    }
+
+    #[test]
+    fn a_refused_library_is_named() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("line.so");
+        std::fs::write(&path, "not a library").unwrap();
+        // SAFETY: the file holds no code to run.
+        let refusal = unsafe { open_library(&path) }.err().unwrap().to_string();
+        let named = format!("cannot load {}: ", path.display());
+        assert!(refusal.starts_with(&named), "{refusal}");
     }
 
     #[test]

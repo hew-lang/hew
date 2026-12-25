@@ -3942,6 +3942,20 @@ guards, actions and hooks. Parent and wildcard rules appear once at their
 declared scope. The caller chooses the root state; arrows into initial children
 represent the explicit `initial` declarations.
 
+`hew machine list` prints each machine's states, events and transitions as
+text, or as JSON with `--format json`. Both commands take a file, or cover the
+whole package when you name none.
+
+To try a machine, step it at the `hew eval` prompt:
+
+```text
+hew> :load traffic_light.hew
+hew> var light = TrafficLight.Red;
+hew> let _ = light.step(.Tick);
+hew> light
+Green
+```
+
 To export an SVG:
 
 ```sh

@@ -5169,7 +5169,7 @@ fn an_unmet_condition_of_an_impl_is_named_where_it_fails() {
         (
             conditional_width,
             "Span { low: P { x: 1 }, high: P { x: 2 } }.width()",
-            "needs `P: Sub`",
+            "only when `P: Sub`",
         ),
         (
             conditional_width,

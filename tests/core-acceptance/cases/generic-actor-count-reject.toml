@@ -8,5 +8,5 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "E_LIMIT_SPECIALIZATION"
-line = 23
+line = 26
 column = 13

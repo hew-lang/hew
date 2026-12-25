@@ -1404,10 +1404,10 @@ impl Checker {
             self.lookup_trait_method_with_origin(declared, method)?;
             let (part, condition) = self.unmet_impl_condition(ty, &TraitRef::bare(declared))?;
             let mut help = format!(
-                "`{method}` needs `{}: {}`, which its `impl {}` asks for",
+                "`impl {}` supplies `{method}` only when `{}: {}`",
+                self.defs.display(declared),
                 part.user_facing(),
                 self.trait_ref_display(&condition),
-                self.defs.display(declared),
             );
             if part.is_instant() && self.arithmetic_trait(condition.trait_id) {
                 help.push_str("; ");

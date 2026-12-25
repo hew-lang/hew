@@ -7,7 +7,10 @@ actor Cell<T> {
 
 fn h0<T: Send>() -> i64 {
     let cell = spawn Cell<T>;
-    cell.get0().expect("live cell")
+    match cell.get0() {
+        Ok(n) => n,
+        Err(_) => 0,
+    }
 }
 fn h1<T: Send>() -> i64 { h0<(T, i64)>() + h0<(i64, T)>() }
 fn h2<T: Send>() -> i64 { h1<(T, i64)>() + h1<(i64, T)>() }

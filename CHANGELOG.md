@@ -222,6 +222,10 @@
   on every platform.
 - The language server renames a field when the workspace is opened through a
   symbolic link.
+- A type parameter's `Send`, `Copy` or `PartialOrd` bound is honoured where
+  lambda actors capture, receive and reply, where `Rc.get` reads a value and
+  where tuples of the parameter are ordered. A generic `actor |m: T|` with
+  `T: Send` is no longer refused.
 - Two packages can give one type a method of the same name through different
   traits. A trait the calling file cannot see no longer makes the call
   ambiguous, and calls through a bound no longer fail inside the compiler.
@@ -564,6 +568,9 @@
 - `hew build`, `hew run` and `hew test` optimize by default. `-g` builds for a
   debugger, without optimization, and `--opt-level 0` compiles fastest.
   `--release` still trims paths and writes to `target/release`.
+- On Windows, starting a child with a missing working directory returns
+  `ProcessError.NotFound` rather than `LaunchFailed`, matching the other
+  hosts and the `ProcessError` documentation.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

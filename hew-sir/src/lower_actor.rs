@@ -3,6 +3,7 @@
 use hew_types::actor_protocol::{CoalesceFallback, OverflowContract};
 
 use crate::SirLoweringError;
+use hew_hir::HirActorDecl;
 
 use super::{
     function_source_origin, is_supported_instance_type_arg, lower_initial_value_transfer, Binding,
@@ -14,10 +15,7 @@ use super::{
     SIR_GENERIC_INSTANCE_CAP,
 };
 
-pub(super) fn declaration<'a>(
-    module: &'a HirModule,
-    ty: &ResolvedTy,
-) -> Option<&'a hew_hir::HirActorDecl> {
+pub(super) fn declaration<'a>(module: &'a HirModule, ty: &ResolvedTy) -> Option<&'a HirActorDecl> {
     // An anonymous actor's handle is spelled `actor(M) -> R`, not the actor's
     // own name: the declaration HIR synthesized for it records that handle.
     if matches!(
@@ -28,7 +26,12 @@ pub(super) fn declaration<'a>(
         }
     ) {
         return module.items.iter().find_map(|item| match item {
-            HirItem::Actor(actor) if actor.lambda_handle_ty.as_deref() == Some(ty) => Some(actor),
+            HirItem::Actor(actor)
+                if actor.type_params.is_empty()
+                    && actor.lambda_handle_ty.as_deref() == Some(ty) =>
+            {
+                Some(actor)
+            }
             _ => None,
         });
     }
@@ -46,7 +49,7 @@ pub(super) fn declaration<'a>(
 
 fn actor_substitution(
     facts: &hew_types::TypeFactService,
-    source: &hew_hir::HirActorDecl,
+    source: &HirActorDecl,
     ty: &ResolvedTy,
 ) -> Result<TypeSubstitution, SirLoweringError> {
     let args = if source.lambda_handle_ty.is_some() {
@@ -129,10 +132,6 @@ impl InstanceService<'_> {
         self.require_actor_intercepted(ty, exact, &[])
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "generic actor admission checks specialization bounds before type-fact materialization"
-    )]
     pub(super) fn require_actor_intercepted(
         &mut self,
         ty: &ResolvedTy,
@@ -156,15 +155,54 @@ impl InstanceService<'_> {
                 _ => None,
             }),
             None => declaration(self.module, ty),
+        };
+        let Some(source) = source else {
+            self.awaiting_lambda = ty.is_builtin(hew_types::BuiltinType::ActorFn)
+                && self.lambda_templates().next().is_some();
+            return Err("local actor handle lacks its exact declaration".into());
+        };
+        self.admit_actor(source, ty, chain, Vec::new())
+    }
+
+    /// The instance of one lambda actor template at the enclosing binders'
+    /// arguments. Instances of one template may share a handle type while
+    /// their state and bodies differ, so the arguments select them.
+    pub(super) fn require_lambda_instance(
+        &mut self,
+        source: &HirActorDecl,
+        args: Vec<ResolvedTy>,
+    ) -> Result<crate::ActorId, SirLoweringError> {
+        if let Some(id) = self
+            .lambda_instances
+            .get(&(source.declaration, args.clone()))
+        {
+            return Ok(*id);
         }
-        .ok_or(SirLoweringError::from(
-            "local actor handle lacks its exact declaration",
-        ))?
-        .clone();
+        let template = source
+            .lambda_handle_ty
+            .as_deref()
+            .ok_or(SirLoweringError::from("lambda actor lost its handle type"))?;
+        let handle =
+            TypeSubstitution::for_declaration(&self.checked_facts, &source.type_params, &args)?
+                .apply(template);
+        self.admit_actor(source, &handle, &[], args)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "generic actor admission checks specialization bounds before type-fact materialization"
+    )]
+    fn admit_actor(
+        &mut self,
+        source: &HirActorDecl,
+        ty: &ResolvedTy,
+        chain: &[ResolvedTy],
+        lambda_args: Vec<ResolvedTy>,
+    ) -> Result<crate::ActorId, SirLoweringError> {
+        let source = source.clone();
         // All references share the actor's own descriptor identity.
-        let lambda_handle = source.lambda_handle_ty.clone().map(|ty| *ty);
-        let handle_ty = if let Some(handle) = lambda_handle {
-            handle
+        let handle_ty = if source.lambda_handle_ty.is_some() {
+            ty.clone()
         } else {
             let instance = crate::actor::local_actor_instance(ty).ok_or(SirLoweringError::from(
                 "declaration() matched a local actor reference",
@@ -179,7 +217,17 @@ impl InstanceService<'_> {
             }
         };
         let ty = &handle_ty;
-        let substitution = actor_substitution(&self.checked_facts, &source, ty)?;
+        // A lambda's arguments come from the body that spawns it: its handle
+        // type names the protocol, not the binders.
+        let substitution = if source.lambda_handle_ty.is_some() {
+            TypeSubstitution::for_declaration(
+                &self.checked_facts,
+                &source.type_params,
+                &lambda_args,
+            )?
+        } else {
+            actor_substitution(&self.checked_facts, &source, ty)?
+        };
         if !substitution.args.is_empty() {
             let actor_name = self.module.defs.path(source.declaration);
             for argument in &substitution.args {
@@ -229,6 +277,7 @@ impl InstanceService<'_> {
             id,
             declaration: source.declaration,
             handle_ty: ty.clone(),
+            lambda_args: lambda_args.clone(),
             service_interface: protocol.service_interface.as_ref().map(|(owner, args)| {
                 hew_types::NominalInstance {
                     nominal: *owner,
@@ -256,6 +305,11 @@ impl InstanceService<'_> {
             max_heap_bytes: source.max_heap_bytes,
             is_background: source.is_background,
         });
+        if !lambda_args.is_empty() {
+            // Recorded before the bodies, which demand the enclosing instance.
+            self.lambda_instances
+                .insert((source.declaration, lambda_args), id);
+        }
         self.register_actor_bodies(id, &source, &substitution)?;
         // The key projection names message ids, so it is resolved once the
         // handlers exist.
@@ -267,7 +321,7 @@ impl InstanceService<'_> {
     fn register_actor_lifecycle(
         &mut self,
         id: crate::ActorId,
-        source: &hew_hir::HirActorDecl,
+        source: &HirActorDecl,
         substitution: &TypeSubstitution,
     ) -> Result<(), SirLoweringError> {
         for hook in &source.lifecycle_hooks {
@@ -351,7 +405,7 @@ impl InstanceService<'_> {
     fn register_actor_bodies(
         &mut self,
         id: crate::ActorId,
-        source: &hew_hir::HirActorDecl,
+        source: &HirActorDecl,
         substitution: &TypeSubstitution,
     ) -> Result<(), SirLoweringError> {
         if let Some(init) = &source.init {
@@ -411,7 +465,7 @@ impl InstanceService<'_> {
     fn register_actor_handlers(
         &mut self,
         id: crate::ActorId,
-        source: &hew_hir::HirActorDecl,
+        source: &HirActorDecl,
         substitution: &TypeSubstitution,
     ) -> Result<(), SirLoweringError> {
         self.actors[id.0 as usize].service_contract = source
@@ -663,7 +717,7 @@ impl InstanceService<'_> {
     pub(super) fn register_actor_body(
         &mut self,
         actor: crate::ActorId,
-        source: &hew_hir::HirActorDecl,
+        source: &HirActorDecl,
         substitution: &TypeSubstitution,
         declaration: DefId,
         state_bindings: &[HirBinding],
@@ -1245,7 +1299,17 @@ impl Builder<'_, '_> {
                     Some(crate::SemSupervisedRole::Supervisor(_)) => {
                         return Err("actor spawn has a supervisor child role".into())
                     }
-                    None => self.service.require_actor_declaration(&ty, exact)?,
+                    None => match exact.and_then(|name| self.service.lambda_template(name)) {
+                        Some(template) => {
+                            let args = template
+                                .type_params
+                                .iter()
+                                .map(|parameter| self.ty(&ResolvedTy::param(*parameter)))
+                                .collect();
+                            self.service.require_lambda_instance(template, args)?
+                        }
+                        None => self.service.require_actor_declaration(&ty, exact)?,
+                    },
                 };
                 let declaration = self.service.actors[id.0 as usize].declaration;
                 let source = self

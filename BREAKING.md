@@ -42,6 +42,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   private to `shapes`, and with `E_VISIBILITY_PACKAGE` when it is
   `package`-visible in another package. Before, the import compiled and bound
   nothing. Mark the declaration `pub`, or remove the name from the import.
+- `path.combine(a, b)` is now `path.join(a, b)`. Rename the calls; the result
+  is the same.
+- `string.lines()` no longer adds an empty last line for text that ends in a
+  newline, and an empty string has no lines. `"a\nb\n".lines()` is
+  `["a", "b"]`; it was `["a", "b", ""]`. This still compiles, so
+  search for `.lines()` on a string whose result is counted, indexed from the
+  end, popped or joined again. Remove code that dropped the extra entry, or
+  call `split("\n")` to keep it.
 - Calling a method of another module's private trait is refused with
   `E_VISIBILITY_PRIVATE`, and one of another package's `package trait` with
   `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached
@@ -442,6 +450,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   different sources for one name were refused before.
 - `hew test` leaves out the tests of a package nested in the one it tests,
   unless their workspace lists it. Run `hew test DIR` for those.
+- `hew test` fails when a test file's imports cannot be resolved. It printed a
+  warning, left out that file's tests and could pass. Fix the import.
+- Diagnostics, in text and in `--format json`, name a file below the current
+  directory relative to it. A package's files had absolute paths. A source
+  given to the command as an absolute path keeps it.
+- A module that `hew.toml` does not declare is reported as
+  `E_MODULE_NOT_FOUND` with its place in the source. It was `E_MESSAGE` without
+  one.
 - Copying an `indirect enum` calls an authored `Clone` for the values in a
   node before those in the nodes below it. It finished each inner node where
   its field stood before. This matters only if your `clone` has effects that
@@ -502,6 +518,15 @@ Old spellings and layouts quoted below are history, not current guidance.
   in the array of diagnostics for the commands that print one. Match the code
   rather than the text. A flag that does not parse keeps its `error: ...` line
   in text output.
+- **`hew eval` keeps values and has no default time limit.** The prompt runs
+  each `let` and `var` once and keeps the value, so a later line that repeats
+  a consumed name is refused instead of making a fresh one. An evaluation used
+  to stop after 30 seconds; pass `--timeout 30` to keep that. Output appears
+  as the program writes it, and `hew eval` ends with the program's own exit
+  status. A missing file is exit 2. `:items` is gone; `:session` lists
+  definitions and values.
+- `hew tool live` is removed. Run `hew eval`, and select another project with
+  `hew -C DIR eval`.
 - Replace `hew check --explain-cow FILE` with `hew query cow FILE`, and
   `--project-dir DIR` with `hew -C DIR`.
 - `hew explain --format json` without a topic has the kind `index` instead of

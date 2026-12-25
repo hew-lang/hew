@@ -1,87 +1,86 @@
-//! `hew machine` — Extract and visualize state machines from Hew source files.
-//!
-//! Usage:
-//!   hew machine diagram <file.hew>                      Mermaid state diagram (with HIR checks)
-//!   hew machine diagram <file.hew> --format dot         Graphviz DOT output
-//!   hew machine diagram <file.hew> --format json        JSON schema for tooling
-//!   hew machine diagram <file.hew> --machine `TrafficLight`  Filter to one machine
-//!   hew machine diagram <file.hew> --no-check           Skip HIR static checks
-//!   hew machine list <file.hew>                         List all machines with states/events
+//! `hew machine`: list a program's state machines and draw them.
+
+use std::path::{Path, PathBuf};
 
 use hew_compile::FrontendOptions;
 use hew_hir::{lower_program, ResolutionCtx};
 use hew_parser::ast::{Item, MachineDecl};
 
-use crate::args::{MachineDiagramArgs, MachineFormat};
+use crate::args::{MachineDiagramArgs, MachineFormat, MachineListArgs};
 
 mod diagram;
 
 struct MachineSource {
     declaration: MachineDecl,
     qualified_name: String,
+    file: PathBuf,
 }
 
 pub fn cmd_machine(args: &crate::args::MachineCommand) {
     match &args.command {
         crate::args::MachineSubcommand::Diagram(a) => {
-            let path = a.input.display().to_string();
-            cmd_diagram(&path, a);
+            cmd_diagram(&source_of(a.input.as_deref()), a);
         }
-        crate::args::MachineSubcommand::List(a) => {
-            let path = a.input.display().to_string();
-            cmd_list(&path);
-        }
+        crate::args::MachineSubcommand::List(a) => cmd_list(&source_of(a.input.as_deref()), a),
     }
 }
 
+/// The file to read: the one named, or a package's entry.
+fn source_of(input: Option<&Path>) -> String {
+    crate::package::resolve(input, None)
+        .unwrap_or_else(|error| crate::failure::exit_with(&error))
+        .source()
+        .display()
+        .to_string()
+}
+
 fn read_source(path: &str) -> String {
-    crate::package::require(std::path::Path::new(path))
-        .unwrap_or_else(|error| crate::failure::exit_with(&error));
-    match std::fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(e) => {
-            crate::failure::exit(
-                crate::failure::Kind::File,
-                format!("cannot read {path}: {e}"),
-            );
-        }
-    }
+    std::fs::read_to_string(path).unwrap_or_else(|error| {
+        crate::failure::exit(
+            crate::failure::Kind::File,
+            format!("cannot read {path}: {error}"),
+        )
+    })
 }
 
 /// Parse `source`, extracting the machine declarations of this file.
 fn parse_machines(path: &str, source: &str) -> Vec<MachineSource> {
     let result = hew_parser::parse(source);
-
-    if !result.errors.is_empty() {
-        for err in &result.errors {
-            eprintln!("{path}: parse error: {err:?}");
-        }
+    crate::diagnostic::render_parse_diagnostics(source, path, &result.errors);
+    if result
+        .errors
+        .iter()
+        .any(|error| error.severity == hew_parser::Severity::Error)
+    {
         std::process::exit(1);
     }
+    root_machines(path, &result.program)
+}
 
-    result
-        .program
+fn root_machines(path: &str, program: &hew_parser::ast::Program) -> Vec<MachineSource> {
+    program
         .items
         .iter()
-        .filter_map(|(item, _)| {
-            if let Item::Machine(md) = item {
-                Some(MachineSource {
-                    declaration: md.clone(),
-                    qualified_name: md.name.to_string(),
-                })
-            } else {
-                None
-            }
+        .filter_map(|(item, _)| match item {
+            Item::Machine(machine) => Some(MachineSource {
+                declaration: machine.clone(),
+                qualified_name: machine.name.to_string(),
+                file: path.into(),
+            }),
+            _ => None,
         })
         .collect()
+}
+
+/// The directory of the package that owns `file`.
+fn package_of(file: &Path) -> Option<PathBuf> {
+    hew_pkg::project::find_package_root(file.canonicalize().ok()?.parent()?)
 }
 
 /// Validate through the ordinary frontend, then render authored declarations.
 /// Machine syntax is presentation data; executable HIR contains ordinary enums
 /// and methods after normalization.
 fn check_and_lower(path: &str) -> Vec<MachineSource> {
-    crate::package::require(std::path::Path::new(path))
-        .unwrap_or_else(|error| crate::failure::exit_with(&error));
     let state = match hew_compile::run_file_frontend_to_typecheck(path, &FrontendOptions::default())
     {
         Ok(state) => state,
@@ -115,6 +114,7 @@ fn check_and_lower(path: &str) -> Vec<MachineSource> {
 
     let mut machines = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let package = package_of(Path::new(path));
     if let Some(graph) = &state.program.module_graph {
         for id in &graph.topo_order {
             let Some(module) = graph.modules.get(id) else {
@@ -124,12 +124,15 @@ fn check_and_lower(path: &str) -> Vec<MachineSource> {
                 let Item::Machine(machine) = item else {
                     continue;
                 };
-                if *id != graph.root && !machine.visibility.is_pub() {
-                    continue;
-                }
                 let source = graph
                     .item_source(id, ordinal)
                     .or_else(|| module.source_paths.first());
+                // Another package shows only what it offers.
+                let own = *id == graph.root
+                    || package.is_some() && source.and_then(|source| package_of(source)) == package;
+                if !own && !machine.visibility.is_pub() {
+                    continue;
+                }
                 if seen.insert((source.cloned(), span.clone())) {
                     machines.push(MachineSource {
                         declaration: machine.clone(),
@@ -138,39 +141,55 @@ fn check_and_lower(path: &str) -> Vec<MachineSource> {
                         } else {
                             format!("{}.{}", id.dotted(), machine.name)
                         },
+                        file: source.cloned().unwrap_or_else(|| path.into()),
                     });
                 }
             }
         }
     } else {
-        machines.extend(state.program.items.iter().filter_map(|(item, _)| {
-            if let Item::Machine(machine) = item {
-                Some(MachineSource {
-                    declaration: machine.clone(),
-                    qualified_name: machine.name.to_string(),
-                })
-            } else {
-                None
-            }
-        }));
+        machines = root_machines(path, &state.program);
     }
     machines
 }
 
-fn cmd_list(path: &str) {
+fn cmd_list(path: &str, args: &MachineListArgs) {
     let machines = check_and_lower(path);
+    if args.format.is_json() {
+        let machines: Vec<_> = machines
+            .iter()
+            .map(|machine| {
+                let mut json =
+                    diagram::Chart::new(&machine.declaration, &machine.qualified_name).json();
+                json["file"] = display(&machine.file).into();
+                json
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::json!({ "schema": "hew.machines/1", "machines": machines })
+        );
+        return;
+    }
     if machines.is_empty() {
         crate::failure::exit(
             crate::failure::Kind::Command,
             format!("No machines found in {path}"),
         );
     }
-    for machine in &machines {
+    for (index, machine) in machines.iter().enumerate() {
+        if index != 0 {
+            println!();
+        }
+        println!("// {}", display(&machine.file));
         print!(
             "{}",
             diagram::Chart::new(&machine.declaration, &machine.qualified_name).list()
         );
     }
+}
+
+fn display(file: &Path) -> String {
+    crate::display_relative_to_cwd(file).display().to_string()
 }
 
 fn cmd_diagram(path: &str, args: &MachineDiagramArgs) {

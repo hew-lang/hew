@@ -8,23 +8,23 @@ import std.process;
 
 // ── combine ─────────────────────────────────────────────────────────────
 #[test]
-fn test_combine_avoids_double_slash_when_left_has_trailing_slash() {
-    assert(path.combine("/a/", "b") == "/a/b");
+fn test_join_avoids_double_slash_when_left_has_trailing_slash() {
+    assert(path.join("/a/", "b") == "/a/b");
 }
 
 #[test]
-fn test_combine_inserts_separator_when_left_has_no_trailing_slash() {
-    assert(path.combine("/a", "b") == "/a/b");
+fn test_join_inserts_separator_when_left_has_no_trailing_slash() {
+    assert(path.join("/a", "b") == "/a/b");
 }
 
 #[test]
-fn test_combine_returns_absolute_right_hand_side_unchanged() {
-    assert(path.combine("/a", "/b") == "/b");
+fn test_join_returns_absolute_right_hand_side_unchanged() {
+    assert(path.join("/a", "/b") == "/b");
 }
 
 #[test]
-fn test_combine_returns_empty_string_when_both_inputs_are_empty() {
-    assert(path.combine("", "") == "");
+fn test_join_returns_empty_string_when_both_inputs_are_empty() {
+    assert(path.join("", "") == "");
 }
 
 // ── dirname ─────────────────────────────────────────────────────────────
@@ -145,7 +145,7 @@ fn test_normalize_absolute_with_escape_shape_stays_lexically_clean() {
     // The porters' reported shape: absolute() alone leaves `..` unresolved
     // (`<cwd>/../../etc/passwd`); normalize(absolute(p)) is the documented
     // safe pattern for lexical cleanup.
-    let escaped = path.combine("/srv/app/data", "../../etc/passwd");
+    let escaped = path.join("/srv/app/data", "../../etc/passwd");
     assert(path.normalize(escaped) == "/srv/etc/passwd");
 }
 
@@ -164,26 +164,26 @@ fn test_normalize_absolute_with_escape_shape_stays_lexically_clean() {
 // caller and callee would both register a drop for the same heap pointer
 // and the second drop would corrupt the allocator.
 #[test]
-fn test_combine_absolute_right_hand_side_with_heap_inputs() {
+fn test_join_absolute_right_hand_side_with_heap_inputs() {
     let prefix = "/" + "home";
-    let result = path.combine("/left", prefix);
+    let result = path.join("/left", prefix);
     assert(result == "/home");
     // Call twice in the same scope: if a duplicate drop were triggered on
     // the first call, the allocator would abort before we reach this line.
     let prefix2 = "/" + "usr";
-    let result2 = path.combine("/x", prefix2);
+    let result2 = path.join("/x", prefix2);
     assert(result2 == "/usr");
 }
 
 // combine — empty left-hand side with heap right
 // Exercises the `if a == ""` early-return branch in combine.
 #[test]
-fn test_combine_empty_left_hand_with_heap_right() {
+fn test_join_empty_left_hand_with_heap_right() {
     let rhs = "rel" + "/path";
-    let result = path.combine("", rhs);
+    let result = path.join("", rhs);
     assert(result == "rel/path");
     let rhs2 = "other" + "/dir";
-    let result2 = path.combine("", rhs2);
+    let result2 = path.join("", rhs2);
     assert(result2 == "other/dir");
 }
 

@@ -10,9 +10,9 @@ use crate::failure::{Failure, Kind};
 pub(crate) trait CommandDispatcher {
     fn compile(&mut self, args: &args::CompileArgs);
     fn expand(&mut self, args: &args::ExpandArgs);
-    fn live(&mut self, args: &args::LiveArgs);
     fn generate(&mut self, args: &args::GenerateArgs);
     fn run(&mut self, args: &args::RunArgs);
+    fn live_program(&mut self, args: &crate::reload::LiveArgs);
     fn debug(&mut self, args: &args::DebugArgs);
     fn debug_attach(&mut self, pid: u32);
     fn check(&mut self, args: &args::CheckArgs);
@@ -48,11 +48,6 @@ pub(crate) trait CommandDispatcher {
 pub(crate) struct MainCommandDispatcher;
 
 impl CommandDispatcher for MainCommandDispatcher {
-    fn live(&mut self, args: &args::LiveArgs) {
-        if let Err(error) = crate::live::run(args) {
-            crate::failure::exit(crate::failure::Kind::Command, error);
-        }
-    }
     fn generate(&mut self, args: &args::GenerateArgs) {
         crate::generate::cmd_generate(args);
     }
@@ -63,6 +58,10 @@ impl CommandDispatcher for MainCommandDispatcher {
 
     fn compile(&mut self, args: &args::CompileArgs) {
         crate::cmd_compile(args);
+    }
+
+    fn live_program(&mut self, args: &crate::reload::LiveArgs) {
+        crate::cmd_live(args);
     }
 
     fn run(&mut self, args: &args::RunArgs) {
@@ -311,6 +310,7 @@ fn command_index(args: &[OsString]) -> Option<usize> {
 pub(crate) fn dispatch_command(command: Option<&Command>, dispatcher: &mut impl CommandDispatcher) {
     match command {
         Some(Command::Run(args)) => dispatcher.run(args),
+        Some(Command::Live(args)) => dispatcher.live_program(args),
         Some(Command::Debug(args)) => match &args.action {
             Some(args::DebugSubcommand::Attach(attach)) => dispatcher.debug_attach(attach.pid),
             Some(args::DebugSubcommand::Symbolize(symbolize)) => dispatcher.symbolize(symbolize),
@@ -335,7 +335,6 @@ pub(crate) fn dispatch_command(command: Option<&Command>, dispatcher: &mut impl 
         Some(Command::Init(args)) => dispatcher.init(args),
         Some(Command::New(args)) => dispatcher.new_project(args),
         Some(Command::Tool(tool)) => match &tool.command {
-            ToolSubcommand::Live(args) => dispatcher.live(args),
             ToolSubcommand::Compile(args) => dispatcher.compile(args),
             ToolSubcommand::Expand(args) => dispatcher.expand(args),
             ToolSubcommand::PlaygroundVerify(args) => dispatcher.playground_verify(args),
@@ -675,15 +674,16 @@ mod tests {
     }
 
     impl CommandDispatcher for RecordingDispatcher {
-        fn live(&mut self, _args: &crate::args::LiveArgs) {
-            self.calls.push("live".to_string());
-        }
         fn generate(&mut self, _args: &crate::args::GenerateArgs) {
             self.calls.push("generate".to_string());
         }
 
         fn compile(&mut self, args: &CompileArgs) {
             self.calls.push(format!("compile:{}", args.input.display()));
+        }
+
+        fn live_program(&mut self, _args: &crate::reload::LiveArgs) {
+            panic!("live_program should not be called");
         }
 
         fn run(&mut self, _args: &crate::args::RunArgs) {

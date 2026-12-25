@@ -480,7 +480,7 @@ impl LowerCtx<'_> {
             return self.missing_recovery_fact(span, "optional chain None identity");
         };
         let binding = self.ids.binding();
-        let value = self.synthetic_binding_ref("__chain_value", binding, payload.clone(), span);
+        let value = self.synthetic_binding_ref("__hew_chain_value", binding, payload.clone(), span);
         self.chain_values.push(value);
         let mut some_body = self.lower_expr(body, IntentKind::Read);
         self.chain_values.pop();
@@ -503,7 +503,7 @@ impl LowerCtx<'_> {
                     span: span.clone(),
                     binding,
                     field_idx: 0,
-                    name: "__chain_value".into(),
+                    name: "__hew_chain_value".into(),
                     ty: payload,
                     origin: crate::BindingOrigin::Synthetic,
                 }],
@@ -581,8 +581,12 @@ impl LowerCtx<'_> {
             return self.missing_recovery_fact(span, "recovery failure variant identity");
         };
         let success_binding = self.ids.binding();
-        let success_body =
-            self.synthetic_binding_ref("__recovery_value", success_binding, payload.clone(), span);
+        let success_body = self.synthetic_binding_ref(
+            "__hew_recovery_value",
+            success_binding,
+            payload.clone(),
+            span,
+        );
         self.push_scope();
         let error_bindings = if let (Some((name, binding_span)), Some(error_ty)) = (error, error_ty)
         {
@@ -608,7 +612,7 @@ impl LowerCtx<'_> {
                     span: span.clone(),
                     binding: success_binding,
                     field_idx: 0,
-                    name: "__recovery_value".to_string(),
+                    name: "__hew_recovery_value".to_string(),
                     ty: payload.clone(),
                     origin: crate::BindingOrigin::Synthetic,
                 }],
@@ -744,8 +748,8 @@ impl LowerCtx<'_> {
 
         let ok_binding = self.ids.binding();
         let err_binding = self.ids.binding();
-        let ok_name = "__try_ok";
-        let err_name = "__try_err";
+        let ok_name = "__hew_try_ok";
+        let err_name = "__hew_try_err";
 
         let ok_body = self.synthetic_binding_ref(ok_name, ok_binding, ok_ty.clone(), span);
         let err_payload = self.synthetic_binding_ref(err_name, err_binding, err_ty.clone(), span);
@@ -842,7 +846,7 @@ impl LowerCtx<'_> {
         };
 
         let some_binding = self.ids.binding();
-        let some_name = "__try_some";
+        let some_name = "__hew_try_some";
         let some_body = self.synthetic_binding_ref(some_name, some_binding, some_ty.clone(), span);
         let none_ctor = self.synthetic_variant_ctor("Option", none_idx, None, return_ty, span);
         let none_body = self.synthetic_return_block_expr(none_ctor, span, false);

@@ -116,7 +116,7 @@ impl LowerCtx<'_> {
         let checker_key = self.mk_key(&span);
         let gen_ty = if let Some(ty) = self.checked_expr_type(&checker_key).map(Cow::into_owned) {
             match ResolvedTy::from_ty(&ty) {
-                Ok(resolved) => resolved,
+                Ok(resolved) => self.restore_type_declaration_facts(resolved),
                 Err(err) => {
                     self.diagnostics.push(HirDiagnostic::new(
                         HirDiagnosticKind::CheckerBoundaryViolation {

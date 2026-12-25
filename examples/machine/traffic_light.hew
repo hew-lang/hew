@@ -7,7 +7,7 @@
 //
 // Run:
 //   hew machine diagram examples/machine/traffic_light.hew
-//   hew machine diagram examples/machine/traffic_light.hew --format graphviz
+//   hew machine diagram examples/machine/traffic_light.hew --format dot
 //   hew machine diagram examples/machine/traffic_light.hew --format json
 machine TrafficLight {
     events {

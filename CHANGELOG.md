@@ -4,9 +4,30 @@
 
 ### Added
 
+- `hew live app.hew` runs a program and replaces its code each time you save.
+  Running actors keep their state, open connections stay open, and an edit
+  that does not compile leaves the program as it was. An edit to an actor's
+  fields or messages offers a restart. Linux with glibc, FreeBSD and macOS.
+- The `hew eval` prompt keeps values, including running actors, from one line
+  to the next. A crash, a timeout or Ctrl-C ends a line and not the prompt,
+  which says when a value is gone and why. Lines can import what the
+  enclosing package's `main` can, Tab completes names, and history lasts
+  between runs. A failure names the line that was running, but not yet the
+  position inside a function it called. On Windows and musl the prompt still
+  forgets values after each line, and nowhere can it load a package's
+  `[native]` code.
+- `hew machine list` prints every transition with its guard and each machine's
+  file, takes `--format json`, and like `hew machine diagram` covers the whole
+  package when no file is named.
+- `hew eval script.hew` runs a file of definitions, statements and
+  expressions, with each expression's value printed. `hew eval -` reads one
+  from standard input. Scripts link a package's `[native]` code.
 - The language server completes module names in `import` lines, lists members
   after `value.` whatever follows on the next line, and shows the signature
   and documentation of a called function or method on hover.
+- `http.Server.incoming()` yields requests as a stream that ends on a shutdown
+  request, so `for req in server.incoming()` serves until Ctrl-C or SIGTERM.
+- `io.lines()` yields the lines of standard input as a stream.
 - `hew fmt` without a path formats the package around the current directory.
 - `hew check` and the language server give `foo_test.hew` the `pub` items of
   `foo.hew` beside it, as `hew test` does. A test file may also import the
@@ -22,6 +43,11 @@
 - A package with a local dependency can be published: give the dependency a
   `version` beside its `path`, and the published package keeps the version.
 - `hew add` and `hew remove` keep the comments and layout of `hew.toml`.
+- An import that is not found points at its line and suggests the module, file
+  or standard library module that it most likely means. An import cycle is
+  reported as one whichever way its modules are spelled.
+- Diagnostics name a package's files from the current directory instead of by
+  absolute path.
 - `hew tool compile --deterministic` refuses a program whose host operations
   the deterministic scheduler cannot schedule, as `hew run --deterministic`
   does.
@@ -106,6 +132,28 @@
 
 ### Fixed
 
+- **Format on save keeps up with typing.** The language server formats the open
+  text at once instead of waiting for the check of the last edit, which could
+  outlast an editor's save deadline.
+- **Neovim, Helix and Emacs start the language server** with the settings in
+  `editors/README.md`; `hew-mode` registers it with Eglot.
+- **Upgrading replaces the standard library.** The installers left modules
+  behind that the new release had removed or moved, and they could still be
+  imported. The shell installer also says when no C compiler is on your PATH.
+- **Debugging shows what a program is working on.** A breakpoint on a function
+  shows its arguments in gdb and LLDB, a loop's variable is readable from the
+  first line of its body, and vectors print as `Vec(3) = {3, 4, 5}` in gdb and
+  `Vec(3) {3, 4, 5}` in LLDB. Variables the compiler adds stay hidden, `next`
+  no longer jumps back to an earlier line, and `hew debug` starts without
+  gdb's banner and trust warning.
+- A function that is lent a value can pass one of its resource fields on to
+  another borrowing call, as in `look(pair.left)`. It used to end in an
+  internal compiler error.
+- A call that takes a collection together with an element borrowed from it, as
+  in `both(first, items)`, is refused with an error that names the element
+  instead of an internal compiler error.
+- A generator can yield an `#[opaque]` resource, such as an HTTP request. It
+  stopped the compiler with an internal error.
 - A failed `hew test` shows each failure once. It used to print the message
   again as output and a third time in the summary.
 - A syntax error names the mistake and the Hew spelling, and the rest of the
@@ -158,6 +206,11 @@
   another actor, no longer overflows the stack.
 - Sending a value nested very deeply through vectors, maps, sets, tuples or
   closures no longer overflows the stack, on its way to an actor or back.
+- A very long chain of `Rc` values no longer overflows the stack when it is
+  released, or when an actor with a heap limit builds it.
+- What a `close` drops is released before the `close` goes on, also when the
+  closed value is an element of a collection. A loop in such a `close` could
+  exceed the actor's heap limit with values it had already dropped.
 - Encoding a value nested more than 127 levels deep, such as a linked list of
   a million nodes, fails with `cannot encode: nesting exceeds the limit of
 127`. TOML also refuses more than 80 nested tables or arrays, as its parser
@@ -338,9 +391,16 @@
   selective import of a private name is refused.
 - `HashSet.clone()` on a type parameter needs a `Clone` bound
   (`E_ELEMENT_NO_COPY`).
+- `hew test` fails when a test file's imports cannot be resolved, instead of
+  leaving out its tests with a warning.
+- `path.combine` is now `path.join`, and `string.lines()` no longer adds an
+  empty last line for text that ends in a newline.
 - `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
   `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
   runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.
+- `hew eval` has no default time limit, prints output as the program writes it
+  and ends with the program's exit status. Its prompt keeps values, `:session`
+  replaces `:items`, and `hew tool live` is removed.
 - `hew check` and `hew pkg publish` check every module of a package, including
   those its entry does not import. `hew check DIR` checks the modules in a
   directory of the package.

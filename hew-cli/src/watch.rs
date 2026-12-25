@@ -605,15 +605,9 @@ fn emit_watch_ready(palette: &WatchPalette) {
 }
 
 fn emit_changed_file(changed: &Path, palette: &WatchPalette) {
-    // `changed` is a canonical path; from below the current directory it reads
-    // as the user would write it.
-    let below = std::env::current_dir()
-        .and_then(|directory| directory.canonicalize())
-        .ok()
-        .and_then(|directory| changed.strip_prefix(directory).ok());
     eprintln!(
         "\n{dim}Changed: {changed}{reset}",
-        changed = hew_compile::display_path(below.unwrap_or(changed)),
+        changed = crate::display_relative_to_cwd(changed).display(),
         dim = palette.dim,
         reset = palette.reset
     );

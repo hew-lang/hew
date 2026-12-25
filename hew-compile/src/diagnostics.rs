@@ -567,6 +567,21 @@ pub fn display_path(path: &Path) -> String {
         .unwrap_or(text)
 }
 
+/// `path` as Hew suggests it to people or writes it to `hew.toml` and
+/// `hew.lock`: [`display_path`] with `/` between components, which every
+/// platform reads, so a suggestion can be pasted anywhere and a manifest
+/// moves between hosts. Windows allows no `\` in a name, so there every
+/// `\` is a separator.
+#[must_use]
+pub fn portable_path(path: &Path) -> String {
+    let text = display_path(path);
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text
+    }
+}
+
 pub(crate) fn build_module_source_map(
     program: &Program,
     root_source: &str,
@@ -1324,6 +1339,7 @@ mod session_error_totality_tests {
                 kind: SirDiagnosticKind::UnconsumedLinear {
                     binding: Some("token".into()),
                     within: None,
+                    temporary: None,
                     span: 16..26,
                     source_origin: FunctionSourceOrigin::RootUnit,
                 },
@@ -1440,5 +1456,26 @@ mod session_error_totality_tests {
             saw.iter().all(|&seen| seen),
             "every SessionError variant must be exercised: {saw:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod portable_path_tests {
+    use std::path::Path;
+
+    use super::portable_path;
+
+    #[test]
+    fn a_suggested_path_is_spelled_with_forward_slashes() {
+        let joined = Path::new("..").join("ws").join("util");
+        assert_eq!(portable_path(&joined), "../ws/util");
+        #[cfg(windows)]
+        {
+            assert_eq!(portable_path(Path::new(r"\\?\C:\src\pkg")), "C:/src/pkg");
+            assert_eq!(
+                portable_path(Path::new(r"\\?\UNC\host\share\pkg")),
+                "//host/share/pkg"
+            );
+        }
     }
 }

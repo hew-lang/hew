@@ -38,6 +38,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   and `let b: Box = ...` for your own `type Box<T>`, are refused with
   `E_ARGUMENT_COUNT`. Such a type matched no value, so a program could keep one
   only where nothing used it. Write `Vec<i64>`, or leave out the annotation.
+- A record literal's name cannot be in parentheses: `(.point) { x: 1 }` and
+  `(Pair<i64>) { a: 1, b: 2 }` are syntax errors, as `(Point) { x: 1 }` was.
+  Remove the parentheses around the name.
 - `import shapes.{area};` is refused with `E_VISIBILITY_PRIVATE` when `area` is
   private to `shapes`, and with `E_VISIBILITY_PACKAGE` when it is
   `package`-visible in another package. Before, the import compiled and bound
@@ -46,6 +49,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   branch of an `if` or `match` statement too: `if ready { save() }` is
   `E_RESULT_DROPPED`, as `save();` was. Handle the failure with `?`, `match`
   or `handle`, or write `let _ = save();`.
+- `fork save();` is `E_RESULT_DROPPED` when `save` can fail. Keep the task and
+  `await` it, or write `let _ = fork save();`. A forked call of an actor's
+  handler that declares no failure is still accepted.
+- `defer save();` is `E_RESULT_DROPPED` when `save` can fail, as
+  `defer { save(); }` was. Handle the failure inside the action, or write
+  `defer { let _ = save(); }`.
 - `path.combine(a, b)` is now `path.join(a, b)`. Rename the calls; the result
   is the same.
 - `string.lines()` no longer adds an empty last line for text that ends in a
@@ -181,6 +190,63 @@ Old spellings and layouts quoted below are history, not current guidance.
   `encode` and `decode` cannot suspend (`E_RUNTIME_HOOK_SUSPENDS`). Fetch
   the data the hook needs before hashing, comparing, formatting, cloning or
   framing.
+- A closure that takes a captured resource, or another value with no copy, out
+  of its capture is call-once, whichever form takes it: a destructuring `let`,
+  a `match` arm that names a field of it, `??`, `?`, a `spawn` field or a
+  record update. A second call is `E_OWN_USE_AFTER_MOVE`, and the closure no
+  longer fits a plain `fn` type (`E_TYPE_MISMATCH`). Write the type as
+  `fn[once]`, or read the value in place. A pattern that leaves the value out,
+  as in `let (_, n) = pair`, does not take it, and neither does an arm that
+  only reads the payload of a captured enum.
+- Rebinding the payload of a captured enum moves it out of the closure, so the
+  second call below is `E_OWN_USE_AFTER_MOVE`. It previously compiled.
+
+  ```hew
+  let run = move || match held {
+      .Some(lock) => { let kept = lock; kept.n },
+      .None => 0,
+  };
+  println(run() + run());
+  ```
+
+  The error points at `let kept = lock`. Read the payload where it is, as in
+  `.Some(lock) => lock.n`, or bind a copy with `let kept = lock.clone();` when
+  the type implements `Clone`.
+
+- A lambda actor cannot rename the payload of a captured enum when the payload
+  has no copy and nothing replaces it, since the actor keeps its captures for
+  the next message. The actor below is `E_USE_AFTER_CONSUME`. It previously
+  compiled, although a named actor already refused the same handler.
+
+  ```hew
+  let taker = actor move |x: i64| -> i64 {
+      match held {
+          .Some(lock) => { let kept = lock; kept.n + x },
+          .None => x,
+      }
+  };
+  ```
+
+  Read the payload where it is, as in `.Some(lock) => lock.n + x`, pass it to a
+  function that borrows it, or store a replacement in `held` on every path.
+
+- A closure that takes a captured value of a generic type `T` and can run again
+  needs a copy of it for each call. A generic function with such a closure is
+  refused where it is instantiated with a type that has no copy
+  (`E_TRAIT_BOUND`): with
+  `fn konst<T>(consume x: T) -> fn() -> T { move || x }`, `konst(5)` compiles
+  and `konst(resource)` does not. That call previously stopped the compiler.
+  Bound the parameter with `T: Clone`, declare the closure's type
+  `fn[once]() -> T`, or read the value in place.
+- A `match` arm of `_` closes a resource it ignores.
+  `match open() { _ => println("ignored") }` previously dropped the value
+  without running its `close`; now `close` runs once, after the arm. A named
+  local that every arm ignores stays with its owner and closes at the end of
+  its scope. A program that relied on the resource staying open must bind it to
+  a name.
+- A `#[linear]` value given to a `_` arm, as in `match begin() { _ => {} }`, is
+  `E_MUST_CONSUME`. It was previously lost without its consuming call or its
+  abandonment action. Consume it, or call `abandon(value)`.
 - Named regex groups no longer introduce locals. Bind one match object
   with `as` and read groups as its fields: change
   `re"^(?P<x>a*)$" => x` to `re"^(?P<x>a*)$" as m => m.x`, in guards as
@@ -432,6 +498,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   different sources for one name were refused before.
 - `hew test` leaves out the tests of a package nested in the one it tests,
   unless their workspace lists it. Run `hew test DIR` for those.
+- `hew pkg install` refuses a package that would be installed inside a path
+  dependency, such as `a.b` beside `a = { path = "../a" }`: `a.b` lives at
+  `.hew/packages/a/b`, which is the `b` directory of a's own source. The
+  install used to write a link or copy there, or delete that directory when
+  replacing it. Depend on one of the two by version, or rename one so that
+  neither name begins with the other's.
 - `hew test` fails when a test file's imports cannot be resolved. It printed a
   warning, left out that file's tests and could pass. Fix the import.
 - Diagnostics, in text and in `--format json`, name a file below the current

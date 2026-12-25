@@ -251,6 +251,7 @@ impl LowerCtx<'_> {
                     ty: ty.clone(),
                     span: arm.body.1.clone(),
                     exit: None,
+                    continues: false,
                 };
                 self.make_expr(
                     HirExprKind::Block(block),

@@ -876,6 +876,9 @@ fields and its body becomes one receive handler. Its handle supports
 `stop(handle)` and `stopped(handle)`. A handle can be stored in a record or
 collection and called through that place; it cannot be split into pipe
 halves. Copies retain the same actor identity rather than duplicating its state.
+The body reads a capture that has no copy, and the payload of a captured enum,
+where the state keeps it; taking either is rejected, as it is in a named actor
+that does not store a replacement.
 
 A lambda that names the binding holding its own handle is refused. Use a named
 actor for recursive protocols, keeping actor state separate from the handle
@@ -1171,7 +1174,8 @@ enter an interceptor.
   Result, including actor delivery and standard-library calls. A Result that
   ends a block is the block's value. It is discarded when nothing uses that
   value: at the end of a loop body, or of a branch of an `if` or `match`
-  statement, as in `if ready { save() }`.
+  statement, as in `if ready { save() }`, or as the action of a `defer`, as
+  in `defer save();`.
 - Unrecoverable failure is modelled as **trap** (panic). A trap:
   - terminates the current actor
   - is observed by its supervisor
@@ -2497,7 +2501,11 @@ fn main() {
 
 Captured types must satisfy the actor boundary's sendability rules. A borrowed
 view cannot outlive its owner by being captured. Writes to a capture make it a
-mutable state field of the actor alone (§2.1.3); the enclosing binding never changes. See §3.8.6 for
+mutable state field of the actor alone (§2.1.3); the enclosing binding never changes.
+The body may take a capture that has no copy, or the payload of a captured
+enum, only if it stores a replacement before every exit, as for a named actor's
+state field; otherwise it is `E_USE_AFTER_CONSUME` where the value is given
+away. See §3.8.6 for
 ordinary closure capabilities and private mutable captures.
 
 #### 3.4.6 What IS Allowed (Within an Actor)
@@ -4295,7 +4303,10 @@ fn main() {
 `for element in values` and `values[index]` borrow each element at every
 instantiation. The body cannot move such a loan out, mutate its owner while
 the loan is live, or assume an implicit clone merely because one particular
-instantiation is copyable.
+instantiation is copyable. An operation that copies the whole collection, such
+as `values.clone()`, `values.filter(...)` or `map.keys()`, needs an element copy
+at each instantiation; one whose element or key type has none is rejected at the
+call that supplies the type.
 
 Ownership is obtained through `into_iter()` or an explicit `clone` under
 `T: Clone`. `into_iter()` acquires an owned vector using ordinary value
@@ -4668,7 +4679,31 @@ is rejected with a diagnostic that removes it.
 ownership. It does not itself require mutation or
 call-once invocation. A capture without an independent snapshot operation
 requires `move`. Consuming a captured owner during invocation, including
-returning it or transferring it into another value, requires call-once.
+returning it, transferring it into another value or binding it by name in a
+pattern, requires call-once. An enum lends its payload instead: a name an arm
+binds out of a captured enum reads the capture in place, and only an arm that
+transfers that name on some path takes the enum. The rest of the block after a
+`let ... else` is that pattern's arm, though it opens no block: its defers run
+with the enclosing block's, before any local of either is released. A pattern
+that binds only values with a snapshot operation leaves the capture whole, so
+the closure stays repeatable; `_` and a field `..` leaves out take nothing.
+
+`_` binds nothing, in a capture or any other place. `let _ = value`, a `_` arm
+and a `_` inside a pattern neither move nor copy the place they are given. Its
+owner keeps it: later code can use it, a `#[resource]` closes when that owner
+goes, and a `#[linear]` value must still be consumed. A temporary that `_`
+discards is cleaned up at the end of the statement, after the body that
+`match`, `if let` or `while let` chose; a linear temporary is rejected. A
+discarded task still joins at the end of its scope, like any other fork.
+
+A repeatable closure may take a captured value of a generic type, which leaves
+a copy behind for the next call. The enclosing body then requires a copy
+operation of that type at each instantiation, whether a call, a trait bound or
+a trait object supplies the type arguments. An instantiation whose type has
+none is rejected there. A closure whose type is `fn[once]`, by annotation, by
+its destination or because it also consumes an owner with no copy, moves the
+value out and has no such requirement. A generic body that is never
+instantiated has nothing to check.
 
 Callable parameters carry the same ownership contract as named function
 parameters. `fn(T) -> U` borrows its argument; `fn(consume T) -> U` receives an
@@ -6956,8 +6991,11 @@ is rejected (§3.7.8). Actor state is not shared mutable capture storage.
 
 An unbound `fork` gives up direct access to the result, but its parent still
 drains the child. It is not detached work, and discarding its handle does not
-suppress a structured fault. If the child returns an ordinary Result, inspect
-that value when the application needs its error.
+suppress a structured fault. When the child's result is a Result, a bare
+`fork` statement is `E_RESULT_DROPPED`: await the task, or write
+`let _ = fork call();` to record a deliberate discard. A forked actor call
+whose handler declares no failure is exempt, because the runtime reports an
+actor that crashes.
 
 ### 4.4 Awaiting Tasks
 
@@ -12788,6 +12826,10 @@ arm. No later arm is tested once one is selected. Patterns may overlap; where
 a literal and a range, or two ranges, both match a value, the earlier arm
 takes it. An arm written after an unguarded wildcard or binding arm can never
 be selected, and the compiler warns that it is unreachable.
+
+**Discarded values (normative).** When every arm is `_`, a scrutinee that names
+a place stays with its owner. A value the match took, such as a temporary, that
+a selected `_` arm ignores is released whole, a resource through its `close`.
 
 ```hew
 fn note(value: i64) -> i64 {

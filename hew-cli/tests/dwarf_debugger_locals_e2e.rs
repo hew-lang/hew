@@ -977,6 +977,7 @@ fn debugger_displays_managed_values_before_and_after_suspension() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 const VECTOR_ARGUMENTS_SRC: &str = r#"type Item {
     name: string;
     n: i64;

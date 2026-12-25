@@ -59,6 +59,8 @@ fn module_qualified_intrinsic_spellings(name: &str) -> Vec<String> {
 pub(super) struct AppliedCallSignature {
     pub(super) params: Vec<Ty>,
     pub(super) return_type: Ty,
+    /// The arguments bound to the signature's own type parameters.
+    pub(super) type_args: Vec<Ty>,
 }
 
 #[derive(Clone, Copy)]
@@ -1128,6 +1130,7 @@ impl Checker {
         AppliedCallSignature {
             params: freshened_params,
             return_type: freshened_ret,
+            type_args: resolved_type_args,
         }
     }
 

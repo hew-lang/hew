@@ -214,11 +214,7 @@ fn assert_init_lib_path_dependency_first_run(package: &str, root_source: &str) {
     );
     let (stdout, stderr) = output_text(&library_check);
     assert_eq!(stdout, "");
-    let separator = std::path::MAIN_SEPARATOR;
-    assert!(
-        stderr.ends_with(&format!("{package}{separator}{root_source}: OK\n")),
-        "{stderr}"
-    );
+    assert_eq!(stderr, format!("{root_source}: OK\n"));
 
     let init_consumer = run_pkg(&home, workspace.path(), &["init", "consumer"]);
     assert!(
@@ -279,10 +275,7 @@ fn assert_init_lib_path_dependency_first_run(package: &str, root_source: &str) {
     );
     let (stdout, stderr) = output_text(&text_check);
     assert_eq!(stdout, "");
-    assert!(
-        stderr.ends_with(&format!("consumer{separator}main.hew: OK\n")),
-        "{stderr}"
-    );
+    assert_eq!(stderr, "main.hew: OK\n");
 
     let json_check = run_pkg(&home, &consumer, &["check", "--format=json"]);
     assert!(
@@ -363,6 +356,21 @@ fn install_invalid_library_root(workspace: &Path, home: &Path) -> std::path::Pat
     consumer
 }
 
+/// Text and JSON carry the same diagnostic, at the import on the first line.
+fn assert_same_import_diagnostic(json: &serde_json::Value, text: &str) {
+    let field = |value: &serde_json::Value| value.as_str().expect("a string").to_string();
+    let heading = format!(
+        "main.hew:1:1: error[{}]: {}\n",
+        field(&json["code"]),
+        field(&json["message"])
+    );
+    assert!(text.starts_with(&heading), "{heading}\n{text}");
+    let help = format!("  = help: {}", field(&json["help"][0]));
+    assert!(text.trim_end().ends_with(&help), "{help}\n{text}");
+    assert_eq!(json["file"], "main.hew");
+    assert_eq!(json["span"]["start_line"], 1);
+}
+
 #[test]
 fn missing_canonical_library_root_has_actionable_text_json_parity() {
     let workspace = support::tempdir();
@@ -385,15 +393,7 @@ fn missing_canonical_library_root_has_actionable_text_json_parity() {
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["code"], "E_PACKAGE_ROOT_MISSING");
     assert_eq!(diagnostics[0]["severity"], "error");
-    assert_eq!(
-        format!(
-            "error[{}]: {}",
-            diagnostics[0]["code"].as_str().unwrap(),
-            diagnostics[0]["message"].as_str().unwrap()
-        ),
-        text_stderr.trim_end(),
-        "text and JSON must carry the same actionable diagnostic"
-    );
+    assert_same_import_diagnostic(&diagnostics[0], &text_stderr);
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn local_and_installed_package_roots_are_ambiguous_in_text_and_json() {
     let (text_stdout, text_stderr) = output_text(&text);
     assert_eq!(text_stdout, "");
     assert!(text_stderr.contains("import `local_dep` is ambiguous"));
-    assert!(text_stderr.contains("Rename or remove one"));
+    assert!(text_stderr.contains("rename or remove one of them"));
 
     let json = run_pkg(&home, &consumer, &["check", "--format=json"]);
     assert_eq!(json.status.code(), Some(1), "{}", describe_output(&json));
@@ -438,12 +438,5 @@ fn local_and_installed_package_roots_are_ambiguous_in_text_and_json() {
     let diagnostics = json_diagnostics(&json);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert_eq!(diagnostics[0]["code"], "E_IMPORT_AMBIGUOUS");
-    assert_eq!(
-        format!(
-            "error[{}]: {}",
-            diagnostics[0]["code"].as_str().unwrap(),
-            diagnostics[0]["message"].as_str().unwrap()
-        ),
-        text_stderr.trim_end()
-    );
+    assert_same_import_diagnostic(&diagnostics[0], &text_stderr);
 }

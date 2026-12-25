@@ -16,6 +16,7 @@ mod host;
 mod host_admission;
 pub mod live;
 mod manifest;
+mod missing_module;
 mod module_graph;
 mod module_loader;
 mod pipeline;

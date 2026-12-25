@@ -1,0 +1,27 @@
+machine Light {
+    events {
+        Go;
+    }
+    state Red;
+    state Green;
+    on Go: Red => Gren;
+    default { state }
+}
+
+machine Door {
+    events {
+        Open;
+    }
+    state Shut;
+    state Ajar;
+    on Open: Shut => Ajar;
+    default { state }
+}
+
+fn main() {
+    var door: Door = .Shut;
+    let _ = door.step(.Open);
+    var light: Light = .Red;
+    let _ = light.step(.Go);
+    let other = .Nope;
+}

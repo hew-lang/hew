@@ -757,6 +757,10 @@ pub(crate) mod test_allocator {
         LIVE_BYTES.load(Ordering::Relaxed) as u64
     }
 
+    /// The release watch is one per process; a test holds this while it
+    /// watches.
+    pub(crate) static WATCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Watch for `block` to be released to the allocator, replacing any
     /// earlier watch.
     pub(crate) fn watch_release(block: *mut u8) {
@@ -937,8 +941,7 @@ mod tests {
     /// Pooled blocks the teardown tests watch; any layout a pool accepts.
     const TEARDOWN_BLOCK: Layout = Layout::new::<[usize; 6]>();
 
-    /// The allocator's release watch is one per process.
-    static WATCH: Mutex<()> = Mutex::new(());
+    use super::test_allocator::WATCH;
 
     /// Freeing pooled storage from a thread-local destructor that runs after
     /// the thread's pool is torn down reaches the allocator with the block's

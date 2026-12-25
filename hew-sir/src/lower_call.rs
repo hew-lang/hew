@@ -214,12 +214,11 @@ impl Builder<'_, '_> {
         self.lower_place_read(expr, loans, false)
     }
 
-    /// Handing over a value without an owner only reads the place it is in.
-    fn require_projection_read(&self, expr: &HirExpr) -> Result<(), SirLoweringError> {
-        if expr.intent == IntentKind::Consume
-            && OwnKind::of_ty(&self.ty(&expr.ty), self.service.checked_facts.rows())?
-                == OwnKind::None
-        {
+    /// The caller has chosen a borrowed read, so a source that hands over a
+    /// resource only lends it: the callee's signature decides, not the
+    /// argument's own intent.
+    fn require_projection_read(expr: &HirExpr) -> Result<(), SirLoweringError> {
+        if expr.intent == IntentKind::Consume {
             return Ok(());
         }
         require_initial_scalar_read(expr.intent)
@@ -293,12 +292,7 @@ impl Builder<'_, '_> {
             }
             if let BindingTarget::Value(value) = self.binding_target(*binding)? {
                 if self.ended_loans.contains(&value) {
-                    return Err(SirLoweringError::Ownership {
-                        kind: SirOwnershipError::ConsumeBorrowed,
-                        message: "call argument names an ended loan".into(),
-                        span: None,
-                        detail: None,
-                    });
+                    return Err(self.ended_loan_error(*binding, expr.span.clone()));
                 }
                 return Ok(Operand { value });
             }
@@ -306,14 +300,14 @@ impl Builder<'_, '_> {
         let (object, shape, field) = match &expr.kind {
             HirExprKind::FieldAccess { object, field } => {
                 if !exclusive {
-                    self.require_projection_read(expr)?;
+                    Self::require_projection_read(expr)?;
                 }
                 let (shape, field) = self.aggregate_projection_shape(expr, object, field)?;
                 (object.as_ref(), shape, field)
             }
             HirExprKind::TupleIndex { tuple, index } => {
                 if !exclusive {
-                    self.require_projection_read(expr)?;
+                    Self::require_projection_read(expr)?;
                 }
                 let field = self.tuple_projection_index(expr, tuple, *index)?;
                 let ty = self.ty(&tuple.ty);
@@ -976,7 +970,7 @@ impl Builder<'_, '_> {
             self.service.require_type_facts(&ty)?;
             let own = OwnKind::of_ty(&ty, self.service.checked_facts.rows())?;
             params.push(SemAbiParam {
-                passing: dyn_boundary_passing(own),
+                passing: dyn_boundary_passing(own, param.ownership),
                 ty,
                 caller_visible_projection: false,
             });
@@ -2000,7 +1994,45 @@ impl Builder<'_, '_> {
                 .extend_from_slice(&loans[loan_floor..]);
         }
         self.argument_receiver_loans.truncate(receiver_loan_depth);
-        Ok(lowered_args.into_iter().flatten().collect())
+        let lowered_args: Vec<_> = lowered_args.into_iter().flatten().collect();
+        self.refuse_arguments_from_taken_owner(args, &lowered_args)?;
+        Ok(lowered_args)
+    }
+
+    /// An argument may name an element whose collection another argument of
+    /// the same call takes. The take ends the element's loan before entry.
+    fn refuse_arguments_from_taken_owner(
+        &self,
+        args: &[HirExpr],
+        lowered: &[crate::BoundaryOperand],
+    ) -> Result<(), SirLoweringError> {
+        for (arg, lowered) in args.iter().zip(lowered) {
+            let mut loan = lowered.operand.value;
+            while !self.ended_loans.contains(&loan) {
+                let Some(crate::PlaceBase::Value(parent)) = self.borrow_parents.get(&loan) else {
+                    break;
+                };
+                loan = *parent;
+            }
+            if !self.ended_loans.contains(&loan) {
+                continue;
+            }
+            let mut root = arg;
+            while let HirExprKind::FieldAccess { object: part, .. }
+            | HirExprKind::TupleIndex { tuple: part, .. } = &root.kind
+            {
+                root = part;
+            }
+            if let HirExprKind::BindingRef {
+                resolved: ResolvedRef::Binding(binding),
+                ..
+            } = &root.kind
+            {
+                return Err(self.ended_loan_error(*binding, root.span.clone()));
+            }
+            return Err(borrowed_collection_error());
+        }
+        Ok(())
     }
 
     /// One user-call boundary owns both continuations and the call's own
@@ -3307,7 +3339,8 @@ impl Builder<'_, '_> {
             })
     }
 
-    /// Refuse a declaration that disagrees with the generated ownership row.
+    /// Refuse a call to a declaration that disagrees with the generated
+    /// ownership row.
     ///
     /// The row is the audited truth for a classified runtime symbol; an
     /// unclassified foreign symbol has no row and the declaration stands
@@ -3319,7 +3352,11 @@ impl Builder<'_, '_> {
     /// pointer-width handle is a bit-copied id whose lifecycle belongs to its
     /// `#[resource]` owner, so a row that frees the underlying C allocation
     /// says nothing about the handle's Hew boundary.
-    pub(super) fn verify_extern_declaration_ownership(
+    ///
+    /// The refusal is raised here, where a call is lowered, so a declaration
+    /// that nothing calls stays accepted.
+    fn check_extern_declaration_ownership(
+        &self,
         signature: &crate::ExternSignature,
         obligations: &[bool],
         result_owned: bool,
@@ -3327,17 +3364,20 @@ impl Builder<'_, '_> {
         use hew_types::ffi_contracts::{
             extern_ownership_contract, ExternParamOwnership, ExternResultOwnership,
         };
-        let Some(contract) = extern_ownership_contract(&signature.symbol).contract() else {
+        let symbol = &signature.symbol;
+        let Some(contract) = extern_ownership_contract(symbol).contract() else {
             if (obligations.iter().any(|carries| *carries) || result_owned)
-                && hew_types::jit_symbols::is_classified_hew_ffi_symbol(&signature.symbol)
+                && hew_types::jit_symbols::is_classified_hew_ffi_symbol(symbol)
             {
-                return Err(format!(
-                    "extern `{}` is a classified runtime export with no audited ownership row; \
-                     add its `[[ownership.contracts]]` entry to \
-                     scripts/runtime-export-classification.toml",
-                    signature.symbol
-                )
-                .into());
+                return Err(self.extern_refusal(
+                    signature,
+                    obligations.iter().position(|carries| *carries),
+                    format!(
+                        "`{symbol}` is a Hew runtime export with no audited ownership contract, so \
+                         an `extern` declaration cannot pass owned values to it or return them"
+                    ),
+                    Vec::new(),
+                ));
             }
             return Ok(());
         };
@@ -3345,30 +3385,151 @@ impl Builder<'_, '_> {
             for (index, (declared, audited)) in
                 signature.params.iter().zip(contract.params).enumerate()
             {
-                if obligations[index]
-                    && declared.ownership
-                        != hew_types::ParameterOwnership::from_consume(
-                            *audited == ExternParamOwnership::Consume,
-                        )
-                {
-                    return Err(format!(
-                        "extern `{}` parameter {index} declares {}, its audited ownership row says {audited:?}",
-                        signature.symbol,
-                        if declared.ownership == hew_types::ParameterOwnership::Consume { "`consume`" } else { "a borrow" }
-                    ).into());
+                let consumes = declared.ownership == hew_types::ParameterOwnership::Consume;
+                if !obligations[index] || consumes == (*audited == ExternParamOwnership::Consume) {
+                    continue;
                 }
+                return Err(self.extern_param_refusal(signature, index, *audited)?);
             }
         }
         match contract.result {
-            ExternResultOwnership::Borrowed => Err(format!(
-                "extern `{}` returns a borrow of a foreign allocation, which has no owner to borrow from",
-                signature.symbol
-            ).into()),
-            ExternResultOwnership::None if result_owned => Err(format!(
-                "extern `{}` declares an owned result, its audited ownership row transfers nothing",
-                signature.symbol
-            ).into()),
-            _ => Ok(()),
+            ExternResultOwnership::Borrowed => Err(self.extern_refusal(
+                signature,
+                None,
+                format!(
+                    "`{symbol}` returns a borrow of memory the runtime owns, which an `extern` \
+                     declaration cannot express"
+                ),
+                Vec::new(),
+            )),
+            ExternResultOwnership::None if result_owned => Err(self.extern_refusal(
+                signature,
+                None,
+                format!(
+                    "`{symbol}` hands the caller nothing to own, so its `extern` declaration \
+                     cannot return `{}`",
+                    signature.result.user_facing()
+                ),
+                Vec::new(),
+            )),
+            ExternResultOwnership::None
+            | ExternResultOwnership::Fresh
+            | ExternResultOwnership::Retained
+            | ExternResultOwnership::Owned => Ok(()),
+        }
+    }
+
+    /// The refusal for one parameter declared against its audited mode, with
+    /// the spelling that matches it.
+    fn extern_param_refusal(
+        &self,
+        signature: &crate::ExternSignature,
+        index: usize,
+        audited: hew_types::ffi_contracts::ExternParamOwnership,
+    ) -> Result<SirLoweringError, SirLoweringError> {
+        use hew_types::ffi_contracts::ExternParamOwnership;
+        let symbol = &signature.symbol;
+        let ty = &signature.params[index].ty;
+        let (name, shown) = self
+            .extern_item(signature.declaration)
+            .and_then(|item| item.param_sites.get(index))
+            .map_or_else(
+                || (format!("arg{index}"), ty.user_facing().to_string()),
+                |site| (site.name.clone(), site.ty.clone()),
+            );
+        let (effect, help) = match audited {
+            ExternParamOwnership::Consume => (
+                "takes ownership of",
+                format!("write `consume {name}: {shown}`"),
+            ),
+            ExternParamOwnership::Borrow | ExternParamOwnership::Retain => {
+                let class = self
+                    .service
+                    .checked_facts
+                    .rows()
+                    .get(&hew_types::TypeInstanceKey(ty.clone()))
+                    .ok_or_else(|| {
+                        SirLoweringError::from(format!("`{shown}` has no concrete type facts"))
+                    })?
+                    .class;
+                // A `#[resource]`/`#[linear]` value must say `consume` at an
+                // extern boundary, so no spelling of it can declare a borrow.
+                let help = if matches!(
+                    class,
+                    hew_types::ValueClass::AffineResource | hew_types::ValueClass::Linear
+                ) {
+                    format!(
+                        "an `extern` cannot lend a `#[resource]`/`#[linear]` value to `{symbol}`; \
+                         declare `{name}` with a plain `#[opaque]` type"
+                    )
+                } else {
+                    format!("write `{name}: {shown}`")
+                };
+                let effect = if audited == ExternParamOwnership::Borrow {
+                    "only borrows"
+                } else {
+                    "keeps its own reference to"
+                };
+                (effect, help)
+            }
+        };
+        let declared =
+            if signature.params[index].ownership == hew_types::ParameterOwnership::Consume {
+                "is declared `consume`"
+            } else {
+                "is not declared `consume`"
+            };
+        Ok(self.extern_refusal(
+            signature,
+            Some(index),
+            format!("`{symbol}` {effect} parameter `{name}`, but the parameter {declared}"),
+            vec![help],
+        ))
+    }
+
+    /// The `extern` declaration item behind `declaration`.
+    fn extern_item(&self, declaration: hew_types::DefId) -> Option<&hew_hir::HirExternFn> {
+        self.service
+            .module
+            .items
+            .iter()
+            .find_map(|item| match item {
+                hew_hir::HirItem::ExternFn(function) if function.declaration == declaration => {
+                    Some(function)
+                }
+                _ => None,
+            })
+    }
+
+    /// A refusal located in the `extern` declaration: at parameter `index`,
+    /// or at the return type.
+    fn extern_refusal(
+        &self,
+        signature: &crate::ExternSignature,
+        index: Option<usize>,
+        message: String,
+        help: Vec<String>,
+    ) -> SirLoweringError {
+        let item = self.extern_item(signature.declaration);
+        let span = item.and_then(|item| match index {
+            Some(index) => item.param_sites.get(index).map(|site| site.span.clone()),
+            None => item.return_site.clone(),
+        });
+        let source = item.map(|item| match &item.provenance {
+            hew_hir::ExternProvenance::Root => crate::FunctionSourceOrigin::RootUnit,
+            hew_hir::ExternProvenance::Module(name) => {
+                crate::FunctionSourceOrigin::Foreign(name.clone())
+            }
+        });
+        SirLoweringError::Ownership {
+            kind: crate::SirOwnershipError::ExternOwnership,
+            message,
+            span,
+            detail: Some(Box::new(crate::SirRefusalDetail {
+                step: None,
+                help,
+                source,
+            })),
         }
     }
 
@@ -3455,7 +3616,7 @@ impl Builder<'_, '_> {
         let result_owned = signature.result != ResolvedTy::Unit
             && OwnKind::of_ty(&signature.result, self.service.checked_facts.rows())?
                 == OwnKind::Owned;
-        Self::verify_extern_declaration_ownership(&signature, &obligations, result_owned)?;
+        self.check_extern_declaration_ownership(&signature, &obligations, result_owned)?;
         if signature.offload.is_some() {
             let order = evaluation_sequence(evaluation_order, args.len());
             return self.lower_offload_call(expr.site, &signature, args, &order, result_ty);

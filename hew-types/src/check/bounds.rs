@@ -12,6 +12,8 @@ struct MatchedTraitImpl {
     declared: crate::DefId,
     methods: HashMap<ImplMethodSlot, crate::DefId>,
     arguments: Vec<Ty>,
+    /// The arguments the impl supplies to the queried trait.
+    trait_args: Vec<Ty>,
     /// The impl's self type and the inference variables standing for its
     /// parameters, used to bind `arguments` to an open-literal receiver.
     target: Ty,
@@ -283,7 +285,7 @@ impl Checker {
             )
         } else {
             format!(
-                "trait `{}` takes {declared} type argument(s) but the bound on `{}` supplies {}",
+                "trait `{}` takes {declared} type arguments but the bound on `{}` supplies {}",
                 self.defs.display(trait_id),
                 subject,
                 bound.type_args.as_ref().map_or(0, Vec::len)
@@ -934,6 +936,22 @@ impl Checker {
             })
     }
 
+    /// Every impl for `key` of a trait that provides `required`, with the
+    /// trait it implements.
+    fn impls_providing(
+        &self,
+        key: &ResolvedTy,
+        required: crate::DefId,
+    ) -> Vec<(crate::DefId, TraitImplArgs)> {
+        self.trait_impls
+            .iter()
+            .filter(|((implemented, declared), _)| {
+                implemented == key && self.bound_provides(*declared, required)
+            })
+            .flat_map(|((_, declared), rows)| rows.iter().cloned().map(move |row| (*declared, row)))
+            .collect()
+    }
+
     fn prove_trait_impl_ref(
         &mut self,
         receiver: &Ty,
@@ -948,16 +966,8 @@ impl Checker {
         let Some(key) = Self::impl_self_key(receiver) else {
             return Vec::new();
         };
-        let rows: Vec<_> = self
-            .trait_impls
-            .iter()
-            .filter(|((implemented, declared), _)| {
-                *implemented == key && self.bound_provides(*declared, bound.trait_id)
-            })
-            .flat_map(|((_, declared), rows)| rows.iter().cloned().map(move |row| (*declared, row)))
-            .collect();
         let mut matches = Vec::new();
-        for (declared, row) in rows {
+        for (declared, row) in self.impls_providing(&key, bound.trait_id) {
             let substitutions: HashMap<_, _> = row
                 .params
                 .iter()
@@ -1019,6 +1029,11 @@ impl Checker {
                         declared,
                         methods: row.methods.clone(),
                         arguments,
+                        trait_args: candidate
+                            .args
+                            .iter()
+                            .map(|argument| self.normalize_preserving_aliases(argument))
+                            .collect(),
                         target: target.clone(),
                         parameters: row
                             .params
@@ -1042,6 +1057,50 @@ impl Checker {
             }
         }
         matches
+    }
+
+    /// Every way `receiver` supplies the arguments of `bound`'s trait that
+    /// agrees with the arguments already known.
+    pub(super) fn applied_bound_arguments(
+        &mut self,
+        receiver: &Ty,
+        bound: &TraitRef,
+    ) -> Vec<Vec<Ty>> {
+        let receiver = self.normalize_preserving_aliases(receiver);
+        let carried = match &receiver {
+            Ty::TraitObject { traits } => traits
+                .iter()
+                .filter_map(TraitRef::from_object_bound)
+                .collect(),
+            _ => self.active_bounds_for_type(&receiver),
+        };
+        let mut found = Vec::new();
+        for carried in carried {
+            for applied in self.applied_trait_closure(&carried, Some(&receiver)) {
+                if applied.trait_id != bound.trait_id {
+                    continue;
+                }
+                let snapshot = self.subst.snapshot();
+                if self.bound_arguments_agree(&applied, bound) {
+                    found.push(applied.args);
+                }
+                self.subst.restore(snapshot);
+            }
+        }
+        if found.is_empty() {
+            found.extend(
+                self.matched_trait_impls(&receiver, bound, ImplProof::All)
+                    .into_iter()
+                    .map(|matched| matched.trait_args),
+            );
+        }
+        let mut distinct: Vec<Vec<Ty>> = Vec::new();
+        for arguments in found {
+            if !distinct.contains(&arguments) {
+                distinct.push(arguments);
+            }
+        }
+        distinct
     }
 
     /// Select body candidates from the same rows that prove conformance.
@@ -1567,6 +1626,10 @@ impl Checker {
             }
             _ => {}
         }
+        if matches!(marker, Some(MarkerTrait::Ord | MarkerTrait::PartialOrd)) {
+            return self.type_satisfies_registered_bound(ty, bound)
+                && self.component_without_ordering(ty).is_none();
+        }
         if marker.is_some() {
             return self.type_satisfies_registered_bound(ty, bound);
         }
@@ -1671,6 +1734,92 @@ impl Checker {
             .implements_marker_with_bounds(&ty, requested, &|param, marker| {
                 self.param_carries_marker(param.id, marker)
             })
+    }
+
+    /// The part of `ty` that leaves it without `<`: a type that derives no
+    /// ordering and has no implementation of its own. An `indirect enum` is
+    /// ordered only by an `impl`.
+    pub(in crate::check) fn component_without_ordering(&mut self, ty: &Ty) -> Option<Ty> {
+        let mut pending = vec![self.normalize_for_use(ty).materialize_literal_defaults()];
+        let mut seen = Vec::new();
+        while let Some(current) = pending.pop() {
+            if seen.contains(&current) {
+                continue;
+            }
+            let members = match &current {
+                Ty::Tuple(members) => members.clone(),
+                Ty::Named {
+                    head:
+                        crate::TypeHead::Builtin(
+                            crate::BuiltinType::Option | crate::BuiltinType::Result,
+                        ),
+                    args,
+                } => args.clone(),
+                Ty::Named {
+                    head: head @ crate::TypeHead::Nominal(_),
+                    args,
+                } => {
+                    // An implementation orders the value, whatever it holds.
+                    match self.value_method_candidate(&current, ValueCapability::Less) {
+                        Ok(Some(_)) => continue,
+                        Ok(None) => {}
+                        Err(_) => return Some(current),
+                    }
+                    let Some(definition) = self.head_type_def(*head) else {
+                        continue;
+                    };
+                    if definition.is_indirect
+                        || !matches!(
+                            definition.kind,
+                            TypeDefKind::Struct | TypeDefKind::Record | TypeDefKind::Enum
+                        )
+                    {
+                        return Some(current);
+                    }
+                    let arguments = definition
+                        .type_params
+                        .iter()
+                        .copied()
+                        .zip(args.iter().cloned())
+                        .collect();
+                    let mut members: Vec<_> = Self::structural_member_types_for_type(definition)
+                        .iter()
+                        .map(|member| {
+                            self.normalize_for_use(
+                                &member.substitute_type_params_parallel(&arguments),
+                            )
+                        })
+                        .collect();
+                    // Fields are held unordered; name the same one every time.
+                    members.sort_by_cached_key(|member| member.user_facing().to_string());
+                    members
+                }
+                _ => continue,
+            };
+            pending.extend(members.into_iter().rev());
+            seen.push(current);
+        }
+        None
+    }
+
+    /// Why no ordering operator applies to `ty`, and what gives it one.
+    pub(in crate::check) fn ordering_advice(&mut self, ty: &Ty) -> Option<String> {
+        // A type held back by a plain member needs no advice, and one that
+        // grows without end has no finite set of members to search.
+        if !self.type_has_marker(ty, MarkerTrait::PartialOrd) {
+            return None;
+        }
+        let component = self.component_without_ordering(ty)?;
+        let indirect = self
+            .ty_type_def(&component)
+            .is_some_and(|definition| definition.is_indirect);
+        let shown = component.user_facing().to_string();
+        indirect.then(|| {
+            format!(
+                "an `indirect enum` derives no ordering; write `impl PartialOrd for {shown}`, \
+                 or `impl Ord for {shown}` when every two values are ordered"
+            )
+        })
     }
 
     /// The trait a qualified associated path (`<T as Trait>.member`) names,

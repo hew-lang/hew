@@ -1,0 +1,113 @@
+// The deadline of the function that makes a copy ends the Clone it runs. A
+// scope inside that Clone does not recover it, also when an Eq makes the copy,
+// and a close there still finishes.
+
+fn count(turns: i64) -> i64 {
+    var done = 0;
+    while done != turns {
+        done += 1;
+    }
+    done
+}
+
+#[resource]
+type Log {
+    name: string;
+}
+
+impl Log {
+    fn close(consume self) {
+        println(f"{self.name} closed after {count(100000)}");
+    }
+}
+
+type Scoped {
+    turns: i64;
+}
+
+impl Clone for Scoped {
+    fn clone(self) -> Scoped {
+        let turns = scope {
+            count(self.turns)
+        } handle failure { 7 };
+        println(f"recovered {turns}");
+        Scoped { turns: turns }
+    }
+}
+
+type Key {
+    parts: Vec<Scoped>;
+}
+
+impl Eq for Key {
+    fn eq(self, other: Key) -> bool {
+        self.parts[0..1].len() == other.parts.len()
+    }
+}
+
+type Endless {
+    turns: i64;
+}
+
+impl Eq for Endless {
+    fn eq(self, other: Endless) -> bool {
+        count(self.turns) == other.turns
+    }
+}
+
+type Compared {
+    part: Endless;
+}
+
+impl Clone for Compared {
+    fn clone(self) -> Compared {
+        let same = self.part == Endless { turns: 0 };
+        println(f"compared {same}");
+        Compared { part: Endless { turns: 0 } }
+    }
+}
+
+type Logged {
+    turns: i64;
+}
+
+impl Clone for Logged {
+    fn clone(self) -> Logged {
+        let _log = Log { name: "unwound" };
+        Logged { turns: count(self.turns) }
+    }
+}
+
+fn copy_scoped(parts: Vec<Scoped>) -> i64 {
+    parts[0..1].len()
+}
+
+fn copy_logged(parts: Vec<Logged>) -> i64 {
+    parts[0..1].len()
+}
+
+fn copy_compared(parts: Vec<Compared>) -> i64 {
+    parts[0..1].len()
+}
+
+fn main() {
+    println(copy_scoped([Scoped { turns: 3 }]));
+    let scoped = scope within 50ms {
+        copy_scoped([Scoped { turns: -1 }])
+    } handle failure { -1 };
+    println(scoped);
+    let left = [Key { parts: [Scoped { turns: -1 }] }];
+    let right = [Key { parts: [Scoped { turns: -1 }] }];
+    let same = scope within 50ms {
+        if left == right { 1 } else { 0 }
+    } handle failure { -3 };
+    println(same);
+    let logged = scope within 50ms {
+        copy_logged([Logged { turns: -1 }])
+    } handle failure { -2 };
+    println(logged);
+    let compared = scope within 50ms {
+        copy_compared([Compared { part: Endless { turns: -1 } }])
+    } handle failure { -4 };
+    println(compared);
+}

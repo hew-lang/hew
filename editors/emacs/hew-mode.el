@@ -268,6 +268,10 @@ With prefix ARG, use that many comment characters."
 ;;;###autoload
 (add-to-list 'auto-mode-alist '("\\.hew\\'" . hew-mode))
 
+;; Language server, for M-x eglot
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs '(hew-mode . ("hew" "lsp"))))
+
 (provide 'hew-mode)
 
 ;;; hew-mode.el ends here

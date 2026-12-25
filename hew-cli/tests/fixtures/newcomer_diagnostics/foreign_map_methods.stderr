@@ -1,0 +1,32 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_map_methods.hew:3:5: error[E_UNDEFINED_METHOD]: no method `set` on HashMap
+ 3 |     m.set("a", 1);
+   |     ^^^^^^^^^^^^^
+  = help: did you mean `insert`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_map_methods.hew:4:5: error[E_UNDEFINED_METHOD]: no method `put` on HashMap
+ 4 |     m.put("a", 1);
+   |     ^^^^^^^^^^^^^
+  = help: did you mean `insert`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_map_methods.hew:5:13: error[E_UNDEFINED_METHOD]: no method `has` on HashMap
+ 5 |     println(m.has("a"));
+   |             ^^^^^^^^^^
+  = help: did you mean `contains_key`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_map_methods.hew:6:13: error[E_UNDEFINED_METHOD]: no method `contains` on HashMap
+ 6 |     println(m.contains("a"));
+   |             ^^^^^^^^^^^^^^^
+  = help: did you mean `contains_key`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_map_methods.hew:7:13: error[E_UNDEFINED_METHOD]: no method `size` on HashMap
+ 7 |     println(m.size());
+   |             ^^^^^^^^
+  = help: did you mean `len`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_map_methods.hew:9:19: error[E_UNDEFINED_METHOD]: no method `items` on HashMap
+ 9 |     for (k, v) in m.items() {
+   |                   ^^^^^^^^^
+  = help: loop over the pairs with `for (key, value) in map { ... }`
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_map_methods.hew:12:5: error[E_UNDEFINED_METHOD]: no method `delete` on HashMap
+ 12 |     m.delete("a");
+    |     ^^^^^^^^^^^^^
+  = help: did you mean `remove`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_map_methods.hew:13:5: error[E_TRAIT_BOUND]: type `Option<i64>` does not implement trait `Display` required by `T`
+ 13 |     println(m.get("a"));
+    |     ^^^^^^^^^^^^^^^^^^^
+  = help: print its contents with `{value:?}`, as in `println(f"{value:?}")`

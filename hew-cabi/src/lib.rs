@@ -24,6 +24,7 @@ pub mod map;
 pub mod mem;
 pub mod node;
 pub mod poll;
+pub mod reload;
 pub mod sink;
 pub mod string;
 pub mod time;

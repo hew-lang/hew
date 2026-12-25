@@ -550,7 +550,7 @@ jobs:
           darwin-*) export CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=packed ;;
           windows-*) export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-Clink-arg=/PDBALTPATH:%_PDB%' ;;
           esac
-          cargo build -p hew-cli --release --target ${{ matrix.rust_target }}
+          cargo build -p hew-cli -p hew-live --bins --release --target ${{ matrix.rust_target }}
 
       - name: Build libhew.a (runtime + stdlib)
         if: startsWith(matrix.target, 'darwin')
@@ -721,6 +721,11 @@ jobs:
           # dynamically linked programs load, so it is signed too.
           codesign --force --options runtime --timestamp \
             --sign "${IDENTITY}" "${ARCHIVE_NAME}/bin/hew"
+          # The prompt's worker loads code compiled on the user's machine,
+          # which this identity has not signed.
+          codesign --force --options runtime --timestamp \
+            --entitlements scripts/hew-live-host.entitlements \
+            --sign "${IDENTITY}" "${ARCHIVE_NAME}/bin/hew-live-host"
           for runtime in "${ARCHIVE_NAME}"/lib/libhew.*.dylib; do
             [ -f "${runtime}" ] || continue
             codesign --force --timestamp --sign "${IDENTITY}" "${runtime}"
@@ -729,6 +734,7 @@ jobs:
 
           # Verify signatures
           codesign --verify --verbose "${ARCHIVE_NAME}/bin/hew"
+          codesign --verify --verbose "${ARCHIVE_NAME}/bin/hew-live-host"
 
           rm -f certificate.p12
 

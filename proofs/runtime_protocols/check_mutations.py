@@ -6,6 +6,7 @@ from pathlib import Path
 from queue import SimpleQueue
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1734,6 +1735,22 @@ MUTATIONS = [
         "vector_shared_set",
     ),
     (
+        "vector_private_detach",
+        "vector",
+        "vec.rs",
+        "if v.is_null() || hew_vec_is_unique(v) {",
+        "if v.is_null() {",
+        "vector_i32_ops",
+    ),
+    (
+        "vector_sized_header_offset",
+        "vector",
+        "hew-cabi/src/mem.rs",
+        "unsafe { base.add(HEADER).cast::<c_void>() }",
+        "unsafe { base.add(1).cast::<c_void>() }",
+        "vector_sized_headers_are_distinct_and_independently_releasable",
+    ),
+    (
         "vector_width_push_move",
         "vector_width",
         "vec/managed.rs",
@@ -1793,8 +1810,8 @@ MUTATIONS = [
         "vector_spurious_abort",
         "vector",
         "vec.rs",
-        "unsafe fn unique(slot: *mut *mut HewVec, needed: usize) -> (*mut HewVec, OldVector) {",
-        "unsafe fn unique(slot: *mut *mut HewVec, needed: usize) -> (*mut HewVec, OldVector) { unsafe { abort_vector() };",
+        "unsafe fn try_unique(\n    slot: *mut *mut HewVec,\n    needed: usize,\n) -> Result<(*mut HewVec, OldVector), i32> {",
+        "unsafe fn try_unique(\n    slot: *mut *mut HewVec,\n    needed: usize,\n) -> Result<(*mut HewVec, OldVector), i32> { unsafe { abort_vector() };",
         "vector_shared_set",
     ),
     (
@@ -2191,22 +2208,43 @@ def check(proof, name, feature, harness):
     return args, detected
 
 
+def source_path(root, filename):
+    if filename.startswith("hew-cabi/"):
+        return root / filename
+    return root / "hew-runtime/src" / filename
+
+
 class Tree:
-    """A copy of the runtime source and its proofs, with its own build output."""
+    """A copy of the runtime, C-ABI, and proof sources, with its own build output."""
 
     def __init__(self, folder):
+        self.folder = folder
         # The whole runtime source tree, so every file a host includes is present.
         self.runtime = folder / "hew-runtime/src"
         shutil.copytree(ROOT / "hew-runtime/src", self.runtime)
+        shutil.copytree(
+            ROOT / "hew-cabi",
+            folder / "hew-cabi",
+            ignore=shutil.ignore_patterns("target"),
+        )
+        root_manifest = (ROOT / "Cargo.toml").read_text()
+        workspace_manifest = root_manifest.split("\n[profile.", 1)[0]
+        workspace_manifest = re.sub(
+            r"(?ms)^members\s*=\s*\[.*?\]",
+            'members = ["hew-cabi"]',
+            workspace_manifest,
+            count=1,
+        )
+        workspace_manifest = re.sub(
+            r"(?ms)^exclude\s*=\s*\[.*?\]",
+            'exclude = ["proofs/runtime_protocols"]',
+            workspace_manifest,
+            count=1,
+        )
+        (folder / "Cargo.toml").write_text(workspace_manifest + "\n")
         self.proof = folder / "proofs/runtime_protocols"
         shutil.copytree(
             PROOFS, self.proof, ignore=shutil.ignore_patterns("target", "__pycache__")
-        )
-        manifest = self.proof / "Cargo.toml"
-        manifest.write_text(
-            manifest.read_text().replace(
-                'path = "../../hew-cabi"', f'path = "{ROOT / "hew-cabi"}"'
-            )
         )
         self.env = {**os.environ, "CARGO_TARGET_DIR": str(folder / "target")}
 
@@ -2216,13 +2254,14 @@ class Tree:
         A timeout says nothing about the defect, so it is neither a rejection,
         even where another harness of the same run found one, nor a survival.
         """
-        source = (ROOT / "hew-runtime/src" / filename).read_text()
+        source = source_path(ROOT, filename).read_text()
+        target = source_path(self.folder, filename)
         args, detected = check(self.proof, name, feature, harness)
         try:
-            (self.runtime / filename).write_text(source.replace(before, after, 1))
+            target.write_text(source.replace(before, after, 1))
             result = subprocess.run(args, text=True, capture_output=True, env=self.env)
         finally:
-            (self.runtime / filename).write_text(source)
+            target.write_text(source)
         log = logs / f"mutant-{name}.log"
         log.write_text(result.stdout + result.stderr)
         if "CBMC timed out" in result.stdout:
@@ -2245,7 +2284,7 @@ def main():
     )
     selected = anchors.parse(
         parser,
-        [(m[0], ROOT / "hew-runtime/src" / m[2], m[3]) for m in MUTATIONS],
+        [(m[0], source_path(ROOT, m[2]), m[3]) for m in MUTATIONS],
     )
     mutations = [
         m

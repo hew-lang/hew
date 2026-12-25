@@ -1,0 +1,11 @@
+[[case]]
+id = "io-lines"
+intent = "io.lines() streams standard input to its end: LF and CRLF endings are removed, blank lines and an unterminated last line are kept, a final newline adds no line, and empty input has none."
+platforms = ["linux", "macos", "freebsd"]
+source = "cases/io-lines.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "[one]\n[]\n[two]\nend\n[one]\nend\nend\n"
+exit = 0

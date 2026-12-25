@@ -497,11 +497,11 @@ fn main() {
     );
     assert_eq!(unknown.suggestions, vec!["seed".to_string()]);
     assert!(
-        output
+        !output
             .errors
             .iter()
-            .any(|e| e.message == "missing `init` parameter `seed` in spawn of actor `Loader`"),
-        "the required init parameter is still missing: {:?}",
+            .any(|e| e.kind.as_kind_str() == "E_SPAWN_ARG_MISSING"),
+        "the misspelt key is the missing one: {:?}",
         output.errors
     );
 }

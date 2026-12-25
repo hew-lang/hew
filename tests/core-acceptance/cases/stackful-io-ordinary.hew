@@ -44,7 +44,7 @@ actor Writer {
 fn main() {
     let dir = os.temp_dir();
     let pid = os.pid();
-    let fifo = path.combine(dir, f"hew-stackful-io-{pid}");
+    let fifo = path.join(dir, f"hew-stackful-io-{pid}");
     process.run(f"mkfifo {fifo}").expect("create fifo");
     let reader = spawn Reader;
     let writer = spawn Writer;
@@ -57,7 +57,7 @@ fn main() {
     var paths: Vec<string> = Vec.new();
     var i = 0;
     while i < 3 {
-        let p = path.combine(dir, f"hew-stackful-io-{pid}-{i}");
+        let p = path.join(dir, f"hew-stackful-io-{pid}-{i}");
         fs.write(p, "abcd").expect("write fixture");
         paths.push(p);
         i += 1;

@@ -233,13 +233,13 @@ impl LowerCtx<'_> {
                 span.clone(),
             )
         };
-        let lowered_args = self.lower_positional_call_args(args, &span);
+        let lowered_args = self.lower_call_args(args, &span);
         (
             HirExprKind::Call {
                 target: CallTarget::IndirectFunctionValue,
                 callee: Box::new(field_access),
-                args: lowered_args,
-                evaluation_order: Vec::new(),
+                args: lowered_args.args,
+                evaluation_order: lowered_args.evaluation_order,
             },
             ret_ty,
         )
@@ -646,6 +646,9 @@ impl LowerCtx<'_> {
         span: &Span,
     ) -> (HirExprKind, ResolvedTy) {
         let value = self.lower_expr(value, IntentKind::Read);
+        if value.ty == ResolvedTy::Never {
+            return value.into_parts();
+        }
         let from_ty = value.ty.clone();
         let to_ty = self.lower_type(ty);
         if !from_ty.can_explicitly_numeric_cast_to(&to_ty) {

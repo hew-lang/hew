@@ -12,4 +12,4 @@ mod terminal;
 mod tui;
 
 #[cfg(feature = "terminal")]
-pub use terminal::{require_terminal, run, run_launched, run_recorded, Options};
+pub use terminal::{require_terminal, run, run_launched, run_recorded, Options, Outcome};

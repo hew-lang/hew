@@ -354,55 +354,45 @@ impl Parser<'_> {
     /// through to its own generic diagnostic.
     fn foreign_keyword_redirect(&mut self, id: &str, has_wire_attr: bool) -> bool {
         match id {
-            "record" => {
-                self.error_with_hint(
-                    "`record` has been removed".to_string(),
-                    "use `type Name { ... }` instead",
-                );
-                true
-            }
-            "struct" => {
+            "struct" | "record" => {
                 let hint = if has_wire_attr {
                     "write `#[wire] type Name { ... }`"
                 } else {
                     "write `type Name { ... }`"
                 };
-                self.error_with_hint(format!("unexpected '{id}'"), hint);
+                self.error_with_hint(format!("unexpected `{id}`"), hint);
                 true
             }
             "class" | "object" => {
                 self.error_with_hint(
-                    format!("unexpected '{id}'"),
-                    "Hew uses 'actor' for stateful objects: actor Name { ... }",
+                    format!("Hew has no `{id}`"),
+                    "write `type Name { ... }` for data with methods in an `impl`, or `actor Name { ... }` for state that runs on its own",
                 );
                 true
             }
             "func" | "function" | "def" | "sub" | "proc" | "method" => {
                 self.error_with_hint(
-                    format!("unexpected '{id}'"),
-                    "Hew uses 'fn' to declare functions: fn name() { ... }",
+                    format!("Hew declares a function with `fn`, not `{id}`"),
+                    "write `fn name(value: Type) -> Type { ... }`",
                 );
                 true
             }
             "protocol" => {
                 self.error_with_hint(
-                    format!("unexpected '{id}'"),
+                    format!("Hew has no `{id}`"),
                     "use `interface Name { ... }` for actor messages or `trait Name { ... }` for methods",
                 );
                 true
             }
             "wire" => {
                 self.error_with_hint(
-                    "unexpected 'wire'".to_string(),
-                    "use the #[wire] attribute instead: `#[wire] type Name { ... }` or `#[wire] enum Name { ... }`",
+                    "unexpected `wire`".to_string(),
+                    "use the `#[wire]` attribute: `#[wire] type Name { ... }` or `#[wire] enum Name { ... }`",
                 );
                 true
             }
             "foreign" => {
-                self.error_with_hint(
-                    "unexpected 'foreign'".to_string(),
-                    "use 'extern' instead of 'foreign'",
-                );
+                self.error_with_hint("unexpected `foreign`".to_string(), "use `extern`");
                 true
             }
             _ => false,
@@ -465,6 +455,7 @@ impl Parser<'_> {
         if doc_comment.is_none() {
             doc_comment = self.collect_doc_comments();
         }
+        self.refuse_foreign_item_keyword();
         let start = self.peek_span().start;
         // Pre-compute attribute span before attrs is moved into the item.
         let attr_start = attrs.first().map(|a| a.span.start);
@@ -650,9 +641,16 @@ impl Parser<'_> {
                         return None;
                     }
                 }
-                self.error(format!(
-                    "expected item (fn, actor, machine, type, import, ...), found {found}"
-                ));
+                let hint = self.foreign_item_hint();
+                let message = if self.peek() == Some(&Token::RightBrace) {
+                    "unmatched `}`".to_string()
+                } else {
+                    format!("expected a declaration such as `fn`, `type` or `actor`, found {found}")
+                };
+                match hint {
+                    Some(hint) => self.error_with_hint(message, hint),
+                    None => self.error(message),
+                }
                 return None;
             }
         };
@@ -780,7 +778,7 @@ impl Parser<'_> {
             (empty_block, semi_end)
         } else {
             let body = self.parse_block()?;
-            let fn_end = self.peek_span().start;
+            let fn_end = self.last_token_end;
             (body, fn_end)
         };
 
@@ -1132,6 +1130,25 @@ impl Parser<'_> {
 
     /// Recover from a rejected method without consuming the enclosing type body.
     fn report_type_method(&mut self, name: Ident) {
+        if self.peek() == Some(&Token::Pub)
+            && self.peek_at(self.pos + 1).is_some_and(Self::is_ident_token)
+            && self.peek_at(self.pos + 2) == Some(&Token::Colon)
+        {
+            let span = self.peek_span();
+            let field = self.tokens[self.pos + 1].1.start;
+            self.error_with_fix(
+                "a field has no visibility of its own",
+                span.clone(),
+                format!("remove `pub`; the fields of `{name}` are as visible as `{name}`"),
+                crate::diagnostic::DiagnosticFix::replace(
+                    "Remove `pub`",
+                    span.start..field,
+                    "",
+                    crate::diagnostic::Applicability::MachineApplicable,
+                ),
+            );
+            return;
+        }
         self.errors.push(ParseError {
             fixes: Vec::new(),
             message: "methods belong in an impl block [E_TYPE_METHOD_IN_DECL]".to_string(),
@@ -1408,7 +1425,7 @@ impl Parser<'_> {
                     self.expect(&Token::Semicolon)?;
                     None
                 };
-                let fn_end = self.peek_span().start;
+                let fn_end = self.last_token_end;
                 if body.is_none() && self.expander.is_some() {
                     let unresolved: Vec<_> = attrs
                         .iter()
@@ -1532,7 +1549,24 @@ impl Parser<'_> {
     /// Refuse a token that starts no impl member and resume at the next one.
     fn skip_unexpected_impl_member(&mut self) {
         let found = self.found_text();
-        self.error_unexpected_token("`fn` or `type` in impl body", found);
+        if matches!(self.peek(), Some(Token::Identifier(_)))
+            && self.peek_at(self.pos + 1) == Some(&Token::LeftParen)
+        {
+            let at = self.peek_span();
+            self.error_with_fix(
+                "a method is declared with `fn`",
+                at.clone(),
+                format!("write `fn {}(...)`", self.source_text(at.clone())),
+                crate::diagnostic::DiagnosticFix::replace(
+                    "Insert `fn`",
+                    at.start..at.start,
+                    "fn ",
+                    crate::diagnostic::Applicability::MachineApplicable,
+                ),
+            );
+        } else {
+            self.error_unexpected_token("`fn` or `type` in impl body", found);
+        }
         let start = self.peek_span().start;
         self.advance();
         self.skip_to_body_member(start, |token| {
@@ -1875,12 +1909,13 @@ impl Parser<'_> {
                     .iter()
                     .any(|error| matches!(error.kind, ParseDiagnosticKind::ImportGlobRemoved))
                 {
-                    self.errors.push(ParseError { fixes: Vec::new(),
-                        message: "E_IMPORT_GLOB_REMOVED: glob imports have been removed; import explicit names with `import path.{ Name };`".to_string(),
+                    self.errors.push(ParseError {
+                        fixes: Vec::new(),
+                        message: "an import names the items it brings in; there is no `*`"
+                            .to_string(),
                         span: self.peek_span(),
                         hint: Some(
-                            "replace the glob with an explicit selection such as `import path.{ Name };`"
-                                .to_string(),
+                            "name them in braces, as in `import path.{ Name };`".to_string(),
                         ),
                         severity: Severity::Error,
                         kind: ParseDiagnosticKind::ImportGlobRemoved,

@@ -38,6 +38,7 @@ mod items;
 mod macros;
 mod patterns;
 mod precedence;
+mod recovery;
 mod regex_patterns;
 mod statements;
 mod types;
@@ -918,7 +919,9 @@ pub(crate) struct SavedPos {
     /// Preserves `last_token_end` so a backtracking restore does not leave a
     /// stale end position that would corrupt EOF-based span calculations.
     last_token_end: usize,
-    unfinished_call: Option<usize>,
+    unfinished_expr: Option<usize>,
+    unclosed_body: Option<usize>,
+    refused_name_count: usize,
 }
 
 /// Parser state wrapping a token stream.
@@ -941,11 +944,20 @@ pub struct Parser<'src> {
     /// Past the limit every nested construct fails, so later failures add
     /// nothing; an index past `errors.len()` was rolled back with them.
     pub(crate) depth_error: Option<usize>,
-    /// The token an unfinished call was reported at. Its arguments stand, so
-    /// the list and statement around it end there without a further report.
-    pub(crate) unfinished_call: Option<usize>,
-    /// Stack of token mutations performed by `eat_closing_angle`, so they can
-    /// be rolled back on speculative-parse backtrack.
+    /// The token an unfinished expression was reported at. What was read of it
+    /// stands, so the list and statement around it end there without a further
+    /// report.
+    pub(crate) unfinished_expr: Option<usize>,
+    /// The declaration a missing `}` was reported at. Every body still open
+    /// ends there without a further report.
+    pub(crate) unclosed_body: Option<usize>,
+    /// Reserved words already refused as names. Uses of such a name are read
+    /// as the name, so the refusal is reported once.
+    pub(crate) refused_names: Vec<&'static str>,
+    /// Where each character the lexer refused ends, in source order.
+    pub(crate) refused_characters: Vec<Span>,
+    /// Stack of token rewrites (`eat_closing_angle`, refused foreign
+    /// spellings), so a speculative parse can roll them back.
     pub(crate) angle_mutations: Vec<(usize, (Token<'src>, Span))>,
     /// True while parsing an impl-method parameter list that accepts bare
     /// `self` as sugar for a `Self` receiver parameter.
@@ -1322,11 +1334,13 @@ pub fn parse(source: &str) -> ParseResult {
     }
 }
 
-/// Parse a Hew source file from an already-lexed token stream.
-pub(crate) fn parse_tokens(
-    source: &str,
-    raw_tokens: &[(Token<'_>, hew_lexer::Span)],
-) -> ParseResult {
+/// Parse a Hew program from an already-lexed token stream.
+///
+/// Every span indexes `source`, but the tokens need not follow its order: a
+/// host that runs a script as a program supplies the entry function around the
+/// author's statements while each of those keeps its own position.
+#[must_use]
+pub fn parse_tokens(source: &str, raw_tokens: &[(Token<'_>, hew_lexer::Span)]) -> ParseResult {
     let mut parser = Parser::from_tokens(source, 0, Arc::default(), raw_tokens);
     let program = parser.parse_program();
     ParseResult {

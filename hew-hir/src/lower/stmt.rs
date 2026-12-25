@@ -59,12 +59,22 @@ impl LowerCtx<'_> {
         let scope = self.ids.scope();
         let prev_scope_id = std::mem::replace(&mut self.current_scope_id, scope);
         let mut statements = Vec::new();
+        let mut stopped = false;
         for (stmt, span) in &block.stmts {
             statements.extend(self.lower_stmt_multi(stmt, span.clone(), expected_ty.clone()));
+            // A pattern whose value never arrives binds nothing, so what
+            // follows it cannot be lowered. It never runs either.
+            if matches!(stmt, Stmt::Let { pattern, .. } if !matches!(pattern.0, Pattern::Identifier(_)))
+                && block_diverges(&statements)
+            {
+                stopped = true;
+                break;
+            }
         }
         let tail = block
             .trailing_expr
             .as_ref()
+            .filter(|_| !stopped)
             .map(|expr| Box::new(self.lower_expr(expr, IntentKind::Read)));
         // A tail-less block is `Never` when it diverges, as in the checker's
         // `check_block`; otherwise `Unit`.
@@ -124,7 +134,9 @@ impl LowerCtx<'_> {
                 // Lower the tuple value once as the group's sole source.
                 let tuple_val = self.lower_expr(value_expr, IntentKind::Consume);
                 let tuple_ty = tuple_val.ty.clone();
-                if element_patterns.is_empty() && tuple_ty == ResolvedTy::Unit {
+                if tuple_ty == ResolvedTy::Never
+                    || (element_patterns.is_empty() && tuple_ty == ResolvedTy::Unit)
+                {
                     return vec![HirStmt {
                         node: self.ids.node(),
                         kind: HirStmtKind::Expr(tuple_val),
@@ -280,6 +292,13 @@ impl LowerCtx<'_> {
                 }
 
                 let rec_val = self.lower_expr(value_expr, IntentKind::Consume);
+                if rec_val.ty == ResolvedTy::Never {
+                    return vec![HirStmt {
+                        node: self.ids.node(),
+                        kind: HirStmtKind::Expr(rec_val),
+                        span,
+                    }];
+                }
                 let rec_ty = rec_val.ty.clone();
                 let mut stmts = Vec::new();
                 self.lower_planned_record_pattern_value_into_stmts(
@@ -439,12 +458,20 @@ impl LowerCtx<'_> {
                 } else {
                     let first_store = self.first_stores.contains(&self.mk_key(&target.1));
                     let target = self.lower_expr(target, IntentKind::Modify);
-                    let value = self.lower_expr(value, IntentKind::Consume);
-                    HirStmtKind::Assign {
-                        compound: None,
-                        target,
-                        value: Box::new(value),
-                        first_store,
+                    if target.ty == ResolvedTy::Never {
+                        HirStmtKind::Expr(target)
+                    } else {
+                        let value = self.lower_expr(value, IntentKind::Consume);
+                        if value.ty == ResolvedTy::Never {
+                            self.store_diverging_value(target, value, &span)
+                        } else {
+                            HirStmtKind::Assign {
+                                compound: None,
+                                target,
+                                value: Box::new(value),
+                                first_store,
+                            }
+                        }
                     }
                 }
             }
@@ -453,6 +480,13 @@ impl LowerCtx<'_> {
                 let return_ty = self.current_return_type.clone().unwrap_or(return_ty);
                 if let Some(value) = value {
                     let expr = self.lower_expr(value, IntentKind::Consume);
+                    if expr.ty == ResolvedTy::Never {
+                        return HirStmt {
+                            node: self.ids.node(),
+                            kind: HirStmtKind::Expr(expr),
+                            span,
+                        };
+                    }
                     let expr = self.apply_result_return_coercion(expr, &span);
                     // TI-5 escape check: a `Task<T>` value must not escape via
                     // return, whether the type was user-written or inferred. The
@@ -575,7 +609,7 @@ impl LowerCtx<'_> {
                     },
                     span: span.clone(),
                 };
-                HirStmtKind::Expr(if_expr)
+                HirStmtKind::Expr(self.stop_at_divergence(if_expr))
             }
             Stmt::While {
                 label,
@@ -600,7 +634,7 @@ impl LowerCtx<'_> {
                     },
                     span: span.clone(),
                 };
-                HirStmtKind::Expr(while_expr)
+                HirStmtKind::Expr(self.stop_at_divergence(while_expr))
             }
             Stmt::WhileLet {
                 label,
@@ -796,6 +830,13 @@ impl LowerCtx<'_> {
             })
             .collect();
         let scrutinee_hir = self.lower_expr(scrutinee_expr, self.scrutinee_intent(&arms));
+        if scrutinee_hir.ty == ResolvedTy::Never {
+            return Some(HirStmt {
+                node: self.ids.node(),
+                kind: HirStmtKind::Expr(scrutinee_hir),
+                span: span.clone(),
+            });
+        }
 
         // `block_result_ty` only matters to `PatternArmBody::Condition`; our
         // synthesized arms carry `Bindings`, which ignores it.
@@ -907,12 +948,8 @@ impl LowerCtx<'_> {
             &ResolvedTy::Unit,
             span,
         );
-        Some(HirStmtKind::Expr(self.make_expr(
-            kind,
-            ResolvedTy::Unit,
-            IntentKind::Read,
-            span.clone(),
-        )))
+        let write = self.make_expr(kind, ResolvedTy::Unit, IntentKind::Read, span.clone());
+        Some(HirStmtKind::Expr(self.stop_at_divergence(write)))
     }
 
     pub(super) fn lower_compound_assignment(
@@ -923,7 +960,13 @@ impl LowerCtx<'_> {
         span: &Span,
     ) -> HirStmtKind {
         let target_write = self.lower_expr(target, IntentKind::Modify);
+        if target_write.ty == ResolvedTy::Never {
+            return HirStmtKind::Expr(target_write);
+        }
         let rhs = self.lower_expr(value, IntentKind::Read);
+        if rhs.ty == ResolvedTy::Never {
+            return self.store_diverging_value(target_write, rhs, span);
+        }
         let mut base = &target_write;
         while let HirExprKind::FieldAccess { object, .. }
         | HirExprKind::TupleIndex { tuple: object, .. }

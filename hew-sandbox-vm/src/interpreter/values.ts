@@ -285,11 +285,37 @@ export class FailedCopy extends Error {
   readonly partial: VmValue[] = [];
 }
 
-/** Publish a group of copies only once every member has succeeded. */
+/** Publish a collection's copies only once every element has succeeded. After
+ * a failure those made so far close in index order. */
 export function cloneItems(
   count: number,
   copy: (index: number) => VmValue,
   result: VmValue[] = [],
+): VmValue[] {
+  return cloneGroup(count, copy, result, (items) => ({
+    kind: "vector",
+    elementType: "",
+    items,
+  }));
+}
+
+/** As `cloneItems`, for the fields of one value, which close last to first. */
+function cloneFields(
+  count: number,
+  copy: (index: number) => VmValue,
+): VmValue[] {
+  return cloneGroup(count, copy, [], (fields) => ({
+    kind: "record",
+    typeId: "",
+    fields,
+  }));
+}
+
+function cloneGroup(
+  count: number,
+  copy: (index: number) => VmValue,
+  result: VmValue[],
+  partial: (copies: VmValue[]) => VmValue,
 ): VmValue[] {
   chargeAllocation(count * ELEMENT_BYTES);
   const start = result.length;
@@ -297,11 +323,7 @@ export function cloneItems(
     for (let index = 0; index < count; index++) result.push(copy(index));
   } catch (error) {
     if (error instanceof FailedCopy)
-      error.partial.push({
-        kind: "record",
-        typeId: "",
-        fields: start ? result.splice(start) : result,
-      });
+      error.partial.unshift(partial(start ? result.splice(start) : result));
     throw error;
   }
   return result;
@@ -322,7 +344,7 @@ function cloneNodes(root: VmEnum): VmValue {
       pending.push(...children.reverse());
     }
   } catch (error) {
-    if (error instanceof FailedCopy) error.partial.push(copied);
+    if (error instanceof FailedCopy) error.partial.unshift(copied);
     throw error;
   }
   return copied;
@@ -407,7 +429,7 @@ export function cloneValue(value: VmValue, nodes?: NodeCopy[]): VmValue {
         shape: value.shape,
         managedCaptures: value.managedCaptures,
         delivery: value.delivery,
-        fields: cloneItems(value.fields.length, (i) =>
+        fields: cloneFields(value.fields.length, (i) =>
           cloneValue(value.fields[i]!, nodes),
         ),
       };
@@ -420,7 +442,7 @@ export function cloneValue(value: VmValue, nodes?: NodeCopy[]): VmValue {
         typeId: value.typeId,
         shape: value.shape,
         tag: value.tag,
-        payload: cloneItems(value.payload.length, (i) =>
+        payload: cloneFields(value.payload.length, (i) =>
           cloneValue(value.payload[i]!, nodes),
         ),
       };

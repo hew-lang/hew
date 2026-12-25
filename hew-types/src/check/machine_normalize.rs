@@ -1776,20 +1776,32 @@ impl Builder {
             }
         }
         for transition in &machine.transitions {
-            if matches!(transition.trigger, MachineTrigger::Event(name)
-                if !machine.events.iter().any(|event| event.name == name))
-                || (transition.source_state.name != hew_parser::ast::sym::UNDERSCORE
-                    && hierarchy
-                        .resolve(transition.source_state, transition.span.clone())
-                        .is_err())
-                || (transition.target_state.name != hew_parser::ast::sym::UNDERSCORE
-                    && hierarchy
-                        .resolve(transition.target_state, transition.span.clone())
-                        .is_err())
-            {
-                return Err(
-                    self.error("machine transition references an undeclared state or input event")
-                );
+            if let MachineTrigger::Event(name) = transition.trigger {
+                if !machine.events.iter().any(|event| event.name == name) {
+                    let span = if transition.event_span.is_empty() {
+                        transition.span.clone()
+                    } else {
+                        transition.event_span.clone()
+                    };
+                    let mut error = TypeError::new(
+                        TypeErrorKind::MachineDeclaration,
+                        span,
+                        format!("machine `{}` has no input event `{name}`", machine.name),
+                    );
+                    error.suggestions = crate::error::find_similar(
+                        name.name.as_str(),
+                        machine.events.iter().map(|event| event.name.name.as_str()),
+                    );
+                    return Err(error);
+                }
+            }
+            for (state, spans) in [
+                (transition.source_state, &transition.source_spans),
+                (transition.target_state, &transition.target_spans),
+            ] {
+                if state.name != hew_parser::ast::sym::UNDERSCORE {
+                    hierarchy.resolve(state, spans.last().unwrap_or(&transition.span).clone())?;
+                }
             }
             if transition.target_state.name != hew_parser::ast::sym::UNDERSCORE
                 && !returns_variant(
@@ -1809,6 +1821,7 @@ impl Builder {
             for event in &machine.events {
                 let rules = hierarchy.rules_for(machine, state.name, event.name);
                 let mut covered = false;
+                let mut guarded = false;
                 for index in rules {
                     let rule = &machine.transitions[index];
                     if covered {
@@ -1818,9 +1831,10 @@ impl Builder {
                         )));
                     }
                     covered = rule.guard.is_none();
+                    guarded |= rule.guard.is_some();
                 }
                 if !covered && !machine.has_default {
-                    return Err(self.error(format!("machine `{}` needs an unconditional fallback for `{}` / `{}`; guards do not establish coverage", machine.name, state.name, event.name)));
+                    return Err(uncovered_pair_refusal(machine, state, event, guarded));
                 }
             }
         }
@@ -2821,6 +2835,37 @@ fn redundant_target_refusal(
 /// body. A block whose value is one field of the target (`=> B { n }`) was
 /// meant as the payload `{ n: n }`: a lone shorthand field reads as a block
 /// there, since `{ name }` is also the block that yields `name`.
+/// A state that does not say what one of the machine's events does to it.
+fn uncovered_pair_refusal(
+    machine: &MachineDecl,
+    state: &hew_parser::ast::MachineState,
+    event: &hew_parser::ast::MachineEvent,
+    guarded: bool,
+) -> TypeError {
+    let (state_name, event_name) = (state.name, event.name);
+    let reason = if guarded {
+        "; every rule for it has a guard, and all of them may be false"
+    } else {
+        ""
+    };
+    TypeError::new(
+        TypeErrorKind::MachineDeclaration,
+        if state.span.is_empty() {
+            0..0
+        } else {
+            state.span.clone()
+        },
+        format!(
+            "machine `{}` does not say what `{event_name}` does in state `{state_name}`{reason}",
+            machine.name
+        ),
+    )
+    .with_suggestion(format!(
+        "add a rule such as `on {event_name}: {state_name} => {state_name};`, or \
+         `default {{ state }}` to ignore every event that has no rule"
+    ))
+}
+
 fn missing_target_refusal(transition: &MachineTransition, machine: &MachineDecl) -> TypeError {
     let target = transition.target_state;
     let error = TypeError::new(

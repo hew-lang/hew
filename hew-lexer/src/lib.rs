@@ -155,6 +155,18 @@ impl LexError {
                     format!("`{character}` cannot appear in a name"),
                     Some("names use ASCII letters, digits and `_`; non-ASCII text belongs in string literals"),
                 ),
+                Some('`') => (
+                    "a string is not written with backticks".to_string(),
+                    Some("write `\"text\"`, or `f\"total: {value}\"` to put values in it"),
+                ),
+                Some(quote @ ('\u{201c}' | '\u{201d}' | '\u{2018}' | '\u{2019}')) => (
+                    format!("`{quote}` is a typographic quote"),
+                    Some("write strings with a plain `\"` and characters with a plain `'`"),
+                ),
+                Some('#') => (
+                    "unexpected character `#`".to_string(),
+                    Some("a comment starts with `//`, and an attribute is written `#[name]`"),
+                ),
                 Some(character) if !character.is_control() && !character.is_whitespace() => {
                     (format!("unexpected character `{character}`"), None)
                 }

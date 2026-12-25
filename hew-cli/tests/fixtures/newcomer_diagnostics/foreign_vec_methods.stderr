@@ -1,0 +1,37 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_vec_methods.hew:3:14: error[E_TYPE_MISMATCH]: type mismatch: expected `Vec<i64>`, found `i64`
+ 3 |     v.append(4);
+   |              ^
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_vec_methods.hew:4:5: error[E_UNDEFINED_METHOD]: no method `sort` on Vec
+ 4 |     v.sort();
+   |     ^^^^^^^^
+  = help: `import std.sort;` and call `sort.sort(values)`, which returns a sorted copy
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_vec_methods.hew:6:13: error[E_UNDEFINED_METHOD]: no method `first` on Vec
+ 6 |     println(v.first());
+   |             ^^^^^^^^^
+  = help: `import std.vec;` has `first`, `last`, `min`, `max` and `index_of`, as in `vec.first(values)`
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_vec_methods.hew:7:5: error[E_UNDEFINED_METHOD]: no method `push_back` on Vec
+ 7 |     v.push_back(1);
+   |     ^^^^^^^^^^^^^^
+  = help: did you mean `push`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_vec_methods.hew:8:5: error[E_TRAIT_BOUND]: type `std.iter.Map<VecIter<i64>, i64, i64>` does not implement trait `Display` required by `T`
+ 8 |     println(v.iter().map(|x| x + 1));
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: print a value that it holds or yields instead
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_vec_methods.hew:9:13: error[E_UNDEFINED_METHOD]: `Vec.join` is only available on Vec<string>, not Vec<i64>
+ 9 |     println(v.join(","));
+   |             ^^^^^^^^^^^
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_vec_methods.hew:10:5: error[E_UNDEFINED_METHOD]: no method `extend` on Vec
+ 10 |     v.extend([1]);
+    |     ^^^^^^^^^^^^^
+  = help: `append` adds every element of another `Vec`, as in `values.append([4, 5])`
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_vec_methods.hew:11:13: error[E_UNDEFINED_METHOD]: no method `length` on Vec
+ 11 |     println(v.length());
+    |             ^^^^^^^^^^
+  = help: did you mean `len`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_vec_methods.hew:12:5: error[E_UNDEFINED_METHOD]: no method `insert` on Vec
+ 12 |     v.insert(1);
+    |     ^^^^^^^^^^^
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_vec_methods.hew:13:5: error[E_UNDEFINED_METHOD]: no method `remove_at` on Vec
+ 13 |     v.remove_at(0);
+    |     ^^^^^^^^^^^^^^
+  = help: did you mean `remove`?

@@ -1,0 +1,7 @@
+actor Counter {
+    count: i64 = 0;
+
+    pub fn get() -> i64 { count }
+
+    receive total() -> i64 { count }
+}

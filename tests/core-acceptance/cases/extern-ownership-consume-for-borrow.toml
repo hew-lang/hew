@@ -1,0 +1,13 @@
+[[case]]
+id = "extern-ownership-consume-for-borrow"
+intent = "An extern that consumes a parameter the runtime symbol only borrows is refused at the parameter."
+source = "cases/extern-ownership-consume-for-borrow.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_EXTERN_OWNERSHIP"
+line = 2
+column = 29

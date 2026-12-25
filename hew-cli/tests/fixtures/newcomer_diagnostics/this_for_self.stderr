@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/this_for_self.hew:4:9: error[E_UNDEFINED_VARIABLE]: undefined variable `this`
+ 4 |         this.n += 1;
+   |         ^^^^
+  = help: a method or handler reaches its own value through `self`

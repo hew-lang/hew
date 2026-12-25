@@ -18,9 +18,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck disable=SC1091
 source "${ROOT}/scripts/lib/cargo-output-dir.sh"
 HEW="${HEW_BIN:-$(cargo_debug_dir "${ROOT}")/hew}"
-DIR="${ROOT}/tests/pkg-import"
-PKGS="${DIR}/pkgs"
-
 if [[ ! -x "${HEW}" ]]; then
     echo "error: Hew compiler binary not found at ${HEW}" >&2
     echo "       run 'make test-pkg-import' or set HEW_BIN to a provisioned compiler" >&2
@@ -29,6 +26,14 @@ fi
 WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/hew-pkg-import.XXXXXX")"
 actual_output="${WORK_TMP}/pkg-import-actual.txt"
 trap 'rm -rf -- "${WORK_TMP}"' EXIT
+# Building a fixture's native crate writes beside its manifest, so the fixtures
+# run from a copy. The toolchain pin goes with them: a native crate must build
+# with the compiler that built the runtime.
+DIR="${WORK_TMP}/pkg-import"
+PKGS="${DIR}/pkgs"
+tar -C "${ROOT}/tests" --exclude=.hew --exclude=target --exclude=Cargo.lock -cf - pkg-import |
+    tar -C "${WORK_TMP}" -xf -
+cp "${ROOT}/rust-toolchain.toml" "${WORK_TMP}/"
 
 fixtures=(
     # Two nested module paths (`left::render`, `right::render`) share their final
@@ -1061,7 +1066,7 @@ machine_state_out="$("${HEW}" check --pkg-path "${PKGS}" "${DIR}/${machine_state
     echo "${machine_state_out}" >&2
     exit 1
 }
-if ! grep -q "E_PATH_MEMBER_NOT_FOUND]: expected type \`hew.qmachbad.Gate\` has no variant \`Nope\`" <<<"${machine_state_out}"; then
+if ! grep -q "E_PATH_MEMBER_NOT_FOUND]: type \`hew.qmachbad.Gate\` has no variant \`Nope\`" <<<"${machine_state_out}"; then
     echo "FAIL ${machine_state_reject}: expected an owner-qualified no-variant diagnostic" >&2
     echo "${machine_state_out}" >&2
     exit 1

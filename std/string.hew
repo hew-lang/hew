@@ -515,11 +515,12 @@ impl string {
     pub fn split(self, sep: string) -> Vec<string> {
         Vec.new()
     }
-    /// Split the string at each newline and return every resulting part.
+    /// Return the lines of the string, without their line endings.
     ///
-    /// A trailing newline preserves a trailing empty string, and empty input
-    /// returns one empty string. A trailing carriage return is removed from
-    /// each part, including a final part not followed by a newline.
+    /// A final newline ends the last line instead of starting an empty one,
+    /// and an empty string has no lines. Blank lines in between are kept. One
+    /// trailing carriage return is removed from each line. Use `split("\n")`
+    /// to get every part, including an empty last one.
     #[extern_symbol(hew_string_lines)]
     pub fn lines(self) -> Vec<string> {
         Vec.new()

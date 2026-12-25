@@ -1,0 +1,6 @@
+type A {
+    x: i64;
+    x: i64;
+}
+
+fn main() {}

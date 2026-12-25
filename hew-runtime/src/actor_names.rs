@@ -26,6 +26,10 @@ static TYPE_NAMES: PoisonSafe<Option<HashMap<usize, String>>> = PoisonSafe::new(
 /// since actor types share message ids.
 static HANDLER_NAMES: PoisonSafe<Option<HashMap<(usize, i32), String>>> = PoisonSafe::new(None);
 
+/// Actor id to supervisor type name. Every supervisor's own actor runs the
+/// same dispatch, so its type cannot be keyed by that.
+static SUPERVISOR_NAMES: PoisonSafe<Option<HashMap<u64, String>>> = PoisonSafe::new(None);
+
 /// Dispatch function addresses of `#[background]` actor types (HEW-SPEC-2026
 /// §5.9.1).
 static BACKGROUND_TYPES: PoisonSafe<Option<HashSet<usize>>> = PoisonSafe::new(None);
@@ -34,7 +38,10 @@ static BACKGROUND_TYPES: PoisonSafe<Option<HashSet<usize>>> = PoisonSafe::new(No
 /// such actors do.
 static HAS_BACKGROUND: AtomicBool = AtomicBool::new(false);
 
-/// Register the type name of a dispatch function. The first registration wins.
+/// Register the type name of a dispatch function. The last registration wins:
+/// a prompt's later line can load code where an unloaded line's was. It also
+/// forgets that the earlier type was `#[background]`; the new one's own mark
+/// follows its name.
 pub fn register_dispatch_type(dispatch_fn: Option<HewDispatchFn>, type_name: String) {
     register_type_addr(dispatch_fn.map_or(0, |f| f as usize), type_name);
 }
@@ -47,12 +54,16 @@ pub(crate) fn register_type_addr(key: usize, type_name: String) {
     TYPE_NAMES.access(|guard| {
         guard
             .get_or_insert_with(HashMap::new)
-            .entry(key)
-            .or_insert(type_name);
+            .insert(key, type_name);
+    });
+    BACKGROUND_TYPES.access(|guard| {
+        if let Some(types) = guard.as_mut() {
+            types.remove(&key);
+        }
     });
 }
 
-/// Register `Type.handler` for a message id of a dispatch function. The first
+/// Register `Type.handler` for a message id of a dispatch function. The last
 /// registration wins.
 pub fn register_handler_name(
     dispatch_fn: Option<HewDispatchFn>,
@@ -74,8 +85,7 @@ pub(crate) fn register_handler_addr(key: usize, msg_type: i32, handler_name: Str
     HANDLER_NAMES.access(|guard| {
         guard
             .get_or_insert_with(HashMap::new)
-            .entry((key, msg_type))
-            .or_insert(handler_name);
+            .insert((key, msg_type), handler_name);
     });
 }
 
@@ -94,6 +104,40 @@ fn copy_type(dispatch: usize, copy: impl FnOnce(&str) -> String) -> Option<Strin
         let name = guard.as_ref()?.get(&dispatch)?;
         Some(copy(name))
     })
+}
+
+/// Names a supervisor's own actor until it is dropped.
+#[derive(Debug)]
+pub(crate) struct SupervisorName(u64);
+
+impl SupervisorName {
+    pub(crate) fn register(actor_id: u64, name: String) -> Self {
+        SUPERVISOR_NAMES.access(|guard| {
+            guard
+                .get_or_insert_with(HashMap::new)
+                .insert(actor_id, name);
+        });
+        Self(actor_id)
+    }
+}
+
+impl Drop for SupervisorName {
+    fn drop(&mut self) {
+        SUPERVISOR_NAMES.access(|guard| {
+            if let Some(names) = guard.as_mut() {
+                names.remove(&self.0);
+            }
+        });
+    }
+}
+
+/// The type name of `actor`: its actor type, or its supervisor's.
+#[must_use]
+pub(crate) fn type_of(actor: &crate::actor::HewActor) -> Option<String> {
+    match actor.dispatch {
+        Some(dispatch) => registered_type(dispatch as usize),
+        None => SUPERVISOR_NAMES.access(|guard| guard.as_ref()?.get(&actor.id).cloned()),
+    }
 }
 
 /// Mark the actor type of a dispatch function address `#[background]`.
@@ -164,6 +208,11 @@ pub(crate) fn clear() {
             map.clear();
         }
     });
+    SUPERVISOR_NAMES.access(|guard| {
+        if let Some(map) = guard.as_mut() {
+            map.clear();
+        }
+    });
     BACKGROUND_TYPES.access(|guard| {
         if let Some(set) = guard.as_mut() {
             set.clear();
@@ -182,8 +231,8 @@ pub(crate) fn register_reset_hook() {
 /// Register a Hew actor type name for a dispatch function.
 ///
 /// Generated code calls this once per actor type before `main` runs, so
-/// reports name the type instead of the generic `"Actor"`. Later calls for the
-/// same `dispatch` are ignored.
+/// reports name the type instead of the generic `"Actor"`. A later call
+/// for the same `dispatch` replaces the name.
 ///
 /// # Safety
 ///
@@ -304,11 +353,22 @@ mod tests {
     }
 
     #[test]
-    fn the_first_registration_wins() {
+    fn the_last_registration_wins() {
         let _lock = lock_for_test();
         register_dispatch_type(Some(overwritten), "TypeA".to_owned());
         register_dispatch_type(Some(overwritten), "TypeB".to_owned());
-        assert_eq!(type_name_of(Some(overwritten)), "TypeA");
+        assert_eq!(type_name_of(Some(overwritten)), "TypeB");
+    }
+
+    #[test]
+    fn a_later_type_is_background_only_by_its_own_mark() {
+        let _lock = lock_for_test();
+        let key = overwritten as *const () as usize;
+        register_type_addr(key, "Ticker".to_owned());
+        register_background_addr(key);
+        assert!(is_background(key));
+        register_type_addr(key, "Worker".to_owned());
+        assert!(!is_background(key));
     }
 
     #[test]

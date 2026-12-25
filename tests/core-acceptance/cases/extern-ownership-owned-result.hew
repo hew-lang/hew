@@ -1,0 +1,7 @@
+extern "C" {
+    fn hew_pid() -> string;
+}
+
+fn main() {
+    println(unsafe { hew_pid() });
+}

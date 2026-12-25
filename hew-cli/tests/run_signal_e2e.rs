@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 struct OwnedRun {
@@ -350,4 +351,100 @@ fn run_wasi_foreground_stdin_is_readable() {
         .expect("WASI terminal reader output")
         .expect("read WASI output");
     assert_eq!(output, "foreground input\n");
+}
+
+/// Read everything the terminal shows, for as long as anything holds it open.
+/// On macOS a session leader's exit waits until its last output has been
+/// read, so the reading cannot stop when the test has seen enough.
+fn show(mut screen: File) -> mpsc::Receiver<Vec<u8>> {
+    let (sender, shown) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = [0; 4096];
+        // A closed terminal reads as end of file on macOS and EIO on Linux.
+        while let Ok(read @ 1..) = screen.read(&mut buffer) {
+            let _ = sender.send(buffer[..read].to_vec());
+        }
+    });
+    shown
+}
+
+/// Collect what the terminal shows until it includes `text`, with a bound
+/// that only a hang reaches.
+fn read_until(shown: &mpsc::Receiver<Vec<u8>>, seen: &mut String, text: &str) {
+    let deadline = Instant::now() + Duration::from_mins(2);
+    while !seen.contains(text) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let chunk = shown
+            .recv_timeout(left)
+            .unwrap_or_else(|end| panic!("no {text:?} in {seen} ({end})"));
+        seen.push_str(&String::from_utf8_lossy(&chunk));
+    }
+}
+
+/// `hew observe` alone, inside a package with nothing running, builds and
+/// starts that package as `hew run` does, and says so.
+#[test]
+fn observe_starts_the_enclosing_package() {
+    support::require_codegen();
+    let dir = support::tempdir();
+    // Discovery sees only what this test runs.
+    let runtime = dir.path().join("run");
+    let source = dir.path().join("src");
+    for created in [&runtime, &source] {
+        std::fs::create_dir(created).unwrap();
+    }
+    std::fs::write(
+        dir.path().join("hew.toml"),
+        "[package]\nname = \"parlour\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("main.hew"),
+        "fn main() { loop { sleep(1h); } }\n",
+    )
+    .unwrap();
+
+    let mut command = Command::new(support::hew_binary());
+    command
+        .arg("observe")
+        .current_dir(&source)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("TMPDIR", &runtime)
+        .stderr(Stdio::piped());
+    let screen = attach_controlling_terminal(&mut command);
+    let size = libc::winsize {
+        ws_row: 20,
+        ws_col: 100,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: the terminal is open and the call reads this one structure.
+    let resized = unsafe { libc::ioctl(screen.as_raw_fd(), libc::TIOCSWINSZ, &raw const size) };
+    assert_eq!(resized, 0, "size the terminal");
+    // SAFETY: the name is copied before any other call can replace it.
+    let name = unsafe { std::ffi::CStr::from_ptr(libc::ptsname(screen.as_raw_fd())) }.to_owned();
+    let shown = File::options()
+        .write(true)
+        .open(name.to_str().unwrap())
+        .expect("open the terminal for output");
+    command.stdout(shown);
+
+    let mut run = OwnedRun {
+        cli: command.spawn().expect("spawn hew observe"),
+        program_pid: None,
+        terminal: None,
+    };
+    drop(command);
+    let mut keys = screen.try_clone().expect("share the terminal");
+    let shown = show(screen);
+    let mut seen = String::new();
+    read_until(&shown, &mut seen, "started");
+    assert!(seen.contains("parlour"), "{seen}");
+    keys.write_all(b"q").expect("press q");
+    let status = run.wait();
+    let mut built = String::new();
+    let mut stderr = run.cli.stderr.take().unwrap();
+    stderr.read_to_string(&mut built).unwrap();
+    assert_eq!(status.code(), Some(0), "{built}");
+    assert!(built.contains("Building parlour"), "{built}");
 }

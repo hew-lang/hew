@@ -94,15 +94,37 @@ pub(crate) enum ReleaseItem {
         drop: unsafe extern "C" fn(*mut c_void),
         code: crate::code_owner::CodeRoot,
     },
+    /// The payload of an `Rc` whose last strong owner was released. Only the
+    /// thread's synchronous walk holds one.
+    Shared {
+        value: *mut u8,
+        layout: HewValueLayout,
+    },
+}
+
+impl ReleaseItem {
+    /// Whether this only frees memory that held a value. The callback of
+    /// `Storage` may do more, such as answer a caller or let go of code, and
+    /// what the value left may need the code a root keeps loaded.
+    fn is_spent_storage(&self) -> bool {
+        match self {
+            Self::ManagedBacking { .. } | Self::Allocation { .. } => true,
+            Self::CodeRoot(root) => root.is_static(),
+            _ => false,
+        }
+    }
 }
 
 thread_local! {
     /// Pending steps of the walk in progress, reused across releases on this
     /// thread so a release allocates nothing per element.
     static PENDING: RefCell<Vec<ReleaseItem>> = const { RefCell::new(Vec::new()) };
-    /// How many drains are running on this thread. Non-zero means a deferred
-    /// release can join the walk instead of nesting.
+    /// How many drains are running on this thread.
     static DRAINS: Cell<usize> = const { Cell::new(0) };
+    /// Whether the innermost drain releases only ordinary data, so a deferred
+    /// release can join it. Any other may be running a `close`, which has to
+    /// see its own releases finished.
+    static JOINABLE: Cell<bool> = const { Cell::new(false) };
     /// Releases in progress on this thread, innermost last, each holding the
     /// fault its `close` raised and the status that close returned. A frame
     /// arms one around a release the runtime performs for it; a walk arms one
@@ -141,10 +163,10 @@ pub(crate) fn walking() -> bool {
 /// # Safety
 ///
 /// `item` must name a structure this call exclusively owns.
-unsafe fn drain(item: ReleaseItem) {
+unsafe fn drain(item: ReleaseItem, ordinary: bool) {
     arm_release_sink();
     {
-        let walk = Walk::enter(item);
+        let walk = Walk::enter(item, ordinary);
         while let Some(step) = take_above(walk.base) {
             // SAFETY: every queued step names storage the walk owns. A drop
             // thunk whose `close` fails hands its fault to `held_fault`
@@ -235,17 +257,21 @@ pub unsafe extern "C" fn hew_release_fault_end(
 /// The walk in progress, restoring the worklist even if a step unwinds.
 struct Walk {
     base: usize,
+    joinable: bool,
 }
 
 impl Walk {
-    fn enter(item: ReleaseItem) -> Self {
+    fn enter(item: ReleaseItem, ordinary: bool) -> Self {
         let base = PENDING.with(|pending| {
             let mut pending = pending.borrow_mut();
             pending.push(item);
             pending.len() - 1
         });
         DRAINS.with(|drains| drains.set(drains.get() + 1));
-        Self { base }
+        Self {
+            base,
+            joinable: JOINABLE.replace(ordinary),
+        }
     }
 }
 
@@ -253,6 +279,7 @@ impl Drop for Walk {
     fn drop(&mut self) {
         PENDING.with(|pending| pending.borrow_mut().truncate(self.base));
         DRAINS.with(|drains| drains.set(drains.get() - 1));
+        JOINABLE.set(self.joinable);
     }
 }
 
@@ -293,10 +320,10 @@ pub(crate) unsafe fn held_fault(code: i32, fault: *mut crate::fault::HewFault) -
 /// `item` must name a structure this call exclusively owns.
 pub(crate) unsafe fn release_now(item: ReleaseItem) {
     // SAFETY: forwarded ownership contract.
-    unsafe { drain(item) };
+    unsafe { drain(item, false) };
 }
 
-/// Release `item`, joining a walk already in progress when there is one.
+/// Release `item`, joining the release of ordinary data it is part of.
 ///
 /// Only ordinary data reaches here, so completing later within the same
 /// release is unobservable.
@@ -306,12 +333,12 @@ pub(crate) unsafe fn release_now(item: ReleaseItem) {
 /// `item` must name a structure this call exclusively owns, and its whole
 /// reachable subtree must be ordinary data.
 pub(crate) unsafe fn release_deferred(item: ReleaseItem) {
-    if walking() {
+    if JOINABLE.get() {
         PENDING.with(|pending| pending.borrow_mut().push(item));
         return;
     }
     // SAFETY: forwarded ownership contract.
-    unsafe { drain(item) };
+    unsafe { drain(item, true) };
 }
 
 /// Release an indirect enum node of ordinary data through its generated drop
@@ -424,9 +451,23 @@ unsafe fn expand(
                 drop(node);
                 std::mem::drop(code);
             }
+            ReleaseItem::Shared { value, layout } => {
+                crate::rc::expand_payload(value, layout, pending);
+            }
         }
     }
     None
+}
+
+fn same_account(
+    left: Option<&crate::owned_value_budget::ValueOwner>,
+    right: Option<&crate::owned_value_budget::ValueOwner>,
+) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => left.same_account(right),
+        _ => false,
+    }
 }
 
 /// An owning release traversal. Each yielded slot remains live until the next
@@ -437,6 +478,9 @@ pub struct HewReleaseCursor {
     current_layout: Option<HewValueLayout>,
     current_slot: *mut c_void,
     remaining: usize,
+    /// Where owners left by the current value's release go: after its storage
+    /// and any it left before, and ahead of its next sibling.
+    left_at: usize,
     rc_sweep: Option<hew_observe_protocol::RcSweep>,
     #[allow(
         clippy::option_option,
@@ -480,12 +524,19 @@ impl HewReleaseCursor {
         }
     }
 
+    /// Leave owners for this traversal to release once the current value's own
+    /// release returns.
+    fn leave(&mut self, owners: Vec<ReleaseItem>) {
+        self.pending.splice(self.left_at..self.left_at, owners);
+    }
+
     pub(crate) fn new(pending: Vec<ReleaseItem>) -> *mut Self {
         Box::into_raw(Box::new(Self {
             pending,
             current_layout: None,
             current_slot: ptr::null_mut(),
             remaining: STEP_ELEMENTS,
+            left_at: 0,
             rc_sweep: None,
             value_owner: None,
         }))
@@ -571,11 +622,7 @@ impl HewReleaseCursor {
             if let Some(owner) = &cursor.value_owner {
                 if let Some(previous) = &value_owner {
                     assert!(
-                        match (previous, owner) {
-                            (None, None) => true,
-                            (Some(previous), Some(owner)) => previous.same_account(owner),
-                            _ => false,
-                        },
+                        same_account(previous.as_ref(), owner.as_ref()),
                         "joined cleanup cursors belong to different accounts"
                     );
                 } else {
@@ -814,6 +861,7 @@ impl ReleaseDriver {
                         .execution_mut()
                         .value_owner
                         .clone_from(&self.value_owner);
+                    (*self.state).execution_mut().release_queue = self.cursor;
                     {
                         let _binding = terminal_actor.map(|actor| {
                             crate::actor_native::bind_checked_invocation(actor, self.state)
@@ -840,6 +888,16 @@ impl ReleaseDriver {
         }
     }
 
+    /// Hand back the owners this driver has yet to release while the next of
+    /// them waits for other work. Returns null while a callback runs.
+    pub(crate) fn take_waiting(&mut self) -> *mut HewReleaseCursor {
+        if self.done || !self.state.is_null() {
+            return ptr::null_mut();
+        }
+        self.done = true;
+        std::mem::take(&mut self.cursor)
+    }
+
     pub(crate) fn take_rc_sweep(&mut self) -> Option<hew_observe_protocol::RcSweep> {
         assert!(self.done);
         self.rc_sweep.take()
@@ -851,6 +909,58 @@ impl ReleaseDriver {
         }
         std::mem::take(&mut self.fault)
     }
+}
+
+/// Take one value out of `slot` as a traversal of its own.
+/// # Safety
+/// `slot` holds an initialized value of this exact layout, which the caller
+/// gives up.
+#[no_mangle]
+pub unsafe extern "C" fn hew_release_value_begin(
+    slot: *const c_void,
+    layout: *const HewValueLayout,
+) -> *mut HewReleaseCursor {
+    // SAFETY: forwarded ownership and descriptor.
+    unsafe { HewReleaseCursor::detached(slot, *layout) }
+}
+
+/// Leave `cursor` to the traversal that started the release running in `state`,
+/// which continues with it when that release returns. A chain released this way
+/// takes the same native stack at any length. Returns 0, and leaves `cursor`
+/// with the caller, where no traversal started this release or it gives storage
+/// back to another account.
+///
+/// What is left is released in the order it was left. A release that leaves
+/// anything must also leave whatever has to follow it.
+/// # Safety
+/// `state` is the live invocation of a consuming release, which owns the fresh
+/// optional `cursor`.
+#[no_mangle]
+pub unsafe extern "C" fn hew_release_leave(
+    state: *const crate::coro_state::HewCoroState,
+    cursor: *mut HewReleaseCursor,
+) -> i32 {
+    // SAFETY: the driver keeps its cursor and waits for this release to return,
+    // so nothing else reaches either cursor.
+    unsafe {
+        let execution = (*state).execution();
+        let queue = execution.release_queue;
+        if queue.is_null() {
+            return 0;
+        }
+        if let Some(waiting) = cursor.as_ref() {
+            debug_assert!(waiting.current_layout.is_none());
+            if waiting
+                .value_owner
+                .as_ref()
+                .is_some_and(|owner| !same_account(owner.as_ref(), execution.value_owner.as_ref()))
+            {
+                return 0;
+            }
+            (*queue).leave(Box::from_raw(cursor).pending);
+        }
+    }
+    1
 }
 
 /// Transfer a typed cursor into the common asynchronous callback driver.
@@ -1015,6 +1125,7 @@ pub(crate) unsafe fn visit_cursor(
                 // a cursor that can be visited.
                 ReleaseItem::CodeRoot(_)
                 | ReleaseItem::Node { .. }
+                | ReleaseItem::Shared { .. }
                 | ReleaseItem::Storage { .. }
                 | ReleaseItem::Allocation {
                     managed_bytes: None,
@@ -1142,6 +1253,13 @@ pub unsafe extern "C" fn hew_release_poll(
         {
             cursor.current_layout = Some(layout);
             cursor.current_slot = value;
+            cursor.left_at = cursor.pending.len()
+                - cursor
+                    .pending
+                    .iter()
+                    .rev()
+                    .take_while(|item| item.is_spent_storage())
+                    .count();
             // SAFETY: this output slot remains writable through polling.
             unsafe { slot.write(value) };
             return 1;
@@ -1393,6 +1511,84 @@ mod tests {
             hew_release_finish(joined);
         }
         assert_eq!((first, second), (0, 0));
+    }
+
+    /// A value whose release leaves two owners, then `next`.
+    struct Parent<'a> {
+        events: &'a RefCell<Vec<i32>>,
+        id: i32,
+        leaves: RefCell<Vec<*mut HewReleaseCursor>>,
+    }
+
+    unsafe extern "C" fn release_parent(
+        slot: *mut c_void,
+        _fault: *mut *mut c_void,
+        state: *mut c_void,
+    ) -> *mut c_void {
+        // SAFETY: the test keeps each parent live until its driver completes.
+        let parent = unsafe { &**slot.cast::<*const Parent<'_>>() };
+        parent.events.borrow_mut().push(parent.id);
+        for cursor in parent.leaves.take() {
+            // SAFETY: the driver passes this release's live state, and each
+            // fresh cursor is left once.
+            assert_eq!(unsafe { hew_release_leave(state.cast(), cursor) }, 1);
+        }
+        // SAFETY: this release completes its own live state once.
+        unsafe { crate::coro_state::hew_coro_state_finish(state.cast(), 0) };
+        ptr::null_mut()
+    }
+
+    #[test]
+    fn left_owners_keep_their_order_and_precede_the_next_sibling() {
+        const PARENT: HewValueLayout = HewValueLayout {
+            size: size_of::<*const c_void>(),
+            align: align_of::<*const c_void>(),
+            release_start: Some(release_parent),
+            ..LAYOUT
+        };
+        unsafe fn free(owner: *mut c_void) {
+            // SAFETY: the test keeps each parent live until its driver completes.
+            let parent = unsafe { &*owner.cast::<Parent<'_>>() };
+            parent.events.borrow_mut().push(-parent.id);
+        }
+        let events = RefCell::new(Vec::new());
+        let parent = |id, leaves| Parent {
+            events: &events,
+            id,
+            leaves: RefCell::new(leaves),
+        };
+        let items = |parent: &*const Parent<'_>| {
+            vec![
+                ReleaseItem::Storage {
+                    owner: (*parent).cast_mut().cast(),
+                    free,
+                },
+                ReleaseItem::Value {
+                    slot: ptr::from_ref(parent).cast_mut().cast(),
+                    layout: PARENT,
+                },
+            ]
+        };
+        let leaves: [_; 4] = [3, 4, 5, 6].map(|id| parent(id, Vec::new()));
+        let slots = leaves.each_ref().map(ptr::from_ref);
+        let [third, fourth, fifth, sixth] = slots.each_ref().map(items);
+        let second = parent(2, vec![HewReleaseCursor::new(fourth), ptr::null_mut()]);
+        let second_slot = ptr::from_ref(&second);
+        let first = parent(
+            1,
+            vec![
+                HewReleaseCursor::new(items(&second_slot)),
+                HewReleaseCursor::new(fifth.into_iter().chain(third).collect()),
+            ],
+        );
+        let first_slot = ptr::from_ref(&first);
+        // The sibling is released last, so it starts at the bottom.
+        let mut pending = sixth;
+        pending.extend(items(&first_slot));
+        // SAFETY: the driver owns the fresh cursor and every borrowed parent
+        // outlives it; no release here waits.
+        unsafe { crate::abandoned_release::release_abandoned(HewReleaseCursor::new(pending)) };
+        assert_eq!(*events.borrow(), [1, 2, 4, -4, -2, 3, -3, 5, -5, -1, 6, -6]);
     }
 
     #[test]

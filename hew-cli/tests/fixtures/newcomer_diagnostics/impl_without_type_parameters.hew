@@ -1,0 +1,23 @@
+type Box<T> {
+    value: T;
+}
+
+trait Sized {
+    fn size(self) -> i64;
+}
+
+impl Box {
+    fn get(self) -> i64 {
+        1
+    }
+}
+
+impl Sized for Box {
+    fn size(self) -> i64 {
+        1
+    }
+}
+
+fn main() {
+    println("done");
+}

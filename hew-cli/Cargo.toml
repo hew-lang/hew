@@ -35,7 +35,6 @@ hew-codec = { path = "../hew-codec" }
 hew-compile = { path = "../hew-compile" }
 hew-wasm = { path = "../hew-wasm" }
 hew-hir = { path = "../hew-hir" }
-hew-live = { path = "../hew-live" }
 hew-sir = { path = "../hew-sir" }
 hew-lexer = { path = "../hew-lexer" }
 hew-mir = { path = "../hew-mir" }
@@ -49,17 +48,21 @@ getrandom = "0.4"
 pulldown-cmark = { version = "0.13.5", default-features = false, features = [
   "html",
 ] }
-rustyline = { version = "18", default-features = false }
+rustyline = { version = "18", default-features = false, features = [
+  "with-file-history",
+] }
 tempfile.workspace = true
 toml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 notify = "8"
+walkdir = "2"
 wasmparser = "0.262.0"
 object = "0.40"
 proptest.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+hew-live = { path = "../hew-live" }
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -127,6 +130,7 @@ rustls = { version = "0.23", default-features = false, features = [
   "logging",
   "tls12",
 ] }
+serde_json = { workspace = true, features = ["unbounded_depth"] }
 stable_deref_trait = { version = "1", default-features = false, features = [
   "alloc",
   "std",
@@ -136,6 +140,7 @@ subtle = "2"
 sync_wrapper = { version = "1", features = ["futures"] }
 time = { version = "0.3", features = ["large-dates"] }
 tokio = { version = "1", features = ["full"] }
+toml_edit.workspace = true
 tower = { version = "0.5", features = ["retry", "timeout"] }
 tracing = { version = "0.1", features = ["log"] }
 ts-rs = { version = "12", features = ["serde-json-impl"] }

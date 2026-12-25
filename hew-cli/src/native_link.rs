@@ -66,6 +66,12 @@ impl ProgramInputs {
             inputs: Self::default(),
         };
         walk.add_source(entry)?;
+        if walk.inputs.sources.is_empty() {
+            // Input typed to `hew eval` is no file; it belongs where it runs.
+            if let Some(dir) = entry.parent().and_then(|dir| dir.canonicalize().ok()) {
+                walk.add_package(&dir)?;
+            }
+        }
         walk.inputs.lockfile = walk
             .inputs
             .packages
@@ -151,9 +157,13 @@ impl Walk {
             return Ok(());
         }
         self.inputs.sources.push(plain(canonical.clone()));
-        let Some(dir) = canonical.parent() else {
-            return Ok(());
-        };
+        canonical
+            .parent()
+            .map_or(Ok(()), |dir| self.add_package(dir))
+    }
+
+    /// Add the package that owns `dir`.
+    fn add_package(&mut self, dir: &Path) -> Result<(), String> {
         let Some(root) = self.owners.owner(dir) else {
             return Ok(());
         };

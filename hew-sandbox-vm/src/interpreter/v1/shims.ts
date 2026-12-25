@@ -905,9 +905,10 @@ const UNIT_FAMILIES = {
     return stringVector(split(value, separator));
   },
   StringLines: (_host, args) => {
-    // Like hew_string_lines, keep the final empty line and remove one
-    // trailing carriage return even on the last unterminated line.
+    // Like hew_string_lines, a final newline ends the last line, and one
+    // trailing carriage return goes even from an unterminated line.
     const lines = split(indexed(args, 0).value, "\n");
+    if (lines[lines.length - 1] === "") lines.pop();
     return stringVector(
       lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line)),
     );

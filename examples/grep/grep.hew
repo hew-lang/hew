@@ -201,7 +201,7 @@ fn grep_dir(dir_path: string, pat: regex.Pattern, cfg: Config, state: MatchState
             var s = state;
             while ei < n {
                 let name = entries[ei];
-                let full = path.combine(dir_path, name);
+                let full = path.join(dir_path, name);
                 if fs.is_dir(full) {
                     s = grep_dir(full, pat, cfg, s);
                 } else {

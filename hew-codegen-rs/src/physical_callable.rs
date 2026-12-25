@@ -174,6 +174,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                             self.module,
                             &format!("{name}_release"),
                             |values, frame, environment| {
+                                let mut parts = release::Parts::default();
                                 for index in
                                     hew_mir::physical::release_field_indices(glue.fields.len())
                                 {
@@ -210,15 +211,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                                             environment,
                                             index,
                                         )?;
-                                        let field_layout =
-                                            self.module.target.layout(&field.ty).ok_or_else(
-                                                || {
-                                                    CodegenError::FailClosed(
-                                                        "capture release lacks layout".into(),
-                                                    )
-                                                },
-                                            )?;
-                                        release::slot(values, frame, slot, field_layout, action)?;
+                                        parts.release(values, frame, slot, field, action)?;
                                     }
                                     values
                                         .builder

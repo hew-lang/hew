@@ -1,0 +1,5 @@
+fn main() {
+    let x = loop {
+        break;
+    };
+}

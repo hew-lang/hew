@@ -1,0 +1,32 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_string_methods.hew:3:13: error[E_UNDEFINED_METHOD]: no method `upper` on string
+ 3 |     println(s.upper());
+   |             ^^^^^^^^^
+  = help: did you mean `to_upper`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_string_methods.hew:4:13: error[E_UNDEFINED_METHOD]: no method `toUpperCase` on string
+ 4 |     println(s.toUpperCase());
+   |             ^^^^^^^^^^^^^^^
+  = help: did you mean `to_upper`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_string_methods.hew:5:13: error[E_UNDEFINED_METHOD]: no method `substring` on string
+ 5 |     println(s.substring(0, 1));
+   |             ^^^^^^^^^^^^^^^^^
+  = help: take part of a string with `text[0..3]`
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_string_methods.hew:7:13: error[E_UNDEFINED_METHOD]: no method `charAt` on string
+ 7 |     println(s.charAt(0));
+   |             ^^^^^^^^^^^
+  = help: read one character with `text[0]`
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_string_methods.hew:8:13: error[E_UNDEFINED_METHOD]: no method `length` on string
+ 8 |     println(s.length());
+   |             ^^^^^^^^^^
+  = help: did you mean `len`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_string_methods.hew:9:13: error[E_UNDEFINED_METHOD]: no method `includes` on string
+ 9 |     println(s.includes("a"));
+   |             ^^^^^^^^^^^^^^^
+  = help: did you mean `contains`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_string_methods.hew:10:13: error[E_UNDEFINED_METHOD]: no method `strip` on string
+ 10 |     println(s.strip());
+    |             ^^^^^^^^^
+  = help: did you mean `trim`?
+hew-cli/tests/fixtures/newcomer_diagnostics/foreign_string_methods.hew:11:13: error[E_UNDEFINED_METHOD]: no method `startsWith` on string
+ 11 |     println(s.startsWith("a"));
+    |             ^^^^^^^^^^^^^^^^^
+  = help: did you mean `starts_with`?

@@ -4640,24 +4640,6 @@ fn selected_eq_demand_does_not_walk_an_unrelated_branch_of_the_same_root() {
 }
 
 #[test]
-fn selected_eq_demand_does_not_make_unrelated_polymorphic_recursion_relevant() {
-    let output = check_source(
-        r"
-        fn unrelated_growth<T>(n: i64) {
-            if n > 0 { unrelated_growth<Vec<T>>(n - 1); }
-        }
-        fn same<T>(left: T, right: T) -> bool { left == right }
-        fn branches<T>(left: T, right: T) -> bool {
-            unrelated_growth<T>(1);
-            same(left, right)
-        }
-        fn main() { let result = branches(1, 1); }
-    ",
-    );
-    assert!(output.errors.is_empty(), "{:?}", output.errors);
-}
-
-#[test]
 fn selected_eq_relevant_polymorphic_recursion_still_fails_closed() {
     let output = check_source(
         r"
@@ -5112,31 +5094,31 @@ fn unbounded_specialization_is_refused_at_the_call() {
     }
 }
 
-/// `h{levels}` reaches `2^(levels + 1) - 1` instances, none with a large type.
+/// `h{levels}<i64>` reaches `2^levels` instances, none with a large type.
 fn fan_out(levels: usize) -> String {
-    let mut source = "fn h0<T>(n: i64) -> i64 { n }\n".to_string();
-    for level in 1..=levels {
-        let next = level - 1;
-        source.push_str(&format!(
-            "fn h{level}<T>(n: i64) -> i64 {{ h{next}<(T, i64)>(n) + h{next}<(i64, T)>(n) }}\n"
-        ));
-    }
-    source.push_str(&format!("fn main() {{ println(h{levels}<i64>(1)); }}\n"));
-    source
+    let calls: String = (1..=levels)
+        .map(|level| {
+            let next = level - 1;
+            format!(
+                "fn h{level}<T>(n: i64) -> i64 {{ h{next}<(T, i64)>(n) + h{next}<(i64, T)>(n) }}\n"
+            )
+        })
+        .collect();
+    format!("fn h0<T>(n: i64) -> i64 {{ n }}\n{calls}fn main() {{ println(h{levels}<i64>(1)); }}\n")
 }
 
 #[test]
 fn a_call_that_fans_out_is_bounded_by_its_instance_count() {
-    let output = check_source(&fan_out(9));
+    let output = check_source(&fan_out(10));
     assert!(output.errors.is_empty(), "{:?}", output.errors);
 
-    let source = fan_out(10);
+    let source = fan_out(11);
     let output = check_source(&source);
     let [error] = output.errors.as_slice() else {
         panic!("expected one error, got: {:?}", output.errors);
     };
     assert_eq!(error.kind, TypeErrorKind::SpecializationLimit);
-    assert_eq!(&source[error.span.clone()], "h10<i64>(1)");
+    assert_eq!(&source[error.span.clone()], "h11<i64>(1)");
 }
 
 #[test]

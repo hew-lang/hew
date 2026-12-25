@@ -2680,6 +2680,8 @@ fn main() { println(push_while_walking() + replace_while_walking()); }
 
     #[test]
     fn analyze_document_reports_specialization_limits_at_the_originating_stage() {
+        let deep = format!("{}i64{}", "Vec<".repeat(65), ">".repeat(65));
+        let deep_local = format!("fn f() -> i64 {{\n    let v: {deep} = [];\n    v.len()\n}}\nfn main() {{ println(f()); }}\n");
         let cases = [
             (
                 "fn f<T>(x: T, n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f((x, x), n - 1)\n}\nfn main() { println(f(1, 3)); }\n",
@@ -2688,9 +2690,9 @@ fn main() { println(push_while_walking() + replace_while_walking()); }
                 Range::new(Position::new(4, 20), Position::new(4, 27)),
             ),
             (
-                "fn f<T>(n: i64) -> i64 {\n    if n == 0 { return 0; }\n    f<(T, T)>(n - 1)\n}\nfn main() { println(f<i64>(3)); }\n",
+                deep_local.as_str(),
                 "hew-sir",
-                // Lowering reports the declaration being specialized.
+                // Lowering reports the declaration that builds the type.
                 Range::new(Position::new(0, 0), Position::new(4, 0)),
             ),
         ];

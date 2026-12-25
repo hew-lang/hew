@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-consume-parameter"
+intent = "A dyn call moves the argument of a consume parameter into the method that closes it"
+source = "cases/dyn-consume-parameter.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "put a\nunlock 1\n11\nxy\nunlock 2\n20\nhold a\nunlock 1\n21\nyx\ntotal\nunlock 2\nunlock 20\n40\n"
+exit = 0

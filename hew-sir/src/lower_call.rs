@@ -1011,7 +1011,7 @@ impl Builder<'_, '_> {
             self.service.require_type_facts(&ty)?;
             let own = OwnKind::of_ty(&ty, self.service.checked_facts.rows())?;
             params.push(SemAbiParam {
-                passing: dyn_boundary_passing(own),
+                passing: dyn_boundary_passing(own, param.ownership),
                 ty,
                 caller_visible_projection: false,
             });

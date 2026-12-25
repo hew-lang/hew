@@ -294,10 +294,37 @@ Old spellings and layouts quoted below are history, not current guidance.
   into an actor at `spawn`. Use a transferred handle through its actor.
   Compiler consumers matching ownership enums must handle
   `ValueClass::AffineHandle` and `DestroyAction::EndHandle`.
+- A type satisfies a trait without an `impl` only when it declares every
+  method the trait declares, defaults included, and takes the receiver of
+  each the way the trait does (`self`, `var self` or `consume self`).
+  A trait whose own methods all have defaults always needs an `impl`, and
+  neither an actor's `receive fn` nor a built-in method such as `Vec.len`
+  satisfies a trait method.
+  Anything less is `E_TRAIT_BOUND`, or `E_TYPE_MISMATCH` when converting to
+  `dyn Trait`. Move the methods from `impl Type` to `impl Trait for Type`,
+  which also inherits the trait's defaults, and write each receiver as the
+  trait does.
+- A call that leaves one of its callee's type parameters open is
+  `E_TYPE_ANNOTATION_NEEDED` even in a function that is never called, as in
+  `f(.Ok(3))` for `fn f<T, E>(x: Result<T, E>)`. Name the type arguments
+  (`f<i64, string>(.Ok(3))`) or give the argument a declared type.
+- An `indirect enum` derives no ordering. Comparing one with `<`, `<=`, `>` or
+  `>=` is `E_NOT_COMPARABLE`, even in a function that is never called, and
+  passing one where `T: Ord` or `T: PartialOrd` is required is
+  `E_TRAIT_BOUND`, even when nothing compares it. The same applies to a
+  value that holds one. Write `impl PartialOrd` or `impl Ord` for the enum,
+  or drop the bound if nothing compares.
+- `<`, `<=`, `>` and `>=` on values whose type settles after the comparison
+  need the same `PartialOrd` bound as any other type parameter
+  (`E_NOT_COMPARABLE`). With `var items = Vec.new();`, this used to run:
+  `fn f<T>(x: T) { ... let less = items[0] < items[1]; items.push(x); }`.
+  Add the bound the comparison needs:
+  `fn f<T: PartialOrd>(x: T) { ... let less = items[0] < items[1]; items.push(x); }`.
 - `nowait` is a callable qualifier and `#[nowait]` a declaration attribute.
   A `#[nowait]` function, a `fn[nowait]` parameter and an interceptor body
   outside its delegation must finish without waiting; move waiting work out
-  of them.
+  of them. A method called on a literal, or on a variable that holds one, is
+  checked like any other: `21.run()` is refused when `run` waits.
 
 - `hew wire check --against` now fails on new required fields and on
   optional fields removed without `reserved`, even when a field carries

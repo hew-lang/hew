@@ -1,0 +1,32 @@
+[[case]]
+id = "structural-receiver-reject"
+intent = "A method with another receiver does not satisfy a trait without an impl"
+source = "cases/structural-receiver-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 54
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 55
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 56
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TYPE_MISMATCH"
+line = 57
+column = 32
+
+[[case.expected.diagnostics]]
+code = "E_TYPE_MISMATCH"
+line = 59
+column = 26

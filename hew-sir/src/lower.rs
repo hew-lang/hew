@@ -1782,14 +1782,12 @@ fn callable_signature_with_substitution(
 /// How one argument crosses an erased dispatch boundary.
 ///
 /// The boundary is uniform across every implementation of a trait object, so
-/// it is decided by the value class alone; an implementation that declares a
-/// consuming parameter is refused when its table is built rather than
-/// silently changing the ABI of one erasure.
-fn dyn_boundary_passing(own: OwnKind) -> SemParamPassing {
-    if own == OwnKind::Owned {
-        SemParamPassing::Borrow
-    } else {
-        SemParamPassing::ReadOnly
+/// the trait method's own parameter decides it.
+fn dyn_boundary_passing(own: OwnKind, declared: hew_types::ParameterOwnership) -> SemParamPassing {
+    match (own, declared) {
+        (OwnKind::Owned, hew_types::ParameterOwnership::Consume) => SemParamPassing::Consume,
+        (OwnKind::Owned, hew_types::ParameterOwnership::Borrow) => SemParamPassing::Borrow,
+        _ => SemParamPassing::ReadOnly,
     }
 }
 

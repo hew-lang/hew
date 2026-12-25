@@ -1,0 +1,16 @@
+// A call that leaves a type parameter open is reported once, on the call.
+
+fn absent<T>(value: Option<T>) -> bool {
+    value.is_none()
+}
+
+fn count<T>(items: Vec<T>) -> i64 {
+    items.len()
+}
+
+fn main() {
+    println(absent(.None));
+    println(count(Vec.new()));
+    println(count([]));
+    println(absent<i64>(.None));
+}

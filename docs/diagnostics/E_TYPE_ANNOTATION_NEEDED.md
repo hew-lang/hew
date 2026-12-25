@@ -5,7 +5,8 @@ down.
 
 Hew infers most types from how values are built and used. When nothing pins
 a type down, such as an empty collection that is never filled, a generic
-call whose type parameter appears only in its result, or a codec call like
+call whose type parameter appears only in its result or in a bound that
+several impls meet, or a codec call like
 `json.decode(text)` that does not say what to decode into, the type has to be
 given explicitly.
 

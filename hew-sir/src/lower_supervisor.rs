@@ -314,10 +314,6 @@ impl InstanceService<'_> {
         suffix: &str,
         substitution: &TypeSubstitution,
     ) -> Result<CallableId, SirLoweringError> {
-        let id = CallableId(
-            u32::try_from(self.table.callables.len())
-                .map_err(|_| SirLoweringError::from("callable count exceeds u32"))?,
-        );
         let result_ty = substitution.apply(&expression.ty);
         let span = expression.span.clone();
         let function = HirFn {
@@ -389,6 +385,11 @@ impl InstanceService<'_> {
             return_ty: result_ty,
         };
         self.require_signature_shapes(&signature)?;
+        // Admitting a parameter's facts can admit its authored Clone first.
+        let id = CallableId(
+            u32::try_from(self.table.callables.len())
+                .map_err(|_| SirLoweringError::from("callable count exceeds u32"))?,
+        );
         self.table.callables.push(SemCallable {
             id,
             function: source.id,

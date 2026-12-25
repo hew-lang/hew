@@ -1,0 +1,31 @@
+// A type parameter's declared marker bounds hold inside composite types too.
+import std.stream;
+
+fn read<T: Copy>(cell: Rc<T>) -> T {
+    cell.get()
+}
+
+fn before<T: PartialOrd>(left: T, right: T) -> bool {
+    (left, 1) < (right, 2)
+}
+
+fn parked<T: Send + Encode>() {
+    let (input, output): (stream.Sink<T>, stream.Stream<T>) = stream.pipe(1).expect("pipe");
+    input.close();
+    let holder = actor move || {
+        match output.next() {
+            .Some(_) => println("item"),
+            .None => println("closed"),
+        }
+    };
+    let _ = holder();
+    stop(holder);
+    stopped(holder);
+}
+
+fn main() {
+    println(read(Rc.new(4)));
+    println(before(1, 2));
+    println(before(2, 1));
+    parked<string>();
+}

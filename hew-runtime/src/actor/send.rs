@@ -12,11 +12,14 @@ use super::*;
 /// Send a message to an actor (fire-and-forget).
 ///
 /// Deep-copies `data`. If the actor is idle, transitions it to runnable
-/// and enqueues it on the scheduler.
+/// and enqueues it on the scheduler. The send pins the actor for the enqueue
+/// and the wake, so the actor's reaction to the message, its owner's free
+/// included, cannot free it under the call. A send to an actor that is no
+/// longer tracked is dropped.
 ///
 /// # Safety
 ///
-/// - `actor` must be a valid pointer returned by a spawn function.
+/// - `actor` must be null or a live actor pointer on entry.
 /// - `data` must point to at least `size` readable bytes, or be null
 ///   when `size` is 0.
 #[no_mangle]
@@ -69,11 +72,10 @@ pub unsafe extern "C" fn hew_actor_send_by_id(
     // Genuine failures keep their distinct negative `HewError` codes and
     // declared policy loss a dedicated positive code, so checked sends can
     // report the exact outcome.
-    let send_result = live_actors::with_actor_send_by_id(actor_id, |actor| {
-        // SAFETY: `actor` is pinned live by `with_actor_send_by_id`;
-        // the allocation is guaranteed valid for the duration of this
-        // closure.  Same data/size preconditions as hew_actor_send.
-        unsafe { actor_send_result_internal(actor, msg_type, data, size) }
+    let send_result = live_actors::pin_actor_by_id(actor_id).map(|pin| {
+        // SAFETY: the pin keeps the actor live; same data/size preconditions
+        // as hew_actor_send.
+        unsafe { actor_send_pinned(&pin, msg_type, data, size) }
     });
     if let Some(code) = send_result {
         return code;
@@ -229,7 +231,7 @@ pub unsafe extern "C" fn hew_local_pid_send(
         return HewError::ErrActorStopped as i32;
     };
     // SAFETY: the actor is pinned and data follows this function's contract.
-    unsafe { actor_send_result_internal(pin.as_ptr(), msg_type, data, size) }
+    unsafe { actor_send_pinned(&pin, msg_type, data, size) }
 }
 
 /// Try to send a message, returning an error code on failure.
@@ -247,12 +249,21 @@ pub unsafe extern "C" fn hew_actor_try_send(
     size: usize,
 ) -> i32 {
     cabi_guard!(actor.is_null(), HewError::ErrActorStopped as i32);
-    // SAFETY: Caller guarantees `actor` is valid.
-    let a = unsafe { &*actor };
-    // Fail closed on a cross-runtime pointer (never fires single-runtime).
-    if !actor_runtime_matches(a) {
+    // Fail closed on a cross-runtime pointer (never fires single-runtime). A
+    // foreign actor is tracked by its own runtime, so this precedes the pin.
+    // SAFETY: the caller guarantees `actor` is live on entry.
+    if !actor_runtime_matches(unsafe { &*actor }) {
         return HewError::ErrForeignRuntime as i32;
     }
+    // Pin before the enqueue: once the node is linked the actor can run it,
+    // end and be freed while this sender still completes its wake. An actor
+    // no longer tracked is gone, the same observable condition as a closed
+    // mailbox for a non-blocking sender.
+    // SAFETY: as above.
+    let Some(pin) = (unsafe { live_actors::pin_held_actor(actor) }) else {
+        return HewError::ErrClosed as i32;
+    };
+    let a = pin.actor();
     let Ok(_ingress) = crate::platform::executor::admit_external_work() else {
         return HewError::ErrClosed as i32;
     };
@@ -268,13 +279,13 @@ pub unsafe extern "C" fn hew_actor_try_send(
     }
     let mb = a.mailbox.cast::<HewMailbox>();
 
-    // SAFETY: Mailbox is valid for the actor's lifetime.
+    // SAFETY: the pin keeps the mailbox live.
     let result = unsafe { mailbox::hew_mailbox_try_send(mb, msg_type, data, size) };
     if result != 0 {
         return result;
     }
 
-    // SAFETY: this producer fully linked a node and still owns actor lifetime.
+    // SAFETY: this producer fully linked a node and the pin keeps the actor live.
     unsafe { finish_mailbox_enqueue(actor, a) };
 
     0
@@ -498,12 +509,20 @@ pub(crate) unsafe fn request_turn_cancel(actor: *mut HewActor) -> bool {
 /// Request a graceful actor stop without waiting for release: the C ABI form
 /// of the stop request, bounded by a supervised child's `stop:` clause.
 ///
+/// The request pins the actor: once admission closes the actor can end and
+/// its owner free it while the request still reads it. An actor no longer
+/// tracked has already ended.
+///
 /// # Safety
-/// `actor` must be a live actor pointer returned by a spawn function.
+/// `actor` must be null or a live actor pointer on entry.
 pub unsafe extern "C" fn hew_actor_stop(actor: *mut HewActor) {
     cabi_guard!(actor.is_null());
-    // SAFETY: forwarded from this function's contract.
-    unsafe { crate::supervisor::request_end(actor, crate::actor_native::EndCause::Stop) };
+    // SAFETY: the caller guarantees `actor` is live on entry.
+    let Some(pin) = (unsafe { live_actors::pin_held_actor(actor) }) else {
+        return;
+    };
+    // SAFETY: the pin keeps the actor live for the whole request.
+    unsafe { crate::supervisor::request_end(pin.as_ptr(), crate::actor_native::EndCause::Stop) };
 }
 
 /// An idle actor whose end no worker can run ends here: a runtime without
@@ -530,14 +549,21 @@ thread_local! {
 }
 
 /// Request forceful actor termination without waiting for release: the C ABI
-/// form of the terminate request.
+/// form of the terminate request. It pins the actor as [`hew_actor_stop`]
+/// does.
 ///
 /// # Safety
-/// `actor` must be a live actor pointer returned by a spawn function.
+/// `actor` must be null or a live actor pointer on entry.
 pub unsafe extern "C" fn hew_actor_terminate(actor: *mut HewActor) {
     cabi_guard!(actor.is_null());
-    // SAFETY: forwarded from this function's contract.
-    unsafe { crate::supervisor::request_end(actor, crate::actor_native::EndCause::Terminate) };
+    // SAFETY: the caller guarantees `actor` is live on entry.
+    let Some(pin) = (unsafe { live_actors::pin_held_actor(actor) }) else {
+        return;
+    };
+    // SAFETY: the pin keeps the actor live for the whole request.
+    unsafe {
+        crate::supervisor::request_end(pin.as_ptr(), crate::actor_native::EndCause::Terminate);
+    };
 }
 
 /// A cut: admission closes immediately, queued messages are discarded by the

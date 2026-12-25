@@ -93,6 +93,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_EVENT_HEAD_PARENS`](E_EVENT_HEAD_PARENS.md)                                     | A machine transition bound its event's fields in parentheses.                                                             |
 | [`E_EXPECTED_EXPRESSION`](E_EXPECTED_EXPRESSION.md)                                 | A value was required, but the code at that position cannot start one.                                                     |
 | [`E_EXPECTED_PATTERN`](E_EXPECTED_PATTERN.md)                                       | A pattern was required, but the code at that position cannot start one.                                                   |
+| [`E_EXTERN_OWNERSHIP`](E_EXTERN_OWNERSHIP.md)                                       | An `extern` declaration disagrees with what a Hew runtime symbol does with ownership.                                     |
 | [`E_EXTERN_RT_SYMBOL`](E_EXTERN_RT_SYMBOL.md)                                       | An `extern "rt"` block declares a runtime function that is not part of the runtime's stable interface.                    |
 | [`E_EXTERN_SYMBOL_TEMPLATE`](E_EXTERN_SYMBOL_TEMPLATE.md)                           | An `#[extern_symbol(...)]` attribute has a malformed symbol template.                                                     |
 | [`E_FAILS_UNIT_ARROW`](E_FAILS_UNIT_ARROW.md)                                       | A function that returns nothing but can fail wrote `-> ()` before `fails`.                                                |
@@ -111,6 +112,7 @@ a terminal with `hew explain <CODE>`, or online at
 | [`E_GENERATE_INDIRECT_CALL`](E_GENERATE_INDIRECT_CALL.md)                           | A `[[generate]]` step calls a function value whose target the compiler cannot see.                                        |
 | [`E_GENERATE_NATIVE`](E_GENERATE_NATIVE.md)                                         | A `[[generate]]` step's source belongs to a package with native code.                                                     |
 | [`E_GENERATE_TYPECHECK_REQUIRED`](E_GENERATE_TYPECHECK_REQUIRED.md)                 | A `[[generate]]` step's source must type-check before it runs.                                                            |
+| [`E_GENERIC_HANDLER`](E_GENERIC_HANDLER.md)                                         | A `receive fn` declares type parameters of its own.                                                                       |
 | [`E_GEN_BLOCK_SYNTAX`](E_GEN_BLOCK_SYNTAX.md)                                       | `gen` was not followed by a block.                                                                                        |
 | [`E_GEN_RETURN_SPELLING`](E_GEN_RETURN_SPELLING.md)                                 | A `gen fn` declares `Generator<Y, R>` as its return type.                                                                 |
 | [`E_HOST_EXPORT`](E_HOST_EXPORT.md)                                                 | A function cannot be exported to C as requested.                                                                          |

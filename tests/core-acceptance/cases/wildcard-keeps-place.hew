@@ -1,0 +1,171 @@
+// `_` binds nothing. A place it is given keeps its value, which closes when
+// its owner goes; a temporary closes at the end of the statement.
+
+import std.stream;
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+#[linear]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn redeem(consume self) -> i64 {
+        self.id
+    }
+
+    #[on(abandon)]
+    fn cancel(consume self) {
+        println(f"cancel {self.id}");
+    }
+}
+
+type Entry {
+    lock: Lock;
+    count: i64;
+}
+
+fn open(n: i64) -> Lock {
+    Lock { n: n }
+}
+
+fn unused() {
+    let lock = open(1);
+    let _ = lock;
+    println("after let _");
+}
+
+fn used() {
+    let lock = open(2);
+    let _ = lock;
+    let _: Lock = lock;
+    match lock {
+        _ => {}
+    }
+    for _ in 0..2 {
+        let _ = lock;
+    }
+    println(lock.n);
+    if let _ = lock {
+        println("in if let");
+    }
+    while let _ = lock {
+        println("in while let");
+        break;
+    }
+    let moved = lock;
+    println(moved.n);
+}
+
+fn field() {
+    let entry = Entry { lock: open(3), count: 4 };
+    let _ = entry.lock;
+    println(entry.lock.n + entry.count);
+    let Entry { lock, count } = entry;
+    println(lock.n + count);
+}
+
+fn borrowed(lock: Lock, entry: Entry) -> i64 {
+    let _ = lock;
+    let _ = entry.lock;
+    lock.n + entry.lock.n
+}
+
+fn captured(consume lock: Lock) -> i64 {
+    let run = move || {
+        let _ = lock;
+        lock.n
+    };
+    run() + run()
+}
+
+actor Keeper {
+    var lock: Lock;
+
+    receive fn number() -> i64 {
+        let _ = lock;
+        let _ = self.lock;
+        lock.n
+    }
+}
+
+fn temporary() {
+    let _ = open(8);
+    println("after temporary");
+    let _ = Entry { lock: open(9), count: 0 }.lock;
+    println("after field");
+    while let _ = open(10) {
+        println("in loop");
+        break;
+    }
+}
+
+fn answer(consume gate: stream.Stream<i64>, consume done: stream.Sink<i64>) {
+    let got = gate.recv() ?? 0;
+    done.send(got + 1).expect("reply");
+}
+
+// A discarded task is not cancelled: it waits here until it is fed, and joins
+// at the end of its scope.
+fn task() {
+    let (feed, gate): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("gate");
+    let (done, reply): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("reply");
+    scope {
+        let _ = fork answer(gate, done);
+        feed.send(12).expect("task still runs");
+        println(reply.recv() ?? 0);
+    };
+    println("joined");
+}
+
+fn linear() {
+    let ticket = Ticket { id: 11 };
+    let _ = ticket;
+    match ticket {
+        _ => println("still held"),
+    }
+    if let _ = ticket {
+        println("held in if let");
+    }
+    while let _ = ticket {
+        println("held in while let");
+        break;
+    }
+    println(ticket.redeem());
+}
+
+// `_` in a tuple pattern leaves its element where it is.
+fn linear_in_tuple() {
+    let pair = (Ticket { id: 13 }, 14);
+    let (_, count) = pair;
+    println(count);
+    let (ticket, _) = pair;
+    println(ticket.redeem());
+}
+
+fn main() {
+    unused();
+    used();
+    field();
+    println(borrowed(open(5), Entry { lock: open(6), count: 0 }));
+    println(captured(open(7)));
+    let keeper = spawn Keeper { lock: open(12) };
+    println(keeper.number().expect("first"));
+    println(keeper.number().expect("second"));
+    stop(keeper);
+    stopped(keeper);
+    temporary();
+    task();
+    linear();
+    linear_in_tuple();
+}

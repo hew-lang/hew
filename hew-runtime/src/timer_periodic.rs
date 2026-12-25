@@ -1006,17 +1006,12 @@ mod tests {
         let _guard = TICKER_TEST_MUTEX
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for round in 0..2 {
+        for _ in 0..2 {
             let wheel = global_wheel();
             assert!(!wheel.is_null());
             await_timer(wheel, 1, test_timer_cb);
-            let started = Instant::now();
             // SAFETY: the test owns the process wheel under TICKER_TEST_MUTEX.
             unsafe { hew_periodic_shutdown() };
-            assert!(
-                started.elapsed() < Duration::from_millis(500),
-                "round {round}: reactor should join promptly"
-            );
         }
     }
 

@@ -65,20 +65,71 @@ def hew_bytes_summary(valobj, _internal_dict):
         return "<unavailable Hew bytes>"
 
 
+def _vec_length(header):
+    """The length of a vector, whose null pointer is an empty one."""
+    return _unsigned_member(header, "len") if header.GetValueAsUnsigned() else 0
+
+
+def _vec_element(header, index):
+    data = header.GetChildMemberWithName("ptr")
+    element = data.GetType().GetPointeeType()
+    address = data.GetValueAsUnsigned() + index * element.GetByteSize()
+    return data.CreateValueFromAddress(f"[{index}]", address, element)
+
+
+def _inline(value):
+    """One value on one line, or `{...}` for one that needs several."""
+    return value.GetSummary() or value.GetValue() or "{...}"
+
+
+# LLDB does not expand a pointer's children by itself, so the summary shows
+# the first elements.
+VEC_SUMMARY_ELEMENTS = 16
+
+
 def hew_vec_summary(valobj, _internal_dict):
-    """Pretty-print hew_vec (opaque pointer -- show address)."""
-    ptr = valobj.GetValueAsUnsigned(0)
-    if ptr == 0:
-        return "Vec(null)"
-    return f"Vec@0x{ptr:x}"
+    """Show a vector's length and first elements."""
+    try:
+        header = valobj.GetNonSyntheticValue()
+        length = _vec_length(header)
+    except ValueError:
+        return "<unavailable Hew Vec>"
+    shown = [
+        _inline(_vec_element(header, index))
+        for index in range(min(length, VEC_SUMMARY_ELEMENTS))
+    ]
+    if length > len(shown):
+        shown.append("...")
+    return f"Vec({length}) {{{', '.join(shown)}}}"
 
 
-def hew_hashmap_summary(valobj, _internal_dict):
-    """Pretty-print hew_hashmap (opaque pointer)."""
-    ptr = valobj.GetValueAsUnsigned(0)
-    if ptr == 0:
-        return "HashMap(null)"
-    return f"HashMap@0x{ptr:x}"
+class HewVecChildren:
+    """Present a vector's elements in place of its header."""
+
+    def __init__(self, valobj, _internal_dict):
+        self.valobj = valobj
+        self.update()
+
+    def update(self):
+        try:
+            self.length = _vec_length(self.valobj)
+        except ValueError:
+            self.length = 0
+        return False
+
+    def has_children(self):
+        return self.length > 0
+
+    def num_children(self):
+        return self.length
+
+    def get_child_index(self, name):
+        return int(name.strip("[]"))
+
+    def get_child_at_index(self, index):
+        if not 0 <= index < self.length:
+            return None
+        return _vec_element(self.valobj, index)
 
 
 # ---------------------------------------------------------------------------
@@ -326,10 +377,9 @@ def __lldb_init_module(debugger, _internal_dict):
         'type summary add -v -F hew_lldb.hew_string_summary "hew_string *"'
     )
     debugger.HandleCommand('type summary add -F hew_lldb.hew_bytes_summary "bytes"')
-    debugger.HandleCommand('type summary add -F hew_lldb.hew_vec_summary -x "hew_vec"')
-    debugger.HandleCommand(
-        'type summary add -F hew_lldb.hew_hashmap_summary -x "hew_hashmap"'
-    )
+    vec = '-x "^Vec<.*>\\.Header \\*$"'
+    debugger.HandleCommand(f"type summary add -F hew_lldb.hew_vec_summary {vec}")
+    debugger.HandleCommand(f"type synthetic add -l hew_lldb.HewVecChildren {vec}")
 
     # Custom commands
     debugger.HandleCommand(

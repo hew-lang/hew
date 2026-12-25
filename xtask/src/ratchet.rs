@@ -1075,6 +1075,16 @@ fn parse_inventory(text: &str, source: &str) -> Result<std::collections::BTreeSe
     Ok(runnable)
 }
 
+/// The binary id and name of every test a `cargo nextest list` document
+/// selects.
+pub(crate) fn selected_tests(inventory: &str) -> Result<Vec<(String, String)>> {
+    let tests = parse_inventory(inventory, "selection")?;
+    Ok(tests
+        .into_iter()
+        .map(|Identity(binary, test)| (binary, test))
+        .collect())
+}
+
 fn write_report(path: &Path, evaluation: &Evaluation) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)

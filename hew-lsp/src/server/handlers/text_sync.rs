@@ -389,6 +389,39 @@ mod tests {
         assert!(server.open_documents.read().unwrap().is_empty());
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn formatting_reads_the_new_text_while_an_analysis_runs() {
+        use tower_lsp_server::LanguageServer as _;
+
+        let (service, _socket) = tower_lsp_server::LspService::new(HewLanguageServer::new);
+        let server = service.inner();
+        let path = std::env::temp_dir().join("hew-lsp-formatting/main.hew");
+        let uri = Url::from_checked_file_path(path).unwrap();
+
+        let _analysis = server.analysis_jobs.lock().await;
+        run_to_lock!(did_open(
+            server,
+            serde_json::from_value(json!({"textDocument": {
+                "uri": uri, "languageId": "hew", "version": 1, "text": "fn  first(){}\n",
+            }}))
+            .unwrap(),
+        ));
+        let formatting = server.formatting(
+            serde_json::from_value(json!({
+                "textDocument": {"uri": uri},
+                "options": {"tabSize": 4, "insertSpaces": true},
+            }))
+            .unwrap(),
+        );
+        let std::task::Poll::Ready(edits) = pin!(formatting)
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("formatting waited for the analysis");
+        };
+        assert_eq!(edits.unwrap().unwrap()[0].new_text, "fn first() {}\n");
+    }
+
     #[test]
     fn cost_inlay_hints_setting_uses_canonical_path() {
         assert_eq!(

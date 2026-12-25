@@ -39,7 +39,7 @@ use hew_runtime::hashmap::{validate_descriptor_ownership, validate_key_layout};
 use hew_runtime::hashset::{
     hew_hashset_clone_layout, hew_hashset_contains_layout, hew_hashset_free_layout,
     hew_hashset_insert_layout, hew_hashset_len_layout, hew_hashset_new_with_layout,
-    hew_hashset_remove_layout, validate_set_op, validate_set_op_elem,
+    hew_hashset_remove_layout, validate_set_op, validate_set_op_elem, HewLayoutHashSet,
 };
 
 // ---------------------------------------------------------------------------
@@ -295,12 +295,15 @@ fn layout_hashset_null_set_aborts() {
 #[should_panic]
 fn layout_hashset_null_elem_aborts() {
     // Build a real set so the null-set branch is NOT triggered; then supply a
-    // null elem to trip the null-elem gate. We deliberately do NOT free the
-    // set (the unwind aborts the test fn; the leak is harmless under
-    // should_panic semantics, consistent with the C-1b test pattern).
+    // null elem to trip the null-elem gate. The guard frees the set as the
+    // panic unwinds out of the test.
+    struct FreeOnUnwind(*mut HewLayoutHashSet);
+    impl Drop for FreeOnUnwind {
+        fn drop(&mut self) {
+            unsafe { hew_hashset_free_layout(self.0) };
+        }
+    }
     let kl = elem_layout_point();
-    let s = unsafe { hew_hashset_new_with_layout(&raw const kl) };
-    validate_set_op_elem(s.cast_const(), ptr::null());
-    // Unreachable; appease the type system.
-    unsafe { hew_hashset_free_layout(s) };
+    let set = FreeOnUnwind(unsafe { hew_hashset_new_with_layout(&raw const kl) });
+    validate_set_op_elem(set.0.cast_const(), ptr::null());
 }

@@ -1,0 +1,188 @@
+// `let ... else` reads an enum the way a `match` arm does. Its names read a
+// value the function does not own in place, for the rest of the block.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+type Entry {
+    slot: Option<Lock>;
+    count: i64;
+}
+
+enum Held {
+    Left(Lock);
+    Right(Lock);
+    Counted(i64);
+}
+
+fn repeated(consume first: Option<Lock>, consume second: Option<Lock>) -> i64 {
+    let run = move |extra: i64| {
+        var total = extra;
+        let .Some(a) = first else {
+            return -1;
+        };
+        total += a.n;
+        let .Some(b) = second else {
+            return total;
+        };
+        for i in 0..2 {
+            total += b.n + i;
+        }
+        total + a.n
+    };
+    run(0) + run(100)
+}
+
+fn unit_result(consume held: Option<Lock>) {
+    let show = move || {
+        let .Some(lock) = held else {
+            println("empty");
+            return;
+        };
+        println(f"holds {lock.n}");
+    };
+    show();
+    show();
+}
+
+fn either(consume held: Held) -> i64 {
+    let run = move || {
+        let .Left(lock) | .Right(lock) = held else {
+            return 0;
+        };
+        lock.n
+    };
+    run() + run()
+}
+
+fn in_loop(consume entry: Entry) -> i64 {
+    let run = move || {
+        var total = 0;
+        while total < 10 {
+            let .Some(lock) = entry.slot else {
+                break;
+            };
+            if lock.n == 0 {
+                return -1;
+            }
+            total += lock.n;
+        }
+        total + entry.count
+    };
+    run() + run()
+}
+
+// A defer can read the names on every way out of the block.
+fn deferred(consume held: Option<Lock>, consume other: Option<Lock>) -> i64 {
+    let run = move || {
+        let .Some(a) = held else {
+            return 0;
+        };
+        defer {
+            println(f"outer {a.n}");
+        }
+        var i = 0;
+        while i < 3 {
+            i += 1;
+            let .Some(b) = other else {
+                break;
+            };
+            let inner = Lock { n: 200 + i };
+            defer {
+                println(f"inner {a.n} {b.n} {inner.n}");
+            }
+            if i == 1 {
+                continue;
+            }
+            if a.n == 11 {
+                return b.n;
+            }
+            break;
+        }
+        a.n
+    };
+    run() + run()
+}
+
+// The names are still there for a defer when the block fails.
+fn failing(consume held: Option<Lock>, consume other: Option<Lock>) -> i64 {
+    let run = move |limit: i64| {
+        let .Some(a) = held else {
+            return 0;
+        };
+        defer {
+            println(f"after {a.n}");
+        }
+        match other {
+            .Some(b) => {
+                defer {
+                    println(f"arm {a.n} {b.n}");
+                }
+                assert(a.n + b.n < limit);
+                b.n
+            },
+            .None => 0,
+        }
+    };
+    let passed = run(100);
+    let failed = scope {
+        run(1)
+    } handle _ {
+        1000
+    };
+    passed + failed
+}
+
+fn borrowed(held: Option<Lock>) -> i64 {
+    let .Some(lock) = held else {
+        return 0;
+    };
+    lock.n
+}
+
+// A copied payload leaves the value whole and free to move.
+fn copied(consume held: Held) -> i64 {
+    let .Counted(n) = held else {
+        return either(held);
+    };
+    let moved = held;
+    match moved {
+        .Counted(again) => n + again,
+        _ => 0,
+    }
+}
+
+fn taken(consume held: Option<Lock>) -> Lock {
+    let .Some(lock) = held else {
+        return Lock { n: 0 };
+    };
+    lock
+}
+
+fn main() {
+    println(repeated(.Some(Lock { n: 1 }), .Some(Lock { n: 2 })));
+    println(repeated(.Some(Lock { n: 3 }), .None));
+    unit_result(.Some(Lock { n: 4 }));
+    unit_result(.None);
+    println(either(.Left(Lock { n: 5 })));
+    println(either(.Right(Lock { n: 6 })));
+    println(either(.Counted(1)));
+    println(in_loop(Entry { slot: .Some(Lock { n: 7 }), count: 100 }));
+    println(in_loop(Entry { slot: .None, count: 200 }));
+    println(deferred(.Some(Lock { n: 11 }), .Some(Lock { n: 12 })));
+    println(deferred(.Some(Lock { n: 13 }), .None));
+    println(failing(.Some(Lock { n: 14 }), .Some(Lock { n: 15 })));
+    let lent = Option.Some(Lock { n: 8 });
+    println(borrowed(lent) + borrowed(lent));
+    println(copied(.Counted(21)));
+    println(copied(.Left(Lock { n: 9 })));
+    println(taken(.Some(Lock { n: 10 })).n);
+}

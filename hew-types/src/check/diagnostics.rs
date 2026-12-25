@@ -632,7 +632,7 @@ impl Checker {
 
     /// Whether an error of `kind` offered `name` as the spelling the
     /// programmer meant.
-    fn suggested_by_error(&self, name: &str, kind: &TypeErrorKind) -> bool {
+    pub(super) fn suggested_by_error(&self, name: &str, kind: &TypeErrorKind) -> bool {
         self.errors.iter().any(|error| {
             error.kind == *kind
                 && error
@@ -652,6 +652,7 @@ impl Checker {
         // defect. Suppress the per-binding lints for eval fragments.
         self.record_scope_cleanup_effects();
         let scope_warnings = self.env.pop_scope_with_warnings();
+        self.report_refused_lent_uses();
         if self.repl_fragment || self.is_stdlib_source {
             return;
         }

@@ -377,6 +377,17 @@ define STAGE_STD
 	fi
 endef
 
+# Link the shared runtime for --link=dynamic, under its versioned name, and the
+# prompt's worker that loads it. The macOS compiler looks for both beside its
+# link in BUILD_DIR. Usage: $(call STAGE_SHARED_RUNTIME,<worker's directory>)
+define STAGE_SHARED_RUNTIME
+	@for runtime in "$(RELEASE_LIB_DIR)"/libhew.so.* "$(RELEASE_LIB_DIR)"/libhew.*.dylib; do \
+		[ -e "$$runtime" ] || continue; \
+		ln -sfn "$(LINK_UP2)$$runtime" "$(BUILD_DIR)/lib/$$(basename "$$runtime")"; \
+		ln -sfn "$(LINK_UP2)$(1)/hew-live-host" "$(BUILD_DIR)/bin/hew-live-host"; \
+	done
+endef
+
 # ── The combined runtime + stdlib archive ───────────────────────────────────
 #
 # `cargo build -p hew-cli` produces the compiler DRIVER only; linking a compiled
@@ -509,8 +520,7 @@ CROSS_NATIVE_LIB_TRIPLES = $(filter-out $(HOST_TRIPLE),$(LINUX_CROSS_AVAILABLE))
 NATIVE_LIB_TRIPLES = $(HOST_TRIPLE) $(CROSS_NATIVE_LIB_TRIPLES)
 
 # Local sanitizer targets for the Rust runtime. `make asan` also runs in
-# release and nightly CI. `make tsan` remains a local entry point; current
-# workflows provide no TSan job.
+# release and nightly CI; `make tsan` runs in nightly CI.
 #
 # Default to the host triple so `make asan` works on any sanitizer-capable
 # host (darwin-arm64, linux-x86_64, ...). CI selects its explicit runner target
@@ -539,12 +549,13 @@ build: all
 # both the driver and its linkable archive. Keep a separate debug launcher for
 # compiler debugging without changing the stable build/bin/hew selection.
 hew: require-host-cargo-target ## Build: build the release-lib compiler and native archive
-	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-lib -p hew-cli --profile release-lib $(CARGO_TARGET_FLAG)
+	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-lib -p hew-cli -p hew-live --profile release-lib $(CARGO_TARGET_FLAG)
 	$(STAGE_CHECK_DEST)
 	@mkdir -p "$(BUILD_DIR)/bin" "$(BUILD_DIR)/lib"
 	$(call STAGE_DROP_UNSUFFIXED,hew)
 	@ln -sfn "$(LINK_UP2)$(RELEASE_LIB_HEW)" "$(BUILD_DIR)/bin/hew$(EXE_SUFFIX)"
 	@ln -sfn "$(LINK_UP2)$(RELEASE_LIBHEW)" "$(BUILD_DIR)/lib/$(LIBHEW_NAME)"
+	$(call STAGE_SHARED_RUNTIME,$(RELEASE_LIB_DIR))
 	$(STAGE_STD)
 
 hew-debug: hew-native ## Build: build and stage the debug compiler
@@ -574,7 +585,7 @@ xtask-tool:
 # Build the native artifacts required for `hew build` from a source checkout:
 # the driver plus hew-lib's staticlib in the same Cargo profile.
 shared-host-debug:
-	cargo build -p hew-runtime -p hew-lib -p hew-cli $(CARGO_TARGET_FLAG) $(HOST_BUILD_ARGS)
+	cargo build -p hew-runtime -p hew-lib -p hew-cli -p hew-live $(CARGO_TARGET_FLAG) $(HOST_BUILD_ARGS)
 
 .PHONY: test-live-native
 test-live-native: hew-native ## Test: load native generations sharing one runtime
@@ -591,7 +602,7 @@ test-live-host: live-host ## Test: execute persistent submissions through the na
 	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-codegen-rs -p hew-compile --lib -E 'test(native_session_places_host) | test(live_frontend)'
 
 test-live-authoring: hew-native live-host ## Test: exercise persistent source authoring and recovery
-	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-cli --test live
+	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-cli --test eval_prompt
 
 test-live-places: hew-native live-host ## Test: preserve compiler-owned slots across native submissions
 	$(TEST_RUN_ENV) cargo nextest run --profile ci -p hew-codegen-rs -p hew-compile --lib -E 'test(native_session_places) | test(live_retained_type)'
@@ -1266,11 +1277,7 @@ assemble: require-host-cargo-target | hew assemble-host-debug libhew-cross-relea
 	@ln -sfn "$(LINK_UP2)$(DEBUG_HEW)"                    "$(BUILD_DIR)/bin/hew-debug$(EXE_SUFFIX)"
 	@# Combined Hew library (runtime + all stdlib packages)
 	@ln -sfn "$(LINK_UP2)$(RELEASE_LIBHEW)"     "$(BUILD_DIR)/lib/$(LIBHEW_NAME)"
-	@# Shared runtime for --link=dynamic, under its versioned name.
-	@for runtime in "$(RELEASE_LIB_DIR)"/libhew.so.* "$(RELEASE_LIB_DIR)"/libhew.*.dylib; do \
-		[ -e "$$runtime" ] || continue; \
-		ln -sfn "$(LINK_UP2)$$runtime" "$(BUILD_DIR)/lib/$$(basename "$$runtime")"; \
-	done
+	$(call STAGE_SHARED_RUNTIME,$(RELEASE_LIB_DIR))
 	@# WASM runtime, standard library and WASI libc (symlink if built)
 	@for lib in $(WASI_SDK_FILES); do \
 		if [ -f "$(WASM_DEBUG_DIR)/$$lib" ]; then \
@@ -1309,7 +1316,7 @@ assemble: require-host-cargo-target | hew assemble-host-debug libhew-cross-relea
 # work for the compiler only. The shipped archive has its own profile.
 RELEASE_COMPILER_FLAGS = $(if $(filter x86_64-unknown-freebsd,$(HOST_TRIPLE)),--config 'profile.release.lto="thin"' --jobs 2)
 release-compiler: require-host-cargo-target
-	cargo build -p hew-cli --release $(CARGO_TARGET_FLAG) $(RELEASE_COMPILER_FLAGS)
+	cargo build -p hew-cli -p hew-live --bins --release $(CARGO_TARGET_FLAG) $(RELEASE_COMPILER_FLAGS)
 
 release-host: release-compiler
 	$(RELEASE_LIB_BUILD) "$(RELEASE_LIBHEW)" -- cargo build -p hew-lib --profile release-lib $(CARGO_TARGET_FLAG)
@@ -1394,11 +1401,7 @@ assemble-release: require-host-cargo-target release-host libhew-cross-release-li
 	@# Combined Hew library (runtime + all stdlib packages), from the non-LTO
 	@# release-lib profile — never the fat-LTO target/release archive.
 	@ln -sfn "$(LINK_UP2)$(RELEASE_LIBHEW)"     "$(BUILD_DIR)/lib/$(LIBHEW_NAME)"
-	@# Shared runtime for --link=dynamic, under its versioned name.
-	@for runtime in "$(RELEASE_LIB_DIR)"/libhew.so.* "$(RELEASE_LIB_DIR)"/libhew.*.dylib; do \
-		[ -e "$$runtime" ] || continue; \
-		ln -sfn "$(LINK_UP2)$$runtime" "$(BUILD_DIR)/lib/$$(basename "$$runtime")"; \
-	done
+	$(call STAGE_SHARED_RUNTIME,$(RELEASE_DIR))
 	@for lib in $(WASI_SDK_FILES); do \
 		if [ -f "$(WASM_RELEASE_DIR)/$$lib" ]; then \
 			mkdir -p "$(BUILD_DIR)/lib/wasm32-wasip1"; \
@@ -1496,6 +1499,19 @@ test: test-artifacts ## Test: run the ratcheted Rust workspace test suite
 test-strict: test-artifacts ## Test: run the Rust workspace test suite with no known failures
 	@rm -f "$(NEXTEST_JUNIT)" "$(NEXTEST_RATCHET_JUNIT)" "$(NEXTEST_FULL_INVENTORY)" "$(NEXTEST_SELECTED_INVENTORY)"
 	$(TEST_RUN_ENV) cargo nextest run $(NEXTEST_WORKSPACE_ARGS)
+
+# Explore schedules instead of loading the host: each repeat runs the programs
+# a test compiles on the deterministic driver under another seed. A failure
+# names its seed, and SEED=0x.. replays it.
+# FILTER is a nextest filter expression over hew-cli's tests.
+FILTER ?=
+SCHEDULES ?=
+SEED ?=
+.PHONY: test-schedules
+test-schedules: hew-native $(XTASK_PREREQ) ## Test: repeat FILTER='test(name)' under SCHEDULES=50 seeds; SEED=0x.. replays one
+	@test -n '$(value FILTER)' || { echo "usage: make test-schedules FILTER='test(name)' [SCHEDULES=N] [SEED=S]" >&2; exit 2; }
+	$(TEST_RUN_ENV) $(XTASK) test-schedules $(if $(SCHEDULES),--count $(SCHEDULES)) \
+		$(if $(SEED),--seed $(SEED)) -- -p hew-cli -E '$(value FILTER)'
 
 # Actor-box balance counterfactual: the runtime's shutdown sweep must report a
 # deliberately skipped free. The leak oracles themselves run in the workspace
@@ -1600,9 +1616,11 @@ core-safety: core-safety-build $(XTASK_PREREQ) ## Test: run native ownership cas
 		--compile-timeout-seconds $(CORE_SAFETY_COMPILE_TIMEOUT) $(CORE_ACCEPTANCE_ARGS)
 
 # Race stress: run each matching case many times under ASan/LSan, with twice
-# as many jobs as cores so the runtime meets busy, varied schedules. A row that
-# fails on any run fails the case, and the report names the failing runs and
-# how many failed. STRESS_MATCH holds case-id substrings, space-separated.
+# as many jobs as cores so the runtime meets busy, varied schedules. It stays on
+# worker threads: no seed of the single-thread driver reaches a race inside one
+# turn. A row that fails on any run fails the case, and the report names the
+# failing runs and how many failed. STRESS_MATCH holds case-id substrings,
+# space-separated.
 STRESS_MATCH ?= supervisor actor link monitor
 STRESS_REPEAT ?= 50
 STRESS_JOBS ?= $(shell echo $$(( $$(nproc) * 2 )))
@@ -1805,12 +1823,16 @@ asan: ## Test: the nightly Rust runtime ASan command
 	LSAN_OPTIONS="$(ASAN_LSAN_OPTIONS)" \
 	cargo +nightly test --target $(SANITIZER_RUST_TARGET) -p hew-runtime $(ASAN_TEST_ARGS) -- $(ASAN_TEST_FILTER) --test-threads=1
 
-# Local runtime TSan requires nightly rust-src to instrument std and libtest.
-# No current CI workflow executes this target.
+# Runtime TSan requires nightly rust-src to instrument std and libtest. The
+# nightly sanitizer workflow runs it over the unit and integration tests with
+# every runtime feature.
 # Override TSAN_TEST_ARGS for optional features or integration tests, and
 # TSAN_TEST_FILTER for libtest name filters. The suppressions stay in force
-# when a caller overrides TSAN_OPTIONS; cargo runs the test binary from
-# hew-runtime/, so the relative path resolves there (see the ASan note above).
+# when a caller overrides TSAN_OPTIONS. Their path is absolute, so test
+# children started in another directory still find them, and quoted, which the
+# sanitizer option parser accepts for a path containing a space.
+# Loom models compile out of TSan builds (`hew_tsan`): Loom runs its threads
+# as stack-switching coroutines that TSan cannot follow.
 TSAN_TEST_ARGS ?= --lib
 TSAN_TEST_FILTER ?=
 tsan: ## Test: the nightly Rust runtime TSan command
@@ -1819,7 +1841,7 @@ tsan: ## Test: the nightly Rust runtime TSan command
 	else \
 		CARGO_TARGET_DIR="$(RUNTIME_TSAN_TARGET_DIR)" \
 		RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes -Cdebuginfo=1" \
-		TSAN_OPTIONS="suppressions=tsan.supp $${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
+		TSAN_OPTIONS="suppressions='$(CURDIR)/hew-runtime/tsan.supp' $${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
 		cargo +nightly test \
 			--target $(SANITIZER_RUST_TARGET) \
 			-Zbuild-std=std,test \
@@ -2154,6 +2176,12 @@ install: require-host-cargo-target ## Develop: install the release toolchain und
 	install -d "$(DESTDIR)$(PREFIX)/share/hew"
 	install -m 755 "$(RELEASE_HEW)"                    "$(DESTDIR)$(PREFIX)/bin/hew$(EXE_SUFFIX)"
 	install -m 644 "$(RELEASE_LIBHEW)"                 "$(DESTDIR)$(PREFIX)/lib/$(LIBHEW_NAME)"
+	@# The shared runtime for --link=dynamic, and the prompt's worker that loads it.
+	@set -e; for runtime in "$(RELEASE_LIB_DIR)"/libhew.so.* "$(RELEASE_LIB_DIR)"/libhew.*.dylib; do \
+		[ -e "$$runtime" ] || continue; \
+		install -m 755 "$$runtime" "$(DESTDIR)$(PREFIX)/lib/"; \
+		install -m 755 "$(RELEASE_DIR)/hew-live-host" "$(DESTDIR)$(PREFIX)/bin/"; \
+	done
 	install -d "$(DESTDIR)$(PREFIX)/lib/wasm32-wasip1"
 	@set -e; for file in $(WASI_SDK_FILES); do \
 		install -m 644 "$(WASM_RELEASE_DIR)/$$file" \

@@ -1,0 +1,47 @@
+// `for` drives an adaptor whose item is its inner iterator's item.
+
+type Wrap<I> {
+    inner: I;
+}
+
+impl<I: Iterator> Iterator for Wrap<I> {
+    type Item = I.Item;
+    fn next(var self) -> Option<I.Item> {
+        self.inner.next()
+    }
+}
+
+type Pairs<I> {
+    inner: I;
+}
+
+impl<I: Iterator> Iterator for Pairs<I> {
+    type Item = (I.Item, I.Item);
+    fn next(var self) -> Option<(I.Item, I.Item)> {
+        let first = self.inner.next()?;
+        let second = self.inner.next()?;
+        .Some((first, second))
+    }
+}
+
+fn shown<I: Iterator>(consume items: I) -> string where I.Item: Display {
+    var text = "";
+    for item in Wrap { inner: items } {
+        text = text + f"[{item}]";
+    }
+    text
+}
+
+fn main() {
+    let numbers = [4, 5];
+    for number in Wrap { inner: numbers.iter() } {
+        println(number);
+    }
+    for (first, second) in Pairs { inner: ["a", "b", "c", "d"].into_iter() } {
+        println(first + second);
+    }
+    for word in Wrap { inner: Wrap { inner: ["deep"].into_iter() } } {
+        println(word);
+    }
+    println(shown(["x", "y"].into_iter()));
+}

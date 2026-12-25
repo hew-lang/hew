@@ -1507,6 +1507,8 @@ pub fn lower_program(
                             .cloned(),
                         is_variadic: func.is_variadic,
                         span: func.span.clone(),
+                        param_sites: extern_param_sites(&func.params),
+                        return_site: func.return_type.as_ref().map(|ty| ty.1.clone()),
                     }));
                 }
             }
@@ -1530,6 +1532,7 @@ pub fn lower_program(
                 ctx.current_module_name = Some(source_module.clone());
                 let diag_start = ctx.diagnostics.len();
                 let item_start = items.len();
+                let lambda_actor_start = ctx.pending_lambda_actors.len();
                 let imported_private_closure = collect_imported_private_fn_closure(
                     &ctx,
                     module,
@@ -1701,6 +1704,8 @@ pub fn lower_program(
                                         .cloned(),
                                     is_variadic: func.is_variadic,
                                     span: func.span.clone(),
+                                    param_sites: extern_param_sites(&func.params),
+                                    return_site: func.return_type.as_ref().map(|ty| ty.1.clone()),
                                 }));
                             }
                         }
@@ -1807,6 +1812,11 @@ pub fn lower_program(
                     &source_module,
                     &mut diagnostic_source_modules,
                 );
+                diagnostic_source_modules.extend(
+                    ctx.pending_lambda_actors[lambda_actor_start..]
+                        .iter()
+                        .map(|actor| (actor.id, source_module.clone())),
+                );
             }
         }
         // Restore to 0 so any subsequent root-level expression lowering (e.g.
@@ -1904,6 +1914,8 @@ pub fn lower_program(
                         offload: None,
                         is_variadic: function.is_variadic,
                         span: function.span.clone(),
+                        param_sites: extern_param_sites(&function.params),
+                        return_site: function.return_type.as_ref().map(|ty| ty.1.clone()),
                     }));
                 }
             }
@@ -2012,6 +2024,8 @@ pub fn lower_program(
             offload: None,
             is_variadic: false,
             span: hew_parser::ast::Span::default(),
+            param_sites: Vec::new(),
+            return_site: None,
         }));
     }
     items.extend(prelude_declarations.into_iter().map(HirItem::TypeDecl));
@@ -2185,6 +2199,17 @@ fn extern_runtime_capability(
         return None;
     };
     hew_types::stdlib_authority().extern_runtime_capability(module_name, declaration)
+}
+
+fn extern_param_sites(params: &[hew_parser::ast::Param]) -> Vec<crate::node::HirExternParamSite> {
+    params
+        .iter()
+        .map(|param| crate::node::HirExternParamSite {
+            name: param.name.to_string(),
+            ty: hew_parser::fmt::format_type(&param.ty),
+            span: param.name_span.start..param.ty.1.end,
+        })
+        .collect()
 }
 
 fn record_source_modules_for_items(

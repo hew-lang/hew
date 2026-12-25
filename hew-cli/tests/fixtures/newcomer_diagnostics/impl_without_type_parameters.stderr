@@ -1,0 +1,8 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/impl_without_type_parameters.hew:9:6: error[E_ARGUMENT_COUNT]: type `Box` takes 1 type argument, found 0
+ 9 | impl Box {
+   |      ^^^^
+  = help: declare its type parameters on the `impl`, as in `impl<T> Box<T>`
+hew-cli/tests/fixtures/newcomer_diagnostics/impl_without_type_parameters.hew:15:16: error[E_ARGUMENT_COUNT]: type `Box` takes 1 type argument, found 0
+ 15 | impl Sized for Box {
+    |                ^^^^
+  = help: declare its type parameters on the `impl`, as in `impl<T> Sized for Box<T>`

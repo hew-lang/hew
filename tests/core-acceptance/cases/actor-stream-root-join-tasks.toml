@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-stream-root-join-tasks"
+intent = "With several tasks live, each plain ask from an ordinary function on a producer the root holds through a stream fails with WaitCycle, beside timed and selected siblings that end on their deadlines. A late reply to an abandoned select and a nested join do not hide the cycle."
+source = "cases/actor-stream-root-join-tasks.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "plain plain: 200\nplain timed: 101\nplain select: 101\ntimed plain: 101\nplain plain plain: 300\ntimed select plain timed select plain: 204\nstale select then plain: 201\nnested plus plain: 200\n"
+exit = 0
+reports = ""

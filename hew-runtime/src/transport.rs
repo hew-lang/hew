@@ -90,7 +90,11 @@ fn attempt_socket_timeout(sock: &Socket, read: bool) -> std::io::Result<()> {
 pub const HEW_CONN_INVALID: c_int = -1;
 
 /// Maximum number of connections stored per transport.
-pub(crate) const MAX_CONNS: usize = 64;
+///
+/// Twice the 64-node design bound: a peer that reconnects holds its old and
+/// new connections at once, and a connection takes a slot before it has
+/// authenticated.
+pub(crate) const MAX_CONNS: usize = 128;
 /// Maximum accepted framed payload size (16 MiB).
 ///
 /// Shared with the deterministic simulated transport.
@@ -504,13 +508,19 @@ fn connect_cancellable(
     dials: &DialCancel,
 ) -> std::io::Result<()> {
     socket.set_nonblocking(true)?;
-    match socket.connect(address) {
-        Ok(()) => {}
-        Err(error) if connect_in_progress(&error) => dials.wait_for(timeout, || {
+    let pending = match socket.connect(address) {
+        Ok(()) => false,
+        Err(error) if connect_in_progress(&error) => true,
+        Err(error) => return Err(error),
+    };
+    // The test hold applies however the connect began: a loopback connect
+    // can complete at once, and a held dial must still wait for stop.
+    #[cfg(test)]
+    let pending = pending || connect_stalled(address);
+    if pending {
+        dials.wait_for(timeout, || {
             #[cfg(test)]
-            if address.as_socket().is_some_and(|address| {
-                address.port() == STALLED_CONNECT_PORT.load(Ordering::Relaxed)
-            }) {
+            if connect_stalled(address) {
                 return None;
             }
             match socket.take_error() {
@@ -518,10 +528,16 @@ fn connect_cancellable(
                 Ok(None) => {}
             }
             socket.peer_addr().is_ok().then_some(Ok(()))
-        })?,
-        Err(error) => return Err(error),
+        })?;
     }
     socket.set_nonblocking(false)
+}
+
+#[cfg(test)]
+fn connect_stalled(address: &SockAddr) -> bool {
+    address
+        .as_socket()
+        .is_some_and(|address| address.port() == STALLED_CONNECT_PORT.load(Ordering::Relaxed))
 }
 
 /// A TCP connect to this port never completes, as one to an unanswering
@@ -775,28 +791,11 @@ fn framed_recv(sock: &Socket, buf: &mut [u8]) -> c_int {
 fn accept_with_optional_timeout(listen_sock: &Socket, timeout_ms: c_int) -> Option<(Socket, bool)> {
     if timeout_ms >= 0 {
         listen_sock.set_nonblocking(true).ok()?;
-        #[expect(clippy::cast_sign_loss, reason = "guarded by >= 0")]
-        let dur = std::time::Duration::from_millis(timeout_ms as u64);
-        let start = std::time::Instant::now();
-        loop {
-            match listen_sock.accept() {
-                Ok((conn, _)) => {
-                    let _ = listen_sock.set_nonblocking(false);
-                    return Some((conn, true));
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if start.elapsed() >= dur {
-                        let _ = listen_sock.set_nonblocking(false);
-                        return None;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                Err(_) => {
-                    let _ = listen_sock.set_nonblocking(false);
-                    return None;
-                }
-            }
-        }
+        let accepted = crate::reactor::socket_readable(listen_sock, timeout_ms)
+            .then(|| listen_sock.accept().ok())
+            .flatten();
+        let _ = listen_sock.set_nonblocking(false);
+        return accepted.map(|(conn, _)| (conn, true));
     }
     listen_sock.accept().ok().map(|(conn, _)| (conn, false))
 }

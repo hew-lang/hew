@@ -769,6 +769,11 @@ is_separately_gated_or_reject_fixture() {
         # provider module before compiling these package templates.
         return 0
         ;;
+    hew-cli/tests/fixtures/diagnostic_suggestions/call_once_payload_moved.hew)
+        # diagnostic_suggestion_truth_e2e.rs asserts the refusal this program
+        # gets, and builds and runs the program its suggestion leads to.
+        return 0
+        ;;
     hew-cli/tests/fixtures/newcomer_diagnostics/*)
         # newcomer_diagnostics_e2e.rs snapshots the diagnostics each of these
         # deliberately wrong programs reports.
@@ -850,8 +855,12 @@ default_corpus_jobs() {
 # Generate the same modules as the worker launcher and the live build,
 # once before the parallel checks. Only wire emit needs a physical copy of
 # the node source beside its WIT records. The sweep checks the tracked files.
+# A check installs what a package is missing into the package, so each source
+# inside one is checked in a copy of its own.
 prepare_corpus_sources() {
     local path generated="$HEW_CORPUS_RESULTS_DIR/generated"
+    run_xtask stage-packages "$HEW_CORPUS_RESULTS_DIR/packages" "$@" \
+        >"$HEW_CORPUS_RESULTS_DIR/packages.tsv"
     for path in "$@"; do
         case "$path" in
         examples/distributed/closed_worker/next.hew)
@@ -902,7 +911,18 @@ check_corpus_source() {
         fi
         ;;
     esac
-    "$HEW_BIN" check "${args[@]}" "$source"
+    local staged copy_root="" source_root="" output status=0
+    staged="$(awk -F'\t' -v name="$1" '$1 == name' "$HEW_CORPUS_RESULTS_DIR/packages.tsv")"
+    if [[ -n "$staged" ]]; then
+        IFS=$'\t' read -r _ source copy_root source_root <<<"$staged"
+    fi
+    output="$("$HEW_BIN" check "${args[@]}" "$source" 2>&1)" || status=$?
+    # Report the checkout's files, not their copies.
+    if [[ -n "$copy_root" ]]; then
+        output="${output//"$copy_root"/"$source_root"}"
+    fi
+    printf '%s\n' "$output"
+    return "$status"
 }
 
 run_hew_corpus() {

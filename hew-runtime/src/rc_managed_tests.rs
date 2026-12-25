@@ -23,7 +23,8 @@ unsafe extern "C" fn visit_node(
     // SAFETY: the fixture owns this exact initialized record through every walk.
     unsafe {
         let node = &*slot.cast::<Node>();
-        let status = visit_value(&RC, (&raw const node.next).cast(), visitor);
+        let next = (&raw const node.next).cast();
+        let status = crate::owned_value_budget::visit::hew_managed_visit_shared(next, visitor);
         if status != 0 {
             return status;
         }
@@ -34,7 +35,7 @@ unsafe extern "C-unwind" fn drop_node(slot: *mut c_void) {
     // SAFETY: the cursor transfers this record once, retaining it through nested release.
     unsafe {
         let node = &mut *slot.cast::<Node>();
-        hew_release_sync(hew_rc_release_begin(node.next, &raw const NODE));
+        hew_rc_drop_walk(node.next);
         crate::string::hew_string_drop_managed(node.text);
     }
 }
@@ -193,6 +194,43 @@ fn scalar_replacement_succeeds_without_a_cleanup_cursor() {
             hew_rc_drop_managed(value);
         });
         assert_eq!(owner.live_bytes(), 0);
+    }
+}
+
+#[test]
+fn an_ordinary_function_shares_its_callers_list_but_not_its_account() {
+    let owner = ValueOwner::new(Some(4096));
+    let (_, waker) = crate::wake::blocking::Readiness::new();
+    // SAFETY: the caller's state, the node and its descriptors outlive every use.
+    unsafe {
+        let caller = crate::coro_state::hew_coro_state_new(waker.descriptor(), ptr::null_mut());
+        let registry = Arc::new(RcAllocations::default());
+        (*caller).execution_mut().rc_owner = Some(Arc::clone(&registry));
+        (*caller).execution_mut().value_owner = Some(owner.clone());
+        let outer = crate::turn_poll::publish_invocation(caller);
+        let node = Node {
+            next: ptr::null_mut(),
+            text: ptr::null_mut(),
+        };
+        // A release may run for no account at all while its caller has one.
+        with_value_owner(&None, || {
+            let mut status = 0;
+            let value = hew_rc_new_managed(
+                ptr::from_ref(&node).cast(),
+                &raw const NODE,
+                c"Node".as_ptr(),
+                ptr::null(),
+                &raw const RC,
+                &raw mut status,
+            );
+            assert_eq!(status, 0);
+            assert!(!registry.is_empty());
+            assert_eq!(owner.live_bytes(), 0);
+            hew_rc_drop_managed(value);
+        });
+        assert!(registry.is_empty());
+        crate::turn_poll::publish_invocation(outer);
+        crate::coro_state::hew_coro_state_free(caller);
     }
 }
 
@@ -457,5 +495,93 @@ fn abandoned_transfer_holds_sweep_until_abort_then_refunds_cycle() {
         hew_release_sync(cursor);
         assert_eq!(source.live_bytes(), 0);
         crate::coro_state::hew_coro_state_free(state);
+    }
+}
+
+/// A chain of cells over `leaf`, retained by no account.
+unsafe fn chain(registry: &Arc<RcAllocations>, leaf: *mut u8, length: usize) -> *mut u8 {
+    (0..length).fold(leaf, |next, _| {
+        let node = Node {
+            next,
+            text: ptr::null_mut(),
+        };
+        // SAFETY: the new cell takes over the chain below it.
+        unsafe {
+            let value = hew_rc_new(
+                (&raw const node).cast(),
+                &raw const NODE,
+                c"Node".as_ptr(),
+                ptr::null(),
+            );
+            registry.register(header_from_data(value));
+            value
+        }
+    })
+}
+
+#[test]
+fn a_long_chain_transfers_and_releases_in_constant_stack() {
+    const LENGTH: usize = 200_000;
+    let destination = ValueOwner::new(Some(1 << 30));
+    let registry = Arc::new(RcAllocations::default());
+    // SAFETY: the test owns the chain until the destination's typed release.
+    unsafe {
+        let value = chain(&registry, ptr::null_mut(), LENGTH);
+        let mut transfer = ValueTransfer::begin(
+            None,
+            Some(destination.clone()),
+            &raw const RC,
+            (&raw const value).cast(),
+        );
+        assert!(transfer.poll_freeze().unwrap());
+        assert_eq!(registry.inner.lock().transfer_pins, LENGTH);
+        transfer.acquire().unwrap();
+        transfer.commit().unwrap();
+        assert_eq!(registry.inner.lock().transfer_pins, 0);
+        assert_eq!(destination.live_bytes(), 16 * LENGTH as u64);
+        let retained = with_value_owner(&Some(destination.clone()), || {
+            let retained = clone_rc(&destination, value);
+            hew_rc_drop_walk(value);
+            retained
+        });
+        assert_eq!(destination.live_bytes(), 16 * LENGTH as u64);
+        with_value_owner(&Some(destination.clone()), || hew_rc_drop_walk(retained));
+        assert_eq!(destination.live_bytes(), 0);
+        assert!(registry.is_empty());
+    }
+}
+
+#[test]
+fn an_undescribed_cell_strands_no_cell_above_it() {
+    let layout = HewValueLayout {
+        drop_fn: None,
+        managed: ptr::null(),
+        ..NODE
+    };
+    let leaf = Node {
+        next: ptr::null_mut(),
+        text: ptr::null_mut(),
+    };
+    let registry = Arc::new(RcAllocations::default());
+    // SAFETY: the test owns the chain and keeps every descriptor live.
+    unsafe {
+        let leaf = hew_rc_new(
+            (&raw const leaf).cast(),
+            &raw const layout,
+            c"Leaf".as_ptr(),
+            ptr::null(),
+        );
+        let value = chain(&registry, leaf, 3);
+        let mut transfer = ValueTransfer::begin(
+            None,
+            Some(ValueOwner::new(Some(4096))),
+            &raw const RC,
+            (&raw const value).cast(),
+        );
+        assert_eq!(transfer.poll_freeze(), Err(hew_cabi::managed::UNDESCRIBED));
+        drop(transfer);
+        assert_eq!(registry.inner.lock().transfer_pins, 0);
+        hew_rc_drop_walk(value);
+        assert!(registry.is_empty());
     }
 }

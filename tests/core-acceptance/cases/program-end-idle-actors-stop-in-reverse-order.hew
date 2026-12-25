@@ -1,8 +1,7 @@
 // With only idle actors left, one of them periodic, the program is done when
 // main returns: no tick runs, and the stop sequence asks the unsupervised
 // actors to stop in reverse spawn order, then awaits them together. The hooks
-// do not suspend, so each finishes before the next stop is requested and the
-// printed order is the request order.
+// run as separate turns, so the case names the FIFO schedule to see the request order.
 //
 // Negative controls: a build where periodic timers count as work never
 // finishes (program-end-idle-periodic-exits-at-once); the unordered wave stop

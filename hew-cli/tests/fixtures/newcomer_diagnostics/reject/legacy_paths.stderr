@@ -1,0 +1,21 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/legacy_paths.hew:1:11: error[E_PATH_LEGACY_SEPARATOR]: a path is written with `.`, not `::`
+ 1 | import std::math::*;
+   |           ^^
+  = help: write `std.math`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/legacy_paths.hew:1:17: error[E_IMPORT_GLOB_REMOVED]: an import names the items it brings in; there is no `*`
+ 1 | import std::math::*;
+   |                 ^^
+  = help: write `import std.math.{ Name };`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/legacy_paths.hew:4:19: error[E_PATH_LEGACY_SEPARATOR]: a path is written with `.`, not `::`
+ 4 |     let c = shapes::Colour::Red;
+   |                   ^^
+  = help: write `shapes.Colour.Red`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/legacy_paths.hew:5:16: error[E_LEGACY_TURBOFISH]: type arguments follow the name directly, without `::`
+ 5 |     let v = Vec::<i64>::new();
+   |                ^^
+  = help: write `Vec<...>`
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/legacy_paths.hew:5:23: error[E_PATH_LEGACY_SEPARATOR]: a path is written with `.`, not `::`
+ 5 |     let v = Vec::<i64>::new();
+   |                       ^^
+  = help: replace `::` with `.`
+help: run `hew fix hew-cli/tests/fixtures/newcomer_diagnostics/reject/legacy_paths.hew` to apply 4 fixes

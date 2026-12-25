@@ -26,6 +26,60 @@ pub(crate) fn prepare(root: &Path) -> Result<(), String> {
     prepare_tree(root, false, &mut BTreeSet::new())
 }
 
+/// [`prepare`] again for a program that keeps running. Also returns the
+/// packages that generate sources, for [`inputs`].
+#[cfg(unix)]
+pub(crate) fn refresh(root: &Path) -> (Result<(), String>, BTreeSet<PathBuf>) {
+    let mut packages = BTreeSet::new();
+    let prepared = prepare_tree(root, false, &mut packages);
+    packages.retain(|package| {
+        hew_pkg::manifest::parse_manifest(&package.join("hew.toml"))
+            .is_ok_and(|manifest| !manifest.generate.is_empty())
+    });
+    (prepared, packages)
+}
+
+/// The files the generators of a program may read.
+#[cfg(unix)]
+#[derive(Debug, Default)]
+pub(crate) struct GeneratorFiles {
+    /// The inputs that a manifest declares.
+    pub(crate) declared: BTreeSet<PathBuf>,
+    /// Everything else in the packages that hold the generators, which they
+    /// may read without saying so.
+    pub(crate) undeclared: BTreeSet<PathBuf>,
+}
+
+/// Every file the generators of `packages` may read now, as far as it can be
+/// found out.
+#[cfg(unix)]
+pub(crate) fn inputs(packages: &BTreeSet<PathBuf>) -> GeneratorFiles {
+    let mut files = GeneratorFiles::default();
+    for package in packages {
+        let Ok(manifest) = hew_pkg::manifest::parse_manifest(&package.join("hew.toml")) else {
+            continue;
+        };
+        let outputs: Vec<_> = manifest
+            .generate
+            .iter()
+            .map(|step| package.join(&step.outputs))
+            .collect();
+        for step in &manifest.generate {
+            files
+                .declared
+                .extend(generate::input_files(package, step).unwrap_or_default());
+            if let Ok((_, own)) = generate::generator_entry(package, &manifest, step) {
+                files
+                    .undeclared
+                    .extend(generate::package_files(&own, &outputs).unwrap_or_default());
+            }
+        }
+    }
+    let declared = &files.declared;
+    files.undeclared.retain(|file| !declared.contains(file));
+    files
+}
+
 pub(crate) fn check_package(root: &Path) -> Result<(), String> {
     prepare_tree(root, true, &mut BTreeSet::new())
 }

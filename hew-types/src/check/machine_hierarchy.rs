@@ -278,7 +278,7 @@ impl Hierarchy {
                     machine,
                     rule.source_state,
                     &rule.source_path,
-                    rule.span.clone(),
+                    rule.source_spans.last().unwrap_or(&rule.span).clone(),
                 )?)
             };
             if let (Some(scope), Some(source)) = (scope, source) {
@@ -310,7 +310,7 @@ impl Hierarchy {
                     machine,
                     rule.target_state,
                     &rule.target_path,
-                    rule.span.clone(),
+                    rule.target_spans.last().unwrap_or(&rule.span).clone(),
                 )?)
             };
             if rule.history
@@ -605,10 +605,14 @@ impl Hierarchy {
     }
 
     pub(super) fn resolve(&self, name: Ident, span: Span) -> Result<NodeId, TypeError> {
-        self.names
-            .get(&name)
-            .copied()
-            .ok_or_else(|| refusal(span, format!("machine transition references an undeclared state or input event: state `{name}`")))
+        self.names.get(&name).copied().ok_or_else(|| {
+            let mut error = refusal(span, format!("this machine has no state `{name}`"));
+            error.suggestions = crate::error::find_similar(
+                name.name.as_str(),
+                self.names.keys().map(|state| state.name.as_str()),
+            );
+            error
+        })
     }
 
     pub(super) fn resolve_path(

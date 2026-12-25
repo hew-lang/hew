@@ -1,0 +1,25 @@
+// HashSet.clone copies its elements, so an element that holds a closure with
+// no copy of its own refuses it, as it refuses HashMap.clone.
+type Rule {
+    apply: fn(i64) -> i64;
+    tag: i64;
+}
+
+impl Hash for Rule {
+    fn hash(self) -> i64 {
+        self.tag
+    }
+}
+
+impl Eq for Rule {
+    fn eq(self, other: Rule) -> bool {
+        self.tag == other.tag
+    }
+}
+
+fn main() {
+    var rules: HashSet<Rule> = HashSet.new();
+    rules.insert(Rule { apply: |x| x + 1, tag: 1 });
+    let copy = rules.clone();
+    println(copy.len());
+}

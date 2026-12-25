@@ -94,7 +94,7 @@ pub(super) fn expand_nested_predicate_bindings(
 /// Expand a match arm's payload bindings into the leaves actually visible in
 /// the arm body. A top-level field that one of `prelude`'s `Destructure`
 /// statements further projects (an aggregate subpattern like `Ok((n, s))`) is
-/// a synthetic `__payload_*` carrier the source never wrote; its own leaf
+/// a synthetic `__hew_payload_*` carrier the source never wrote; its own leaf
 /// binders (`n`, `s`) take its place, recursing for a subpattern nested
 /// inside another. `nested` contributes the binders of nested constructor
 /// subpatterns (`Ok(Some(n))`, `(.Some(n), m)`), which the arm's own binding
@@ -152,6 +152,15 @@ pub(super) enum PatternArmBody<'a> {
     /// body. `lower_let_else` destructures the packed value back into fresh
     /// bindings that escape into the enclosing scope.
     Bindings(Span),
+    /// The statements after a `let PAT = expr else { ... }` whose names read
+    /// the scrutinee in place, and the block's tail.
+    Rest {
+        stmts: &'a [Spanned<Stmt>],
+        tail: Option<&'a Spanned<Expr>>,
+        expected_ty: &'a ResolvedTy,
+        close: Option<Span>,
+        span: Span,
+    },
 }
 
 /// What a pattern condition does when an operand fails: run `if let`'s `else`
@@ -176,7 +185,7 @@ impl PatternArm<'_> {
         match &self.body {
             PatternArmBody::Expr(expr) => expr.1.end,
             PatternArmBody::Condition { body_span, .. } => body_span.end,
-            PatternArmBody::Bindings(span) => span.end,
+            PatternArmBody::Rest { span, .. } | PatternArmBody::Bindings(span) => span.end,
         }
     }
 }
@@ -523,7 +532,7 @@ impl LowerCtx<'_> {
                     pattern.1.clone(),
                     "for and select require checked irrefutable bindings",
                 ));
-                let name = format!("__unsupported_{}", stmts.len());
+                let name = format!("__hew_unsupported_{}", stmts.len());
                 self.push_pattern_binding_stmt(name, value_ty, value, stmts, span, false);
             }
         }
@@ -568,7 +577,7 @@ impl LowerCtx<'_> {
             | Pattern::NominalPath {
                 payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
                 ..
-            } => (format!("__destructure_{}", self.ids.binding().0), true),
+            } => (format!("__hew_destructure_{}", self.ids.binding().0), true),
             Pattern::Literal(_)
             | Pattern::Range { .. }
             | Pattern::Or(_)
@@ -583,7 +592,7 @@ impl LowerCtx<'_> {
                     pattern.1.clone(),
                     "for and select require checked irrefutable bindings",
                 ));
-                (format!("__unsupported_{}", self.ids.binding().0), false)
+                (format!("__hew_unsupported_{}", self.ids.binding().0), false)
             }
         };
         let binding = if matches!(pattern.0, Pattern::Identifier(_)) {
@@ -692,7 +701,7 @@ impl LowerCtx<'_> {
                 span.clone(),
                 "checker did not provide a canonical plan for this nested record pattern",
             ));
-            let name = format!("__unsupported_{}", stmts.len());
+            let name = format!("__hew_unsupported_{}", stmts.len());
             self.push_pattern_binding_stmt(name, value_ty.clone(), value, stmts, span, false);
             return;
         };
@@ -711,7 +720,7 @@ impl LowerCtx<'_> {
                         field.span.clone(),
                         "nested record pattern plan contains an unresolved field type",
                     ));
-                    let name = format!("__unsupported_{}", stmts.len());
+                    let name = format!("__hew_unsupported_{}", stmts.len());
                     self.push_pattern_binding_stmt(
                         name,
                         value_ty.clone(),
@@ -745,7 +754,7 @@ impl LowerCtx<'_> {
                             field.span.clone(),
                             "nested record pattern plan cannot be materialized",
                         ));
-                        let name = format!("__unsupported_{}", stmts.len());
+                        let name = format!("__hew_unsupported_{}", stmts.len());
                         self.push_pattern_binding_stmt(
                             name,
                             value_ty.clone(),
@@ -895,7 +904,7 @@ impl LowerCtx<'_> {
                 had_error = true;
                 continue;
             };
-            let temp_name = format!("__payload_{}_{}", field_idx, self.ids.binding().0);
+            let temp_name = format!("__hew_payload_{}_{}", field_idx, self.ids.binding().0);
             let bound = self.bind(temp_name.clone(), field_ty.clone(), false, sub_span.clone());
             let temp_id = bound.id;
             bindings.push(HirMatchArmBinding {
@@ -989,7 +998,7 @@ impl LowerCtx<'_> {
                 had_error = true;
                 continue;
             };
-            let temp_name = format!("__payload_{}_{}", field_idx, self.ids.binding().0);
+            let temp_name = format!("__hew_payload_{}_{}", field_idx, self.ids.binding().0);
             let bound = self.bind(temp_name.clone(), field_ty.clone(), false, sub_span.clone());
             let temp_id = bound.id;
             bindings.push(HirMatchArmBinding {
@@ -1027,6 +1036,9 @@ impl LowerCtx<'_> {
     ) -> (HirExprKind, ResolvedTy) {
         let pattern_arms = pattern_arms_from_match(arms);
         let scrutinee_hir = self.lower_expr(scrutinee, self.scrutinee_intent(&pattern_arms));
+        if scrutinee_hir.ty == ResolvedTy::Never && !arms.is_empty() {
+            return scrutinee_hir.into_parts();
+        }
         let Some((hir_arms, _)) =
             self.lower_pattern_arms(&scrutinee_hir, &pattern_arms, &ResolvedTy::Unit)
         else {
@@ -1626,6 +1638,24 @@ impl LowerCtx<'_> {
                 block_result_ty,
                 body_span,
             ),
+            PatternArmBody::Rest {
+                stmts,
+                tail,
+                expected_ty,
+                close,
+                span,
+            } => {
+                let mut block = self.lower_block_items(stmts, *tail, expected_ty, close.clone());
+                block.continues = true;
+                HirExpr {
+                    node: self.ids.node(),
+                    site: self.ids.site(),
+                    ty: block.ty.clone(),
+                    intent: IntentKind::Read,
+                    kind: HirExprKind::Block(block),
+                    span: span.clone(),
+                }
+            }
             PatternArmBody::Bindings(span) => {
                 self.pack_arm_bindings(bindings, nested, body_prelude, span.clone())
             }
@@ -1642,7 +1672,7 @@ impl LowerCtx<'_> {
     ///
     /// `bindings` is expanded through `body_prelude` first: a top-level
     /// payload field that an aggregate subpattern (`Ok((n, s))`) further
-    /// destructures is a synthetic `__payload_*` carrier, not a name the
+    /// destructures is a synthetic `__hew_payload_*` carrier, not a name the
     /// source wrote, so its own leaf binders (`n`, `s`) pack in its place.
     pub(super) fn pack_arm_bindings(
         &mut self,
@@ -1732,6 +1762,9 @@ impl LowerCtx<'_> {
                     })
                     .collect();
                 let scrutinee_hir = self.lower_expr(expr, self.scrutinee_intent(&arms));
+                if scrutinee_hir.ty == ResolvedTy::Never {
+                    return scrutinee_hir;
+                }
                 let Some((hir_arms, _)) = self.lower_pattern_arms(&scrutinee_hir, &arms, result_ty)
                 else {
                     let _ = self.lower_condition_fallthrough(fallthrough, span);
@@ -1760,18 +1793,17 @@ impl LowerCtx<'_> {
                 let then_expr =
                     self.lower_condition_chain(rest, body, body_span, fallthrough, result_ty, span);
                 let alternative = self.lower_condition_fallthrough(fallthrough, span);
-                HirExpr {
-                    node: self.ids.node(),
-                    site: self.ids.site(),
-                    ty: result_ty.clone(),
-                    intent: IntentKind::Read,
-                    kind: HirExprKind::If {
+                let branch = self.make_expr(
+                    HirExprKind::If {
                         condition: Box::new(condition),
                         then_expr: Box::new(then_expr),
                         else_expr: Some(Box::new(alternative)),
                     },
-                    span: span.clone(),
-                }
+                    result_ty.clone(),
+                    IntentKind::Read,
+                    span.clone(),
+                );
+                self.stop_at_divergence(branch)
             }
         }
     }

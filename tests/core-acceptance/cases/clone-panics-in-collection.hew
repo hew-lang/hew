@@ -1,0 +1,196 @@
+// A Clone that panics part way through a collection leaves the copies made so
+// far to close in the order of the collection.
+
+#[resource]
+type File {
+    id: i64;
+}
+
+impl File {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Hold {
+    id: i64;
+    file: Rc<File>;
+}
+
+fn hold(id: i64) -> Hold {
+    Hold { id: id, file: Rc.new(File { id: id }) }
+}
+
+impl Clone for Hold {
+    fn clone(self) -> Hold {
+        if self.id == 3 {
+            panic("third");
+        }
+        Hold { id: self.id, file: Rc.new(File { id: self.id + 100 }) }
+    }
+}
+
+type Pair {
+    first: Hold;
+    second: Hold;
+    third: Hold;
+}
+
+fn slice(all: Vec<Hold>) -> i64 {
+    all[0..3].len()
+}
+
+fn values(all: HashMap<i64, Hold>) -> i64 {
+    all.values().len()
+}
+
+fn append(consume into: Vec<Hold>) -> i64 {
+    var target = into;
+    target.append([hold(1), hold(2), hold(3)]);
+    target.len()
+}
+
+type Part {
+    id: i64;
+    file: Rc<Slow>;
+}
+
+// Its close loops, so it can yield where a loop's poll may.
+#[resource]
+type Slow {
+    id: i64;
+}
+
+impl Slow {
+    fn close(consume self) {
+        var turns = 0;
+        while turns < 3 {
+            turns += 1;
+        }
+        println(f"slow close {self.id}");
+        if self.id == 201 {
+            panic("close");
+        }
+    }
+}
+
+fn slow(id: i64) -> Part {
+    Part { id: id, file: Rc.new(Slow { id: id }) }
+}
+
+impl Clone for Part {
+    fn clone(self) -> Part {
+        if self.id == 3 {
+            panic("third");
+        }
+        Part { id: self.id, file: Rc.new(Slow { id: self.id + 100 }) }
+    }
+}
+
+fn slice_slow(all: Vec<Part>) -> i64 {
+    all[0..3].len()
+}
+
+fn slice_pairs(all: Vec<Pair>) -> i64 {
+    all[0..2].len()
+}
+
+fn text(failure: ScopeFailure) -> string {
+    match failure {
+        .Fault { message } => message,
+        _ => "another failure",
+    }
+}
+
+type Key {
+    part: Part;
+}
+
+impl Hash for Key {
+    fn hash(self) -> i64 {
+        self.part.id
+    }
+}
+
+impl Eq for Key {
+    fn eq(self, other: Key) -> bool {
+        self.part.id == other.part.id
+    }
+}
+
+// A loop over a map copies each key before its value.
+fn visit(all: HashMap<Key, Part>) -> i64 {
+    var seen = 0;
+    for (key, value) in all {
+        seen += key.part.id + value.id;
+    }
+    seen
+}
+
+// The copies a failed copy gives up close before the failure is handled.
+actor Copier {
+    receive fn visit() -> i64 {
+        var all: HashMap<Key, Part> = HashMap.new();
+        all.insert(Key { part: slow(1) }, slow(3));
+        let seen = scope {
+            visit(all) + all.len()
+        } handle failure {
+            println(text(failure));
+            -8
+        };
+        println("handled");
+        seen
+    }
+
+    receive fn copy() -> i64 {
+        let copied = scope {
+            slice_slow([slow(1), slow(2), slow(3)])
+        } handle failure {
+            println(text(failure));
+            -6
+        };
+        println("handled");
+        copied
+    }
+}
+
+fn main() {
+    let sliced = scope {
+        slice([hold(1), hold(2), hold(3)])
+    } handle failure { -1 };
+    println(sliced);
+    let pair = Pair { first: hold(1), second: hold(2), third: hold(3) };
+    let copied = scope {
+        let other = pair.clone();
+        other.first.id
+    } handle failure { -2 };
+    println(copied);
+    println(pair.first.id);
+    var one: HashMap<i64, Hold> = HashMap.new();
+    one.insert(3, hold(3));
+    let listed = scope {
+        values(one)
+    } handle failure { -3 };
+    println(listed);
+    let target = [hold(4)];
+    let appended = scope {
+        append(target)
+    } handle failure { -4 };
+    println(appended);
+    let first = Pair { first: hold(1), second: hold(2), third: hold(5) };
+    let second = Pair { first: hold(6), second: hold(7), third: hold(3) };
+    let nested = scope {
+        slice_pairs([first, second])
+    } handle failure { -5 };
+    println(nested);
+    let copier = spawn Copier;
+    println(copier.copy().expect("the copier answers"));
+    println(copier.visit().expect("the copier answers"));
+    let failing = scope {
+        slice_slow([slow(101), slow(2), slow(3)])
+    } handle failure {
+        println(text(failure));
+        -7
+    };
+    println(failing);
+}

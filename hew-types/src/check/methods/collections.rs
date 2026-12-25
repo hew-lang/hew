@@ -782,6 +782,18 @@ impl Checker {
     /// selecting a runtime clone or a source-level iterator constructor.
     pub(super) fn reject_vec_snapshot(&mut self, method: &str, elem_ty: &Ty, span: &Span) -> bool {
         if self.parameter_clone_kind(elem_ty) != Some(crate::type_facts::CloneKind::None) {
+            // A direct loop borrows the elements where they lie.
+            if method != "iter"
+                || self.direct_for_iterable.as_ref()
+                    != Some(&SpanKey::in_module(span, self.current_module_idx))
+            {
+                self.require_element_copy(
+                    &format!("Vec.{method}"),
+                    "vector's elements",
+                    elem_ty,
+                    span,
+                );
+            }
             return false;
         }
         let resolved = self.subst.resolve(elem_ty);
@@ -966,6 +978,14 @@ impl Checker {
                 {
                     return false;
                 }
+                if matches!(method, "keys" | "entries" | "clone") {
+                    self.require_element_copy(
+                        &format!("HashMap.{method}"),
+                        "map's keys",
+                        &cx.key,
+                        span,
+                    );
+                }
                 if matches!(
                     method,
                     "insert"
@@ -992,7 +1012,7 @@ impl Checker {
                 if !validated {
                     return false;
                 }
-                if method == "to_vec"
+                if matches!(method, "to_vec" | "clone")
                     && !self.validate_collection_value_clone_type(
                         &cx.elem,
                         BuiltinType::HashSet,
@@ -1446,7 +1466,7 @@ impl Checker {
         {
             self.check_arity(args, 0, "`Vec.clone`", span);
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::NotCloneable,
                 span,
                 format!(
                     "`Vec<{}>.clone()` is not supported: a pipe half is cloned one handle at a \
@@ -1759,8 +1779,8 @@ impl Checker {
 
     /// Spellings to offer for an unknown method; `builtin` names the methods
     /// the receiver has without a source declaration. Offers close misspellings of the
-    /// receiver's methods, or the Hew name of a method another language
-    /// spells differently (`len` for `length`).
+    /// receiver's methods, the Hew name of a method another language spells
+    /// differently (`len` for `length`), or how Hew does the same thing.
     pub(in crate::check) fn method_spelling_hints(
         &mut self,
         receiver: &Ty,
@@ -1771,19 +1791,20 @@ impl Checker {
         if !similar.is_empty() {
             return similar;
         }
-        let Some(alias) = super::named_method_resolution::foreign_method_alias(method) else {
-            return Vec::new();
-        };
-        let exists = builtin.contains(&alias)
-            || !matches!(
-                self.select_method(receiver, alias),
-                crate::check::dispatch_table::MethodSelection::Missing
-            );
-        if exists {
-            vec![alias.to_string()]
-        } else {
-            Vec::new()
+        for alias in super::named_method_resolution::foreign_method_aliases(method) {
+            let exists = builtin.contains(alias)
+                || !matches!(
+                    self.select_method(receiver, alias),
+                    crate::check::dispatch_table::MethodSelection::Missing
+                );
+            if exists {
+                return vec![(*alias).to_string()];
+            }
         }
+        crate::check::advice::foreign_method_advice(receiver, method)
+            .map(str::to_string)
+            .into_iter()
+            .collect()
     }
 }
 

@@ -1,0 +1,48 @@
+// A method on a literal is selected once the literal has a type, and that
+// method decides whether the call waits.
+trait Run {
+    fn run(self) -> i64;
+}
+
+impl Run for i64 {
+    fn run(self) -> i64 {
+        sleep(1ms);
+        self
+    }
+}
+
+impl Run for f64 {
+    fn run(self) -> i64 {
+        sleep(1ms);
+        1
+    }
+}
+
+#[nowait]
+fn integer() -> i64 {
+    21.run()
+}
+
+#[nowait]
+fn float() -> i64 {
+    2.5.run()
+}
+
+#[nowait]
+fn inferred() -> i64 {
+    let n = 4;
+    n.run()
+}
+
+#[nowait]
+fn qualified() -> i64 {
+    Run.run(3)
+}
+
+fn waits() -> i64 {
+    3.run()
+}
+
+fn main() {
+    println(integer() + float() + inferred() + qualified() + waits());
+}

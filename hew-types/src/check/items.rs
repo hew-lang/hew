@@ -6,13 +6,23 @@ use super::const_eval::ConstEvalError;
 use super::*;
 use crate::actor_protocol::{CoalesceEq, CoalesceKey};
 use crate::compile_time::ConstantValue;
+use crate::env::LentUseKind;
 use hew_parser::ast::{MailboxDecl, OverflowPolicy};
 
-pub(super) struct ActorStateHole {
-    pub(super) field: u32,
-    pub(super) place: String,
-    pub(super) moved_at: Span,
+/// Something an actor keeps for its next message: a field, or a capture.
+struct ActorStateSeat {
+    binding: crate::env::TypeBindingId,
+    name: Ident,
     declaration: Span,
+}
+
+/// Actor state a body has taken and not put back on the current path.
+struct ActorStateHole {
+    seat: ActorStateSeat,
+    path: crate::env::PlacePath,
+    moved_at: Span,
+    /// The payload an arm gave away, when that is what emptied the state.
+    taken: Option<crate::env::CaptureTakeSite>,
 }
 
 #[derive(Debug, Clone)]
@@ -567,7 +577,25 @@ impl Checker {
             }
             return identity;
         }
-        let (subkind, message) = if let Some(identity) = identity.filter(|_| definition.is_some()) {
+        self.report_supervisor_child(
+            supervisor,
+            child,
+            child_span,
+            identity.filter(|_| definition.is_some()),
+        );
+        None
+    }
+
+    /// Report a supervisor child whose type names no actor or supervisor;
+    /// `other` is the declaration it names instead, if any.
+    fn report_supervisor_child(
+        &mut self,
+        supervisor: &SupervisorDecl,
+        child: &hew_parser::ast::ChildSpec,
+        child_span: Span,
+        other: Option<String>,
+    ) {
+        let (subkind, message) = if let Some(identity) = other {
             (
                 SupervisorErrorKind::ChildNotSupervisable,
                 format!(
@@ -579,17 +607,26 @@ impl Checker {
             (
                 SupervisorErrorKind::UnknownChildActor,
                 format!(
-                    "E_SUPERVISOR_UNKNOWN_CHILD_ACTOR: supervisor `{}` child `{}` references unknown actor `{}`; import a public actor into this scope or qualify it through a module binding",
+                    "E_SUPERVISOR_UNKNOWN_CHILD_ACTOR: supervisor `{}` child `{}` names an unknown actor `{}`",
                     supervisor.name, child.name, child.actor_type,
                 ),
             )
         };
-        self.errors.push(TypeError::new(
+        let mut error = TypeError::new(
             TypeErrorKind::SupervisorError { subkind },
             child_span,
             message,
-        ));
-        None
+        );
+        if matches!(subkind, SupervisorErrorKind::UnknownChildActor) {
+            error.suggestions = self.similar_types(&child.actor_type.to_string());
+            if error.suggestions.is_empty() {
+                error.suggestions.push(
+                    "declare the actor in this module, or import it from the module that exports it"
+                        .to_string(),
+                );
+            }
+        }
+        self.errors.push(error);
     }
 
     /// Whole-program cycle check over the supervisor child graph keyed by
@@ -897,8 +934,15 @@ impl Checker {
                 return Ty::Error;
             };
             if type_args.len() != definition.type_params.len() {
-                self.report_error(TypeErrorKind::ArityMismatch, &child.span,
-                    format!("actor `{identity}` expects {} type argument(s) in its `children` declaration", definition.type_params.len()));
+                self.report_error(
+                    TypeErrorKind::ArityMismatch,
+                    &child.span,
+                    crate::error::type_argument_count_message(
+                        &format!("actor `{identity}`"),
+                        definition.type_params.len(),
+                        type_args.len(),
+                    ),
+                );
                 return Ty::Error;
             }
             let substitution = definition
@@ -2053,68 +2097,217 @@ impl Checker {
         self.report_actor_state_holes(None);
     }
 
-    /// The actor binding identity remains stable when a local shadows its name.
-    pub(super) fn actor_state_holes(&self) -> Vec<ActorStateHole> {
+    /// The state this body keeps for the actor's next message: the actor's
+    /// fields, or what a lambda actor's body captured.
+    fn actor_state_seats(&self) -> Vec<ActorStateSeat> {
         self.env
-            .visible_bindings()
-            .filter_map(|binding| {
-                let (owner, field) = self.actor_field_binding_ids.get(&binding.id)?;
-                if self.current_actor_type.as_ref()?.head()?.nominal() != Some(*owner) {
-                    return None;
-                }
-                let info = self.current_actor_fields.get(*field as usize)?;
-                let (place, moved_at) = if binding.is_moved {
-                    (info.name.clone(), binding.moved_at.clone()?)
+            .visible_names()
+            .filter_map(|(name, binding)| {
+                let declaration = if self.in_lambda_actor_body {
+                    if !self.is_capture_binding(binding.id) {
+                        return None;
+                    }
+                    binding
+                        .def_span
+                        .clone()
+                        .or_else(|| binding.shadow_span.clone())
+                        .or_else(|| binding.consumed_at.clone())?
                 } else {
-                    let moved = binding.moved_places.first()?;
-                    (
-                        format!("{}.{}", info.name, moved.path.join(".")),
-                        moved.moved_at.clone(),
-                    )
+                    // A field keeps its identity when a local shadows its name.
+                    let (owner, field) = self.actor_field_binding_ids.get(&binding.id)?;
+                    if self.current_actor_type.as_ref()?.head()?.nominal() != Some(*owner) {
+                        return None;
+                    }
+                    self.current_actor_fields
+                        .get(*field as usize)?
+                        .decl_span
+                        .clone()
                 };
+                Some(ActorStateSeat {
+                    binding: binding.id,
+                    name: *name,
+                    declaration,
+                })
+            })
+            .collect()
+    }
+
+    fn actor_state_holes(&self) -> Vec<ActorStateHole> {
+        self.actor_state_seats()
+            .into_iter()
+            .filter_map(|seat| {
+                let binding = self.env.binding_by_id(seat.binding)?;
+                // A capture that moved before this body began is not its take.
+                binding.consumed_at.as_ref()?;
+                let (path, moved_at) = binding.first_moved_place()?;
+                let taken = self.env.payload_taken_at(seat.binding, &moved_at).cloned();
                 Some(ActorStateHole {
-                    field: *field,
-                    place,
+                    seat,
+                    path,
                     moved_at,
-                    declaration: info.decl_span.clone(),
+                    taken,
                 })
             })
             .collect()
     }
 
     pub(super) fn reports_actor_state_at_exit(&self) -> bool {
-        self.current_actor_type.is_some()
-            && self.lambda_capture_depth.is_none()
-            && !self.in_generator
+        !self.in_generator
+            && (self.in_lambda_actor_body
+                || (self.current_actor_type.is_some() && self.lambda_capture_depth.is_none()))
     }
 
+    /// Report the state this body can leave empty, at `exit` or at its end.
     pub(super) fn report_actor_state_holes(&mut self, exit: Option<&Span>) {
         for hole in self.actor_state_holes() {
-            let place = hole.place;
-            let origin = self.current_diagnostic_source_module();
-            let message = format!(
-                "actor state `{place}` is consumed here and is not re-initialized on every exit"
-            );
-            // A hole already reported names the field's declaration first.
-            if self.errors.iter().any(|error| {
-                error.kind == TypeErrorKind::UseAfterConsume
-                    && error.span == hole.moved_at
-                    && error.source_module == origin
-                    && error
-                        .notes
-                        .first()
-                        .is_some_and(|(span, ..)| *span == hole.declaration)
-            }) {
-                continue;
+            let exit = exit.map(|exit| {
+                (
+                    exit.clone(),
+                    "this exit can leave the actor field empty".to_string(),
+                )
+            });
+            self.report_actor_state_hole(&hole, exit);
+        }
+        let Some(exit) = exit else {
+            return;
+        };
+        for seat in self.actor_state_seats() {
+            let lent = self
+                .env
+                .binding_by_id(seat.binding)
+                .map(|binding| self.env.places_lent_here(binding))
+                .unwrap_or_default();
+            for lent in lent {
+                let kind = LentUseKind::Exit {
+                    declaration: seat.declaration.clone(),
+                };
+                self.env.note_lent_use(seat.binding, lent, exit, kind);
             }
-            let mut error = TypeError::new(TypeErrorKind::UseAfterConsume, hole.moved_at, message);
-            error.source_module = origin;
-            error = error.with_note(hole.declaration, "actor state outlives the handler that consumed it")
-                .with_suggestion(format!("re-initialize `{place}` before leaving the body, or finish any fallible arguments before moving the field"));
-            if let Some(exit) = exit {
-                error = error.with_note(exit.clone(), "this exit can leave the actor field empty");
+        }
+    }
+
+    fn report_actor_state_hole(&mut self, hole: &ActorStateHole, exit: Option<(Span, String)>) {
+        let place = Self::render_place(hole.seat.name, &hole.path);
+        let origin = self.current_diagnostic_source_module();
+        // A hole already reported names the state's declaration first.
+        if self.errors.iter().any(|error| {
+            error.kind == TypeErrorKind::UseAfterConsume
+                && error.span == hole.moved_at
+                && error.source_module == origin
+                && error
+                    .notes
+                    .first()
+                    .is_some_and(|(span, ..)| *span == hole.seat.declaration)
+        }) {
+            return;
+        }
+        let through = hole
+            .taken
+            .as_ref()
+            .filter(|taken| taken.name != place)
+            .map_or_else(String::new, |taken| format!(" through `{}`", taken.name));
+        let mut error = TypeError::new(
+            TypeErrorKind::UseAfterConsume,
+            hole.moved_at.clone(),
+            format!(
+                "actor state `{place}` is consumed here{through} and is not re-initialized on \
+                 every exit"
+            ),
+        );
+        error.source_module = origin;
+        error = error.with_note(
+            hole.seat.declaration.clone(),
+            "actor state outlives the handler that consumed it",
+        );
+        let owner = self.env.binding_by_id(hole.seat.binding);
+        if owner.is_some_and(|binding| binding.is_mutable) {
+            error = error.with_suggestion(format!(
+                "re-initialize `{place}` before leaving the body, or finish any fallible \
+                 arguments before moving the field"
+            ));
+        }
+        let read = match &hole.taken {
+            Some(taken) => Some((taken.name.clone(), taken.ty.clone())),
+            None => owner
+                .and_then(|binding| {
+                    hole.path
+                        .iter()
+                        .try_fold(self.subst.resolve(&binding.ty), |ty, field| {
+                            self.independent_record_or_tuple_field(&ty, field)
+                                .map(|ty| self.subst.resolve(&ty))
+                        })
+                })
+                .map(|ty| (place, ty)),
+        };
+        if let Some((name, ty)) = read {
+            error = error.with_suggestion(self.read_in_place_help(&name, &ty));
+        }
+        if let Some((exit, note)) = exit {
+            error = error.with_note(exit, note);
+        }
+        self.errors.push(error);
+    }
+
+    /// Report the uses that found a place its arm took. The arm takes the
+    /// payload where it begins, so a use before the body gives it away meets
+    /// an empty place too.
+    pub(super) fn report_refused_lent_uses(&mut self) {
+        for (used, taken) in self.env.take_refused_uses() {
+            let path = &used.lent.path;
+            match used.kind {
+                LentUseKind::Read { path: read } => {
+                    let error = if path.is_empty() {
+                        self.use_after_move_error(
+                            used.name.name.as_str(),
+                            &used.ty,
+                            &used.span,
+                            Some(&taken.span),
+                        )
+                    } else {
+                        let conflict = crate::env::place_conflict(path, &read)
+                            .expect("a lent read collides with its place");
+                        self.place_use_after_move_error(
+                            used.name, &read, conflict, path, &used.span,
+                        )
+                    };
+                    let reported = self
+                        .errors
+                        .iter()
+                        .any(|other| other.kind == error.kind && other.span == error.span);
+                    if !reported {
+                        let place = Self::render_place(used.name, path);
+                        self.errors.push(error.with_note(
+                            taken.span,
+                            format!(
+                                "the arm takes `{}` out of `{place}` because it is consumed here",
+                                taken.name
+                            ),
+                        ));
+                    }
+                }
+                LentUseKind::Exit { declaration } => {
+                    let place = Self::render_place(used.name, path);
+                    let note = format!(
+                        "the arm takes `{}` out of `{place}` where it begins, so this exit can \
+                         leave `{place}` empty",
+                        taken.name
+                    );
+                    let hole = ActorStateHole {
+                        seat: ActorStateSeat {
+                            binding: used.owner,
+                            name: used.name,
+                            declaration,
+                        },
+                        path: path.clone(),
+                        moved_at: taken.span.clone(),
+                        taken: Some(taken),
+                    };
+                    self.report_actor_state_hole(&hole, Some((used.span, note)));
+                }
+                LentUseKind::ActorInput(method) => {
+                    self.report_actor_input_hole(method, used.owner, path, taken.span, &used.span);
+                }
             }
-            self.errors.push(error);
         }
     }
 
@@ -2952,9 +3145,9 @@ impl Checker {
             }
             _ => {
                 self.errors.push(TypeError::new(
-                    TypeErrorKind::InvalidOperation,
+                    TypeErrorKind::InvalidDuration,
                     attr.span.clone(),
-                    "#[every] argument must be a duration literal, e.g. #[every(100ms)]",
+                    "`#[every]` takes a duration, as in `#[every(100ms)]`",
                 ));
             }
         }
@@ -3056,6 +3249,22 @@ impl Checker {
         fields: &[FieldDecl],
         signature_only: bool,
     ) {
+        if rf.type_params.as_ref().is_some_and(|tp| !tp.is_empty()) {
+            self.report_error_with_suggestions(
+                TypeErrorKind::InvalidOperation,
+                &rf.span,
+                format!(
+                    "E_GENERIC_HANDLER: `receive fn {}` cannot have type parameters of its own; \
+                     a message has one fixed type",
+                    rf.name
+                ),
+                vec![format!(
+                    "put the parameter on the actor, as in `actor {}<T>`, or write the \
+                     message's type",
+                    crate::short_name(actor_name)
+                )],
+            );
+        }
         // Validate #[every(duration)] attribute if present.
         self.validate_every_attribute(rf);
         self.actor_handler_state_guards.insert(

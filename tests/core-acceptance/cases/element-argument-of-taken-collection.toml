@@ -1,0 +1,25 @@
+[[case]]
+id = "element-argument-of-taken-collection"
+intent = "A borrowed element cannot be read by the call that takes its collection, nor afterwards; the refusal names the element."
+source = "cases/element-argument-of-taken-collection.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_OWN_CONSUME_BORROWED"
+severity = "error"
+line = 38
+column = 18
+
+[[case.expected.diagnostics]]
+code = "E_OWN_CONSUME_BORROWED"
+severity = "error"
+line = 44
+column = 24
+
+[[case.expected.diagnostics]]
+code = "E_OWN_CONSUME_BORROWED"
+severity = "error"
+line = 51
+column = 17

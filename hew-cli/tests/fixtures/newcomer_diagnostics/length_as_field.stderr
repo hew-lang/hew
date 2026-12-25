@@ -1,0 +1,8 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/length_as_field.hew:3:13: error[E_UNDEFINED_FIELD]: no field `len` on type `Vec<i64>`
+ 3 |     println(v.len);
+   |             ^^^^^
+  = help: did you mean `len()`?
+hew-cli/tests/fixtures/newcomer_diagnostics/length_as_field.hew:4:13: error[E_UNDEFINED_FIELD]: no field `length` on type `string`
+ 4 |     println("a".length);
+   |             ^^^^^^^^^^
+  = help: did you mean `len()`?

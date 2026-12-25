@@ -123,6 +123,7 @@ impl LowerCtx<'_> {
             values: HashMap::new(),
         };
         let mut captures = Vec::new();
+        let mut late_receiver = None;
         let args = match &source.0 {
             Expr::Call { function, args, .. } => {
                 if matches!(
@@ -167,14 +168,18 @@ impl LowerCtx<'_> {
                     )
                 ) && self.expr_types.contains_key(&self.mk_key(&receiver.1))
                 {
-                    let value = self.lower_expr(receiver, IntentKind::Read);
-                    self.capture_fork_input(
-                        self.mk_key(&receiver.1),
-                        value,
-                        &mut inputs,
-                        statements,
-                        &mut captures,
-                    );
+                    if self.moves_after_arguments(&receiver.1) {
+                        late_receiver = Some(&**receiver);
+                    } else {
+                        let value = self.lower_expr(receiver, IntentKind::Read);
+                        self.capture_fork_input(
+                            self.mk_key(&receiver.1),
+                            value,
+                            &mut inputs,
+                            statements,
+                            &mut captures,
+                        );
+                    }
                 }
                 args
             }
@@ -186,9 +191,13 @@ impl LowerCtx<'_> {
             }
         };
         // Source order is preserved even when named arguments are later placed
-        // into the callee's parameter order.
-        for arg in args {
-            let arg = arg.expr();
+        // into the callee's parameter order, except that a move waits for the
+        // arguments that read the same place.
+        let (late, early): (Vec<_>, Vec<_>) = args
+            .iter()
+            .map(hew_parser::ast::CallArg::expr)
+            .partition(|arg| self.moves_after_arguments(&arg.1));
+        for arg in early.into_iter().chain(late).chain(late_receiver) {
             let value = self.lower_expr(arg, IntentKind::Read);
             self.capture_fork_input(
                 self.mk_key(&arg.1),
@@ -240,6 +249,7 @@ impl LowerCtx<'_> {
             tail: Some(Box::new(tail)),
             span,
             exit: None,
+            continues: false,
         }
     }
 

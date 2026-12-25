@@ -36,10 +36,8 @@ pub enum ReplCommand {
     Help,
     /// `:quit` or `:q` — exit the REPL.
     Quit,
-    /// `:session` or `:show` — summarize remembered state.
+    /// `:session` or `:show` — list remembered definitions and values.
     Session,
-    /// `:items` — list remembered top-level items.
-    Items,
     /// `:clear` — reset session state.
     Clear,
     /// `:type <expr>` — show the inferred type of an expression.
@@ -64,11 +62,23 @@ pub fn classify(input: &str) -> InputKind {
 
     if parses_as_item(trimmed) {
         InputKind::Item
-    } else if parses_as_statement(trimmed) {
+    } else if parses_as_statement(trimmed) || lacks_semicolon(trimmed) {
         InputKind::Statement
     } else {
         InputKind::Expression
     }
+}
+
+/// Whether `input` is a statement whose final `;` was left out, as in
+/// `let x = 5`.
+#[must_use]
+pub fn lacks_semicolon(input: &str) -> bool {
+    let input = input.trim();
+    !input.is_empty()
+        && !parses_as_statement(input)
+        && !parses_as_expression(input)
+        && !hew_compile::echo::is_block_body(input)
+        && parses_as_statement(&format!("{input};"))
 }
 
 /// Classify whether a buffered REPL input is complete enough to evaluate.
@@ -169,7 +179,6 @@ fn parse_command(cmd: &str) -> ReplCommand {
         "help" | "h" => ReplCommand::Help,
         "quit" | "q" | "exit" => ReplCommand::Quit,
         "session" | "show" => ReplCommand::Session,
-        "items" => ReplCommand::Items,
         "clear" | "reset" => ReplCommand::Clear,
         "type" | "t" => ReplCommand::Type(arg.unwrap_or_default()),
         "load" | "l" => ReplCommand::Load(arg.unwrap_or_default()),
@@ -196,23 +205,6 @@ fn parses_as_statement(input: &str) -> bool {
     function.body.trailing_expr.is_none() && !function.body.stmts.is_empty()
 }
 
-/// True if `input` parses as one or more statements followed by a trailing
-/// expression inside a block (for example, `let x = [1, 2]; x.len()`).
-#[must_use]
-pub fn parses_as_block_body(input: &str) -> bool {
-    let source = format!("fn main() {{\n{input}\n}}\n");
-    let parse_result = hew_parser::parse(&source);
-    if !parse_result.errors.is_empty() || parse_result.program.items.len() != 1 {
-        return false;
-    }
-
-    let Some((Item::Function(function), _)) = parse_result.program.items.first() else {
-        return false;
-    };
-
-    !function.body.stmts.is_empty() && function.body.trailing_expr.is_some()
-}
-
 fn parses_as_expression(input: &str) -> bool {
     let source = format!("fn main() {{\n    let __hew_eval_probe = {input};\n}}\n");
     let parse_result = hew_parser::parse(&source);
@@ -222,8 +214,9 @@ fn parses_as_expression(input: &str) -> bool {
 fn parses_in_any_context(input: &str) -> bool {
     parses_as_item(input)
         || parses_as_statement(input)
-        || parses_as_block_body(input)
+        || hew_compile::echo::is_block_body(input)
         || parses_as_expression(input)
+        || lacks_semicolon(input)
 }
 
 fn parses_with_continuation(input: &str) -> bool {
@@ -314,6 +307,8 @@ mod tests {
         assert_eq!(classify("let x = 42;"), InputKind::Statement);
         assert_eq!(classify("var y = 10;"), InputKind::Statement);
         assert_eq!(classify("value = value + 1;"), InputKind::Statement);
+        assert_eq!(classify("let x = 42"), InputKind::Statement);
+        assert_eq!(classify("value += 1"), InputKind::Statement);
     }
 
     #[test]
@@ -334,7 +329,6 @@ mod tests {
             InputKind::Command(ReplCommand::Session)
         );
         assert_eq!(classify(":show"), InputKind::Command(ReplCommand::Session));
-        assert_eq!(classify(":items"), InputKind::Command(ReplCommand::Items));
         // :bindings is not a command; it routes through Unknown.
         assert_eq!(
             classify(":bindings"),
@@ -378,9 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn block_body_probe_recognizes_stmts_plus_trailing_expr() {
-        assert!(parses_as_block_body("let x = [1, 2]; x.len()"));
-        assert!(parses_as_block_body("let x = 1;\nlet y = 2;\nx + y"));
+    fn statements_with_a_trailing_expression_are_an_expression() {
         assert_eq!(classify("let x = [1, 2]; x.len()"), InputKind::Expression);
         assert_eq!(
             input_completeness("let x = [1, 2]; x.len()"),
@@ -390,10 +382,6 @@ mod tests {
             input_completeness("let x = 1; x +"),
             InputCompleteness::Incomplete
         );
-        // Bare expressions, explicit block expressions, and pure statements are not block bodies.
-        assert!(!parses_as_block_body("1 + 2"));
-        assert!(!parses_as_block_body("{ let x = 1; x + 2 }"));
-        assert!(!parses_as_block_body("let x = 1;"));
     }
 
     #[test]

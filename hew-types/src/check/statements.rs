@@ -8,6 +8,27 @@ use crate::env::{DeferredAction, DeferredConflict, DeferredConflictKind, PlaceUs
 use crate::BuiltinType;
 use std::sync::Arc;
 
+/// Finds whether a body may name one actor field, itself, through a method of
+/// the same actor or through a closure made earlier.
+struct StateReach<'a> {
+    checker: &'a Checker,
+    field: &'a str,
+    reached: bool,
+}
+
+impl super::lints::NodeVisitor for StateReach<'_> {
+    fn visit_expr(&mut self, expr: &Expr, _: &Span) {
+        if let Expr::Ident(name) = expr {
+            self.reached |= name.name.as_str() == self.field
+                || name.name.as_str() == "self"
+                || self.checker.enclosing_actor_method(*name).is_some()
+                || self.checker.env.lookup_ref(*name).is_some_and(|binding| {
+                    self.checker.subst.resolve(&binding.ty).contains_callable()
+                });
+        }
+    }
+}
+
 impl Checker {
     fn reject_deferred_loop_exit(&mut self, label: Option<&str>, span: &Span) -> bool {
         let Some((depth, labels)) = self.deferred_body else {
@@ -99,6 +120,7 @@ impl Checker {
     /// Mark `root` moved. Whether a failure can find it empty is decided
     /// by SIR, which knows which steps can fail.
     pub(in crate::check) fn move_binding(&mut self, root: Ident, span: &Span) {
+        self.give_up_payload_named(root, span);
         self.env.mark_moved(root, span.clone());
     }
 
@@ -109,6 +131,7 @@ impl Checker {
         path: crate::env::PlacePath,
         span: &Span,
     ) {
+        self.give_up_payload_named(root, span);
         self.env.mark_place_moved(root, path, span.clone());
     }
 
@@ -288,25 +311,7 @@ impl Checker {
             .discarded_values
             .insert(SpanKey::in_module(span, self.current_module_idx));
         let ty = self.synthesize(expr, span);
-        // Every Result carries a failure that a bare expression statement
-        // would silently discard. An explicit binding records that choice.
-        let resolved = self.subst.resolve(&ty);
-        if let Some((_, error)) = resolved.as_result() {
-            self.report_error_with_suggestions(
-                TypeErrorKind::ResultDropped,
-                span,
-                format!(
-                    "{}: discarded `Result` with error type `{}`",
-                    TypeErrorKind::ResultDropped.as_kind_str(),
-                    error.user_facing()
-                ),
-                vec![
-                    "handle it with `?`, `match` or `handle`, or discard it deliberately with \
-                     `let _ = <expr>;`"
-                        .to_string(),
-                ],
-            );
-        }
+        self.refuse_dropped_result(&ty, span);
         if stmt_span.end <= span.end {
             self.refuse_discarded_block_value(expr, &ty, span);
         }
@@ -316,6 +321,137 @@ impl Checker {
             self.record_expression_cleanup_effect(expr, span, &ty);
         }
         ty
+    }
+
+    /// Every `Result` carries a failure that a statement would silently
+    /// discard. An explicit binding records that choice.
+    fn refuse_dropped_result(&mut self, ty: &Ty, span: &Span) {
+        let resolved = self.subst.resolve(ty);
+        let task = match &resolved {
+            Ty::Task(result) => Some(&**result),
+            _ => None,
+        };
+        let Some((_, error)) = task.unwrap_or(&resolved).as_result() else {
+            return;
+        };
+        // The runtime reports an actor that crashes, so a forked call may run
+        // on its own when its handler declares no failure.
+        let declares_no_failure = matches!(
+            error,
+            Ty::Named { head, args }
+                if *head == crate::KnownDecl::ActorError.head()
+                    && matches!(args.first(), Some(Ty::Named { head, .. })
+                        if *head == crate::KnownDecl::Never.head())
+        );
+        if task.is_some() && declares_no_failure {
+            return;
+        }
+        let code = TypeErrorKind::ResultDropped.as_kind_str();
+        let error = error.user_facing();
+        let (message, help) = if task.is_some() {
+            (
+                format!("{code}: nothing reads this task's `Result` with error type `{error}`"),
+                "keep the task and `await` it, or discard its failure deliberately with \
+                 `let _ = <task>;`",
+            )
+        } else {
+            (
+                format!("{code}: discarded `Result` with error type `{error}`"),
+                if self.deferred_body.is_some() {
+                    "handle it inside the action with `match` or `handle`, or discard it \
+                     deliberately with `defer { let _ = <expr>; }`"
+                } else {
+                    "handle it with `?`, `match` or `handle`, or discard it deliberately with \
+                     `let _ = <expr>;`"
+                },
+            )
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::ResultDropped,
+            span,
+            message,
+            vec![help.to_string()],
+        );
+    }
+
+    /// Refuse the `Result`s that end the branches of a statement whose value
+    /// nothing uses, such as `if ready { save() }`. The branches are checked
+    /// already; a statement inside one was refused when it was checked.
+    fn refuse_results_dropped_by_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.refuse_results_dropped_by_block(then_block);
+                if let Some(hew_parser::ast::ElseBlock { block, if_stmt, .. }) = else_block {
+                    if let Some(block) = block {
+                        self.refuse_results_dropped_by_block(block);
+                    }
+                    if let Some(if_stmt) = if_stmt {
+                        self.refuse_results_dropped_by_stmt(&if_stmt.0);
+                    }
+                }
+            }
+            Stmt::IfLet {
+                body, else_body, ..
+            } => {
+                self.refuse_results_dropped_by_block(body);
+                if let Some(else_body) = else_body {
+                    self.refuse_results_dropped_by_expr(else_body);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    self.refuse_results_dropped_by_expr(&arm.body);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn refuse_results_dropped_by_block(&mut self, block: &Block) {
+        if let Some(tail) = &block.trailing_expr {
+            self.refuse_results_dropped_by_expr(tail);
+        } else if let Some((stmt, _)) = block.stmts.last() {
+            self.refuse_results_dropped_by_stmt(stmt);
+        }
+    }
+
+    fn refuse_results_dropped_by_expr(&mut self, (expr, span): &Spanned<Expr>) {
+        match expr {
+            Expr::Block(block) => self.refuse_results_dropped_by_block(block),
+            Expr::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.refuse_results_dropped_by_expr(then_block);
+                if let Some(else_block) = else_block {
+                    self.refuse_results_dropped_by_expr(else_block);
+                }
+            }
+            Expr::IfLet {
+                body, else_body, ..
+            } => {
+                self.refuse_results_dropped_by_block(body);
+                if let Some(else_body) = else_body {
+                    self.refuse_results_dropped_by_expr(else_body);
+                }
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms {
+                    self.refuse_results_dropped_by_expr(&arm.body);
+                }
+            }
+            _ => {
+                let key = SpanKey::in_module(span, self.current_module_idx);
+                if let Some(ty) = self.expr_types.get(&key).cloned() {
+                    self.refuse_dropped_result(&ty, span);
+                }
+            }
+        }
     }
 
     /// A block-like form at statement start ends the statement at its `}`
@@ -370,87 +506,85 @@ impl Checker {
     ) -> Option<super::types::CheckedForMethod> {
         let receiver = self.method_receiver_type(&self.normalize_for_use(receiver), method, span);
         let mut impl_args = Vec::new();
-        let (signature, target, parameter, trait_args) =
-            if let Some(parameter) = self.register_projection_bound_subject(&receiver) {
-                let (bounds, hits) = self.bound_receiver_method_candidates(
-                    parameter,
-                    &receiver,
-                    method,
-                    Some(required_trait),
-                );
-                let [(declaring, signature)] = hits.as_slice() else {
-                    return None;
-                };
-                let selected: Vec<_> = bounds
-                    .into_iter()
-                    .filter(|bound| bound.trait_id == *declaring)
-                    .collect();
-                let [bound] = selected.as_slice() else {
-                    return None;
-                };
-                let (signature, _, _) = self.instantiate_bound_method_signature(
-                    receiver.clone(),
-                    *declaring,
-                    signature.clone(),
-                    &selected,
-                );
-                let (declaring_trait, method) = self.trait_method_ids_of(*declaring, method)?;
-                (
-                    signature,
-                    CallTarget::StaticTraitMethod {
-                        declaring_trait,
-                        method,
-                    },
-                    Some(parameter),
-                    bound.args.clone(),
-                )
-            } else if let Ty::TraitObject { traits } = &receiver {
-                let slot = self.dyn_layout_slot_of(traits, required_trait, method, span)?;
-                let bound = &traits[slot.bound];
-                let mut signature = self.lookup_trait_method(slot.trait_id, method)?;
-                self.apply_trait_object_bound_substitutions(&mut signature, bound);
-                (
-                    signature,
-                    CallTarget::DynamicVtable {
-                        declaring_trait: slot.declaring_trait,
-                        method: slot.method,
-                        slot: slot.slot,
-                    },
-                    None,
-                    bound.args.clone(),
-                )
-            } else {
-                let (declaration, signature, arguments) =
-                    if Self::canonical_primitive_or_builtin_key(&receiver).is_some() {
-                        let (declaring, signature, arguments) = self
-                            .select_primitive_trait_method(&receiver, method, Some(required_trait))
-                            .ok()??;
-                        if declaring != required_trait {
-                            return None;
-                        }
-                        let declaration = signature.impl_method.as_ref()?.declaration;
-                        (declaration, signature, arguments)
-                    } else {
-                        let super::dispatch_table::MethodSelection::Unique(
-                            _,
-                            declaration,
-                            Some(arguments),
-                        ) = self.select_trait_method_by_name(&receiver, required_trait, method)
-                        else {
-                            return None;
-                        };
-                        let signature =
-                            self.selected_dot_method_sig(&receiver, declaration, Some(&arguments))?;
-                        (declaration, signature, arguments)
-                    };
-                impl_args = arguments;
-                (
-                    signature,
-                    CallTarget::ImplMethod(declaration),
-                    None,
-                    Vec::new(),
-                )
+        let (signature, target, parameter, trait_args) = if let Some(parameter) =
+            self.register_projection_bound_subject(&receiver)
+        {
+            let (bounds, hits) = self.bound_receiver_method_candidates(
+                parameter,
+                &receiver,
+                method,
+                Some(required_trait),
+            );
+            let [(declaring, signature)] = hits.as_slice() else {
+                return None;
             };
+            let selected: Vec<_> = bounds
+                .into_iter()
+                .filter(|bound| bound.trait_id == *declaring)
+                .collect();
+            let [bound] = selected.as_slice() else {
+                return None;
+            };
+            let (signature, _, _) = self.instantiate_bound_method_signature(
+                receiver.clone(),
+                *declaring,
+                signature.clone(),
+                &selected,
+            );
+            let ids = self.record_bound_call(&receiver, *declaring, method, bound, &[], span)?;
+            (
+                signature,
+                CallTarget::static_trait(ids.0, ids.1),
+                Some(parameter),
+                bound.args.clone(),
+            )
+        } else if let Ty::TraitObject { traits } = &receiver {
+            let slot = self.dyn_layout_slot_of(traits, required_trait, method, span)?;
+            let bound = &traits[slot.bound];
+            let mut signature = self.lookup_trait_method(slot.trait_id, method)?;
+            self.apply_trait_object_bound_substitutions(&mut signature, bound);
+            (
+                signature,
+                CallTarget::DynamicVtable {
+                    declaring_trait: slot.declaring_trait,
+                    method: slot.method,
+                    slot: slot.slot,
+                },
+                None,
+                bound.args.clone(),
+            )
+        } else {
+            let (declaration, signature, arguments) =
+                if Self::canonical_primitive_or_builtin_key(&receiver).is_some() {
+                    let (declaring, signature, arguments) = self
+                        .select_primitive_trait_method(&receiver, method, Some(required_trait))
+                        .ok()??;
+                    if declaring != required_trait {
+                        return None;
+                    }
+                    let declaration = signature.impl_method.as_ref()?.declaration;
+                    (declaration, signature, arguments)
+                } else {
+                    let super::dispatch_table::MethodSelection::Unique(
+                        _,
+                        declaration,
+                        Some(arguments),
+                    ) = self.select_trait_method_by_name(&receiver, required_trait, method)
+                    else {
+                        return None;
+                    };
+                    let signature =
+                        self.selected_dot_method_sig(&receiver, declaration, Some(&arguments))?;
+                    (declaration, signature, arguments)
+                };
+            impl_args = arguments;
+            (
+                signature,
+                CallTarget::ImplMethod(declaration),
+                None,
+                Vec::new(),
+            )
+        };
         if !signature.params.is_empty() || !signature.type_params.is_empty() {
             return None;
         }
@@ -569,7 +703,41 @@ impl Checker {
                 == Some(super::types::VecIterationMode::Borrow)
     }
 
-    fn check_for_iterable(&mut self, iterable: &Spanned<Expr>, span: &Span) -> Option<Ty> {
+    /// Whether the vector a loop walks stays with an owner the loop cannot
+    /// release, so a cursor would share every element instead of moving it out.
+    /// Stepping by index costs the same there, and lets an element that is only
+    /// read stay in the vector.
+    ///
+    /// A whole parameter is left to the cursor: its caller may hand over the
+    /// last use. So is actor state that the body may replace, because the
+    /// cursor then holds the only reference.
+    fn vector_outlives_loop(&self, iterable: &Expr, body: &Block) -> bool {
+        let Some((root, path)) = self.expr_place(iterable) else {
+            return false;
+        };
+        let Some(binding) = self.env.lookup_ref(root) else {
+            return false;
+        };
+        if self.actor_field_binding_ids.contains_key(&binding.id) {
+            let mut state = StateReach {
+                checker: self,
+                field: root.name.as_str(),
+                reached: false,
+            };
+            super::lints::walk_block(body, &mut state);
+            return !state.reached;
+        }
+        !binding.is_mutable
+            && !self.owns_scrutinee_place(root, &path)
+            && (!binding.is_param() || !path.is_empty())
+    }
+
+    fn check_for_iterable(
+        &mut self,
+        iterable: &Spanned<Expr>,
+        body: &Block,
+        span: &Span,
+    ) -> Option<Ty> {
         use crate::runtime_call::{ArrayValueOp, RuntimeCallFamily, VecValueOp};
         use crate::CheckedForLoopKind as Kind;
 
@@ -626,16 +794,31 @@ impl Checker {
                     )
                 }
                 Ty::Named {
+                    head: crate::TypeHead::Builtin(BuiltinType::Vec),
+                    args,
+                } if args.len() == 1 && self.vector_outlives_loop(&iterable.0, body) => {
+                    Kind::sequence(
+                        args[0].clone(),
+                        RuntimeCallFamily::Vector(VecValueOp::Len),
+                        false,
+                    )
+                }
+                Ty::Named {
                     head: crate::TypeHead::Builtin(BuiltinType::VecIter),
                     args,
-                } if args.len() == 1 && self.borrows_vector_cursor(iterable, &args[0]) => (
-                    args[0].clone(),
-                    Kind::Sequence {
-                        length: RuntimeCallFamily::Vector(VecValueOp::Len),
-                        borrowed: true,
-                        iter_receiver: true,
-                    },
-                ),
+                } if args.len() == 1 && self.borrows_vector_cursor(iterable, &args[0]) => {
+                    // The loop runs over the vector itself, so the program
+                    // never instantiates the snapshot `iter` takes.
+                    self.forget_generic_instantiation(&iterable.1);
+                    (
+                        args[0].clone(),
+                        Kind::Sequence {
+                            length: RuntimeCallFamily::Vector(VecValueOp::Len),
+                            borrowed: true,
+                            iter_receiver: true,
+                        },
+                    )
+                }
                 Ty::Error => return Some(Ty::Error),
                 Ty::Never => (Ty::Never, Kind::Diverges),
                 _ => return self.check_iterator_loop(iterable, &receiver, span),
@@ -1025,6 +1208,7 @@ impl Checker {
             match stmt {
                 Stmt::If { .. } | Stmt::IfLet { .. } | Stmt::Match { .. } => {
                     terminated = matches!(self.check_stmt_as_expr(stmt, span, None), Ty::Never);
+                    self.refuse_results_dropped_by_stmt(stmt);
                 }
                 Stmt::Return(_) | Stmt::Break { .. } | Stmt::Continue { .. } => {
                     self.check_stmt(stmt, span);
@@ -1120,7 +1304,7 @@ impl Checker {
                     &if_stmt.1,
                 )
             } else {
-                self.check_stmt(&if_stmt.0, &if_stmt.1);
+                self.check_stmt_inner(&if_stmt.0, &if_stmt.1);
                 false
             }
         } else if let Some(block) = &eb.block {
@@ -1369,6 +1553,13 @@ impl Checker {
 
     pub(super) fn check_stmt(&mut self, stmt: &Stmt, span: &Span) {
         self.check_stmt_inner(stmt, span);
+        match stmt {
+            Stmt::Loop { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::WhileLet { body, .. } => self.refuse_results_dropped_by_block(body),
+            _ => self.refuse_results_dropped_by_stmt(stmt),
+        }
     }
 
     #[expect(
@@ -1459,6 +1650,9 @@ impl Checker {
                             expected
                         };
                         let actual = self.check_against(val, vs, &expected);
+                        if expected == Ty::Error {
+                            self.settle_unknown_parts(&actual);
+                        }
                         self.annotated_binding_ty(&expected, actual)
                     } else {
                         let inferred = self.synthesize(val, vs);
@@ -1572,8 +1766,13 @@ impl Checker {
                         self.record_value_transfer(value, span);
                     }
                 }
+                // `_` binds nothing: a place keeps its value, and a temporary
+                // is cleaned up at the end of the statement.
                 if matches!(pattern.0, Pattern::Wildcard) && !borrowed_value {
-                    if let Some((value, span)) = value {
+                    if let Some((value, span)) = value
+                        .as_ref()
+                        .filter(|(value, _)| self.expr_place(value).is_none())
+                    {
                         self.record_value_transfer(value, span);
                         self.record_expression_cleanup_effect(value, span, &val_ty);
                     }
@@ -1633,12 +1832,13 @@ impl Checker {
                     // skip the gate when the value type is unresolved — the root
                     // error has already fired and cascades would obscure it.
                     let resolved_val_ty = self.subst.resolve(&val_ty);
-                    // A wildcard took the whole initializer above.
-                    if let Some(value) = value
-                        .as_ref()
-                        .filter(|_| !matches!(pattern.0, Pattern::Wildcard))
-                    {
-                        self.record_scrutinee_take(value, &resolved_val_ty, borrowed_value);
+                    if let Some(value) = value.as_ref() {
+                        self.record_scrutinee_take(
+                            value,
+                            &resolved_val_ty,
+                            borrowed_value,
+                            [pattern],
+                        );
                     }
                     let maybe_refutable_kind =
                         self.binding_refutable_kind(&pattern.0, &resolved_val_ty);
@@ -2202,6 +2402,7 @@ impl Checker {
                             .insert(SpanKey::in_module(&target.1, self.current_module_idx));
                     }
                     if let Some((root, path)) = self.expr_place(&target.0) {
+                        self.take_changed_place(root, &path, &target.1);
                         self.env.reinit_place(root, &path);
                         if path.is_empty() {
                             self.env.set_borrowed_value(root, borrowed_value);
@@ -2296,14 +2497,12 @@ impl Checker {
                 iterable,
                 body,
             } => {
-                let elem_ty = self.check_for_iterable(iterable, span).unwrap_or_else(|| {
-                    self.report_error(
-                        TypeErrorKind::NotIterable,
-                        &iterable.1,
-                        "type is not iterable".to_string(),
-                    );
-                    Ty::Error
-                });
+                let elem_ty = self
+                    .check_for_iterable(iterable, body, span)
+                    .unwrap_or_else(|| {
+                        self.report_not_iterable(iterable);
+                        Ty::Error
+                    });
                 let key = SpanKey::in_module(span, self.current_module_idx);
                 self.env.push_scope();
                 // The pattern binds afresh on every iteration, so it opens
@@ -2453,6 +2652,7 @@ impl Checker {
                 self.env.enter_initialization_boundary();
                 self.env.enter_defer_body();
                 self.synthesize(&expr.0, &expr.1);
+                self.refuse_results_dropped_by_expr(expr);
                 let action = Arc::new(self.env.exit_defer_body(*failure_only));
                 self.env.exit_initialization_boundary();
                 self.deferred_body = previous;
@@ -2482,7 +2682,12 @@ impl Checker {
     ) {
         let scrutinee_place = self.expr_place(&scrutinee.0);
         let scrutinee_loan = self.reads_affine_loan(&scrutinee.0, &scrutinee.1);
-        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan);
+        self.record_scrutinee_take(
+            scrutinee,
+            scrutinee_ty,
+            scrutinee_loan,
+            arms.iter().map(|arm| &arm.pattern),
+        );
         let ownership_entry = self.env.ownership_snapshot();
         let mut fall_through = ownership_entry.clone();
         let mut arm_exits = Vec::with_capacity(arms.len());

@@ -171,6 +171,14 @@ unsafe fn new_actor_state(
     state
 }
 
+/// The running actor's cleanup queue, with room taken for one more owner.
+pub(crate) fn open_cleanup_queue<'a>() -> Option<&'a cleanup::Cleanup> {
+    // SAFETY: `hew_actor_self()` is null or the live actor installed on this
+    // dispatch thread's execution context, which outlives the dispatch.
+    let native = unsafe { crate::actor::hew_actor_self().as_ref()?.native.as_ref()? };
+    native.cleanup.register().then_some(&native.cleanup)
+}
+
 pub(crate) unsafe fn new_cleanup_state(
     actor: &crate::actor::HewActor,
 ) -> *mut crate::coro_state::HewCoroState {

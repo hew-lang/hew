@@ -1589,9 +1589,17 @@ fn check_closure_ownership_rejects_fail_closed() {
         ),
         (
             "tests/vertical-slice/reject/closure_move_then_invoke.hew",
+            &["use of moved value `f`", "value was consumed here"],
+            &[],
+        ),
+        (
+            "tests/core-acceptance/cases/generic-capture-consumed-reject.hew",
             &[
-                "use of moved value `f`",
-                "cannot invoke consumed callable `f`",
+                "in this instantiation `Lock` has no copy",
+                "the closure takes `value` here",
+                "bound `T: Clone`",
+                "declare the closure's type `fn[once]`",
+                "read `value` in place or pass it to a function that borrows it",
             ],
             &[],
         ),
@@ -2555,7 +2563,7 @@ fn clone_on_unsupported_type_fails_closed() {
     else {
         panic!("{diagnostics:#}")
     };
-    assert_eq!(diagnostic["code"], "InvalidOperation", "{diagnostic:#}");
+    assert_eq!(diagnostic["code"], "E_NOT_CLONEABLE", "{diagnostic:#}");
     assert_eq!(
         (
             &diagnostic["span"]["start_line"],
@@ -2634,7 +2642,7 @@ fn file_imported_actor_spawn_keys_are_checked() {
     assert_eq!(check.status.code(), Some(1), "stderr: {stderr}");
     assert!(
         stderr.contains("actor `counter.Counter` has no field `stpe`")
-            && stderr.contains("missing field `step` in spawn of actor `counter.Counter`"),
+            && stderr.contains("did you mean `step`?"),
         "stderr: {stderr}"
     );
 }

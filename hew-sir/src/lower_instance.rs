@@ -909,9 +909,11 @@ impl<'a> InstanceService<'a> {
                 .erased_return_ty(receiver_passing, self.checked_facts.rows())?
                 .clone();
             let mut params = Vec::with_capacity(arguments.len());
-            for argument in arguments {
-                let passing =
-                    dyn_boundary_passing(OwnKind::of_ty(&argument.ty, self.checked_facts.rows())?);
+            for (argument, declared) in arguments.iter().zip(&layout_slot.signature.params) {
+                let passing = dyn_boundary_passing(
+                    OwnKind::of_ty(&argument.ty, self.checked_facts.rows())?,
+                    declared.ownership,
+                );
                 if !dyn_passing_admits(passing, argument.passing) {
                     return Err(format!(
                         "slot {slot} implementation `{}` changes the erased transfer of `{}`",

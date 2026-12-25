@@ -336,7 +336,7 @@ if corpus_selected cli-e2e; then
     LLVM_PROFILE_FILE="$PROFRAW_DIR/cli-e2e-%m-%p.profraw" \
         cargo nextest run -p hew-cli --no-fail-fast -E 'not (
             test(/wasi|wasm/)
-            | binary(wasi_run_e2e) | binary(link_dynamic) | binary(live)
+            | binary(wasi_run_e2e) | binary(link_dynamic) | binary(eval_prompt)
             | binary(dwarf_debugger_locals_e2e)
             | test(=static_node_images_only_link_selected_drivers)
             | test(=generation_tracks_package_inputs_and_preserves_checked_output)

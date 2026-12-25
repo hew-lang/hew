@@ -1,0 +1,11 @@
+[[case]]
+id = "capture-recovery-fallback"
+intent = "A closure whose recovery falls back to a captured owner gives the owner up"
+source = "cases/capture-recovery-fallback.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "unlock 2\nunlock 1\n1\nunlock 3\n3\nunlock 4\n4\nunlock 5\n5\nsparespare\n"
+exit = 0

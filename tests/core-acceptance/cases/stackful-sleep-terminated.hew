@@ -1,6 +1,8 @@
 // An actor whose handler sleeps in an ordinary function is cut by terminate
 // at once: its parked turn wakes, ends without finishing the sleep, and
 // still closes what it holds.
+import std.stream;
+
 #[resource]
 type Lamp {
     label: string;
@@ -13,8 +15,9 @@ impl Lamp {
 }
 
 actor Napper {
-    receive fn nap() {
+    receive fn nap(started: Sink<i64>) {
         let lamp = Lamp { label: "lamp" };
+        started.send(1).expect("started");
         rest();
         println("woke");
         lamp.close();
@@ -37,7 +40,9 @@ actor Waiter {
 
 fn main() {
     let napper = spawn Napper;
-    let _ = mailbox(napper).nap();
+    let (started, begins): (Sink<i64>, Stream<i64>) = stream.pipe(1).expect("started pipe");
+    let _ = mailbox(napper).nap(started);
+    begins.recv().expect("the nap began");
     // The question queues behind the sleeping turn, so it is still
     // unanswered at its deadline.
     scope within 50ms {
@@ -48,7 +53,7 @@ fn main() {
             .Deadline { message } => println("napper is sleeping"),
             .Fault { message } => panic(message),
         }
-    }
+    };
     terminate(napper);
     stopped(napper);
     println("napper ended");
@@ -65,7 +70,7 @@ fn main() {
             .Deadline { message } => println("still sleeping at the deadline"),
             .Fault { message } => panic(message),
         }
-    }
+    };
     terminate(waiter);
     stopped(waiter);
     println("waiter ended");

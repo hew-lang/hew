@@ -1022,11 +1022,10 @@ fn classify_uncached(
                 DeclarationMarker::None if declared.is_opaque => bits,
                 DeclarationMarker::None => {
                     let facts = classify_declaration(head, args, decls, walk)?;
-                    if matches!(facts.0, ValueClass::BitCopy | ValueClass::CowValue)
-                        && facts.1 != CloneKind::None
-                        && decls.declarations.has_clone_override(ty)
-                    {
-                        (ValueClass::CowValue, CloneKind::DeepCopy)
+                    if facts.1 != CloneKind::None && decls.declarations.has_clone_override(ty) {
+                        // Running the author's code makes even plain data an
+                        // owned value; it never weakens a stronger obligation.
+                        (facts.0.join(ValueClass::CowValue), CloneKind::DeepCopy)
                     } else {
                         facts
                     }

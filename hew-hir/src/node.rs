@@ -180,6 +180,16 @@ impl ExternProvenance {
     }
 }
 
+/// The source spelling of one `extern` parameter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HirExternParamSite {
+    pub name: String,
+    /// The type annotation as the declaring file spells it.
+    pub ty: String,
+    /// From the name through the type.
+    pub span: Span,
+}
+
 /// Lowered extern function declaration — see [`HirItem::ExternFn`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirExternFn {
@@ -207,6 +217,12 @@ pub struct HirExternFn {
     /// C's default argument promotions by the checker.
     pub is_variadic: bool,
     pub span: Span,
+    /// Each declared parameter as written, for diagnostics that point at one.
+    /// Empty for a declaration synthesized from an `#[extern_symbol]` method,
+    /// which has no `extern` block to point into.
+    pub param_sites: Vec<HirExternParamSite>,
+    /// Source span of the declared return type, when the declaration has one.
+    pub return_site: Option<Span>,
 }
 
 /// See [`HirItem::Impl`].
@@ -741,6 +757,10 @@ pub struct HirBlock {
     /// (implicit closes and task scope joins). `None` for synthetic blocks
     /// without an authored closing delimiter.
     pub exit: Option<(SiteId, Span)>,
+    /// This block is what follows a lending `let ... else` in its enclosing
+    /// block. The source opens no scope there: the enclosing block's defers
+    /// run before anything this one declares is released.
+    pub continues: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -880,7 +900,7 @@ impl HirExpr {
     }
 
     /// A leaf left behind where a drained child was.
-    fn vacant() -> Self {
+    pub(crate) fn vacant() -> Self {
         Self {
             node: HirNodeId(0),
             site: SiteId(0),
@@ -2121,6 +2141,7 @@ mod chain_tests {
                             ty: ResolvedTy::I64,
                             span: 0..1,
                             exit: None,
+                            continues: false,
                         }),
                         _ => HirExprKind::Block(super::HirBlock {
                             node: HirNodeId(1),
@@ -2130,6 +2151,7 @@ mod chain_tests {
                             ty: ResolvedTy::I64,
                             span: 0..1,
                             exit: None,
+                            continues: false,
                         }),
                     });
                 }

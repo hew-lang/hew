@@ -1,0 +1,17 @@
+[[case]]
+id = "erased-long-chain-holders"
+intent = "Releasing a chain of dyn values or closures takes no stack for each link, whatever holds the next link."
+source = "cases/erased-long-chain-holders.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 120
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+39999
+39999
+39999
+39999
+true
+"""
+exit = 0

@@ -224,6 +224,38 @@ fn decode_is_resumable(
     false
 }
 
+/// Whether an encoder can refuse a value: one holding a variant it doesn't
+/// know, or one that nests deeper than a document may.
+fn may_refuse(plans: &SemWirePlans) -> bool {
+    // A plan writes at most two containers around the plans it is made of, and
+    // without recursion each plan is entered once on any path.
+    const SHALLOWEST_LIMIT: usize = 80;
+    plans.plans.len() * 2 > SHALLOWEST_LIMIT
+        || plans.plans.values().any(|plan| {
+            matches!(&plan.kind, SemWireKind::Enum { table, .. } if table.open)
+                || contains_itself(plans, &plan.ty)
+        })
+}
+
+/// Whether a value of `ty` can hold another, and so nest without bound.
+fn contains_itself(plans: &SemWirePlans, ty: &ResolvedTy) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut work: Vec<_> = plans
+        .get(ty)
+        .into_iter()
+        .flat_map(SemWirePlan::children)
+        .collect();
+    while let Some(child) = work.pop() {
+        if child == ty {
+            return true;
+        }
+        if seen.insert(child) {
+            work.extend(plans.get(child).into_iter().flat_map(SemWirePlan::children));
+        }
+    }
+    false
+}
+
 /// The encode or decode callback of `ty`, emitted once per type.
 #[expect(
     clippy::too_many_arguments,
@@ -341,15 +373,18 @@ pub(super) fn emit_callback<'ctx>(
         emitter.finish(ctx.i32_type().const_zero())?;
         emitter.rollback()?;
     } else {
-        EncodeEmitter {
+        let emitter = EncodeEmitter {
             values,
             plans,
             format,
             recipes,
             callbacks,
             cursor,
+        };
+        if contains_itself(plans, ty) {
+            emitter.stop_if_refused()?;
         }
-        .encode(plan, slot)?;
+        emitter.encode(plan, slot)?;
         builder
             .build_return(None)
             .llvm_ctx("finish codec encode callback")?;
@@ -395,6 +430,43 @@ impl<'ctx> EncodeEmitter<'_, 'ctx> {
             name
         };
         runtime(&self.values, name, None, &args).map(|_| ())
+    }
+    /// Leave the callback once the walk is refused, completing its slot so the
+    /// enclosing containers can finish.
+    fn stop_if_refused(&self) -> CodegenResult<()> {
+        let (ctx, builder) = (self.values.ctx, self.values.builder);
+        let name = if self.format == CodecFormat::Json {
+            "hew_json_ser_refused"
+        } else {
+            "hew_ser_refused"
+        };
+        let refused = runtime_value(
+            &self.values,
+            name,
+            ctx.i8_type().into(),
+            &[self.cursor.into()],
+        )?
+        .into_int_value();
+        let refused = builder
+            .build_int_compare(
+                IntPredicate::NE,
+                refused,
+                ctx.i8_type().const_zero(),
+                "wire.refused",
+            )
+            .llvm_ctx("inspect encoder refusal")?;
+        let stop = ctx.append_basic_block(self.values.value, "wire.stop");
+        let walk = ctx.append_basic_block(self.values.value, "wire.walk");
+        builder
+            .build_conditional_branch(refused, stop, walk)
+            .llvm_ctx("stop a refused walk")?;
+        builder.position_at_end(stop);
+        self.void("hew_ser_null", &[])?;
+        builder
+            .build_return(None)
+            .llvm_ctx("leave a refused walk")?;
+        builder.position_at_end(walk);
+        Ok(())
     }
     fn len(&self, len: usize) -> BasicValueEnum<'ctx> {
         self.values
@@ -1974,11 +2046,7 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     "",
                 )
                 .llvm_ctx("encode borrowed codec value")?;
-            if plans
-                .plans
-                .values()
-                .any(|plan| matches!(&plan.kind, SemWireKind::Enum { table, .. } if table.open))
-            {
+            if may_refuse(plans) {
                 let json = self
                     .ctx
                     .i8_type()

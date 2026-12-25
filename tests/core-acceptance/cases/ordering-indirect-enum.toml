@@ -1,0 +1,11 @@
+[[case]]
+id = "ordering-indirect-enum"
+intent = "An indirect enum orders by its own implementation, alone, nested and through a bound"
+source = "cases/ordering-indirect-enum.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "true true false false\nfalse\nfalse true false\ntrue\n0\n1\n5\n5\n1\ntrue false\nlow\n1\n2\nx\n"
+exit = 0

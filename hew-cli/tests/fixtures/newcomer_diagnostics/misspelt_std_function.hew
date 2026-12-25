@@ -1,0 +1,7 @@
+import std.math;
+
+fn main() {
+    println(math.sqr(4.0));
+    println(math.PI);
+    println(math.squareroot(2.0));
+}

@@ -1,5 +1,6 @@
 //! Shared integration-test helpers.
 
+pub mod schedule;
 pub mod test_plan;
 
 use std::ffi::{OsStr, OsString};
@@ -279,6 +280,26 @@ fn run_command_bounded_impl(
     stdin: Option<Vec<u8>>,
 ) -> Result<Output, BoundedExecError> {
     let label = label.into();
+    if !schedule::seed(command) {
+        return run_command_bounded_once(command, &label, timeout, stdin);
+    }
+    let result = run_command_bounded_once(command, &label, timeout, stdin.clone());
+    if result.as_ref().is_ok_and(|output| {
+        !output.status.success() && schedule::refused(&String::from_utf8_lossy(&output.stderr))
+    }) {
+        schedule::unseed(command);
+        return run_command_bounded_once(command, &label, timeout, stdin);
+    }
+    schedule::record();
+    result
+}
+
+fn run_command_bounded_once(
+    command: &mut Command,
+    label: &str,
+    timeout: Duration,
+    stdin: Option<Vec<u8>>,
+) -> Result<Output, BoundedExecError> {
     command
         .env(TEST_NO_BUILD_ENV, "1")
         .stdin(Stdio::piped())
@@ -287,25 +308,25 @@ fn run_command_bounded_impl(
 
     let start = Instant::now();
     let deadline = start + timeout;
-    let mut bounded = BoundedChild::spawn(command, &label)?;
-    let output = ConcurrentOutput::spawn(&mut bounded.child, &label)?;
-    let stdin = StdinWriter::spawn(&mut bounded.child, stdin, &label)?;
+    let mut bounded = BoundedChild::spawn(command, label)?;
+    let output = ConcurrentOutput::spawn(&mut bounded.child, label)?;
+    let stdin = StdinWriter::spawn(&mut bounded.child, stdin, label)?;
     let timing = RunTiming {
         start,
         deadline,
         timeout,
-        label: &label,
+        label,
     };
 
     loop {
         match bounded.child.try_wait().map_err(|error| {
-            BoundedExecError::failed(&label, format!("cannot poll child: {error}"))
+            BoundedExecError::failed(label, format!("cannot poll child: {error}"))
         })? {
             Some(status) => {
                 return finish_exited_child(bounded, &output, stdin, status, timing);
             }
             None if Instant::now() >= deadline => {
-                let tree_killed = bounded.terminate_process_group(&label)?;
+                let tree_killed = bounded.terminate_process_group(label)?;
                 return finish_timed_out_child(&output, timing, tree_killed);
             }
             None => sleep_until_next_poll(deadline),
@@ -2218,6 +2239,52 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    const HELD_FIFO: &str = "HEW_TESTUTIL_HELD_FIFO";
+
+    /// The process that `a_killed_runner_leaves_no_program_behind` kills.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[test]
+    fn killed_runner_helper() {
+        let Some(fifo) = std::env::var_os(HELD_FIFO) else {
+            return;
+        };
+        let mut program = Command::new("sh");
+        program
+            .args(["-c", "exec 3>\"$0\"; echo ready >&3; exec sleep 600"])
+            .arg(fifo);
+        let _ = run_command_bounded(&mut program, "held program", Duration::from_mins(10));
+    }
+
+    /// The program holds the FIFO's only write end, so its reader sees the end
+    /// of file when the program is gone and not before.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[test]
+    fn a_killed_runner_leaves_no_program_behind() {
+        use std::io::{BufRead as _, BufReader};
+
+        let directory = tempfile::tempdir().unwrap();
+        let fifo = directory.path().join("held");
+        let path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: the path is a valid NUL-terminated string.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let mut runner = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::killed_runner_helper"])
+            .env(HELD_FIFO, &fifo)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut held = BufReader::new(std::fs::File::open(&fifo).unwrap());
+        let mut line = String::new();
+        held.read_line(&mut line).unwrap();
+        assert_eq!(line, "ready\n");
+        runner.kill().unwrap();
+        runner.wait().unwrap();
+        line.clear();
+        held.read_line(&mut line).unwrap();
+        assert_eq!(line, "");
     }
 
     /// Proves the process-group guarantee `libhew_link_race.rs`'s

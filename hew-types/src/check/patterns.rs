@@ -144,6 +144,14 @@ fn literal_pattern_error(
     ))
 }
 
+/// The place an enum pattern tests, resolved before its binders are in scope.
+struct VariantPlace {
+    owner: crate::env::TypeBindingId,
+    path: crate::env::PlacePath,
+    /// Whether the owner tracks a move out of `path`.
+    tracked: bool,
+}
+
 impl Checker {
     fn check_literal_pattern(&mut self, literal: &Literal, scrutinee: &Ty, span: &Span) {
         let source_module = self.current_diagnostic_source_module();
@@ -615,10 +623,7 @@ impl Checker {
                     self.report_error(
                         TypeErrorKind::PathMemberNotFound,
                         span,
-                        format!(
-                            "E_PATH_MEMBER_NOT_FOUND: expected type `{scrutinee}` has no \
-                             variant `{variant}`"
-                        ),
+                        format!("type `{scrutinee}` has no variant `{variant}`"),
                     );
                 }
                 true
@@ -1370,7 +1375,9 @@ impl Checker {
             .pattern_place
             .clone()
             .filter(|_| !matches!(pattern, Pattern::Wildcard))
-            .filter(|_| self.is_variant_ty(&self.normalize_for_use(ty)));
+            .filter(|_| self.is_variant_ty(&self.normalize_for_use(ty)))
+            // Name the owner now: a binder may shadow it.
+            .and_then(|(root, path)| self.variant_place(root, path));
         let bound_before: HashSet<crate::env::TypeBindingId> = if variant_place.is_some() {
             self.env
                 .current_scope_bindings()
@@ -1379,10 +1386,34 @@ impl Checker {
         } else {
             HashSet::new()
         };
-        self.bind_pattern_node(pattern, ty, is_mutable, span);
-        if let Some((root, path)) = variant_place {
-            self.take_variant_place(pattern, ty, span, root, path, &bound_before);
+        if matches!(
+            pattern,
+            Pattern::RecordShorthand { .. }
+                | Pattern::NominalPath {
+                    payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+                    ..
+                }
+        ) && self.pattern_takes_whole(&self.subst.resolve(ty))
+        {
+            self.opened_owner.get_or_insert_with(|| span.clone());
         }
+        self.bind_pattern_node(pattern, ty, is_mutable, span);
+        if let Some(place) = variant_place {
+            self.take_variant_place(pattern, ty, span, place, &bound_before);
+        }
+    }
+
+    /// The place `root.path` an arm may take an enum out of.
+    fn variant_place(&self, root: Ident, path: crate::env::PlacePath) -> Option<VariantPlace> {
+        let owner = self.env.lookup_ref(root)?.id;
+        (self.is_kept_place(owner) || self.owns_scrutinee_place(root, &path)).then(|| {
+            VariantPlace {
+                owner,
+                tracked: self.tracks_place_transfer(root, &path)
+                    && self.tracks_partial_transfer(root, &path),
+                path,
+            }
+        })
     }
 
     /// A variant node that bound a payload which may own takes the place it
@@ -1393,8 +1424,7 @@ impl Checker {
         pattern: &Pattern,
         ty: &Ty,
         span: &Span,
-        root: Ident,
-        path: crate::env::PlacePath,
+        place: VariantPlace,
         bound_before: &HashSet<crate::env::TypeBindingId>,
     ) {
         let bound: Vec<Ident> = self
@@ -1408,11 +1438,14 @@ impl Checker {
                 .lookup_ref(name)
                 .is_some_and(|binding| self.binder_may_own(&binding.ty))
         });
-        if !takes || !self.owns_scrutinee_place(root, &path) {
+        if !takes {
             return;
         }
-        if !matches!(pattern, Pattern::Identifier(_)) {
-            self.record_pattern_place_transfer(root, path, ty, span);
+        if !matches!(pattern, Pattern::Identifier(_))
+            && place.tracked
+            && self.place_read_transfers_ownership(ty)
+        {
+            self.move_owned_place(place.owner, place.path, span);
         }
         self.mark_arm_reads(pattern, span, ScrutineeRead::Take);
     }
@@ -1568,14 +1601,17 @@ impl Checker {
                         .is_none()
                         && !matches!(ty, Ty::Var(_) | Ty::Error)
                     {
-                        self.report_error(
+                        let advice = self.variant_advice(ty, context.name.name.as_str());
+                        self.report_error_with_suggestions_at(
                             TypeErrorKind::PathMemberNotFound,
                             span,
+                            Some(span),
                             format!(
-                                "E_PATH_MEMBER_NOT_FOUND: expected type `{}` has no variant `{}`",
+                                "type `{}` has no variant `{}`",
                                 ty.user_facing(),
                                 context.name
                             ),
+                            advice,
                         );
                     }
                 }
@@ -1602,8 +1638,9 @@ impl Checker {
                                 TypeErrorKind::PathMemberNotFound,
                                 span,
                                 format!(
-                                    "E_PATH_MEMBER_NOT_FOUND: expected type `{}` has no tuple variant `{}`",
-                                    ty.user_facing(), context.name
+                                    "type `{}` has no variant `{}` with a payload in parentheses",
+                                    ty.user_facing(),
+                                    context.name
                                 ),
                             );
                         }
@@ -2278,7 +2315,7 @@ impl Checker {
                     let scrutinee_ty = self.synthesize(&expr.0, &expr.1);
                     let place = self.expr_place(&expr.0);
                     let loan = self.reads_affine_loan(&expr.0, &expr.1);
-                    self.record_scrutinee_take(expr, &scrutinee_ty, loan);
+                    self.record_scrutinee_take(expr, &scrutinee_ty, loan, [pattern]);
                     failures.push(self.env.ownership_snapshot());
                     self.bind_scrutinee_pattern(pattern, &scrutinee_ty, false, place, loan);
                     // Record the pattern resolution so HIR lowering consumes the

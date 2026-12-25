@@ -266,7 +266,8 @@ pub fn verify_concurrent_compositions(selection: Option<&str>) {
 pub mod vector_host;
 #[cfg(feature = "vector")]
 use vector_host::{
-    code_owner, layout_intrinsics, owned_value_budget, release_walker, string, trait_object,
+    abandoned_release, code_owner, layout_intrinsics, owned_value_budget, release_walker, string,
+    trait_object,
 };
 #[cfg(feature = "vector")]
 #[path = "../../../hew-runtime/src/vec.rs"]

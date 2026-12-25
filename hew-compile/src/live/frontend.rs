@@ -3,13 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hew_parser::ast::{Item, Program, Visibility};
-use hew_types::{session::SessionContents, DefTable, ModuleId, ResolvedTy, TypeCheckOutput};
+use hew_types::{session::SessionContents, DefTable, ModuleId, ResolvedTy, Ty, TypeCheckOutput};
 
 use super::LiveSubmission;
+use crate::echo::{self, Echo};
 use crate::{FrontendFailure, FrontendOptions, Session};
 
 mod diagnostics;
@@ -25,9 +26,30 @@ pub enum InputKind {
 #[derive(Debug, Clone)]
 pub struct SourceView {
     pub source: String,
+    /// The name diagnostics give the input.
+    pub label: String,
     pub input_span: Range<usize>,
     pub kind: InputKind,
 }
+
+/// The label of an input typed at a prompt.
+pub const PROMPT_LABEL: &str = "<repl>";
+
+/// `text` as the author would write it, without the generated modules that
+/// hold a session's declarations.
+#[must_use]
+pub fn authored_names(text: &str) -> String {
+    let mut parts = text.split(DECLARATIONS);
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let rest = part.trim_start_matches(|c: char| c.is_ascii_digit());
+        plain.push_str(rest.strip_prefix('.').unwrap_or(rest));
+    }
+    plain
+}
+
+/// The name of a generated declaration module, before its number.
+const DECLARATIONS: &str = "__hew_live_declarations_";
 
 #[derive(Debug)]
 pub enum Error {
@@ -62,6 +84,24 @@ pub struct Binding {
     declaration_modules: HashSet<ModuleId>,
 }
 
+/// Why a candidate was refused. When only the generated rendering of its value
+/// was, the expression's type picks the next one.
+struct Refusal {
+    error: Box<Error>,
+    of_echo: bool,
+    ty: Option<Ty>,
+}
+
+impl<E: Into<Error>> From<E> for Refusal {
+    fn from(error: E) -> Self {
+        Self {
+            error: Box::new(error.into()),
+            of_echo: false,
+            ty: None,
+        }
+    }
+}
+
 struct DeclarationInput {
     name: String,
     path: PathBuf,
@@ -78,8 +118,20 @@ struct State {
     imports: BTreeSet<String>,
     bindings: Vec<Binding>,
     next_slot: u32,
+    /// Names no longer bound to a value, and why.
+    missing: BTreeMap<String, &'static str>,
     views: BTreeMap<PathBuf, SourceView>,
+    /// Files whose warnings the author has seen. Later inputs check them again.
+    warned: BTreeSet<String>,
+    /// Imported files as their first import read them. Values and definitions
+    /// refer to declarations at their places in that text, so later inputs
+    /// must see it too.
+    imported: BTreeMap<PathBuf, Arc<str>>,
 }
+
+const MOVED: &str = "an earlier line moved it";
+const UNSET: &str = "the line that defines it failed first";
+const LOST: &str = "the program holding it ended";
 
 impl State {
     fn new(options: FrontendOptions) -> Self {
@@ -92,7 +144,10 @@ impl State {
             imports: BTreeSet::new(),
             bindings: Vec::new(),
             next_slot: 0,
+            missing: BTreeMap::new(),
             views: BTreeMap::new(),
+            warned: BTreeSet::new(),
+            imported: BTreeMap::new(),
         }
     }
 }
@@ -153,6 +208,29 @@ impl LiveFrontend {
         &self.state.views
     }
 
+    /// Let later inputs import what lies in `directories`, besides their own.
+    pub fn import_from(&mut self, directories: &[PathBuf]) {
+        self.state.options.import_dirs = directories.to_vec();
+    }
+
+    /// Where inputs resolve their imports.
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// Imported files whose text on disk is no longer the one in use. Only
+    /// [`Self::clear`] picks up the new text.
+    #[must_use]
+    pub fn outdated_imports(&self) -> Vec<&Path> {
+        self.state
+            .imported
+            .iter()
+            .filter(|(path, used)| std::fs::read(path).is_ok_and(|text| text != used.as_bytes()))
+            .map(|(path, _)| path.as_path())
+            .collect()
+    }
+
     /// Forget the authoring environment after the worker has released its
     /// places. Input identities stay monotonic and old candidates become stale.
     ///
@@ -167,8 +245,25 @@ impl LiveFrontend {
         Ok(())
     }
 
+    /// Forget every value after its worker ended, keeping the declarations.
+    ///
+    /// # Errors
+    /// Refuses an exhausted session revision counter.
+    pub fn forget_values(&mut self) -> Result<(), Error> {
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(Error::State("live revisions exhausted"))?;
+        for binding in self.state.bindings.drain(..) {
+            self.state.missing.insert(binding.name, LOST);
+        }
+        self.state.next_slot = 0;
+        Ok(())
+    }
+
     /// Check and lower a candidate using original declaration identities and
     /// current live bindings. Only this input contributes executable statements.
+    /// An expression prints its value the way [`Echo`] picks for its type.
     ///
     /// # Errors
     /// Returns ordinary frontend/lowering diagnostics or an exhausted input ID.
@@ -178,73 +273,135 @@ impl LiveFrontend {
         input: &str,
         kind: InputKind,
     ) -> Result<PreparedInput, Error> {
+        self.prepare_labelled(compiler, input, kind, PROMPT_LABEL)
+    }
+
+    /// [`Self::prepare`] for input that diagnostics name `label`.
+    ///
+    /// # Errors
+    /// Returns ordinary frontend/lowering diagnostics or an exhausted input ID.
+    pub fn prepare_labelled(
+        &mut self,
+        compiler: &Session,
+        input: &str,
+        kind: InputKind,
+        label: &str,
+    ) -> Result<PreparedInput, Error> {
+        let mut echo = Echo::default();
+        let mut ty = None;
+        loop {
+            match self.prepare_echo(compiler, input, kind, label, &echo) {
+                Ok(prepared) => return Ok(prepared),
+                Err(refusal) => {
+                    // A rendering that shows a variable in place leaves the
+                    // expression out, so its type comes from the first check.
+                    ty = ty.or(refusal.ty);
+                    match ty.as_ref().filter(|_| refusal.of_echo) {
+                        Some(ty) => match echo.next(ty) {
+                            Some(Echo::Type(name)) => {
+                                echo = Echo::Type(authored_names(&name));
+                            }
+                            Some(next) => echo = next,
+                            None => return Err(*refusal.error),
+                        },
+                        None => return Err(*refusal.error),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The type `expression` has on the next line, which it does not run.
+    ///
+    /// # Errors
+    /// Returns ordinary frontend/lowering diagnostics or an exhausted input ID.
+    pub fn type_of(&mut self, compiler: &Session, expression: &str) -> Result<Option<Ty>, Error> {
+        let prepared = self
+            .prepare_echo(
+                compiler,
+                expression,
+                InputKind::Expression,
+                PROMPT_LABEL,
+                &Echo::Discard,
+            )
+            .map_err(|refusal| *refusal.error)?;
+        let span = &prepared.next.views[&prepared.path].input_span;
+        Ok(echo::type_within(&prepared.checked, span))
+    }
+
+    fn prepare_echo(
+        &mut self,
+        compiler: &Session,
+        input: &str,
+        kind: InputKind,
+        label: &str,
+        echo: &Echo,
+    ) -> Result<PreparedInput, Refusal> {
         let id = self.next_input;
         self.next_input = id
             .checked_add(1)
             .ok_or(Error::State("live input IDs exhausted"))?;
         let mut next = self.state.clone();
         let declarations = (kind == InputKind::Declarations)
-            .then(|| self.prepare_declarations(id, input, &mut next))
+            .then(|| self.prepare_declarations(id, input, label, &mut next))
             .transpose()?;
         let body = if declarations.is_some() { "" } else { input };
         let path = self.directory.join(format!("__hew_live_input_{id}.hew"));
         if next.options.documents.is_file(&path) {
-            return Err(Error::State("live input path is already in use"));
+            return Err(Error::State("live input path is already in use").into());
         }
         let (source, input_span) = input_source(
             &next,
             body,
             kind,
+            echo,
             declarations.as_ref().map(|input| input.name.as_str()),
         );
         next.views.insert(
             path.clone(),
             SourceView {
                 source: input.to_owned(),
-                input_span,
+                label: label.to_owned(),
+                input_span: input_span.clone(),
                 kind,
             },
         );
         let mut program = crate::parse_source(&source, &path.to_string_lossy())
-            .map_err(|failure| diagnostics::remap(failure, &next.views))?;
+            .map_err(|failure| next.malformed(failure, body, kind, &path))?;
         let Some((Item::Function(entry), _)) = program.items.last_mut() else {
-            return Err(Error::State("live input has no generated submission entry"));
+            return Err(Error::State("live input has no generated submission entry").into());
         };
-        let mut annotations = BTreeMap::new();
-        for (parameter, binding) in entry.params.iter_mut().zip(&next.bindings) {
-            parameter.is_mutable = binding.mutable;
-            parameter.is_consume = true;
-            annotations.insert(
-                (parameter.ty.1.start, parameter.ty.1.end),
-                binding.ty.clone(),
-            );
-        }
-        next.options.session_type_seed = Some(Arc::new(hew_types::session::SessionTypeSeed {
-            definitions: next.definitions.clone(),
-            annotations,
-        }));
+        next.seed_bindings(&mut entry.params);
         next.options
             .documents
             .insert_prepared(path.clone(), source.clone(), program.clone());
-        let front = crate::run_program_frontend_to_typecheck(
-            program,
-            &source,
-            &path.to_string_lossy(),
-            &next.options,
-        )
-        .map_err(|failure| diagnostics::remap(failure, &next.views))?;
-        let checked = front
-            .typecheck_result
+        let mut front =
+            crate::run_program_frontend(program, &source, &path.to_string_lossy(), &next.options);
+        diagnostics::keep_new(&mut front.diagnostics, &self.state.warned);
+        let typechecked = front.typecheck_result;
+        if let Some(mut failure) = front.stopped {
+            diagnostics::keep_new(&mut failure.diagnostics, &self.state.warned);
+            diagnostics::explain(&mut failure, &source, &next.missing);
+            return Err(Refusal {
+                of_echo: kind == InputKind::Expression
+                    && echo::refuses(&front.diagnostics, |at| !input_span.contains(&at)),
+                ty: typechecked
+                    .and_then(|result| result.tco)
+                    .and_then(|checked| echo::type_within(&checked, &input_span)),
+                error: Box::new(diagnostics::remap(failure, &next.views).into()),
+            });
+        }
+        let typechecked = typechecked.ok_or(Error::State("live input requires type checking"))?;
+        let checked = typechecked
             .tco
             .ok_or(Error::State("live input requires type checking"))?;
         if let Some(declarations) = declarations {
             next.admit_declarations(declarations, &checked)?;
         }
-        let roots = Session::source_roots(&front.program, &checked).map_err(|error| {
-            diagnostics::lowering(error, &front.typecheck_result.sources, &next)
-        })?;
+        let roots = Session::source_roots(&front.program, &checked)
+            .map_err(|error| diagnostics::lowering(error, &typechecked.sources, &next))?;
         let [entry] = roots.as_slice() else {
-            return Err(Error::State("live input requires one submission entry"));
+            return Err(Error::State("live input requires one submission entry").into());
         };
         let inputs: Vec<_> = next
             .bindings
@@ -259,13 +416,13 @@ impl LiveFrontend {
                 &inputs,
                 next.next_slot,
             )
-            .map_err(|error| {
-                diagnostics::lowering(error, &front.typecheck_result.sources, &next)
-            })?;
+            .map_err(|error| diagnostics::lowering(error, &typechecked.sources, &next))?;
         next.options
             .documents
             .retain_prepared_expansions(front.program.expansions.clone());
+        next.keep_imports(&front.program, &typechecked.sources);
         next.admit_bindings(&live, &checked, &front.program);
+        next.admit_warnings(&front.diagnostics);
         Ok(PreparedInput {
             live,
             diagnostics: diagnostics::remap_all(front.diagnostics, &next.views),
@@ -305,9 +462,18 @@ impl LiveFrontend {
         let mut next = prepared.next;
         let mut latest = BTreeMap::new();
         let mut retired = Vec::new();
+        let held: HashSet<u32> = self.state.bindings.iter().map(|held| held.slot).collect();
         for mut binding in next.bindings.drain(..) {
             binding.contents = contents[binding.slot as usize].clone();
-            if binding.contents != SessionContents::Empty {
+            if binding.contents == SessionContents::Empty {
+                let reason = if held.contains(&binding.slot) {
+                    MOVED
+                } else {
+                    UNSET
+                };
+                next.missing.insert(binding.name, reason);
+            } else {
+                next.missing.remove(&binding.name);
                 if let Some(previous) = latest.insert(binding.name.clone(), binding) {
                     retired.push(previous.slot);
                 }
@@ -323,9 +489,10 @@ impl LiveFrontend {
         &self,
         id: u64,
         input: &str,
+        label: &str,
         next: &mut State,
     ) -> Result<DeclarationInput, Error> {
-        let name = format!("__hew_live_declarations_{id}");
+        let name = format!("{DECLARATIONS}{id}");
         let path = self.directory.join(format!("{name}.hew"));
         if next.options.documents.is_file(&path) {
             return Err(Error::State("live declaration path is already in use"));
@@ -336,6 +503,7 @@ impl LiveFrontend {
             path.clone(),
             SourceView {
                 source: input.to_owned(),
+                label: label.to_owned(),
                 input_span: prefix.len()..prefix.len() + input.len(),
                 kind: InputKind::Declarations,
             },
@@ -379,6 +547,72 @@ impl LiveFrontend {
 }
 
 impl State {
+    /// Give a submission's parameters the retained bindings' exact types.
+    fn seed_bindings(&mut self, parameters: &mut [hew_parser::ast::Param]) {
+        let mut annotations = BTreeMap::new();
+        for (parameter, binding) in parameters.iter_mut().zip(&self.bindings) {
+            parameter.is_mutable = binding.mutable;
+            parameter.is_consume = true;
+            annotations.insert(
+                (parameter.ty.1.start, parameter.ty.1.end),
+                binding.ty.clone(),
+            );
+        }
+        self.options.session_type_seed = Some(Arc::new(hew_types::session::SessionTypeSeed {
+            definitions: self.definitions.clone(),
+            annotations,
+        }));
+    }
+
+    /// Report the input itself, not the call that prints its value.
+    fn malformed(
+        &mut self,
+        printing: FrontendFailure,
+        input: &str,
+        kind: InputKind,
+        path: &Path,
+    ) -> FrontendFailure {
+        let mut failure = printing;
+        if kind == InputKind::Expression {
+            let (plain, span) =
+                input_source(self, input, InputKind::Statements, &Echo::default(), None);
+            if let Err(plain) = crate::parse_source(&plain, &path.to_string_lossy()) {
+                if let Some(view) = self.views.get_mut(path) {
+                    view.input_span = span;
+                }
+                failure = plain;
+            }
+        }
+        diagnostics::remap(failure, &self.views)
+    }
+
+    fn admit_warnings(&mut self, shown: &[crate::FrontendDiagnostic]) {
+        self.warned
+            .extend(shown.iter().filter_map(|warning| warning.filename.clone()));
+    }
+
+    fn keep_imports(&mut self, program: &Program, sources: &crate::SourceSnapshot) {
+        let modules = program.module_graph.iter().flat_map(|graph| &graph.modules);
+        for (id, module) in modules {
+            if id
+                .segments
+                .first()
+                .is_some_and(|root| root.as_str() == "std")
+            {
+                continue;
+            }
+            for path in &module.source_paths {
+                if self.views.contains_key(path) || self.imported.contains_key(path) {
+                    continue;
+                }
+                if let Some(text) = sources.documents.admitted_text(path) {
+                    self.options.documents.insert(path.clone(), &*text);
+                    self.imported.insert(path.clone(), text);
+                }
+            }
+        }
+    }
+
     fn admit_bindings(
         &mut self,
         live: &LiveSubmission,
@@ -469,6 +703,7 @@ fn input_source(
     state: &State,
     input: &str,
     kind: InputKind,
+    echo: &Echo,
     declarations: Option<&str>,
 ) -> (String, Range<usize>) {
     let mut source = imports(state, declarations);
@@ -480,15 +715,25 @@ fn input_source(
         write!(source, "{}: _", binding.name).expect("writing to a String cannot fail");
     }
     source.push_str(") {\n");
-    if kind == InputKind::Expression {
-        source.push_str("println(");
-    }
+    let (input, wrapper) = if kind == InputKind::Expression {
+        // The value prints whether or not the author ended it with `;`.
+        let expression = input.trim_end().trim_end_matches(';');
+        (expression, echo.wrap(expression))
+    } else {
+        let bare = echo::EchoWrapper {
+            before: String::new(),
+            after: String::new(),
+            evaluates: true,
+        };
+        (input, bare)
+    };
+    source.push_str(&wrapper.before);
     let start = source.len();
-    source.push_str(input);
-    let input_span = start..source.len();
-    if kind == InputKind::Expression {
-        source.push_str(");");
+    if wrapper.evaluates {
+        source.push_str(input);
     }
+    let input_span = start..source.len();
+    source.push_str(&wrapper.after);
     source.push_str("\n}\n");
     (source, input_span)
 }

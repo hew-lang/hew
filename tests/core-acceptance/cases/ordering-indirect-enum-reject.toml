@@ -1,0 +1,97 @@
+[[case]]
+id = "ordering-indirect-enum-reject"
+intent = "An indirect enum has no ordering to compare, sort or bound by until it has an implementation"
+source = "cases/ordering-indirect-enum-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 30
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 34
+column = 5
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 39
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 40
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 41
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 42
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 45
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 46
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 47
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 48
+column = 45
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 54
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 55
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 57
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 58
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 59
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 60
+column = 18
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 63
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_NOT_COMPARABLE"
+line = 51
+column = 13

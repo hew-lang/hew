@@ -89,25 +89,26 @@ pub fn with_local_dependencies(mut directories: Vec<PathBuf>) -> Vec<PathBuf> {
     directories
 }
 
-/// What tells one version of a source from the next.
-#[derive(Debug, PartialEq)]
-struct Stamp {
-    modified: Option<SystemTime>,
-    length: u64,
-    /// A save that renames a new file over the old one changes this.
-    inode: u64,
+/// What tells one save of a file from the next.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Stamp {
+    pub(crate) modified: SystemTime,
+    pub(crate) length: u64,
+    /// Editors save by renaming another file over this one. Zero where the
+    /// platform does not name files this way.
+    pub(crate) inode: u64,
 }
 
 impl Stamp {
-    fn of(metadata: &std::fs::Metadata) -> Self {
-        Self {
-            modified: metadata.modified().ok(),
+    pub(crate) fn of(metadata: &std::fs::Metadata) -> Option<Self> {
+        Some(Self {
+            modified: metadata.modified().ok()?,
             length: metadata.len(),
             #[cfg(unix)]
             inode: std::os::unix::fs::MetadataExt::ino(metadata),
             #[cfg(not(unix))]
             inode: 0,
-        }
+        })
     }
 }
 
@@ -135,8 +136,12 @@ fn scan(root: &Path, recursive: bool, include_markdown: bool, sources: &mut Sour
                 sources.entry(path.to_path_buf()).or_insert(None);
             }
         } else if is_source(path, include_markdown) {
-            if let Ok(metadata) = entry.metadata() {
-                sources.insert(path.to_path_buf(), Some(Stamp::of(&metadata)));
+            if let Some(stamp) = entry
+                .metadata()
+                .ok()
+                .and_then(|metadata| Stamp::of(&metadata))
+            {
+                sources.insert(path.to_path_buf(), Some(stamp));
             }
         }
     }

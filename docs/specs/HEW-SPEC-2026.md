@@ -1168,8 +1168,10 @@ enter an interceptor.
 - A bare expression statement whose value is `Result<T, E>` is
   `E_RESULT_DROPPED`. Use `?`, `match` or `handle` to deal with the error, or
   `let _ = call();` to record a deliberate discard. This applies to every
-  Result, including actor delivery and standard-library calls. A Result used
-  as a block tail or passed to another expression is not discarded.
+  Result, including actor delivery and standard-library calls. A Result that
+  ends a block is the block's value. It is discarded when nothing uses that
+  value: at the end of a loop body, or of a branch of an `if` or `match`
+  statement, as in `if ready { save() }`.
 - Unrecoverable failure is modelled as **trap** (panic). A trap:
   - terminates the current actor
   - is observed by its supervisor
@@ -2661,9 +2663,9 @@ This provides clean, namespaced access to stdlib functionality. The module name 
 
 | Module             | Example functions                                                                                                                                            |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `std.net.http.server` | `http.listen`, `http.listen_with`, listener `.accept()`/`.port()`, `.stop_accepting()`, `.cancel_connections()`, request accessors and consuming `.respond*()` methods |
+| `std.net.http.server` | `http.listen`, `http.listen_with`, server `.incoming()`/`.accept()`/`.port()`, `.stop_accepting()`, `.cancel_connections()`, request accessors and consuming `.respond*()` methods |
 | `std.fs`           | `fs.read`, `fs.write`, `fs.append`, `fs.exists`, `fs.delete`, `fs.size`                                                                                     |
-| `std.io`           | `io.read_line`, `io.write`, `io.write_err`, `io.read_all`                                                                                                   |
+| `std.io`           | `io.read_line`, `io.lines`, `io.write`, `io.write_err`, `io.read_all`                                                                                       |
 | `std.os`           | `os.args_count`, `os.args`, `os.env`, `os.set_env`, `os.has_env`, `os.cwd`, `os.home_dir`, `os.hostname`, `os.pid`                                          |
 | `std.net`          | `net.listen`, `net.connect`, `net.connect_timeout`, `net.parse_endpoint`; `Connection.recv/send/finish/split/close` (§6.4.7)                               |
 | `std.text.regex`   | `regex.new`, `regex.is_match`, `regex.find`, `regex.replace`                                                                                                |
@@ -2789,8 +2791,10 @@ statements.
   to the merged module from outside imports, but peer files are not isolated
   from one another.
 - A test file `foo_test.hew` compiles with the directory module it sits in, or
-  else with `foo.hew` beside it. Importing that module by name as well is
-  allowed and adds nothing.
+  else with `foo.hew` beside it: it sees that module's `pub` items without an
+  import. Importing that module by name as well is allowed and adds nothing. An
+  import that renames it, or names its file, alone decides which names the test
+  binds.
 - `hew check`, the language server, `hew test`, `hew build` and migration all
   assign each file to the same module. Checking an entry or a peer checks the
   whole directory module, and checking a package's root module checks it as
@@ -4292,6 +4296,12 @@ order:
 3. a collection's elements in index order, then the collection's own storage;
 4. a record's or an enum payload's fields in reverse declaration order.
 
+The last strong owner of an `Rc` releases its payload in that owner's place in
+this order. Everything a `close` body drops is released before that body
+goes on. Because this order is observable, releasing values nested in one another
+uses stack for each level whose release runs a `close`. Vectors, maps, sets,
+`indirect enum` nodes and `Rc` payloads that run none may nest to any depth.
+
 A temporary that a statement creates without naming it, such as the value
 of `issue(1)` in `let n = issue(1).id;`, ends with that statement in every
 block and function body: it is released before the next statement runs. Only
@@ -4615,12 +4625,12 @@ the checked `Send` rule.
 
 ```hew,ignore
 // Error: T might not be Send
-receive fn forward_unsafe<T>(message: T, target: Handler<T>) {
+fn forward_unsafe<T>(message: T, target: Handler<T>) {
     let _ = target.process(message);    // Compile error: T not bounded by Send
 }
 
 // Correct: T is bounded by Send
-receive fn forward<T: Send>(message: T, target: Handler<T>) {
+fn forward<T: Send>(message: T, target: Handler<T>) {
     let _ = target.process(message);    // OK: T: Send verified at instantiation
 }
 ```
@@ -6153,7 +6163,7 @@ Every acquisition and every operation that can fail reports it as a `Result`
 
 | Type             | Created by                                 | Methods                                                                                                                              |
 | ---------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `http.Server`    | `http.listen(addr)` or `http.listen_with(addr, limits)` → `Result<Server, NetError>` | `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
+| `http.Server`    | `http.listen(addr)` or `http.listen_with(addr, limits)` → `Result<Server, NetError>` | `.incoming()` → `Stream<http.Request>` (consumes the server; ends on a shutdown request), `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
 | `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body(encoding)` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`, `.headers()` → `Result<Vec<(string, string)>, NetError>`; `.respond*()` consumes the request; `.close()` abandons it |
 | `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()` → `Result<Vec<(string, string)>, HttpError>`, `.close()` |
 | `net.Listener`   | `net.listen(addr) -> Result<Listener, NetError>` | `.accept()` → `Result<net.Connection, NetError>`, `.close()` |
@@ -6371,6 +6381,7 @@ JSON includes declaration IDs, parent IDs and formatted source logic;
 `--machine` accepts a qualified imported name when simple names are ambiguous.
 
 ```
+hew machine diagram                                     # the enclosing package
 hew machine diagram traffic_light.hew                   # Mermaid (default)
 hew machine diagram traffic_light.hew --format dot      # Graphviz DOT
 hew machine diagram traffic_light.hew --format json     # JSON schema
@@ -9234,6 +9245,7 @@ The other reports have these forms:
 ```text
 hew: stopping; finishing 2 actors (no deadline). Signal again to end now.
 hew: stopping; finishing 2 actors (within 25s). Signal again to end now.
+hew: stopping; finishing main (no deadline). Signal again to end now.
 hew: program cannot finish: 2 actors wait on work that cannot arrive
 hew: program cannot finish: 1 actor waits on work that cannot arrive
 hew: program cannot finish: main waits on work that cannot arrive
@@ -9248,7 +9260,7 @@ one in force, the operator's or the program's, whichever is earlier. The
 `stopping`, stall and cut headings are followed by the lines of what they
 count, in the form above. A `main` that has not returned is listed first, as
 `hew:   main: suspended` when it waits for something and `hew:   main: running`
-otherwise, and is not counted; a stall in which only `main` waits names it in
+otherwise, and is not counted; a stop or stall in which only `main` is left names it in
 its heading. The unresponsive line names the handler only
 when one was running.
 
@@ -12564,9 +12576,14 @@ fn main() {
 **Binding and evaluation (normative).** Each argument binds to the parameter
 it names; a positional argument binds to the parameter at its position. The
 arguments are evaluated left to right as written, after the receiver of a
-method call, and then passed in parameter order. An argument that reads a
-part of a value a later argument moves has read it before the move, so
-`keep(t.id, t)` is valid. When a later argument faults, the owners that earlier arguments produced are released. Every
+method call, and then passed in parameter order. A variable, or a field of
+one, that the call takes by `consume` moves after the other arguments are
+evaluated. They can read it wherever they stand, so `keep(t.id, t)`,
+`keep(t, t.id)` and `req.respond_text(200, req.path())` are valid. Another
+argument that changes or moves a value after reading it, or a closure that
+captures it, is refused (`E_OWN_USE_AFTER_MOVE`). The receiver of a
+`consume self` call through a `dyn` object moves first. When a later argument
+faults, the owners that earlier arguments produced are released. Every
 parameter without a default must be supplied exactly once. A parameter with
 `= expression` may be omitted; a name alone does not make it optional.
 
@@ -12796,7 +12813,7 @@ operands; it does not reorder them, so `a() + b() * c()` calls `a`, `b` and
 - `a ?? b` evaluates `b` only when `a` is `None`.
 - A call evaluates the callee, or the receiver of a method call, then the
   arguments left to right as written (§12.7): `pick()(note())` calls `pick`
-  before `note`.
+  before `note`. A variable that the call consumes moves last.
 - Tuple, array and `Vec` literal elements, record literal fields and the
   parts of an `f"..."` string are evaluated left to right as written, whatever
   order the record type declares its fields in.

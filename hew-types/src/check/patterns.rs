@@ -603,10 +603,7 @@ impl Checker {
                     self.report_error(
                         TypeErrorKind::PathMemberNotFound,
                         span,
-                        format!(
-                            "E_PATH_MEMBER_NOT_FOUND: expected type `{scrutinee}` has no \
-                             variant `{variant}`"
-                        ),
+                        format!("type `{scrutinee}` has no variant `{variant}`"),
                     );
                 }
                 true
@@ -1563,14 +1560,17 @@ impl Checker {
                         .is_none()
                         && !matches!(ty, Ty::Var(_) | Ty::Error)
                     {
-                        self.report_error(
+                        let advice = self.variant_advice(ty, context.name.name.as_str());
+                        self.report_error_with_suggestions_at(
                             TypeErrorKind::PathMemberNotFound,
                             span,
+                            Some(span),
                             format!(
-                                "E_PATH_MEMBER_NOT_FOUND: expected type `{}` has no variant `{}`",
+                                "type `{}` has no variant `{}`",
                                 ty.user_facing(),
                                 context.name
                             ),
+                            advice,
                         );
                     }
                 }
@@ -1597,8 +1597,9 @@ impl Checker {
                                 TypeErrorKind::PathMemberNotFound,
                                 span,
                                 format!(
-                                    "E_PATH_MEMBER_NOT_FOUND: expected type `{}` has no tuple variant `{}`",
-                                    ty.user_facing(), context.name
+                                    "type `{}` has no variant `{}` with a payload in parentheses",
+                                    ty.user_facing(),
+                                    context.name
                                 ),
                             );
                         }

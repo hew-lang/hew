@@ -1,0 +1,16 @@
+fn main() {
+    var v: Vec<i64> = [3, 1];
+    v.append(4);
+    v.sort();
+    println(v.is_empty());
+    println(v.first());
+    v.push_back(1);
+    println(v.iter().map(|x| x + 1));
+    println(v.join(","));
+    v.extend([1]);
+    println(v.length());
+    v.insert(1);
+    v.remove_at(0);
+    println(v.map(|x| x + 1).len());
+    println(v.filter(|x| x > 1).len());
+}

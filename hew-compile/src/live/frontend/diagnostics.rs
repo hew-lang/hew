@@ -1,6 +1,6 @@
 //! Project compiler diagnostics back onto original live inputs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -48,6 +48,12 @@ fn diagnostic(
     let view = views.get(Path::new(filename))?;
     match &mut diagnostic.kind {
         FrontendDiagnosticKind::Parse(error) => {
+            if error.span.start >= view.input_span.end {
+                // It names the generated token that follows the input.
+                if let Some((expected, _)) = error.message.split_once(", found ") {
+                    error.message = format!("{expected}, found the end of the input");
+                }
+            }
             error.span = span(view, &error.span)?;
             fixes(view, &mut error.fixes);
         }
@@ -89,7 +95,74 @@ fn diagnostic(
         }
     }
     diagnostic.source = Some(view.source.clone().into());
+    diagnostic.filename = Some(view.label.clone());
     Some(())
+}
+
+/// Name declarations the way the author did.
+fn plain(diagnostic: &mut FrontendDiagnostic) {
+    let rename = |text: &mut String| *text = super::authored_names(text);
+    match &mut diagnostic.kind {
+        FrontendDiagnosticKind::Parse(error) => rename(&mut error.message),
+        FrontendDiagnosticKind::Type(error) => {
+            rename(&mut error.message);
+            error.suggestions.iter_mut().for_each(rename);
+            for (_, note, _) in &mut error.notes {
+                rename(note);
+            }
+        }
+        FrontendDiagnosticKind::Hir(error) => rename(&mut error.note),
+        FrontendDiagnosticKind::Message(message) => rename(&mut message.message),
+    }
+}
+
+/// Say what the prompt's lines have to do with a refusal: why a name an
+/// earlier line defined has no value now, or what must share a line.
+pub(super) fn explain(
+    failure: &mut FrontendFailure,
+    source: &str,
+    missing: &BTreeMap<String, &'static str>,
+) {
+    for diagnostic in &mut failure.diagnostics {
+        let FrontendDiagnosticKind::Type(error) = &mut diagnostic.kind else {
+            continue;
+        };
+        if error.kind == hew_types::error::TypeErrorKind::ResourceMissingClose {
+            error.suggestions =
+                vec!["end the type's line with its `impl`, or `:load` both from a file".into()];
+            continue;
+        }
+        if error.kind != hew_types::error::TypeErrorKind::UndefinedVariable {
+            continue;
+        }
+        if let Some((name, reason)) = source
+            .get(error.span.clone())
+            .and_then(|name| missing.get_key_value(name))
+        {
+            error.suggestions = vec![format!("`{name}` has no value any more: {reason}")];
+        }
+    }
+}
+
+fn is_warning(diagnostic: &FrontendDiagnostic) -> bool {
+    match &diagnostic.kind {
+        FrontendDiagnosticKind::Parse(error) => error.severity == hew_parser::Severity::Warning,
+        FrontendDiagnosticKind::Type(error) => {
+            error.severity == hew_types::error::Severity::Warning
+        }
+        FrontendDiagnosticKind::Hir(_) | FrontendDiagnosticKind::Message(_) => false,
+    }
+}
+
+/// Drop warnings about files whose warnings an earlier input showed.
+pub(super) fn keep_new(diagnostics: &mut Vec<FrontendDiagnostic>, warned: &BTreeSet<String>) {
+    diagnostics.retain(|diagnostic| {
+        !(is_warning(diagnostic)
+            && diagnostic
+                .filename
+                .as_ref()
+                .is_some_and(|file| warned.contains(file)))
+    });
 }
 
 pub(super) fn remap(
@@ -101,18 +174,37 @@ pub(super) fn remap(
 }
 
 pub(super) fn remap_all(
-    mut diagnostics: Vec<FrontendDiagnostic>,
+    diagnostics: Vec<FrontendDiagnostic>,
     views: &BTreeMap<PathBuf, SourceView>,
 ) -> Vec<FrontendDiagnostic> {
-    for original in &mut diagnostics {
-        let mut mapped = original.clone();
-        // Generated scaffolding keeps its complete diagnostic context. Never
-        // pair original source with partially translated locations.
-        if diagnostic(&mut mapped, views).is_some() {
-            *original = mapped;
-        }
-    }
-    diagnostics
+    let mapped: Vec<_> = diagnostics
+        .into_iter()
+        .map(|original| {
+            let mut mapped = original.clone();
+            // Never pair original source with partially translated locations.
+            let in_input = diagnostic(&mut mapped, views).is_some();
+            (in_input, if in_input { mapped } else { original })
+        })
+        .collect();
+    let explained = mapped
+        .iter()
+        .any(|(in_input, diagnostic)| *in_input && !is_warning(diagnostic));
+    mapped
+        .into_iter()
+        // What the input did wrong can break the code generated around it. The
+        // author sees that code only when nothing else explains the failure.
+        .filter(|(in_input, original)| {
+            let generated = original
+                .filename
+                .as_deref()
+                .is_some_and(|file| views.contains_key(Path::new(file)));
+            *in_input || !(explained && generated)
+        })
+        .map(|(_, mut diagnostic)| {
+            plain(&mut diagnostic);
+            diagnostic
+        })
+        .collect()
 }
 
 pub(super) fn lowering(

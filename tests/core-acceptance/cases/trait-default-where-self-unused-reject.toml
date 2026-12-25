@@ -1,0 +1,32 @@
+[[case]]
+id = "trait-default-where-self-unused-reject"
+intent = "A default whose body does not use its where bound is still refused at each call for a type without the bound"
+source = "cases/trait-default-where-self-unused-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 42
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 43
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 44
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 45
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_TRAIT_BOUND"
+line = 46
+column = 25

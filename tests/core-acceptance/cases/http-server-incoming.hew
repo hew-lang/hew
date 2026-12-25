@@ -1,0 +1,44 @@
+// `incoming()` yields each request, loses none to a `select` arm that did not
+// win, and ends when the program is asked to stop.
+import std.net.http.client;
+
+import std.net.http.server as http;
+
+import std.os;
+
+extern "C" {
+    fn getpid() -> i32;
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+fn fetch(port: i64, path: string) -> string {
+    client.get_string(f"http://127.0.0.1:{port}{path}").expect("reply")
+}
+
+fn serve_one(requests: Stream<http.Request>, port: i64, path: string) {
+    let reply = fork fetch(port, path);
+    let request = requests.recv().expect("a request");
+    request.respond_text(200, f"served {request.path()}").expect("respond");
+    println(await reply);
+}
+
+fn main() {
+    let server = http.listen("127.0.0.1:0").expect("listen");
+    let port = server.port();
+    let requests = server.incoming();
+    let idle = select {
+        _ from requests.recv() => false,
+        after 20ms => true,
+    };
+    assert(idle);
+    serve_one(requests, port, "/first");
+    serve_one(requests, port, "/second");
+    let _ = unsafe {
+        kill(getpid(), 15)
+    };
+    os.wait_for_shutdown();
+    for _ in requests {
+        panic("a request arrived after shutdown");
+    }
+    println("stopped");
+}

@@ -576,6 +576,9 @@ mod node_protocol_generated;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod node_signer;
 pub(crate) mod program_end;
+/// Replacing the running program's code (`hew live`).
+#[cfg(unix)]
+pub mod reload;
 /// Runtime-instance state — the de-globalized home for process-wide
 /// authorities (native-only; the WASM cooperative scheduler keeps its own state
 /// model).

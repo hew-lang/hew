@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/cast_text_to_number.hew:2:13: error[E_TYPE_MISMATCH]: cannot cast `string` to `i64`
+ 2 |     let x = "5" as i64;
+   |             ^^^^^^^^^^
+  = help: read a number from text with `text.to_int()`

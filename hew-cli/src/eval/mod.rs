@@ -1,24 +1,25 @@
-//! Interactive REPL for the Hew programming language.
+//! `hew eval`: run an expression, a script or an interactive prompt.
 //!
-//! Provides `hew eval` — an interactive read-eval-print loop that compiles
-//! each input via the native compilation pipeline. Users can type Hew
-//! expressions, statements, and definitions interactively, with results
-//! printed immediately.
-//!
-//! # Architecture
-//!
-//! Each evaluation builds a synthetic Hew program from accumulated session
-//! state (prior items and bindings) plus the new input, runs the in-process
-//! compile pipeline to produce a native binary, executes it in a child process,
-//! and captures its stdout. WASI eval compiles a module and runs it with wasmtime.
+//! An expression or a script becomes one program, compiled once and run with
+//! the caller's streams. The prompt keeps its values in one long-lived process
+//! where the platform allows it.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub mod classify;
-mod lines;
-pub mod repl;
-pub mod session;
+mod definitions;
+mod outcome;
+#[cfg(unix)]
+mod persistent;
+mod prompt;
+mod script;
+mod weave;
+#[cfg(unix)]
+mod worker;
 
-#[cfg(test)]
-mod type_tests;
+pub(crate) use outcome::{describe_runtime_failure, EvalError};
+use script::{Context, Script};
 
 // ---------------------------------------------------------------------------
 // JSON run contract
@@ -90,153 +91,177 @@ fn resolve_eval_target(
     }
 }
 
+/// What to run, and the name its diagnostics carry.
+struct Input {
+    source: String,
+    label: String,
+    /// Where imports resolve from.
+    directory: PathBuf,
+}
+
+impl Input {
+    /// The file or expression on the command line, or `None` for the prompt.
+    fn from_args(args: &crate::args::EvalArgs) -> Option<Self> {
+        let usage = |message: &str| -> ! {
+            crate::failure::exit(crate::failure::Kind::Usage, message);
+        };
+        // One word ending in `.hew` is a script; Hew has no such expression.
+        let named = match args.expr.as_slice() {
+            [word]
+                if word == "-"
+                    || (Path::new(word)
+                        .extension()
+                        .is_some_and(|extension| extension == "hew")
+                        && !word.contains(char::is_whitespace)) =>
+            {
+                Some(PathBuf::from(word))
+            }
+            _ => None,
+        };
+        let file = match (&args.file, named) {
+            (Some(_), _) if !args.expr.is_empty() => {
+                usage("give either an expression or a file, not both")
+            }
+            (Some(file), _) => file.clone(),
+            (None, Some(file)) => file,
+            (None, None) if args.expr.is_empty() => return None,
+            (None, None) => {
+                return Some(Self {
+                    source: args.expr.join(" "),
+                    label: "<eval>".into(),
+                    directory: PathBuf::from("."),
+                })
+            }
+        };
+        if file.as_os_str() == "-" {
+            if args.lines {
+                usage("--lines reads its data from standard input; give the statements inline or in a file");
+            }
+            let mut source = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut source).unwrap_or_else(
+                |error| {
+                    crate::failure::exit(
+                        crate::failure::Kind::File,
+                        format!("cannot read standard input: {error}"),
+                    )
+                },
+            );
+            return Some(Self {
+                source,
+                label: "<stdin>".into(),
+                directory: PathBuf::from("."),
+            });
+        }
+        crate::package::require(&file).unwrap_or_else(|error| crate::failure::exit_with(&error));
+        match Self::read(&file) {
+            Ok(input) => Some(input),
+            Err(error) => crate::failure::exit(crate::failure::Kind::File, error),
+        }
+    }
+
+    fn read(file: &Path) -> Result<Self, String> {
+        let label = file.display().to_string();
+        let source = std::fs::read_to_string(file)
+            .map_err(|error| format!("cannot read {label}: {error}"))?;
+        let directory = match file.parent() {
+            Some(parent) if parent != Path::new("") => parent.to_owned(),
+            _ => PathBuf::from("."),
+        };
+        Ok(Self {
+            source,
+            label,
+            directory,
+        })
+    }
+
+    fn compile(
+        &self,
+        target: Option<&str>,
+        lines: Option<ShowWrapper>,
+    ) -> Result<outcome::Program, EvalError> {
+        let context = Context::new(&self.directory, target);
+        let mut script = Script::new(&self.source, &self.label)?;
+        if lines.is_some() {
+            script = script.for_each_line();
+        }
+        let checked = script.check(&context)?;
+        if lines == Some(ShowWrapper(true)) {
+            eprint!("{}", checked.listing);
+        }
+        checked.compile(&context)
+    }
+}
+
+/// Whether `--lines` prints the program it runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ShowWrapper(bool);
+
+/// Run a script and return what it printed.
+pub(crate) fn capture_file(file: &Path, timeout: Duration) -> Result<String, EvalError> {
+    Input::read(file)
+        .map_err(EvalError::Message)?
+        .compile(None, None)?
+        .capture(Some(timeout), std::process::Stdio::null())
+}
+
 /// Run the `hew eval` subcommand.
 pub fn cmd_eval(args: &crate::args::EvalArgs) {
-    let timeout = resolve_eval_timeout(&args.timeout);
-    let target_spec = resolve_eval_target(args.target.as_deref()).unwrap_or_else(|e| {
-        crate::failure::exit(crate::failure::Kind::Usage, e);
+    let timeout = args.timeout.as_deref().map(|raw| {
+        crate::util::parse_timeout(raw)
+            .unwrap_or_else(|error| crate::failure::exit(crate::failure::Kind::Usage, error))
     });
-    let target = eval_target_arg(args.target.as_deref(), target_spec.as_ref());
-
-    if args.lines {
-        if args.format.is_json() {
-            emit_json_result(&capture_json_eval(|| lines::eval(args, timeout, target)));
-        } else {
-            emit_eval_output(lines::eval(args, timeout, target));
-        }
-        return;
+    if let Err(error) = resolve_eval_target(args.target.as_deref()) {
+        crate::failure::exit(crate::failure::Kind::Usage, error);
     }
-
-    let request = EvalRequest::from_args(args);
-
-    validate_eval_request(&request, args.format.is_json(), target);
-
-    if args.format.is_json() {
-        emit_json_eval(&request, timeout, target);
-        return;
-    }
-
-    execute_eval_request(&request, timeout, target, args.quiet);
-}
-
-fn resolve_eval_timeout(raw: &str) -> std::time::Duration {
-    crate::util::parse_timeout(raw).unwrap_or_else(|e| {
-        crate::failure::exit(crate::failure::Kind::Usage, e);
-    })
-}
-
-enum EvalRequest {
-    File(String),
-    Expr(String),
-    Repl,
-}
-
-impl EvalRequest {
-    fn from_args(args: &crate::args::EvalArgs) -> Self {
-        if let Some(file) = &args.file {
-            Self::File(file.display().to_string())
-        } else if args.expr.is_empty() {
-            Self::Repl
-        } else {
-            Self::Expr(args.expr.join(" "))
-        }
-    }
-
-    fn is_repl(&self) -> bool {
-        matches!(self, Self::Repl)
-    }
-}
-
-fn eval_target_arg<'a>(
-    requested_target: Option<&'a str>,
-    target_spec: Option<&crate::target::ExecutionTarget>,
-) -> Option<&'a str> {
-    target_spec.map(|_| requested_target.unwrap_or("wasm32-wasi"))
-}
-
-fn validate_eval_request(request: &EvalRequest, json: bool, target: Option<&str>) {
-    if json && request.is_repl() {
-        crate::failure::exit(crate::failure::Kind::Usage, "--format json (or HEW_FORMAT=json) requires -f <file> or an inline expression; it cannot be used with the interactive REPL.");
-    }
-
-    if let Some(target) = target.filter(|_| request.is_repl()) {
-        crate::failure::exit(
-            crate::failure::Kind::Usage,
-            format!(
-                "interactive REPL is not supported for --target {target}. \
-                 Provide an inline expression or use -f <file>."
-            ),
-        );
-    }
-    match request {
-        // `-` is standard input.
-        EvalRequest::File(path) if path != "-" => {
-            crate::package::require(std::path::Path::new(path))
-                .unwrap_or_else(|error| crate::failure::exit_with(&error));
-        }
-        _ => {}
-    }
-}
-
-fn emit_json_eval(request: &EvalRequest, timeout: std::time::Duration, target: Option<&str>) {
-    let result = match request {
-        EvalRequest::File(path) => capture_json_eval(|| repl::eval_file(path, timeout, target)),
-        EvalRequest::Expr(expr) => capture_json_eval(|| repl::eval_one(expr, timeout, target)),
-        EvalRequest::Repl => unreachable!("validated before JSON evaluation"),
+    let target = args.target.as_deref();
+    let Some(input) = Input::from_args(args) else {
+        return run_prompt(args, timeout);
     };
-
-    emit_json_result(&result);
+    let lines = args.lines.then_some(ShowWrapper(args.show_wrapper));
+    if args.format.is_json() {
+        crate::diagnostic::start_diagnostic_capture();
+        // `--lines` reads its data there; so may a script.
+        let result = input
+            .compile(target, lines)
+            .and_then(|program| program.capture(timeout, std::process::Stdio::inherit()));
+        let diagnostics = crate::diagnostic::finish_diagnostic_capture();
+        emit_json_result(&eval_result_to_json(result, diagnostics));
+    }
+    let result = input
+        .compile(target, lines)
+        .and_then(|program| program.stream(timeout));
+    if let Err(error) = result {
+        exit_eval_error(error);
+    }
 }
 
-fn emit_json_result(result: &EvalJsonOutput) {
-    let process_exit_code = i32::from(result.status != EvalStatus::Ok);
+fn run_prompt(args: &crate::args::EvalArgs, timeout: Option<Duration>) {
+    let refuse = |message: String| -> ! {
+        crate::failure::exit(crate::failure::Kind::Usage, message);
+    };
+    if args.lines {
+        refuse("--lines needs the statements to run, inline or in a file".into());
+    }
+    if args.format.is_json() {
+        refuse("--format json (or HEW_FORMAT=json) needs an expression or a file; the prompt prints text".into());
+    }
+    if let Some(target) = &args.target {
+        refuse(format!(
+            "the prompt runs on this machine only; give an expression or a file to run for {target}"
+        ));
+    }
+    let context = Context::new(Path::new("."), None);
+    if let Err(error) = prompt::run(context, Path::new("."), timeout, args.quiet) {
+        crate::failure::exit(crate::failure::Kind::Command, error);
+    }
+}
+
+fn emit_json_result(result: &EvalJsonOutput) -> ! {
     println!(
         "{}",
         serde_json::to_string(&result).expect("JSON serialization is infallible")
     );
-    std::process::exit(process_exit_code);
-}
-
-fn capture_json_eval<F>(run: F) -> EvalJsonOutput
-where
-    F: FnOnce() -> Result<String, repl::CliEvalError>,
-{
-    crate::diagnostic::start_diagnostic_capture();
-    let result = run();
-    let diagnostics = crate::diagnostic::finish_diagnostic_capture();
-    eval_result_to_json(result, diagnostics)
-}
-
-fn execute_eval_request(
-    request: &EvalRequest,
-    timeout: std::time::Duration,
-    target: Option<&str>,
-    quiet: bool,
-) {
-    match request {
-        EvalRequest::File(path) => {
-            emit_eval_output(repl::eval_file(path, timeout, target));
-        }
-        EvalRequest::Expr(expr) => {
-            emit_eval_output(repl::eval_one(expr, timeout, target));
-        }
-        EvalRequest::Repl => {
-            if let Err(e) = repl::run_interactive(timeout, target, quiet) {
-                crate::failure::exit(crate::failure::Kind::Command, e);
-            }
-        }
-    }
-}
-
-fn emit_eval_output(result: Result<String, repl::CliEvalError>) {
-    match result {
-        Ok(output) => {
-            if !output.is_empty() {
-                print!("{output}");
-            }
-        }
-        Err(e) => exit_eval_error(e),
-    }
+    std::process::exit(i32::from(result.status != EvalStatus::Ok));
 }
 
 /// Convert a raw eval result into an [`EvalJsonOutput`].
@@ -244,10 +269,7 @@ fn emit_eval_output(result: Result<String, repl::CliEvalError>) {
 /// `diagnostics` is the text captured via
 /// [`crate::diagnostic::start_diagnostic_capture`] during the eval call; it
 /// is non-empty only when a compile error was rendered.
-fn eval_result_to_json(
-    result: Result<String, repl::CliEvalError>,
-    diagnostics: String,
-) -> EvalJsonOutput {
+fn eval_result_to_json(result: Result<String, EvalError>, diagnostics: String) -> EvalJsonOutput {
     match result {
         Ok(stdout) => EvalJsonOutput {
             status: EvalStatus::Ok,
@@ -256,7 +278,7 @@ fn eval_result_to_json(
             exit_code: 0,
             diagnostics: String::new(),
         },
-        Err(repl::CliEvalError::RuntimeFailure {
+        Err(EvalError::RuntimeFailure {
             stdout,
             stderr,
             exit_code,
@@ -266,12 +288,12 @@ fn eval_result_to_json(
             // `diagnostics` so the cause is never empty; a child that exited
             // non-zero wrote its own diagnostic to stderr.
             let (stderr, diagnostics) = if stderr.is_empty() {
-                let synth = format!("{}\n", repl::describe_runtime_failure(exit_code, signal));
+                let synth = format!("{}\n", outcome::describe_runtime_failure(exit_code, signal));
                 (synth.clone(), synth)
             } else if signal.is_some() {
                 // Signal-killed: synthesize the user-facing description for
                 // `diagnostics`.
-                let synth = format!("{}\n", repl::describe_runtime_failure(exit_code, signal));
+                let synth = format!("{}\n", outcome::describe_runtime_failure(exit_code, signal));
                 (stderr, synth)
             } else {
                 (stderr, String::new())
@@ -284,14 +306,15 @@ fn eval_result_to_json(
                 diagnostics,
             }
         }
-        Err(repl::CliEvalError::DiagnosticsRendered) => EvalJsonOutput {
+        Err(EvalError::Reported) => EvalJsonOutput {
             status: EvalStatus::CompileError,
             stdout: String::new(),
             stderr: String::new(),
             exit_code: 0,
             diagnostics,
         },
-        Err(repl::CliEvalError::Message(message)) => EvalJsonOutput {
+        Err(EvalError::Ended(_)) => unreachable!("JSON output captures the program"),
+        Err(EvalError::Message(message)) => EvalJsonOutput {
             status: EvalStatus::CompileError,
             stdout: String::new(),
             stderr: String::new(),
@@ -301,25 +324,14 @@ fn eval_result_to_json(
     }
 }
 
-fn exit_eval_error(error: repl::CliEvalError) -> ! {
+fn exit_eval_error(error: EvalError) -> ! {
     match error {
-        repl::CliEvalError::Message(message) => {
+        EvalError::Message(message) => {
             crate::failure::exit(crate::failure::Kind::Command, message);
         }
-        repl::CliEvalError::RuntimeFailure {
-            stdout,
-            stderr,
-            exit_code,
-            signal,
-        } => {
-            // Surface any output the program produced before it failed, then
-            // exit with the child's own exit code so callers can observe it.
-            repl::emit_runtime_failure_output(&stdout, &stderr, exit_code, signal);
-            std::process::exit(exit_code);
-        }
-        repl::CliEvalError::DiagnosticsRendered => {
-            std::process::exit(1);
-        }
+        EvalError::Ended(end) => crate::process::exit_as_program(end),
+        EvalError::RuntimeFailure { .. } => unreachable!("only JSON output captures a program"),
+        EvalError::Reported => std::process::exit(1),
     }
 }
 

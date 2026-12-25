@@ -539,16 +539,11 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         source: ValueId,
         binding_use: OwnedBindingUse,
     ) -> Result<Option<ValueId>, SirLoweringError> {
-        let name = self.source_bindings[self.binding_declarations[&binding]]
-            .name
-            .clone();
         if binding_use == OwnedBindingUse::Probe
             && self.value_own_kind(source) == Some(OwnKind::Guaranteed)
         {
             if self.ended_loans.contains(&source) {
-                return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
-                    "`{name}` borrows a collection that was since mutated or drained; the loan ended there and cannot be read again"
-                ), span: None, detail: None });
+                return Err(self.ended_loan_error(binding, None));
             }
             return Ok(Some(source));
         }
@@ -557,6 +552,37 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             return Err(self.borrowed_transfer(binding, source));
         }
         Ok(None)
+    }
+
+    /// Refuse a read of a binding after the collection it borrows from was
+    /// taken or changed.
+    pub(super) fn ended_loan_error(
+        &self,
+        binding: BindingId,
+        span: impl Into<Option<hew_parser::ast::Span>>,
+    ) -> SirLoweringError {
+        let declared = &self.source_bindings[self.binding_declarations[&binding]];
+        let name = &declared.name;
+        let detail = (declared.span.len() == name.len()).then(|| {
+            Box::new(crate::SirRefusalDetail {
+                step: Some(crate::SirRefusalNote {
+                    span: declared.span.clone(),
+                    message: format!("`{name}` borrows from the collection here"),
+                }),
+                help: vec![format!(
+                    "read what you need from `{name}` before the collection moves or changes"
+                )],
+                source: None,
+            })
+        });
+        SirLoweringError::Ownership {
+            kind: SirOwnershipError::ConsumeBorrowed,
+            message: format!(
+                "`{name}` cannot be read once the collection it borrows from has moved or changed"
+            ),
+            span: span.into(),
+            detail,
+        }
     }
 
     /// Refuse a transfer out of a binding that only borrows its value.

@@ -258,11 +258,10 @@ impl Checker {
             self.report_error(
                 TypeErrorKind::ArityMismatch,
                 span,
-                format!(
-                    "`{constructor_name}` takes {expected_arity} type argument{} but {} {} supplied",
-                    if expected_arity == 1 { "" } else { "s" },
+                crate::error::type_argument_count_message(
+                    &format!("`{constructor_name}`"),
+                    expected_arity,
                     supplied_args.len(),
-                    if supplied_args.len() == 1 { "was" } else { "were" }
                 ),
             );
             return None;
@@ -675,7 +674,7 @@ impl Checker {
             }
             slots.push(slot);
         }
-        self.prepared_inputs.truncate(prepared_depth);
+        self.settle_prepared_inputs(prepared_depth);
         if refused {
             return Ty::Error;
         }
@@ -1096,7 +1095,7 @@ impl Checker {
             }
         }
 
-        self.prepared_inputs.truncate(prepared_depth);
+        self.settle_prepared_inputs(prepared_depth);
         self.finish_argument_projection_checks();
         self.deferred_argument_projections = enclosing_projections;
 
@@ -1275,13 +1274,15 @@ impl Checker {
                         let (expr, arg_span) = arg.expr();
                         self.synthesize(expr, arg_span);
                     }
-                    self.report_error(
+                    let advice = self.variant_advice(&resolved_expected, context_name);
+                    self.report_error_with_suggestions(
                         TypeErrorKind::PathMemberNotFound,
                         span,
                         format!(
-                            "E_PATH_MEMBER_NOT_FOUND: expected type `{}` has no variant `{context_name}`",
+                            "type `{}` has no variant `{context_name}`",
                             resolved_expected.user_facing()
                         ),
+                        advice,
                     );
                     return Some(Ty::Error);
                 }
@@ -1808,7 +1809,7 @@ impl Checker {
                     }
                     let acc_module_str =
                         acc_module_owned.as_deref().unwrap_or("(root)").to_string();
-                    let err = TypeError::visibility_violation(
+                    let mut err = TypeError::visibility_violation(
                         vis,
                         span.clone(),
                         method,
@@ -1817,6 +1818,7 @@ impl Checker {
                         decl_span_owned,
                         acc_module_owned,
                     );
+                    self.note_declaring_file(&mut err, declaration);
                     self.errors.push(err);
                     return Some(Ty::Error);
                 }
@@ -2688,9 +2690,10 @@ impl Checker {
                         self.report_error(
                             TypeErrorKind::ArityMismatch,
                             span,
-                            format!(
-                                "this constructor takes 0 type parameter(s) but {} type argument(s) were supplied",
-                                type_args_provided.len()
+                            crate::error::type_argument_count_message(
+                                "this constructor",
+                                0,
+                                type_args_provided.len(),
                             ),
                         );
                     }
@@ -2703,10 +2706,10 @@ impl Checker {
                         self.report_error(
                             TypeErrorKind::ArityMismatch,
                             span,
-                            format!(
-                                "this constructor takes {} type parameter(s) but {} type argument(s) were supplied",
+                            crate::error::type_argument_count_message(
+                                "this constructor",
                                 type_param_count,
-                                type_args_provided.len()
+                                type_args_provided.len(),
                             ),
                         );
                     }
@@ -3378,7 +3381,14 @@ impl Checker {
                 .chain(scoped_functions)
                 .chain(local_names.iter().copied()),
         );
-        let help = module_qualified_intrinsic_spellings(&func_name);
+        let mut help = module_qualified_intrinsic_spellings(&func_name);
+        if help.is_empty() {
+            help = self.unqualified_name_advice(&func_name);
+        }
+        if help.is_empty() {
+            help.extend(advice::foreign_function_advice(&func_name).map(str::to_string));
+        }
+        let similar = if help.is_empty() { similar } else { Vec::new() };
         self.report_error_with_spelling_suggestions(
             TypeErrorKind::UndefinedFunction,
             span,
@@ -3657,7 +3667,7 @@ impl Checker {
                         self.record_argument_consumption(param.ownership, expr, sp);
                     }
                 }
-                self.prepared_inputs.truncate(prepared_depth);
+                self.settle_prepared_inputs(prepared_depth);
                 self.reject_interceptor_return(&ret, span);
                 self.check_callable_receiver(func_ty, func);
                 *ret

@@ -78,6 +78,7 @@ mod loop_chunks;
 mod managed;
 mod materialize;
 mod module_emitter;
+mod reload;
 mod runtime_abi;
 mod runtime_calls;
 mod symtab;
@@ -97,6 +98,10 @@ use value_emitter::*;
 
 pub use debug::DebugSource;
 pub use host::HostExport;
+pub use reload::{
+    metadata_schemas, reload_slots, ReloadHandler, ReloadKind, ReloadPlan, ReloadRedirect,
+    ReloadSlot,
+};
 pub use units::NativeUnits;
 
 use collection_callbacks::CollectionProbe;
@@ -286,12 +291,15 @@ pub fn physical_target_for_inventory(
 
 /// Choices for a program that owns its process entry.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ExecutableOptions {
+pub struct ExecutableOptions<'a> {
     /// The caller links all of [`EmitArtefacts::native_objects`], so a large
     /// program may be optimized and emitted as several objects in parallel.
     pub link_units: bool,
     /// Explicit native carriers, or infer the set from verified endpoint values.
     pub node_support: Option<u8>,
+    /// Emit code that a running program can replace. Such an image is always
+    /// one object.
+    pub reload: Option<&'a ReloadPlan>,
 }
 
 /// Emit one native object and, when requested, diagnostic LLVM IR from
@@ -315,7 +323,7 @@ pub fn emit_physical_object(
 pub fn emit_executable_object(
     verified: &VerifiedPhysicalModule,
     options: &PhysicalEmitOptions<'_>,
-    executable: ExecutableOptions,
+    executable: ExecutableOptions<'_>,
 ) -> Result<EmitArtefacts, CodegenError> {
     if let Some(mask) = executable.node_support {
         let module = verified.module();
@@ -361,7 +369,7 @@ fn emit_physical_object_with_host(
     verified: &VerifiedPhysicalModule,
     options: &PhysicalEmitOptions<'_>,
     host: Option<&HostExport<'_>>,
-    executable: ExecutableOptions,
+    executable: ExecutableOptions<'_>,
 ) -> Result<EmitArtefacts, CodegenError> {
     let triple = options
         .target_triple
@@ -467,7 +475,7 @@ fn emit_physical_to_paths(
     debug_source: Option<DebugSource<'_>>,
     build_info: Option<&str>,
     debug_script_dir: Option<&Path>,
-    executable: ExecutableOptions,
+    executable: ExecutableOptions<'_>,
 ) -> CodegenResult<Option<std::sync::Arc<NativeUnits>>> {
     let machine = crate::llvm::target_machine_for_triple_with_opt_level(triple, opt_level)?;
     if debug_source.is_some()
@@ -497,6 +505,7 @@ fn emit_physical_to_paths(
         &machine,
         host,
         debug_source,
+        executable.reload,
     )?;
     crate::llvm::measure("LLVM construction", started);
     if let Some(version) = build_info.filter(|_| !triple.starts_with("wasm32")) {
@@ -511,6 +520,7 @@ fn emit_physical_to_paths(
         executable.link_units
             && has_entry
             && host.is_none()
+            && executable.reload.is_none()
             && debug_source.is_none()
             && ll_path.is_none()
             && !address_sanitizer
@@ -533,7 +543,11 @@ fn emit_physical_to_paths(
     crate::llvm::run_module_pipeline(&llvm_module, &machine, opt_level)?;
     crate::llvm::measure("LLVM optimization", started);
     if host.is_none() && !triple.starts_with("wasm") {
-        transports::register(&ctx, &llvm_module, verified, executable.node_support)?;
+        if executable.reload.is_some() {
+            transports::register_all(&ctx, &llvm_module)?;
+        } else {
+            transports::register(&ctx, &llvm_module, verified, executable.node_support)?;
+        }
     }
     // The optimized callable order is complete here, including coroutine
     // parts. Capture it before instrumentation adds discardable helper bodies.
@@ -628,6 +642,8 @@ struct ModuleEmitter<'ctx, 'm> {
     ramps: BTreeMap<CallableId, FunctionValue<'ctx>>,
     value_callbacks: key::CallbackTable<'ctx>,
     debug: Option<debug::DebugEmitter<'ctx>>,
+    /// Whether patches replace the program's code while it runs.
+    replaceable: bool,
 }
 
 struct FunctionEmitter<'a, 'ctx> {

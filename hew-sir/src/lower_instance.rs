@@ -39,6 +39,7 @@ impl<'a> InstanceService<'a> {
             closures_by_instance: HashMap::new(),
             closure_sources: Vec::new(),
             specialized_closure_entries: 0,
+            value_instances: 0,
             callable_specializations: Vec::new(),
             callable_demands: BTreeMap::new(),
             callable_coercions: BTreeSet::new(),
@@ -179,7 +180,7 @@ impl<'a> InstanceService<'a> {
             hew_types::ValueMethodPlan::Derived => None,
             hew_types::ValueMethodPlan::User { method, type_args } => {
                 let callable = if self.table.templates.contains_key(method) {
-                    self.request_instance(*method, type_args.clone())?
+                    self.request_value_instance(*method, type_args.clone())?
                 } else {
                     if !type_args.is_empty() {
                         return Err("selected nongeneric capability has type arguments"
@@ -522,7 +523,7 @@ impl<'a> InstanceService<'a> {
             let arguments = context
                 .trait_method_instance_arguments(selection, &[])
                 .map_err(SirLoweringError::from)?;
-            self.request_instance(method, arguments)?
+            self.request_value_instance(method, arguments)?
         } else {
             self.admit_monomorphic(method)?
         };
@@ -978,7 +979,7 @@ impl<'a> InstanceService<'a> {
                 id
             }
             hew_types::EntryCallableInstance::Generic { type_args } => {
-                self.request_instance(declaration, type_args.clone())?
+                self.request_value_instance(declaration, type_args.clone())?
             }
         };
         self.callable(id).cloned().ok_or_else(|| {
@@ -1190,7 +1191,7 @@ impl<'a> InstanceService<'a> {
         if substitution.apply(&receiver.ty) != *owner {
             return Err("resource close receiver does not match its exact owner".into());
         }
-        self.request_instance(declaration, type_args)
+        self.request_value_instance(declaration, type_args)
     }
 
     /// Demand the `close` body of every authored opaque `#[resource]` the
@@ -1929,6 +1930,29 @@ impl<'a> InstanceService<'a> {
         Ok(())
     }
 
+    /// Request a method that a stored value runs without a call in the source:
+    /// its clone, equality, hash, `Display` or close. The checker bounds the
+    /// instances that calls reach; these follow from the types a body holds.
+    fn request_value_instance(
+        &mut self,
+        declaration: DefId,
+        type_args: Vec<ResolvedTy>,
+    ) -> Result<CallableId, SirLoweringError> {
+        let minted = self.table.callables.len();
+        let id = self.request_instance(declaration, type_args)?;
+        if id.0 as usize >= minted {
+            self.value_instances += 1;
+        }
+        if self.value_instances > SIR_GENERIC_INSTANCE_CAP {
+            return Err(SirLoweringError::Limit(format!(
+                "stored values need more than {SIR_GENERIC_INSTANCE_CAP} versions of `{}` and \
+                 other clone, equality, hash, Display and close methods",
+                self.module.defs.path(declaration)
+            )));
+        }
+        Ok(id)
+    }
+
     pub(super) fn request_instance(
         &mut self,
         declaration: DefId,
@@ -1955,12 +1979,6 @@ impl<'a> InstanceService<'a> {
             )
             .into());
         }
-        // Check specialization type bounds before hashing, fact-closing, or
-        // mangling so polymorphic recursion (`T -> (T, T)`) fails in bounded
-        // time and memory instead of materializing exponential type trees.
-        for argument in &type_args {
-            super::check_type_specialization_bounds(argument, template_name)?;
-        }
         let key = SirInstanceKey {
             template: template.id.clone(),
             type_args,
@@ -1969,11 +1987,6 @@ impl<'a> InstanceService<'a> {
         // immutable HIR module, including while its body is queued or lowering.
         if let Some(existing) = self.by_instance.get(&key).copied() {
             return Ok(existing);
-        }
-        if self.by_instance.len() >= SIR_GENERIC_INSTANCE_CAP {
-            return Err(SirLoweringError::Limit(format!(
-                "SIR generic instance cap ({SIR_GENERIC_INSTANCE_CAP}) exceeded while specializing `{template_name}`; refuse unbounded semantic specialization"
-            )));
         }
         let template = template.clone();
         for (index, argument) in key.type_args.iter().enumerate() {

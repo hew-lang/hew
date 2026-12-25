@@ -1,0 +1,10 @@
+[[case]]
+id = "borrowed-resource-field-argument"
+intent = "A borrowing call reads a resource field of a borrowed parameter, receiver, loop element, indexed element or actor state, directly or nested, and each resource still closes once."
+source = "cases/borrowed-resource-field-argument.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+
+[case.expected]
+stdout = "1\n3\n3\n1 2 pair1 1\n2\nclose 2\nclose 1\n45\nclose 5\nclose 4\nclose 3\n27\nclose 8\nclose 7\nclose 6\n"
+exit = 0

@@ -387,6 +387,30 @@ impl Scopes {
         })
     }
 
+    /// The names `file` can write unqualified whose binding is `wanted`: its
+    /// own items, its imports and the prelude.
+    #[must_use]
+    pub fn visible_names(&self, file: ModuleId, wanted: fn(&Binding) -> bool) -> Vec<Symbol> {
+        let own = self.items(self.namespace_of(file));
+        let imports = self
+            .files
+            .get(&file)
+            .into_iter()
+            .flat_map(|scope| &scope.imports)
+            .map(|(name, (binding, _))| (*name, *binding));
+        let prelude = self.prelude.iter().map(|(name, binding)| (*name, *binding));
+        let mut names: Vec<Symbol> = own
+            .into_iter()
+            .chain(imports)
+            .chain(prelude)
+            .filter(|(_, binding)| wanted(binding))
+            .map(|(name, _)| name)
+            .collect();
+        names.sort_unstable_by_key(|name| name.as_str());
+        names.dedup();
+        names
+    }
+
     /// Resolve a dotted type path (`["Type"]`, `["mod", "Type"]`, ...)
     /// from `file` without recording span resolutions or marking import uses.
     #[must_use]

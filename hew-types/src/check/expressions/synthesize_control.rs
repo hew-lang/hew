@@ -79,6 +79,7 @@ impl Checker {
             .map(|(p, a)| (*p, a.clone()))
             .collect();
 
+        let mut misspelt: Vec<String> = Vec::new();
         for (field_index, (field_name, (fexpr, fs))) in fields.iter().enumerate() {
             if let Some((_, declared_ty)) = variant_fields
                 .iter()
@@ -94,10 +95,12 @@ impl Checker {
                     }
                 }
             } else {
-                let similar = crate::error::find_similar(
+                let similar = super::super::advice::similar_unfilled(
                     field_name.name.as_str(),
                     variant_fields.iter().map(|(n, _)| n.as_str()),
+                    fields,
                 );
+                misspelt.extend(similar.iter().cloned());
                 self.report_error_with_suggestions_at(
                     TypeErrorKind::UndefinedField,
                     span,
@@ -110,6 +113,7 @@ impl Checker {
         let provided: HashSet<&str> = fields.iter().map(|(n, _)| n.name.as_str()).collect();
         for (index, (declared, _)) in variant_fields.iter().enumerate() {
             if !provided.contains(declared.as_str())
+                && !misspelt.contains(declared)
                 && !self.is_implicit_variant_field(expected_head, variant_name, index)
             {
                 self.report_error(
@@ -699,13 +703,13 @@ impl Checker {
                 let Some(variant) =
                     self.context_variant_definition(expected, context.name.name.as_str())
                 else {
-                    self.report_error(
+                    let advice = self.variant_advice(expected, context.name.name.as_str());
+                    self.report_error_with_suggestions_at(
                         TypeErrorKind::PathMemberNotFound,
                         span,
-                        format!(
-                            "E_PATH_MEMBER_NOT_FOUND: expected type `{owner}` has no variant `{}`",
-                            context.name
-                        ),
+                        context.record.is_none().then_some(span),
+                        format!("type `{owner}` has no variant `{}`", context.name),
+                        advice,
                     );
                     return Ty::Error;
                 };
@@ -1293,10 +1297,10 @@ impl Checker {
                         self.report_error(
                             TypeErrorKind::ArityMismatch,
                             span,
-                            format!(
-                                "{kind_label} `{name}` has {} type parameter(s) but {} type argument(s) were supplied",
+                            crate::error::type_argument_count_message(
+                                &format!("{kind_label} `{name}`"),
                                 expected_args.len(),
-                                explicit_args.len()
+                                explicit_args.len(),
                             ),
                         );
                     }
@@ -1312,6 +1316,7 @@ impl Checker {
                             .map(|(p, a)| (*p, a.clone()))
                             .collect();
 
+                        let mut misspelt: Vec<String> = Vec::new();
                         for (field_name, (fexpr, fs)) in fields {
                             if let Some(declared_ty) = td.fields.get(field_name.name.as_str()) {
                                 let field_expected =
@@ -1328,10 +1333,12 @@ impl Checker {
                                     }
                                 }
                             } else {
-                                let similar = crate::error::find_similar(
+                                let similar = super::super::advice::similar_unfilled(
                                     field_name.name.as_str(),
                                     td.fields.keys().map(String::as_str),
+                                    fields,
                                 );
+                                misspelt.extend(similar.iter().cloned());
                                 self.report_error_with_suggestions(
                                     TypeErrorKind::UndefinedField,
                                     span,
@@ -1346,7 +1353,8 @@ impl Checker {
                         let provided: HashSet<&str> =
                             fields.iter().map(|(n, _)| n.name.as_str()).collect();
                         for declared in td.fields.keys() {
-                            if !provided.contains(declared.as_str()) {
+                            if !provided.contains(declared.as_str()) && !misspelt.contains(declared)
+                            {
                                 self.report_error(
                                     TypeErrorKind::MissingField,
                                     span,
@@ -2057,6 +2065,13 @@ impl Checker {
                             "`+` joins two strings; to put a value into text, \
                              interpolate it: `f\"total: {value}\"`"
                                 .to_string()
+                        })
+                        .or_else(|| {
+                            super::super::advice::wrapped_operand_advice(
+                                &left_resolved,
+                                &right_resolved,
+                            )
+                            .map(str::to_string)
                         });
                     self.report_error_with_spelling_suggestions(
                         TypeErrorKind::BinaryOperandTypes,

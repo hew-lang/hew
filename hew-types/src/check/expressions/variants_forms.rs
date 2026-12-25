@@ -102,7 +102,7 @@ impl Checker {
     /// verifies the recipe it builds. A user declaration renders through its
     /// declared fields; a compiler carrier renders only when its builtin
     /// identity says it has structure.
-    pub(super) fn renders_structurally(&mut self, ty: &Ty) -> bool {
+    pub(in crate::check) fn renders_structurally(&mut self, ty: &Ty) -> bool {
         self.subst
             .resolve(ty)
             .materialize_literal_defaults()
@@ -149,13 +149,12 @@ else needs `impl Display for {rendered}`)"
             |binding| binding.trait_name.clone(),
         );
         let ty_str = format!("{}", resolved.user_facing());
-        self.report_error(
+        let advice = self.printing_advice(&resolved);
+        self.report_error_with_suggestions(
             TypeErrorKind::BoundsNotSatisfied,
             span,
-            format!(
-                "type `{ty_str}` does not implement `{display_trait}` \
-                 (f-string interpolation requires `impl {display_trait} for {ty_str}`)"
-            ),
+            format!("type `{ty_str}` does not implement `{display_trait}`, which `{{...}}` in an f-string needs"),
+            vec![advice],
         );
     }
 
@@ -457,6 +456,13 @@ else needs `impl Display for {rendered}`)"
                     help.push(format!(
                         "`{name}` is a standard-library module; import it with `import {module};`"
                     ));
+                } else {
+                    help = self.unqualified_name_advice(name);
+                    if help.is_empty() {
+                        help.extend(
+                            crate::check::advice::foreign_function_advice(name).map(str::to_string),
+                        );
+                    }
                 }
                 self.report_error_with_spelling_suggestions(
                     TypeErrorKind::UndefinedVariable,

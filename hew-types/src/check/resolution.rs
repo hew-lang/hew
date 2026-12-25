@@ -2053,10 +2053,10 @@ impl Checker {
                 self.report_error(
                     TypeErrorKind::ArityMismatch,
                     span,
-                    format!(
-                        "trait `{}` takes {arity} type argument(s), found {}",
-                        self.defs.path(trait_id),
-                        written.len()
+                    crate::error::type_argument_count_message(
+                        &format!("trait `{}`", self.defs.path(trait_id)),
+                        arity,
+                        written.len(),
                     ),
                 );
                 return Ty::Error;

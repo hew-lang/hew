@@ -44,6 +44,7 @@ pub(crate) fn resolve_imports_internal(
         locked_versions: project.locked_versions.as_deref(),
         package_name: project.package_name.as_deref(),
         project_dir: &project.project_dir,
+        import_dirs: &options.import_dirs,
         std_roots: &std_roots,
         documents: &options.documents,
     };
@@ -51,13 +52,7 @@ pub(crate) fn resolve_imports_internal(
         .unwrap_or_else(|| input_path.to_path_buf());
     let undeclared = undeclared_imports(&input_canonical, &program.items, &import_ctx)?;
     if !undeclared.is_empty() {
-        return Err(FrontendFailure::new(
-            "undeclared dependencies",
-            undeclared
-                .into_iter()
-                .map(FrontendDiagnostic::message)
-                .collect(),
-        ));
+        return Err(FrontendFailure::new("undeclared dependencies", undeclared));
     }
     let module_graph = build_module_graph_with_diagnostics(
         input_path,
@@ -286,11 +281,11 @@ fn cycle_error_to_frontend_failure(
     let mut locations: Vec<(PathBuf, Arc<str>, Range<usize>, String)> =
         Vec::with_capacity(edge_count);
     for i in 0..edge_count {
-        let from_module = &cycle_err.cycle[i];
-        let to_module = &cycle_err.cycle[i + 1];
+        let from_module = cycle_err.cycle[i].dotted();
+        let to_module = cycle_err.cycle[i + 1].dotted();
         let Some(source_path) = graph
             .modules
-            .get(from_module)
+            .get(&cycle_err.cycle[i])
             .and_then(|module| module.source_paths.first())
         else {
             return FrontendFailure::message_only(chain);
@@ -430,6 +425,7 @@ fn build_module_graph_with_diagnostics(
     let root_id = module_id_from_file(source_dir, &input_canonical);
     let mut graph = ModuleGraph::new(root_id.clone());
     let mut seen_ids: HashSet<ModulePath> = HashSet::from([root_id.clone()]);
+    let mut ids_by_source = HashMap::from([(input_canonical.clone(), root_id.clone())]);
 
     let root_imports = extract_module_info(
         items,
@@ -441,6 +437,7 @@ fn build_module_graph_with_diagnostics(
         ctx.std_roots,
         &mut graph,
         &mut seen_ids,
+        &mut ids_by_source,
     );
 
     let root_module = Module {
@@ -694,7 +691,7 @@ fn describe_actor_module(
     if *id == graph.root {
         "the root program".to_string()
     } else {
-        format!("module `{id}`")
+        format!("module `{}`", id.dotted())
     }
 }
 
@@ -713,26 +710,11 @@ pub fn build_module_graph(
     build_module_graph_with_diagnostics(source_file, items, module_doc, ctx, &mut diagnostics)
 }
 
-/// The graph node already assembled from `source`, if the walk reached that
-/// file under an earlier spelling. The two spellings arrive through different
-/// candidate roots, but import resolution records every resolved source path
-/// canonically, so the paths compare directly.
-fn graph_module_for_source(
-    graph: &hew_parser::module::ModuleGraph,
-    source: &Path,
-) -> Option<hew_parser::module::ModulePath> {
-    graph
-        .modules
-        .iter()
-        .find(|(_, module)| module.source_paths.first().map(PathBuf::as_path) == Some(source))
-        .map(|(module_id, _)| module_id.clone())
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "one module-graph frame: the source being walked, its directory, \
               the root it belongs to, the open documents, the std roots, and the \
-              graph and seen-id state the walk threads; grouping them would hide \
+              graph, seen-id and id-by-source state the walk threads; grouping them would hide \
               which of the three paths each argument comes from"
 )]
 fn extract_module_info(
@@ -745,6 +727,7 @@ fn extract_module_info(
     std_roots: &[PathBuf],
     graph: &mut hew_parser::module::ModuleGraph,
     seen_ids: &mut HashSet<hew_parser::module::ModulePath>,
+    ids_by_source: &mut HashMap<PathBuf, hew_parser::module::ModulePath>,
 ) -> Vec<hew_parser::module::ModuleImport> {
     use hew_parser::module::{Module, ModuleImport};
 
@@ -757,11 +740,11 @@ fn extract_module_info(
             // One source is one module, however the import spelled it: a
             // package-qualified `probe.lib` and a directory-relative `lib`
             // reach the same file, and a second graph node would have the
-            // checker register those declarations twice under two owners.
-            let existing = decl
-                .resolved_source_paths
-                .first()
-                .and_then(|source| graph_module_for_source(graph, source));
+            // checker register those declarations twice under two owners. Import
+            // resolution records source paths canonically, so they compare
+            // directly.
+            let source = decl.resolved_source_paths.first();
+            let existing = source.and_then(|source| ids_by_source.get(source).cloned());
             let module_id = existing.unwrap_or_else(|| {
                 decl.resolved_source_paths
                     .iter()
@@ -770,6 +753,11 @@ fn extract_module_info(
                     })
                     .unwrap_or_else(|| ModulePath::new(import_segments(&decl.path)))
             });
+            if let Some(source) = source {
+                ids_by_source
+                    .entry(source.clone())
+                    .or_insert_with(|| module_id.clone());
+            }
             (module_id, None)
         } else if let Some(file_path) = &decl.file_path {
             let resolved = current_source
@@ -782,6 +770,9 @@ fn extract_module_info(
             } else {
                 module_id_from_file(source_dir, &canonical)
             };
+            ids_by_source
+                .entry(canonical.clone())
+                .or_insert_with(|| module_id.clone());
             (module_id, Some(canonical))
         } else {
             continue;
@@ -806,6 +797,7 @@ fn extract_module_info(
                     std_roots,
                     graph,
                     seen_ids,
+                    ids_by_source,
                 );
                 let source_paths = if decl.resolved_source_paths.is_empty() {
                     first_source_path.into_iter().collect()

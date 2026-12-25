@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/print_vec.hew:2:5: error[E_TRAIT_BOUND]: type `Vec<i64>` does not implement trait `Display` required by `T`
+ 2 |     println([1, 2]);
+   |     ^^^^^^^^^^^^^^^
+  = help: print its contents with `{value:?}`, as in `println(f"{value:?}")`

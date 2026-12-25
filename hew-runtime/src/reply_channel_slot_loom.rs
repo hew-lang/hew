@@ -99,6 +99,24 @@ impl Channel {
     }
 }
 
+#[cfg(not(target_vendor = "apple"))]
+fn spawn_sender(body: impl FnOnce() + Send + 'static) -> loom::thread::JoinHandle<()> {
+    loom::thread::spawn(body)
+}
+
+/// Loom reports a raced access by panicking in the sender's coroutine, and
+/// unwinding that panic overflows the default 32 KiB stack on Apple targets.
+/// `stack_size` counts `usize` words, not the bytes Loom documents. Other
+/// targets keep the default: a custom size aborts the test binary on FreeBSD.
+#[cfg(target_vendor = "apple")]
+fn spawn_sender(body: impl FnOnce() + Send + 'static) -> loom::thread::JoinHandle<()> {
+    const STACK_BYTES: usize = 1 << 20;
+    loom::thread::Builder::new()
+        .stack_size(STACK_BYTES / std::mem::size_of::<usize>())
+        .spawn(body)
+        .unwrap()
+}
+
 /// Run `ending` against a receiver that polls once, then abandons the channel
 /// through `abandon`. The reply value is destroyed exactly once.
 fn abandoned_during(ending: Ending, abandon: fn(&ReplySlot) -> *mut std::ffi::c_void) {
@@ -112,7 +130,7 @@ fn abandoned_during(ending: Ending, abandon: fn(&ReplySlot) -> *mut std::ffi::c_
         });
         let sender = {
             let channel = channel.clone();
-            loom::thread::spawn(move || channel.end(ending))
+            spawn_sender(move || channel.end(ending))
         };
         if channel.slot.is_ready() {
             // SAFETY: the sole receiver has seen publication.

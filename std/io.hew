@@ -63,6 +63,44 @@ pub fn read_line() -> Option<string> fails fs.IoError {
     .Some(utf8.decode_lossy(line))
 }
 
+/// The remaining lines of standard input, one per receive.
+///
+/// Each line is what `read_line` returns. The stream ends at end of input. A
+/// failed read yields `Err` once, and then the stream ends.
+///
+/// # Examples
+///
+/// ```hew,no_run
+/// import std.fs;
+/// import std.io;
+///
+/// fn main() fails fs.IoError {
+///     var count = 0;
+///     for line in io.lines() {
+///         if (line?).contains("error") {
+///             count += 1;
+///         }
+///     }
+///     println(count);
+/// }
+/// ```
+pub fn lines() -> Stream<Result<string, fs.IoError>> {
+    stream.from_generator(input_lines())
+}
+
+gen fn input_lines() -> Result<string, fs.IoError> {
+    loop {
+        match read_line() {
+            .Ok(.Some(line)) => yield .Ok(line),
+            .Ok(.None) => return,
+            .Err(error) => {
+                yield .Err(error);
+                return;
+            }
+        }
+    }
+}
+
 /// Write a string to standard output without a trailing newline.
 #[io_timeout]
 pub fn write(s: string) fails fs.IoError {

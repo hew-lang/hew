@@ -8,6 +8,53 @@
   works, and `impl<A: Area, B: Area> Area for (A, B)` gives a pair the trait
   when both parts have it. Only the package that declares the trait can do
   this, and its methods appear only in files that can see the trait.
+- `hew live app.hew` runs a program and replaces its code each time you save.
+  Running actors keep their state, open connections stay open, and an edit
+  that does not compile leaves the program as it was. An edit to an actor's
+  fields or messages offers a restart. Linux with glibc, FreeBSD and macOS.
+- The `hew eval` prompt keeps values, including running actors, from one line
+  to the next. A crash, a timeout or Ctrl-C ends a line and not the prompt,
+  which says when a value is gone and why. Lines can import what the
+  enclosing package's `main` can, Tab completes names, and history lasts
+  between runs. A failure names the line that was running, but not yet the
+  position inside a function it called. On Windows and musl the prompt still
+  forgets values after each line, and nowhere can it load a package's
+  `[native]` code.
+- `hew machine list` prints every transition with its guard and each machine's
+  file, takes `--format json`, and like `hew machine diagram` covers the whole
+  package when no file is named.
+- `hew eval script.hew` runs a file of definitions, statements and
+  expressions, with each expression's value printed. `hew eval -` reads one
+  from standard input. Scripts link a package's `[native]` code.
+- The language server completes module names in `import` lines, lists members
+  after `value.` whatever follows on the next line, and shows the signature
+  and documentation of a called function or method on hover.
+- `http.Server.incoming()` yields requests as a stream that ends on a shutdown
+  request, so `for req in server.incoming()` serves until Ctrl-C or SIGTERM.
+- `io.lines()` yields the lines of standard input as a stream.
+- A call takes the values it consumes after its other arguments are evaluated,
+  so they can read the same value, as in `req.respond_text(200, req.path())`.
+  This used to be a use after move.
+- `hew fmt` without a path formats the package around the current directory.
+- `hew check` and the language server give `foo_test.hew` the `pub` items of
+  `foo.hew` beside it, as `hew test` does. A test file may also import the
+  file it tests, as in `import main;`, which used to be a name collision.
+- `hew new` and `hew init` write a test that calls the starter code, refuse a
+  name that no import can spell before creating anything, and turn a name
+  such as `My-App` into the package `my_app`.
+- Several packages work together with less setup. `hew add --path DIR` reads
+  the name from the package, `hew add NAME` finds a workspace member, and
+  `hew new` adds the package to the workspace around it. At a workspace root,
+  `hew build` and `hew check` cover every member and `hew run` starts the only
+  program.
+- A package with a local dependency can be published: give the dependency a
+  `version` beside its `path`, and the published package keeps the version.
+- `hew add` and `hew remove` keep the comments and layout of `hew.toml`.
+- An import that is not found points at its line and suggests the module, file
+  or standard library module that it most likely means. An import cycle is
+  reported as one whichever way its modules are spelled.
+- Diagnostics name a package's files from the current directory instead of by
+  absolute path.
 - `hew tool compile --deterministic` refuses a program whose host operations
   the deterministic scheduler cannot schedule, as `hew run --deterministic`
   does.
@@ -94,21 +141,68 @@ schema` also says what each command writes, contacts and runs.
 
 - A dot call on a value declared with an alias of a primitive, such as
   `type Num = i64`, finds the trait methods of the primitive.
+- A natively built program whose `main` holds an actor through a stream and
+  joins two or more tasks that ask that actor from ordinary functions no
+  longer hangs: each such ask fails with `CrashKind.WaitCycle`, as on WASI.
+- **Format on save keeps up with typing.** The language server formats the open
+  text at once instead of waiting for the check of the last edit, which could
+  outlast an editor's save deadline.
+- **Neovim, Helix and Emacs start the language server** with the settings in
+  `editors/README.md`; `hew-mode` registers it with Eglot.
+- **Upgrading replaces the standard library.** The installers left modules
+  behind that the new release had removed or moved, and they could still be
+  imported. The shell installer also says when no C compiler is on your PATH.
+- **Debugging shows what a program is working on.** A breakpoint on a function
+  shows its arguments in gdb and LLDB, a loop's variable is readable from the
+  first line of its body, and vectors print as `Vec(3) = {3, 4, 5}` in gdb and
+  `Vec(3) {3, 4, 5}` in LLDB. Variables the compiler adds stay hidden, `next`
+  no longer jumps back to an earlier line, and `hew debug` starts without
+  gdb's banner and trust warning.
+- A function that is lent a value can pass one of its resource fields on to
+  another borrowing call, as in `look(pair.left)`. It used to end in an
+  internal compiler error.
+- A call that takes a collection together with an element borrowed from it, as
+  in `both(first, items)`, is refused with an error that names the element
+  instead of an internal compiler error.
+- Passing a borrowed element of a collection to a call that takes the
+  collection, as in `f(bag.items[0], bag)`, is refused with an explanation. It
+  used to end in an internal compiler error.
+- A generator can yield an `#[opaque]` resource, such as an HTTP request. It
+  stopped the compiler with an internal error.
+- A failed `hew test` shows each failure once. It used to print the message
+  again as output and a third time in the summary.
+- `--watch` sees every save on FreeBSD. A write into a source, a file renamed
+  over it and a new source beside it each rerun the command.
 - A syntax error names the mistake and the Hew spelling, and the rest of the
   file is still checked: a missing `;` points at the end of its own line, a
   missing `}` names the line of the `{` it belongs to, and habits from other
   languages (`struct`, `func`, `elif`, `switch`, `try`, `:=`, `Vec[i64]`,
   C `for` headers and others) each give one message with its replacement.
+- A type error says what to write instead. A misspelt variant, module function,
+  type, trait, field, machine state or event names the close spelling, and a
+  method, function or type from another language (`unwrap_or`, `sort`, `parse`,
+  `substring`, `str`, `Optional` and others) gives Hew's way to do the same. A
+  number where a `bool`, `duration` or `string` belongs, and text where a
+  number or `char` belongs, come with the conversion.
+- An unused import in a file of a directory module is reported in that file.
+  The warning pointed into the entry file, where `hew fix` then removed text.
+- One mistake gives one error: a misspelt field is no longer also missing, a
+  misspelt import is no longer undefined at every use, and a refused machine
+  no longer makes each of its states unknown.
+- A message handler with type parameters of its own, an actor written without
+  `spawn`, and a generic type written without its arguments, such as a bare
+  `Vec`, are ordinary errors with a fix instead of internal compiler errors.
 - `hew fix` repairs only errors while a program has errors, so it no longer
   changes a `var` that code with a mistake in it still reassigns. It writes
   nothing when its fixes would leave a file that does not parse. `hew check`
   ends with the `hew fix` command when there are fixes to apply.
+- `HEW_REGISTRY` selects the registry for installs too. They failed with a
+  registry identity mismatch.
 - `hew.lock` holds no absolute paths, so `--locked` works in another checkout
   of packages that depend on each other by path. A copied project no longer
   builds against the dependencies of the original.
 - `--watch` follows local dependencies, `hew.toml` and, from a subdirectory,
   the whole package.
-- A test beside a module may import that module by name.
 - `hew tree` shows every level with resolved versions and local paths, and
   `hew pkg outdated` no longer calls local dependencies outdated.
 - A library without a `main` field starts in the file named after its package
@@ -129,9 +223,22 @@ schema` also says what each command writes, contacts and runs.
   another actor, no longer overflows the stack.
 - Sending a value nested very deeply through vectors, maps, sets, tuples or
   closures no longer overflows the stack, on its way to an actor or back.
+- A very long chain of `Rc` values no longer overflows the stack when it is
+  released, or when an actor with a heap limit builds it.
+- What a `close` drops is released before the `close` goes on, also when the
+  closed value is an element of a collection. A loop in such a `close` could
+  exceed the actor's heap limit with values it had already dropped.
+- Encoding a value nested more than 127 levels deep, such as a linked list of
+  a million nodes, fails with `cannot encode: nesting exceeds the limit of
+127`. TOML also refuses more than 80 nested tables or arrays, as its parser
+  does. Encoding used to overflow the stack, or to write a document that decoding
+  refuses.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
+- Reading `rows[i]`, or looping over a vector that something else keeps, no
+  longer copies an element that the body only looks at. An HTTP route makes
+  about a tenth of the collection copies it did.
 - A `Clone` that panics while a record, enum, closure, array, vector, map or
   set is being copied runs the `defer`s and closes of the code that asked for
   the copy. They were skipped, and an actor whose handler failed this way
@@ -223,10 +330,6 @@ schema` also says what each command writes, contacts and runs.
 - `for` loops, `?` conversions, interpolation, map keys, `clone` through a
   collection and a resource's `close` work with a generic impl or type that
   names an associated type. These failed inside the compiler or were refused.
-- Calling a trait default with a bound on `Self`, such as
-  `where Self: PartialOrd`, for a type that does not meet the bound is refused
-  with `E_TRAIT_BOUND` at the call, also through generic code. It was an
-  internal compiler error.
 - A container of a `Clone` parameter, such as `Vec<T>` or a record, satisfies a
   `Clone` bound.
 - A container of an associated type meets a bound that its trait declares for
@@ -245,6 +348,10 @@ schema` also says what each command writes, contacts and runs.
   call is refused with `E_LIMIT_SPECIALIZATION`, also when each call wraps the
   type in another one. These failed inside the compiler or never finished
   compiling.
+- `E_LIMIT_SPECIALIZATION` points at the call that needs too many versions of a
+  generic function, not at the function. A type nested 64 levels deep can use a
+  trait implemented level by level, and one level more is this error, not an
+  internal compiler error.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A completion call to a local actor makes at most 2 heap allocations end
@@ -298,14 +405,34 @@ schema` also says what each command writes, contacts and runs.
 
 ### Changed (breaking)
 
+- A generic type written as an annotation needs its type arguments, and a
+  selective import of a private name is refused.
+- A `Result` that ends a loop body or a branch of an `if` or `match` statement,
+  as in `if ready { save() }`, is `E_RESULT_DROPPED`, as `save();` already was.
 - `HashSet.clone()` on a type parameter needs a `Clone` bound
   (`E_ELEMENT_NO_COPY`).
+- `hew test` fails when a test file's imports cannot be resolved, instead of
+  leaving out its tests with a warning.
+- `path.combine` is now `path.join`, and `string.lines()` no longer adds an
+  empty last line for text that ends in a newline.
 - `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
   `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
   runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.
+- `hew eval` has no default time limit, prints output as the program writes it
+  and ends with the program's exit status. Its prompt keeps values, `:session`
+  replaces `:items`, and `hew tool live` is removed.
 - `hew check` and `hew pkg publish` check every module of a package, including
   those its entry does not import. `hew check DIR` checks the modules in a
   directory of the package.
+- `hew add NAME` without `--version` requires `^` and the newest version found,
+  not `*`, and a path in the root `hew.toml` decides which package every
+  dependency of that name uses.
+- `hew update` moves `hew.lock` to the newest versions that `hew.toml` admits,
+  for all packages or one, and no longer edits `hew.toml`. An install keeps
+  the locked versions that still fit. `hew pkg outdated` asks the registry and
+  shows the locked, compatible and latest version of each dependency.
+- `hew test` in a package leaves out the tests of packages nested in it that
+  its workspace does not list.
 - A trait's methods are as visible as the trait. Another module can no longer
   call a private trait's methods, or another package a `package trait`'s
   (`E_VISIBILITY_PRIVATE`, `E_VISIBILITY_PACKAGE`).
@@ -331,6 +458,13 @@ schema` also says what each command writes, contacts and runs.
   or an associated type (`E_TRAIT_BOUND`). The call ran the `i64` impl.
 - A type that contains itself by value through an associated type is refused
   with `E_RECURSIVE_TYPE`.
+- A call that needs an unbounded number of versions of a generic function is
+  refused in a function that nothing calls, too (`E_LIMIT_SPECIALIZATION`).
+- A call of a trait default with a bound on `Self`, such as
+  `where Self: Display`, is refused with `E_TRAIT_BOUND` for a type that does
+  not meet the bound, also through another default, through generic code and in a
+  coercion to `dyn Trait`. The call compiled and ran when the default's body did
+  not need the bound, and otherwise failed inside the compiler.
 - An `impl Hash` whose `hash` is not `(self) -> i64`, or an `impl Eq` whose `eq`
   is not `(self, other: Self) -> bool`, is refused with
   `E_TRAIT_IMPL_SIGNATURE`. So is an impl method with more or fewer type

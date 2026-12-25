@@ -225,7 +225,7 @@ pub fn text(sc: Scanner) -> string {
 /// `bufio.Scanner` semantics). An empty input returns an empty vector.
 /// Interior blank lines are preserved; a lone trailing `\r` is not stripped.
 ///
-/// For trailing-empty-element behaviour, use `string.lines()`.
+/// `string.lines()` differs only in removing that lone trailing `\r`.
 ///
 /// # Examples
 ///

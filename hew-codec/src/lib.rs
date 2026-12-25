@@ -51,11 +51,45 @@ pub use source::Source;
 pub use table::{Member, Table};
 pub use value::Value;
 
-/// The deepest container nesting any parser accepts. Every format applies
-/// the same bound, so a document is refused identically in each. It is the
-/// depth `serde_json` reads back (it refuses a 128th nested container), so a
-/// document the codec or `msgpack.to_json` accepts is one `json.parse` reads.
+/// The deepest container nesting any parser accepts. Every format but TOML
+/// applies the same bound, so a document is refused identically in each. It is
+/// the depth `serde_json` reads back (it refuses a 128th nested container), so
+/// a document the codec or `msgpack.to_json` accepts is one `json.parse` reads.
 pub const MAX_DEPTH: usize = 127;
+
+/// The most keys the TOML parser reads in one table header, and the deepest it
+/// reads the arrays and inline tables of one value, besides [`MAX_DEPTH`].
+pub const MAX_TOML_DEPTH: usize = 80;
+
+/// Counts the containers a writer has open, and latches when a document nests
+/// deeper than its parser would read back.
+#[derive(Debug, Default)]
+struct Depth {
+    open: usize,
+    refusal: Option<&'static str>,
+}
+
+impl Depth {
+    fn enter(&mut self, containers: usize) {
+        self.open += containers;
+        if self.open > MAX_DEPTH {
+            self.refusal = Some("cannot encode: nesting exceeds the limit of 127");
+        }
+    }
+
+    /// A map written as `[key, value]` pairs takes a second level, but only
+    /// from its first entry: an empty one is a bare `[]`.
+    fn enter_entry(&mut self, pairs: bool, levels: &mut usize) {
+        if pairs && *levels == 1 {
+            *levels = 2;
+            self.enter(1);
+        }
+    }
+
+    fn leave(&mut self, containers: usize) {
+        self.open -= containers;
+    }
+}
 
 /// A serialization format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

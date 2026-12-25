@@ -196,14 +196,12 @@ impl Checker {
         if let Some(type_args) =
             type_args.filter(|args| args.len() != authored_count || authored_count == 0)
         {
-            self.report_error(
-                TypeErrorKind::ArityMismatch,
-                span,
-                format!(
-                    "this function takes {authored_count} type parameter(s) but {} type argument(s) were supplied",
-                    type_args.len(),
-                ),
+            let message = crate::error::type_argument_count_message(
+                "this function",
+                authored_count,
+                type_args.len(),
             );
+            self.report_error(TypeErrorKind::ArityMismatch, span, message);
         }
 
         if !sig.type_params.is_empty() {
@@ -589,7 +587,14 @@ impl Checker {
                 self.record_send_obligation(resolved_arg, span, send_operands);
                 continue;
             }
-            if self.type_satisfies_bound(resolved_arg, bound) {
+            self.trait_proof_limit_reached = false;
+            let satisfied = self.at_proof_site(span, |checker| {
+                checker.type_satisfies_bound(resolved_arg, bound)
+            });
+            if !satisfied && self.trait_proof_limit_reached {
+                continue;
+            }
+            if satisfied {
                 if marker == Some(MarkerTrait::Send) {
                     self.record_send_obligation(resolved_arg, span, send_operands);
                 }
@@ -622,6 +627,8 @@ impl Checker {
             let mut suggestions = if self.bound_needs_i64_impl(resolved_arg, bound) {
                 msg.push_str(super::types::INSTANT_SELECTION_REASON);
                 vec![super::types::INSTANT_SELECTION_HELP.to_string()]
+            } else if resolved_arg.is_instant() && self.arithmetic_trait(bound.trait_id) {
+                vec![super::types::INSTANT_OPERATOR_HELP.to_string()]
             } else if matches!(resolved_arg, Ty::Never) {
                 vec![
                     "this value comes from an expression that always leaves, through `return`, \
@@ -640,11 +647,7 @@ impl Checker {
                      (which requires `{bound_display}`), or use `handle`/`match` instead"
                 )]
             } else if marker == Some(MarkerTrait::Display) {
-                vec![format!(
-                    "write `impl {bound_display} for {} {{ fn fmt(...) -> string {{ ... }} }}`, \
-                     or render the parts that already have one",
-                    resolved_arg.user_facing()
-                )]
+                vec![self.printing_advice(resolved_arg)]
             } else if marker == Some(MarkerTrait::Serializable) {
                 let explanation = self.not_serializable_explanation(resolved_arg);
                 if explanation.is_some() {

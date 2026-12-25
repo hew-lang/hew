@@ -15,17 +15,6 @@ import std.os;
 
 import std.net.mime;
 
-fn serve_forever(root: string, srv: http.Server) {
-    // A termination request ends the accept, and with it the server.
-    loop {
-        match srv.accept() {
-            .Ok(req) => serve_request(root, req),
-            .Err(.Cancelled(_)) => return,
-            .Err(error) => panic(f"accept request: {error}"),
-        }
-    }
-}
-
 fn serve_request(root: string, consume req: http.Request) {
     let request_path = req.path();
     if request_path.contains("..") {
@@ -90,11 +79,10 @@ fn main() {
     println(f"Listening on http://{addr}  root={root}");
     match http.listen(addr) {
         .Ok(srv) => {
-            let serving = fork serve_forever(root, srv);
-            select {
-                _ from serving => {}
-                _ from os.wait_for_shutdown() => shutdown(within: 10s),
-            };
+            // A termination request ends the loop, and with it the program.
+            for req in srv.incoming() {
+                serve_request(root, req);
+            }
         }
         .Err(detail) => {
             println(f"cannot listen on {addr}: {detail}");

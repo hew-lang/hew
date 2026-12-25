@@ -1,0 +1,22 @@
+// `io.lines()` yields every line of standard input, endings removed, and a
+// final line without a newline, then ends.
+import std.io;
+
+import std.os;
+
+import std.process;
+
+fn main() {
+    let arguments = os.args();
+    if arguments.len() > 1 {
+        for line in io.lines() {
+            println(f"[{line.expect("read a line")}]");
+        }
+        println("end");
+        return;
+    }
+    for input in ["one\\r\\n\\ntwo", "one\\n", ""] {
+        let output = process.run(f"printf '{input}' | '{arguments[0]}' child").expect("run this executable");
+        print(output.stdout);
+    }
+}

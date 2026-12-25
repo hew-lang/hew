@@ -166,6 +166,7 @@ fn add_recipe_callback<'ctx>(
         functions: BTreeMap::new(),
         ramps: BTreeMap::new(),
         value_callbacks: BTreeMap::new(),
+        replaceable: false,
     };
     let mut emitter =
         SelectedValueEmitter::new(&parent, &callbacks, function, capability, false).unwrap();
@@ -449,6 +450,7 @@ fn main() {
             functions: BTreeMap::new(),
             ramps: BTreeMap::new(),
             value_callbacks: BTreeMap::new(),
+            replaceable: false,
         };
         emitter.declare_functions(false).unwrap();
         emitter.emit_managed_descriptors().unwrap();
@@ -649,6 +651,7 @@ fn key_descriptors_require_construction_and_complete_selected_plans() {
         functions: BTreeMap::new(),
         ramps: BTreeMap::new(),
         value_callbacks: BTreeMap::new(),
+        replaceable: false,
     };
     assert!(emitter
         .emit_selected_value_callbacks()
@@ -866,6 +869,7 @@ fn absent_components_and_unadmitted_collection_recipes_fail_closed() {
         functions: BTreeMap::new(),
         ramps: BTreeMap::new(),
         value_callbacks: BTreeMap::new(),
+        replaceable: false,
     };
     assert!(emitter
         .emit_selected_value_callbacks()
@@ -905,6 +909,7 @@ fn absent_components_and_unadmitted_collection_recipes_fail_closed() {
             functions: BTreeMap::new(),
             ramps: BTreeMap::new(),
             value_callbacks: BTreeMap::new(),
+            replaceable: false,
         };
         assert!(emitter
             .emit_selected_value_callbacks()

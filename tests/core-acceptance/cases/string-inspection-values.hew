@@ -5,12 +5,11 @@ fn lines() -> Vec<string> {
 
 fn main() {
     let parts = lines();
-    assert(parts.len() == 3);
+    assert(parts.len() == 2);
     println(parts[0]);
     println(parts[1]);
-    assert(parts[2] == "");
-    assert("".lines() == [""]);
+    assert("".lines().is_empty());
     assert("a\r\rb\r\n\n雪\r".lines() == ["a\r\rb", "", "雪"]);
-    assert("x\r\r\n".lines() == ["x\r", ""]);
+    assert("x\r\r\n".lines() == ["x\r"]);
     println("string inspection passed");
 }

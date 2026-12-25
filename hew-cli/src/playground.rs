@@ -190,7 +190,7 @@ fn format_runtime_failure_message(
     let header = if stderr.is_empty() {
         // No child stderr to show — synthesize the cause (e.g. signal-killed
         // arithmetic trap) so the failure is not reported as a bare status.
-        crate::eval::repl::describe_runtime_failure(exit_code, signal)
+        crate::eval::describe_runtime_failure(exit_code, signal)
     } else {
         format!("program exited with status {exit_code}")
     };
@@ -229,19 +229,18 @@ fn verify_entry(entry: &ManifestEntry, manifest_dir: &Path, timeout: Duration) -
         }
     };
 
-    let source_path_str = source_path.display().to_string();
-
-    let actual = match crate::eval::repl::eval_file_captured(&source_path_str, timeout, None) {
+    let actual = match crate::eval::capture_file(&source_path, timeout) {
         Ok(out) => out,
-        Err(crate::eval::repl::CliEvalError::Message(msg)) => {
+        Err(crate::eval::EvalError::Message(msg)) => {
             return EntryOutcome::Verified(VerifyOutcome::RunError(msg));
         }
-        Err(crate::eval::repl::CliEvalError::DiagnosticsRendered) => {
+        Err(crate::eval::EvalError::Reported) => {
             return EntryOutcome::Verified(VerifyOutcome::RunError(
                 "compilation failed (diagnostics rendered to stderr)".to_string(),
             ));
         }
-        Err(crate::eval::repl::CliEvalError::RuntimeFailure {
+        Err(crate::eval::EvalError::Ended(_)) => unreachable!("the program was captured"),
+        Err(crate::eval::EvalError::RuntimeFailure {
             stdout,
             stderr,
             exit_code,
@@ -534,29 +533,15 @@ mod tests {
     /// full native compile — `verify_entry` runs the whole native
     /// compile+link+execute pipeline, which `cargo test`'s binary layout
     /// (`target/debug/deps/<hash>`, one directory deeper than the shipped
-    /// `target/debug/hew`) does not always support (see the identical probe
-    /// in `eval::repl::tests::require_toolchain`). Skip rather than fail
+    /// `target/debug/hew`) does not always support. Skip rather than fail
     /// when it can't.
     fn require_toolchain() -> bool {
         static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *OK.get_or_init(|| {
             let dir = tempfile::tempdir().expect("temp dir");
-            let bin_name = format!("probe{}", crate::platform::exe_suffix());
-            let bin_path = dir.path().join(bin_name);
-            let source = "fn main() { println(\"ok\"); }\n";
-            let parse_result = hew_parser::parse(source);
-            if !parse_result.errors.is_empty() {
-                eprintln!("playground verify_entry test skipped: probe parse failed");
-                return false;
-            }
-            let ok = crate::compile_native_from_program(
-                parse_result.program,
-                source,
-                "<playground-probe>",
-                &bin_path,
-                &crate::compile::CompileOptions::default(),
-            )
-            .is_ok();
+            let probe = dir.path().join("probe.hew");
+            std::fs::write(&probe, "fn main() { println(\"ok\"); }\n").expect("write probe");
+            let ok = crate::eval::capture_file(&probe, Duration::from_mins(1)).is_ok();
             if !ok {
                 eprintln!(
                     "playground verify_entry test skipped: \

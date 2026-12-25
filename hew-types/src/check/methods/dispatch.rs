@@ -296,16 +296,18 @@ impl Checker {
     ) -> Ty {
         let (receiver, receiver_ty) = receiver;
         let mut receiver_transfer_recorded = false;
-        let result = self.check_method_call_inner(
-            (receiver, receiver_ty),
-            required_trait,
-            method,
-            method_span,
-            explicit_type_args,
-            args,
-            span,
-            &mut receiver_transfer_recorded,
-        );
+        let result = self.at_proof_site(span, |checker| {
+            checker.check_method_call_inner(
+                (receiver, receiver_ty),
+                required_trait,
+                method,
+                method_span,
+                explicit_type_args,
+                args,
+                span,
+                &mut receiver_transfer_recorded,
+            )
+        });
         let key = SpanKey::in_module(span, self.current_module_idx);
         // `Trait.method(value)` checked the call on its value.
         if required_trait.is_none() && self.trait_qualified_calls.contains(&key) {
@@ -630,7 +632,7 @@ impl Checker {
                             }
                             let acc_module_str =
                                 acc_module_owned.as_deref().unwrap_or("(root)").to_string();
-                            let err = TypeError::visibility_violation(
+                            let mut err = TypeError::visibility_violation(
                                 vis,
                                 span.clone(),
                                 method,
@@ -639,6 +641,9 @@ impl Checker {
                                 decl_span_owned,
                                 acc_module_owned,
                             );
+                            if let Some(declaration) = self.lookup_declaration(&key) {
+                                self.note_declaring_file(&mut err, declaration);
+                            }
                             self.errors.push(err);
                             return Ty::Error;
                         }
@@ -658,10 +663,13 @@ impl Checker {
                         } else {
                             TypeErrorKind::PathMemberNotFound
                         };
-                        self.report_error(
+                        let similar = self.similar_module_members(name.name.as_str(), method);
+                        self.report_error_with_suggestions_at(
                             kind,
                             span,
+                            method_span,
                             format!("no function `{method}` in module `{name}`"),
+                            similar,
                         );
                         return Ty::Error;
                     }
@@ -2177,8 +2185,12 @@ impl Checker {
                         })
                         .flatten();
                     let prepared_depth = self.prepared_inputs.len();
-                    if !sig.consumes_receiver && !args.is_empty() {
-                        self.prepare_argument_loan(&receiver.0, &receiver.1);
+                    if !args.is_empty() {
+                        if sig.consumes_receiver {
+                            self.prepare_moved_argument(&receiver.0, &receiver.1);
+                        } else {
+                            self.prepare_argument_loan(&receiver.0, &receiver.1);
+                        }
                     }
                     let applied_sig = self.apply_instantiated_call_signature_with_assoc(
                         &sig,
@@ -2200,7 +2212,7 @@ impl Checker {
                             ),
                         }),
                     );
-                    self.prepared_inputs.truncate(prepared_depth);
+                    self.settle_prepared_inputs(prepared_depth);
                     // Actor receive-method dispatch on a bare actor-typed
                     // receiver — e.g. an actor field holding a reference
                     // (`let out: W; out.put(arg)`) or a `let target: Printer`
@@ -2751,7 +2763,11 @@ impl Checker {
                 } else {
                     (
                         self.similar_methods(&resolved, method),
-                        self.alias_impls_of_method(&resolved, method),
+                        crate::check::advice::foreign_method_advice(&resolved, method)
+                            .map(str::to_string)
+                            .into_iter()
+                            .chain(self.alias_impls_of_method(&resolved, method))
+                            .collect(),
                     )
                 };
                 self.report_error_with_spelling_suggestions(
@@ -2858,7 +2874,7 @@ impl Checker {
                         // impl is selected at run time, so there is nothing to discharge here.
                         None,
                     );
-                    self.prepared_inputs.truncate(prepared_depth);
+                    self.settle_prepared_inputs(prepared_depth);
                     applied_sig.return_type
                 } else {
                     for arg in args {
@@ -3019,6 +3035,9 @@ impl Checker {
         message: String,
     ) {
         let mut error = TypeError::new(TypeErrorKind::UndefinedMethod, span.clone(), message);
+        if matches!(method, "to_string" | "toString" | "to_str") {
+            error = error.with_suggestion("put the value into text with `f\"{value}\"`");
+        }
         error.source_module = self.current_diagnostic_source_module();
         if let Expr::Ident(binding) = &receiver.0 {
             if self.env.lookup_ref(*binding).is_some()

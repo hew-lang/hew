@@ -567,3 +567,117 @@ fn loom_a_task_claim_and_wake_have_one_winner() {
         assert_eq!(task.leave(), Some(a));
     });
 }
+
+/// The lock-guarded part of a wait signal in an ordinary function, as
+/// `turn_poll_wait.rs` keeps it: whether a wake arrived, and whether the
+/// signal holds the task's record while the task parks there.
+struct StackfulSignal {
+    state: Mutex<(bool, bool)>,
+    task: Arc<TaskWait>,
+}
+
+impl StackfulSignal {
+    fn new(task: &Arc<TaskWait>) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new((false, false)),
+            task: task.clone(),
+        })
+    }
+
+    fn wake(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.1 {
+            self.task.set_stackful_wait(false);
+        }
+        state.0 = true;
+    }
+
+    fn begin_park(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if std::mem::take(&mut state.0) {
+            return false;
+        }
+        self.task.set_stackful_wait(true);
+        state.1 = true;
+        true
+    }
+
+    fn take_wake(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if std::mem::take(&mut state.1) {
+            self.task.set_stackful_wait(false);
+        }
+        std::mem::take(&mut state.0)
+    }
+
+    fn woken(&self) -> bool {
+        self.state.lock().unwrap().0
+    }
+
+    /// Park until a wake, as `hew_stackful_wait` does.
+    fn wait(&self) {
+        if self.begin_park() {
+            while !self.woken() {
+                loom::thread::yield_now();
+            }
+        }
+        self.take_wake();
+    }
+}
+
+/// A census that sees a wait woken never counts its task as waiting, and the
+/// task that resumes is not left counted.
+#[test]
+fn loom_a_woken_stackful_wait_is_not_counted() {
+    model(|| {
+        let task = Arc::new(TaskWait::default());
+        let signal = StackfulSignal::new(&task);
+        let waker = {
+            let signal = signal.clone();
+            loom::thread::spawn(move || signal.wake())
+        };
+        let census = {
+            let (signal, task) = (signal.clone(), task.clone());
+            loom::thread::spawn(move || {
+                let woken = signal.woken();
+                assert!(
+                    !(woken && task.stackful_waiting()),
+                    "a woken task was counted as waiting"
+                );
+            })
+        };
+        signal.wait();
+        waker.join().unwrap();
+        census.join().unwrap();
+        assert!(!task.stackful_waiting(), "a resumed task was left waiting");
+    });
+}
+
+/// A second, late wake of a wait the task has left while it parks on its
+/// next one: the census still counts the task as waiting. The resumed task
+/// takes its record back from the finished signal, so only the signal it
+/// parks on now can clear the task's wait.
+#[test]
+fn loom_a_late_wake_of_a_finished_wait_keeps_the_next_wait_counted() {
+    model(|| {
+        let task = Arc::new(TaskWait::default());
+        let first = StackfulSignal::new(&task);
+        let next = StackfulSignal::new(&task);
+        let wakers: Vec<_> = (0..2)
+            .map(|_| {
+                let first = first.clone();
+                loom::thread::spawn(move || first.wake())
+            })
+            .collect();
+        first.wait();
+        // The next wait parks and nothing wakes it in this model.
+        assert!(next.begin_park());
+        for waker in wakers {
+            waker.join().unwrap();
+        }
+        assert!(
+            task.stackful_waiting(),
+            "a task parked on its next wait was read as running"
+        );
+    });
+}

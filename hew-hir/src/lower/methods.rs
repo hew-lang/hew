@@ -840,7 +840,8 @@ impl LowerCtx<'_> {
                     self.record_call_type_args(&span, site);
                 }
                 let method_args = self.lower_call_args(args, &span);
-                let evaluation_order = method_args.order_after_receiver();
+                let evaluation_order =
+                    method_args.order_with_receiver(self.moves_after_arguments(&receiver.1));
                 let mut lowered_args = vec![lowered_receiver];
                 lowered_args.extend(method_args.args);
                 // The selected target owns dispatch. An extern method's

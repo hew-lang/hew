@@ -12093,6 +12093,21 @@
         "wasm32-wasip1"
       ],
       "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_json_ser_refused( *const c_void) -> i8",
+        "wasm32-wasip1": "fn hew_json_ser_refused( *const c_void) -> i8"
+      },
+      "symbol": "hew_json_ser_refused"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
       "extent": "length-or-count",
       "nul": "not-applicable",
       "ownership": "unmeasured",
@@ -16585,6 +16600,21 @@
         "native",
         "wasm32-wasip1"
       ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_rc_drop_walk( *mut u8)",
+        "wasm32-wasip1": "fn hew_rc_drop_walk( *mut u8)"
+      },
+      "symbol": "hew_rc_drop_walk"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
       "classification": "stable",
       "extent": "no-in-signature-extent",
       "nul": "not-applicable",
@@ -17323,6 +17353,19 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_reload_start( *const HewReloadImage)"
+      },
+      "symbol": "hew_reload_start"
+    },
+    {
+      "availability": [
+        "native"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_remote_call_failure( *const HewRemoteCall) -> *const c_void"
       },
       "symbol": "hew_remote_call_failure"
@@ -18039,6 +18082,21 @@
         "wasm32-wasip1": "fn hew_ser_record_end( *mut c_void)"
       },
       "symbol": "hew_ser_record_end"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_ser_refused( *const c_void) -> i8",
+        "wasm32-wasip1": "fn hew_ser_refused( *const c_void) -> i8"
+      },
+      "symbol": "hew_ser_refused"
     },
     {
       "availability": [

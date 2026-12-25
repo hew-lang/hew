@@ -136,8 +136,7 @@ fn main() {
         .iter()
         .filter(|e| {
             e.kind == TypeErrorKind::ArityMismatch
-                && e.message
-                    .contains("`Pair` has 2 type parameter(s) but 1 type argument(s)")
+                && e.message.contains("`Pair` takes 2 type arguments, found 1")
         })
         .collect();
 

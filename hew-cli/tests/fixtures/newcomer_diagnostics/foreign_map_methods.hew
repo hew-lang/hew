@@ -1,0 +1,14 @@
+fn main() {
+    var m: HashMap<string, i64> = HashMap.new();
+    m.set("a", 1);
+    m.put("a", 1);
+    println(m.has("a"));
+    println(m.contains("a"));
+    println(m.size());
+    println(m.is_empty());
+    for (k, v) in m.items() {
+        println(k);
+    }
+    m.delete("a");
+    println(m.get("a"));
+}

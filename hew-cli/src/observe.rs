@@ -12,11 +12,15 @@ use hew_pkg::project::{self, ResolveError};
 use crate::{args, compile, members, package, process, resolve_run_target};
 
 /// The name of the package around the current directory, if it has a program
-/// to start. One whose manifest is broken counts, so that starting it says
-/// what is wrong.
+/// to start, or of the only program in the workspace. One whose manifest is
+/// broken counts, so that starting it says what is wrong.
 pub(crate) fn startable_package() -> Option<String> {
-    let cwd = std::env::current_dir().ok()?;
-    match project::resolve_package(&cwd) {
+    let directory = match members::MemberArgs::default().select_in(None, members::Scope::Program) {
+        Ok(Some(program)) => program.into_iter().next()?,
+        Ok(None) => std::env::current_dir().ok()?,
+        Err(_) => return None,
+    };
+    match project::resolve_package(&directory) {
         Ok(package) => Some(package.manifest.package.name),
         Err(ResolveError::Manifest { path, .. }) => {
             Some(path.parent()?.file_name()?.to_string_lossy().into_owned())
@@ -38,7 +42,7 @@ pub(crate) fn run(
         workspace: false,
     };
     let resolved = selection
-        .select(path)
+        .select_in(path, members::Scope::Program)
         .and_then(|members| {
             let member = members.and_then(|members| members.into_iter().next());
             package::resolve(

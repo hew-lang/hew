@@ -1,0 +1,7 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/closure_parameter_count.hew:6:16: error[E_ARGUMENT_COUNT]: this closure has 2 parameters, but one with 1 parameter is expected here
+ 6 |     println(ap(|x, y| x + y));
+   |                ^^^^^^^^^^^^
+hew-cli/tests/fixtures/newcomer_diagnostics/closure_parameter_count.hew:7:20: error[E_TYPE_MISMATCH]: type mismatch: expected `i64`, found `string`
+ 7 |     println(ap(|x| "a"));
+   |                    ^^^
+  = help: read a number from text with `text.to_int()`

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Load `path`, naming it in a refusal: some loaders give only a reason.
+///
+/// # Safety
+/// The caller upholds [`Library::new`]'s contract.
+unsafe fn open_library(path: &Path) -> Result<Library> {
+    // SAFETY: forwarded from the caller.
+    unsafe { Library::new(path) }
+        .map_err(|error| format!("cannot load {}: {error}", path.display()).into())
+}
 
 static RUNTIME_LOADED: AtomicBool = AtomicBool::new(false);
 
@@ -39,15 +49,19 @@ fn digest(bytes: &[u8]) -> String {
         })
 }
 
-/// Link a verified Hew host-export object against the supplied shared runtime.
-///
-/// The output is private preparation: no module code is executed. The caller
-/// publishes the returned manifest only after this function succeeds. Native
-/// dependencies must already be incorporated into the host's shared runtime.
+/// Links generations against one shared runtime, whose identity is read once.
+#[derive(Debug)]
+pub struct Linker {
+    driver: String,
+    runtime: PathBuf,
+    runtime_sha256: String,
+    format: object::BinaryFormat,
+}
+
+/// [`Linker::prepare`] for a single generation, with the system's `cc`.
 ///
 /// # Errors
-/// Returns object-validation, linker or filesystem errors. Currently the linker
-/// driver supports ELF and Mach-O hosts; other hosts receive an explicit error.
+/// See [`Linker::new`] and [`Linker::prepare`].
 pub fn prepare(
     object_path: &Path,
     runtime: &Path,
@@ -55,54 +69,93 @@ pub fn prepare(
     compiler: &str,
     target: &str,
 ) -> Result<Manifest> {
-    let object_bytes = std::fs::read(object_path)?;
-    reject_runtime_definitions(&object_bytes)?;
-    let runtime = runtime.canonicalize()?;
-    let runtime_bytes = std::fs::read(&runtime)?;
-    let format = object::File::parse(runtime_bytes.as_slice())?.format();
-    let parent = output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let prepared = tempfile::NamedTempFile::new_in(parent)?;
-    let mut link = Command::new("cc");
-    match format {
-        object::BinaryFormat::Elf => {
-            // Even an empty declaration submission belongs to this runtime.
-            // Keep that dependency when the object needs no runtime symbols.
-            link.args(["-shared", "-Wl,-z,defs", "-Wl,--no-as-needed"]);
-            link.arg("-Wl,-rpath,$ORIGIN:$ORIGIN/..");
-        }
-        object::BinaryFormat::MachO => {
-            link.arg("-dynamiclib");
-            link.args(["-Wl,-rpath,@loader_path", "-Wl,-rpath,@loader_path/.."]);
-        }
-        _ => {
-            return Err("native generation linking is not implemented for this host format".into())
-        }
+    Linker::new("cc", runtime)?.prepare(object_path, output, compiler, target)
+}
+
+impl Linker {
+    /// Link with the C compiler `driver` against the shared library `runtime`.
+    ///
+    /// # Errors
+    /// Returns a filesystem error, or refuses a runtime that is not an object
+    /// file.
+    pub fn new(driver: impl Into<String>, runtime: &Path) -> Result<Self> {
+        let runtime = runtime.canonicalize()?;
+        let bytes = std::fs::read(&runtime)?;
+        Ok(Self {
+            driver: driver.into(),
+            runtime_sha256: digest(&bytes),
+            format: object::File::parse(bytes.as_slice())?.format(),
+            runtime,
+        })
     }
-    link.arg(object_path)
-        .arg(&runtime)
-        .arg("-o")
-        .arg(prepared.path());
-    let linked = link.output()?;
-    if !linked.status.success() {
-        return Err(format!(
-            "native generation link failed: {}",
-            String::from_utf8_lossy(&linked.stderr)
-        )
-        .into());
+
+    /// Link a verified Hew host-export object against the shared runtime.
+    ///
+    /// The output is private preparation: no module code is executed. The caller
+    /// publishes the returned manifest only after this function succeeds. Native
+    /// dependencies must already be incorporated into the host's shared runtime.
+    ///
+    /// # Errors
+    /// Returns object-validation, linker or filesystem errors. Currently the linker
+    /// driver supports ELF and Mach-O hosts; other hosts receive an explicit error.
+    pub fn prepare(
+        &self,
+        object_path: &Path,
+        output: &Path,
+        compiler: &str,
+        target: &str,
+    ) -> Result<Manifest> {
+        let object_bytes = std::fs::read(object_path)?;
+        reject_runtime_definitions(&object_bytes)?;
+        let parent = output
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let prepared = tempfile::NamedTempFile::new_in(parent)?;
+        let mut link = Command::new(&self.driver);
+        match self.format {
+            object::BinaryFormat::Elf => {
+                // Even an empty declaration submission belongs to this runtime.
+                // Keep that dependency when the object needs no runtime symbols.
+                link.args(["-shared", "-Wl,-z,defs", "-Wl,--no-as-needed"]);
+                link.arg("-Wl,-rpath,$ORIGIN:$ORIGIN/..");
+            }
+            object::BinaryFormat::MachO => {
+                link.arg("-dynamiclib");
+                link.args(["-Wl,-rpath,@loader_path", "-Wl,-rpath,@loader_path/.."]);
+                if let Some(directory) = self.runtime.parent() {
+                    link.args(["-Xlinker", "-rpath", "-Xlinker"]).arg(directory);
+                }
+            }
+            _ => {
+                return Err(
+                    "native generation linking is not implemented for this host format".into(),
+                )
+            }
+        }
+        link.arg(object_path)
+            .arg(&self.runtime)
+            .arg("-o")
+            .arg(prepared.path());
+        let linked = link.output()?;
+        if !linked.status.success() {
+            return Err(format!(
+                "native generation link failed: {}",
+                String::from_utf8_lossy(&linked.stderr)
+            )
+            .into());
+        }
+        let module = std::fs::read(prepared.path())?;
+        reject_runtime_definitions(&module)?;
+        // Never overwrite a generation another invocation may already be executing.
+        prepared.persist_noclobber(output)?;
+        Ok(Manifest {
+            compiler: compiler.into(),
+            target: target.into(),
+            runtime_sha256: self.runtime_sha256.clone(),
+            module_sha256: digest(&module),
+        })
     }
-    let module = std::fs::read(prepared.path())?;
-    reject_runtime_definitions(&module)?;
-    // Never overwrite a generation another invocation may already be executing.
-    prepared.persist_noclobber(output)?;
-    Ok(Manifest {
-        compiler: compiler.into(),
-        target: target.into(),
-        runtime_sha256: digest(&runtime_bytes),
-        module_sha256: digest(&module),
-    })
 }
 
 fn reject_runtime_definitions(bytes: &[u8]) -> Result<()> {
@@ -253,11 +306,11 @@ impl NativeHost {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| "a native runtime is already loaded; clone the existing host")?;
         // SAFETY: the caller guarantees the trusted, immutable runtime boundary.
-        let library = match unsafe { Library::new(&runtime) } {
+        let library = match unsafe { open_library(&runtime) } {
             Ok(library) => library,
             Err(error) => {
                 RUNTIME_LOADED.store(false, Ordering::Release);
-                return Err(error.into());
+                return Err(error);
             }
         };
         Ok(Self {
@@ -322,7 +375,7 @@ impl NativeHost {
             });
         }
         // SAFETY: trusted preparation and immutable artefacts are caller obligations.
-        let library = unsafe { Library::new(path)? };
+        let library = unsafe { open_library(path)? };
         // SAFETY: these are the runtime's fixed lifecycle entry points. Only
         // their addresses are compared; neither is called during preparation.
         let same_runtime = unsafe {
@@ -530,6 +583,17 @@ mod tests {
         // Match the runtime registry's protection: removal waits for an
         // in-progress lookup, with no generated code called under this lock.
         drop(REGISTRY.lock().unwrap());
+    }
+
+    #[test]
+    fn a_refused_library_is_named() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("line.so");
+        std::fs::write(&path, "not a library").unwrap();
+        // SAFETY: the file holds no code to run.
+        let refusal = unsafe { open_library(&path) }.err().unwrap().to_string();
+        let named = format!("cannot load {}: ", path.display());
+        assert!(refusal.starts_with(&named), "{refusal}");
     }
 
     #[test]

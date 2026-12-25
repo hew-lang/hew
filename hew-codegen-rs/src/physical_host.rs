@@ -27,6 +27,7 @@ impl ExportedFunction {
 pub struct HostExport<'a> {
     pub(super) verified: &'a VerifiedPhysicalModule,
     pub(super) live_code_ownership: bool,
+    source_names: Option<fn(&str) -> String>,
     functions: Vec<ExportedFunction>,
     types: Vec<(ResolvedTy, String)>,
 }
@@ -130,6 +131,7 @@ impl<'a> HostExport<'a> {
         let export = Self {
             verified,
             live_code_ownership: false,
+            source_names: None,
             functions,
             types,
         };
@@ -142,6 +144,33 @@ impl<'a> HostExport<'a> {
     pub fn with_live_code_ownership(mut self) -> Self {
         self.live_code_ownership = true;
         self
+    }
+
+    /// Name types, in rendered values and in reports about actors, the way
+    /// `source_name` does. For a host that runs each export once and keeps
+    /// declarations in modules of its own.
+    #[must_use]
+    pub fn with_source_names(mut self, source_name: fn(&str) -> String) -> Self {
+        self.source_names = Some(source_name);
+        self
+    }
+
+    pub(super) fn with_names_from_source<'m>(
+        &self,
+        module: &'m PhysicalModule,
+    ) -> std::borrow::Cow<'m, PhysicalModule> {
+        let Some(source_name) = self.source_names else {
+            return std::borrow::Cow::Borrowed(module);
+        };
+        let mut module = module.clone();
+        for glue in &mut module.structural_glue {
+            if let hew_mir::physical::PhysicalStructuralShape::Identity { name }
+            | hew_mir::physical::PhysicalStructuralShape::Record { name, .. } = &mut glue.shape
+            {
+                *name = source_name(name);
+            }
+        }
+        std::borrow::Cow::Owned(module)
     }
 
     fn validate_public_symbols(&self) -> CodegenResult<()> {
@@ -353,7 +382,7 @@ pub(super) fn emit<'ctx>(
         if function.asynchronous {
             asynchronous::emit(emitter, function)?;
         } else {
-            emit_function(emitter, function)?;
+            emit_function(emitter, function, export.source_names)?;
         }
     }
     Ok(())
@@ -501,6 +530,7 @@ fn finish_arguments<'ctx>(
 fn emit_function<'ctx>(
     emitter: &ModuleEmitter<'ctx, '_>,
     export: &ExportedFunction,
+    source_names: Option<fn(&str) -> String>,
 ) -> CodegenResult<()> {
     let body = callable(emitter.module, export.callable)?;
     let ctx = emitter.ctx;
@@ -522,6 +552,9 @@ fn emit_function<'ctx>(
     builder.position_at_end(ctx.append_basic_block(wrapper, "entry"));
     let success = ctx.append_basic_block(wrapper, "success");
     let failure = ctx.append_basic_block(wrapper, "failure");
+    if let Some(source_name) = source_names {
+        emitter.emit_actor_observe_registration(&builder, source_name)?;
+    }
     let inputs = wrapper.get_params();
     let (mut arguments, consumed) = input_arguments(emitter, &builder, &inputs, body, None)?;
     let public_param_count = body

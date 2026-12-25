@@ -2817,7 +2817,7 @@ fn struct_init_explicit_type_arg_arity_mismatch_errors() {
         checker
             .errors
             .iter()
-            .any(|e| e.message.contains("type parameter")),
+            .any(|e| e.message == "type `Wrapper` takes 1 type argument, found 2"),
         "arity mismatch should produce an error, got: {:?}",
         checker.errors
     );
@@ -4640,24 +4640,6 @@ fn selected_eq_demand_does_not_walk_an_unrelated_branch_of_the_same_root() {
 }
 
 #[test]
-fn selected_eq_demand_does_not_make_unrelated_polymorphic_recursion_relevant() {
-    let output = check_source(
-        r"
-        fn unrelated_growth<T>(n: i64) {
-            if n > 0 { unrelated_growth<Vec<T>>(n - 1); }
-        }
-        fn same<T>(left: T, right: T) -> bool { left == right }
-        fn branches<T>(left: T, right: T) -> bool {
-            unrelated_growth<T>(1);
-            same(left, right)
-        }
-        fn main() { let result = branches(1, 1); }
-    ",
-    );
-    assert!(output.errors.is_empty(), "{:?}", output.errors);
-}
-
-#[test]
 fn selected_eq_relevant_polymorphic_recursion_still_fails_closed() {
     let output = check_source(
         r"
@@ -4826,8 +4808,8 @@ fn display_is_satisfied_only_where_an_impl_exists() {
         assert!(
             hit.suggestions
                 .iter()
-                .any(|s| s.contains("impl Display for Vec<i64>")),
-            "the diagnostic must suggest the impl: {:?}",
+                .any(|s| s.contains("{value:?}") && !s.contains("impl Display")),
+            "a program cannot write the impl for a foreign type: {:?}",
             hit.suggestions
         );
     }
@@ -5090,6 +5072,80 @@ fn main() {
     assert_eq!(error.kind.channel(), crate::error::DiagChannel::Limitation);
 }
 
+/// The specialization limits, checked without a value of the growing type or a
+/// demand on it.
+#[test]
+fn unbounded_specialization_is_refused_at_the_call() {
+    for body in [
+        "f<(T, T)>(n - 1)",
+        "f<Option<T>>(n - 1)",
+        "f<(T, i64)>(n - 1) + f<(i64, T)>(n - 1)",
+    ] {
+        let source = format!(
+            "fn f<T>(n: i64) -> i64 {{ if n == 0 {{ return 0; }} {body} }}\n\
+             fn main() {{ println(f<i64>(3)); }}\n"
+        );
+        let output = check_source(&source);
+        let [error] = output.errors.as_slice() else {
+            panic!("expected one error for `{body}`, got: {:?}", output.errors);
+        };
+        assert_eq!(error.kind, TypeErrorKind::SpecializationLimit, "{body}");
+        assert_eq!(&source[error.span.clone()], "f<i64>(3)", "{body}");
+    }
+}
+
+/// `h{levels}<i64>` reaches `2^levels` instances, none with a large type.
+fn fan_out(levels: usize) -> String {
+    use std::fmt::Write as _;
+
+    let mut source = String::from("fn h0<T>(n: i64) -> i64 { n }\n");
+    for level in 1..=levels {
+        let next = level - 1;
+        writeln!(
+            source,
+            "fn h{level}<T>(n: i64) -> i64 {{ h{next}<(T, i64)>(n) + h{next}<(i64, T)>(n) }}"
+        )
+        .unwrap();
+    }
+    writeln!(source, "fn main() {{ println(h{levels}<i64>(1)); }}").unwrap();
+    source
+}
+
+#[test]
+fn a_call_that_fans_out_is_bounded_by_its_instance_count() {
+    let output = check_source(&fan_out(10));
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+
+    let source = fan_out(11);
+    let output = check_source(&source);
+    let [error] = output.errors.as_slice() else {
+        panic!("expected one error, got: {:?}", output.errors);
+    };
+    assert_eq!(error.kind, TypeErrorKind::SpecializationLimit);
+    assert_eq!(&source[error.span.clone()], "h11<i64>(1)");
+}
+
+#[test]
+fn an_operator_bound_on_instant_names_the_operators_it_has() {
+    let output = check_source(
+        "fn diff<T: Sub>(a: T, b: T) -> T { a - b }\n\
+         fn main() { let a = instant.now(); let _ = diff(a, a); }\n",
+    );
+    let [error] = output.errors.as_slice() else {
+        panic!("expected one error, got: {:?}", output.errors);
+    };
+    assert_eq!(error.kind, TypeErrorKind::BoundsNotSatisfied);
+    assert!(!error.message.contains("i64"), "{}", error.message);
+    assert!(
+        error
+            .suggestions
+            .iter()
+            .any(|help| help.contains("`instant - instant` gives a `duration`")),
+        "{:?}",
+        error.suggestions
+    );
+}
+
 /// Explicit type arguments must match a nominal declaration's parameters. A
 /// user type that shares a builtin's spelling is that user type, so
 /// `Sink<i64>` after `actor Sink` names the actor with one argument too many.
@@ -5098,15 +5154,15 @@ fn explicit_type_arguments_match_the_declaration_arity() {
     for (source, expected) in [
         (
             "type Foo { n: i64; }\nfn f(x: Foo<i64>) -> i64 { x.n }\nfn main() {}\n",
-            "type `Foo` has 0 type parameter(s) but 1 type argument(s) were supplied",
+            "type `Foo` takes no type arguments, found 1",
         ),
         (
             "type Pair<A, B> { a: A; b: B; }\nfn f(x: Pair<i64>) -> i64 { 1 }\nfn main() {}\n",
-            "type `Pair` has 2 type parameter(s) but 1 type argument(s) were supplied",
+            "type `Pair` takes 2 type arguments, found 1",
         ),
         (
             "actor Sink { receive fn pipe(s: Sink<i64>) {} }\nfn main() {}\n",
-            "type `Sink` has 0 type parameter(s) but 1 type argument(s) were supplied",
+            "type `Sink` takes no type arguments, found 1",
         ),
     ] {
         let (errors, _) = parse_and_check(source);

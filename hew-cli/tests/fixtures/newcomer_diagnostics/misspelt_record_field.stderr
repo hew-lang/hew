@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_record_field.hew:7:13: error[E_UNDEFINED_FIELD]: no field `widht` on type `P`
+ 7 |     let p = P { widht: 1, y: 2 };
+   |             ^^^^^^^^^^^^^^^^^^^^
+  = help: did you mean `width`?

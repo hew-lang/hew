@@ -2111,7 +2111,7 @@ fn main() {
 
     assert!(
         output.errors.iter().any(|error| {
-            error.kind == TypeErrorKind::NotIterable && error.message == "type is not iterable"
+            error.kind == TypeErrorKind::NotIterable && error.message.contains("`VecIter<i64>`")
         }),
         "a same-spelling user VecIter without IntoIterator must not acquire the builtin loop path: {:#?}",
         output.errors
@@ -3751,7 +3751,7 @@ fn main() {{
                     .errors
                     .iter()
                     .any(|error| error.message.contains("Clone")
-                        || error.message.contains("not iterable")
+                        || error.kind == TypeErrorKind::NotIterable
                         || error.message.contains("IntoIterator")),
                 "snapshot refusal must identify the unavailable contract: {:?}",
                 output.errors
@@ -3795,7 +3795,7 @@ fn main() {{
                         .errors
                         .iter()
                         .any(|error| error.message.contains("Clone")
-                            || error.message.contains("not iterable")
+                            || error.kind == TypeErrorKind::NotIterable
                             || error.message.contains("IntoIterator")),
                     "snapshotting affine set elements must refuse the unavailable contract: {:?}",
                     output.errors

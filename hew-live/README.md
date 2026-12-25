@@ -23,8 +23,7 @@ owner and its release function, including when another module defines it.
 The component adapters use these names for guest state and owned results.
 
 The staged reference source is `share/hew/live/router.hew`. For the persistent
-source prompt, run `hew tool live --runtime /path/to/new/hew-live-sdk/lib/hew/libhew.so`
-(use `libhew.dylib` on macOS).
+source prompt, run the SDK's `hew eval`.
 
 `hew-live` prepares and loads native Hew host exports in a persistent process.
 It imports one shared `libhew` runtime and retains code generations through
@@ -82,39 +81,32 @@ fault, and release the superseded slots it returns. Earlier values and closures
 keep their original declarations when a later input replaces a same-name type
 or function. Expanded syntax retains macro hygiene and source spans.
 
-An experimental source prompt is available with the matching compiler, worker
-and shared runtime:
+`hew eval` is this engine's source prompt. From a source build:
 
 ```sh
-make hew-native live-host
-target/debug/hew tool live --runtime target/debug/libhew_native.so
+make hew-native
+target/debug/hew eval
 ```
 
-In a macOS source build use `target/debug/libhew_native.dylib`. Enter declarations, statements or
-expressions using ordinary Hew syntax. Values persist between inputs;
-initializers execute once. `:type expression` checks without execution,
-`:session` lists retained bindings, and `:clear` completes cleanup before
-forgetting them. Logical failures preserve completed mutations and actual field
-ownership. If the worker disconnects or an operation times out, the prompt ends
-with an uncertain-outcome diagnostic and never replays the input. Retired code
+Values persist between inputs and initializers execute once. Logical failures
+preserve completed mutations and actual field ownership. If the worker ends or
+an input times out, the prompt says which values are gone, keeps the
+declarations and starts another worker; it never replays an input. Retired code
 artefacts are removed when the worker reports them unloaded; active artefacts
-live in the session's scoped temporary directory.
+live in the prompt's scoped temporary directory.
 
-Source snippets and `:load` resolve imports relative to `--project` (the current
-directory by default). Ordinary Hew imports retain each imported file's own
-resolution context. The worker owns program stdout and stderr; the prompt owns
-stdin. Source diagnostics and exact fixes use the original input's offsets;
-compiler-generated scaffolding retains its own diagnostic context.
-Use `--show-wrapper` to inspect each checked submission's generated source on
-stderr before execution.
+Lines and `:load`ed files resolve imports from the prompt's directory, the
+enclosing package and each loaded file's own directory. Imported files retain
+their own resolution context. The worker owns program stdout and stderr; the
+prompt owns stdin. Source diagnostics use the original input's offsets.
 
 ### Work on a retained service
 
 The circuit-breaker example separates reusable service declarations from its
-entry point. Start the prompt at that project with the matching SDK runtime:
+entry point. Start the prompt at that project:
 
 ```sh
-hew tool live --runtime /path/to/hew-live-sdk/lib/hew/libhew.so --project examples/services
+hew -C examples/services eval
 ```
 
 Then import the service and retain its supervised backend and breaker:
@@ -791,7 +783,7 @@ are 20 samples and four retained generations; set `LIVE_BENCH_SAMPLES` and
 route and preserved snapshot before accepting its measurement.
 
 First-process eval and warm-filesystem process runs are separate from two-line
-edits in one retained `hew tool live` session. OS caches are not flushed. Source
+edits in one retained `hew eval` prompt. OS caches are not flushed. Source
 build and component preparation are measured separately; cached activation,
 invocation and replacement consume prepared handles without compiling. The
 replacement samples alternate two distinct prepared code identities. The

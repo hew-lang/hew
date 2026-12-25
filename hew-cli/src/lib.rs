@@ -16,7 +16,7 @@
 //! hew wire emit file.hew --actor Name
 //!                                  # Print a public service interface
 //! hew fmt file.hew                 # Format source file in-place
-//! hew fmt .                        # Format a project recursively
+//! hew fmt                          # Format the enclosing package
 //! hew fmt --stdin < file.hew       # Format source from stdin to stdout
 //! hew fmt --check file.hew         # Check formatting (CI mode)
 //! hew init [name] [--lib|--actor]  # Scaffold a manifest-first project (hew.toml + source)
@@ -51,7 +51,6 @@ mod host;
 mod host_text;
 mod inspection;
 mod link;
-mod live;
 mod machine;
 mod members;
 mod native_link;
@@ -62,6 +61,7 @@ mod platform;
 mod playground;
 mod process;
 mod query;
+mod reload;
 mod router;
 mod run_temp;
 mod side_module;
@@ -86,6 +86,7 @@ use args::Cli;
 use failure::{Failure, Kind};
 use hew_codegen_rs::physical::ExecutableOptions;
 use hew_types::error::DiagChannel;
+use members::Scope;
 
 pub(crate) use hew_compile::COMPILER_STACK_SIZE;
 
@@ -286,7 +287,11 @@ fn emit_semantic_error(code: &str, message: &str, channel: DiagChannel) -> DiagC
             code, message, channel,
         ));
     } else {
-        diagnostic::emit_plain_diagnostic_line(&format!("{}{code}: {message}", channel.prefix()));
+        let line = match channel {
+            DiagChannel::User => format!("error[{code}]: {message}"),
+            _ => format!("{}{code}: {message}", channel.prefix()),
+        };
+        diagnostic::emit_plain_diagnostic_line(&line);
     }
     channel
 }
@@ -303,15 +308,36 @@ fn lower_file_to_semantics(
     ),
     DiagChannel,
 > {
+    lower_file_observed(input_path, target, options, &mut |_, _| ())
+}
+
+fn lower_file_observed(
+    input_path: &Path,
+    target: &target::TargetSpec,
+    options: &compile::CompileOptions,
+    observe: ObserveProgram<'_>,
+) -> Result<
+    (
+        hew_compile::SessionOutput,
+        native_link::ProgramInputs,
+        std::sync::Arc<hew_compile::SourceSnapshot>,
+    ),
+    DiagChannel,
+> {
     let input = input_path.display().to_string();
     let fopts = compile::frontend_options(target, options);
     let state = hew_compile::run_file_frontend_to_typecheck(&input, &fopts).map_err(|failure| {
+        observe(None, failure.inputs);
         let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
         if failure.diagnostics.is_empty() {
             failure::report_frontend(&input, &failure.message);
         }
         channel.unwrap_or(DiagChannel::User)
     })?;
+    observe(
+        Some(&state.program),
+        state.typecheck_result.sources.inputs(),
+    );
     compile::render_frontend_diagnostics(&state.diagnostics);
     let tco = state.typecheck_result.tco.as_ref().ok_or_else(|| {
         emit_semantic_error(
@@ -378,6 +404,13 @@ fn lower_file_to_physical_for_target(
     Ok((lower_session_to_physical(&output)?, inputs, sources))
 }
 
+/// Receives the resolved program behind a lowering, or none when the frontend
+/// refused it, and every file the frontend read or looked for.
+type ObserveProgram<'a> = &'a mut dyn FnMut(
+    Option<&hew_parser::ast::Program>,
+    Vec<hew_types::compile_time::CompilationInput>,
+);
+
 /// Lower a file that is built into an executable. An executable starts at
 /// `main`; without one the link would fail on the platform's start symbol
 /// instead of naming the program.
@@ -385,6 +418,7 @@ fn lower_program_to_physical(
     input_path: &Path,
     target: &target::TargetSpec,
     options: &compile::CompileOptions,
+    observe: ObserveProgram<'_>,
 ) -> Result<
     (
         hew_mir::VerifiedPhysicalModule,
@@ -393,13 +427,13 @@ fn lower_program_to_physical(
     ),
     DiagChannel,
 > {
-    let (output, inputs, sources) = lower_file_to_semantics(input_path, target, options)?;
+    let (output, inputs, sources) = lower_file_observed(input_path, target, options, observe)?;
     if output.semantics().module.entry_callable.is_none() && !target.is_wasm_freestanding() {
         return Err(emit_semantic_error(
             "E_NO_MAIN",
             &format!(
                 "{} has no `fn main`, so it cannot be built or run as a program\n  \
-                 hint: add `fn main() {{ ... }}`, or check a library with `hew check` and run its tests with `hew test`",
+                 = help: add `fn main() {{ ... }}`, or check a library with `hew check` and run its tests with `hew test`",
                 display_relative_to_cwd(input_path).display()
             ),
             DiagChannel::User,
@@ -669,7 +703,7 @@ fn emit_module_with_triple(
     emit_llvm: bool,
     source_path: Option<&Path>,
     source: Option<(&str, &str)>,
-    emission: ExecutableOptions,
+    emission: ExecutableOptions<'_>,
 ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
     let display_source = source_path.map(compile::debug_source_path);
     let options = hew_codegen_rs::PhysicalEmitOptions {
@@ -728,7 +762,7 @@ fn emit_module_for_target(
     emit_llvm: bool,
     source_path: Option<&Path>,
     source: Option<(&str, &str)>,
-    emission: ExecutableOptions,
+    emission: ExecutableOptions<'_>,
 ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
     emit_module_with_triple(
         pipeline,
@@ -859,55 +893,16 @@ pub(crate) struct NativeBuildPaths {
     pub(crate) hew_lib: PathBuf,
 }
 
-pub(crate) fn compile_native_from_program(
-    program: hew_parser::ast::Program,
-    source: &str,
-    source_label: &str,
+/// Lower, emit and link a program whose frontend run succeeded.
+pub(crate) fn build_checked_program(
+    state: &hew_compile::ProgramFrontendState,
+    target: &target::TargetSpec,
+    inputs: &native_link::ProgramInputs,
     output_path: &Path,
-    options: &compile::CompileOptions,
 ) -> Result<(), DiagChannel> {
-    compile_native_from_program_with_paths(
-        program,
-        source,
-        source_label,
-        output_path,
-        options,
-        None,
-        &[],
-    )
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "cohesive frontend->MIR->emit->link pipeline already at the line boundary; \
-              splitting it would obscure the linear flow"
-)]
-pub(crate) fn compile_native_from_program_with_paths(
-    program: hew_parser::ast::Program,
-    source: &str,
-    source_label: &str,
-    output_path: &Path,
-    options: &compile::CompileOptions,
-    paths: Option<&NativeBuildPaths>,
-    extra_libs: &[String],
-) -> Result<(), DiagChannel> {
-    let target = target::TargetSpec::from_requested(options.target.as_deref())
-        .map_err(|e| failure::report_channel(&Failure::new(Kind::Usage, e)))?;
-    let mut frontend_options = compile::frontend_options(&target, options);
-    frontend_options.module_search_paths = paths.map(|paths| paths.module_search_paths.clone());
-    let state = hew_compile::run_program_frontend_to_typecheck(
-        program,
-        source,
-        source_label,
-        &frontend_options,
-    )
-    .map_err(|failure| {
-        let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
-        if failure.diagnostics.is_empty() {
-            failure::report_frontend("", &failure.message);
-        }
-        channel.unwrap_or(DiagChannel::User)
-    })?;
+    if target.is_wasm() {
+        refuse_native_for_wasm(inputs)?;
+    }
     compile::render_frontend_diagnostics(&state.diagnostics);
 
     let tco = state.typecheck_result.tco.as_ref().ok_or_else(|| {
@@ -922,7 +917,7 @@ pub(crate) fn compile_native_from_program_with_paths(
         &state.program,
         tco,
         &state.typecheck_result.sources,
-        &target,
+        target,
         hew_compile::CheckSet::Build,
     )?;
     let pipeline = lower_session_to_physical(&output)?;
@@ -955,12 +950,16 @@ pub(crate) fn compile_native_from_program_with_paths(
     match emit_target {
         CompileEmitTarget::Native => {
             let objects = native_objects(&artefacts)?;
-            link_native_objects_with_hew_lib_and_extra(
-                &objects,
-                output_path,
-                paths.map(|paths| paths.hew_lib.as_path()),
-                extra_libs,
-            )
+            {
+                let native =
+                    link_program_native(inputs, target, false, hew_codegen_rs::OptLevel::O0)?;
+                link_native_objects_with_hew_lib_and_extra(
+                    &objects,
+                    output_path,
+                    None,
+                    &native.libraries(&[]),
+                )
+            }
         }
         CompileEmitTarget::Wasm => {
             let obj = artefacts.wasm_obj_path.as_deref().ok_or_else(|| {
@@ -982,7 +981,7 @@ pub(crate) fn compile_native_from_program_with_paths(
                     "WASM output path is not valid UTF-8",
                 ))
             })?;
-            crate::link::link_executable(obj_str, output_str, &target, &[], false)
+            crate::link::link_executable(obj_str, output_str, target, &[], false)
                 .map_err(|e| failure::report_channel(&e))
         }
     }
@@ -1168,7 +1167,8 @@ fn compile_build_binary_with_hew_lib(
 ) -> Result<Vec<PathBuf>, DiagChannel> {
     let wall_started = std::time::Instant::now();
     let lower_started = std::time::Instant::now();
-    let (physical, inputs, sources) = lower_program_to_physical(input, target, options)?;
+    let (physical, inputs, sources) =
+        lower_program_to_physical(input, target, options, &mut |_, _| ())?;
     if target.is_wasm() {
         refuse_native_for_wasm(&inputs)?;
     }
@@ -1181,6 +1181,7 @@ fn compile_build_binary_with_hew_lib(
     let emission = ExecutableOptions {
         link_units: true,
         node_support: options.node_support.mask(),
+        reload: None,
     };
     let artefacts = emit_module_for_target(
         &physical,
@@ -1341,14 +1342,19 @@ fn emit_obj_only(
 
 fn cmd_build(a: &args::BuildArgs) {
     if a.watch {
-        watch::rerun_on_change(|| watched(a.input.as_deref(), &a.members), false);
+        watch::rerun_on_change(
+            || watched(a.input.as_deref(), &a.members, Scope::Every),
+            false,
+        );
         return;
     }
     diagnostic_json::set_output_format(a.format);
-    run_with_json_diagnostic_flush(|| match a.members.select(a.input.as_deref()) {
-        Ok(None) => build_one(a),
-        Ok(Some(members)) => build_members(a, &members),
-        Err(failure) => failure::report(&failure),
+    run_with_json_diagnostic_flush(|| {
+        match a.members.select_in(a.input.as_deref(), Scope::Every) {
+            Ok(None) => build_one(a),
+            Ok(Some(members)) => build_members(a, &members),
+            Err(failure) => failure::report(&failure),
+        }
     });
 }
 
@@ -1377,7 +1383,9 @@ fn build_members(a: &args::BuildArgs, members: &[PathBuf]) -> i32 {
             || build.emit_obj
             || !build.export_c.is_empty()
             || !build.export_c_async.is_empty();
-        if is_library(member) && !writes {
+        // A package that does not resolve is left for the build to explain.
+        let library = members::has_main(member) == Some(false);
+        if library && !writes {
             check_one(&build.to_check_args())
         } else {
             build_one(&build)
@@ -1385,23 +1393,10 @@ fn build_members(a: &args::BuildArgs, members: &[PathBuf]) -> i32 {
     })
 }
 
-/// Whether the package at `root` has an entry file without a `main`. A
-/// package that does not resolve is left for the build to explain.
-fn is_library(root: &Path) -> bool {
-    hew_pkg::project::resolve_package(root)
-        .ok()
-        .and_then(|package| std::fs::read_to_string(package.entry_path()).ok())
-        .is_some_and(|source| {
-            !hew_parser::parse(&source).program.items.iter().any(|(item, _)| {
-                matches!(item, hew_parser::ast::Item::Function(function) if function.name.name.as_str() == "main")
-            })
-        })
-}
-
 /// The directories `--watch` follows: the selected members, or the input's
 /// package, each with the local packages it depends on.
-fn watched(input: Option<&Path>, members: &members::MemberArgs) -> Vec<PathBuf> {
-    match members.select(input) {
+fn watched(input: Option<&Path>, members: &members::MemberArgs, scope: Scope) -> Vec<PathBuf> {
+    match members.select_in(input, scope) {
         Ok(Some(members)) => watch::with_local_dependencies(members),
         Ok(None) => watch::roots(input),
         Err(failure) => failure::exit_with(&failure),
@@ -1832,7 +1827,7 @@ fn compile_temp_wasi_module(
 
     let result = (|| -> Result<Vec<PathBuf>, DiagChannel> {
         let (pipeline, inputs, sources) =
-            lower_program_to_physical(Path::new(input), &target_spec, options)?;
+            lower_program_to_physical(Path::new(input), &target_spec, options, &mut |_, _| ())?;
         refuse_native_for_wasm(&inputs)?;
         let emit_dir = tmp_dir_of_path(&wasm_path);
         // Emit the wasm object only — the WASI runtime link happens in
@@ -1994,13 +1989,30 @@ fn create_run_temp_artifact(
     }
 }
 
+fn cmd_live(a: &reload::LiveArgs) {
+    #[cfg(unix)]
+    reload::run(a);
+    #[cfg(not(unix))]
+    {
+        let _ = a;
+        failure::exit(
+            Kind::Usage,
+            "`hew live` needs Linux, FreeBSD or macOS. \
+             `hew run --watch` restarts a program on every change here.",
+        );
+    }
+}
+
 fn cmd_run(a: &args::RunArgs) {
     let selection = members::MemberArgs {
         package: a.package.iter().cloned().collect(),
         workspace: false,
     };
     if a.watch {
-        watch::rerun_on_change(|| watched(a.input.as_deref(), &selection), true);
+        watch::rerun_on_change(
+            || watched(a.input.as_deref(), &selection, Scope::Program),
+            true,
+        );
         return;
     }
     // `--format=json` governs compile-time diagnostics. On a compile failure the
@@ -2049,7 +2061,7 @@ fn cmd_run(a: &args::RunArgs) {
     // happens before any path reaches the compiler, so a directory is never
     // read as source.
     let resolved = selection
-        .select(a.input.as_deref())
+        .select_in(a.input.as_deref(), Scope::Program)
         .and_then(|member| {
             let member = member.and_then(|members| members.into_iter().next());
             package::resolve(
@@ -2256,7 +2268,10 @@ fn check_manifest(root: &Path) -> Result<(), i32> {
 
 fn cmd_check(a: &args::CheckArgs) {
     if a.watch {
-        watch::rerun_on_change(|| watched(a.input.as_deref(), &a.members), false);
+        watch::rerun_on_change(
+            || watched(a.input.as_deref(), &a.members, Scope::Every),
+            false,
+        );
         return;
     }
     diagnostic_json::set_output_format(a.format);
@@ -2265,10 +2280,12 @@ fn cmd_check(a: &args::CheckArgs) {
     if let Some(input) = a.input.as_deref() {
         diagnostic::set_root_input(input);
     }
-    run_with_json_diagnostic_flush(|| match a.members.select(a.input.as_deref()) {
-        Ok(None) => check_one(a),
-        Ok(Some(members)) => check_members(a, &members),
-        Err(failure) => failure::report(&failure),
+    run_with_json_diagnostic_flush(|| {
+        match a.members.select_in(a.input.as_deref(), Scope::Every) {
+            Ok(None) => check_one(a),
+            Ok(Some(members)) => check_members(a, &members),
+            Err(failure) => failure::report(&failure),
+        }
     });
 }
 
@@ -2419,14 +2436,14 @@ struct CheckSources {
 impl CheckSources {
     fn select(a: &args::CheckArgs, resolved: &package::Input) -> Result<Self, Failure> {
         let first = resolved.source();
-        let label = first.display().to_string();
         let Some(package) = resolved.package() else {
             return Ok(Self {
+                label: first.display().to_string(),
                 first,
                 rest: None,
-                label,
             });
         };
+        let label = display_relative_to_cwd(&first).display().to_string();
         let unread = |directory: &Path| {
             hew_pkg::project::UnreadModules::below(directory).map_err(|error| {
                 Failure::new(
@@ -2810,6 +2827,15 @@ fn resolve_debug_target(requested: Option<&str>) -> target::ExecutionTarget {
     target
 }
 
+/// Arguments every gdb launch starts with. The program names Hew's gdb script
+/// too, and gdb would warn that it does not trust that copy, so the launcher
+/// loads the script itself.
+fn quiet_gdb_args() -> Vec<String> {
+    ["-q", "-iex", "set auto-load python-scripts off"]
+        .map(str::to_string)
+        .to_vec()
+}
+
 /// Quote one LLDB command argument, independently of the host shell.
 fn lldb_script_import(path: &str) -> String {
     let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
@@ -2833,7 +2859,7 @@ fn resolve_debugger_invocation(
 
     if which_exists("gdb") {
         let gdb_script = find_debug_script("hew-gdb.py");
-        let mut gdb_args = Vec::new();
+        let mut gdb_args = quiet_gdb_args();
         if let Some(script) = &gdb_script {
             gdb_args.push("-x".to_string());
             gdb_args.push(script.clone());
@@ -2881,7 +2907,7 @@ fn resolve_debugger_attach(pid: u32) -> Result<(String, Vec<String>), String> {
         ));
     }
     if which_exists("gdb") {
-        let mut args = Vec::new();
+        let mut args = quiet_gdb_args();
         if let Some(script) = find_debug_script("hew-gdb.py") {
             args.extend(["-x".to_string(), script]);
         }
@@ -2983,14 +3009,12 @@ fn cmd_fmt(a: &args::FmtArgs) {
         return;
     }
 
-    if a.files.is_empty() {
-        failure::exit(
-            Kind::Usage,
-            "Usage: hew fmt [--check] (--stdin | <path>...)",
-        );
-    }
-
-    let files = match format_input_files(&a.files) {
+    let inputs = if a.files.is_empty() {
+        vec![enclosing_package_path()]
+    } else {
+        a.files.clone()
+    };
+    let files = match format_input_files(&inputs) {
         Ok(files) => files,
         Err(error) => {
             failure::exit(Kind::Usage, error);
@@ -3153,6 +3177,16 @@ fn format_files_parallel(files: &[PathBuf]) -> Vec<FormatFileOutcome<'_>> {
         .into_iter()
         .map(|o| o.expect("all slots filled"))
         .collect()
+}
+
+/// The package around the current directory, relative to it where it can be, so
+/// messages name files the way the user would.
+fn enclosing_package_path() -> PathBuf {
+    let root = hew_pkg::cli::package_root_or_exit();
+    match std::env::current_dir() {
+        Ok(cwd) if cwd == root => PathBuf::from("."),
+        _ => root,
+    }
 }
 
 /// Expand explicit formatter inputs into a stable source list.
@@ -3341,24 +3375,7 @@ fn format_for_display(input_name: &str, source: &str) -> Option<String> {
 /// are skipped, and `.gitignore` entries are merged — there is no overwrite
 /// mode at all.
 fn cmd_init(a: &args::InitArgs) {
-    let project_dir = if let Some(ref name) = a.name {
-        let dir = std::path::PathBuf::from(name);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            failure::exit(
-                Kind::File,
-                format!("cannot create directory '{}': {e}", dir.display()),
-            );
-        }
-        dir
-    } else {
-        std::env::current_dir().unwrap_or_else(|e| {
-            failure::exit(
-                Kind::File,
-                format!("cannot determine current directory: {e}"),
-            );
-        })
-    };
-
+    let project_dir = PathBuf::from(a.name.as_deref().unwrap_or("."));
     let template = if a.lib {
         hew_pkg::manifest::ManifestTemplate::Lib
     } else if a.actor {
@@ -3376,14 +3393,7 @@ fn cmd_init(a: &args::InitArgs) {
 /// sits inside a repository. `hew init` never touches git; this is the only
 /// site that runs `git init`.
 fn cmd_new(a: &args::NewArgs) {
-    let project_dir = std::path::PathBuf::from(&a.name);
-    if let Err(e) = std::fs::create_dir_all(&project_dir) {
-        failure::exit(
-            Kind::File,
-            format!("cannot create directory '{}': {e}", project_dir.display()),
-        );
-    }
-
+    let project_dir = PathBuf::from(&a.name);
     let template = if a.lib {
         hew_pkg::manifest::ManifestTemplate::Lib
     } else if a.actor {

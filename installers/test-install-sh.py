@@ -48,10 +48,11 @@ cp "$HEW_FIXTURE/${url##*/}" "$destination"
             TMPDIR=str(self.root),
         )
 
-    def archive(self, compiler=True, optional=False, shared_runtime=None):
+    def archive(self, compiler=True, optional=False, shared_runtime=None, std=()):
         name = "hew-v0.10.0-linux-x86_64.tar.gz"
         archive = self.fixture / name
         files = {"lib/libhew.a": b"test library"}
+        files.update((f"std/{module}", b"// new\n") for module in std)
         if shared_runtime is not None:
             files["lib/libhew.so.0.10.0"] = shared_runtime
         if compiler:
@@ -95,6 +96,27 @@ cp "$HEW_FIXTURE/${url##*/}" "$destination"
         self.assertTrue(os.access(self.prefix / "bin/hew", os.X_OK))
         self.assertTrue(os.access(self.prefix / "bin/hew-live-host", os.X_OK))
         self.assertTrue(os.access(self.prefix / "bin/hew-live-node", os.X_OK))
+
+    def test_upgrade_replaces_the_standard_library(self):
+        self.archive(std=["fs.hew"])
+        std = self.prefix / "std"
+        std.mkdir(parents=True)
+        (std / "fs.hew").write_text("// old\n")
+        (std / "removed.hew").write_text("// old\n")
+        (self.prefix / ".hew-version").write_text("0.9.0")
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([path.name for path in std.iterdir()], ["fs.hew"])
+        self.assertEqual((std / "fs.hew").read_text(), "// new\n")
+
+    def test_files_hew_did_not_install_are_kept(self):
+        self.archive(std=["fs.hew"])
+        std = self.prefix / "std"
+        std.mkdir(parents=True)
+        (std / "mine.txt").write_text("mine")
+        result = self.run_installer()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((std / "mine.txt").read_text(), "mine")
 
     def test_healthy_same_version_does_not_download(self):
         (self.prefix / "bin").mkdir(parents=True)

@@ -479,14 +479,15 @@ function Install-ReleaseToolchain {
         [scriptblock]$CopyPath
     )
 
-    # Stage the remaining payload, retaining unrelated existing files, before
+    # Stage the remaining payload, retaining unrelated existing files except in
+    # std, where a module the release dropped must not stay importable, before
     # any live path is moved. A copy failure therefore leaves the install intact.
     $payloadStage = Join-Path (Split-Path -Parent $StageBin) "payload"
     if (Test-Path -LiteralPath $payloadStage) {
         Remove-Item -LiteralPath $payloadStage -Recurse -Force -ErrorAction Stop
     }
     New-Item -ItemType Directory -Path $payloadStage -Force | Out-Null
-    foreach ($name in @("std", "completions", "include", "share", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "README.md")) {
+    foreach ($name in @("completions", "include", "share", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "README.md")) {
         $existing = Join-Path $InstallDir $name
         if (Test-Path -LiteralPath $existing) {
             Copy-Item -LiteralPath $existing -Destination $payloadStage -Recurse -Force -ErrorAction Stop

@@ -430,10 +430,26 @@ pub enum CheckedSelectSource {
     },
 }
 
+/// What the later arguments of a call do with a place that the call takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LaterArguments {
+    Ignore,
+    Read,
+    /// They store a new value, so the call keeps the one it was given.
+    Replace,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PreparedAccess {
     /// An affine argument whose owner must survive later arguments.
     Argument,
+    /// A place the call takes. When a later argument reads it, the call
+    /// evaluates the place after its other arguments. `closure` is the capture
+    /// boundary around the call: a closure in an argument keeps what it reads.
+    Moved {
+        later: LaterArguments,
+        closure: Option<usize>,
+    },
     Task,
     Shared,
     Exclusive,
@@ -552,6 +568,9 @@ pub struct TypeCheckOutput {
     /// of the field names, so the two spellings cannot drift apart in one
     /// backend and not another.
     pub actor_self_state_fields: HashSet<SpanKey>,
+    /// Arguments and receivers that a call takes but a later argument of the
+    /// same call reads. The call evaluates them after its other arguments.
+    pub moves_after_arguments: HashSet<SpanKey>,
     /// Type-annotation spans of actor state fields that `init` initializes.
     /// Their storage is uninitialized until init's first store.
     pub actor_deferred_field_decls: HashSet<SpanKey>,
@@ -2943,6 +2962,9 @@ pub(super) struct GenericCallEdge {
     /// The caller is a default inherited by an impl for concrete types, which
     /// answers for the demands of this call where it is written.
     pub(super) settled: bool,
+    /// The call names none of its caller's parameters, so it is an application
+    /// of its own. Its caller only counts the instances it reaches.
+    pub(super) counted: bool,
 }
 
 /// The dependency prefix of a checkpoint's generic requirement discharge.
@@ -3549,6 +3571,12 @@ pub(super) const INSTANT_SELECTION_REASON: &str =
 pub(super) const INSTANT_SELECTION_HELP: &str =
     "use a record that holds the `instant`, such as `type Deadline { at: instant; }`";
 
+/// What to write when an operator trait refuses an `instant`: its operators mix
+/// types, and those traits return the type of their operands.
+pub(super) const INSTANT_OPERATOR_HELP: &str =
+    "write the operator where the type is `instant`: `instant - instant` gives a `duration`, \
+     and `instant + duration` and `instant - duration` give an `instant`";
+
 /// `ty` with each `instant` as the `i64` it is once checked. Two impls whose
 /// trait arguments differ only there cannot be told apart at a call.
 pub(super) fn lowered_instant(ty: &Ty) -> Ty {
@@ -3955,6 +3983,8 @@ pub struct Checker {
     /// Checker-side accumulator for
     /// [`TypeCheckOutput::actor_self_state_fields`].
     pub(super) actor_self_state_fields: HashSet<SpanKey>,
+    /// [`TypeCheckOutput::moves_after_arguments`].
+    pub(super) moves_after_arguments: HashSet<SpanKey>,
     /// See [`TypeCheckOutput::actor_deferred_field_decls`].
     pub(super) actor_deferred_field_decls: HashSet<SpanKey>,
     /// See [`TypeCheckOutput::first_stores`].
@@ -4275,6 +4305,15 @@ pub struct Checker {
     /// during registration and again at its use, so the unknown-trait refusal
     /// reports each written spelling once.
     pub(super) reported_unknown_dyn_traits: HashSet<(String, SpanKey)>,
+    /// Names a selective import asked for that its module does not have,
+    /// with the importing module.
+    pub(super) refused_import_names: HashSet<(Option<String>, String)>,
+    /// The span of the `impl` target being resolved, with the `Trait for `
+    /// before it.
+    pub(super) impl_target: Option<(Span, String)>,
+    /// The type, state and event names of the program's machines, when a
+    /// refused one keeps all of them from being declared.
+    pub(super) undeclared_machine_names: HashSet<String>,
     pub(super) current_return_type: Option<Ty>,
     /// The exits collected while a closure's result type is inferred; its
     /// failure edge opens at its first `Result` `?` or `return error`.
@@ -4328,6 +4367,9 @@ pub struct Checker {
     pub(super) proven_conformance: HashSet<(Ty, TraitRef)>,
     /// Abort remaining candidates after this root proof exhausts its budget.
     pub(super) trait_proof_limit_reached: bool,
+    /// The call or application whose proofs run now, where a proof that
+    /// exhausts its budget is reported.
+    pub(super) trait_proof_site: Option<Span>,
     pub(super) source_impl_declarations:
         HashMap<(ResolvedTy, Option<crate::DefId>), Vec<SourceImplDeclaration>>,
     pub(super) rejected_impl_declarations: HashSet<crate::DefId>,
@@ -5055,6 +5097,7 @@ impl Checker {
             canonical_std_root_sources: HashSet::new(),
             protected_prelude_declaration_collisions: HashSet::new(),
             actor_self_state_fields: HashSet::new(),
+            moves_after_arguments: HashSet::new(),
             actor_deferred_field_decls: HashSet::new(),
             first_stores: HashSet::new(),
             actor_deferred_fields: HashMap::new(),
@@ -5172,6 +5215,9 @@ impl Checker {
             reported_type_def_bound_violations: HashSet::new(),
             reported_actor_handle_type_spans: HashSet::new(),
             reported_unknown_dyn_traits: HashSet::new(),
+            refused_import_names: HashSet::new(),
+            impl_target: None,
+            undeclared_machine_names: HashSet::new(),
             current_return_type: None,
             inferred_lambda: None,
             current_failure_edge: None,
@@ -5196,6 +5242,7 @@ impl Checker {
             active_trait_proofs: Vec::new(),
             proven_conformance: HashSet::new(),
             trait_proof_limit_reached: false,
+            trait_proof_site: None,
             source_impl_declarations: HashMap::new(),
             rejected_impl_declarations: HashSet::new(),
             reported_unknown_bounds: HashSet::new(),

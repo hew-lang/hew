@@ -378,7 +378,7 @@ main() {
         "${INSTALL_PREFIX}/completions" "${INSTALL_PREFIX}/share"
 
     # Install every executable the archive ships: hew itself, and companions
-    # such as the live SDK's hew-live-host and hew-live-node.
+    # such as the hew eval prompt's hew-live-host.
     for src in "${extracted_dir}"/bin/*; do
         [ -f "$src" ] || continue
         b="${src##*/}"
@@ -411,8 +411,13 @@ main() {
         mv -f "${INSTALL_PREFIX}/lib/.${name}.new" "${INSTALL_PREFIX}/lib/${name}"
     done
 
-    # Standard library (best-effort — may not be in older releases)
+    # Standard library (absent from older releases). An upgrade replaces it, so
+    # a module the new release dropped or moved cannot still be imported.
     if [ -d "${extracted_dir}/std" ]; then
+        if [ -f "$version_file" ]; then
+            rm -rf "${INSTALL_PREFIX:?}/std"
+            mkdir -p "${INSTALL_PREFIX}/std"
+        fi
         cp -rf "${extracted_dir}/std/." "${INSTALL_PREFIX}/std/"
     fi
 
@@ -441,7 +446,12 @@ main() {
     printf '\n'
     printf "  %bHew was installed to %b%s%b\n\n" "${GREEN}" "${BOLD}" "$INSTALL_PREFIX" "${RESET}"
 
-    printf "  Native builds need a system C compiler and C development files.\n"
+    if has_cmd clang || has_cmd cc; then
+        printf "  Native builds link with your system's C compiler and development files.\n"
+    else
+        printf "  Install a C compiler before you build: Hew links programs with it, and\n"
+        printf "  neither clang nor cc is on your PATH.\n"
+    fi
     printf "  Prerequisites: https://github.com/hew-lang/hew/blob/main/installers/README.md#native-build-prerequisites\n\n"
 
     # Check if already on PATH

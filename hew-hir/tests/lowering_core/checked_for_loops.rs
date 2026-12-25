@@ -195,7 +195,7 @@ fn checked_for_loops_refuse_a_missing_bound_without_boundary_diagnostics() {
     assert!(checked
         .errors
         .iter()
-        .any(|error| error.message == "type is not iterable"));
+        .any(|error| error.message.contains("cannot go over a value")));
     assert!(checked.for_loop_plans.is_empty());
 }
 

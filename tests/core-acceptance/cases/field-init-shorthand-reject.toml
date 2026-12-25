@@ -1,6 +1,6 @@
 [[case]]
 id = "field-init-shorthand-reject"
-intent = "A shorthand field whose name has no binding reports the missing binding as a shorthand, not a parse cascade; naming a field twice, naming a non-field and misspelling a field are refused exactly as in the explicit form."
+intent = "A shorthand field whose name has no binding reports the missing binding as a shorthand, not a parse cascade; naming a field twice, naming a non-field and misspelling a field are each refused once, exactly as in the explicit form."
 source = "cases/field-init-shorthand-reject.hew"
 suites = ["acceptance"]
 timeout_seconds = 30
@@ -27,12 +27,6 @@ column = 17
 [[case.expected.diagnostics]]
 severity = "error"
 code = "E_UNDEFINED_FIELD"
-line = 27
-column = 16
-
-[[case.expected.diagnostics]]
-severity = "error"
-code = "E_MISSING_FIELD"
 line = 27
 column = 16
 

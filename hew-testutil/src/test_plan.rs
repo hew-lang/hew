@@ -184,7 +184,7 @@ const RULES: &[Rule] = &[
     rule(
         "hew-live/",
         &[],
-        Tests::Filter("rdeps(hew-live) - package(hew-cli) | package(hew-cli) & binary(live)"),
+        Tests::Filter("rdeps(hew-live) - package(hew-cli) | package(hew-cli) & binary(eval_prompt)"),
     ),
     rule(
         "hew-observe-protocol/",

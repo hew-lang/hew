@@ -1173,18 +1173,14 @@ fn suggest_similar_type() {
 #[test]
 fn suggest_similar_field() {
     let (errors, _) = parse_and_check(concat!(
-        "type Point {\n    x: i32;\n    y: i32;\n}\n",
-        "fn get_z(p: Point) -> i32 { p.z }\n",
+        "type Size {\n    width: i32;\n    height: i32;\n}\n",
+        "fn get_width(s: Size) -> i32 { s.widht }\n",
     ));
     let err = errors
         .iter()
-        .find(|e| e.message.contains('z'))
+        .find(|e| e.message.contains("widht"))
         .expect("expected error for undefined field");
-    assert!(
-        !err.suggestions.is_empty(),
-        "should suggest similar fields, got: {:?}",
-        err.suggestions
-    );
+    assert_eq!(err.suggestions, ["width"]);
 }
 
 #[test]

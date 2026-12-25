@@ -10,6 +10,20 @@ nothing calls it: `walk(node.next())` needs `N.Next`, then `N.Next.Next`, and so
 on. Wrapping the value first, as in `walk(Wrap { inner: node.next() })`, grows
 the same way. A long chain of different functions does not.
 
+A call is refused when it leads to one of these:
+
+- a type argument that nests more than 64 levels deep or has more than 1024
+  parts;
+- more than 1024 versions of generic functions;
+- a trait proof that needs more nested proofs than a type 64 levels deep does.
+
+The error names the call that starts it and the functions on the way. The check
+covers every function, also one that nothing calls.
+
+A program is refused, too, when the values it stores need more than 1024 versions
+of hand-written `clone`, `eq`, `hash`, `fmt` and `close` methods. No call is to
+blame there, so the error names one of the methods.
+
 ## Example
 
 ```hew,compile_fail

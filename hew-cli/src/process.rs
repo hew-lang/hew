@@ -108,7 +108,7 @@ pub(crate) fn format_timeout(timeout: Duration) -> String {
 /// Use [`BoundedChild::spawn`] to create, then either:
 /// - [`BoundedChild::wait_with_timeout`] for interactive runs (stdout/stderr
 ///   flow to the terminal; no pipe draining needed), or
-/// - the [`run_binary_with_timeout`] helper for captured output.
+/// - the [`run_command_captured`] helper for captured output.
 pub(crate) struct BoundedChild {
     child: Child,
     /// A test hosted in an outer sandbox may inherit that sandbox's group.
@@ -427,7 +427,7 @@ impl BoundedChild {
     /// Wait up to `timeout` for the child to exit, ending it as
     /// [`Self::expire`] does with `report` if the deadline is reached.
     ///
-    /// Unlike [`run_binary_with_timeout`], this method does not capture
+    /// Unlike [`run_command_captured`], this method does not capture
     /// stdout/stderr — they flow to the terminal as-is, the report included.
     pub(crate) fn wait_with_timeout(
         &mut self,
@@ -710,7 +710,7 @@ pub(crate) fn take_pending_interrupt() -> Option<ProgramEnd> {
 
 /// End this process at once as `end` describes, without running exit
 /// handlers: a compile may be in progress on another thread.
-fn end_immediately(end: ProgramEnd) -> ! {
+pub(crate) fn end_immediately(end: ProgramEnd) -> ! {
     use std::io::Write as _;
     let _ = std::io::stderr().flush();
     match end {
@@ -862,6 +862,60 @@ impl ObservedChild {
 
     pub(crate) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
         self.0.child.try_wait()
+    }
+}
+
+/// A program that `hew live` starts, watches and may replace. It writes to the
+/// terminal but does not read from it. Dropping it kills its process tree.
+#[cfg(unix)]
+pub(crate) struct LiveChild {
+    child: BoundedChild,
+    /// How it ended, once that is known.
+    status: Option<ExitStatus>,
+}
+
+#[cfg(unix)]
+impl LiveChild {
+    pub(crate) fn spawn(command: &mut Command) -> Result<Self, String> {
+        command.stdin(Stdio::null());
+        spawn_test_child(command, false, false).map(|child| Self {
+            child,
+            status: None,
+        })
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.child.child.id()
+    }
+
+    /// How the program ended, once it has. What it started ends with it.
+    pub(crate) fn try_wait(&mut self) -> Result<Option<ExitStatus>, String> {
+        if self.status.is_none() && self.child.has_exited()? {
+            self.child.terminate_process_group()?;
+            let status = self.child.child.wait();
+            self.status = Some(status.map_err(|error| error.to_string())?);
+        }
+        Ok(self.status)
+    }
+
+    /// Pass a termination request on, so that the program shuts down its own
+    /// way.
+    pub(crate) fn signal(&self, signal: i32) {
+        if self.status.is_none() {
+            // SAFETY: the child has not been reaped, so its identifier still
+            // names its process group.
+            unsafe { libc::killpg(self.id().cast_signed(), signal) };
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LiveChild {
+    fn drop(&mut self) {
+        // The program may have ended unnoticed, and left others behind.
+        if self.status.is_none() {
+            let _ = self.child.terminate_process_group();
+        }
     }
 }
 
@@ -1068,19 +1122,6 @@ fn terminating_signal(_status: ExitStatus) -> Option<i32> {
     None
 }
 
-/// Execute a native binary with bounded wall-clock time.
-///
-/// Both stdout and stderr are drained concurrently in background threads to
-/// prevent pipe-buffer deadlocks when a process produces large output on
-/// either stream before exiting.
-pub(crate) fn run_binary_with_timeout(
-    binary: &Path,
-    timeout: Duration,
-) -> Result<BinaryRunOutcome, String> {
-    let mut command = Command::new(binary);
-    run_command_captured(&mut command, timeout)
-}
-
 /// Execute a native binary with bounded wall-clock time under an explicit
 /// driver configuration: `Some` sets `HEW_DETERMINISTIC`, `None` removes it so
 /// the program runs on the threaded scheduler.
@@ -1165,11 +1206,11 @@ fn run_command_uncaptured_with_group(
     }
 }
 
-/// Execute an arbitrary command with bounded wall-clock time, capturing output.
+/// Execute a command with bounded wall-clock time, capturing output.
 ///
-/// Identical to [`run_binary_with_timeout`] but accepts a pre-configured
-/// `Command` so callers such as `wasi_runner` can add extra arguments (e.g.
-/// `wasmtime run <module>`) without duplicating the bounded-child logic.
+/// Both stdout and stderr are drained concurrently in background threads to
+/// prevent pipe-buffer deadlocks when a process produces large output on
+/// either stream before exiting.
 pub(crate) fn run_command_captured(
     command: &mut Command,
     timeout: Duration,
@@ -1751,6 +1792,22 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn dropping_a_live_child_that_ended_unnoticed_ends_what_it_started() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 300 &"]).stdout(Stdio::piped());
+        let mut program = LiveChild::spawn(&mut command).expect("start program");
+        let mut output = program.child.child.stdout.take().expect("piped stdout");
+        while !program.child.has_exited().expect("poll program") {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let started = Instant::now();
+        drop(program);
+        // The output ends when nothing holds it any more.
+        output.read_to_end(&mut Vec::new()).expect("read output");
+        assert!(started.elapsed() < Duration::from_mins(1));
+    }
+
+    #[test]
     fn dropping_bounded_child_terminates_and_reaps_it() {
         let mut command = Command::new("sleep");
         command.arg("60");
@@ -1764,6 +1821,21 @@ mod tests {
             std::io::Error::last_os_error().raw_os_error(),
             Some(libc::ESRCH)
         );
+    }
+
+    #[test]
+    fn a_live_program_keeps_saying_how_it_ended() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 3"]);
+        let mut child = LiveChild::spawn(&mut command).expect("spawn a program");
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("ask for its status") {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(status.code(), Some(3));
+        assert_eq!(child.try_wait(), Ok(Some(status)));
     }
 
     #[test]

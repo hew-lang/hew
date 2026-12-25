@@ -9,29 +9,19 @@ use crate::failure::{self, Kind};
 use crate::members::MemberArgs;
 
 const EVAL_AFTER_HELP: &str = "\
-`hew eval` is a lightweight, one-shot evaluator: it runs a single expression, a
-piped snippet, or a program from `-f <file>`, and offers an interactive session
-for quick exploration.
+Without an expression or a file, `hew eval` opens a prompt. Definitions and
+values stay for later lines, an expression prints its value, and `:help` lists
+the prompt's commands.
 
-Persistence model: top-level definitions (fn/struct/enum/actor/impl/trait) are
-remembered across lines so you can define a function then call it on the next
-line. let/var bindings and bare expression-statements are evaluated fresh each
-line and do NOT carry over — their side effects (file writes, channel sends, …)
-execute exactly once and never replay. For a multi-statement program with
-persistent state, use `hew eval -f <file>` or `hew run`.
+A script is a file of declarations, statements and expressions with no `main`.
+It runs as one program from top to bottom, and each expression on its own prints
+its value.
 
-`hew eval --lines 'println(line);'` compiles once and processes standard input
-in order, with each line bound as an immutable string. Use `--show-wrapper` to
-inspect the generated program. For retained resources, closures and actors across
-submissions, the experimental live SDK provides `hew tool live`.
-
-REPL commands:
-  :help, :h           Show command help
-  :session, :show     List remembered top-level definitions
-  :items              List remembered top-level items
-  :type <expr>        Show the inferred type of an expression
-  :load <file>        Evaluate a file in the current session
-  :clear, :reset      Drop all remembered definitions
+Examples:
+  hew eval '[3, 1, 2].len()'          Print a value
+  hew eval report.hew                 Run a script
+  hew eval - < report.hew             Run a script from standard input
+  hew eval --lines 'line.len()'       Run once for each line of standard input
 ";
 
 /// The Hew programming language compiler.
@@ -60,6 +50,13 @@ pub enum Command {
     /// the runner alone can leave the compiled program running and its
     /// temporary directory on disk.
     Run(RunArgs),
+    /// Run a program and replace its code each time you save.
+    ///
+    /// Actors keep their state and connections stay open: each message a
+    /// running actor takes next is handled by the new code. A change that does
+    /// not compile leaves the program as it was. A change to an actor's fields
+    /// or messages needs a restart, which `hew live` offers.
+    Live(crate::reload::LiveArgs),
     /// Debug a program, attach to a process or symbolize addresses.
     Debug(DebugArgs),
     /// Parse and typecheck only.
@@ -82,7 +79,7 @@ pub enum Command {
     /// its cause and fixes. Without a code, list every code. The same pages
     /// are published at <https://docs.hew.sh/err/>.
     Explain(ExplainArgs),
-    /// Interactive REPL or evaluate expression.
+    /// Print an expression's value, run a script, or open a prompt.
     Eval(EvalArgs),
     /// Run tests.
     Test(TestArgs),
@@ -332,7 +329,7 @@ fn resolve_lint_levels(
 #[derive(Debug, Clone)]
 pub struct SourceOverlay {
     path: PathBuf,
-    input: PathBuf,
+    pub(crate) input: PathBuf,
 }
 
 fn parse_source_overlay(value: &str) -> Result<SourceOverlay, String> {
@@ -348,19 +345,15 @@ fn parse_source_overlay(value: &str) -> Result<SourceOverlay, String> {
 
 impl SourceOverlay {
     /// The compiler-visible path and the source it holds.
-    fn load(&self) -> (PathBuf, String) {
-        let path = std::path::absolute(&self.path)
-            .unwrap_or_else(|error| failure::exit(Kind::File, error));
-        let source = std::fs::read_to_string(&self.input).unwrap_or_else(|error| {
-            failure::exit(
-                Kind::Usage,
-                format!(
-                    "cannot read source overlay {}: {error}",
-                    self.input.display()
-                ),
+    fn load(&self) -> Result<(PathBuf, String), String> {
+        let path = std::path::absolute(&self.path).map_err(|error| error.to_string())?;
+        let source = std::fs::read_to_string(&self.input).map_err(|error| {
+            format!(
+                "cannot read source overlay {}: {error}",
+                self.input.display()
             )
-        });
-        (path, source)
+        })?;
+        Ok((path, source))
     }
 }
 
@@ -489,15 +482,30 @@ impl CommonBuildArgs {
     /// ```ignore
     /// crate::compile::CompileOptions { target: self.target.clone(), ..self.common.base_compile_options() }
     /// ```
-    pub fn base_compile_options(&self) -> crate::compile::CompileOptions {
-        crate::diagnostic::set_error_limit(self.error_limit);
+    /// The sources that `--source-overlay` puts in place of files.
+    pub(crate) fn overlaid_documents(&self) -> Result<hew_compile::SourceSet, String> {
         let mut documents = hew_compile::SourceSet::new();
         for overlay in &self.source_overlay {
-            let (path, source) = overlay.load();
+            let (path, source) = overlay.load()?;
             documents.insert(path, source);
         }
+        Ok(documents)
+    }
+
+    pub fn base_compile_options(&self) -> crate::compile::CompileOptions {
         crate::compile::CompileOptions {
-            documents,
+            documents: self
+                .overlaid_documents()
+                .unwrap_or_else(|error| failure::exit(Kind::Usage, error)),
+            ..self.options_before_overlays()
+        }
+    }
+
+    /// [`Self::base_compile_options`] for a command that reads the overlaid
+    /// sources before each compile.
+    pub(crate) fn options_before_overlays(&self) -> crate::compile::CompileOptions {
+        crate::diagnostic::set_error_limit(self.error_limit);
+        crate::compile::CompileOptions {
             no_typecheck: self.no_typecheck,
             werror: self.werror,
             pkg_path: self.pkg_path.clone(),
@@ -1020,18 +1028,19 @@ pub struct DocArgs {
 #[derive(Debug, Args)]
 #[command(after_help = EVAL_AFTER_HELP)]
 pub struct EvalArgs {
-    /// Execute file in REPL context (`-` reads from stdin).
-    #[arg(short = 'f')]
+    /// Run a script (`-` reads it from standard input).
+    #[arg(short = 'f', long, value_name = "FILE")]
     pub file: Option<PathBuf>,
-    /// Compile once and run the body for each standard-input line, bound as `line`.
+    /// Compile once and run for each line of standard input, bound as `line`.
     #[arg(long)]
     pub lines: bool,
-    /// Show the generated line-processing program on stderr before compilation.
+    /// Print the whole line-processing program on stderr first.
     #[arg(long, requires = "lines")]
     pub show_wrapper: bool,
-    /// Per-evaluation timeout (`500ms`, `30s`, `1m`; bare integers mean seconds).
-    #[arg(long, default_value = "30", value_name = "DURATION")]
-    pub timeout: String,
+    /// Stop a run after this long (`500ms`, `30s`, `1m`; bare integers mean
+    /// seconds). At the prompt it applies to each line.
+    #[arg(long, value_name = "DURATION")]
+    pub timeout: Option<String>,
     /// Compilation target triple (e.g. `wasm32-wasi`).
     #[arg(long, value_name = "TRIPLE")]
     pub target: Option<String>,
@@ -1046,18 +1055,15 @@ pub struct EvalArgs {
     /// On `"compile_error"` the object also contains:
     ///   `diagnostics` — rendered compiler diagnostic text
     ///
-    /// Incompatible with interactive REPL mode; requires `-f` or an inline
-    /// expression.
+    /// Needs an expression or a file; the prompt prints text.
     #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
     pub format: OutputFormat,
-    /// Suppress the interactive REPL's startup banner and help line.
-    ///
-    /// The banner is already suppressed automatically when stdout is not a
-    /// terminal (piped or redirected); this flag suppresses it explicitly,
-    /// including in an interactive terminal.
+    /// Open the prompt without its greeting.
     #[arg(long, short = 'q')]
     pub quiet: bool,
-    /// Expression to evaluate (if no -f given).
+    /// An expression, statements, or a script file (`.hew`, or `-` for
+    /// standard input).
+    #[arg(value_name = "EXPR|FILE")]
     pub expr: Vec<String>,
 }
 
@@ -1268,9 +1274,9 @@ pub struct MachineCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum MachineSubcommand {
-    /// Generate state diagram to stdout.
+    /// Draw state machines as Mermaid, Graphviz DOT or JSON.
     Diagram(MachineDiagramArgs),
-    /// List all machines with states and events.
+    /// List state machines with their states, events and transitions.
     List(MachineListArgs),
 }
 
@@ -1287,24 +1293,29 @@ pub enum MachineFormat {
 
 #[derive(Debug, Args)]
 pub struct MachineDiagramArgs {
-    /// Input .hew file.
-    pub input: PathBuf,
+    /// Input .hew file, or a package directory. Omit it to draw the package
+    /// enclosing the current directory.
+    pub input: Option<PathBuf>,
     /// Output format.
     #[arg(long, value_enum, default_value = "mermaid")]
     pub format: MachineFormat,
     /// Only render the named machine (useful for multi-machine files).
     #[arg(long = "machine", value_name = "NAME")]
     pub machine_name: Option<String>,
-    /// Skip HIR static checks before rendering. Checks run by default and fail
-    /// closed on invalid machine declarations.
+    /// Draw the file as written, without checking that it compiles. Only the
+    /// file's own machines are drawn.
     #[arg(long = "no-check", action = clap::ArgAction::SetFalse)]
     pub check: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct MachineListArgs {
-    /// Input .hew file.
-    pub input: PathBuf,
+    /// Input .hew file, or a package directory. Omit it to list the package
+    /// enclosing the current directory.
+    pub input: Option<PathBuf>,
+    /// Output format: `text` (default) or `json`.
+    #[arg(long, value_enum, env = "HEW_FORMAT", default_value_t = OutputFormat::Text, value_name = "FORMAT")]
+    pub format: OutputFormat,
 }
 
 // ---------------------------------------------------------------------------
@@ -1313,7 +1324,8 @@ pub struct MachineListArgs {
 
 #[derive(Debug, Args)]
 pub struct FmtArgs {
-    /// Hew source files or directories to format in place.
+    /// Hew source files or directories to format in place. Defaults to the
+    /// package around the current directory.
     #[arg(value_name = "PATH")]
     pub files: Vec<PathBuf>,
     /// Read source from stdin and write formatted output to stdout (cannot be used with PATHS).
@@ -1405,8 +1417,6 @@ pub struct ToolCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ToolSubcommand {
-    /// Experimental persistent native session using a same-build shared runtime.
-    Live(LiveArgs),
     /// Show macro-expanded source with hygiene context annotations.
     Expand(ExpandArgs),
     /// Inspect compiler stages or emit native and WebAssembly artefacts for a .hew file.
@@ -1415,28 +1425,6 @@ pub enum ToolSubcommand {
     /// against the checked-in `.expected` file.
     #[command(name = "playground-verify")]
     PlaygroundVerify(PlaygroundVerifyArgs),
-}
-
-#[derive(Debug, Args)]
-pub struct LiveArgs {
-    /// Shared libhew from this compiler build.
-    #[arg(long)]
-    pub runtime: PathBuf,
-    /// Execution worker. Defaults to hew-live-host beside this compiler.
-    #[arg(long)]
-    pub worker: Option<PathBuf>,
-    /// Source directory for ordinary package and module resolution.
-    #[arg(long)]
-    pub project: Option<PathBuf>,
-    /// Maximum time to wait for one worker operation; an uncertain run is never retried.
-    #[arg(long, default_value = "5m")]
-    pub timeout: String,
-    /// Optimize prepared submissions with the ordinary O2 pipeline.
-    #[arg(long)]
-    pub release: bool,
-    /// Show compiler-generated submission wrappers on stderr.
-    #[arg(long)]
-    pub show_wrapper: bool,
 }
 
 #[derive(Debug, Args)]

@@ -49,16 +49,16 @@ fn main() -> i64 {
     for name in ["HEW_NODE_CONFIG", "HEW_LISTEN", "HEW_NODE_KEY", "HEW_NODE_CLUSTER", "HEW_NODE_SEEDS"] {
         os.remove_env(name).expect("clear override");
     }
-    let directory = path.combine(os.temp_dir(), f"node-config-load-{os.pid()}");
+    let directory = path.join(os.temp_dir(), f"node-config-load-{os.pid()}");
     fs.mkdir(directory).expect("create configuration directory");
-    let file = path.combine(directory, "cluster.toml");
+    let file = path.join(directory, "cluster.toml");
     os.set_env("HEW_NODE_CONFIG", file).expect("select file");
     if !rejected_io_not_found(file) {
         return 1;
     }
     fs.write(file, "[cluster]\nlisten = ['tcp://127.0.0.1:0', 'unix:///run/hew/test.sock']\nkey = 'node.key'\ncluster = 'node.enrollment'\nseeds = ['tcp://127.0.0.1:1']\n").expect("write config");
     let original = NodeConfig.load().expect("load file");
-    if original.listen != ["tcp://127.0.0.1:0", "unix:///run/hew/test.sock"] || original.key != path.combine(directory, "node.key") || original.cluster != path.combine(directory, "node.enrollment") || original.seeds != ["tcp://127.0.0.1:1"] {
+    if original.listen != ["tcp://127.0.0.1:0", "unix:///run/hew/test.sock"] || original.key != path.join(directory, "node.key") || original.cluster != path.join(directory, "node.enrollment") || original.seeds != ["tcp://127.0.0.1:1"] {
         return 2;
     }
     if path.exists(original.key) {

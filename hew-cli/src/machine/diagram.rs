@@ -417,7 +417,10 @@ impl<'a> Chart<'a> {
                 },
             );
         }
-        let _ = writeln!(out, "  Transitions: {}", self.edges.len());
+        out.push_str("  Transitions:\n");
+        for edge in &self.edges {
+            line(&mut out, 1, self.rule_text(edge));
+        }
         if self.machine.has_default {
             out.push_str("  Default: unhandled events stay in current state\n");
         }
@@ -433,8 +436,45 @@ impl<'a> Chart<'a> {
                     .join(", ")
             );
         }
-        out.push_str("}\n\n");
+        out.push_str("}\n");
         out
+    }
+
+    /// A rule the way its author wrote it, without its body.
+    fn rule_text(&self, edge: &Edge<'_>) -> String {
+        let rule = edge.rule;
+        let dotted = |path: &[Ident], name: Ident| {
+            if path.is_empty() {
+                name.to_string()
+            } else {
+                path.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(".")
+            }
+        };
+        let trigger = match rule.trigger {
+            MachineTrigger::Always => "always".to_string(),
+            _ => format!("on {}", rule.trigger),
+        };
+        let mut text = format!(
+            "{trigger}: {} => {}",
+            dotted(&rule.source_path, rule.source_state),
+            dotted(&rule.target_path, rule.target_state)
+        );
+        if rule.history {
+            text.push_str(" history");
+        }
+        if rule.reenter {
+            text.push_str(" reenter");
+        }
+        if let Some(guard) = &rule.guard {
+            let _ = write!(text, " when {}", hew_parser::fmt::format_expression(guard));
+        }
+        if let Some(scope) = edge.scope {
+            let _ = write!(text, "  (in {})", self.path(scope).join("."));
+        }
+        text
     }
 
     fn list_node(&self, out: &mut String, index: usize, depth: usize) {

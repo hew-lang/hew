@@ -207,7 +207,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 if let Some((emitter, function_debug, _)) = &debug {
                     emitter.bind_argument(
                         function_debug,
-                        *storage_id,
+                        param_index + 1,
                         parameter,
                         physical_param.carrier == ParamCarrier::Indirect,
                         prologue,
@@ -413,7 +413,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             // Blocks are emitted in id order, not execution order, so a block
             // opens on its own first source point rather than inheriting the
             // line of whichever block was emitted before it.
-            self.enter_block(block.id)?;
+            self.enter_block(block)?;
             if let Some(counter) = self
                 .module
                 .coverage
@@ -451,20 +451,21 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
 
     /// Open a block at the earliest source point anything in it names, or at
     /// line 0 when it names none: such a block is cleanup or fault plumbing.
-    fn enter_block(&self, block: BlockId) -> CodegenResult<()> {
+    fn enter_block(&self, block: &PhysicalBlock) -> CodegenResult<()> {
         let Some((emitter, function_debug, attribution)) = &self.debug else {
             return Ok(());
         };
         let first = attribution
             .sites
-            .range((block, 0)..=(block, u32::MAX))
+            .range((block.id, 0)..=(block.id, u32::MAX))
             .next()
             .map(|(_, offset)| *offset)
             // The entry's own jump to the first statement is that statement's
-            // first instruction, where `prologue_end` lands.
+            // first instruction, where `prologue_end` lands. An entry that
+            // first moves its parameters into place does so before it.
             .or_else(|| {
-                (block == self.function.entry)
-                    .then(|| debug::first_site_from(self.function, attribution, block))
+                (block.id == self.function.entry && block.ops.is_empty())
+                    .then(|| debug::first_site_from(self.function, attribution, block.id))
                     .flatten()
             });
         let location = first.map_or_else(
@@ -476,9 +477,14 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         // the order they run, so each block states which locals hold a value
         // on entry. A debugger then never carries one block's reading into
         // another.
-        let held = attribution.available.get(&block);
-        for id in attribution.locals.keys() {
-            self.debug_local(*id, held.is_some_and(|held| held.contains(id)));
+        if let Some(insertion) = self.builder.get_insert_block() {
+            let held = attribution.available.get(&block.id).cloned();
+            emitter.restate_locals(
+                self.ctx,
+                function_debug,
+                held.unwrap_or_default(),
+                insertion,
+            );
         }
         Ok(())
     }
@@ -505,8 +511,8 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
 
     /// Point the builder at the source a terminator lowered from.
     ///
-    /// A safepoint has no source of its own: it polls the scheduler on the
-    /// way into the code it resumes. It takes that code's first source point,
+    /// A safepoint or stack check has no source of its own: it runs on the way
+    /// into the code it continues with. It takes that code's first source point,
     /// so the entry poll belongs to the first statement (where `prologue_end`
     /// lands, after every parameter is stored) and a loop's back-edge poll to
     /// the loop header, instead of opening a line of its own.
@@ -520,8 +526,11 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             self.locate(block.id, block.ops.len());
             return;
         }
-        let PhysicalTerminator::Safepoint { normal, .. } = &block.terminator else {
-            return;
+        let normal = match &block.terminator {
+            PhysicalTerminator::Safepoint { normal, .. }
+            | PhysicalTerminator::StackCheck { normal, .. } => normal,
+            PhysicalTerminator::Goto(edge) if block.id == self.function.entry => edge,
+            _ => return,
         };
         if let Some(offset) = debug::first_site_from(self.function, attribution, normal.target) {
             self.builder.set_current_debug_location(emitter.location(
@@ -578,7 +587,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
     /// Apply what the verifier proved about which locals hold a value after
     /// operation `index` of `block`.
     fn debug_changes(&self, block: BlockId, index: usize) {
-        let Some((_, _, attribution)) = &self.debug else {
+        let (Some((emitter, function_debug, attribution)), Some(insertion)) =
+            (&self.debug, self.builder.get_insert_block())
+        else {
             return;
         };
         let Some(change) = u32::try_from(index)
@@ -587,26 +598,7 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
         else {
             return;
         };
-        for id in &change.ended {
-            self.debug_local(*id, false);
-        }
-        for id in &change.bound {
-            self.debug_local(*id, true);
-        }
-    }
-
-    /// Tell a debugger whether `id` holds a value from here on.
-    fn debug_local(&self, id: StorageId, holds_value: bool) {
-        let (Some((emitter, function_debug, _)), Some(block)) =
-            (&self.debug, self.builder.get_insert_block())
-        else {
-            return;
-        };
-        if holds_value {
-            emitter.bind_local(function_debug, id, block);
-        } else {
-            emitter.kill_local(self.ctx, function_debug, id, block);
-        }
+        emitter.change_locals(self.ctx, function_debug, change, insertion);
     }
 
     pub(super) fn clear_owned(&self, id: StorageId) -> CodegenResult<()> {

@@ -261,7 +261,7 @@ impl HewAsyncIo {
         }
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(super) fn fire_cap_for_test(self: &Arc<Self>) {
         let cap = u64::try_from(self.cap.raw()).expect("operation has an inherited deadline");
         // SAFETY: the private wheel lives through the terminal callback, which

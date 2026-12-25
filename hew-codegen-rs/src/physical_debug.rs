@@ -9,7 +9,7 @@ mod types;
 
 use super::StorageId;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -17,8 +17,9 @@ use hew_mir::physical::debug_names::DisplayName;
 use hew_mir::physical::CallableId;
 use hew_mir::physical::SemDebugScope;
 use hew_mir::physical::{
-    PhysicalCallable, PhysicalDebug, PhysicalDebugField, PhysicalDebugFunction, PhysicalDebugLocal,
-    PhysicalDebugVariant, PhysicalTarget, TargetScalars,
+    PhysicalCallable, PhysicalDebug, PhysicalDebugChange, PhysicalDebugField,
+    PhysicalDebugFunction, PhysicalDebugLocal, PhysicalDebugVariant, PhysicalTarget, StorageOrigin,
+    TargetScalars,
 };
 use hew_mir::{PhysicalFunction, PhysicalLayout};
 use hew_types::ResolvedTy;
@@ -118,8 +119,10 @@ pub(super) struct FunctionDebug<'ctx> {
     /// entry is the tightest scope around a byte.
     ranges: Vec<(u32, u32, u32)>,
     /// Locals of the body, which a debugger sees only while their slot
-    /// holds a value; see [`DebugEmitter::bind_local`].
-    locals: RefCell<HashMap<StorageId, LocalSlot<'ctx>>>,
+    /// holds a value; see [`DebugEmitter::locate_locals`].
+    locals: RefCell<BTreeMap<StorageId, LocalSlot<'ctx>>>,
+    /// The storage that holds a value at the point being emitted.
+    held: RefCell<BTreeSet<StorageId>>,
 }
 
 /// A source local whose location is a value range over its slot.
@@ -127,6 +130,11 @@ struct LocalSlot<'ctx> {
     variable: DILocalVariable<'ctx>,
     location: DILocation<'ctx>,
     slot: PointerValue<'ctx>,
+    /// The position of a parameter, counted from 1.
+    parameter: Option<u32>,
+    /// The slot is the variable's own place, where assignments go, not a
+    /// value on its way there.
+    place: bool,
 }
 
 impl<'ctx> DebugEmitter<'ctx> {
@@ -322,7 +330,8 @@ impl<'ctx> DebugEmitter<'ctx> {
             lines: source.map(|(_, lines)| lines.clone()),
             blocks: HashMap::new(),
             ranges: Vec::new(),
-            locals: RefCell::new(HashMap::new()),
+            locals: RefCell::new(BTreeMap::new()),
+            held: RefCell::new(BTreeSet::new()),
         };
         self.build_lexical_blocks(&mut function, attribution);
         function
@@ -523,42 +532,85 @@ impl<'ctx> DebugEmitter<'ctx> {
         Some((variable, scope, line))
     }
 
-    /// Say that `id` holds its value from here: its location is the slot's
-    /// memory until a later record ends it. The record names the slot, not a
-    /// copy, so the slot stays the one home of the value.
-    pub(super) fn bind_local(
-        &self,
-        function: &FunctionDebug<'ctx>,
-        id: StorageId,
-        block: inkwell::basic_block::BasicBlock<'ctx>,
-    ) {
-        if let Some(local) = function.locals.borrow().get(&id) {
-            self.value_record(local.slot.into(), local, block, true);
-        }
-    }
-
-    /// Say that `id` holds no value from here: a debugger reports it
-    /// unavailable instead of reading whatever the slot last held.
-    pub(super) fn kill_local(
+    /// Say which locals hold a value from the start of a block: every named
+    /// local whose storage is in `held`, and no other.
+    pub(super) fn restate_locals(
         &self,
         ctx: &'ctx Context,
         function: &FunctionDebug<'ctx>,
-        id: StorageId,
+        held: BTreeSet<StorageId>,
         block: inkwell::basic_block::BasicBlock<'ctx>,
     ) {
-        if let Some(local) = function.locals.borrow().get(&id) {
-            self.value_record(ctx.i8_type().get_undef().into(), local, block, false);
+        *function.held.borrow_mut() = held;
+        self.locate_locals(ctx, function, function.locals.borrow().keys(), block);
+    }
+
+    /// Say which locals gain or lose their value from here.
+    pub(super) fn change_locals(
+        &self,
+        ctx: &'ctx Context,
+        function: &FunctionDebug<'ctx>,
+        change: &PhysicalDebugChange,
+        block: inkwell::basic_block::BasicBlock<'ctx>,
+    ) {
+        {
+            let mut held = function.held.borrow_mut();
+            for id in &change.ended {
+                held.remove(id);
+            }
+            held.extend(&change.bound);
+        }
+        self.locate_locals(
+            ctx,
+            function,
+            change.ended.iter().chain(&change.bound),
+            block,
+        );
+    }
+
+    /// Record where the variables that `storage` realizes are now.
+    ///
+    /// One variable can have several storages, such as the element a loop
+    /// receives and the place the body reads it from, so its location is one
+    /// that still holds the value. The record names the slot, not a copy, so
+    /// the slot stays the one home of the value. A variable no storage holds
+    /// reads as unavailable instead of whatever its slot last held.
+    fn locate_locals<'a>(
+        &self,
+        ctx: &'ctx Context,
+        function: &FunctionDebug<'ctx>,
+        storage: impl Iterator<Item = &'a StorageId>,
+        block: inkwell::basic_block::BasicBlock<'ctx>,
+    ) {
+        let locals = function.locals.borrow();
+        let held = function.held.borrow();
+        let mut located = Vec::new();
+        for local in storage.filter_map(|id| locals.get(id)) {
+            let variable = local.variable.as_mut_ptr();
+            if located.contains(&variable) {
+                continue;
+            }
+            located.push(variable);
+            let holder = locals
+                .iter()
+                .filter(|(id, other)| other.variable.as_mut_ptr() == variable && held.contains(id))
+                .max_by_key(|(id, other)| (other.place, **id));
+            if let Some((_, holder)) = holder {
+                self.value_record(holder.slot.into(), holder, block, true);
+            } else {
+                self.value_record(ctx.i8_type().get_undef().into(), local, block, false);
+            }
         }
     }
 
-    /// Describe parameter `id` by its incoming argument from the first
+    /// Describe parameter `index`, counted from 1, by its incoming argument from the first
     /// instruction of the body. Until the record that names its slot, after
     /// the store (and, in a coroutine ramp, after the frame is allocated),
     /// the argument itself is the only place the value is.
     pub(super) fn bind_argument(
         &self,
         function: &FunctionDebug<'ctx>,
-        id: StorageId,
+        index: u32,
         argument: inkwell::values::BasicValueEnum<'ctx>,
         indirect: bool,
         block: inkwell::basic_block::BasicBlock<'ctx>,
@@ -566,11 +618,8 @@ impl<'ctx> DebugEmitter<'ctx> {
         use inkwell::llvm_sys::debuginfo::{
             LLVMDIBuilderInsertDbgValueRecordAtEnd, LLVMDIBuilderInsertDbgValueRecordBefore,
         };
-        let Some(local) = function.locals.borrow().get(&id).map(|local| LocalSlot {
-            variable: local.variable,
-            location: local.location,
-            slot: local.slot,
-        }) else {
+        let locals = function.locals.borrow();
+        let Some(local) = locals.values().find(|local| local.parameter == Some(index)) else {
             return;
         };
         let expression =
@@ -651,7 +700,7 @@ impl<'ctx> DebugEmitter<'ctx> {
 }
 
 /// The first source point execution reaches from `block`, following
-/// unconditional edges and safepoints' normal edges.
+/// unconditional edges and the normal edges of safepoints and stack checks.
 pub(super) fn first_site_from(
     function: &PhysicalFunction,
     attribution: &PhysicalDebugFunction,
@@ -674,9 +723,9 @@ pub(super) fn first_site_from(
             .find(|candidate| candidate.id == target)?
             .terminator
         {
-            PhysicalTerminator::Goto(edge) | PhysicalTerminator::Safepoint { normal: edge, .. } => {
-                edge.target
-            }
+            PhysicalTerminator::Goto(edge)
+            | PhysicalTerminator::Safepoint { normal: edge, .. }
+            | PhysicalTerminator::StackCheck { normal: edge, .. } => edge.target,
             _ => return None,
         };
     }
@@ -917,6 +966,11 @@ pub(super) fn declare_locals<'ctx>(
                 variable,
                 location,
                 slot: *slot,
+                parameter: local.parameter,
+                place: matches!(
+                    storage.origin,
+                    StorageOrigin::Local(_) | StorageOrigin::Aggregate(_)
+                ),
             },
         );
     }

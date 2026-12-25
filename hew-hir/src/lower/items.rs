@@ -842,11 +842,14 @@ impl LowerCtx<'_> {
             .fn_sigs
             .get(&declaration)
             .and_then(|signature| ResolvedTy::from_ty(&signature.return_type).ok())
-            .unwrap_or_else(|| ResolvedTy::Named {
-                args: vec![yield_ty.clone(), gen_return_ty.clone()],
-                head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Generator),
-                is_opaque: false,
-            });
+            .map_or_else(
+                || ResolvedTy::Named {
+                    args: vec![yield_ty.clone(), gen_return_ty.clone()],
+                    head: hew_types::TypeHead::Builtin(hew_types::BuiltinType::Generator),
+                    is_opaque: false,
+                },
+                |ty| self.restore_type_declaration_facts(ty),
+            );
         let gen_block_expr = HirExpr {
             node: self.ids.node(),
             site: self.ids.site(),

@@ -62,7 +62,8 @@ pub fn prepare(paths: &[String]) -> Result<PreparedDocTests, String> {
                 .map_err(|error| format!("write {}: {error}", generated_path.display()))?;
             let path = generated_path.display().to_string();
             let mut discovered =
-                discovery::discover_entries_in_file(&path, false, Some(project_dir))?;
+                discovery::discover_entries_in_file(&path, false, Some(project_dir))
+                    .map_err(|error| error.message)?;
             let parse_error = discovered
                 .parse_errors
                 .iter()
@@ -74,7 +75,8 @@ pub fn prepare(paths: &[String]) -> Result<PreparedDocTests, String> {
                     format!("#[test]\nfn {entry_name}() {{}}\n"),
                 )
                 .map_err(|error| format!("write {}: {error}", generated_path.display()))?;
-                discovered = discovery::discover_entries_in_file(&path, false, Some(project_dir))?;
+                discovered = discovery::discover_entries_in_file(&path, false, Some(project_dir))
+                    .map_err(|error| error.message)?;
             }
             let mut test = discovered
                 .tests

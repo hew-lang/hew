@@ -1781,7 +1781,7 @@ fn package_command_at_a_workspace_root_points_at_members() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{output:?}");
     assert!(
-        stderr.contains("run in a member or use `--workspace`"),
+        stderr.contains("run the command in a member or use `--workspace`"),
         "{stderr}"
     );
 }

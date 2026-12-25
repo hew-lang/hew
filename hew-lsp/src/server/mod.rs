@@ -718,11 +718,7 @@ impl LanguageServer for HewLanguageServer {
     }
 
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
-        let formatted = {
-            let _analysis = self.analyzed_snapshot().await;
-            handlers::language_features::formatting(self, &params)
-        };
-        match formatted {
+        match handlers::language_features::formatting(self, &params) {
             Ok(edits) => Ok(edits),
             Err(message) => {
                 self.client

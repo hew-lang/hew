@@ -214,12 +214,11 @@ impl Builder<'_, '_> {
         self.lower_place_read(expr, loans, false)
     }
 
-    /// Handing over a value without an owner only reads the place it is in.
-    fn require_projection_read(&self, expr: &HirExpr) -> Result<(), SirLoweringError> {
-        if expr.intent == IntentKind::Consume
-            && OwnKind::of_ty(&self.ty(&expr.ty), self.service.checked_facts.rows())?
-                == OwnKind::None
-        {
+    /// The caller has chosen a borrowed read, so a source that hands over a
+    /// resource only lends it: the callee's signature decides, not the
+    /// argument's own intent.
+    fn require_projection_read(expr: &HirExpr) -> Result<(), SirLoweringError> {
+        if expr.intent == IntentKind::Consume {
             return Ok(());
         }
         require_initial_scalar_read(expr.intent)
@@ -293,12 +292,7 @@ impl Builder<'_, '_> {
             }
             if let BindingTarget::Value(value) = self.binding_target(*binding)? {
                 if self.ended_loans.contains(&value) {
-                    return Err(SirLoweringError::Ownership {
-                        kind: SirOwnershipError::ConsumeBorrowed,
-                        message: "call argument names an ended loan".into(),
-                        span: None,
-                        detail: None,
-                    });
+                    return Err(self.ended_loan_error(*binding, expr.span.clone()));
                 }
                 return Ok(Operand { value });
             }
@@ -306,14 +300,14 @@ impl Builder<'_, '_> {
         let (object, shape, field) = match &expr.kind {
             HirExprKind::FieldAccess { object, field } => {
                 if !exclusive {
-                    self.require_projection_read(expr)?;
+                    Self::require_projection_read(expr)?;
                 }
                 let (shape, field) = self.aggregate_projection_shape(expr, object, field)?;
                 (object.as_ref(), shape, field)
             }
             HirExprKind::TupleIndex { tuple, index } => {
                 if !exclusive {
-                    self.require_projection_read(expr)?;
+                    Self::require_projection_read(expr)?;
                 }
                 let field = self.tuple_projection_index(expr, tuple, *index)?;
                 let ty = self.ty(&tuple.ty);
@@ -2000,7 +1994,45 @@ impl Builder<'_, '_> {
                 .extend_from_slice(&loans[loan_floor..]);
         }
         self.argument_receiver_loans.truncate(receiver_loan_depth);
-        Ok(lowered_args.into_iter().flatten().collect())
+        let lowered_args: Vec<_> = lowered_args.into_iter().flatten().collect();
+        self.refuse_arguments_from_taken_owner(args, &lowered_args)?;
+        Ok(lowered_args)
+    }
+
+    /// An argument may name an element whose collection another argument of
+    /// the same call takes. The take ends the element's loan before entry.
+    fn refuse_arguments_from_taken_owner(
+        &self,
+        args: &[HirExpr],
+        lowered: &[crate::BoundaryOperand],
+    ) -> Result<(), SirLoweringError> {
+        for (arg, lowered) in args.iter().zip(lowered) {
+            let mut loan = lowered.operand.value;
+            while !self.ended_loans.contains(&loan) {
+                let Some(crate::PlaceBase::Value(parent)) = self.borrow_parents.get(&loan) else {
+                    break;
+                };
+                loan = *parent;
+            }
+            if !self.ended_loans.contains(&loan) {
+                continue;
+            }
+            let mut root = arg;
+            while let HirExprKind::FieldAccess { object: part, .. }
+            | HirExprKind::TupleIndex { tuple: part, .. } = &root.kind
+            {
+                root = part;
+            }
+            if let HirExprKind::BindingRef {
+                resolved: ResolvedRef::Binding(binding),
+                ..
+            } = &root.kind
+            {
+                return Err(self.ended_loan_error(*binding, root.span.clone()));
+            }
+            return Err(borrowed_collection_error());
+        }
+        Ok(())
     }
 
     /// One user-call boundary owns both continuations and the call's own

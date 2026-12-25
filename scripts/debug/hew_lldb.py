@@ -379,9 +379,7 @@ def __lldb_init_module(debugger, _internal_dict):
     debugger.HandleCommand('type summary add -F hew_lldb.hew_bytes_summary "bytes"')
     vec = '-x "^Vec<.*>\\.Header \\*$"'
     debugger.HandleCommand(f"type summary add -F hew_lldb.hew_vec_summary {vec}")
-    debugger.HandleCommand(
-        f"type synthetic add -l hew_lldb.HewVecChildren {vec}"
-    )
+    debugger.HandleCommand(f"type synthetic add -l hew_lldb.HewVecChildren {vec}")
 
     # Custom commands
     debugger.HandleCommand(

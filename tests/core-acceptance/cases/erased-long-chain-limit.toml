@@ -1,0 +1,18 @@
+[[case]]
+id = "erased-long-chain-limit"
+intent = "An actor with a heap limit gets back every link of a long dyn or closure chain it drops."
+source = "cases/erased-long-chain-limit.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 120
+engines = ["threads"]
+
+[case.expected]
+stdout = """
+49999
+1
+49999
+1
+49999
+1
+"""
+exit = 0

@@ -1,0 +1,11 @@
+// `()` has one value, so it equals itself and orders before nothing.
+
+fn low<T: Ord>(a: T, b: T) -> bool {
+    a < b
+}
+
+fn main() {
+    println(f"{() == ()} {() != ()}");
+    println(f"{() < ()} {() <= ()} {() > ()} {() >= ()}");
+    println(f"{low((), ())} {(1, ()) < (2, ())} {((), 2) < ((), 1)}");
+}

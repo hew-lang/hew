@@ -1,0 +1,114 @@
+// Releasing a chain of `dyn` values or closures takes no stack for each link,
+// whatever holds the next link.
+
+trait Named {
+    fn id(self) -> i64;
+}
+
+type Listed {
+    n: i64;
+    next: Vec<dyn Named>;
+}
+
+impl Named for Listed {
+    fn id(self) -> i64 {
+        self.n
+    }
+}
+
+type Mapped {
+    n: i64;
+    next: HashMap<string, dyn Named>;
+}
+
+impl Named for Mapped {
+    fn id(self) -> i64 {
+        self.n
+    }
+}
+
+type Paired {
+    label: string;
+    next: Option<(i64, dyn Named)>;
+    n: i64;
+}
+
+impl Named for Paired {
+    fn id(self) -> i64 {
+        self.n
+    }
+}
+
+type Shared {
+    n: i64;
+    next: Option<dyn (Named + Clone)>;
+}
+
+impl Named for Shared {
+    fn id(self) -> i64 {
+        self.n
+    }
+}
+
+impl Clone for Shared {
+    fn clone(self) -> Shared {
+        Shared { n: self.n, next: self.next.clone() }
+    }
+}
+
+type Step {
+    run: Option<fn() -> i64>;
+}
+
+fn listed(length: i64) -> i64 {
+    var link: dyn Named = Listed { n: 0, next: [] };
+    for n in 1..length {
+        link = Listed { n: n, next: [link] };
+    }
+    link.id()
+}
+
+fn mapped(length: i64) -> i64 {
+    var link: dyn Named = Mapped { n: 0, next: HashMap.new() };
+    for n in 1..length {
+        var next: HashMap<string, dyn Named> = HashMap.new();
+        next.insert("next", link);
+        link = Mapped { n: n, next: next };
+    }
+    link.id()
+}
+
+fn paired(length: i64) -> i64 {
+    var link: dyn Named = Paired { label: "first", next: .None, n: 0 };
+    for n in 1..length {
+        link = Paired { label: f"link {n}", next: .Some((n, link)), n: n };
+    }
+    link.id()
+}
+
+fn shared(length: i64) -> i64 {
+    var link: dyn (Named + Clone) = Shared { n: 0, next: .None };
+    for n in 1..length {
+        link = Shared { n: n, next: .Some(link) };
+    }
+    link.id()
+}
+
+fn steps(length: i64) -> bool {
+    var step = Step { run: .None };
+    for _ in 0..length {
+        let next = step;
+        step = Step { run: .Some(move || if next.run.is_some() { 1 } else { 0 }) };
+    }
+    step.run.is_some()
+}
+
+const LENGTH: i64 = 40000;
+
+fn main() {
+    println(listed(LENGTH));
+    println(mapped(LENGTH));
+    println(paired(LENGTH));
+    println(shared(LENGTH));
+    println(steps(LENGTH));
+}

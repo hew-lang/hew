@@ -1,0 +1,5 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/trait_default_without_impl.hew:22:5: error[E_TRAIT_BOUND]: type `Console` does not implement trait `Logger` required by `L`
+ 22 |     use_it(Console {})
+    |     ^^^^^^^^^^^^^^^^^^
+  = help: `Console` has no `info`, which `Logger` gives a default
+  = help: write `impl Logger for Console` and move `log` into it

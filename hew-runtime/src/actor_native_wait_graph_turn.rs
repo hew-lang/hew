@@ -30,6 +30,9 @@ pub struct TaskWait {
     index: AtomicUsize,
     /// Resumes the task, for a report that must reach its wait.
     pub(crate) root: OnceLock<TaskRoot>,
+    /// Whether the task is parked or blocked on an ordinary-function wait.
+    /// Only the signal that holds the task's record sets or clears it.
+    stackful: AtomicBool,
 }
 
 /// The live tasks of one actor's turn.
@@ -119,6 +122,16 @@ impl TurnTasks {
 }
 
 impl TaskWait {
+    /// Count the task as waiting in an ordinary function, or as running.
+    pub(crate) fn set_stackful_wait(&self, waiting: bool) {
+        self.stackful.store(waiting, Ordering::Release);
+    }
+
+    /// Whether the task is parked or blocked in an ordinary function.
+    pub(crate) fn stackful_waiting(&self) -> bool {
+        self.stackful.load(Ordering::Acquire)
+    }
+
     /// Join `turn` as a running task.
     pub(crate) fn join(self: &Arc<Self>, turn: &Arc<TurnTasks>) {
         let mut membership = lock(&self.membership);

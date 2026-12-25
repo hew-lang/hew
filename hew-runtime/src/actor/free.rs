@@ -130,19 +130,39 @@ pub(crate) unsafe fn retire_terminal_runtime_actor(actor: &HewActor) {
 ///
 /// `actor` is live and owned by the caller, which does not use it afterwards.
 pub(crate) unsafe fn release_after_end(actor: *mut HewActor) {
+    // Once the runtime owns the actor, an end running on another thread may
+    // retire and free it, so the hand-back holds a reference while it reads.
     // SAFETY: the caller owns the live allocation.
-    let a = unsafe { &*actor };
+    let pin = unsafe { live_actors::pin_owned(actor) };
+    let a = pin.actor();
     live_actors::mark_runtime_owned(a);
+    #[cfg(test)]
+    RELEASE_AFTER_END_HOOK.with(|hook| {
+        if let Some(hook) = hook.take() {
+            hook();
+        }
+    });
     // Pairs with the fence in [`retire_terminal_runtime_actor`].
     std::sync::atomic::fence(Ordering::SeqCst);
     let state = a.actor_state.load(Ordering::Acquire);
-    if state == HewActorState::Stopped as i32 || state == HewActorState::Crashed as i32 {
-        // Its end may have passed retirement before the hand-back. The free
-        // takes the allocation back unless retirement has claimed it, in
-        // which case the runtime frees it.
-        // SAFETY: as above.
+    let ended = state == HewActorState::Stopped as i32 || state == HewActorState::Crashed as i32;
+    // An end that passed retirement before the hand-back left the actor for
+    // its owner: take the allocation back and free it. Once retirement has
+    // claimed it, the runtime frees it when the last reference, perhaps this
+    // pin, lets go.
+    if ended && live_actors::claim_allocation(a) {
+        drop(pin);
+        // SAFETY: the allocation is the caller's again, and no longer used.
         let _ = unsafe { hew_actor_free(actor) };
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Runs once on this thread after the next hand-back gives the actor to
+    /// the runtime and before it reads the actor's state.
+    pub(crate) static RELEASE_AFTER_END_HOOK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Hand a supervised incarnation whose end has finished back to the runtime,

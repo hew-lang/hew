@@ -2661,9 +2661,9 @@ This provides clean, namespaced access to stdlib functionality. The module name 
 
 | Module             | Example functions                                                                                                                                            |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `std.net.http.server` | `http.listen`, `http.listen_with`, listener `.accept()`/`.port()`, `.stop_accepting()`, `.cancel_connections()`, request accessors and consuming `.respond*()` methods |
+| `std.net.http.server` | `http.listen`, `http.listen_with`, server `.incoming()`/`.accept()`/`.port()`, `.stop_accepting()`, `.cancel_connections()`, request accessors and consuming `.respond*()` methods |
 | `std.fs`           | `fs.read`, `fs.write`, `fs.append`, `fs.exists`, `fs.delete`, `fs.size`                                                                                     |
-| `std.io`           | `io.read_line`, `io.write`, `io.write_err`, `io.read_all`                                                                                                   |
+| `std.io`           | `io.read_line`, `io.lines`, `io.write`, `io.write_err`, `io.read_all`                                                                                       |
 | `std.os`           | `os.args_count`, `os.args`, `os.env`, `os.set_env`, `os.has_env`, `os.cwd`, `os.home_dir`, `os.hostname`, `os.pid`                                          |
 | `std.net`          | `net.listen`, `net.connect`, `net.connect_timeout`, `net.parse_endpoint`; `Connection.recv/send/finish/split/close` (§6.4.7)                               |
 | `std.text.regex`   | `regex.new`, `regex.is_match`, `regex.find`, `regex.replace`                                                                                                |
@@ -6068,7 +6068,7 @@ Every acquisition and every operation that can fail reports it as a `Result`
 
 | Type             | Created by                                 | Methods                                                                                                                              |
 | ---------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `http.Server`    | `http.listen(addr)` or `http.listen_with(addr, limits)` → `Result<Server, NetError>` | `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
+| `http.Server`    | `http.listen(addr)` or `http.listen_with(addr, limits)` → `Result<Server, NetError>` | `.incoming()` → `Stream<http.Request>` (consumes the server; ends on a shutdown request), `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
 | `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body(encoding)` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`, `.headers()` → `Result<Vec<(string, string)>, NetError>`; `.respond*()` consumes the request; `.close()` abandons it |
 | `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()` → `Result<Vec<(string, string)>, HttpError>`, `.close()` |
 | `net.Listener`   | `net.listen(addr) -> Result<Listener, NetError>` | `.accept()` → `Result<net.Connection, NetError>`, `.close()` |
@@ -9149,6 +9149,7 @@ The other reports have these forms:
 ```text
 hew: stopping; finishing 2 actors (no deadline). Signal again to end now.
 hew: stopping; finishing 2 actors (within 25s). Signal again to end now.
+hew: stopping; finishing main (no deadline). Signal again to end now.
 hew: program cannot finish: 2 actors wait on work that cannot arrive
 hew: program cannot finish: 1 actor waits on work that cannot arrive
 hew: program cannot finish: main waits on work that cannot arrive
@@ -9163,7 +9164,7 @@ one in force, the operator's or the program's, whichever is earlier. The
 `stopping`, stall and cut headings are followed by the lines of what they
 count, in the form above. A `main` that has not returned is listed first, as
 `hew:   main: suspended` when it waits for something and `hew:   main: running`
-otherwise, and is not counted; a stall in which only `main` waits names it in
+otherwise, and is not counted; a stop or stall in which only `main` is left names it in
 its heading. The unresponsive line names the handler only
 when one was running.
 

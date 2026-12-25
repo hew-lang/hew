@@ -1830,6 +1830,8 @@ asan: ## Test: the nightly Rust runtime ASan command
 # TSAN_TEST_FILTER for libtest name filters. The suppressions stay in force
 # when a caller overrides TSAN_OPTIONS; cargo runs the test binary from
 # hew-runtime/, so the relative path resolves there (see the ASan note above).
+# Loom models compile out of TSan builds (`hew_tsan`): Loom runs its threads
+# as stack-switching coroutines that TSan cannot follow.
 TSAN_TEST_ARGS ?= --lib
 TSAN_TEST_FILTER ?=
 tsan: ## Test: the nightly Rust runtime TSan command

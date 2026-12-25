@@ -19,7 +19,8 @@ use std::os::unix::io::AsRawFd;
 
 use hew_cabi::sink::hew_stream_last_errno;
 use hew_runtime::stream::{
-    hew_stream_next_sized, hew_stream_pair_free, hew_stream_pair_stream, hew_tcp_stream_from_conn,
+    hew_stream_close, hew_stream_next_sized, hew_stream_pair_free, hew_stream_pair_stream,
+    hew_tcp_stream_from_conn,
 };
 use hew_runtime::transport::{hew_tcp_connect, hew_tcp_set_read_timeout};
 
@@ -90,7 +91,9 @@ fn loopback_byte_for_byte() {
     let received = unsafe { drain_bytes(stream_ptr) };
     assert_eq!(received, payload, "received bytes must match sent payload");
 
-    // Free the pair (sink half was not extracted — Drop frees it).
+    // The extracted stream is ours to close; the pair frees only the sink.
+    // SAFETY: stream_ptr is valid and not used again.
+    unsafe { hew_stream_close(stream_ptr) };
     // SAFETY: pair is valid; stream slot is already null'd by extract above.
     unsafe { hew_stream_pair_free(pair) };
 }
@@ -117,6 +120,9 @@ fn eof_when_peer_closes() {
     let received = unsafe { drain_bytes(stream_ptr) };
     assert!(received.is_empty(), "EOF should yield no bytes");
 
+    // The extracted stream is ours to close; the pair frees only the sink.
+    // SAFETY: stream_ptr is valid and not used again.
+    unsafe { hew_stream_close(stream_ptr) };
     // SAFETY: pair is valid.
     unsafe { hew_stream_pair_free(pair) };
 }
@@ -196,6 +202,9 @@ fn read_error_sets_last_errno() {
         "read error (RST) must set a non-zero errno via hew_stream_last_errno"
     );
 
+    // The extracted stream is ours to close; the pair frees only the sink.
+    // SAFETY: stream_ptr is valid and not used again.
+    unsafe { hew_stream_close(stream_ptr) };
     // SAFETY: pair is valid.
     unsafe { hew_stream_pair_free(pair) };
 }
@@ -259,6 +268,9 @@ fn read_timeout_sets_nonzero_errno() {
          indistinguishable from clean EOF)"
     );
 
+    // The extracted stream is ours to close; the pair frees only the sink.
+    // SAFETY: stream_ptr is valid and not used again.
+    unsafe { hew_stream_close(stream_ptr) };
     // SAFETY: pair still holds the sink half.
     unsafe { hew_stream_pair_free(pair) };
 }

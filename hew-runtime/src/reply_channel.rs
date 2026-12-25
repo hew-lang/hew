@@ -49,8 +49,8 @@ mod sync {
 pub mod native;
 #[path = "reply_channel_slot.rs"]
 mod slot;
-// Miri cannot run Loom's stack switching.
-#[cfg(all(test, not(miri), not(target_arch = "wasm32")))]
+// Neither Miri nor TSan can follow Loom's stack switching.
+#[cfg(all(test, not(miri), not(hew_tsan), not(target_arch = "wasm32")))]
 #[path = "reply_channel_slot_loom.rs"]
 mod slot_loom_models;
 use slot::ReplySlot;

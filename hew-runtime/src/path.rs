@@ -291,7 +291,7 @@ fn glob_expand_portable(pattern: &CStr) -> GlobExpansion {
     // and case are exactly the caller's. The `glob` crate instead reconstructs
     // matches component-by-component from a directory walk, which normalizes
     // separators to the OS-native `\` and can't reproduce a caller's own
-    // mixed-separator literal (e.g. `path.combine`'s `/`-joined temp path).
+    // mixed-separator literal (e.g. `path.join`'s `/`-joined temp path).
     // Match the POSIX contract exactly for the literal case instead of
     // reporting a spuriously different string back.
     if !pattern_text.contains(['*', '?', '[']) {

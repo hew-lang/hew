@@ -221,34 +221,40 @@ mod tests {
     use super::*;
     use hew_cabi::reload::HewReloadRedirect;
 
-    fn body(address: usize) -> *const c_void {
+    const fn body(address: usize) -> *const c_void {
         std::ptr::without_provenance(address)
     }
 
-    /// An image with one slot that holds `current`, taking over `redirects`.
-    fn image(
-        generation: u32,
-        current: usize,
-        redirects: Vec<HewReloadRedirect>,
-    ) -> (&'static HewReloadImage, &'static AtomicPtr<c_void>) {
-        let slot: &'static _ = Box::leak(Box::new(AtomicPtr::new(body(current).cast_mut())));
-        let slots: &'static [*const AtomicPtr<c_void>] =
-            Box::leak(Box::new([std::ptr::from_ref(slot)]));
-        let entries: &'static [*const c_void] = Box::leak(Box::new([body(current)]));
-        let redirects = redirects.leak();
-        let image = Box::leak(Box::new(HewReloadImage {
-            generation,
-            slot_count: 1,
-            redirect_count: u32::try_from(redirects.len()).unwrap(),
-            slots: slots.as_ptr(),
-            entries: entries.as_ptr(),
-            redirects: redirects.as_ptr(),
-            initialize: None,
-        }));
-        (image, slot)
+    /// The tables of a test image, constant statics like those of a real one.
+    struct Table<T>(T);
+
+    // SAFETY: the pointers name other statics or are never dereferenced, and
+    // the slots they reach are atomics.
+    unsafe impl<T> Sync for Table<T> {}
+
+    /// An image with one slot that holds `current`, taking over `redirects`,
+    /// and that slot.
+    macro_rules! image {
+        ($generation:expr, $current:expr, [$($redirect:expr),*]) => {{
+            static SLOT: AtomicPtr<c_void> = AtomicPtr::new(body($current).cast_mut());
+            static SLOTS: Table<[*const AtomicPtr<c_void>; 1]> = Table([&raw const SLOT]);
+            static ENTRIES: Table<[*const c_void; 1]> = Table([body($current)]);
+            static REDIRECTS: Table<&[HewReloadRedirect]> = Table(&[$($redirect),*]);
+            #[allow(clippy::cast_possible_truncation, reason = "a handful of redirects")]
+            static IMAGE: Table<HewReloadImage> = Table(HewReloadImage {
+                generation: $generation,
+                slot_count: 1,
+                redirect_count: REDIRECTS.0.len() as u32,
+                slots: SLOTS.0.as_ptr(),
+                entries: ENTRIES.0.as_ptr(),
+                redirects: REDIRECTS.0.as_ptr(),
+                initialize: None,
+            });
+            (&IMAGE.0, &SLOT)
+        }};
     }
 
-    fn redirect(generation: u32, slot: u32, address: usize) -> HewReloadRedirect {
+    const fn redirect(generation: u32, slot: u32, address: usize) -> HewReloadRedirect {
         HewReloadRedirect {
             generation,
             slot,
@@ -262,9 +268,9 @@ mod tests {
 
     #[test]
     fn a_patch_takes_over_the_slots_of_every_earlier_image() {
-        let (program, first) = image(0, 0x10, Vec::new());
-        let (one, second) = image(1, 0x20, vec![redirect(0, 0, 0x20)]);
-        let (two, _) = image(2, 0x30, vec![redirect(0, 0, 0x30), redirect(1, 0, 0x30)]);
+        let (program, first) = image!(0, 0x10, []);
+        let (one, second) = image!(1, 0x20, [redirect(0, 0, 0x20)]);
+        let (two, _) = image!(2, 0x30, [redirect(0, 0, 0x30), redirect(1, 0, 0x30)]);
         let mut images = Images(vec![program]);
         images.adopt(one).unwrap();
         assert_eq!((holds(first), holds(second)), (0x20, 0x20));
@@ -274,11 +280,11 @@ mod tests {
 
     #[test]
     fn a_refused_patch_changes_no_slot() {
-        let (program, slot) = image(0, 0x10, Vec::new());
+        let (program, slot) = image!(0, 0x10, []);
         let mut images = Images(vec![program]);
-        let (unknown_slot, _) = image(1, 0x20, vec![redirect(0, 0, 0x20), redirect(0, 1, 0x20)]);
-        let (unknown_image, _) = image(1, 0x20, vec![redirect(0, 0, 0x20), redirect(1, 0, 0x20)]);
-        let (skipped, _) = image(2, 0x20, vec![redirect(0, 0, 0x20)]);
+        let (unknown_slot, _) = image!(1, 0x20, [redirect(0, 0, 0x20), redirect(0, 1, 0x20)]);
+        let (unknown_image, _) = image!(1, 0x20, [redirect(0, 0, 0x20), redirect(1, 0, 0x20)]);
+        let (skipped, _) = image!(2, 0x20, [redirect(0, 0, 0x20)]);
         for refused in [unknown_slot, unknown_image, skipped] {
             images.adopt(refused).unwrap_err();
             assert_eq!(holds(slot), 0x10);
@@ -288,7 +294,7 @@ mod tests {
 
     #[test]
     fn a_file_that_is_no_patch_is_refused() {
-        let (program, _) = image(0, 0x10, Vec::new());
+        let (program, _) = image!(0, 0x10, []);
         let error = Images(vec![program])
             .load("/nonexistent/change")
             .unwrap_err();

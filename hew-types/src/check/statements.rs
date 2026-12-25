@@ -355,8 +355,13 @@ impl Checker {
         } else {
             (
                 format!("{code}: discarded `Result` with error type `{error}`"),
-                "handle it with `?`, `match` or `handle`, or discard it deliberately with \
-                 `let _ = <expr>;`",
+                if self.deferred_body.is_some() {
+                    "handle it inside the action with `match` or `handle`, or discard it \
+                     deliberately with `defer { let _ = <expr>; }`"
+                } else {
+                    "handle it with `?`, `match` or `handle`, or discard it deliberately with \
+                     `let _ = <expr>;`"
+                },
             )
         };
         self.report_error_with_suggestions(
@@ -2643,6 +2648,7 @@ impl Checker {
                 self.env.enter_initialization_boundary();
                 self.env.enter_defer_body();
                 self.synthesize(&expr.0, &expr.1);
+                self.refuse_results_dropped_by_expr(expr);
                 let action = Arc::new(self.env.exit_defer_body(*failure_only));
                 self.env.exit_initialization_boundary();
                 self.deferred_body = previous;

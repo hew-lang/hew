@@ -1171,7 +1171,8 @@ enter an interceptor.
   Result, including actor delivery and standard-library calls. A Result that
   ends a block is the block's value. It is discarded when nothing uses that
   value: at the end of a loop body, or of a branch of an `if` or `match`
-  statement, as in `if ready { save() }`.
+  statement, as in `if ready { save() }`, or as the action of a `defer`, as
+  in `defer save();`.
 - Unrecoverable failure is modelled as **trap** (panic). A trap:
   - terminates the current actor
   - is observed by its supervisor

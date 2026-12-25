@@ -1493,6 +1493,12 @@ fn a_result_that_ends_a_discarded_branch_is_dropped() {
         ("if true { for n in 0..2 { save(n) } }", 1),
         ("while o.is_none() { save(1) }", 1),
         ("loop { if true { break; } save(1) }", 1),
+        ("defer save(1);", 1),
+        ("defer { save(1) }", 1),
+        ("defer { save(1); }", 1),
+        ("defer err { save(1) }", 1),
+        ("defer { let _ = save(1); }", 0),
+        ("defer println(1);", 0),
         ("scope { fork save(1); }", 1),
         ("scope { fork { save(1) }; }", 1),
         ("scope { for n in 0..2 { fork save(n); } }", 1),
@@ -1510,4 +1516,21 @@ fn a_result_that_ends_a_discarded_branch_is_dropped() {
     ] {
         assert_eq!(dropped(body), count, "{body}");
     }
+}
+
+#[test]
+fn a_deferred_dropped_result_suggests_what_a_deferred_action_accepts() {
+    let errors = check_source(
+        "fn save(n: i64) -> i64 fails string { n }\n\
+         fn main() { defer save(1); }",
+    )
+    .errors;
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(
+        errors[0].suggestions,
+        [
+            "handle it inside the action with `match` or `handle`, or discard it \
+          deliberately with `defer { let _ = <expr>; }`"
+        ]
+    );
 }

@@ -93,6 +93,9 @@ Old spellings and layouts quoted below are history, not current guidance.
 - `fork save();` is `E_RESULT_DROPPED` when `save` can fail. Keep the task and
   `await` it, or write `let _ = fork save();`. A forked call of an actor's
   handler that declares no failure is still accepted.
+- `defer save();` is `E_RESULT_DROPPED` when `save` can fail, as
+  `defer { save(); }` was. Handle the failure inside the action, or write
+  `defer { let _ = save(); }`.
 - `path.combine(a, b)` is now `path.join(a, b)`. Rename the calls; the result
   is the same.
 - `string.lines()` no longer adds an empty last line for text that ends in a

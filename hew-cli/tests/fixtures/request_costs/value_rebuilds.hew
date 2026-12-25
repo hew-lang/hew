@@ -73,8 +73,10 @@ fn chained() -> i64 {
 }
 
 fn nested() -> i64 {
-    let empty = Log { lines: [], last: 0 };
-    var pair = Pair { left: empty, right: empty };
+    var pair = Pair {
+        left: Log { lines: [], last: 0 },
+        right: Log { lines: [], last: 0 },
+    };
     for i in 0..STEPS {
         pair = added_left(pair, i);
     }

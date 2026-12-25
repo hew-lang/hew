@@ -6,7 +6,7 @@ use hew_parser::module::ModulePath;
 use hew_types::error::find_similar;
 use hew_types::module_registry::ModuleAnchor;
 
-use crate::diagnostics::display_path;
+use crate::diagnostics::portable_path;
 use crate::module_loader::{
     declared_dependency, import_segments, misnamed_hew_std_cause, module_forms, package_relative,
     repeats_last_segment, source_files_in, CandidateRoot, ImportResolutionContext,
@@ -96,7 +96,7 @@ pub(crate) fn missing_module(
         for (candidate, _) in candidates.filter(|(candidate, root)| {
             *root != CandidateRoot::Dependency || !candidate.starts_with(&installed)
         }) {
-            let shown = display_path(candidate.strip_prefix(importer_dir).unwrap_or(&candidate));
+            let shown = portable_path(candidate.strip_prefix(importer_dir).unwrap_or(&candidate));
             if !tried.contains(&shown) {
                 tried.push(shown);
             }
@@ -159,7 +159,7 @@ fn missing_std_module(module: &str, segments: &[&str], std_roots: &[PathBuf]) ->
         // The toolchain's whole standard library is missing, not this module.
         let probed = hew_types::module_registry::compiler_stdlib_root_candidates()
             .iter()
-            .map(|root| display_path(&root.join("std")))
+            .map(|root| portable_path(&root.join("std")))
             .collect::<Vec<_>>()
             .join(", ");
         return MissingModule::new(
@@ -235,8 +235,8 @@ fn missing_in_package(
     MissingModule::new(
         format!(
             "module `{module}` not found: package `{package}` has no `{}` or `{}`",
-            display_path(&flat_form),
-            display_path(&directory_form),
+            portable_path(&flat_form),
+            portable_path(&directory_form),
         ),
         folder_help(
             module,
@@ -451,7 +451,7 @@ fn misplaced_module_help(
         return vec![
             format!(
                 "{} forms a directory module, and directory modules belong to a package",
-                display_path(&directory_form)
+                portable_path(&directory_form)
             ),
             format!(
                 "run `hew init` in this directory, or import `{source_module}.{}` for the entry \
@@ -501,7 +501,7 @@ fn misplaced_module_help(
     vec![
         format!(
             "`{}` is in a parent directory of the importing file",
-            display_path(&found)
+            portable_path(&found)
         ),
         reach,
     ]

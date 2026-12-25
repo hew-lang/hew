@@ -169,7 +169,9 @@ fn named_absolutely(path: &std::path::Path) -> bool {
             && argument
                 .extension()
                 .is_some_and(|extension| extension == "hew")
-            && argument.parent().is_some_and(|dir| path.starts_with(dir))
+            && argument
+                .parent()
+                .is_some_and(|dir| crate::path_below(path, dir).is_some())
     })
 }
 

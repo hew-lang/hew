@@ -1232,6 +1232,67 @@ fn refuse_dynamic_runtime(target: &TargetSpec) -> Result<(), String> {
     ))
 }
 
+/// Link a patch for a program that `hew live` runs: a shared module whose own
+/// definitions bind to itself and whose runtime is the one the program loaded.
+/// Code from native packages stays in the program, which exports it.
+#[cfg(unix)]
+pub(crate) fn link_reload_patch(
+    object: &Path,
+    output: &Path,
+    target: &TargetSpec,
+    has_native_code: bool,
+) -> Result<(), Failure> {
+    let compiler = select_native_compiler(target).map_err(missing_tool)?;
+    let runtime = find_shared_hew_lib(target).map_err(missing_tool)?;
+    let mut cmd = std::process::Command::new(&compiler.program);
+    if compiler.accepts_target_flag {
+        cmd.arg("-target").arg(target.linker_triple());
+    }
+    if target.os() == TargetOs::Darwin {
+        cmd.arg("-dynamiclib");
+        if has_native_code {
+            cmd.arg("-Wl,-undefined,dynamic_lookup");
+        }
+        if let Some(sdk) = find_darwin_sdk() {
+            cmd.arg("-isysroot").arg(sdk);
+        }
+    } else {
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        if has_tool("ld.lld") {
+            cmd.arg("-fuse-ld=lld");
+        }
+        cmd.args(["-shared", "-Wl,-Bsymbolic", "-Wl,--build-id=none"]);
+        if !has_native_code {
+            cmd.arg("-Wl,-z,defs");
+        }
+    }
+    cmd.arg(object)
+        .arg(&runtime)
+        .args(target.native_link_plan().platform_libs)
+        .arg("-o")
+        .arg(output);
+    let output = cmd
+        .output()
+        .map_err(|error| missing_tool(format!("cannot invoke linker: {error}")))?;
+    if !output.status.success() {
+        for line in linker_stderr_diagnostics(&String::from_utf8_lossy(&output.stderr), false) {
+            emit_plain_diagnostic_line(&line);
+        }
+        return Err(Failure::new(Kind::Link, "linking the change failed"));
+    }
+    Ok(())
+}
+
+/// The flag that lets patches of a program use its native packages' code.
+#[cfg(unix)]
+pub(crate) fn export_program_symbols(target: &TargetSpec) -> &'static str {
+    if target.os() == TargetOs::Darwin {
+        "-Wl,-export_dynamic"
+    } else {
+        "-Wl,--export-dynamic"
+    }
+}
+
 /// Locate this release's shared runtime beside the compiler, the same way
 /// [`find_hew_lib`] locates `libhew.a`.
 pub(crate) fn find_shared_hew_lib(target: &TargetSpec) -> Result<String, String> {

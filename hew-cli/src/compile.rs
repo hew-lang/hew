@@ -28,6 +28,8 @@ use crate::target::TargetSpec;
 pub struct CompileOptions {
     /// Explicit source overlays consumed by the ordinary frontend resolver.
     pub documents: hew_compile::SourceSet,
+    /// Receive handlers whose position a running program already depends on.
+    pub handler_order: std::collections::BTreeMap<String, Vec<String>>,
     pub opt_level: Option<hew_codegen_rs::OptLevel>,
     /// Write the shared source coverage map and instrument block entries.
     pub coverage_map: Option<PathBuf>,
@@ -119,6 +121,7 @@ pub(crate) fn frontend_options(target: &TargetSpec, options: &CompileOptions) ->
         ignore_lockfile: false,
         check_recovered_parse: false,
         documents: options.documents.clone(),
+        handler_order: options.handler_order.clone(),
     }
 }
 
@@ -146,6 +149,7 @@ pub(crate) fn frontend_options_for_check(options: &CompileOptions) -> FrontendOp
         ignore_lockfile: false,
         check_recovered_parse: false,
         documents: options.documents.clone(),
+        handler_order: options.handler_order.clone(),
     }
 }
 

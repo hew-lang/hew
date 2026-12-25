@@ -50,6 +50,13 @@ pub enum Command {
     /// the runner alone can leave the compiled program running and its
     /// temporary directory on disk.
     Run(RunArgs),
+    /// Run a program and replace its code each time you save.
+    ///
+    /// Actors keep their state and connections stay open: each message a
+    /// running actor takes next is handled by the new code. A change that does
+    /// not compile leaves the program as it was. A change to an actor's fields
+    /// or messages needs a restart, which `hew live` offers.
+    Live(crate::reload::LiveArgs),
     /// Debug a program, attach to a process or symbolize addresses.
     Debug(DebugArgs),
     /// Parse and typecheck only.
@@ -322,7 +329,7 @@ fn resolve_lint_levels(
 #[derive(Debug, Clone)]
 pub struct SourceOverlay {
     path: PathBuf,
-    input: PathBuf,
+    pub(crate) input: PathBuf,
 }
 
 fn parse_source_overlay(value: &str) -> Result<SourceOverlay, String> {
@@ -338,19 +345,15 @@ fn parse_source_overlay(value: &str) -> Result<SourceOverlay, String> {
 
 impl SourceOverlay {
     /// The compiler-visible path and the source it holds.
-    fn load(&self) -> (PathBuf, String) {
-        let path = std::path::absolute(&self.path)
-            .unwrap_or_else(|error| failure::exit(Kind::File, error));
-        let source = std::fs::read_to_string(&self.input).unwrap_or_else(|error| {
-            failure::exit(
-                Kind::Usage,
-                format!(
-                    "cannot read source overlay {}: {error}",
-                    self.input.display()
-                ),
+    fn load(&self) -> Result<(PathBuf, String), String> {
+        let path = std::path::absolute(&self.path).map_err(|error| error.to_string())?;
+        let source = std::fs::read_to_string(&self.input).map_err(|error| {
+            format!(
+                "cannot read source overlay {}: {error}",
+                self.input.display()
             )
-        });
-        (path, source)
+        })?;
+        Ok((path, source))
     }
 }
 
@@ -479,15 +482,30 @@ impl CommonBuildArgs {
     /// ```ignore
     /// crate::compile::CompileOptions { target: self.target.clone(), ..self.common.base_compile_options() }
     /// ```
-    pub fn base_compile_options(&self) -> crate::compile::CompileOptions {
-        crate::diagnostic::set_error_limit(self.error_limit);
+    /// The sources that `--source-overlay` puts in place of files.
+    pub(crate) fn overlaid_documents(&self) -> Result<hew_compile::SourceSet, String> {
         let mut documents = hew_compile::SourceSet::new();
         for overlay in &self.source_overlay {
-            let (path, source) = overlay.load();
+            let (path, source) = overlay.load()?;
             documents.insert(path, source);
         }
+        Ok(documents)
+    }
+
+    pub fn base_compile_options(&self) -> crate::compile::CompileOptions {
         crate::compile::CompileOptions {
-            documents,
+            documents: self
+                .overlaid_documents()
+                .unwrap_or_else(|error| failure::exit(Kind::Usage, error)),
+            ..self.options_before_overlays()
+        }
+    }
+
+    /// [`Self::base_compile_options`] for a command that reads the overlaid
+    /// sources before each compile.
+    pub(crate) fn options_before_overlays(&self) -> crate::compile::CompileOptions {
+        crate::diagnostic::set_error_limit(self.error_limit);
+        crate::compile::CompileOptions {
             no_typecheck: self.no_typecheck,
             werror: self.werror,
             pkg_path: self.pkg_path.clone(),

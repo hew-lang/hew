@@ -240,7 +240,7 @@ fn is_manifest(path: &Path) -> bool {
 /// The changed Hew source or manifest an event reports, ignoring build output
 /// and VCS metadata below `roots`. `include_markdown` also accepts `.md`
 /// files, which `hew test --doc` reads.
-fn relevant_change(
+pub(crate) fn relevant_change(
     event: &notify::Event,
     roots: &[PathBuf],
     include_markdown: bool,

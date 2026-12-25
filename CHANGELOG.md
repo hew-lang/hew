@@ -4,6 +4,10 @@
 
 ### Added
 
+- `hew live app.hew` runs a program and replaces its code each time you save.
+  Running actors keep their state, open connections stay open, and an edit
+  that does not compile leaves the program as it was. An edit to an actor's
+  fields or messages offers a restart. Linux with glibc, FreeBSD and macOS.
 - The `hew eval` prompt keeps values, including running actors, from one line
   to the next. A crash, a timeout or Ctrl-C ends a line and not the prompt,
   which says when a value is gone and why. Lines can import what the

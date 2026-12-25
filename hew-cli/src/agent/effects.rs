@@ -111,6 +111,7 @@ const COMMANDS: &[(&str, Effects)] = &[
         compiles("generated sources, unless --check", true),
     ),
     ("init", writes("hew.toml, starter sources and .gitignore")),
+    ("live", person(compiles("a temporary build", true))),
     ("lsp", person(READS)),
     ("machine diagram", writes(GENERATED)),
     ("machine list", writes(GENERATED)),

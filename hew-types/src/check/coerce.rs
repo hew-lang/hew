@@ -596,6 +596,28 @@ impl Checker {
                 Vec::new(),
                 help.into_iter().collect(),
             );
+            let repeatable = self
+                .subst
+                .resolve(expected)
+                .callable_signature()
+                .is_some_and(|(required, _, _)| required.call != crate::CallableCallMode::Once);
+            if repeatable {
+                if let Some(mut error) = self.errors.pop() {
+                    if let Some(capture) = self.call_once_capture(actual) {
+                        error = self.explain_call_once(error, capture);
+                    }
+                    self.errors.push(error);
+                }
+            }
+            // A closure called too often still settles the result its caller
+            // infers, so the mismatch is the only error.
+            if let (Some((_, _, expected)), Some((found, _, actual))) =
+                (expected.callable_signature(), actual.callable_signature())
+            {
+                if found.call == crate::CallableCallMode::Once {
+                    let _ = crate::unify::unify(&mut self.subst, expected, actual);
+                }
+            }
         }
     }
 
@@ -1080,6 +1102,26 @@ impl Checker {
                     &trait_args,
                 ) {
                     fillers.push((slot.method, selection.declaration));
+                    // The object's table holds this body, so it is
+                    // instantiated here whether or not a call reaches it.
+                    let substitution = self
+                        .impl_method_binders
+                        .get(&selection.declaration)
+                        .map(|binders| {
+                            binders
+                                .impl_params
+                                .iter()
+                                .copied()
+                                .zip(selection.impl_arguments.iter().map(ResolvedTy::to_ty))
+                                .collect::<HashMap<_, _>>()
+                        })
+                        .unwrap_or_default();
+                    self.record_generic_instantiation_site(
+                        self.current_callable_declaration(),
+                        selection.declaration,
+                        substitution,
+                        span,
+                    );
                 }
             }
         }

@@ -782,6 +782,18 @@ impl Checker {
     /// selecting a runtime clone or a source-level iterator constructor.
     pub(super) fn reject_vec_snapshot(&mut self, method: &str, elem_ty: &Ty, span: &Span) -> bool {
         if self.parameter_clone_kind(elem_ty) != Some(crate::type_facts::CloneKind::None) {
+            // A direct loop borrows the elements where they lie.
+            if method != "iter"
+                || self.direct_for_iterable.as_ref()
+                    != Some(&SpanKey::in_module(span, self.current_module_idx))
+            {
+                self.require_element_copy(
+                    &format!("Vec.{method}"),
+                    "vector's elements",
+                    elem_ty,
+                    span,
+                );
+            }
             return false;
         }
         let resolved = self.subst.resolve(elem_ty);
@@ -965,6 +977,14 @@ impl Checker {
                     )
                 {
                     return false;
+                }
+                if matches!(method, "keys" | "entries" | "clone") {
+                    self.require_element_copy(
+                        &format!("HashMap.{method}"),
+                        "map's keys",
+                        &cx.key,
+                        span,
+                    );
                 }
                 if matches!(
                     method,
@@ -1446,7 +1466,7 @@ impl Checker {
         {
             self.check_arity(args, 0, "`Vec.clone`", span);
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::NotCloneable,
                 span,
                 format!(
                     "`Vec<{}>.clone()` is not supported: a pipe half is cloned one handle at a \

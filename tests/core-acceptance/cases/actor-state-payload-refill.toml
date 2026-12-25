@@ -1,0 +1,11 @@
+[[case]]
+id = "actor-state-payload-refill"
+intent = "An actor gives away a payload it keeps and stores a replacement, or reads it in place"
+source = "cases/actor-state-payload-refill.hew"
+suites = ["acceptance", "safety"]
+kind = "run"
+timeout_seconds = 60
+
+[case.expected]
+exit = 0
+stdout = "lambda refill\nunlock 5\n5\nunlock 6\n6\n-1\nlambda let-else\nunlock 20\n21\n-1\nlambda whole\nunlock 30\n30\nunlock 31\n31\nunlock 32\nlambda pair\nunlock 40\n41\nunlock 41\n43\nunlock 42\nnamed\nunlock 50\n50\nunlock 51\n51\nunlock 52\nunlock 0\nunlock 1\n53\n60\n60\n77\n77\nunlock 70\nunlock 60\nunlock 2\n"

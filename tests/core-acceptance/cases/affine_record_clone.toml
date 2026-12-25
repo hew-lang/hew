@@ -7,21 +7,21 @@ timeout_seconds = 30
 kind = "reject"
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 26
 column = 20
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 28
 column = 20
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 31
 column = 20
 
 [[case.expected.diagnostics]]
-code = "InvalidOperation"
+code = "E_NOT_CLONEABLE"
 line = 34
 column = 20

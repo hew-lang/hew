@@ -4390,8 +4390,10 @@ generators, tasks and once-callables that have no copy. `dyn (Trait + Clone)`
 is the shared form: copies of it share one reference-counted value, reads
 borrow that value without copying it, and a write through one copy first
 gives that copy its own value through the implementor's `Clone`, exactly as
-other copy-on-write values behave. Only an implementor that is `Clone` can
-become a `dyn (Trait + Clone)`.
+other copy-on-write values behave. An explicit `.clone()` is not a sharing
+copy: it runs the implementor's `Clone` at the call and gives the result a
+value of its own. Only an implementor that is `Clone` can become a
+`dyn (Trait + Clone)`.
 
 ```hew,ignore
 fn render_all(shapes: Vec<dyn (Shape + Clone)>) {

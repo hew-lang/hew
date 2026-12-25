@@ -1079,7 +1079,9 @@ impl<'a, 'ctx> ValueEmitter<'a, 'ctx> {
                     .basic()
                     .ok_or_else(|| CodegenError::FailClosed("encoding clone returned void".into()))
             }
-            CloneAction::TraitObjectRetain => {
+            // A detaching copy starts as a shared carrier; its materialization
+            // then gives it a box of its own.
+            CloneAction::TraitObjectRetain | CloneAction::TraitObjectDetach => {
                 self.shared_dyn_op(value, "hew_dyn_shared_retain")?;
                 Ok(value)
             }

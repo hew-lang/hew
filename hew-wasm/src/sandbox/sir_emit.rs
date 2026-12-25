@@ -1456,6 +1456,10 @@ impl<'m> Walker<'m> {
                 dst: output()?,
                 source: operand(source),
             },
+            SemOpKind::DynClone { source } => wire::OpKind::DynClone {
+                dst: output()?,
+                source: operand(source),
+            },
             SemOpKind::Move { source } | SemOpKind::GeneratorCoerce { source } => {
                 wire::OpKind::Move {
                     dst: output()?,

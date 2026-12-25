@@ -136,6 +136,10 @@
 
 ### Fixed
 
+- An explicit `.clone()` of a `dyn (Trait + Clone)` runs the implementor's
+  `Clone` at the call. It used to share the box, so the `Clone` ran only if
+  the copy was later written or consumed, and a copy that was only read
+  never ran it.
 - A parameter or receiver whose type has its own `Clone` is copied where the
   body copies it, and only then. Through `dyn`, a direct call or a generic
   bound, the compiler could copy it before the call instead, so a default

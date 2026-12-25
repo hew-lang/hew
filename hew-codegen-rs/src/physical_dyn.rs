@@ -682,7 +682,47 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
         &self,
         receiver: ArgumentTransfer,
     ) -> CodegenResult<IntValue<'ctx>> {
-        let slot = self.borrowed_slot(argument_source(&receiver))?;
+        self.detach_dyn_slot(self.borrowed_slot(argument_source(&receiver))?)
+    }
+
+    /// Give the carrier in `dest` a box of its own: the source's `.clone()`
+    /// runs the payload's Clone here instead of sharing until a write. A
+    /// refused copy releases the shared carrier and leaves through `failure`.
+    pub(super) fn detach_dyn_copy(
+        &self,
+        dest: StorageId,
+        failure: &PhysicalEdge,
+    ) -> CodegenResult<()> {
+        let status = self.detach_dyn_slot(self.slots[dest.0 as usize])?;
+        let ready = self.ctx.append_basic_block(self.value, "dyn.clone.ready");
+        let refused = self.ctx.append_basic_block(self.value, "dyn.clone.refused");
+        let ok = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                status,
+                self.ctx.i32_type().const_zero(),
+                "dyn.clone.ok",
+            )
+            .llvm_ctx("check erased payload copy")?;
+        self.builder
+            .build_conditional_branch(ok, ready, refused)
+            .llvm_ctx("route erased payload copy")?;
+        self.builder.position_at_end(refused);
+        let ty = &self.storage(dest)?.ty;
+        let destroy = self.module.managed_types[ty]
+            .recipe
+            .destroy
+            .ok_or_else(|| {
+                CodegenError::FailClosed("a shared trait object has no destroy action".into())
+            })?;
+        self.destroy_owned_operand(dest, destroy)?;
+        self.emit_edge(failure)?;
+        self.builder.position_at_end(ready);
+        Ok(())
+    }
+
+    fn detach_dyn_slot(&self, slot: PointerValue<'ctx>) -> CodegenResult<IntValue<'ctx>> {
         let pointer = self.ctx.ptr_type(AddressSpace::default());
         let detach = get_or_declare_external(
             self.llvm,

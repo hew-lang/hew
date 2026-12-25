@@ -312,6 +312,11 @@ impl FunctionLowerer<'_> {
                     action: self.clone_action(ty)?,
                 })
             }
+            SemOpKind::DynClone { source } => one(PhysicalOp::Clone {
+                dest: self.one_result(operation)?,
+                source: self.value(source.value)?,
+                action: CloneAction::TraitObjectDetach,
+            }),
             SemOpKind::DestroyValue { value } | SemOpKind::Abandon { value } => {
                 Self::no_results(operation)?;
                 let source = self.value(value.value)?;

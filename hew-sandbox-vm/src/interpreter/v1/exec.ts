@@ -2212,6 +2212,13 @@ class ExecutorV1 {
       case "fork":
         this.define(act, op.dst, cloneValue(this.read(act, op.source)));
         return;
+      case "dyn.clone": {
+        const source = this.read(act, op.source);
+        if (source.kind !== "dyn" || source.closed)
+          throw new Error("missing trait object to clone");
+        this.define(act, op.dst, this.cloneDynamic(act, source));
+        return;
+      }
       case "move":
         this.define(act, op.dst, this.read(act, op.source));
         this.invalidate(act, op.source);
@@ -3678,6 +3685,13 @@ class ExecutorV1 {
       case "copy_value":
         value = copy(read(op.source));
         break;
+      case "dyn.clone": {
+        const source = read(op.source);
+        if (source.kind !== "dyn")
+          throw new Error("missing trait object to clone");
+        value = this.managed.detachedDynamic(source).value;
+        break;
+      }
       case "load.copy":
         value = copy(readRef(this.placeRef(act, op.place)));
         break;
@@ -4498,6 +4512,41 @@ class ExecutorV1 {
     return entry;
   }
 
+  /** Reserve the new slot while an authored clone constructs its own child
+   * graph. That graph may differ in size from the source. */
+  private withPayloadReservation<T>(
+    act: Activation,
+    owner: VmDyn,
+    build: () => T,
+  ): T {
+    const payload = owner.storage.managedPayload;
+    const reservation =
+      act.context.actor?.budget && payload != null
+        ? this.retainCleanup(act, [{ value: UNIT, type: payload, slots: true }])
+        : undefined;
+    let built: T;
+    try {
+      built = build();
+    } finally {
+      reservation?.release();
+    }
+    act.context.actor?.budget?.changed();
+    return built;
+  }
+
+  /** The source's `.clone()` of a trait object: a box of its own holding
+   * the payload's Clone. A failed clone leaves the source untouched. */
+  private cloneDynamic(act: Activation, source: VmDyn): VmDyn {
+    const value = this.withPayloadReservation(act, source, () =>
+      cloneValue(source.storage.value),
+    );
+    return {
+      kind: "dyn",
+      vtable: source.vtable,
+      storage: { ...source.storage, owners: 1, value },
+    };
+  }
+
   /** Establish uniqueness before moving the receiver or its arguments.
    * A failed concrete clone leaves the original owners untouched. */
   private dynamicBoundary(
@@ -4513,21 +4562,7 @@ class ExecutorV1 {
       (entry.receiver === "borrow_mut" || entry.receiver === "move") &&
       owner.storage.owners > 1
     ) {
-      // Reserve the new slot while an authored clone constructs its own
-      // child graph. That graph may differ in size from the source.
-      const payload = owner.storage.managedPayload;
-      const reservation =
-        act.context.actor?.budget && payload != null
-          ? this.retainCleanup(act, [
-              { value: UNIT, type: payload, slots: true },
-            ])
-          : undefined;
-      try {
-        mutableDynamic(owner);
-      } finally {
-        reservation?.release();
-      }
-      act.context.actor?.budget?.changed();
+      this.withPayloadReservation(act, owner, () => mutableDynamic(owner));
       if (this.host.observe.hot) {
         const type = act.managedTypes.get(operand.value);
         if (type != null) this.managed.produced({ value: owner, type });

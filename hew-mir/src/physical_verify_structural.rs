@@ -973,6 +973,7 @@ fn matches_clone_kind(kind: CloneKind, action: CloneAction) -> bool {
                     | CloneAction::ActorRetain
                     | CloneAction::ChildrenRetain
                     | CloneAction::TraitObjectRetain
+                    | CloneAction::TraitObjectDetach
                     | CloneAction::RcRetain
                     | CloneAction::WeakRetain
                     | CloneAction::Set(_)
@@ -1023,7 +1024,9 @@ pub(crate) fn verify_clone_action(
                 (ty.is_actor() || ty.is_builtin(BuiltinType::ActorFn)) && own == OwnKind::Owned
             }
             CloneAction::ChildrenRetain => owned_builtin(BuiltinType::Children),
-            CloneAction::TraitObjectRetain => own == OwnKind::Owned && ty.is_shared_trait_object(),
+            CloneAction::TraitObjectRetain | CloneAction::TraitObjectDetach => {
+                own == OwnKind::Owned && ty.is_shared_trait_object()
+            }
             CloneAction::RcRetain => owned_builtin(BuiltinType::Rc),
             CloneAction::WeakRetain => owned_builtin(BuiltinType::Weak),
             CloneAction::Aggregate(id) => {

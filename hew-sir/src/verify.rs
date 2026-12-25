@@ -4728,7 +4728,9 @@ fn verify_operation_shape(
                 actual: result.ty.user_facing().to_string(),
             },
         )),
-        SemOpKind::CopyValue { source } | SemOpKind::Move { source } => {
+        SemOpKind::CopyValue { source }
+        | SemOpKind::DynClone { source }
+        | SemOpKind::Move { source } => {
             if let Some(source_ty) = types.get(&source.value) {
                 if source_ty != &result.ty {
                     invalid_operation(
@@ -4749,6 +4751,19 @@ fn verify_operation_shape(
                     operation.id,
                     format!(
                         "ownership operation result `{}` is not an owned value",
+                        result.ty.user_facing()
+                    ),
+                    diagnostics,
+                );
+            }
+            if matches!(operation.kind, SemOpKind::DynClone { .. })
+                && !result.ty.is_shared_trait_object()
+            {
+                invalid_operation(
+                    function,
+                    operation.id,
+                    format!(
+                        "`dyn.clone` result `{}` is not a shared trait object",
                         result.ty.user_facing()
                     ),
                     diagnostics,

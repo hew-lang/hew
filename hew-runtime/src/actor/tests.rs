@@ -7979,6 +7979,113 @@ unsafe extern "C-unwind" fn crash_send_gated_dispatch(
     ptr::null_mut()
 }
 
+/// Spawn an idle actor with a one-slot `Block` mailbox, fill the slot, and
+/// park a held-pointer sender inside its capacity wait under its pin. Returns
+/// the actor and the sender, whose result is the send's error code.
+fn park_blocked_held_pointer_sender() -> (*mut HewActor, std::thread::JoinHandle<i32>) {
+    let opts = HewActorOpts {
+        init_state: ptr::null_mut(),
+        state_size: 0,
+        dispatch: Some(noop_dispatch),
+        mailbox_capacity: 1,
+        overflow: HewOverflowPolicy::Block as i32,
+        coalesce_match_fn: None,
+        coalesce_fallback: 0,
+        message_drop_fn: None,
+        budget: 0,
+        cycle_capable: 0,
+    };
+    // SAFETY: opts is valid for the duration of the call.
+    let actor = unsafe { hew_actor_spawn_opts(&raw const opts) };
+    assert!(!actor.is_null());
+    // SAFETY: the actor is live; its mailbox lives as long as it does.
+    let mb = unsafe { (*actor).mailbox.cast::<mailbox::HewMailbox>() };
+    // Fill the slot without scheduling the actor, so it stays idle and full.
+    // SAFETY: as above.
+    let filled = unsafe { mailbox::hew_mailbox_send(mb, 1, ptr::null_mut(), 0) };
+    assert_eq!(filled, HewError::Ok as i32);
+    let (hook, entered, release) = mailbox::BlockPreWaitHookGuard::install(mb);
+    // SAFETY: the sender pins the actor before it reads it.
+    let target = unsafe { crate::send_ptr::SendPtr::new(actor) };
+    // SAFETY: the actor is live when the send begins; the send pins it.
+    let sender = std::thread::spawn(move || unsafe {
+        actor_send_result_internal(target.as_ptr(), 2, ptr::null_mut(), 0)
+    });
+    // The sender holds its pin and is about to sleep for capacity. It keeps
+    // `block_wait` until the condvar releases it, so a close cannot slip past.
+    entered.wait();
+    release.wait();
+    drop(hook);
+    (actor, sender)
+}
+
+/// Wake a sender left blocked on an actor a failed free leaked.
+///
+/// # Safety
+///
+/// `actor` was leaked rather than freed, so it and its mailbox are allocated.
+unsafe fn release_leaked_blocked_sender(actor: *mut HewActor) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe { mailbox::mailbox_close((*actor).mailbox.cast()) };
+}
+
+/// Freeing an idle actor while a held-pointer sender sleeps on its full
+/// `Block` mailbox closes the mailbox before waiting out lifetime references:
+/// the sender wakes refused and drops its pin, the free finishes, and the
+/// mailbox stays allocated until the woken sender has left it.
+#[test]
+fn free_wakes_a_held_pointer_sender_blocked_for_capacity() {
+    let _guard = crate::runtime_test_guard();
+    let (actor, sender) = park_blocked_held_pointer_sender();
+    // SAFETY: the test owns the actor; the sender only holds a pin.
+    let rc = unsafe { hew_actor_free(actor) };
+    if rc != 0 {
+        // SAFETY: a failed free leaks the actor, so its mailbox is still
+        // allocated; closing it releases the sender, whose ingress would
+        // otherwise hold the runtime's teardown and hang the failure.
+        unsafe { release_leaked_blocked_sender(actor) };
+    }
+    assert_eq!(rc, 0, "the free must not wait out a sender nothing wakes");
+    assert_eq!(
+        sender.join().expect("sender thread"),
+        HewError::ErrActorStopped as i32,
+        "the blocked sender must be refused as stopped"
+    );
+}
+
+static CLEANUP_FREE_TARGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static CLEANUP_FREE_SEEN: AtomicBool = AtomicBool::new(false);
+
+fn record_cleanup_free(actor: *mut HewActor) {
+    if actor.addr() == CLEANUP_FREE_TARGET.load(Ordering::Acquire) {
+        CLEANUP_FREE_SEEN.store(true, Ordering::Release);
+    }
+}
+
+/// Runtime cleanup closes a tracked actor's mailbox before waiting for its
+/// pins, so a sender blocked for capacity wakes and the actor is freed.
+#[test]
+fn cleanup_wakes_a_held_pointer_sender_blocked_for_capacity() {
+    let _guard = crate::runtime_test_guard();
+    let (actor, sender) = park_blocked_held_pointer_sender();
+    CLEANUP_FREE_TARGET.store(actor.addr(), Ordering::Release);
+    CLEANUP_FREE_SEEN.store(false, Ordering::Release);
+    set_pre_queue_destroy_hook_for_test(Some(record_cleanup_free));
+    // SAFETY: no scheduler workers or dispatches exist under the test guard.
+    unsafe { cleanup_all_actors() };
+    set_pre_queue_destroy_hook_for_test(None);
+    let freed = CLEANUP_FREE_SEEN.load(Ordering::Acquire);
+    if !freed {
+        // SAFETY: as in the free case, the leaked actor is still allocated.
+        unsafe { release_leaked_blocked_sender(actor) };
+    }
+    assert!(freed, "cleanup must free the actor rather than leak it");
+    assert_eq!(
+        sender.join().expect("sender thread"),
+        HewError::ErrActorStopped as i32
+    );
+}
+
 /// A held-pointer send whose message crashes a supervised child must keep the
 /// child allocated until the sender's wake is done.
 ///

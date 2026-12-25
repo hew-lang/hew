@@ -82,6 +82,21 @@ pub(crate) unsafe fn scrub_actor_relationships_after_pin_drain(actor: *mut HewAc
     }
 }
 
+/// Close a retiring actor's mailbox before its free waits out lifetime
+/// references. A C producer blocked for capacity on a `Block` mailbox sleeps
+/// under its pin, and only the close wakes it (with `Closed`): a free that
+/// waited for that pin first would wait for a sender nothing wakes. Closing
+/// first also keeps the mailbox allocated until the woken sender has released
+/// its locks and its pin.
+///
+/// # Safety
+///
+/// `actor` is valid, terminal or being freed, and never receives again.
+unsafe fn close_mailbox_before_reference_drain(actor: *mut HewActor) {
+    // SAFETY: the caller keeps the actor and its mailbox live.
+    unsafe { mailbox::mailbox_close((*actor).mailbox.cast()) };
+}
+
 /// Whether no pin, queue entry or activation can still reach `a`'s box: the
 /// one free gate for every path that waits out lifetime references. An
 /// activation holds its dequeued reference until it returns, so the count
@@ -111,7 +126,10 @@ pub(crate) unsafe fn retire_terminal_runtime_actor(actor: &HewActor) {
     let raw = std::ptr::from_ref(actor).cast_mut();
     // Quiesce wake producers before liveness ends, as every free path does.
     // SAFETY: the actor is terminal and still tracked.
-    unsafe { prepare_quiescent_actor_for_cleanup(raw) };
+    unsafe {
+        prepare_quiescent_actor_for_cleanup(raw);
+        close_mailbox_before_reference_drain(raw);
+    }
     if !live_actors::untrack_actor(raw) {
         // Not tracked by this thread's runtime: keep it runtime-owned so its
         // own runtime's cleanup frees it, rather than free a tracked actor.
@@ -182,7 +200,10 @@ pub(crate) unsafe fn release_ended_actor(actor: *mut HewActor) {
         return;
     }
     // SAFETY: its terminal cleanup has finished, and it is still tracked.
-    unsafe { prepare_quiescent_actor_for_cleanup(actor) };
+    unsafe {
+        prepare_quiescent_actor_for_cleanup(actor);
+        close_mailbox_before_reference_drain(actor);
+    }
     if !live_actors::untrack_actor(actor) {
         live_actors::abandon_retirement(a);
         return;
@@ -446,7 +467,10 @@ pub(crate) unsafe fn cleanup_all_actors() {
         };
 
         // Existing pin holders can no longer re-enqueue, but must still finish
-        // their send closures before finalizing.
+        // their send closures before finalizing; the close wakes any blocked
+        // for capacity.
+        // SAFETY: the scheduler is shut down and the actor is still allocated.
+        unsafe { close_mailbox_before_reference_drain(actor) };
         // SAFETY: LIVE_ACTORS is not held here; no deadlock risk.
         {
             let pin_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -945,6 +969,10 @@ unsafe fn hew_actor_free_inner(actor: *mut HewActor) -> c_int {
     // watcher-owned state before the pin drain and final scrub below.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     run_registration_retirement_hook(&FREE_POST_RETIRE_REGISTRATION_HOOK, a.id);
+
+    // SAFETY: the actor is latched terminal and untracked, so it never
+    // receives again.
+    unsafe { close_mailbox_before_reference_drain(actor) };
 
     if !drain_lifetime_refs_after_untrack(a) {
         // An outstanding pin may still insert a relationship, so no final

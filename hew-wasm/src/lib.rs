@@ -2511,6 +2511,7 @@ mod tests {
             kind: SirDiagnosticKind::UnconsumedLinear {
                 binding: Some("token".into()),
                 within: None,
+                temporary: None,
                 span: 16..26,
                 source_origin: FunctionSourceOrigin::RootUnit,
             },

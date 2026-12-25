@@ -31,6 +31,26 @@ pub(crate) fn package_link(base: &Path, package_name: &str) -> Result<PathBuf, S
         .fold(base.to_path_buf(), |path, segment| path.join(segment)))
 }
 
+/// The installed package, below `base`, that `link` would sit inside when
+/// that package is a link to a path dependency's source. Writing or
+/// removing `link` there would change that source.
+pub(crate) fn linked_package_above(base: &Path, link: &Path) -> Option<String> {
+    let mut ancestor = link.parent()?;
+    while ancestor != base && ancestor.starts_with(base) {
+        if std::fs::symlink_metadata(ancestor).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            let segments = ancestor.strip_prefix(base).ok()?.components();
+            return Some(
+                segments
+                    .map(|segment| segment.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("."),
+            );
+        }
+        ancestor = ancestor.parent()?;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

@@ -14,8 +14,7 @@ A call is refused when it leads to one of these:
 
 - a type argument that nests more than 64 levels deep or has more than 1024
   parts;
-- more than 1024 versions of generic functions, where a generic actor counts as
-  one and each of its handlers and methods as another;
+- more than 1024 versions of generic functions;
 - a trait proof that needs more nested proofs than a type 64 levels deep does.
 
 The error names the call that starts it and the functions on the way. The check

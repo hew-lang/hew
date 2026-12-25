@@ -5167,6 +5167,11 @@ fn an_unmet_condition_of_an_impl_is_named_where_it_fails() {
             "implement `Display` for `Z`",
         ),
         (
+            conditional_display,
+            "B { t: B { t: Z {} } }",
+            "impl Display for Z ",
+        ),
+        (
             conditional_width,
             "Span { low: P { x: 1 }, high: P { x: 2 } }.width()",
             "only when `P: Sub`",

@@ -111,6 +111,9 @@ struct MatchPlan {
     /// The scrutinee is a loan of a value the match did not take: its payloads
     /// name that region rather than owning it.
     borrowed: bool,
+    /// The scrutinee is an aggregate held by another owner, such as a closure
+    /// environment, and no arm takes a field: each arm copies what it binds.
+    lent: bool,
     /// The loans a borrowed scrutinee place holds for the match. Each arm path
     /// ends them: one that takes the place ends them before it takes it.
     place_loans: Vec<ValueId>,
@@ -139,6 +142,12 @@ fn observed_fields(arm: &HirMatchArm) -> BTreeSet<usize> {
                 .map(|predicate| predicate.field_idx as usize),
         )
         .collect()
+}
+
+/// Whether every arm is `_`, so the match never looks at its scrutinee.
+fn ignores_scrutinee(arms: &[HirMatchArm]) -> bool {
+    arms.iter()
+        .all(|arm| matches!(arm.predicate, HirMatchArmPredicate::Wildcard))
 }
 
 impl MatchPlan {
@@ -208,6 +217,43 @@ impl Builder<'_, '_> {
         Ok((value, place))
     }
 
+    /// Copy each field an arm observes that has a copy, before any arm runs.
+    fn snapshot_match_fields(
+        &mut self,
+        scrutinee_expr: &HirExpr,
+        shape: &MatchShape,
+        source_arms: &[HirMatchArm],
+    ) -> Result<Vec<Option<BlockArg>>, SirLoweringError> {
+        let mut field_snapshots = Vec::new();
+        if let MatchShape::Aggregate {
+            places: Some(places),
+            recipes,
+            ..
+        } = shape
+        {
+            let observed: BTreeSet<_> = source_arms.iter().flat_map(observed_fields).collect();
+            for (index, (place, recipe)) in places.iter().zip(recipes).enumerate() {
+                let snapshot =
+                    if observed.contains(&index) && recipe.clone != hew_types::CloneKind::None {
+                        let value = self.emit_typed(
+                            Provenance::Site(scrutinee_expr.site),
+                            &recipe.ty,
+                            SemOpKind::LoadCopy { place: *place },
+                        )?;
+                        Some(BlockArg {
+                            value,
+                            ty: recipe.ty.clone(),
+                            own: recipe.own,
+                        })
+                    } else {
+                        None
+                    };
+                field_snapshots.push(snapshot);
+            }
+        }
+        Ok(field_snapshots)
+    }
+
     /// Generic code borrows the enum it matches because its type arguments may
     /// have no copy. An instantiation that can copy reads the whole value, as
     /// concrete code does, so the last read moves the payload an arm keeps.
@@ -270,6 +316,8 @@ impl Builder<'_, '_> {
         let borrowed_predicate_only =
             self.only_tests_borrowed_aggregate(scrutinee_expr, &shape, source_arms)?;
 
+        let lent =
+            self.match_lends_aggregate(scrutinee_expr, &shape, &scrutinee_ty, source_arms)?;
         // A scrutinee that is itself a borrowed read holds a loan on the
         // collection it read. The match is what reads that loan, so it is the
         // match that ends it - not the enclosing scope, which would keep the
@@ -296,8 +344,20 @@ impl Builder<'_, '_> {
             let (value, place) =
                 self.borrow_scrutinee_place(scrutinee_expr, &scrutinee_ty, &mut place_loans)?;
             (Some(value), place)
-        } else if shape.field_places().is_some() {
+        } else if shape.field_places().is_some()
+            || (ignores_scrutinee(source_arms)
+                && !matches!(shape, MatchShape::Variant { .. })
+                && self.resolve_binding_place(scrutinee_expr)?.is_some())
+        {
+            // No arm reads the value, so the place that names it keeps it.
             (None, None)
+        } else if lent {
+            let outer = self.current_span.replace(scrutinee_expr.span.clone());
+            let value = self
+                .lower_borrowed_read(scrutinee_expr, &mut place_loans)?
+                .value;
+            self.current_span = outer;
+            (Some(value), None)
         } else {
             let read = if borrowed_predicate_only {
                 OwnedBindingUse::Probe
@@ -312,36 +372,11 @@ impl Builder<'_, '_> {
         if let Some(scrutinee) = scrutinee {
             outer_live.remove(&scrutinee);
         }
-        let mut field_snapshots = Vec::new();
-        if let MatchShape::Aggregate {
-            places: Some(places),
-            recipes,
-            ..
-        } = &shape
-        {
-            let observed: BTreeSet<_> = source_arms.iter().flat_map(observed_fields).collect();
-            for (index, (place, recipe)) in places.iter().zip(recipes).enumerate() {
-                let snapshot =
-                    if observed.contains(&index) && recipe.clone != hew_types::CloneKind::None {
-                        let value = self.emit_typed(
-                            Provenance::Site(scrutinee_expr.site),
-                            &recipe.ty,
-                            SemOpKind::LoadCopy { place: *place },
-                        )?;
-                        Some(BlockArg {
-                            value,
-                            ty: recipe.ty.clone(),
-                            own: recipe.own,
-                        })
-                    } else {
-                        None
-                    };
-                field_snapshots.push(snapshot);
-            }
-        }
+        let field_snapshots = self.snapshot_match_fields(scrutinee_expr, &shape, source_arms)?;
         let plan = MatchPlan {
             borrowed: scrutinee
                 .is_some_and(|value| self.value_own_kind(value) == Some(OwnKind::Guaranteed)),
+            lent,
             shape,
             scrutinee,
             place_loans,
@@ -543,22 +578,32 @@ impl Builder<'_, '_> {
                 for scope in &mut self.scopes {
                     scope.retain(|binding| !projected.contains(binding));
                 }
+                // A pattern nested in a payload reads its parts through the same
+                // loan when one of them has no copy to take.
+                let lends = taken.is_none() && (plan.place.is_some() || plan.lent);
+                let reads_parts = (lends || (plan.borrowed && taken.is_none()))
+                    && self.pattern_names_owner(&arm.pattern_bindings)?;
+                if reads_parts {
+                    self.probe_match_pattern_bindings(&arm.pattern_bindings)?;
+                }
                 // An arm that leaves the place where it is copies what it
                 // bound out of the loan, so its body runs with the place free
                 // and may write it.
-                if taken.is_none()
-                    && plan.place.is_some()
-                    && self.copy_loaned_bindings(plan, &plan.outer_bindings)?
-                {
+                if lends && self.copy_loaned_bindings(plan, &plan.outer_bindings)? {
                     self.end_loans_since(plan.outer_loans)?;
                 }
                 self.acquire_selected_match_bindings(&plan.outer_bindings)?;
-                for statement in &arm.pattern_bindings {
+                let owned_parts = if reads_parts {
+                    &[]
+                } else {
+                    arm.pattern_bindings.as_slice()
+                };
+                for (index, statement) in owned_parts.iter().enumerate() {
                     let hew_hir::HirStmtKind::Destructure { value, fields } = &statement.kind
                     else {
                         return Err("match pattern binding is not an aggregate destructure".into());
                     };
-                    self.lower_destructure(value, fields)?;
+                    self.lower_destructure(value, fields, &owned_parts[index + 1..])?;
                 }
                 let result = self.lower_selected_body(&arm.body, &plan.result_ty)?;
                 if self.is_open() {
@@ -813,6 +858,19 @@ impl Builder<'_, '_> {
                 initial_value,
                 places,
             } => {
+                // No arm looked into the value, so it is released whole, a
+                // resource through its `close`.
+                if matches!(arm.predicate, HirMatchArmPredicate::Wildcard) {
+                    return Ok(());
+                }
+                if plan.lent {
+                    let recipes = recipes.clone();
+                    let fields =
+                        self.probe_aggregate_fields(plan.scrutinee()?, *shape, &recipes, false)?;
+                    self.redeclare_arm_bindings(arm, &fields)?;
+                    return self
+                        .transfer_selected_payloads(&fields, &arm.payload_variant_predicates);
+                }
                 if plan.borrowed
                     && arm.bindings.is_empty()
                     && arm.payload_variant_predicates.is_empty()
@@ -990,6 +1048,12 @@ impl Builder<'_, '_> {
         if !binds_owner && !settles {
             return Ok(None);
         }
+        if let Some(place) = plan
+            .place
+            .or_else(|| plan.scrutinee.and_then(|value| self.lending_place(value)))
+        {
+            self.note_payload_take(plan, arm, place);
+        }
         let Some(place) = plan.place else {
             return Err(SirLoweringError::Ownership {
                 kind: SirOwnershipError::ConsumeBorrowed,
@@ -1024,6 +1088,50 @@ impl Builder<'_, '_> {
             .into_iter()
             .map(Some)
             .collect();
+        self.redeclare_arm_bindings(arm, &fields)?;
+        Ok(Some(fields))
+    }
+
+    /// Name the payload an arm takes out of actor state at `place`, which the
+    /// source could read in place instead.
+    fn note_payload_take(&mut self, plan: &MatchPlan, arm: &HirMatchArm, place: PlaceId) {
+        let taken = self
+            .arm_binding_values(&plan.outer_bindings)
+            .into_iter()
+            .find_map(|(binding, value)| {
+                let ty = self.value_ty(value).filter(|ty| self.has_no_copy(ty))?;
+                let declared = &self.source_bindings[*self.binding_declarations.get(&binding)?];
+                // An aggregate payload has a name the source did not write.
+                let name = (declared.origin == crate::BindingOrigin::Authored)
+                    .then(|| declared.name.clone());
+                let span = arm
+                    .bindings
+                    .iter()
+                    .find(|bound| bound.binding == binding)
+                    .map_or_else(|| declared.span.clone(), |bound| bound.span.clone());
+                Some((name, ty, span))
+            });
+        if let Some((name, ty, span)) = taken {
+            self.note_state_take(place, name, &ty, &span);
+        }
+    }
+
+    /// The place a borrowed value reads.
+    fn lending_place(&self, mut value: ValueId) -> Option<PlaceId> {
+        loop {
+            match self.borrow_parents.get(&value)? {
+                crate::PlaceBase::Value(parent) => value = *parent,
+                crate::PlaceBase::Place(place) => return Some(*place),
+            }
+        }
+    }
+
+    /// Rebind the arm's own names to the fields it selected.
+    fn redeclare_arm_bindings(
+        &mut self,
+        arm: &HirMatchArm,
+        fields: &[Option<BlockArg>],
+    ) -> Result<(), SirLoweringError> {
         for binding in &arm.bindings {
             let field = usize::try_from(binding.field_idx)
                 .ok()
@@ -1037,7 +1145,54 @@ impl Builder<'_, '_> {
                 })?;
             self.redeclare_binding(binding.binding, BindingTarget::Value(field.value))?;
         }
-        Ok(Some(fields))
+        Ok(())
+    }
+
+    /// Whether a match reads an aggregate where another owner keeps it: the
+    /// scrutinee has no copy, this body does not hold its fields as places of
+    /// its own, and no arm takes one that has no copy.
+    fn match_lends_aggregate(
+        &mut self,
+        scrutinee: &HirExpr,
+        shape: &MatchShape,
+        ty: &ResolvedTy,
+        arms: &[HirMatchArm],
+    ) -> Result<bool, SirLoweringError> {
+        let MatchShape::Aggregate {
+            shape,
+            places: None,
+            initial_value: false,
+            ..
+        } = shape
+        else {
+            return Ok(false);
+        };
+        for arm in arms {
+            if self.arm_takes_field(arm)? {
+                return Ok(false);
+            }
+        }
+        self.aggregate_kept_elsewhere(scrutinee, *shape, ty)
+    }
+
+    /// Whether the arm names a value with no copy. A nested pattern's carrier
+    /// is not a name; the fields it leads to are.
+    fn arm_takes_field(&mut self, arm: &HirMatchArm) -> Result<bool, SirLoweringError> {
+        if matches!(arm.predicate, HirMatchArmPredicate::Binding { .. }) {
+            return Ok(true);
+        }
+        let mut names: Vec<_> = arm.bindings.iter().collect();
+        let mut nested: Vec<_> = arm.payload_variant_predicates.iter().collect();
+        while let Some(predicate) = nested.pop() {
+            names.extend(&predicate.bindings);
+            nested.extend(&predicate.nested);
+        }
+        for name in names {
+            if self.name_takes_field(name.binding, &name.ty, &arm.pattern_bindings)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether this arm's variant of a linear scrutinee, held in a place
@@ -1099,7 +1254,7 @@ impl Builder<'_, '_> {
     }
 
     /// Whether `ty` has no copy in this instantiation.
-    fn has_no_copy(&self, ty: &ResolvedTy) -> bool {
+    pub(super) fn has_no_copy(&self, ty: &ResolvedTy) -> bool {
         self.service
             .checked_facts
             .rows()
@@ -1178,7 +1333,8 @@ impl Builder<'_, '_> {
         }
         // A value with no record, tuple or variant shape, such as a `Vec`,
         // has no part an arm can test: each arm binds it whole or ignores it.
-        if !is_concrete_aggregate_type(
+        // An aggregate every arm ignores is not taken apart either.
+        if (!is_concrete_aggregate_type(
             self.service.module,
             &self.service.checked_facts,
             scrutinee_ty,
@@ -1187,7 +1343,8 @@ impl Builder<'_, '_> {
                 arm.predicate,
                 HirMatchArmPredicate::Wildcard | HirMatchArmPredicate::Binding { .. }
             )
-        }) {
+        })) || (!arms.is_empty() && ignores_scrutinee(arms))
+        {
             self.check_whole_arms(scrutinee_ty, arms)?;
             return Ok(MatchShape::Whole);
         }
@@ -1845,6 +2002,21 @@ impl Builder<'_, '_> {
             )?;
         }
         Ok(())
+    }
+
+    /// Whether a pattern nested in a payload names a part with no copy.
+    fn pattern_names_owner(
+        &mut self,
+        statements: &[hew_hir::HirStmt],
+    ) -> Result<bool, SirLoweringError> {
+        for (index, statement) in statements.iter().enumerate() {
+            if let hew_hir::HirStmtKind::Destructure { fields, .. } = &statement.kind {
+                if self.destructure_takes_field(fields, &statements[index + 1..])? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// A nested aggregate pattern's names are loans until its guard succeeds.

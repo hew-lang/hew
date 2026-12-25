@@ -120,6 +120,7 @@ impl Checker {
     /// Mark `root` moved. Whether a failure can find it empty is decided
     /// by SIR, which knows which steps can fail.
     pub(in crate::check) fn move_binding(&mut self, root: Ident, span: &Span) {
+        self.give_up_payload_named(root, span);
         self.env.mark_moved(root, span.clone());
     }
 
@@ -130,6 +131,7 @@ impl Checker {
         path: crate::env::PlacePath,
         span: &Span,
     ) {
+        self.give_up_payload_named(root, span);
         self.env.mark_place_moved(root, path, span.clone());
     }
 
@@ -814,14 +816,19 @@ impl Checker {
                 Ty::Named {
                     head: crate::TypeHead::Builtin(BuiltinType::VecIter),
                     args,
-                } if args.len() == 1 && self.borrows_vector_cursor(iterable, &args[0]) => (
-                    args[0].clone(),
-                    Kind::Sequence {
-                        length: RuntimeCallFamily::Vector(VecValueOp::Len),
-                        borrowed: true,
-                        iter_receiver: true,
-                    },
-                ),
+                } if args.len() == 1 && self.borrows_vector_cursor(iterable, &args[0]) => {
+                    // The loop runs over the vector itself, so the program
+                    // never instantiates the snapshot `iter` takes.
+                    self.forget_generic_instantiation(&iterable.1);
+                    (
+                        args[0].clone(),
+                        Kind::Sequence {
+                            length: RuntimeCallFamily::Vector(VecValueOp::Len),
+                            borrowed: true,
+                            iter_receiver: true,
+                        },
+                    )
+                }
                 Ty::Error => return Some(Ty::Error),
                 Ty::Never => (Ty::Never, Kind::Diverges),
                 _ => return self.check_iterator_loop(iterable, &receiver, span),
@@ -1769,8 +1776,13 @@ impl Checker {
                         self.record_value_transfer(value, span);
                     }
                 }
+                // `_` binds nothing: a place keeps its value, and a temporary
+                // is cleaned up at the end of the statement.
                 if matches!(pattern.0, Pattern::Wildcard) && !borrowed_value {
-                    if let Some((value, span)) = value {
+                    if let Some((value, span)) = value
+                        .as_ref()
+                        .filter(|(value, _)| self.expr_place(value).is_none())
+                    {
                         self.record_value_transfer(value, span);
                         self.record_expression_cleanup_effect(value, span, &val_ty);
                     }
@@ -1830,12 +1842,13 @@ impl Checker {
                     // skip the gate when the value type is unresolved — the root
                     // error has already fired and cascades would obscure it.
                     let resolved_val_ty = self.subst.resolve(&val_ty);
-                    // A wildcard took the whole initializer above.
-                    if let Some(value) = value
-                        .as_ref()
-                        .filter(|_| !matches!(pattern.0, Pattern::Wildcard))
-                    {
-                        self.record_scrutinee_take(value, &resolved_val_ty, borrowed_value);
+                    if let Some(value) = value.as_ref() {
+                        self.record_scrutinee_take(
+                            value,
+                            &resolved_val_ty,
+                            borrowed_value,
+                            [pattern],
+                        );
                     }
                     let maybe_refutable_kind =
                         self.binding_refutable_kind(&pattern.0, &resolved_val_ty);
@@ -2399,6 +2412,7 @@ impl Checker {
                             .insert(SpanKey::in_module(&target.1, self.current_module_idx));
                     }
                     if let Some((root, path)) = self.expr_place(&target.0) {
+                        self.take_changed_place(root, &path, &target.1);
                         self.env.reinit_place(root, &path);
                         if path.is_empty() {
                             self.env.set_borrowed_value(root, borrowed_value);
@@ -2678,7 +2692,12 @@ impl Checker {
     ) {
         let scrutinee_place = self.expr_place(&scrutinee.0);
         let scrutinee_loan = self.reads_affine_loan(&scrutinee.0, &scrutinee.1);
-        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan);
+        self.record_scrutinee_take(
+            scrutinee,
+            scrutinee_ty,
+            scrutinee_loan,
+            arms.iter().map(|arm| &arm.pattern),
+        );
         let ownership_entry = self.env.ownership_snapshot();
         let mut fall_through = ownership_entry.clone();
         let mut arm_exits = Vec::with_capacity(arms.len());

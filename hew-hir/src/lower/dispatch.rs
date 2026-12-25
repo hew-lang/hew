@@ -628,6 +628,7 @@ impl LowerCtx<'_> {
                 ty: ResolvedTy::Unit,
                 span: span.clone(),
                 exit: None,
+                continues: false,
             }),
             ResolvedTy::Unit,
         )
@@ -806,6 +807,7 @@ impl LowerCtx<'_> {
                 ty: ResolvedTy::Never,
                 span: span.clone(),
                 exit: None,
+                continues: false,
             }),
             span: span.clone(),
         };

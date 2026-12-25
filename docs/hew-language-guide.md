@@ -2158,7 +2158,7 @@ fn main() {
 
 `spawn Greeter { ... }` has type `Greeter`: the actor is the type of its handle, so the annotation above is optional and every field, parameter, return, collection element and record field that holds an actor is written with the actor's own name. No separate handle wrapper is needed. Handlers may take multiple arguments.
 
-`fork g.greet()` is the forked call: keep the task and `await` it later, or leave it unawaited as a bare statement (`fork g.greet();`) and it joins at the enclosing scope's exit like every fork, which is how a one-shot send is written. Binding the task and dropping it (`let _ = fork g.greet();`) cancels it instead. A discarded `Result` from a waiting call is still `E_RESULT_DROPPED`.
+`fork g.greet()` is the forked call: keep the task and `await` it later, or leave it unawaited as a bare statement (`fork g.greet();`) and it joins at the enclosing scope's exit like every fork, which is how a one-shot send is written. Discarding or never awaiting the task (`let _ = fork g.greet();`) joins it at the same point. A discarded `Result` from a waiting call is still `E_RESULT_DROPPED`.
 
 A completion call automatically inherits the earliest `scope within` expiry
 and incoming request expiry. Admission and queue time use that budget. If it
@@ -6372,6 +6372,39 @@ frame afterwards. The first failing `close` is the failure you see; later ones
 print under it as `hew: secondary failure:` lines. So a broken `close` strands
 nothing behind it, and an actor whose two state fields both fail to close still
 closes both.
+
+`_` binds nothing, so it does not take the value it is given. A place keeps its
+value, and a temporary is cleaned up at the end of the statement:
+
+```hew
+#[resource]
+type Conn {
+    fd: i64;
+}
+
+impl Conn {
+    fn close(consume self) {
+        println(f"closing fd {self.fd}");
+    }
+}
+
+fn open(fd: i64) -> Conn {
+    Conn { fd: fd }
+}
+
+fn main() {
+    let c = open(7);
+    let _ = c; // c is still open and usable
+    match c {
+        _ => println(f"fd {c.fd}"), // fd 7
+    }
+    let _ = open(8); // closing fd 8
+    println("done"); // done, then closing fd 7
+}
+```
+
+A `#[linear]` value under `_` is still unconsumed: `let _ = begin();` is
+`E_MUST_CONSUME`. Consume it, or call `abandon(value)`.
 
 Full example (`#[linear]`): [`examples/v05/linear/accept/linear_consumed_via_rollback_on_err.hew`](../examples/v05/linear/accept/linear_consumed_via_rollback_on_err.hew). For `#[resource]`, see HEW-SPEC-2026.md §3.7.8.
 

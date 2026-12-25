@@ -124,6 +124,7 @@ impl Checker {
             }
         } else if let Some((root, path)) = place {
             self.env.discount_mutation_receiver_read(root);
+            self.take_changed_place(root, &path, &receiver.1);
             self.mark_binding_written(root, span);
             self.replace_place_value_candidates(
                 receiver,
@@ -2384,6 +2385,7 @@ impl Checker {
                                         &receiver.1,
                                         crate::env::PlaceUse::Release,
                                     );
+                                    self.give_up_payload_named(*receiver_name, &receiver.1);
                                     match self.env.mark_released(*receiver_name, receiver.1.clone())
                                     {
                                         Some(Some(prior)) => {
@@ -3382,15 +3384,13 @@ impl Checker {
             }
         };
         if let Some((_, slot)) = self.trait_method_ids_of(declaring, method) {
-            let method_args = if sig.type_params.is_empty() {
-                Vec::new()
-            } else {
-                self.call_type_args
-                    .get(&SpanKey::in_module(span, self.current_module_idx))
-                    .cloned()
-                    .unwrap_or_default()
-            };
-            self.record_trait_dispatch_site(self_ty, &bounds[chosen], slot, &method_args, span);
+            self.record_trait_dispatch_site(
+                self_ty,
+                &bounds[chosen],
+                slot,
+                &applied.type_args,
+                span,
+            );
         }
         Some((applied, chosen))
     }

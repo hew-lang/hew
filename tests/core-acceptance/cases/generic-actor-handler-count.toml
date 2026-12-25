@@ -1,6 +1,6 @@
 [[case]]
 id = "generic-actor-handler-count"
-intent = "Each handler of a generic actor counts once, so 128 actor types with five handlers fit"
+intent = "Actors with many handlers do not count towards the limit on generic functions"
 source = "cases/generic-actor-handler-count.hew"
 suites = ["acceptance"]
 timeout_seconds = 60

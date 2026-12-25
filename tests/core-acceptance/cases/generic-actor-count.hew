@@ -2,14 +2,12 @@
 actor Cell<T> {
     var n: i64 = 1;
     receive fn get0() -> i64 { n + 0 }
+    receive fn get1() -> i64 { n + 1 }
 }
 
 fn h0<T: Send>() -> i64 {
     let cell = spawn Cell<T>;
-    match cell.get0() {
-        .Ok(n) => n,
-        .Err(_) => 0,
-    }
+    cell.get0().expect("live cell")
 }
 fn h1<T: Send>() -> i64 { h0<(T, i64)>() + h0<(i64, T)>() }
 fn h2<T: Send>() -> i64 { h1<(T, i64)>() + h1<(i64, T)>() }

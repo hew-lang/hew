@@ -226,6 +226,13 @@
   lambda actors capture, receive and reply, where `Rc.get` reads a value and
   where tuples of the parameter are ordered. A generic `actor |m: T|` with
   `T: Send` is no longer refused.
+- A lambda actor in a generic body can receive, hold and return an associated
+  type such as `S.Item`, and call a static method through its parameter, as in
+  `T.zero()`. The call failed inside the compiler.
+- A trait default that copies a collection of `Self`, of a trait parameter or of
+  an associated type, as in `v.clone()` with `v: Vec<Self>`, is refused at the
+  call for a type that has no copy (`E_TRAIT_BOUND`), and at a coercion to
+  `dyn Trait`. It failed inside the compiler.
 - Two packages can give one type a method of the same name through different
   traits. A trait the calling file cannot see no longer makes the call
   ambiguous, and calls through a bound no longer fail inside the compiler.

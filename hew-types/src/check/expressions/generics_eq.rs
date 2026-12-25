@@ -419,7 +419,7 @@ impl Checker {
         span: &Span,
     ) {
         let ty = self.subst.resolve(ty);
-        if ty.has_inference_var() || self.generic_obligation_owners(&[&ty]).is_empty() {
+        if ty.has_inference_var() || !ty.has_type_parameters() {
             return;
         }
         let bounded = self.promises_copy(&ty);

@@ -1,0 +1,68 @@
+// A bound whose trait has `Send` as a supertrait admits the type parameter at
+// a lambda actor boundary: every impl of that trait proved its type `Send`.
+trait Shown: Send {
+    fn shown(self) -> string;
+}
+
+// The supertrait reaches through another trait.
+trait Labelled: Shown {
+    fn label(self) -> string;
+}
+
+type Parcel {
+    weight: i64;
+}
+
+impl Shown for i64 {
+    fn shown(self) -> string {
+        f"<{self}>"
+    }
+}
+
+impl Shown for Parcel {
+    fn shown(self) -> string {
+        f"parcel {self.weight}"
+    }
+}
+
+// A generic impl proves `Send` from its own bounds.
+type Holder<T> {
+    item: T;
+}
+
+impl<T: Send + Display> Shown for Holder<T> {
+    fn shown(self) -> string {
+        f"holder {self.item}"
+    }
+}
+
+impl Labelled for Parcel {
+    fn label(self) -> string {
+        "crate"
+    }
+}
+
+fn captured<T: Shown>(consume value: T) {
+    let holder = actor move |n: i64| {
+        println(f"captured {n} {value.shown()}");
+    };
+    let _ = holder(1);
+    stop(holder);
+    stopped(holder);
+}
+
+fn delivered<T: Labelled>(consume value: T) {
+    let sink = actor |message: T| {
+        println(f"delivered {message.label()} {message.shown()}");
+    };
+    let _ = sink(value);
+    stop(sink);
+    stopped(sink);
+}
+
+fn main() {
+    captured(5);
+    captured(Parcel { weight: 7 });
+    captured(Holder { item: "text" });
+    delivered(Parcel { weight: 9 });
+}

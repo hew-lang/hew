@@ -3479,10 +3479,26 @@ impl Checker {
         let trait_display = self.defs.display(trait_id).to_string();
         let target = self.normalize_for_use(target);
         for super_trait in self.trait_closure(trait_id).into_iter().skip(1) {
+            let super_display = self.defs.display(super_trait).to_string();
             if self.has_trait_impl(&target, super_trait) {
                 continue;
             }
-            let super_display = self.defs.display(super_trait).to_string();
+            // `Send` and the other compiler predicates hold of a type without
+            // a written impl: the type satisfies one the way it satisfies a
+            // bound, under the impl's own bounds.
+            if let Some(predicate) = crate::DefTable::as_predicate(super_trait) {
+                if !self.type_has_marker(&target, MarkerTrait::of_predicate(predicate)) {
+                    self.report_error(
+                        TypeErrorKind::BoundsNotSatisfied,
+                        span,
+                        format!(
+                            "`impl {trait_display} for {type_name}` requires its supertrait \
+                             `{super_display}`, which `{type_name}` does not satisfy"
+                        ),
+                    );
+                }
+                continue;
+            }
             self.report_error_with_suggestions(
                 TypeErrorKind::BoundsNotSatisfied,
                 span,
@@ -3587,7 +3603,14 @@ impl Checker {
                 .as_ref()
                 .and_then(|tb| self.resolve_trait_path(&tb.path));
             if let Some(trait_id) = trait_id {
+                let bounds = self.collect_type_param_bounds(
+                    id.type_params.as_ref(),
+                    id.where_clause.as_ref(),
+                    &mut Vec::new(),
+                );
+                self.current_type_param_bounds.push(bounds);
                 self.require_supertrait_impls(type_name, &self_ty, trait_id, span);
+                self.current_type_param_bounds.pop();
             }
 
             // Bind impl-level type params (e.g. T in `impl<T> Wrapper<T>`)

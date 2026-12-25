@@ -6287,6 +6287,7 @@ JSON includes declaration IDs, parent IDs and formatted source logic;
 `--machine` accepts a qualified imported name when simple names are ambiguous.
 
 ```
+hew machine diagram                                     # the enclosing package
 hew machine diagram traffic_light.hew                   # Mermaid (default)
 hew machine diagram traffic_light.hew --format dot      # Graphviz DOT
 hew machine diagram traffic_light.hew --format json     # JSON schema

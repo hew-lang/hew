@@ -8,5 +8,5 @@ kind = "reject"
 
 [[case.expected.diagnostics]]
 code = "E_IMPORT_AMBIGUOUS"
-line = 0
-column = 0
+line = 1
+column = 1

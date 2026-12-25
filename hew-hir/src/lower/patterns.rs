@@ -94,7 +94,7 @@ pub(super) fn expand_nested_predicate_bindings(
 /// Expand a match arm's payload bindings into the leaves actually visible in
 /// the arm body. A top-level field that one of `prelude`'s `Destructure`
 /// statements further projects (an aggregate subpattern like `Ok((n, s))`) is
-/// a synthetic `__payload_*` carrier the source never wrote; its own leaf
+/// a synthetic `__hew_payload_*` carrier the source never wrote; its own leaf
 /// binders (`n`, `s`) take its place, recursing for a subpattern nested
 /// inside another. `nested` contributes the binders of nested constructor
 /// subpatterns (`Ok(Some(n))`, `(.Some(n), m)`), which the arm's own binding
@@ -523,7 +523,7 @@ impl LowerCtx<'_> {
                     pattern.1.clone(),
                     "for and select require checked irrefutable bindings",
                 ));
-                let name = format!("__unsupported_{}", stmts.len());
+                let name = format!("__hew_unsupported_{}", stmts.len());
                 self.push_pattern_binding_stmt(name, value_ty, value, stmts, span, false);
             }
         }
@@ -568,7 +568,7 @@ impl LowerCtx<'_> {
             | Pattern::NominalPath {
                 payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
                 ..
-            } => (format!("__destructure_{}", self.ids.binding().0), true),
+            } => (format!("__hew_destructure_{}", self.ids.binding().0), true),
             Pattern::Literal(_)
             | Pattern::Range { .. }
             | Pattern::Or(_)
@@ -583,7 +583,7 @@ impl LowerCtx<'_> {
                     pattern.1.clone(),
                     "for and select require checked irrefutable bindings",
                 ));
-                (format!("__unsupported_{}", self.ids.binding().0), false)
+                (format!("__hew_unsupported_{}", self.ids.binding().0), false)
             }
         };
         let binding = if matches!(pattern.0, Pattern::Identifier(_)) {
@@ -692,7 +692,7 @@ impl LowerCtx<'_> {
                 span.clone(),
                 "checker did not provide a canonical plan for this nested record pattern",
             ));
-            let name = format!("__unsupported_{}", stmts.len());
+            let name = format!("__hew_unsupported_{}", stmts.len());
             self.push_pattern_binding_stmt(name, value_ty.clone(), value, stmts, span, false);
             return;
         };
@@ -711,7 +711,7 @@ impl LowerCtx<'_> {
                         field.span.clone(),
                         "nested record pattern plan contains an unresolved field type",
                     ));
-                    let name = format!("__unsupported_{}", stmts.len());
+                    let name = format!("__hew_unsupported_{}", stmts.len());
                     self.push_pattern_binding_stmt(
                         name,
                         value_ty.clone(),
@@ -745,7 +745,7 @@ impl LowerCtx<'_> {
                             field.span.clone(),
                             "nested record pattern plan cannot be materialized",
                         ));
-                        let name = format!("__unsupported_{}", stmts.len());
+                        let name = format!("__hew_unsupported_{}", stmts.len());
                         self.push_pattern_binding_stmt(
                             name,
                             value_ty.clone(),
@@ -895,7 +895,7 @@ impl LowerCtx<'_> {
                 had_error = true;
                 continue;
             };
-            let temp_name = format!("__payload_{}_{}", field_idx, self.ids.binding().0);
+            let temp_name = format!("__hew_payload_{}_{}", field_idx, self.ids.binding().0);
             let bound = self.bind(temp_name.clone(), field_ty.clone(), false, sub_span.clone());
             let temp_id = bound.id;
             bindings.push(HirMatchArmBinding {
@@ -989,7 +989,7 @@ impl LowerCtx<'_> {
                 had_error = true;
                 continue;
             };
-            let temp_name = format!("__payload_{}_{}", field_idx, self.ids.binding().0);
+            let temp_name = format!("__hew_payload_{}_{}", field_idx, self.ids.binding().0);
             let bound = self.bind(temp_name.clone(), field_ty.clone(), false, sub_span.clone());
             let temp_id = bound.id;
             bindings.push(HirMatchArmBinding {
@@ -1642,7 +1642,7 @@ impl LowerCtx<'_> {
     ///
     /// `bindings` is expanded through `body_prelude` first: a top-level
     /// payload field that an aggregate subpattern (`Ok((n, s))`) further
-    /// destructures is a synthetic `__payload_*` carrier, not a name the
+    /// destructures is a synthetic `__hew_payload_*` carrier, not a name the
     /// source wrote, so its own leaf binders (`n`, `s`) pack in its place.
     pub(super) fn pack_arm_bindings(
         &mut self,

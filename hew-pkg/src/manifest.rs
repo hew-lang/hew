@@ -69,8 +69,7 @@ impl fmt::Display for ManifestError {
                  as a `/`-separated path relative to hew.toml"
             ),
             Self::WorkspaceRoot => f.write_str(
-                "this hew.toml is a workspace root, not a package; run in a member or use \
-                 `--workspace`",
+                "this hew.toml is a workspace root, not a package; run the command in a member",
             ),
             Self::PackageAndWorkspace => f.write_str(
                 "E_WORKSPACE_MANIFEST: a hew.toml declares either [package] or [workspace], not \

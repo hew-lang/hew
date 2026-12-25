@@ -83,8 +83,8 @@ require a sibling language-server executable.
 ## Other editors
 
 `hew lsp` is a standard LSP server, so any client works. See
-[`editors/README.md`](../../editors/README.md) for Vim/Neovim, Emacs, Sublime,
-and nano. Crate-level feature notes live in
+[`editors/README.md`](../../editors/README.md) for Neovim, Helix, Emacs, Vim,
+Sublime Text and nano. Crate-level feature notes live in
 [`hew-lsp/README.md`](../../hew-lsp/README.md).
 
 ## Verifying a session

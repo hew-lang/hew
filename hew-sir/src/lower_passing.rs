@@ -33,7 +33,10 @@ struct Uses {
     forwards: HashMap<Slot, Vec<Slot>>,
     has_private_slots: bool,
     rewritten: Vec<Slot>,
-    content_forwards: HashMap<Slot, Vec<Slot>>,
+    /// Parameters whose contents reach an argument, with that argument.
+    content_forwards: HashMap<Slot, Vec<(Slot, ValueId)>>,
+    /// Arguments that some call is the last use of.
+    finished: HashSet<(CallableId, ValueId, Slot)>,
     given: Vec<Slot>,
     given_forwards: HashMap<Slot, Vec<Slot>>,
 }
@@ -60,11 +63,75 @@ enum Holder {
     Place(crate::PlaceId),
 }
 
+/// What each owned value of one body was made from.
+#[derive(Default)]
+struct Origins {
+    made_from: HashMap<ValueId, Vec<ValueId>>,
+    loaded: HashMap<ValueId, crate::PlaceId>,
+}
+
+impl Origins {
+    fn new(function: &SemFunction) -> Self {
+        let mut origins = Self::default();
+        let blocks: HashMap<_, _> = function.blocks.iter().map(|b| (b.id, b)).collect();
+        for block in &function.blocks {
+            for op in block.operations() {
+                let mut operands = Vec::new();
+                op.visit_operands(|_, operand| operands.push(operand.value));
+                for result in &op.results {
+                    if let SemOpKind::LoadCopy { place }
+                    | SemOpKind::LoadTake { place }
+                    | SemOpKind::LoadBorrow { place } = op.kind
+                    {
+                        origins.loaded.insert(result.id, place);
+                    }
+                    origins.record(result, &operands);
+                }
+            }
+            let mut operands = Vec::new();
+            let terminator = &block.terminator;
+            terminator.visit_operands(|_, operand| operands.push(operand.value));
+            terminator.visit_results(|result| origins.record(result, &operands));
+            terminator.visit_successors(|edge| {
+                for (arg, param) in edge.args.iter().zip(&blocks[&edge.target].args) {
+                    let from = origins.made_from.entry(param.value).or_default();
+                    from.push(arg.value);
+                }
+            });
+        }
+        origins
+    }
+
+    /// A number read from a collection is not made from its contents.
+    fn record(&mut self, result: &crate::ValueDef, operands: &[ValueId]) {
+        if result.own != OwnKind::None {
+            let from = self.made_from.entry(result.id).or_default();
+            from.extend_from_slice(operands);
+        }
+    }
+
+    /// Whether `value` was made from the contents of `place`.
+    fn reads(&self, value: ValueId, place: crate::PlaceId) -> bool {
+        let mut seen = HashSet::new();
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            if self.loaded.get(&value) == Some(&place) {
+                return true;
+            }
+            if seen.insert(value) {
+                pending.extend(self.made_from.get(&value).into_iter().flatten());
+            }
+        }
+        false
+    }
+}
+
 /// How contents move between the holders of one body.
 #[derive(Default)]
 struct ContentFlow {
     flows: HashMap<Holder, Vec<Holder>>,
-    stores: HashMap<crate::PlaceId, usize>,
+    /// Places whose own contents are changed and written back.
+    changed: HashSet<crate::PlaceId>,
     calls: HashMap<ValueId, Vec<Slot>>,
 }
 
@@ -78,18 +145,19 @@ impl ContentFlow {
             } = place.origin
             {
                 graph.flow(Holder::Place(parent), Holder::Place(place.id));
-                // A projected place is initialized with its parent.
-                graph.stores.insert(place.id, 1);
             }
         }
         let blocks: HashMap<_, _> = function.blocks.iter().map(|b| (b.id, b)).collect();
+        let origins = Origins::new(function);
         for block in &function.blocks {
             for op in block.operations() {
                 match &op.kind {
                     SemOpKind::StoreInit { place, value }
                     | SemOpKind::StoreAssign { place, value } => {
                         graph.flow(Holder::Value(value.value), Holder::Place(*place));
-                        *graph.stores.entry(*place).or_default() += 1;
+                        if !graph.changed.contains(place) && origins.reads(value.value, *place) {
+                            graph.changed.insert(*place);
+                        }
                     }
                     SemOpKind::LoadCopy { place }
                     | SemOpKind::LoadTake { place }
@@ -159,6 +227,8 @@ impl ContentFlow {
 enum Root {
     Place(crate::PlaceId),
     Value(ValueId),
+    /// Some part of a value.
+    Part(ValueId),
 }
 
 /// Finds the arguments that a body is finished with once a call returns.
@@ -177,11 +247,11 @@ impl<'a> LastUses<'a> {
         for op in function.blocks.iter().flat_map(crate::SemBlock::operations) {
             let root = match &op.kind {
                 SemOpKind::LoadBorrow { place } => Root::Place(*place),
-                SemOpKind::BeginBorrow { owner: source }
-                | SemOpKind::AggregateProjectBorrow {
+                SemOpKind::BeginBorrow { owner } => Root::Value(owner.value),
+                SemOpKind::AggregateProjectBorrow {
                     aggregate: source, ..
                 }
-                | SemOpKind::VariantProjectBorrow { source, .. } => Root::Value(source.value),
+                | SemOpKind::VariantProjectBorrow { source, .. } => Root::Part(source.value),
                 _ => continue,
             };
             sources.extend(op.results.iter().map(|result| (result.id, root)));
@@ -195,11 +265,12 @@ impl<'a> LastUses<'a> {
 
     fn root(&self, value: ValueId) -> Root {
         let mut root = Root::Value(value);
-        while let Root::Value(value) = root {
-            match self.sources.get(&value) {
-                Some(&source) => root = source,
-                None => break,
-            }
+        while let Root::Value(value) | Root::Part(value) = root {
+            root = match (self.sources.get(&value), root) {
+                (Some(&Root::Value(source)), Root::Part(_)) => Root::Part(source),
+                (Some(&source), _) => source,
+                (None, _) => break,
+            };
         }
         root
     }
@@ -225,10 +296,12 @@ impl<'a> LastUses<'a> {
             Root::Place(place) => op.kind.visit_places(|other| {
                 read |= self.contains(place, other) || self.contains(other, place);
             }),
-            Root::Value(value) => {
-                let owns = op.results.is_empty()
-                    || op.results.iter().any(|result| result.own != OwnKind::None);
-                if owns
+            Root::Value(value) | Root::Part(value) => {
+                // A number read from another part does not need this one.
+                let other = matches!(root, Root::Part(_))
+                    && !op.results.is_empty()
+                    && op.results.iter().all(|result| result.own == OwnKind::None);
+                if !other
                     && !matches!(
                         op.kind,
                         SemOpKind::DestroyValue { .. } | SemOpKind::EndBorrow { .. }
@@ -278,7 +351,7 @@ impl<'a> LastUses<'a> {
                 continue;
             }
             let after_call = start > block.ops.len();
-            if let (Root::Value(value), false) = (root, after_call) {
+            if let (Root::Value(value) | Root::Part(value), false) = (root, after_call) {
                 let mut read = false;
                 block
                     .terminator
@@ -342,8 +415,11 @@ impl Uses {
                     if !uses.finished(root, block, after) {
                         continue;
                     }
+                    let value = arg.operand.value;
+                    self.finished
+                        .insert((function.callable, value, (target, index)));
                     let source = match root {
-                        Root::Value(value) => params.get(&value),
+                        Root::Value(value) | Root::Part(value) => params.get(&value),
                         Root::Place(_) => None,
                     };
                     if let Some(&source) = source {
@@ -379,11 +455,14 @@ impl Uses {
                 match holder {
                     Holder::Value(value) => {
                         for &target in graph.calls.get(&value).into_iter().flatten() {
-                            self.content_forwards.entry(target).or_default().push(slot);
+                            self.content_forwards
+                                .entry(target)
+                                .or_default()
+                                .push((slot, value));
                         }
                     }
                     Holder::Place(place) => {
-                        if graph.stores.get(&place).is_some_and(|&count| count > 1)
+                        if graph.changed.contains(&place)
                             && ordinary(&function.places[place.0 as usize].ty)
                         {
                             self.rewritten.push(slot);
@@ -400,10 +479,27 @@ impl Uses {
     /// Without such a caller each call would copy the part anyway, and owning
     /// would add a retain for every other part.
     fn own_rewritten(&mut self, functions: &[SemFunction], borrowed: &HashSet<Slot>) {
-        let rewritten = reached(self.rewritten.drain(..), &self.content_forwards);
+        let reaching = std::mem::take(&mut self.content_forwards);
+        let forwards = |keep: &dyn Fn(CallableId, ValueId, Slot) -> bool| {
+            let mut edges: HashMap<Slot, Vec<Slot>> = HashMap::new();
+            for (&target, sources) in &reaching {
+                for &(source, value) in sources {
+                    if keep(source.0, value, target) {
+                        edges.entry(target).or_default().push(source);
+                    }
+                }
+            }
+            edges
+        };
+        let every = forwards(&|_, _, _| true);
+        let candidates = reached(self.rewritten.iter().copied(), &every);
         for function in functions {
-            self.collect_given(function, borrowed, &rewritten);
+            self.collect_given(function, borrowed, &candidates);
         }
+        // A body that needs its value after the call has to copy it there.
+        let last =
+            forwards(&|caller, value, target| self.finished.contains(&(caller, value, target)));
+        let rewritten = reached(self.rewritten.drain(..), &last);
         let owned = reached(self.pending.iter().copied(), &self.forwards);
         let given = reached(
             owned.into_iter().chain(self.given.drain(..)),

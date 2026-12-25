@@ -163,6 +163,55 @@ fn lengthened(value: Tagged) -> i64 {
     lines.len() + value.tag.id
 }
 
+#[resource]
+type Seat {
+    id: i64;
+}
+
+impl Seat {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Row {
+    seat: Rc<Seat>;
+    count: i64;
+}
+
+type Hall {
+    row: Row;
+    size: i64;
+}
+
+enum Place {
+    Free;
+    Taken(Row);
+}
+
+fn free(place: Place) -> bool {
+    match place {
+        .Free => true,
+        .Taken(_) => false,
+    }
+}
+
+// A part that shares a resource stays with the value that holds it.
+fn shared() {
+    let hall = Hall { row: Row { seat: Rc.new(Seat { id: 1 }), count: 2 }, size: 3 };
+    {
+        let row = hall.row;
+        println(f"row {row.count}");
+    };
+    println(f"hall {hall.size}");
+    let place: Place = .Taken(Row { seat: Rc.new(Seat { id: 2 }), count: 4 });
+    match place {
+        .Taken(row) => println(f"row {row.count}"),
+        .Free => println(free(place)),
+    }
+    println("done");
+}
+
 actor Keeper {
     var log: Log = Log { lines: ["k"], last: 0 };
 
@@ -217,6 +266,7 @@ fn main() {
     println(f"{kept.0.len()} {tuple.0.len()} {tuple.1}");
     let tagged = Tagged { lines: ["s"], tag: Tag { id: 7 } };
     println(f"{lengthened(tagged)} {lengthened(tagged)}");
+    shared();
     let keeper = spawn Keeper;
     println(keeper.grow().expect("grows"));
     println(keeper.fail(1).expect("in range"));

@@ -153,6 +153,7 @@ fn a_parameter_that_every_caller_keeps_stays_borrowed() {
         ("work(log)", SemParamPassing::Consume),
         ("twice(log)", SemParamPassing::Consume),
         ("work(log) + log.lines.len()", SemParamPassing::Borrow),
+        ("work(log) + log.last", SemParamPassing::Borrow),
         ("twice(log) + log.lines.len()", SemParamPassing::Borrow),
         (
             "{ var n = 0; for _ in 0..3 { n += work(log); } n }",
@@ -170,6 +171,29 @@ fn a_parameter_that_every_caller_keeps_stays_borrowed() {
         );
         assert_eq!(passing(&source), expected, "{main}");
     }
+}
+
+#[test]
+fn a_forwarded_parameter_that_is_read_again_stays_borrowed() {
+    for rest in ["log.last", "log.lines.len()"] {
+        let source = format!(
+            "fn grown(log: Log) -> i64 {{ var lines = log.lines; lines.push(1); lines.len() }}
+            fn work(log: Log) -> i64 {{ let n = grown(log); n + {rest} }}
+            fn main() {{ println(work(Log {{ lines: [], last: 0 }})); }}"
+        );
+        assert_eq!(passing(&source), SemParamPassing::Borrow, "{rest}");
+    }
+}
+
+#[test]
+fn a_local_that_is_only_replaced_does_not_rewrite_the_parameter() {
+    let source = "fn work(log: Log) -> i64 {
+            var lines = log.lines;
+            if lines.len() == 0 { lines = [1]; }
+            lines.len()
+        }
+        fn main() { println(work(Log { lines: [], last: 0 })); }";
+    assert_eq!(passing(source), SemParamPassing::Borrow);
 }
 
 #[test]

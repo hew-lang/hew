@@ -33,12 +33,7 @@ pub(crate) fn lend_module_elements(module: &mut SemModule) {
     let (checks, functions) = BodyChecks::split(module);
     let mut pass = Pass {
         checks: &checks,
-        silent: SilentTypes::new(
-            checks.facts,
-            checks.aggregates,
-            checks.variants,
-            checks.clone_impls,
-        ),
+        silent: checks.silent_types(),
     };
     for function in functions {
         pass.lend(function);

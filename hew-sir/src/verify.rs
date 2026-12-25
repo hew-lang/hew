@@ -1557,6 +1557,16 @@ impl<'a> BodyChecks<'a> {
         (checks, &mut module.functions)
     }
 
+    /// Which types a program cannot observe being copied or released.
+    pub(crate) fn silent_types(&self) -> crate::element_loans::SilentTypes<'a> {
+        crate::element_loans::SilentTypes::new(
+            self.facts,
+            self.aggregates,
+            self.variants,
+            self.clone_impls,
+        )
+    }
+
     /// Whether a rewritten body still passes every check of its module.
     pub(crate) fn accept(&self, function: &SemFunction) -> bool {
         self.refusals(function).is_empty()

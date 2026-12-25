@@ -375,18 +375,25 @@ pub fn transfer_module_dead_local_reads(
 /// written again or the local ends. A body it refuses keeps those copies.
 pub(crate) fn transfer_module_dead_field_reads(module: &mut SemModule) {
     let (checks, functions) = crate::verify::BodyChecks::split(module);
+    let mut silent = checks.silent_types();
     for function in functions {
-        let copies_field = |operation: &crate::SemOp| {
-            matches!(operation.kind, SemOpKind::LoadCopy { place }
-                if matches!(function.places[place.0 as usize].origin,
-                    crate::PlaceOrigin::Aggregate { .. }))
-        };
-        if !function
+        // A moved field is released before the record that held it, so this
+        // must not be observable.
+        let copied: BTreeSet<_> = function
             .blocks
             .iter()
             .flat_map(crate::SemBlock::operations)
-            .any(copies_field)
-        {
+            .filter_map(|operation| match operation.kind {
+                SemOpKind::LoadCopy { place } => Some(place),
+                _ => None,
+            })
+            .filter(|place| {
+                let place = &function.places[place.0 as usize];
+                matches!(place.origin, crate::PlaceOrigin::Aggregate { .. })
+                    && silent.contains(&place.ty)
+            })
+            .collect();
+        if copied.is_empty() {
             continue;
         }
         let fields = |proposed: &mut SemFunction, only: Option<crate::OpId>| {
@@ -397,7 +404,8 @@ pub(crate) fn transfer_module_dead_field_reads(module: &mut SemModule) {
                 checks.facts,
                 checks.resources,
                 &|plan, roots, place, operation| {
-                    only.is_none_or(|only| only == operation)
+                    copied.contains(&place)
+                        && only.is_none_or(|only| only == operation)
                         && plan.projection(place).is_some_and(|found| {
                             !found.path.is_empty()
                                 && matches!(found.root, crate::OwnerRoot::Local(root)
@@ -431,8 +439,9 @@ pub(crate) fn transfer_module_dead_field_reads(module: &mut SemModule) {
 /// A body the verifier refuses keeps its copies.
 pub(crate) fn transfer_module_matched_locals(module: &mut SemModule) {
     let (checks, functions) = crate::verify::BodyChecks::split(module);
+    let mut silent = checks.silent_types();
     for function in functions {
-        if let Some(proposed) = transfer_matched_locals(&checks, function) {
+        if let Some(proposed) = transfer_matched_locals(&checks, &mut silent, function) {
             if checks.accept(&proposed) {
                 *function = proposed;
             }
@@ -453,6 +462,7 @@ struct MatchedLocal {
 
 fn transfer_matched_locals(
     checks: &crate::verify::BodyChecks<'_>,
+    silent: &mut crate::element_loans::SilentTypes<'_>,
     function: &SemFunction,
 ) -> Option<SemFunction> {
     let switches = function
@@ -471,7 +481,12 @@ fn transfer_matched_locals(
     )
     .ok()?;
     let roots = transferable_roots(function, &plan, checks.facts);
-    let matched = matched_locals(function, &plan, &roots)?;
+    let mut matched = matched_locals(function, &plan, &roots)?;
+    // A payload that moves out is released before the local's scope ends.
+    matched.retain(|local| silent.contains(&function.places[local.place.0 as usize].ty));
+    if matched.is_empty() {
+        return None;
+    }
     let mut proposed = function.clone();
     let (mut next_value, mut next_op) = next_identities(function);
     let mut next_block = function.blocks.iter().map(|block| block.id.0).max()? + 1;

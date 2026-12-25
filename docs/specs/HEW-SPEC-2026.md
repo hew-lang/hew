@@ -2243,10 +2243,11 @@ cost of each operation is stated in §1.3.
 method or receive handler, the compiler infers for each parameter of ordinary
 data whether the callee borrows the argument or receives the caller's
 reference. At the caller's last use of a value, an argument for a parameter
-that the callee stores, returns or changes in whole or in part hands its
-reference over, so
+that the callee stores, returns or changes hands its reference over, so
 `v = add(v, x)` writes in place inside `add` when `v` was unique, exactly as a
-`consume` parameter would. Inference never lends a value that escapes the call:
+`consume` parameter would. The same holds when the callee changes a part of the
+parameter, such as a vector in a field, unless copying the whole value would run
+a `Clone` or share a counted reference. Inference never lends a value that escapes the call:
 a parameter the callee stores, returns, captures or sends receives a reference
 of its own. The inferred convention changes cost only. A parameter's declared
 contract, borrowed or `consume`, is what callers and callable types see, and

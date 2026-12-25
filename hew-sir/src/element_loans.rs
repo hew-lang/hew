@@ -20,9 +20,9 @@ use hew_types::{ResolvedTy, RuntimeCallFamily, RuntimeResultEffect, TypeInstance
 use crate::ownership::TypeFactTable;
 use crate::verify::BodyChecks;
 use crate::{
-    AggregateShapeRef, BindingTarget, BlockId, BoundaryDecision, CallResult, OpId, Operand,
-    OwnKind, PlaceId, PlaceOrigin, SemBlock, SemFunction, SemModule, SemOp, SemOpKind,
-    SemTerminator, ValueDef, ValueId,
+    AggregateShapeRef, BindingTarget, BlockId, BoundaryDecision, CallResult, CallableId, OpId,
+    Operand, OwnKind, PlaceId, PlaceOrigin, SemAggregateShape, SemBlock, SemFunction, SemModule,
+    SemOp, SemOpKind, SemTerminator, SemVariantShape, ValueDef, ValueId,
 };
 
 /// Lend every indexed element whose copy a body only reads.
@@ -33,7 +33,12 @@ pub(crate) fn lend_module_elements(module: &mut SemModule) {
     let (checks, functions) = BodyChecks::split(module);
     let mut pass = Pass {
         checks: &checks,
-        silent: BTreeMap::new(),
+        silent: SilentTypes::new(
+            checks.facts,
+            checks.aggregates,
+            checks.variants,
+            checks.clone_impls,
+        ),
     };
     for function in functions {
         pass.lend(function);
@@ -64,7 +69,7 @@ impl Loan {
 
 struct Pass<'a> {
     checks: &'a BodyChecks<'a>,
-    silent: BTreeMap<ResolvedTy, bool>,
+    silent: SilentTypes<'a>,
 }
 
 impl Pass<'_> {
@@ -174,7 +179,7 @@ impl Pass<'_> {
         if !proposal
             .delayed_releases
             .iter()
-            .all(|ty| self.is_silent(ty))
+            .all(|ty| self.silent.contains(ty))
         {
             return None;
         }
@@ -198,21 +203,46 @@ impl Pass<'_> {
         };
         lending_family(*family).is_some()
             && result.own == OwnKind::Owned
-            && self.is_silent(&result.ty)
+            && self.silent.contains(&result.ty)
+    }
+}
+
+/// Which types a program cannot observe being copied or released.
+pub(crate) struct SilentTypes<'a> {
+    facts: &'a TypeFactTable,
+    aggregates: &'a [SemAggregateShape],
+    variants: &'a [SemVariantShape],
+    clone_impls: &'a BTreeMap<ResolvedTy, CallableId>,
+    known: BTreeMap<ResolvedTy, bool>,
+}
+
+impl<'a> SilentTypes<'a> {
+    pub(crate) fn new(
+        facts: &'a TypeFactTable,
+        aggregates: &'a [SemAggregateShape],
+        variants: &'a [SemVariantShape],
+        clone_impls: &'a BTreeMap<ResolvedTy, CallableId>,
+    ) -> Self {
+        Self {
+            facts,
+            aggregates,
+            variants,
+            clone_impls,
+            known: BTreeMap::new(),
+        }
     }
 
     /// Whether a program cannot tell how many owners a value has or when one
     /// is released: it reaches no shared handle, resource or authored copy.
-    fn is_silent(&mut self, ty: &ResolvedTy) -> bool {
-        if let Some(&known) = self.silent.get(ty) {
+    pub(crate) fn contains(&mut self, ty: &ResolvedTy) -> bool {
+        if let Some(&known) = self.known.get(ty) {
             return known;
         }
         // A recursive type is silent when everything else it reaches is.
-        self.silent.insert(ty.clone(), true);
-        let silent = !self.checks.clone_impls.contains_key(ty)
+        self.known.insert(ty.clone(), true);
+        let silent = !self.clone_impls.contains_key(ty)
             && !crate::is_actor_reference(ty)
             && self
-                .checks
                 .facts
                 .get(&TypeInstanceKey(ty.clone()))
                 .is_some_and(|row| {
@@ -221,17 +251,13 @@ impl Pass<'_> {
                         hew_types::ValueClass::BitCopy | hew_types::ValueClass::CowValue
                     )
                 })
-            && crate::derived_capability_components(
-                ty,
-                self.checks.aggregates,
-                self.checks.variants,
-            )
-            .is_ok_and(|parts| parts.iter().all(|part| self.is_silent(part)));
+            && crate::derived_capability_components(ty, self.aggregates, self.variants)
+                .is_ok_and(|parts| parts.iter().all(|part| self.contains(part)));
         if !silent {
             // Answers found while this one was assumed may rest on it.
-            self.silent.retain(|_, answer| !*answer);
+            self.known.retain(|_, answer| !*answer);
         }
-        self.silent.insert(ty.clone(), silent);
+        self.known.insert(ty.clone(), silent);
         silent
     }
 }

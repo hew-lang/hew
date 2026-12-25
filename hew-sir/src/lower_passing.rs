@@ -34,6 +34,23 @@ struct Uses {
     has_private_slots: bool,
     rewritten: Vec<Slot>,
     content_forwards: HashMap<Slot, Vec<Slot>>,
+    given: Vec<Slot>,
+    given_forwards: HashMap<Slot, Vec<Slot>>,
+}
+
+/// Every slot that `edges` leads to from `seeds`, with the seeds themselves.
+fn reached(
+    seeds: impl IntoIterator<Item = Slot>,
+    edges: &HashMap<Slot, Vec<Slot>>,
+) -> HashSet<Slot> {
+    let mut pending: Vec<_> = seeds.into_iter().collect();
+    let mut seen = HashSet::new();
+    while let Some(slot) = pending.pop() {
+        if seen.insert(slot) {
+            pending.extend(edges.get(&slot).into_iter().flatten().copied());
+        }
+    }
+    seen
 }
 
 /// Where the contents of a parameter can be held inside one body.
@@ -137,7 +154,209 @@ impl ContentFlow {
     }
 }
 
+/// What a call argument reads, to tell whether its caller needs it again.
+#[derive(Clone, Copy)]
+enum Root {
+    Place(crate::PlaceId),
+    Value(ValueId),
+}
+
+/// Finds the arguments that a body is finished with once a call returns.
+///
+/// This only weighs costs. An argument taken for finished that is needed after
+/// all is copied at the call.
+struct LastUses<'a> {
+    function: &'a SemFunction,
+    blocks: HashMap<crate::BlockId, &'a crate::SemBlock>,
+    sources: HashMap<ValueId, Root>,
+}
+
+impl<'a> LastUses<'a> {
+    fn new(function: &'a SemFunction) -> Self {
+        let mut sources = HashMap::new();
+        for op in function.blocks.iter().flat_map(crate::SemBlock::operations) {
+            let root = match &op.kind {
+                SemOpKind::LoadBorrow { place } => Root::Place(*place),
+                SemOpKind::BeginBorrow { owner: source }
+                | SemOpKind::AggregateProjectBorrow {
+                    aggregate: source, ..
+                }
+                | SemOpKind::VariantProjectBorrow { source, .. } => Root::Value(source.value),
+                _ => continue,
+            };
+            sources.extend(op.results.iter().map(|result| (result.id, root)));
+        }
+        Self {
+            function,
+            blocks: function.blocks.iter().map(|b| (b.id, b)).collect(),
+            sources,
+        }
+    }
+
+    fn root(&self, value: ValueId) -> Root {
+        let mut root = Root::Value(value);
+        while let Root::Value(value) = root {
+            match self.sources.get(&value) {
+                Some(&source) => root = source,
+                None => break,
+            }
+        }
+        root
+    }
+
+    /// Whether `outer` is `inner` or contains it.
+    fn contains(&self, outer: crate::PlaceId, inner: crate::PlaceId) -> bool {
+        let mut place = inner;
+        while place != outer {
+            match self.function.places[place.0 as usize].origin {
+                crate::PlaceOrigin::Aggregate {
+                    base: crate::PlaceBase::Place(parent),
+                    ..
+                } => place = parent,
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    fn reads(&self, op: &crate::SemOp, root: Root) -> bool {
+        let mut read = false;
+        match root {
+            Root::Place(place) => op.kind.visit_places(|other| {
+                read |= self.contains(place, other) || self.contains(other, place);
+            }),
+            Root::Value(value) => {
+                let owns = op.results.is_empty()
+                    || op.results.iter().any(|result| result.own != OwnKind::None);
+                if owns
+                    && !matches!(
+                        op.kind,
+                        SemOpKind::DestroyValue { .. } | SemOpKind::EndBorrow { .. }
+                    )
+                {
+                    op.visit_operands(|_, operand| read |= operand.value == value);
+                }
+            }
+        }
+        read
+    }
+
+    /// Whether nothing reads `root` after operation `index` of `block`.
+    fn finished(&self, root: Root, block: &'a crate::SemBlock, index: usize) -> bool {
+        let deferred = self
+            .function
+            .blocks
+            .iter()
+            .flat_map(crate::SemBlock::operations)
+            .any(|op| matches!(op.kind, SemOpKind::RegisterDefer { .. }) && self.reads(op, root));
+        if deferred {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        let mut pending = vec![(block, index)];
+        while let Some((block, start)) = pending.pop() {
+            let mut replaced = false;
+            for op in block.operations().skip(start) {
+                replaced = match (&op.kind, root) {
+                    (
+                        SemOpKind::AllocPlace { place }
+                        | SemOpKind::StoreInit { place, .. }
+                        | SemOpKind::StoreAssign { place, .. }
+                        | SemOpKind::EndLifetime { place },
+                        Root::Place(root),
+                    ) => self.contains(*place, root),
+                    _ => false,
+                };
+                if replaced {
+                    break;
+                }
+                if self.reads(op, root) {
+                    return false;
+                }
+            }
+            if replaced {
+                continue;
+            }
+            let after_call = start > block.ops.len();
+            if let (Root::Value(value), false) = (root, after_call) {
+                let mut read = false;
+                block
+                    .terminator
+                    .visit_operands(|_, operand| read |= operand.value == value);
+                if read {
+                    return false;
+                }
+            }
+            block.terminator.visit_successors(|edge| {
+                if seen.insert(edge.target) {
+                    pending.push((self.blocks[&edge.target], 0));
+                }
+            });
+        }
+        true
+    }
+}
+
 impl Uses {
+    /// Find the arguments that callers are finished with after a call. A
+    /// caller's own borrowed parameter is only as finished as its argument.
+    fn collect_given(
+        &mut self,
+        function: &SemFunction,
+        borrowed: &HashSet<Slot>,
+        rewritten: &HashSet<Slot>,
+    ) {
+        let params: HashMap<_, _> = function
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, param)| (param.value, (function.callable, index)))
+            .filter(|(_, slot)| borrowed.contains(slot))
+            .collect();
+        let mut uses = None;
+        for block in &function.blocks {
+            let calls = block
+                .operations()
+                .enumerate()
+                .filter_map(|(index, op)| match &op.kind {
+                    SemOpKind::TaskInvoke {
+                        callee: InvocationCallee::Direct(target),
+                        args,
+                        ..
+                    } => Some((*target, args, index + 1)),
+                    _ => None,
+                })
+                .chain(match &block.terminator {
+                    SemTerminator::Call { callee, args, .. } => {
+                        Some((*callee, args, block.ops.len() + 1))
+                    }
+                    _ => None,
+                });
+            for (target, args, after) in calls {
+                for (index, arg) in args.iter().enumerate() {
+                    if !rewritten.contains(&(target, index)) {
+                        continue;
+                    }
+                    let uses = uses.get_or_insert_with(|| LastUses::new(function));
+                    let root = uses.root(arg.operand.value);
+                    if !uses.finished(root, block, after) {
+                        continue;
+                    }
+                    let source = match root {
+                        Root::Value(value) => params.get(&value),
+                        Root::Place(_) => None,
+                    };
+                    if let Some(&source) = source {
+                        let targets = self.given_forwards.entry(source).or_default();
+                        targets.push((target, index));
+                    } else {
+                        self.given.push((target, index));
+                    }
+                }
+            }
+        }
+    }
+
     /// Find parameters whose contents, or some part of them, a body rewrites.
     ///
     /// Borrowing such a parameter forces a copy of the part on every call, so
@@ -176,18 +395,25 @@ impl Uses {
         }
     }
 
-    /// A caller's value is rewritten when a callee rewrites what it is given.
-    fn own_rewritten(&mut self, borrowed: &HashSet<Slot>) {
-        let mut seen = HashSet::new();
-        while let Some(slot) = self.rewritten.pop() {
-            if seen.insert(slot) {
-                if borrowed.contains(&slot) {
-                    self.pending.push(slot);
-                }
-                self.rewritten
-                    .extend(self.content_forwards.remove(&slot).unwrap_or_default());
-            }
+    /// Own the parameters that a body rewrites and some caller gives up.
+    ///
+    /// Without such a caller each call would copy the part anyway, and owning
+    /// would add a retain for every other part.
+    fn own_rewritten(&mut self, functions: &[SemFunction], borrowed: &HashSet<Slot>) {
+        let rewritten = reached(self.rewritten.drain(..), &self.content_forwards);
+        for function in functions {
+            self.collect_given(function, borrowed, &rewritten);
         }
+        let owned = reached(self.pending.iter().copied(), &self.forwards);
+        let given = reached(
+            owned.into_iter().chain(self.given.drain(..)),
+            &self.given_forwards,
+        );
+        self.pending.extend(
+            rewritten
+                .into_iter()
+                .filter(|slot| borrowed.contains(slot) && given.contains(slot)),
+        );
     }
 
     fn collect(
@@ -315,6 +541,13 @@ impl<'a> InstanceService<'a> {
         boundaries.extend(self.structural_display.values().filter_map(|s| s.display));
         let mut graph = Uses::default();
         let mut borrowed = HashSet::new();
+        // Copying a parameter that is not silent could run a `Clone`.
+        let mut silent = crate::element_loans::SilentTypes::new(
+            self.checked_facts.rows(),
+            &self.aggregate_shapes,
+            &self.variant_shapes,
+            &self.clone_impls,
+        );
         for function in &self.functions {
             let header = &self.table.callables[function.callable.0 as usize];
             for op in function.blocks.iter().flat_map(crate::SemBlock::operations) {
@@ -341,8 +574,14 @@ impl<'a> InstanceService<'a> {
                 if passing == SemParamPassing::Borrow {
                     params.insert(arg.value, slot);
                     borrowed.insert(slot);
+                    if self.actor_sources.contains_key(&function.callable) {
+                        // The mailbox gives a handler its arguments.
+                        graph.given.push(slot);
+                    }
                 }
-                if matches!(passing, SemParamPassing::Borrow | SemParamPassing::Consume) {
+                if passing == SemParamPassing::Consume
+                    || passing == SemParamPassing::Borrow && silent.contains(&arg.ty)
+                {
                     held.push((arg.value, slot));
                 }
             }
@@ -355,7 +594,7 @@ impl<'a> InstanceService<'a> {
                 );
             }
         }
-        graph.own_rewritten(&borrowed);
+        graph.own_rewritten(&self.functions, &borrowed);
         // Propagate only new owning obligations. A recursive component
         // without an owning use remains borrowed.
         let mut plan = Plan {

@@ -146,6 +146,47 @@ fn a_parameter_that_is_only_read_stays_borrowed() {
 }
 
 #[test]
+fn a_parameter_that_every_caller_keeps_stays_borrowed() {
+    let work = "fn work(log: Log) -> i64 { var lines = log.lines; lines.push(1); lines.len() }";
+    let twice = "fn twice(log: Log) -> i64 { work(log) }";
+    for (main, expected) in [
+        ("work(log)", SemParamPassing::Consume),
+        ("twice(log)", SemParamPassing::Consume),
+        ("work(log) + log.lines.len()", SemParamPassing::Borrow),
+        ("twice(log) + log.lines.len()", SemParamPassing::Borrow),
+        (
+            "{ var n = 0; for _ in 0..3 { n += work(log); } n }",
+            SemParamPassing::Borrow,
+        ),
+        (
+            "{ defer println(log.lines.len()); work(log) }",
+            SemParamPassing::Borrow,
+        ),
+    ] {
+        let source = format!(
+            "{work} {twice}
+            fn run() -> i64 {{ let log = Log {{ lines: [], last: 0 }}; {main} }}
+            fn main() {{ println(run()); }}"
+        );
+        assert_eq!(passing(&source), expected, "{main}");
+    }
+}
+
+#[test]
+fn a_parameter_with_an_authored_clone_stays_borrowed() {
+    let source = "type Tag { id: i64; }
+        impl Clone for Tag { fn clone(self) -> Tag { Tag { id: self.id + 1 } } }
+        type Tagged { lines: Vec<i64>; tag: Tag; }
+        fn work(value: Tagged) -> i64 {
+            var lines = value.lines;
+            lines.push(1);
+            lines.len() + value.tag.id
+        }
+        fn main() { println(work(Tagged { lines: [1], tag: Tag { id: 7 } })); }";
+    assert_eq!(passing(source), SemParamPassing::Borrow);
+}
+
+#[test]
 fn a_match_consumes_a_local_that_only_its_empty_arms_keep() {
     let source = "fn work(n: i64) -> i64 {
             var stage: Stage = .Open([]);

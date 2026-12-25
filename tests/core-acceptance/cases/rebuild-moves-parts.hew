@@ -141,6 +141,28 @@ fn locals() {
     println(f"{total} {held.is_none()}");
 }
 
+type Tag {
+    id: i64;
+}
+
+impl Clone for Tag {
+    fn clone(self) -> Tag {
+        println(f"clone {self.id}");
+        Tag { id: self.id + 1 }
+    }
+}
+
+type Tagged {
+    lines: Vec<string>;
+    tag: Tag;
+}
+
+fn lengthened(value: Tagged) -> i64 {
+    var lines = value.lines;
+    lines.push("t");
+    lines.len() + value.tag.id
+}
+
 actor Keeper {
     var log: Log = Log { lines: ["k"], last: 0 };
 
@@ -193,6 +215,8 @@ fn main() {
     items.push("q");
     tuple = (items, 2);
     println(f"{kept.0.len()} {tuple.0.len()} {tuple.1}");
+    let tagged = Tagged { lines: ["s"], tag: Tag { id: 7 } };
+    println(f"{lengthened(tagged)} {lengthened(tagged)}");
     let keeper = spawn Keeper;
     println(keeper.grow().expect("grows"));
     println(keeper.fail(1).expect("in range"));

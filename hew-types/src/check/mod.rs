@@ -3385,6 +3385,7 @@ impl Checker {
             place_write_depth: self.place_write_depth.clone(),
             pattern_reads: self.pattern_reads.clone(),
             pattern_place: self.pattern_place.clone(),
+            opened_owner: self.opened_owner.clone(),
             actor_protocol_descriptors: self.actor_protocol_descriptors.clone(),
             lambda_actor_declarations: self.lambda_actor_declarations.clone(),
             impl_alias_scopes: self.impl_alias_scopes.clone(),

@@ -2904,13 +2904,14 @@ pub(super) struct CaptureTake {
     pub(super) site: Option<crate::env::CaptureTakeSite>,
 }
 
-/// Where a name an arm bound out of a captured enum comes from.
+/// Where a name an arm bound out of a kept enum comes from.
 #[derive(Debug, Clone)]
 pub(super) struct LentPayload {
-    /// The capture, or another lent name, the arm matched.
+    /// The capture, state field or other lent name the arm matched.
     pub(super) owner: crate::env::TypeBindingId,
-    /// The matched part of the owner, when the owner tracks moves out of it.
-    pub(super) path: Option<crate::env::PlacePath>,
+    /// The matched part of the owner and the arm it is lent to, when the owner
+    /// tracks moves out of it.
+    pub(super) place: Option<(crate::env::PlacePath, crate::env::LentArmId)>,
     pub(super) ty: Ty,
     /// The arm leaves that bind the name.
     pub(super) leaves: Vec<SpanKey>,
@@ -4701,6 +4702,9 @@ pub struct Checker {
     /// own fields, and every other pattern shape drops it, because a variant
     /// payload or a temporary scrutinee is not a field of a caller's place.
     pub(super) pattern_place: Option<(hew_parser::ast::Ident, crate::env::PlacePath)>,
+    /// The first pattern bound since the scrutinee that takes a value kept
+    /// whole, such as a resource, apart.
+    pub(super) opened_owner: Option<Span>,
     /// Actor protocol descriptors (`receive fn` → stable hash-derived `msg_id`),
     /// built once before body checking so the active-mode
     /// `Actor`'s own actor-handle type → `TlsHandler`'s coercion can confirm an
@@ -5256,6 +5260,7 @@ impl Checker {
             place_write_depth: 0,
             pattern_reads: HashMap::new(),
             pattern_place: None,
+            opened_owner: None,
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),
             impl_alias_scopes: Vec::new(),

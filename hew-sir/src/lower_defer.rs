@@ -385,6 +385,15 @@ impl Builder<'_, '_> {
         {
             return Err(self.unsettled_error(seat, UnsettledUse::Return));
         }
+        if let Some(seat) = self
+            .seats
+            .maybe_empty
+            .iter()
+            .copied()
+            .find(|&place| self.state_field(place).is_some())
+        {
+            return Err(self.state_hole_error(seat));
+        }
         let returned = self.returned_receiver.take();
         if let (Some(result), Some((ty, shape))) = (&mut value, dual) {
             let receiver = self.handed_back_receiver(returned)?;

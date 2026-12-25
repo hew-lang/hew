@@ -201,9 +201,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   the type implements `Clone`.
 
 - A lambda actor cannot rename the payload of a captured enum when the payload
-  has no copy, since the actor keeps its captures for the next message. The
-  actor below is `E_OWN_CONSUME_BORROWED`. It previously compiled, although a
-  named actor already refused the same handler.
+  has no copy and nothing replaces it, since the actor keeps its captures for
+  the next message. The actor below is `E_USE_AFTER_CONSUME`. It previously
+  compiled, although a named actor already refused the same handler.
 
   ```hew
   let taker = actor move |x: i64| -> i64 {
@@ -214,8 +214,8 @@ Old spellings and layouts quoted below are history, not current guidance.
   };
   ```
 
-  Read the payload where it is, as in `.Some(lock) => lock.n + x`, or pass it to
-  a function that borrows it.
+  Read the payload where it is, as in `.Some(lock) => lock.n + x`, pass it to a
+  function that borrows it, or store a replacement in `held` on every path.
 
 - A closure that takes a captured value of a generic type `T` and can run again
   needs a copy of it for each call. A generic function with such a closure is

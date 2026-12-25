@@ -314,7 +314,11 @@ impl Checker {
             .map(|ty| ty.substitute_type_params_parallel(&substitutions))
     }
 
-    pub(super) fn independent_record_or_tuple_field(&self, parent: &Ty, field: &str) -> Option<Ty> {
+    pub(in crate::check) fn independent_record_or_tuple_field(
+        &self,
+        parent: &Ty,
+        field: &str,
+    ) -> Option<Ty> {
         match parent {
             Ty::Tuple(items) => items.get(field.parse::<usize>().ok()?).cloned(),
             Ty::Named { head, args } => {
@@ -636,6 +640,10 @@ impl Checker {
         }
         self.env
             .note_place_use(root, path, span, self.place_base_depth > 0);
+        if let Some(owner) = self.env.lookup_ref(root).map(|binding| binding.id) {
+            self.env
+                .note_lent_read(owner, path, span, self.place_base_depth > 0);
+        }
         let Some((conflict, moved_path, moved_at)) = self.env.place_move_conflict(root, path)
         else {
             return;

@@ -167,6 +167,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             failure_exit: false,
             deferred_initialized: BTreeSet::new(),
             seats: super::deferred::SeatState::default(),
+            state_takes: BTreeMap::new(),
             slot_recovery: Vec::new(),
             indexed_receiver_loans: HashMap::new(),
             scope_parks: BTreeMap::new(),
@@ -590,14 +591,20 @@ impl<'hir, 'service> Builder<'hir, 'service> {
 
     /// Refuse a transfer out of a binding that only borrows its value.
     fn borrowed_transfer(&self, binding: BindingId, source: ValueId) -> SirLoweringError {
-        let name = &self.source_bindings[self.binding_declarations[&binding]].name;
+        let declared = &self.source_bindings[self.binding_declarations[&binding]];
+        // A pattern's carrier has a name the source did not write.
+        let subject = if declared.origin == crate::BindingOrigin::Authored {
+            format!("`{}`", declared.name)
+        } else {
+            "the value this pattern takes apart".to_string()
+        };
         let detail = self
             .value_ty(source)
             .and_then(|ty| self.borrowed_binding_remedy(binding, source, &ty, None));
         SirLoweringError::Ownership {
             kind: SirOwnershipError::ConsumeBorrowed,
             message: format!(
-                "`{name}` is borrowed here; a value with no copy operation transfers only from an owning binding"
+                "{subject} is borrowed here; a value with no copy operation transfers only from an owning binding"
             ),
             span: None,
             detail,

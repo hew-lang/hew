@@ -633,76 +633,72 @@ impl Builder<'_, '_> {
         place: PlaceId,
         expression: &HirExpr,
     ) -> Result<bool, SirLoweringError> {
-        if self.state_seat(place).is_none() {
+        if self.state_field(place).is_none() {
             return Ok(false);
         }
         let ty = self.ty(&expression.ty);
         self.service.require_type_facts(&ty)?;
         if self.has_no_copy(&ty) {
             let read = self.place_name(place);
-            self.refuse_kept_state_take(place, read, &ty, &expression.span)?;
+            self.note_state_take(place, read, &ty, &expression.span);
             return Ok(false);
         }
         Ok(true)
     }
 
-    /// Refuse to take `place`, or part of it, out of actor state that the
-    /// body cannot store back: the actor keeps it for its next message.
-    /// `read` names the value the body would take, of type `ty`, at `span`.
-    pub(super) fn refuse_kept_state_take(
+    /// Remember that this body takes `place`, or part of it, out of actor
+    /// state at `span`, for a refusal where a path returns without storing a
+    /// replacement. `read` names the value taken, of type `ty`.
+    pub(super) fn note_state_take(
         &mut self,
         place: PlaceId,
         read: Option<String>,
         ty: &ResolvedTy,
         span: &hew_parser::ast::Span,
-    ) -> Result<(), SirLoweringError> {
-        let Some(seat) = self.state_seat(place) else {
-            return Ok(());
-        };
-        let Some(state) = self
-            .source_bindings
-            .iter()
-            .find(|binding| binding.target == BindingTarget::Place(seat))
-            .filter(|binding| !binding.mutable)
-        else {
-            return Ok(());
-        };
-        let name = state.name.clone();
-        let field = read
-            .as_ref()
-            .and_then(|read| Some(format!(", as in `{read}.{}`,", self.copied_field(ty)?)))
-            .unwrap_or_default();
-        let read = read.unwrap_or_else(|| name.clone());
-        Err(SirLoweringError::Ownership {
-            kind: SirOwnershipError::ConsumeBorrowed,
+    ) {
+        if self.state_field(place).is_some() {
+            self.state_takes
+                .entry(place)
+                .or_insert_with(|| super::StateTake {
+                    read,
+                    ty: ty.clone(),
+                    span: span.clone(),
+                });
+        }
+    }
+
+    /// Refuse a return that leaves the actor state at `place` empty: the actor
+    /// keeps it for its next message. The checker refuses this where the types
+    /// are known, so only an instantiation whose type has no copy gets here.
+    pub(super) fn state_hole_error(&mut self, place: PlaceId) -> SirLoweringError {
+        let name = self
+            .place_name(place)
+            .unwrap_or_else(|| "a state field".to_string());
+        let taken = self.state_takes.get(&place).cloned();
+        let help = taken.as_ref().map(|taken| {
+            let read = taken.read.clone().unwrap_or_else(|| name.clone());
+            let field = self
+                .copied_field(&taken.ty)
+                .map_or_else(String::new, |field| format!(", as in `{read}.{field}`,"));
+            format!(
+                "in this instantiation `{}` has no copy; read `{read}` in place{field} pass it to \
+                 a function that borrows it, or re-initialize `{name}` before every exit",
+                taken.ty.user_facing()
+            )
+        });
+        SirLoweringError::Ownership {
+            kind: SirOwnershipError::UnsettledSeat,
             message: format!(
                 "actor state `{name}` is consumed here and is not re-initialized on every exit"
             ),
-            span: Some(span.clone()),
-            detail: Some(Box::new(crate::SirRefusalDetail {
-                step: None,
-                help: vec![format!(
-                    "the actor keeps `{name}` for its next message, and `{}` has no copy to \
-                     take; read `{read}` in place{field} or pass it to a function that borrows it",
-                    ty.user_facing()
-                )],
-                source: None,
-            })),
-        })
-    }
-
-    /// The actor state seat that `place` is, or lies beneath.
-    fn state_seat(&self, place: PlaceId) -> Option<PlaceId> {
-        let mut current = place;
-        loop {
-            match self.places[current.0 as usize].origin {
-                PlaceOrigin::ActorState { .. } => return Some(current),
-                PlaceOrigin::Aggregate {
-                    base: crate::PlaceBase::Place(base),
-                    ..
-                } => current = base,
-                _ => return None,
-            }
+            span: taken.map(|taken| taken.span),
+            detail: help.map(|help| {
+                Box::new(crate::SirRefusalDetail {
+                    step: None,
+                    help: vec![help],
+                    source: None,
+                })
+            }),
         }
     }
 

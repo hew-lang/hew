@@ -590,7 +590,7 @@ impl Builder<'_, '_> {
 
     /// Whether a destructure names a field that has no copy. The statements
     /// after it hold the patterns nested in it.
-    fn destructure_takes_field(
+    pub(super) fn destructure_takes_field(
         &mut self,
         fields: &[HirDestructureField],
         following: &[HirStmt],

@@ -1484,6 +1484,9 @@ impl Checker {
         // authority on that rule) and so are assignment targets, which
         // write rather than read.
         if !is_moved && !is_write_target {
+            if shadowed {
+                self.env.note_lent_read(binding_id, &[], span, false);
+            }
             if !shadowed {
                 self.report_place_use_after_move(ident, &[], span);
             } else if let Some(moved) = moved_projection {

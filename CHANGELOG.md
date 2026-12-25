@@ -212,10 +212,9 @@
   closed value is an element of a collection. A loop in such a `close` could
   exceed the actor's heap limit with values it had already dropped.
 - Encoding a value nested more than 127 levels deep, such as a linked list of
-  a million nodes, fails with `cannot encode: nesting exceeds the limit of
-127`. TOML also refuses more than 80 nested tables or arrays, as its parser
-  does. Encoding used to overflow the stack, or to write a document that decoding
-  refuses.
+  a million nodes, fails with an error that names the limit. TOML also refuses
+  more than 80 nested tables or arrays, as its parser does. Encoding used to
+  overflow the stack, or to write a document that decoding refuses.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
@@ -353,10 +352,21 @@
   gives it an element type with no copy. The same holds for `HashMap` keys
   and pipelines such as `filter` and `map`. These calls previously failed inside
   the compiler.
-- A lambda actor that takes a captured value with no copy, or the payload of a
-  captured enum, is refused with the state it would empty and how to read it in
-  place. Renaming the whole capture, as in `let kept = lock`, previously failed
-  inside the compiler. Renaming a payload previously compiled.
+- A lambda actor can take a captured value with no copy, or the payload of a
+  captured enum, when it stores a replacement on every path, as a named actor
+  can with a `var` field. One that can finish without a replacement is refused
+  where it gives the value away. Taking the whole capture and replacing it on
+  some paths, or renaming it as in `let kept = lock`, previously failed inside
+  the compiler.
+- A named actor can read the payload of an enum in a `let` field in place, also
+  through a nested `match`, and one that takes a payload out of its state is
+  refused at the move instead of at the pattern.
+- A tuple or record pattern inside a payload, as in
+  `.Pair((lock, count)) => lock.n + count`, reads a borrowed parameter, a
+  capture or actor state in place. It was refused, with an error that named an
+  internal variable.
+- `.clone()` on a `Vec`, `HashMap`, `HashSet`, `Option` or record that holds a
+  resource reports `E_NOT_CLONEABLE`. The error had no code.
 - A resource field of a borrowed value or a capture can be passed to a
   borrowing parameter, as in `peek(entry.lock)`.
 - The compiler checks reserved metric names against the same built-in
@@ -387,6 +397,10 @@
   the compiler. A closure that takes a captured generic value and can run again
   is refused at the call that instantiates it with a type that has no copy; the
   error names the capture and the ways out.
+- A lambda actor that renames the payload of a captured enum, as in
+  `.Some(lock) => { let kept = lock; kept.n }`, and does not replace it is
+  refused (`E_USE_AFTER_CONSUME`) when the payload has no copy, as in a named
+  actor.
 - A generic type written as an annotation needs its type arguments, and a
   selective import of a private name is refused.
 - `HashSet.clone()` on a type parameter needs a `Clone` bound

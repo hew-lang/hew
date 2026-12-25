@@ -578,22 +578,32 @@ impl Builder<'_, '_> {
                 for scope in &mut self.scopes {
                     scope.retain(|binding| !projected.contains(binding));
                 }
+                // A pattern nested in a payload reads its parts through the same
+                // loan when one of them has no copy to take.
+                let lends = taken.is_none() && (plan.place.is_some() || plan.lent);
+                let reads_parts = (lends || (plan.borrowed && taken.is_none()))
+                    && self.pattern_names_owner(&arm.pattern_bindings)?;
+                if reads_parts {
+                    self.probe_match_pattern_bindings(&arm.pattern_bindings)?;
+                }
                 // An arm that leaves the place where it is copies what it
                 // bound out of the loan, so its body runs with the place free
                 // and may write it.
-                if taken.is_none()
-                    && (plan.place.is_some() || plan.lent)
-                    && self.copy_loaned_bindings(plan, &plan.outer_bindings)?
-                {
+                if lends && self.copy_loaned_bindings(plan, &plan.outer_bindings)? {
                     self.end_loans_since(plan.outer_loans)?;
                 }
                 self.acquire_selected_match_bindings(&plan.outer_bindings)?;
-                for (index, statement) in arm.pattern_bindings.iter().enumerate() {
+                let owned_parts = if reads_parts {
+                    &[]
+                } else {
+                    arm.pattern_bindings.as_slice()
+                };
+                for (index, statement) in owned_parts.iter().enumerate() {
                     let hew_hir::HirStmtKind::Destructure { value, fields } = &statement.kind
                     else {
                         return Err("match pattern binding is not an aggregate destructure".into());
                     };
-                    self.lower_destructure(value, fields, &arm.pattern_bindings[index + 1..])?;
+                    self.lower_destructure(value, fields, &owned_parts[index + 1..])?;
                 }
                 let result = self.lower_selected_body(&arm.body, &plan.result_ty)?;
                 if self.is_open() {
@@ -1042,7 +1052,7 @@ impl Builder<'_, '_> {
             .place
             .or_else(|| plan.scrutinee.and_then(|value| self.lending_place(value)))
         {
-            self.refuse_kept_payload_take(plan, arm, place)?;
+            self.note_payload_take(plan, arm, place);
         }
         let Some(place) = plan.place else {
             return Err(SirLoweringError::Ownership {
@@ -1082,14 +1092,9 @@ impl Builder<'_, '_> {
         Ok(Some(fields))
     }
 
-    /// Refuse an arm that takes a payload with no copy out of actor state at
-    /// `place`, naming the payload the source can read in place instead.
-    fn refuse_kept_payload_take(
-        &mut self,
-        plan: &MatchPlan,
-        arm: &HirMatchArm,
-        place: PlaceId,
-    ) -> Result<(), SirLoweringError> {
+    /// Name the payload an arm takes out of actor state at `place`, which the
+    /// source could read in place instead.
+    fn note_payload_take(&mut self, plan: &MatchPlan, arm: &HirMatchArm, place: PlaceId) {
         let taken = self
             .arm_binding_values(&plan.outer_bindings)
             .into_iter()
@@ -1106,9 +1111,8 @@ impl Builder<'_, '_> {
                     .map_or_else(|| declared.span.clone(), |bound| bound.span.clone());
                 Some((name, ty, span))
             });
-        match taken {
-            Some((name, ty, span)) => self.refuse_kept_state_take(place, name, &ty, &span),
-            None => Ok(()),
+        if let Some((name, ty, span)) = taken {
+            self.note_state_take(place, name, &ty, &span);
         }
     }
 
@@ -1994,6 +1998,21 @@ impl Builder<'_, '_> {
             )?;
         }
         Ok(())
+    }
+
+    /// Whether a pattern nested in a payload names a part with no copy.
+    fn pattern_names_owner(
+        &mut self,
+        statements: &[hew_hir::HirStmt],
+    ) -> Result<bool, SirLoweringError> {
+        for (index, statement) in statements.iter().enumerate() {
+            if let hew_hir::HirStmtKind::Destructure { fields, .. } = &statement.kind {
+                if self.destructure_takes_field(fields, &statements[index + 1..])? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// A nested aggregate pattern's names are loans until its guard succeeds.

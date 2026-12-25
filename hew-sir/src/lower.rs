@@ -2245,6 +2245,15 @@ struct BindingLoans {
     branch_depth: usize,
 }
 
+/// Where a body took a value out of actor state, and the value.
+#[derive(Clone)]
+struct StateTake {
+    /// The value's name, when the source gave it one.
+    read: Option<String>,
+    ty: ResolvedTy,
+    span: hew_parser::ast::Span,
+}
+
 struct MatchExit {
     state: ControlState,
     result: Option<Operand>,
@@ -2486,6 +2495,8 @@ struct Builder<'hir, 'service> {
     /// The actor-state fields, receiver fields and locals this path may
     /// have emptied or a fault path left unsettled.
     seats: deferred::SeatState,
+    /// Where this body first took each place of actor state.
+    state_takes: BTreeMap<PlaceId, StateTake>,
     /// Each active indexed update holds its leaf and open ancestors until
     /// refill. A fault restores nested updates from the innermost out.
     slot_recovery: Vec<(ValueId, writable::Writeback)>,

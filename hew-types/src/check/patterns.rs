@@ -1386,6 +1386,17 @@ impl Checker {
         } else {
             HashSet::new()
         };
+        if matches!(
+            pattern,
+            Pattern::RecordShorthand { .. }
+                | Pattern::NominalPath {
+                    payload: Some(hew_parser::ast::NominalPatternPayload::Record { .. }),
+                    ..
+                }
+        ) && self.pattern_takes_whole(&self.subst.resolve(ty))
+        {
+            self.opened_owner.get_or_insert_with(|| span.clone());
+        }
         self.bind_pattern_node(pattern, ty, is_mutable, span);
         if let Some(place) = variant_place {
             self.take_variant_place(pattern, ty, span, place, &bound_before);
@@ -1395,7 +1406,7 @@ impl Checker {
     /// The place `root.path` an arm may take an enum out of.
     fn variant_place(&self, root: Ident, path: crate::env::PlacePath) -> Option<VariantPlace> {
         let owner = self.env.lookup_ref(root)?.id;
-        (self.is_kept_by_closure(owner) || self.owns_scrutinee_place(root, &path)).then(|| {
+        (self.is_kept_place(owner) || self.owns_scrutinee_place(root, &path)).then(|| {
             VariantPlace {
                 owner,
                 tracked: self.tracks_place_transfer(root, &path)

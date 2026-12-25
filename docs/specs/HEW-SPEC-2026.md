@@ -2498,7 +2498,11 @@ fn main() {
 
 Captured types must satisfy the actor boundary's sendability rules. A borrowed
 view cannot outlive its owner by being captured. Writes to a capture make it a
-mutable state field of the actor alone (§2.1.3); the enclosing binding never changes. See §3.8.6 for
+mutable state field of the actor alone (§2.1.3); the enclosing binding never changes.
+The body may take a capture that has no copy, or the payload of a captured
+enum, only if it stores a replacement before every exit, as for a named actor's
+state field; otherwise it is `E_USE_AFTER_CONSUME` where the value is given
+away. See §3.8.6 for
 ordinary closure capabilities and private mutable captures.
 
 #### 3.4.6 What IS Allowed (Within an Actor)

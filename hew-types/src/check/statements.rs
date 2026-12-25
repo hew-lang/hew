@@ -2216,6 +2216,7 @@ impl Checker {
                             .insert(SpanKey::in_module(&target.1, self.current_module_idx));
                     }
                     if let Some((root, path)) = self.expr_place(&target.0) {
+                        self.take_changed_place(root, &path, &target.1);
                         self.env.reinit_place(root, &path);
                         if path.is_empty() {
                             self.env.set_borrowed_value(root, borrowed_value);

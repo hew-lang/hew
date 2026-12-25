@@ -378,7 +378,7 @@ impl Checker {
     /// A name an arm bound out of a captured enum stays in the capture until
     /// the body takes it, so reading it leaves the closure repeatable.
     fn consume_capture(&mut self, binding: crate::env::TypeBindingId, ty: &Ty, span: &Span) {
-        if !self.is_kept_by_closure(binding) {
+        if !self.is_kept_place(binding) {
             return;
         }
         let ty = self.subst.resolve(ty);
@@ -391,12 +391,14 @@ impl Checker {
         } else {
             let site = self.capture_take_site(binding, span);
             let binding = self.give_up_payload(binding, span);
-            self.capture_takes.push(super::types::CaptureTake {
-                binding,
-                ty,
-                span: span.clone(),
-                site,
-            });
+            if self.is_capture_binding(binding) {
+                self.capture_takes.push(super::types::CaptureTake {
+                    binding,
+                    ty,
+                    span: span.clone(),
+                    site,
+                });
+            }
         }
     }
 
@@ -428,9 +430,16 @@ impl Checker {
         })
     }
 
-    /// Whether the closure environment holds `binding`: a capture, or a name
-    /// an arm bound out of a captured enum.
-    pub(super) fn is_kept_by_closure(&self, binding: crate::env::TypeBindingId) -> bool {
+    /// Whether `binding` outlives this body: a capture, an actor state field,
+    /// or a name an arm bound out of an enum in one. The body takes it only
+    /// where it gives it away.
+    pub(super) fn is_kept_place(&self, binding: crate::env::TypeBindingId) -> bool {
+        self.is_kept_by_closure(binding) || self.actor_field_binding_ids.contains_key(&binding)
+    }
+
+    /// Whether the environment holds `binding`, or an arm lent it. A body owns
+    /// its actor's state fields as it does its locals.
+    fn is_kept_by_closure(&self, binding: crate::env::TypeBindingId) -> bool {
         self.is_capture_binding(binding) || self.lent_payloads.contains_key(&binding)
     }
 
@@ -448,22 +457,66 @@ impl Checker {
             let Some(lent) = self.lent_payloads.get(&binding).cloned() else {
                 break;
             };
-            for leaf in &lent.leaves {
-                if let Some(arm) = self.pending_pattern_resolutions.get_mut(leaf) {
-                    if arm.scrutinee_read == ScrutineeRead::Borrow {
-                        arm.scrutinee_read = ScrutineeRead::Take;
-                    }
-                }
-            }
+            let site = self.capture_take_site(binding, span);
+            self.take_lending_arm(&lent, site);
             binding = lent.owner;
-            if let Some(path) = lent
-                .path
-                .filter(|_| self.place_read_transfers_ownership(&lent.ty))
-            {
-                self.env.move_by_id(binding, path, span.clone());
-            }
         }
         binding
+    }
+
+    /// The arm that lends out of `lent` owns the payload instead, since its body
+    /// gives part of it away at `site`.
+    fn take_lending_arm(
+        &mut self,
+        lent: &super::types::LentPayload,
+        site: Option<crate::env::CaptureTakeSite>,
+    ) {
+        for leaf in &lent.leaves {
+            if let Some(read) = self.pattern_reads.get_mut(leaf) {
+                *read = ScrutineeRead::Take;
+            }
+            if let Some(arm) = self.pending_pattern_resolutions.get_mut(leaf) {
+                if arm.scrutinee_read == ScrutineeRead::Borrow {
+                    arm.scrutinee_read = ScrutineeRead::Take;
+                }
+            }
+        }
+        if let (Some((path, arm)), Some(site)) = (&lent.place, site) {
+            if self.place_read_transfers_ownership(&lent.ty) {
+                self.env.take_lent_place(lent.owner, path, *arm, site);
+            }
+        }
+    }
+
+    /// Changing the place `root.path` at `span` ends what an arm reads out of
+    /// it, so an arm whose names hold a value with no copy takes it first.
+    pub(super) fn take_changed_place(&mut self, root: Ident, path: &[String], span: &Span) {
+        let Some(binding) = self.env.lookup_ref(root) else {
+            return;
+        };
+        let owner = binding.id;
+        for lent in self.env.places_lent_here(binding) {
+            if crate::env::place_conflict(&lent.path, path).is_none() {
+                continue;
+            }
+            let holder = self
+                .lent_payloads
+                .iter()
+                .filter(|(_, payload)| payload.owner == owner)
+                .filter(|(_, payload)| {
+                    payload
+                        .place
+                        .as_ref()
+                        .is_some_and(|(_, arm)| *arm == lent.arm)
+                })
+                .filter_map(|(name, _)| self.env.binding_by_id(*name))
+                .filter(|binding| self.binder_may_own(&binding.ty))
+                .min_by_key(|binding| binding.id.0)
+                .map(|binding| binding.id);
+            if let Some(holder) = holder {
+                self.take_capture(holder, span);
+            }
+        }
     }
 
     /// Mark the place `path` of `owner` moved; an empty path is the whole.
@@ -606,26 +659,29 @@ impl Checker {
         if place.is_some() && self.borrows_variant_place(ty) {
             self.mark_arm_reads(&pattern.0, &pattern.1, ScrutineeRead::Borrow);
         }
-        // A binder over a capture takes its own part out of the capture; what
-        // the pattern leaves out stays. A machine step matches a staged copy.
-        // An enum lends its payload until the arm gives it away.
-        let capture = place
+        // A binder over a kept place takes its own part out of it; what the
+        // pattern leaves out stays. A machine step matches a staged copy. An
+        // enum lends its payload until the arm gives it away.
+        let kept = place
             .as_ref()
             .and_then(|(root, _)| self.env.lookup_ref(*root))
             .map(|binding| binding.id)
-            .filter(|binding| self.is_kept_by_closure(*binding))
+            .filter(|binding| self.is_kept_place(*binding))
             .filter(|_| !self.is_machine_ty(ty));
-        let lent = capture
+        let lent = kept
             .filter(|_| self.is_variant_ty(&self.subst.resolve(ty)))
             .and_then(|owner| {
                 let (root, path) = place.clone()?;
+                let path = self.tracks_partial_transfer(root, &path).then_some(path);
                 Some(super::types::LentPayload {
                     owner,
-                    path: self.tracks_partial_transfer(root, &path).then_some(path),
+                    place: path.map(|path| (path.clone(), self.env.lend_place(owner, path))),
                     ty: self.subst.resolve(ty),
                     leaves: self.arm_leaves(&pattern.0, &pattern.1),
                 })
             });
+        // An actor state field binds a tuple or record as a local does.
+        let capture = kept.filter(|kept| lent.is_some() || self.is_kept_by_closure(*kept));
         let borrowed_place = capture.is_none()
             && place
                 .as_ref()
@@ -643,7 +699,11 @@ impl Checker {
         } else {
             place
         };
+        let outer = self.opened_owner.take();
         self.bind_pattern(&pattern.0, ty, is_mutable, &pattern.1);
+        // The scrutinee itself is taken before any arm (`record_scrutinee_take`).
+        let opened =
+            std::mem::replace(&mut self.opened_owner, outer).filter(|opened| *opened != pattern.1);
         self.pattern_place = None;
         if let Some(owner) = capture {
             let bound: Vec<_> = self
@@ -667,8 +727,12 @@ impl Checker {
                     None => self.consume_capture(owner, &ty, &span),
                 }
             }
-            if self.pattern_opens_owner(pattern, ty) {
-                self.take_capture(owner, &pattern.1);
+            if let Some(opened) = opened {
+                if let Some(lent) = &lent {
+                    let site = self.capture_take_site(owner, &opened);
+                    self.take_lending_arm(lent, site);
+                }
+                self.take_capture(owner, &opened);
             }
         }
         if !loan && !borrowed_place {
@@ -690,54 +754,11 @@ impl Checker {
         }
     }
 
-    /// Whether a pattern nested in `pattern` opens a value kept whole, such as
-    /// a resource, which takes that value.
-    fn pattern_opens_owner(&self, pattern: &Spanned<hew_parser::ast::Pattern>, ty: &Ty) -> bool {
-        use hew_parser::ast::{NominalPatternPayload, Pattern};
-        let opens = |pattern: &Spanned<Pattern>, ty: &Ty| {
-            let ty = self.subst.resolve(ty);
-            let is_record = matches!(
-                pattern.0,
-                Pattern::RecordShorthand { .. }
-                    | Pattern::NominalPath {
-                        payload: Some(NominalPatternPayload::Record { .. }),
-                        ..
-                    }
-            );
-            (is_record && self.pattern_takes_whole(&ty)) || self.pattern_opens_owner(pattern, &ty)
-        };
-        match &pattern.0 {
-            Pattern::Tuple(parts) => match self.subst.resolve(ty) {
-                Ty::Tuple(types) => parts.iter().zip(&types).any(|(part, ty)| opens(part, ty)),
-                _ => false,
-            },
-            Pattern::RecordShorthand { fields, .. }
-            | Pattern::NominalPath {
-                payload: Some(NominalPatternPayload::Record { fields, .. }),
-                ..
-            } => {
-                let key = super::SpanKey::in_module(&pattern.1, self.current_module_idx);
-                self.pending_pattern_plans.get(&key).is_some_and(|plan| {
-                    fields.iter().any(|field| {
-                        let Some(part) = &field.pattern else {
-                            return false;
-                        };
-                        plan.fields
-                            .iter()
-                            .find(|planned| planned.name == field.name.name.as_str())
-                            .is_some_and(|planned| opens(part, &planned.ty))
-                    })
-                })
-            }
-            _ => false,
-        }
-    }
-
     /// Whether a pattern that opens a `ty` takes the whole value: it has no
     /// copy, its fields are not places of their own, and it is not an enum. A
     /// machine with no copy is refused where a step stages it, naming the
     /// payload at fault; its generated step matches the staged copy.
-    fn pattern_takes_whole(&self, ty: &Ty) -> bool {
+    pub(super) fn pattern_takes_whole(&self, ty: &Ty) -> bool {
         self.place_read_transfers_ownership(ty)
             && !self.has_independent_fields(ty)
             && !self.is_variant_ty(ty)
@@ -780,7 +801,7 @@ impl Checker {
             .env
             .lookup_ref(root)
             .map(|binding| binding.id)
-            .filter(|binding| self.is_kept_by_closure(*binding));
+            .filter(|binding| self.is_kept_place(*binding));
         if let Some(binding) = kept {
             self.consume_capture(binding, &ty, &scrutinee.1);
         } else if !self.owns_scrutinee_place(root, &path) {
@@ -1412,17 +1433,15 @@ impl Checker {
                 },
             );
             let place = &taken.name;
-            let field = self
-                .copied_field(&taken_ty)
-                .map_or_else(String::new, |field| format!(", as in `{place}.{field}`,"));
             read = if taken.cloneable {
+                let field = self.read_field_example(place, &taken_ty);
                 let comma = if field.is_empty() { "," } else { "" };
                 format!(
                     "read `{place}` in place{field}{comma} pass it to a function that borrows it, \
                      or copy it with `{place}.clone()`"
                 )
             } else {
-                format!("read `{place}` in place{field} or pass it to a function that borrows it")
+                self.read_in_place_help(place, &taken_ty)
             };
         }
         error.with_suggestion(format!(
@@ -1430,6 +1449,17 @@ impl Checker {
              to call it again, {read}",
             ty.user_facing(),
         ))
+    }
+
+    /// How to use `place` where it is, without moving it.
+    pub(super) fn read_in_place_help(&self, place: &str, ty: &Ty) -> String {
+        let field = self.read_field_example(place, ty);
+        format!("read `{place}` in place{field} or pass it to a function that borrows it")
+    }
+
+    fn read_field_example(&self, place: &str, ty: &Ty) -> String {
+        self.copied_field(ty)
+            .map_or_else(String::new, |field| format!(", as in `{place}.{field}`,"))
     }
 
     /// The first field of the record `ty` that this module can read and that a
@@ -1620,7 +1650,7 @@ impl Checker {
         })
     }
 
-    fn is_capture_binding(&self, binding: crate::env::TypeBindingId) -> bool {
+    pub(super) fn is_capture_binding(&self, binding: crate::env::TypeBindingId) -> bool {
         self.lambda_capture_depth.is_some_and(|capture_depth| {
             self.env
                 .binding_depth(binding)

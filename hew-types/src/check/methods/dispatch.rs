@@ -112,6 +112,7 @@ impl Checker {
             }
         } else if let Some((root, path)) = place {
             self.env.discount_mutation_receiver_read(root);
+            self.take_changed_place(root, &path, &receiver.1);
             self.mark_binding_written(root, span);
             self.replace_place_value_candidates(
                 receiver,

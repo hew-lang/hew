@@ -1164,9 +1164,12 @@ impl Checker {
         self.failure_edge_inferred = prev_failure_edge_inferred;
         self.in_actor_handler_context = prev_actor_handler_context;
         self.task_scope_depth = prev_task_scope_depth;
-        self.in_lambda_actor_body = prev_in_lambda_actor_body;
         self.in_generator = prev_in_generator;
         self.pop_scope_with_cleanup();
+        if self.in_lambda_actor_body {
+            self.report_actor_state_holes(None);
+        }
+        self.in_lambda_actor_body = prev_in_lambda_actor_body;
 
         let signature = self
             .fn_sigs

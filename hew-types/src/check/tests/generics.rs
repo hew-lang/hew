@@ -5096,15 +5096,19 @@ fn unbounded_specialization_is_refused_at_the_call() {
 
 /// `h{levels}<i64>` reaches `2^levels` instances, none with a large type.
 fn fan_out(levels: usize) -> String {
-    let calls: String = (1..=levels)
-        .map(|level| {
-            let next = level - 1;
-            format!(
-                "fn h{level}<T>(n: i64) -> i64 {{ h{next}<(T, i64)>(n) + h{next}<(i64, T)>(n) }}\n"
-            )
-        })
-        .collect();
-    format!("fn h0<T>(n: i64) -> i64 {{ n }}\n{calls}fn main() {{ println(h{levels}<i64>(1)); }}\n")
+    use std::fmt::Write as _;
+
+    let mut source = String::from("fn h0<T>(n: i64) -> i64 { n }\n");
+    for level in 1..=levels {
+        let next = level - 1;
+        writeln!(
+            source,
+            "fn h{level}<T>(n: i64) -> i64 {{ h{next}<(T, i64)>(n) + h{next}<(i64, T)>(n) }}"
+        )
+        .unwrap();
+    }
+    writeln!(source, "fn main() {{ println(h{levels}<i64>(1)); }}").unwrap();
+    source
 }
 
 #[test]

@@ -84,14 +84,17 @@ fn actors_report_their_handler_wait_and_the_actor_waited_for() {
     let actors = BufReader::new(program.stdout.take().unwrap())
         .lines()
         .map(|line| serde_json::from_str::<Vec<Value>>(&line.unwrap()).expect("actor document"))
+        // `Db` starts its query before `Api` has parked to wait for the answer.
         .find(|actors| {
-            actors
-                .iter()
-                .any(|actor| actor["activity"]["wait"] == "sleep")
+            ["Api", "Sleeper"].iter().all(|name| {
+                actors.iter().any(|actor| {
+                    actor["actor_type"] == *name && actor["activity"]["kind"] == "waiting"
+                })
+            })
         });
     program.kill().expect("stop the program");
     program.wait().expect("reap the program");
-    let actors = actors.expect("the program ended before its sleeper slept");
+    let actors = actors.expect("the program ended before both callers waited");
 
     let db = actor(&actors, "Db");
     assert_eq!(db["state"], "running");

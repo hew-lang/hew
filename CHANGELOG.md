@@ -135,6 +135,9 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- A natively built program whose `main` holds an actor through a stream and
+  joins two or more tasks that ask that actor from ordinary functions no
+  longer hangs: each such ask fails with `CrashKind.WaitCycle`, as on WASI.
 - **Format on save keeps up with typing.** The language server formats the open
   text at once instead of waiting for the check of the last edit, which could
   outlast an editor's save deadline.
@@ -221,7 +224,7 @@ schema` also says what each command writes, contacts and runs.
   exceed the actor's heap limit with values it had already dropped.
 - Encoding a value nested more than 127 levels deep, such as a linked list of
   a million nodes, fails with `cannot encode: nesting exceeds the limit of
-  127`. TOML also refuses more than 80 nested tables or arrays, as its parser
+127`. TOML also refuses more than 80 nested tables or arrays, as its parser
   does. Encoding used to overflow the stack, or to write a document that decoding
   refuses.
 - A `match` in generic code moves an owned payload out of a local at its last

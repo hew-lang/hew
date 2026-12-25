@@ -286,7 +286,11 @@ fn emit_semantic_error(code: &str, message: &str, channel: DiagChannel) -> DiagC
             code, message, channel,
         ));
     } else {
-        diagnostic::emit_plain_diagnostic_line(&format!("{}{code}: {message}", channel.prefix()));
+        let line = match channel {
+            DiagChannel::User => format!("error[{code}]: {message}"),
+            _ => format!("{}{code}: {message}", channel.prefix()),
+        };
+        diagnostic::emit_plain_diagnostic_line(&line);
     }
     channel
 }
@@ -399,7 +403,7 @@ fn lower_program_to_physical(
             "E_NO_MAIN",
             &format!(
                 "{} has no `fn main`, so it cannot be built or run as a program\n  \
-                 hint: add `fn main() {{ ... }}`, or check a library with `hew check` and run its tests with `hew test`",
+                 = help: add `fn main() {{ ... }}`, or check a library with `hew check` and run its tests with `hew test`",
                 display_relative_to_cwd(input_path).display()
             ),
             DiagChannel::User,
@@ -2386,14 +2390,14 @@ struct CheckSources {
 impl CheckSources {
     fn select(a: &args::CheckArgs, resolved: &package::Input) -> Result<Self, Failure> {
         let first = resolved.source();
-        let label = first.display().to_string();
         let Some(package) = resolved.package() else {
             return Ok(Self {
+                label: first.display().to_string(),
                 first,
                 rest: None,
-                label,
             });
         };
+        let label = display_relative_to_cwd(&first).display().to_string();
         let unread = |directory: &Path| {
             hew_pkg::project::UnreadModules::below(directory).map_err(|error| {
                 Failure::new(
@@ -2777,6 +2781,15 @@ fn resolve_debug_target(requested: Option<&str>) -> target::ExecutionTarget {
     target
 }
 
+/// Arguments every gdb launch starts with. The program names Hew's gdb script
+/// too, and gdb would warn that it does not trust that copy, so the launcher
+/// loads the script itself.
+fn quiet_gdb_args() -> Vec<String> {
+    ["-q", "-iex", "set auto-load python-scripts off"]
+        .map(str::to_string)
+        .to_vec()
+}
+
 /// Quote one LLDB command argument, independently of the host shell.
 fn lldb_script_import(path: &str) -> String {
     let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
@@ -2800,7 +2813,7 @@ fn resolve_debugger_invocation(
 
     if which_exists("gdb") {
         let gdb_script = find_debug_script("hew-gdb.py");
-        let mut gdb_args = Vec::new();
+        let mut gdb_args = quiet_gdb_args();
         if let Some(script) = &gdb_script {
             gdb_args.push("-x".to_string());
             gdb_args.push(script.clone());
@@ -2848,7 +2861,7 @@ fn resolve_debugger_attach(pid: u32) -> Result<(String, Vec<String>), String> {
         ));
     }
     if which_exists("gdb") {
-        let mut args = Vec::new();
+        let mut args = quiet_gdb_args();
         if let Some(script) = find_debug_script("hew-gdb.py") {
             args.extend(["-x".to_string(), script]);
         }

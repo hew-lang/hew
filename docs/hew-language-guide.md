@@ -2626,7 +2626,8 @@ and then cancels it, `main` included: the run exits 1 and writes a report of
 what was cut, so a zero never hides lost work. `shutdown(code: 2)` sets the
 exit status. The call returns at once and can be made from `main` or any
 handler. A termination signal is the same request, so a server that loops on
-`listener.incoming()` leaves the loop when SIGTERM arrives and can finish with
+`listener.incoming()`, or on an HTTP server's `server.incoming()`, leaves the
+loop when SIGTERM arrives and can finish with
 `shutdown(within: 25s)`. A request leaves data transfers in progress.
 To end an idle session, select between `item from input.recv()` and
 `_ from os.wait_for_shutdown()` before starting the next request.
@@ -2702,6 +2703,66 @@ spec:
 
 Leave several seconds between the deadline and the grace period for the stop
 hooks that run after the cut. The specification is §5.9 of HEW-SPEC-2026.
+
+### Ship a service in a container
+
+A Hew program is one executable that needs only the C library, so its image
+can hold little else. This service reads its port from the environment,
+answers a health check, and leaves its loop when the platform sends SIGTERM:
+
+```hew,no_run
+import std.net;
+import std.net.http.server as http;
+import std.os;
+
+fn main() fails net.NetError {
+    let port = os.env("PORT") ?? "8080";
+    let server = http.listen(f"0.0.0.0:{port}")?;
+    println(f"listening on {port}");
+    for req in server.incoming() {
+        let reply = match req.path() {
+            "/healthz" => "ok",
+            path => f"hello from {path}",
+        };
+        // A client that has already gone is no reason to stop serving.
+        let _ = req.respond_text(200, reply);
+    }
+    println("stopped");
+}
+```
+
+Listen on `0.0.0.0`: a server on `127.0.0.1` cannot be reached from outside
+its container. The `Dockerfile` beside `hew.toml` builds the program in the Hew
+image and copies it into a small one:
+
+```text
+FROM ghcr.io/hew-lang/hew AS build
+COPY . .
+RUN ["hew", "build", "--release", "-o", "app"]
+
+FROM gcr.io/distroless/cc-debian13
+COPY --from=build /work/app /app
+ENV HEW_SHUTDOWN_WITHIN=8s
+EXPOSE 8080
+ENTRYPOINT ["/app"]
+```
+
+List `target`, `.hew` and `.git` in `.dockerignore`. Then build it, run it and
+stop it:
+
+```sh
+docker build -t hello .
+docker run -d --name hello -p 8080:8080 hello
+curl localhost:8080/healthz
+docker stop hello
+docker logs hello
+```
+
+The log ends with `stopped`: `docker stop` waits 10 seconds before it kills the
+program, and `HEW_SHUTDOWN_WITHIN` keeps the stop inside that. The second image
+must carry a glibc at least as new as the one in the image that built the
+program, which is Ubuntu 24.04. Debian 13 and Ubuntu 24.04 do, Debian 12 does
+not, and Alpine has no glibc.
 
 ### Own a resource with an actor
 
@@ -3940,6 +4001,20 @@ initial child descent and scoped transition rules in Mermaid. Use
 guards, actions and hooks. Parent and wildcard rules appear once at their
 declared scope. The caller chooses the root state; arrows into initial children
 represent the explicit `initial` declarations.
+
+`hew machine list` prints each machine's states, events and transitions as
+text, or as JSON with `--format json`. Both commands take a file, or cover the
+whole package when you name none.
+
+To try a machine, step it at the `hew eval` prompt:
+
+```text
+hew> :load traffic_light.hew
+hew> var light = TrafficLight.Red;
+hew> let _ = light.step(.Tick);
+hew> light
+Green
+```
 
 To export an SVG:
 
@@ -6496,6 +6571,31 @@ fn main() {
 `is_ascii`. Character `to_upper`, `to_lower` and `to_title` preserve one scalar;
 use string case conversion for mappings that expand, such as `"ß".to_upper()`.
 Full example: [`examples/v05/surfaces/unicode_runes.hew`](../examples/v05/surfaces/unicode_runes.hew).
+
+### Read input line by line
+
+`io.lines()` yields the lines of standard input until it ends. Each item is a
+`Result`, because a read can fail:
+
+```hew,no_run
+import std.fs;
+import std.io;
+
+fn main() fails fs.IoError {
+    var errors = 0;
+    for line in io.lines() {
+        if (line?).contains("ERROR") {
+            errors += 1;
+        }
+    }
+    println(f"{errors} errors");
+}
+```
+
+`io.read_line()` reads one line and returns `None` at the end of input, which
+suits a prompt. `io.read_all()` reads everything into one string. For text
+already in memory, `text.lines()` returns its lines as a `Vec<string>`; a
+final newline does not add an empty line.
 
 ### Wait for a pipe to accept output
 

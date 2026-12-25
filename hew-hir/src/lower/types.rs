@@ -324,6 +324,31 @@ impl LowerCtx<'_> {
             ResolvedTy::Task(result) => {
                 return ResolvedTy::Task(Box::new(self.restore_type_declaration_facts(*result)));
             }
+            ResolvedTy::Generator {
+                yields,
+                returns,
+                producers,
+            } => {
+                return ResolvedTy::Generator {
+                    yields: Box::new(self.restore_type_declaration_facts(*yields)),
+                    returns: Box::new(self.restore_type_declaration_facts(*returns)),
+                    producers: producers
+                        .iter()
+                        .map(|producer| {
+                            producer.map(|ty| self.restore_type_declaration_facts(ty.clone()))
+                        })
+                        .collect(),
+                };
+            }
+            ResolvedTy::GenericCallable {
+                parameters,
+                callable,
+            } => {
+                return ResolvedTy::GenericCallable {
+                    parameters,
+                    callable: Box::new(self.restore_type_declaration_facts(*callable)),
+                };
+            }
             other => other,
         };
         let ResolvedTy::Named {

@@ -555,10 +555,11 @@ const DWARF_PROBE_SYMBOL: &str = "hew_fault_drop";
 enum DwarfShrink {
     /// The binary now carries only the DWARF of code the link kept.
     Shrunk,
-    /// The LLVM tools are absent, or the linked binary has no line lookup
-    /// for [`DWARF_PROBE_SYMBOL`] that a rewrite could be checked against.
+    /// The binary is unchanged: the LLVM tools are absent, the linked binary
+    /// has no line lookup for [`DWARF_PROBE_SYMBOL`] to check a rewrite
+    /// against, or the tools are too old to keep that lookup.
     Skipped,
-    /// The rewrite failed or lost the probe's line; the binary is unchanged.
+    /// The rewrite failed; the binary is unchanged.
     Refused(String),
 }
 
@@ -605,10 +606,7 @@ fn shrink_elf_dwarf(compiler: &NativeCompiler, binary: &str) -> DwarfShrink {
         }
     }
     if !resolves_probe_line(&tools.symbolizer, &shrunk) {
-        return DwarfShrink::Refused(format!(
-            "{} lost the line table of {DWARF_PROBE_SYMBOL}",
-            tools.dwarfutil
-        ));
+        return DwarfShrink::Skipped;
     }
     match shrunk.persist(binary) {
         Ok(()) => DwarfShrink::Shrunk,

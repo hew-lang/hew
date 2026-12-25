@@ -12,12 +12,18 @@
   position inside a function it called. On Windows and musl the prompt still
   forgets values after each line, and nowhere can it load a package's
   `[native]` code.
+- `hew machine list` prints every transition with its guard and each machine's
+  file, takes `--format json`, and like `hew machine diagram` covers the whole
+  package when no file is named.
 - `hew eval script.hew` runs a file of definitions, statements and
   expressions, with each expression's value printed. `hew eval -` reads one
   from standard input. Scripts link a package's `[native]` code.
 - The language server completes module names in `import` lines, lists members
   after `value.` whatever follows on the next line, and shows the signature
   and documentation of a called function or method on hover.
+- `http.Server.incoming()` yields requests as a stream that ends on a shutdown
+  request, so `for req in server.incoming()` serves until Ctrl-C or SIGTERM.
+- `io.lines()` yields the lines of standard input as a stream.
 - `hew fmt` without a path formats the package around the current directory.
 - `hew check` and the language server give `foo_test.hew` the `pub` items of
   `foo.hew` beside it, as `hew test` does. A test file may also import the
@@ -33,6 +39,11 @@
 - A package with a local dependency can be published: give the dependency a
   `version` beside its `path`, and the published package keeps the version.
 - `hew add` and `hew remove` keep the comments and layout of `hew.toml`.
+- An import that is not found points at its line and suggests the module, file
+  or standard library module that it most likely means. An import cycle is
+  reported as one whichever way its modules are spelled.
+- Diagnostics name a package's files from the current directory instead of by
+  absolute path.
 - `hew tool compile --deterministic` refuses a program whose host operations
   the deterministic scheduler cannot schedule, as `hew run --deterministic`
   does.
@@ -120,6 +131,22 @@ schema` also says what each command writes, contacts and runs.
 - A natively built program whose `main` holds an actor through a stream and
   joins two or more tasks that ask that actor from ordinary functions no
   longer hangs: each such ask fails with `CrashKind.WaitCycle`, as on WASI.
+- **Format on save keeps up with typing.** The language server formats the open
+  text at once instead of waiting for the check of the last edit, which could
+  outlast an editor's save deadline.
+- **Neovim, Helix and Emacs start the language server** with the settings in
+  `editors/README.md`; `hew-mode` registers it with Eglot.
+- **Upgrading replaces the standard library.** The installers left modules
+  behind that the new release had removed or moved, and they could still be
+  imported. The shell installer also says when no C compiler is on your PATH.
+- **Debugging shows what a program is working on.** A breakpoint on a function
+  shows its arguments in gdb and LLDB, a loop's variable is readable from the
+  first line of its body, and vectors print as `Vec(3) = {3, 4, 5}` in gdb and
+  `Vec(3) {3, 4, 5}` in LLDB. Variables the compiler adds stay hidden, `next`
+  no longer jumps back to an earlier line, and `hew debug` starts without
+  gdb's banner and trust warning.
+- A generator can yield an `#[opaque]` resource, such as an HTTP request. It
+  stopped the compiler with an internal error.
 - A failed `hew test` shows each failure once. It used to print the message
   again as output and a third time in the summary.
 - A syntax error names the mistake and the Hew spelling, and the rest of the
@@ -311,6 +338,10 @@ schema` also says what each command writes, contacts and runs.
   selective import of a private name is refused.
 - `HashSet.clone()` on a type parameter needs a `Clone` bound
   (`E_ELEMENT_NO_COPY`).
+- `hew test` fails when a test file's imports cannot be resolved, instead of
+  leaving out its tests with a warning.
+- `path.combine` is now `path.join`, and `string.lines()` no longer adds an
+  empty last line for text that ends in a newline.
 - `hew_sir::SirOwnershipError` gains `ExternOwnership`, reported as
   `E_EXTERN_OWNERSHIP` where an `extern` declaration that disagrees with its
   runtime symbol's ownership used to stop the compiler with `E_SIR_ICE`.

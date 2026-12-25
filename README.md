@@ -57,6 +57,30 @@ hew build    # write target/debug/my_project
 hew eval
 ```
 
+`hew debug` runs a program under gdb or LLDB, and `hew doc` and `hew explain`
+look up a library function, a keyword or an error code.
+[Set up your editor](editors/README.md) for diagnostics, completion and
+formatting as you type.
+
+### Serve something
+
+```hew,no_run
+import std.net;
+import std.net.http.server as http;
+
+fn main() fails net.NetError {
+    let server = http.listen("127.0.0.1:8080")?;
+    println("listening on http://127.0.0.1:8080");
+    for req in server.incoming() {
+        let path = req.path();
+        let _ = req.respond_text(200, f"hello from {path}");
+    }
+}
+```
+
+Ctrl-C finishes the requests already accepted and ends the program. The guide
+shows how to [ship a service in a container](docs/hew-language-guide.md#ship-a-service-in-a-container).
+
 ### Trying things out
 
 `hew eval` runs an expression, a script or an interactive prompt:
@@ -121,10 +145,6 @@ If you're looking specifically for multi-file/module layouts, start with
 and then [`examples/multifile/README.md`](examples/multifile/README.md).
 
 When you move from language lessons to library APIs, use [`std/README.md`](std/README.md), the canonical index of shipped stdlib modules.
-
-## Sandbox VM
-
-The sandbox VM runs admitted Hew programs in a deterministic browser-hosted runtime with a virtual clock, seeded randomness, logical heap accounting, and page-owned streams. See the public [sandbox VM divergence catalog](docs/sandbox-vm-divergences.md) for the accepted differences from native execution and the native-only APIs rejected by the sandbox profile.
 
 ### Language Basics
 
@@ -278,6 +298,10 @@ visible to callers. The native cutover still needs distributed acceptance and
 unified remote-handle integration; do not infer network parity from a local example.
 See the [actor guide](docs/hew-language-guide.md#actors) and
 [distributed protocol reference](docs/specs/HEW-DIST-SPEC.md).
+
+## Sandbox VM
+
+The sandbox VM runs admitted Hew programs in a deterministic browser-hosted runtime with a virtual clock, seeded randomness, logical heap accounting, and page-owned streams. See the public [sandbox VM divergence catalog](docs/sandbox-vm-divergences.md) for the accepted differences from native execution and the native-only APIs rejected by the sandbox profile.
 
 ## Architecture
 

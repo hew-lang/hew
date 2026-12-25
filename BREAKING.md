@@ -42,6 +42,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   private to `shapes`, and with `E_VISIBILITY_PACKAGE` when it is
   `package`-visible in another package. Before, the import compiled and bound
   nothing. Mark the declaration `pub`, or remove the name from the import.
+- `path.combine(a, b)` is now `path.join(a, b)`. Rename the calls; the result
+  is the same.
+- `string.lines()` no longer adds an empty last line for text that ends in a
+  newline, and an empty string has no lines. `"a\nb\n".lines()` is
+  `["a", "b"]`; it was `["a", "b", ""]`. This still compiles, so
+  search for `.lines()` on a string whose result is counted, indexed from the
+  end, popped or joined again. Remove code that dropped the extra entry, or
+  call `split("\n")` to keep it.
 - Calling a method of another module's private trait is refused with
   `E_VISIBILITY_PRIVATE`, and one of another package's `package trait` with
   `E_VISIBILITY_PACKAGE`. These calls compiled when the method was reached
@@ -385,6 +393,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   different sources for one name were refused before.
 - `hew test` leaves out the tests of a package nested in the one it tests,
   unless their workspace lists it. Run `hew test DIR` for those.
+- `hew test` fails when a test file's imports cannot be resolved. It printed a
+  warning, left out that file's tests and could pass. Fix the import.
+- Diagnostics, in text and in `--format json`, name a file below the current
+  directory relative to it. A package's files had absolute paths. A source
+  given to the command as an absolute path keeps it.
+- A module that `hew.toml` does not declare is reported as
+  `E_MODULE_NOT_FOUND` with its place in the source. It was `E_MESSAGE` without
+  one.
 - Copying an `indirect enum` calls an authored `Clone` for the values in a
   node before those in the nodes below it. It finished each inner node where
   its field stood before. This matters only if your `clone` has effects that

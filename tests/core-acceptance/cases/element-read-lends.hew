@@ -1,0 +1,176 @@
+// An indexed element that is only read is lent by its collection. The
+// program must not be able to tell, except by the copies it no longer makes:
+// an element read before a write keeps its old value, and shared handles and
+// authored copies stay as they were written.
+import std.observe;
+
+type Part {
+    name: string;
+    sizes: Vec<i64>;
+}
+
+type Row {
+    part: Part;
+    cells: Vec<Option<Vec<i64>>>;
+    id: i64;
+}
+
+enum Shape {
+    Pair(Vec<i64>, Vec<i64>);
+    One(Vec<i64>);
+    Empty;
+}
+
+fn retains() -> i64 {
+    observe.read("collection.retains_total").expect("enable the hot tier")
+}
+
+fn row(id: i64) -> Row {
+    Row {
+        part: Part { name: f"part {id}", sizes: [id, id + 1] },
+        cells: [.Some([id]), .None],
+        id: id,
+    }
+}
+
+fn deep(rows: Vec<Row>, i: i64) -> i64 {
+    rows[i].part.sizes[1] + rows[i].part.name.len()
+}
+
+fn named(rows: Vec<Row>, i: i64) -> i64 {
+    let found = rows[i];
+    let part = found.part;
+    if part.sizes.len() > 5 {
+        return -1;
+    }
+    found.id + part.sizes[0] + found.cells.len()
+}
+
+fn matched(rows: Vec<Row>, i: i64, j: i64) -> i64 {
+    match rows[i].cells[j] {
+        .Some(cell) => cell[0],
+        .None => -1,
+    }
+}
+
+fn both(shapes: Vec<Shape>, i: i64) -> i64 {
+    match shapes[i] {
+        .Pair(a, b) => {
+            if a.len() > 2 {
+                return a[2];
+            }
+            a[0] + b[0]
+        }
+        .One(a) if a.len() > 1 => a[1],
+        .One(a) => a[0],
+        .Empty => 0,
+    }
+}
+
+fn scan(rows: Vec<Row>) -> i64 {
+    var total = 0;
+    for i in 0..rows.len() {
+        let found = rows[i];
+        if found.id == 1 {
+            continue;
+        }
+        total += found.part.sizes[0];
+        if found.id == 3 {
+            break;
+        }
+    }
+    total
+}
+
+// Each write must leave what was read before it alone.
+fn read_then_write() {
+    var rows = [row(1), row(2)];
+    let first = rows[0];
+    rows[0] = row(9);
+    println(f"{first.id} {first.part.name} {rows[0].id}");
+    let second = rows[1];
+    rows.push(row(3));
+    println(f"{second.part.name} {rows.len()}");
+    let third = rows[2];
+    rows.clear();
+    println(f"{third.part.name} {rows.len()}");
+    var lists = [[1, 2], [3]];
+    let kept = lists[0];
+    lists[0][0] = 50;
+    println(f"{kept[0]} {lists[0][0]}");
+    let list = lists[1];
+    lists = [[7]];
+    println(f"{list[0]} {lists[0][0]}");
+}
+
+fn temporary() -> i64 {
+    let name = [row(4), row(5)][1].part.name;
+    name.len() + [row(6)][0].part.sizes[1]
+}
+
+fn escapes(rows: Vec<Row>) -> Vec<Part> {
+    var kept: Vec<Part> = Vec.new();
+    for i in 0..rows.len() {
+        let found = rows[i];
+        kept.push(found.part);
+    }
+    kept[0].sizes[0] = 100;
+    kept
+}
+
+type Handle {
+    shared: Rc<i64>;
+}
+
+fn owners(handles: Vec<Handle>) -> i64 {
+    let held = handles[0];
+    held.shared.strong_count()
+}
+
+actor Store {
+    var rows: Vec<Row>;
+
+    receive fn size(id: i64) -> i64 {
+        rows[id].part.sizes.len()
+    }
+
+    fn restock() {
+        rows.clear();
+        rows.push(row(50));
+    }
+
+    // The method changes the vector while the element is still in use.
+    receive fn restocked(id: i64) -> string {
+        let old = rows[id];
+        restock();
+        f"{old.part.name} {old.part.sizes[1]} {rows[0].part.name} {rows.len()}"
+    }
+
+    receive fn replace(id: i64) -> string {
+        let old = rows[id];
+        rows[id] = row(40);
+        f"{old.part.name} {rows[id].part.name}"
+    }
+}
+
+fn main() {
+    let rows = [row(1), row(2), row(3), row(4)];
+    let start = retains();
+    let total = deep(rows, 1) + named(rows, 2) + matched(rows, 1, 0) + scan(rows);
+    println(f"{total} {retains() - start}");
+    println(matched(rows, 1, 1));
+    let shapes: Vec<Shape> = [.Pair([1], [2]), .Pair([1, 2, 3], []), .One([4, 5]), .One([6]), .Empty];
+    for i in 0..shapes.len() {
+        println(both(shapes, i));
+    }
+    read_then_write();
+    println(temporary());
+    let kept = escapes(rows);
+    println(f"{kept[0].sizes[0]} {rows[0].part.sizes[0]}");
+    println(owners([Handle { shared: Rc.new(1) }]));
+    let store = spawn Store { rows: rows };
+    println(store.size(1).expect("a size"));
+    println(store.replace(1).expect("names"));
+    println(store.restocked(2).expect("names"));
+    println(rows[1].part.name);
+}

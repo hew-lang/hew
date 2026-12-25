@@ -1,0 +1,129 @@
+// A loop over a vector that something else keeps reads its elements in place.
+// Bodies that keep, change or outlive an element, or replace the vector they
+// are walking, must see exactly what an owned element would give them.
+import std.observe;
+
+type Part {
+    name: string;
+    sizes: Vec<i64>;
+}
+
+type Bin {
+    parts: Vec<Part>;
+    label: string;
+}
+
+type Shared {
+    count: Rc<i64>;
+}
+
+type Tray {
+    items: Vec<Shared>;
+}
+
+fn retains() -> i64 {
+    observe.read("collection.retains_total").expect("enable the hot tier")
+}
+
+fn parts(count: i64) -> Vec<Part> {
+    var made: Vec<Part> = Vec.new();
+    for i in 0..count {
+        made.push(Part { name: f"part {i}", sizes: [i, i * 10] });
+    }
+    made
+}
+
+impl Bin {
+    fn total(self) -> i64 {
+        var sum = 0;
+        for part in self.parts {
+            if part.sizes[0] == 1 {
+                continue;
+            }
+            sum += part.sizes[1] + part.name.len();
+        }
+        sum
+    }
+
+    fn find(self, name: string) -> Option<Part> {
+        for part in self.parts {
+            if part.name == name {
+                return .Some(part);
+            }
+        }
+        .None
+    }
+}
+
+fn kept(bin: Bin) -> Vec<Part> {
+    var out: Vec<Part> = Vec.new();
+    for part in bin.parts {
+        var changed = part;
+        changed.sizes[0] += 100;
+        out.push(changed);
+    }
+    out
+}
+
+fn last(bin: Bin) -> string {
+    var name = "none";
+    for part in bin.parts {
+        name = part.name;
+    }
+    name
+}
+
+fn owners(tray: Tray) -> i64 {
+    var most = 0;
+    for item in tray.items {
+        most = item.count.strong_count();
+    }
+    most
+}
+
+actor Shelf {
+    var parts: Vec<Part>;
+
+    receive fn sum() -> i64 {
+        var sum = 0;
+        for part in parts {
+            sum += part.sizes[1];
+        }
+        sum
+    }
+
+    receive fn drain() -> string {
+        var seen = "";
+        for part in parts {
+            parts.clear();
+            parts.push(Part { name: "new", sizes: [7, 7] });
+            seen += f"{part.name} {part.sizes[0]};";
+        }
+        f"{seen} {parts.len()} {parts[0].name}"
+    }
+}
+
+fn main() {
+    let bin = Bin { parts: parts(6), label: "bin" };
+    let start = retains();
+    let total = bin.total();
+    println(f"{total} {retains() - start}");
+    println(bin.find("part 4").expect("a part").sizes[1]);
+    println(bin.find("part 9").is_none());
+    let changed = kept(bin);
+    println(f"{changed[2].sizes[0]} {bin.parts[2].sizes[0]}");
+    println(last(bin));
+    let count = || {
+        var sum = 0;
+        for part in bin.parts {
+            sum += part.sizes.len();
+        }
+        sum
+    };
+    println(count());
+    println(owners(Tray { items: [Shared { count: Rc.new(1) }] }));
+    let shelf = spawn Shelf { parts: bin.parts };
+    println(shelf.sum().expect("a sum"));
+    println(shelf.drain().expect("the names"));
+    println(bin.parts.len());
+}

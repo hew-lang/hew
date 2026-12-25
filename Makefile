@@ -454,10 +454,13 @@ ifneq ($(strip $(NEXTEST_WORKSPACE_FILTER)),)
 # an absent expected test only when the unfiltered inventory still contains it
 # and the exact active filter excludes it; a selected test missing from JUnit
 # remains a hard error.
-NEXTEST_WORKSPACE_ARGS += --filterset '$(NEXTEST_WORKSPACE_FILTER)'
+# A shard's filterset is longer than the recipe text Windows can hand a shell,
+# so recipes read it from the environment.
+export NEXTEST_WORKSPACE_FILTER
+NEXTEST_WORKSPACE_ARGS += --filterset "$$NEXTEST_WORKSPACE_FILTER"
 NEXTEST_RATCHET_INVENTORY_ARGS = --full-inventory "$(NEXTEST_FULL_INVENTORY)" --selected-inventory "$(NEXTEST_SELECTED_INVENTORY)"
 NEXTEST_PREPARE_FULL_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --message-format json > "$(NEXTEST_FULL_INVENTORY)"
-NEXTEST_PREPARE_SELECTED_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset '$(NEXTEST_WORKSPACE_FILTER)' --message-format json > "$(NEXTEST_SELECTED_INVENTORY)"
+NEXTEST_PREPARE_SELECTED_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset "$$NEXTEST_WORKSPACE_FILTER" --message-format json > "$(NEXTEST_SELECTED_INVENTORY)"
 endif
 # nextest keeps its store under the workspace's `target/nextest`, not under
 # `CARGO_TARGET_DIR`, so an out-of-tree build still reports here.
@@ -520,8 +523,7 @@ CROSS_NATIVE_LIB_TRIPLES = $(filter-out $(HOST_TRIPLE),$(LINUX_CROSS_AVAILABLE))
 NATIVE_LIB_TRIPLES = $(HOST_TRIPLE) $(CROSS_NATIVE_LIB_TRIPLES)
 
 # Local sanitizer targets for the Rust runtime. `make asan` also runs in
-# release and nightly CI. `make tsan` remains a local entry point; current
-# workflows provide no TSan job.
+# release and nightly CI; `make tsan` runs in nightly CI.
 #
 # Default to the host triple so `make asan` works on any sanitizer-capable
 # host (darwin-arm64, linux-x86_64, ...). CI selects its explicit runner target
@@ -1076,7 +1078,7 @@ playground-check: playground-manifest-check sandbox-vm-deps $(if $(strip $(HEW_W
 # Run the curated examples through the actual WASI runner. Fail if the
 # selector ever stops matching the test that consumes the manifest.
 playground-wasi-check: wasm-runtime hew-native ## Test: curated playground manifest under the WASI runtime
-	$(TEST_RUN_ENV) cargo nextest run -p hew-cli --test wasi_run_e2e --no-tests fail -E 'test(=curated_playground_examples_run_under_wasi)'
+	$(TEST_RUN_ENV) cargo nextest run -p hew-cli --test wasi_run_e2e --no-tests fail -E 'test(/^curated_playground::/)'
 
 .PHONY: wasi-actor-drain-check wasi-actor-lifecycle-check
 # The raw actor-set ABI is not a Hew source declaration. Exercise it directly
@@ -1437,12 +1439,23 @@ nextest-archive:
 # The tests a change needs, as a nextest filterset. The test-plan program in
 # hew-testutil chooses it; the default is every test.
 NEXTEST_PLAN ?= all()
+# A shard normally runs the shared archive's tests over installed test
+# artefacts. NEXTEST_SHARD_BUILD=1 makes the shard build both itself, for
+# hosts whose test run outweighs their build (the macOS and Windows nightly).
+ifdef NEXTEST_SHARD_BUILD
+NEXTEST_PLAN_SELECTION = $(NEXTEST_WORKSPACE_SELECTION_ARGS)
+NEXTEST_SHARD_TEST_ARGS =
+else
+NEXTEST_PLAN_SELECTION = --profile ci --binaries-metadata "$(NEXTEST_BINARIES)"
+NEXTEST_SHARD_TEST_ARGS = -o test-artifacts NEXTEST_USE_BINARIES=1
+endif
 nextest-plan-inventory:
-	@$(TEST_RUN_ENV) cargo nextest list --profile ci --binaries-metadata "$(NEXTEST_BINARIES)" --filterset '$(NEXTEST_PLAN)' --message-format json > "$(NEXTEST_PLAN_INVENTORY)"
+	@mkdir -p "$(CARGO_TARGET_ROOT)"
+	@$(TEST_RUN_ENV) cargo nextest list $(NEXTEST_PLAN_SELECTION) --filterset '$(NEXTEST_PLAN)' --message-format json > "$(NEXTEST_PLAN_INVENTORY)"
 
 test-weighted: nextest-plan-inventory
 	@filter="$$($(PYTHON) scripts/ci-shards.py nextest "$(NEXTEST_SHARD)" "$(NEXTEST_PLAN_INVENTORY)" --shards "$(NEXTEST_SHARDS)")" && \
-		$(MAKE) -o test-artifacts test NEXTEST_USE_BINARIES=1 NEXTEST_WORKSPACE_FILTER="($(NEXTEST_PLAN)) & ($$filter)"
+		$(MAKE) $(NEXTEST_SHARD_TEST_ARGS) test NEXTEST_WORKSPACE_FILTER="($(NEXTEST_PLAN)) & ($$filter)"
 
 # Compares the working tree, untracked files included, with the point where
 # the branch left AFFECTED_BASE.
@@ -1824,12 +1837,14 @@ asan: ## Test: the nightly Rust runtime ASan command
 	LSAN_OPTIONS="$(ASAN_LSAN_OPTIONS)" \
 	cargo +nightly test --target $(SANITIZER_RUST_TARGET) -p hew-runtime $(ASAN_TEST_ARGS) -- $(ASAN_TEST_FILTER) --test-threads=1
 
-# Local runtime TSan requires nightly rust-src to instrument std and libtest.
-# No current CI workflow executes this target.
+# Runtime TSan requires nightly rust-src to instrument std and libtest. The
+# nightly sanitizer workflow runs it over the unit and integration tests with
+# every runtime feature.
 # Override TSAN_TEST_ARGS for optional features or integration tests, and
 # TSAN_TEST_FILTER for libtest name filters. The suppressions stay in force
-# when a caller overrides TSAN_OPTIONS; cargo runs the test binary from
-# hew-runtime/, so the relative path resolves there (see the ASan note above).
+# when a caller overrides TSAN_OPTIONS. Their path is absolute, so test
+# children started in another directory still find them, and quoted, which the
+# sanitizer option parser accepts for a path containing a space.
 # Loom models compile out of TSan builds (`hew_tsan`): Loom runs its threads
 # as stack-switching coroutines that TSan cannot follow.
 TSAN_TEST_ARGS ?= --lib
@@ -1840,7 +1855,7 @@ tsan: ## Test: the nightly Rust runtime TSan command
 	else \
 		CARGO_TARGET_DIR="$(RUNTIME_TSAN_TARGET_DIR)" \
 		RUSTFLAGS="-Zsanitizer=thread -Cforce-frame-pointers=yes -Cdebuginfo=1" \
-		TSAN_OPTIONS="suppressions=tsan.supp $${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
+		TSAN_OPTIONS="suppressions='$(CURDIR)/hew-runtime/tsan.supp' $${TSAN_OPTIONS:-halt_on_error=1 exitcode=66}" \
 		cargo +nightly test \
 			--target $(SANITIZER_RUST_TARGET) \
 			-Zbuild-std=std,test \

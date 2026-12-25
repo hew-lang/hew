@@ -1,0 +1,12 @@
+// The `Send` bound that admits the capture is checked where it is instantiated.
+fn captured<T: Send>(consume value: T) {
+    let holder = actor move |n: i64| {
+        let _kept = value;
+        println(n);
+    };
+    stop(holder);
+}
+
+fn main() {
+    captured(Rc.new(1));
+}

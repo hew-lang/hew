@@ -1739,7 +1739,7 @@ mod tests {
                 .turn
                 .delivery
                 .set(Some(crate::actor_caller::DeliveryStage::In));
-            crate::actor::hew_actor_trap(&raw mut actor, 91);
+            crate::actor::trap_live_actor(&raw mut actor, 91);
             assert_eq!(
                 actor.actor_state.load(Ordering::Acquire),
                 crate::internal::types::HewActorState::Runnable as i32,

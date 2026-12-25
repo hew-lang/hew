@@ -70,6 +70,9 @@ impl LowerCtx<'_> {
         target: &ResolvedTy,
         edge_span: &Span,
     ) -> HirExpr {
+        if value.ty == ResolvedTy::Never {
+            return value;
+        }
         let conversion = self.error_conversions.get(&self.mk_key(edge_span)).cloned();
         match conversion {
             Some(hew_types::ErrorConversion::Same) => value,
@@ -267,6 +270,9 @@ impl LowerCtx<'_> {
         generator: &FailingGenerator,
         span: &Span,
     ) -> HirExpr {
+        if error.ty == ResolvedTy::Never {
+            return error;
+        }
         let (FailingGenerator::Local(item_ty) | FailingGenerator::Actor(item_ty)) = generator;
         let Some((_, target)) = Self::resolved_result_parts(item_ty) else {
             return self.error_conversion_boundary(error, span, "failing generator item");
@@ -334,6 +340,7 @@ impl LowerCtx<'_> {
             ty: ResolvedTy::Unit,
             span: span.clone(),
             exit: None,
+            continues: false,
         };
         HirExpr {
             node: self.ids.node(),
@@ -346,6 +353,9 @@ impl LowerCtx<'_> {
     }
 
     pub(super) fn apply_result_return_coercion(&mut self, value: HirExpr, span: &Span) -> HirExpr {
+        if value.ty == ResolvedTy::Never {
+            return value;
+        }
         if matches!(value.ty, ResolvedTy::Task(_))
             && self
                 .result_return_coercions
@@ -461,6 +471,9 @@ impl LowerCtx<'_> {
                 IntentKind::Borrow
             },
         );
+        if scrutinee.ty == ResolvedTy::Never {
+            return scrutinee.into_parts();
+        }
         let Some(payload) = Self::resolved_option_inner(&scrutinee.ty).cloned() else {
             return self.missing_recovery_fact(span, "optional chain receiver without Option type");
         };
@@ -536,6 +549,33 @@ impl LowerCtx<'_> {
         )
     }
 
+    /// Lower the body that replaces a failed operand, with the error its
+    /// handler names bound inside it. A `??` default has no error.
+    fn lower_recovery_body(
+        &mut self,
+        body: &Spanned<Expr>,
+        error: Option<(&Spanned<Option<Ident>>, ResolvedTy)>,
+    ) -> (Vec<HirMatchArmBinding>, HirExpr) {
+        self.push_scope();
+        let bindings = error
+            .map(|((name, binding_span), ty)| {
+                let binding = self.bind_handler_error(*name, ty.clone(), binding_span);
+                HirMatchArmBinding {
+                    span: binding.span.clone(),
+                    binding: binding.id,
+                    field_idx: 0,
+                    name: binding.name.clone(),
+                    ty,
+                    origin: binding.origin,
+                }
+            })
+            .into_iter()
+            .collect();
+        let value = self.lower_expr(body, IntentKind::Read);
+        self.pop_scope();
+        (bindings, value)
+    }
+
     pub(super) fn lower_local_recovery(
         &mut self,
         operand: &Spanned<Expr>,
@@ -553,6 +593,9 @@ impl LowerCtx<'_> {
             return self.lower_scope_recovery(operand, body, *name, binding_span, failure_ty, span);
         }
         let scrutinee = self.lower_expr(operand, IntentKind::Read);
+        if scrutinee.ty == ResolvedTy::Never {
+            return scrutinee.into_parts();
+        }
 
         let (builtin, success, failure, payload, error_ty) = if error.is_some() {
             let Some((ok, err)) = Self::resolved_result_parts(&scrutinee.ty) else {
@@ -586,23 +629,7 @@ impl LowerCtx<'_> {
             payload.clone(),
             span,
         );
-        self.push_scope();
-        let error_bindings = if let (Some((name, binding_span)), Some(error_ty)) = (error, error_ty)
-        {
-            let binding = self.bind_handler_error(*name, error_ty.clone(), binding_span);
-            vec![HirMatchArmBinding {
-                span: binding.span.clone(),
-                binding: binding.id,
-                field_idx: 0,
-                name: binding.name.clone(),
-                ty: error_ty,
-                origin: binding.origin,
-            }]
-        } else {
-            Vec::new()
-        };
-        let failure_body = self.lower_expr(body, IntentKind::Read);
-        self.pop_scope();
+        let (error_bindings, failure_body) = self.lower_recovery_body(body, error.zip(error_ty));
         let arms = vec![
             HirMatchArm {
                 scope: Some(self.ids.scope()),
@@ -651,6 +678,9 @@ impl LowerCtx<'_> {
         span: &std::ops::Range<usize>,
     ) -> (HirExprKind, ResolvedTy) {
         let scrutinee = self.lower_expr(inner, IntentKind::Read);
+        if scrutinee.ty == ResolvedTy::Never {
+            return scrutinee.into_parts();
+        }
         let scrutinee_ty = scrutinee.ty.clone();
 
         let Some(return_ty) = self.current_return_type.clone() else {

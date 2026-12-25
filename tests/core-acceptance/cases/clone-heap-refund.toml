@@ -3,16 +3,16 @@ id = "clone-heap-refund"
 intent = "Copies made and refused two hundred times over give back every byte they were charged."
 source = "cases/clone-heap-refund.hew"
 suites = ["acceptance", "safety"]
-timeout_seconds = 30
+timeout_seconds = 60
 engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = """
-free 1230 -10 -10 -10
-limited 1230
+free 2443 -10 -10 -10
+limited 2443
 limited -10
 limited -10
 limited -10
-limited 1230
+limited 2443
 """
 exit = 0

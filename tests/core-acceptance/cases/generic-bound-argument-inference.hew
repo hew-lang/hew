@@ -1,0 +1,68 @@
+// A type parameter that appears only as a trait argument of another
+// parameter's bound follows from the one impl that supplies it.
+
+trait Keyed<K> {
+    fn key(self) -> K;
+}
+
+impl Keyed<string> for i64 {
+    fn key(self) -> string {
+        f"k{self}"
+    }
+}
+
+type Row<T> {
+    value: T;
+}
+
+impl<T: Clone> Keyed<Vec<T>> for Row<T> {
+    fn key(self) -> Vec<T> {
+        [self.value.clone(), self.value.clone()]
+    }
+}
+
+type Both {
+    n: i64;
+}
+
+impl Keyed<i64> for Both {
+    fn key(self) -> i64 {
+        self.n
+    }
+}
+
+impl Keyed<string> for Both {
+    fn key(self) -> string {
+        f"both {self.n}"
+    }
+}
+
+fn unused<K, X: Keyed<K>>(x: X) -> i64 {
+    let _key = x.key();
+    3
+}
+
+fn read<K, X: Keyed<K>>(x: X) -> K {
+    x.key()
+}
+
+fn shown<K: Display, X: Keyed<K>>(x: X) -> string {
+    f"<{x.key()}>"
+}
+
+fn forwarded<K: Display, X: Keyed<K>>(x: X) -> string {
+    shown(x)
+}
+
+fn main() {
+    println(unused(5));
+    println(read(6));
+    println(shown(7));
+    println(forwarded(8));
+    println(read(Row { value: "r" }).len());
+    let object: dyn Keyed<string> = 9;
+    println(unused(object));
+    println(shown<i64, Both>(Both { n: 1 }));
+    let text: string = read(Both { n: 2 });
+    println(text);
+}

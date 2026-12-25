@@ -905,6 +905,10 @@ struct InstanceService<'a> {
     by_instance: HashMap<SirInstanceKey, CallableId>,
     closures: Vec<crate::SemClosure>,
     actors: Vec<crate::SemActor>,
+    /// Instances of the lambda actor templates a generic body declares.
+    lambda_instances: HashMap<(hew_types::DefId, Vec<ResolvedTy>), crate::ActorId>,
+    /// The current body addressed a lambda handle no instance answers yet.
+    awaiting_lambda: bool,
     actor_sources: HashMap<CallableId, ActorBodySource>,
     supervisors: Vec<crate::SemSupervisor>,
     /// Bodies the lowering synthesizes outside the HIR item table.
@@ -1782,14 +1786,12 @@ fn callable_signature_with_substitution(
 /// How one argument crosses an erased dispatch boundary.
 ///
 /// The boundary is uniform across every implementation of a trait object, so
-/// it is decided by the value class alone; an implementation that declares a
-/// consuming parameter is refused when its table is built rather than
-/// silently changing the ABI of one erasure.
-fn dyn_boundary_passing(own: OwnKind) -> SemParamPassing {
-    if own == OwnKind::Owned {
-        SemParamPassing::Borrow
-    } else {
-        SemParamPassing::ReadOnly
+/// the trait method's own parameter decides it.
+fn dyn_boundary_passing(own: OwnKind, declared: hew_types::ParameterOwnership) -> SemParamPassing {
+    match (own, declared) {
+        (OwnKind::Owned, hew_types::ParameterOwnership::Consume) => SemParamPassing::Consume,
+        (OwnKind::Owned, hew_types::ParameterOwnership::Borrow) => SemParamPassing::Borrow,
+        _ => SemParamPassing::ReadOnly,
     }
 }
 
@@ -2212,6 +2214,7 @@ struct ControlState {
     scope_exit_sites: Vec<Option<hew_hir::SiteId>>,
     scope_loans: Vec<ValueId>,
     scope_loan_floors: Vec<usize>,
+    release_groups: Vec<cleanup::ReleaseGroup>,
     ended_loans: std::collections::HashSet<ValueId>,
     defers: Vec<deferred::PendingDefer>,
     task_scopes: Vec<tasks::TaskScopeFrame>,
@@ -2242,6 +2245,15 @@ struct BindingLoans {
     /// inside a branch would leave it live on the sibling path, so it only
     /// ends early where control has not diverged since.
     branch_depth: usize,
+}
+
+/// Where a body took a value out of actor state, and the value.
+#[derive(Clone)]
+struct StateTake {
+    /// The value's name, when the source gave it one.
+    read: Option<String>,
+    ty: ResolvedTy,
+    span: hew_parser::ast::Span,
 }
 
 struct MatchExit {
@@ -2358,6 +2370,8 @@ struct LoopScope {
     carried: Vec<BindingId>,
     preserved: BTreeSet<ValueId>,
     scope_floor: usize,
+    /// Loans held outside the loop, such as an enclosing match's scrutinee.
+    loan_depth: usize,
 }
 
 /// A checked local root and concrete aggregate projections. Resolving this
@@ -2437,6 +2451,8 @@ struct Builder<'hir, 'service> {
     /// opened. A loan taken inside the scope ends at every exit from it,
     /// including a loop back-edge, `break` and `return`.
     scope_loan_floors: Vec<usize>,
+    /// The release group of each scope in [`Self::scopes`].
+    release_groups: Vec<cleanup::ReleaseGroup>,
     metadata: Option<BindingId>,
     /// Scope loans a `let` binding names. Such a loan ends at the binding's
     /// last use rather than at the scope's exit: the point where the borrowed
@@ -2460,6 +2476,10 @@ struct Builder<'hir, 'service> {
     /// A terminating path must end these loans before owner cleanup; a probe
     /// loan also ends before its candidate fails or its owner transfers.
     argument_receiver_loans: Vec<ValueId>,
+    /// Loans a destructure holds for the patterns nested in it, and the
+    /// carriers of those patterns that are still to be read.
+    pattern_loans: Vec<ValueId>,
+    pattern_carriers: std::collections::HashSet<BindingId>,
     /// Names a guard binds that its arm would own once selected. A guard
     /// that consumes one meets the guard rule, not the loan it reads through.
     guard_owners: HashSet<BindingId>,
@@ -2477,6 +2497,8 @@ struct Builder<'hir, 'service> {
     /// The actor-state fields, receiver fields and locals this path may
     /// have emptied or a fault path left unsettled.
     seats: deferred::SeatState,
+    /// Where this body first took each place of actor state.
+    state_takes: BTreeMap<PlaceId, StateTake>,
     /// Each active indexed update holds its leaf and open ancestors until
     /// refill. A fault restores nested updates from the innermost out.
     slot_recovery: Vec<(ValueId, writable::Writeback)>,

@@ -3259,6 +3259,7 @@ impl Checker {
             deferred_range_bound_checks: self.deferred_range_bound_checks.clone(),
             deferred_is_checks: self.deferred_is_checks.clone(),
             deferred_monomorphic_sites: self.deferred_monomorphic_sites.clone(),
+            reported_inference_vars: self.reported_inference_vars.clone(),
             fn_def_spans: self.fn_def_spans.clone(),
             fn_visibility: self.fn_visibility.clone(),
             test_fn_names: self.test_fn_names.clone(),
@@ -3329,6 +3330,8 @@ impl Checker {
             machine_body_owner: self.machine_body_owner.clone(),
             lambda_captures: self.lambda_captures.clone(),
             lambda_capture_facts: self.lambda_capture_facts.clone(),
+            capture_takes: self.capture_takes.clone(),
+            lent_payloads: self.lent_payloads.clone(),
             reportable_imports: self.reportable_imports.clone(),
             protected_prelude_bindings: self.protected_prelude_bindings.clone(),
             import_binding_spans: self.import_binding_spans.clone(),
@@ -3384,6 +3387,7 @@ impl Checker {
             place_write_depth: self.place_write_depth.clone(),
             pattern_reads: self.pattern_reads.clone(),
             pattern_place: self.pattern_place.clone(),
+            opened_owner: self.opened_owner.clone(),
             actor_protocol_descriptors: self.actor_protocol_descriptors.clone(),
             lambda_actor_declarations: self.lambda_actor_declarations.clone(),
             impl_alias_scopes: self.impl_alias_scopes.clone(),
@@ -3886,6 +3890,7 @@ impl Checker {
                     (k, resolved)
                 })
                 .collect();
+        self.report_unsettled_call_type_args(&resolved_call_type_args);
         self.complete_associated_schema_arguments(&mut resolved_call_type_args);
 
         // Same boundary resolution for record-init type args.
@@ -4254,6 +4259,16 @@ impl Checker {
                     for arguments in [&mut call.trait_args, &mut call.impl_args] {
                         for ty in arguments {
                             *ty = self.finalize_type_for_handoff(ty);
+                        }
+                    }
+                    if let crate::CallTarget::ImplMethod(declaration) = call.target {
+                        if let Some(expanded) =
+                            self.expand_associated_schema_arguments(declaration, &call.impl_args)
+                        {
+                            call.impl_args = expanded
+                                .iter()
+                                .map(|ty| self.finalize_type_for_handoff(ty))
+                                .collect();
                         }
                     }
                 };

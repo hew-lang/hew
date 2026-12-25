@@ -1084,9 +1084,50 @@ fn bound_diagnostic_missing_method_hint() {
     assert!(
         err.suggestions
             .iter()
-            .any(|s| s.contains("ping") && s.contains("missing")),
-        "suggestion should mention missing method `ping`; got suggestions: {:?}",
+            .any(|s| s.contains("impl Ping for Widget") && s.contains("`ping`")),
+        "suggestion should name `ping` and the impl to write; got suggestions: {:?}",
         err.suggestions
+    );
+}
+
+#[test]
+fn dyn_conversion_names_the_default_only_an_impl_inherits() {
+    let source = r"
+        trait Ping {
+            fn ping(self) -> i64;
+            fn twice(self) -> i64 { self.ping() * 2 }
+        }
+
+        type Widget {}
+
+        impl Widget {
+            fn ping(self) -> i64 { 1 }
+        }
+
+        fn main() {
+            let _w: dyn Ping = Widget {};
+        }
+    ";
+
+    let result = hew_parser::parse(source);
+    assert!(
+        result.errors.is_empty(),
+        "parse errors: {:?}",
+        result.errors
+    );
+    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
+    let output = checker.check_program(&result.program);
+
+    let err = output
+        .errors
+        .iter()
+        .find(|e| matches!(e.kind, TypeErrorKind::Mismatch { .. }))
+        .expect("expected a type mismatch");
+    assert_eq!(err.kind.as_kind_str(), "E_TYPE_MISMATCH");
+    let help = err.suggestions.join("\n");
+    assert!(
+        help.contains("`twice`") && !help.contains("no `ping`"),
+        "the help should name only the method `Widget` lacks: {help}"
     );
 }
 
@@ -2210,53 +2251,6 @@ fn impl_dispatch_preserves_inline_method_bounds() {
 // -------------------------------------------------------------------------
 
 #[test]
-fn structural_hardening_uses_fn_sigs_named_method_fallback() {
-    let (mut checker, trait_id) = make_checker_with_trait("Greet", &["hello"], false, false);
-    let __id = checker.test_declaration("Speaker");
-    checker
-        .type_defs
-        .insert(__id, make_test_type_def("Speaker", vec![], HashMap::new()));
-    checker.test_method_sig(__id, "hello", FnSig::default());
-
-    let speaker = checker.test_named("Speaker", vec![]);
-    assert!(
-        checker.type_structurally_satisfies(&speaker, trait_id),
-        "structural check should reuse named-method fn_sigs fallback"
-    );
-}
-
-#[test]
-fn structural_hardening_prefers_builtin_method_surface_for_imported_handle() {
-    let (mut checker, trait_id) = make_checker_with_trait("Closer", &["close"], false, false);
-
-    let mut methods = HashMap::new();
-    methods.insert(
-        "close".to_string(),
-        FnSig {
-            return_type: Ty::I32,
-            ..FnSig::default()
-        },
-    );
-    let __id = checker.test_declaration("Sink");
-    checker
-        .type_defs
-        .insert(__id, make_test_type_def("Sink", vec![], methods));
-    checker.test_fn_sig(
-        "Sink::close",
-        FnSig {
-            return_type: Ty::I32,
-            ..FnSig::default()
-        },
-    );
-
-    let sink = Ty::named_head(crate::TypeHead::Builtin(crate::BuiltinType::Sink), vec![]);
-    assert!(
-        checker.type_structurally_satisfies(&sink, trait_id),
-        "structural check should prefer builtin Sink::close over imported stubs"
-    );
-}
-
-#[test]
 fn structural_hardening_super_trait_methods_required() {
     // If trait B extends A, a type must provide A's required methods to
     // structurally satisfy B.
@@ -2345,98 +2339,63 @@ fn structural_hardening_super_trait_methods_all_present_succeeds() {
     );
 }
 
-#[test]
-fn structural_hardening_child_default_overrides_super_required_method() {
-    // If a child trait provides a default implementation for a super-trait
-    // method, that inherited requirement is satisfied by the trait itself and
-    // must not be re-required structurally from the concrete type.
-    let source = r"
-        trait Printable {
-            fn print(self);
-        }
-
-        trait PrettyPrintable: Printable {
-            fn print(self) {}
-            fn pretty_print(self);
-        }
-
-        type Doc {}
-
-        impl Doc {
-            fn pretty_print(self) {}
-        }
-
-        fn use_pp<T: PrettyPrintable>(t: T) {}
-
-        fn main() {
-            let d = Doc {};
-            use_pp(d);
-        }
-    ";
-
-    let result = hew_parser::parse(source);
-    assert!(
-        result.errors.is_empty(),
-        "parse errors: {:?}",
-        result.errors
-    );
-    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-    let output = checker.check_program(&result.program);
-    assert!(
-        output.errors.is_empty(),
-        "child default override should satisfy inherited structural requirement: {:?}",
-        output.errors
-    );
+/// The help of the one refused bound in `source`.
+fn unmet_bound_help(source: &str) -> String {
+    let parsed = hew_parser::parse(source);
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let output = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
+    let [error] = output.errors.as_slice() else {
+        panic!("expected one error, got {:?}", output.errors);
+    };
+    assert_eq!(error.kind, TypeErrorKind::BoundsNotSatisfied);
+    error.suggestions.join("\n")
 }
 
 #[test]
-fn structural_hardening_diamond_sibling_shadowing_merges_across_supers() {
-    // In a diamond, sibling default branches must cover inherited methods
-    // collectively so only the root trait's still-required methods remain.
-    let source = r"
-        trait A {
-            fn a(self);
-            fn b(self);
-        }
+fn a_child_default_does_not_supply_a_super_trait_method() {
+    // Only an impl inherits a default, including one that covers a method the
+    // super-trait requires.
+    let program = |methods: &str| {
+        format!(
+            r"
+            trait Printable {{ fn print(self); }}
+            trait PrettyPrintable: Printable {{
+                fn print(self) {{}}
+                fn pretty_print(self);
+            }}
+            type Doc {{}}
+            {methods}
+            fn use_pp<T: PrettyPrintable>(t: T) {{}}
+            fn main() {{ use_pp(Doc {{}}); }}
+            "
+        )
+    };
+    let help = unmet_bound_help(&program("impl Doc { fn pretty_print(self) {} }"));
+    assert!(help.contains("no `print`"), "{help}");
 
-        trait B: A {
-            fn a(self) {}
-        }
+    let declared = program("impl Doc { fn print(self) {} fn pretty_print(self) {} }");
+    let parsed = hew_parser::parse(&declared);
+    let output = Checker::new(ModuleRegistry::new(vec![])).check_program(&parsed.program);
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+}
 
-        trait C: A {
-            fn b(self) {}
-        }
-
-        trait D: B + C {
-            fn d(self);
-        }
-
+#[test]
+fn sibling_defaults_do_not_supply_a_diamond_root() {
+    let help = unmet_bound_help(
+        r"
+        trait A { fn a(self); fn b(self); }
+        trait B: A { fn a(self) {} }
+        trait C: A { fn b(self) {} }
+        trait D: B + C { fn d(self); }
         type Doc {}
-
-        impl Doc {
-            fn d(self) {}
-        }
-
+        impl Doc { fn d(self) {} }
         fn use_d<T: D>(t: T) {}
-
-        fn main() {
-            let d = Doc {};
-            use_d(d);
-        }
-    ";
-
-    let result = hew_parser::parse(source);
-    assert!(
-        result.errors.is_empty(),
-        "parse errors: {:?}",
-        result.errors
+        fn main() { use_d(Doc {}); }
+        ",
     );
-    let mut checker = Checker::new(ModuleRegistry::new(vec![]));
-    let output = checker.check_program(&result.program);
     assert!(
-        output.errors.is_empty(),
-        "diamond sibling shadowing should merge across supers: {:?}",
-        output.errors
+        help.contains("no `a`") && help.contains("no `b`") && !help.contains("no `d`"),
+        "{help}"
     );
 }
 

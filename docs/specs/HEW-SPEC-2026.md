@@ -876,6 +876,9 @@ fields and its body becomes one receive handler. Its handle supports
 `stop(handle)` and `stopped(handle)`. A handle can be stored in a record or
 collection and called through that place; it cannot be split into pipe
 halves. Copies retain the same actor identity rather than duplicating its state.
+The body reads a capture that has no copy, and the payload of a captured enum,
+where the state keeps it; taking either is rejected, as it is in a named actor
+that does not store a replacement.
 
 A lambda that names the binding holding its own handle is refused. Use a named
 actor for recursive protocols, keeping actor state separate from the handle
@@ -1171,7 +1174,8 @@ enter an interceptor.
   Result, including actor delivery and standard-library calls. A Result that
   ends a block is the block's value. It is discarded when nothing uses that
   value: at the end of a loop body, or of a branch of an `if` or `match`
-  statement, as in `if ready { save() }`.
+  statement, as in `if ready { save() }`, or as the action of a `defer`, as
+  in `defer save();`.
 - Unrecoverable failure is modelled as **trap** (panic). A trap:
   - terminates the current actor
   - is observed by its supervisor
@@ -2246,12 +2250,20 @@ reference. At the caller's last use of a value, an argument for a parameter
 that the callee stores, returns or changes hands its reference over, so
 `v = add(v, x)` writes in place inside `add` when `v` was unique, exactly as a
 `consume` parameter would. The same holds when the callee changes a part of the
-parameter, such as a vector in a field, unless copying the whole value would run
-a `Clone` or share a counted reference. Inference never lends a value that escapes the call:
-a parameter the callee stores, returns, captures or sends receives a reference
-of its own. The inferred convention changes cost only. A parameter's declared
-contract, borrowed or `consume`, is what callers and callable types see, and
-inference never changes it (§3.7.2).
+parameter, such as a vector in a field, unless the parameter's type reaches a
+counted reference or an authored `Clone`. Inference never lends a value that
+escapes the call: a parameter the callee stores, returns, captures or sends receives a reference
+of its own. The inferred convention changes cost only. A parameter whose type
+runs an authored `Clone` when copied, directly or through a field, variant,
+tuple or array element or closure capture, keeps its declared convention, so
+the `Clone` runs exactly where the body copies; declare it `consume` to take
+the caller's value instead. A receive handler already owns the copy of the
+message it was sent, so its body moves its parameters without a `Clone`;
+sending a value the caller keeps runs that `Clone` once, at the send. For
+such a type the in-place `v = add(v, x)` above therefore holds only when the
+parameter is declared `consume`; a borrowed one copies on every call. A
+parameter's declared contract, borrowed or `consume`, is what callers and
+callable types see, and inference never changes it (§3.7.2).
 
 ```hew
 fn add(items: Vec<i64>, item: i64) -> Vec<i64> {
@@ -2499,7 +2511,11 @@ fn main() {
 
 Captured types must satisfy the actor boundary's sendability rules. A borrowed
 view cannot outlive its owner by being captured. Writes to a capture make it a
-mutable state field of the actor alone (§2.1.3); the enclosing binding never changes. See §3.8.6 for
+mutable state field of the actor alone (§2.1.3); the enclosing binding never changes.
+The body may take a capture that has no copy, or the payload of a captured
+enum, only if it stores a replacement before every exit, as for a named actor's
+state field; otherwise it is `E_USE_AFTER_CONSUME` where the value is given
+away. See §3.8.6 for
 ordinary closure capabilities and private mutable captures.
 
 #### 3.4.6 What IS Allowed (Within an Actor)
@@ -3018,7 +3034,8 @@ by negating the reverse strict comparison.
   methods.
 - `Ord` and `PartialOrd` are derived lexicographically by field order when every
   field is itself ordered. Primitive numeric types (`i8`–`i64`, `u8`–`u64`,
-  `f32`, `f64`, `isize`, `usize`, `char`) are ordered.
+  `f32`, `f64`, `isize`, `usize`, `char`) are ordered. A recursive (indirect)
+  enum derives neither; an `impl` orders it, and every value that holds it.
 - Writing `impl Eq for T { … }` (likewise `Ord`, `PartialOrd`, `Hash`) is legal
   and **overrides** the derived implementation for `T`. A type with a real
   invariant — a case-insensitive key, a tolerance-based float comparison — states
@@ -4296,7 +4313,10 @@ fn main() {
 `for element in values` and `values[index]` borrow each element at every
 instantiation. The body cannot move such a loan out, mutate its owner while
 the loan is live, or assume an implicit clone merely because one particular
-instantiation is copyable.
+instantiation is copyable. An operation that copies the whole collection, such
+as `values.clone()`, `values.filter(...)` or `map.keys()`, needs an element copy
+at each instantiation; one whose element or key type has none is rejected at the
+call that supplies the type.
 
 Ownership is obtained through `into_iter()` or an explicit `clone` under
 `T: Clone`. `into_iter()` acquires an owned vector using ordinary value
@@ -4384,9 +4404,14 @@ fn render_all(shapes: Vec<dyn (Shape + Clone)>) {
 
 Trait satisfaction is structural, with one exception: the arithmetic traits
 (§3.6) are satisfied only by an explicit `impl`. Otherwise a type satisfies a
-trait when it declares every method the trait declares, with the trait's signature, whether those
+trait when it declares every method the trait declares, with the trait's
+signature and receiver (`self`, `var self` or `consume self`), whether those
 declarations come from an `impl Trait for T` block or from an inherent
-`impl T` block. A `dyn Trait` slot names the declaration that satisfies it,
+`impl T` block. A default is inherited only through `impl Trait for T`, so a
+type that declares only the required methods does not satisfy the trait. An
+actor's `receive fn` is a message handler, and the runtime supplies a built-in
+method such as `Vec.len`, so neither satisfies a trait method. A
+`dyn Trait` slot names the declaration that satisfies it,
 so an inherent method fills the slot exactly as an `impl Trait for T` method
 does. A trait with no required method of its own - a marker trait, or one
 whose methods all carry defaults - is not satisfied structurally and still
@@ -4664,7 +4689,31 @@ is rejected with a diagnostic that removes it.
 ownership. It does not itself require mutation or
 call-once invocation. A capture without an independent snapshot operation
 requires `move`. Consuming a captured owner during invocation, including
-returning it or transferring it into another value, requires call-once.
+returning it, transferring it into another value or binding it by name in a
+pattern, requires call-once. An enum lends its payload instead: a name an arm
+binds out of a captured enum reads the capture in place, and only an arm that
+transfers that name on some path takes the enum. The rest of the block after a
+`let ... else` is that pattern's arm, though it opens no block: its defers run
+with the enclosing block's, before any local of either is released. A pattern
+that binds only values with a snapshot operation leaves the capture whole, so
+the closure stays repeatable; `_` and a field `..` leaves out take nothing.
+
+`_` binds nothing, in a capture or any other place. `let _ = value`, a `_` arm
+and a `_` inside a pattern neither move nor copy the place they are given. Its
+owner keeps it: later code can use it, a `#[resource]` closes when that owner
+goes, and a `#[linear]` value must still be consumed. A temporary that `_`
+discards is cleaned up at the end of the statement, after the body that
+`match`, `if let` or `while let` chose; a linear temporary is rejected. A
+discarded task still joins at the end of its scope, like any other fork.
+
+A repeatable closure may take a captured value of a generic type, which leaves
+a copy behind for the next call. The enclosing body then requires a copy
+operation of that type at each instantiation, whether a call, a trait bound or
+a trait object supplies the type arguments. An instantiation whose type has
+none is rejected there. A closure whose type is `fn[once]`, by annotation, by
+its destination or because it also consumes an owner with no copy, moves the
+value out and has no such requirement. A generic body that is never
+instantiated has nothing to check.
 
 Callable parameters carry the same ownership contract as named function
 parameters. `fn(T) -> U` borrows its argument; `fn(consume T) -> U` receives an
@@ -6952,8 +7001,11 @@ is rejected (§3.7.8). Actor state is not shared mutable capture storage.
 
 An unbound `fork` gives up direct access to the result, but its parent still
 drains the child. It is not detached work, and discarding its handle does not
-suppress a structured fault. If the child returns an ordinary Result, inspect
-that value when the application needs its error.
+suppress a structured fault. When the child's result is a Result, a bare
+`fork` statement is `E_RESULT_DROPPED`: await the task, or write
+`let _ = fork call();` to record a deliberate discard. A forked actor call
+whose handler declares no failure is exempt, because the runtime reports an
+actor that crashes.
 
 ### 4.4 Awaiting Tasks
 
@@ -12784,6 +12836,10 @@ arm. No later arm is tested once one is selected. Patterns may overlap; where
 a literal and a range, or two ranges, both match a value, the earlier arm
 takes it. An arm written after an unguarded wildcard or binding arm can never
 be selected, and the compiler warns that it is unreachable.
+
+**Discarded values (normative).** When every arm is `_`, a scrutinee that names
+a place stays with its owner. A value the match took, such as a temporary, that
+a selected `_` arm ignores is released whole, a resource through its `close`.
 
 ```hew
 fn note(value: i64) -> i64 {

@@ -63,6 +63,6 @@ pub use source_paths::{
 };
 pub use source_set::SourceSet;
 
-pub use diagnostics::display_path;
+pub use diagnostics::{display_path, portable_path};
 pub(crate) use module_loader::anchor_for;
 pub(crate) use source_set::{buffer_identity, read_source};

@@ -1532,6 +1532,7 @@ pub fn lower_program(
                 ctx.current_module_name = Some(source_module.clone());
                 let diag_start = ctx.diagnostics.len();
                 let item_start = items.len();
+                let lambda_actor_start = ctx.pending_lambda_actors.len();
                 let imported_private_closure = collect_imported_private_fn_closure(
                     &ctx,
                     module,
@@ -1810,6 +1811,11 @@ pub fn lower_program(
                     &items[item_start..],
                     &source_module,
                     &mut diagnostic_source_modules,
+                );
+                diagnostic_source_modules.extend(
+                    ctx.pending_lambda_actors[lambda_actor_start..]
+                        .iter()
+                        .map(|actor| (actor.id, source_module.clone())),
                 );
             }
         }
@@ -2103,7 +2109,11 @@ pub fn lower_program(
         checked_sites: ctx.checked_sites,
         indexed_place_operations: ctx.indexed_place_operations,
         items,
-        diagnostic_source_modules,
+        diagnostic_source_modules: {
+            let mut modules = diagnostic_source_modules;
+            modules.extend(ctx.default_source_modules);
+            modules
+        },
         item_files: ctx.item_files,
         item_receivers: ctx.item_receivers,
         root_item_ids: ctx.root_item_ids,

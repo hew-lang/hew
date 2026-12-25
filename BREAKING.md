@@ -38,6 +38,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   and `let b: Box = ...` for your own `type Box<T>`, are refused with
   `E_ARGUMENT_COUNT`. Such a type matched no value, so a program could keep one
   only where nothing used it. Write `Vec<i64>`, or leave out the annotation.
+- A record literal's name cannot be in parentheses: `(.point) { x: 1 }` and
+  `(Pair<i64>) { a: 1, b: 2 }` are syntax errors, as `(Point) { x: 1 }` was.
+  Remove the parentheses around the name.
 - `import shapes.{area};` is refused with `E_VISIBILITY_PRIVATE` when `area` is
   private to `shapes`, and with `E_VISIBILITY_PACKAGE` when it is
   `package`-visible in another package. Before, the import compiled and bound
@@ -46,6 +49,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   branch of an `if` or `match` statement too: `if ready { save() }` is
   `E_RESULT_DROPPED`, as `save();` was. Handle the failure with `?`, `match`
   or `handle`, or write `let _ = save();`.
+- `fork save();` is `E_RESULT_DROPPED` when `save` can fail. Keep the task and
+  `await` it, or write `let _ = fork save();`. A forked call of an actor's
+  handler that declares no failure is still accepted.
+- `defer save();` is `E_RESULT_DROPPED` when `save` can fail, as
+  `defer { save(); }` was. Handle the failure inside the action, or write
+  `defer { let _ = save(); }`.
 - `path.combine(a, b)` is now `path.join(a, b)`. Rename the calls; the result
   is the same.
 - `string.lines()` no longer adds an empty last line for text that ends in a
@@ -181,6 +190,63 @@ Old spellings and layouts quoted below are history, not current guidance.
   `encode` and `decode` cannot suspend (`E_RUNTIME_HOOK_SUSPENDS`). Fetch
   the data the hook needs before hashing, comparing, formatting, cloning or
   framing.
+- A closure that takes a captured resource, or another value with no copy, out
+  of its capture is call-once, whichever form takes it: a destructuring `let`,
+  a `match` arm that names a field of it, `??`, `?`, a `spawn` field or a
+  record update. A second call is `E_OWN_USE_AFTER_MOVE`, and the closure no
+  longer fits a plain `fn` type (`E_TYPE_MISMATCH`). Write the type as
+  `fn[once]`, or read the value in place. A pattern that leaves the value out,
+  as in `let (_, n) = pair`, does not take it, and neither does an arm that
+  only reads the payload of a captured enum.
+- Rebinding the payload of a captured enum moves it out of the closure, so the
+  second call below is `E_OWN_USE_AFTER_MOVE`. It previously compiled.
+
+  ```hew
+  let run = move || match held {
+      .Some(lock) => { let kept = lock; kept.n },
+      .None => 0,
+  };
+  println(run() + run());
+  ```
+
+  The error points at `let kept = lock`. Read the payload where it is, as in
+  `.Some(lock) => lock.n`, or bind a copy with `let kept = lock.clone();` when
+  the type implements `Clone`.
+
+- A lambda actor cannot rename the payload of a captured enum when the payload
+  has no copy and nothing replaces it, since the actor keeps its captures for
+  the next message. The actor below is `E_USE_AFTER_CONSUME`. It previously
+  compiled, although a named actor already refused the same handler.
+
+  ```hew
+  let taker = actor move |x: i64| -> i64 {
+      match held {
+          .Some(lock) => { let kept = lock; kept.n + x },
+          .None => x,
+      }
+  };
+  ```
+
+  Read the payload where it is, as in `.Some(lock) => lock.n + x`, pass it to a
+  function that borrows it, or store a replacement in `held` on every path.
+
+- A closure that takes a captured value of a generic type `T` and can run again
+  needs a copy of it for each call. A generic function with such a closure is
+  refused where it is instantiated with a type that has no copy
+  (`E_TRAIT_BOUND`): with
+  `fn konst<T>(consume x: T) -> fn() -> T { move || x }`, `konst(5)` compiles
+  and `konst(resource)` does not. That call previously stopped the compiler.
+  Bound the parameter with `T: Clone`, declare the closure's type
+  `fn[once]() -> T`, or read the value in place.
+- A `match` arm of `_` closes a resource it ignores.
+  `match open() { _ => println("ignored") }` previously dropped the value
+  without running its `close`; now `close` runs once, after the arm. A named
+  local that every arm ignores stays with its owner and closes at the end of
+  its scope. A program that relied on the resource staying open must bind it to
+  a name.
+- A `#[linear]` value given to a `_` arm, as in `match begin() { _ => {} }`, is
+  `E_MUST_CONSUME`. It was previously lost without its consuming call or its
+  abandonment action. Consume it, or call `abandon(value)`.
 - Named regex groups no longer introduce locals. Bind one match object
   with `as` and read groups as its fields: change
   `re"^(?P<x>a*)$" => x` to `re"^(?P<x>a*)$" as m => m.x`, in guards as
@@ -237,10 +303,37 @@ Old spellings and layouts quoted below are history, not current guidance.
   into an actor at `spawn`. Use a transferred handle through its actor.
   Compiler consumers matching ownership enums must handle
   `ValueClass::AffineHandle` and `DestroyAction::EndHandle`.
+- A type satisfies a trait without an `impl` only when it declares every
+  method the trait declares, defaults included, and takes the receiver of
+  each the way the trait does (`self`, `var self` or `consume self`).
+  A trait whose own methods all have defaults always needs an `impl`, and
+  neither an actor's `receive fn` nor a built-in method such as `Vec.len`
+  satisfies a trait method.
+  Anything less is `E_TRAIT_BOUND`, or `E_TYPE_MISMATCH` when converting to
+  `dyn Trait`. Move the methods from `impl Type` to `impl Trait for Type`,
+  which also inherits the trait's defaults, and write each receiver as the
+  trait does.
+- A call that leaves one of its callee's type parameters open is
+  `E_TYPE_ANNOTATION_NEEDED` even in a function that is never called, as in
+  `f(.Ok(3))` for `fn f<T, E>(x: Result<T, E>)`. Name the type arguments
+  (`f<i64, string>(.Ok(3))`) or give the argument a declared type.
+- An `indirect enum` derives no ordering. Comparing one with `<`, `<=`, `>` or
+  `>=` is `E_NOT_COMPARABLE`, even in a function that is never called, and
+  passing one where `T: Ord` or `T: PartialOrd` is required is
+  `E_TRAIT_BOUND`, even when nothing compares it. The same applies to a
+  value that holds one. Write `impl PartialOrd` or `impl Ord` for the enum,
+  or drop the bound if nothing compares.
+- `<`, `<=`, `>` and `>=` on values whose type settles after the comparison
+  need the same `PartialOrd` bound as any other type parameter
+  (`E_NOT_COMPARABLE`). With `var items = Vec.new();`, this used to run:
+  `fn f<T>(x: T) { ... let less = items[0] < items[1]; items.push(x); }`.
+  Add the bound the comparison needs:
+  `fn f<T: PartialOrd>(x: T) { ... let less = items[0] < items[1]; items.push(x); }`.
 - `nowait` is a callable qualifier and `#[nowait]` a declaration attribute.
   A `#[nowait]` function, a `fn[nowait]` parameter and an interceptor body
   outside its delegation must finish without waiting; move waiting work out
-  of them.
+  of them. A method called on a literal, or on a variable that holds one, is
+  checked like any other: `21.run()` is refused when `run` waits.
 
 - `hew wire check --against` now fails on new required fields and on
   optional fields removed without `reserved`, even when a field carries
@@ -362,6 +455,19 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- A borrowed parameter whose type has an authored `Clone`, directly or through
+  a field, variant, tuple or array element or closure capture, runs that
+  `Clone` wherever the body copies it, as in `var rest = t`. The compiler used
+  to take the caller's value instead when the caller did not use it again, and
+  skip the copy; it could also run the `Clone` in the caller, before the body,
+  when the caller kept the value. A program whose `Clone` prints or counts now
+  sees the copy at the place it is written. To take the caller's value
+  without a copy, declare the parameter `consume`, as in
+  `fn weigh(consume t: Tree)`. This matters most in an accumulator written
+  `v = add(v, x)`: with a borrowed parameter every call copies the whole
+  value, so a loop over a record with such a field becomes quadratic (about
+  1.5 million instructions growing to 140 million at 5,000 calls), and
+  declaring the parameter `consume` restores the in-place cost exactly.
 - `encode` in `std.encoding.json`, `yaml`, `toml`, `cbor` and `msgpack` faults
   for a value nested more than 127 levels deep, the limit that `decode` already
   had. In TOML, tables and the arrays of one value are also limited to 80 levels
@@ -397,6 +503,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   different sources for one name were refused before.
 - `hew test` leaves out the tests of a package nested in the one it tests,
   unless their workspace lists it. Run `hew test DIR` for those.
+- `hew pkg install` refuses a package that would be installed inside a path
+  dependency, such as `a.b` beside `a = { path = "../a" }`: `a.b` lives at
+  `.hew/packages/a/b`, which is the `b` directory of a's own source. The
+  install used to write a link or copy there, or delete that directory when
+  replacing it. Depend on one of the two by version, or rename one so that
+  neither name begins with the other's.
 - `hew test` fails when a test file's imports cannot be resolved. It printed a
   warning, left out that file's tests and could pass. Fix the import.
 - Diagnostics, in text and in `--format json`, name a file below the current
@@ -413,6 +525,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   `hew build` used to need `--release` or `--opt-level 2` for that. Pass
   `-g` for a debugger, or `--opt-level 0` for the fastest compile. `[native]`
   C, C++ and assembly sources follow the same level.
+- On Windows, `process.start_with_options` and
+  `Command.output_with_options` return `ProcessError.NotFound` for a
+  working directory that does not exist, as Linux, macOS and FreeBSD do.
+  They returned `LaunchFailed`. A working directory that is a file still
+  returns `LaunchFailed`. Match `NotFound` where the missing directory was
+  handled as `LaunchFailed`.
 - The browser and mobile sandbox ends a run with `budget_exhausted` and
   `allocation budget exhausted` once the program has allocated 512 MiB for
   strings, collections and output. The count includes memory the program has

@@ -1,0 +1,11 @@
+[[case]]
+id = "diverging-operand"
+intent = "An operand that never produces a value ends the expression around it"
+source = "cases/diverging-operand.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "1\n2\nbefore\n3\nfirst\n4\n5\n6\ntuple\n7\n8\n9\n10\n11\n12\ntrue\n2\nopen a\nclose a\n13\nopen b\nclose b\n14\n15\n16\n"
+exit = 1

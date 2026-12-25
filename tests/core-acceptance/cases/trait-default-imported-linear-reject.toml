@@ -1,0 +1,13 @@
+[[case]]
+id = "trait-default-imported-linear-reject"
+intent = "An imported trait's default that drops a linear receiver is refused at the call that instantiates it."
+source = "cases/trait-default-imported-linear-reject/main.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+code = "E_MUST_CONSUME"
+file = "trait-default-imported-linear-reject/main.hew"
+line = 25
+column = 13

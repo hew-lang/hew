@@ -1,0 +1,57 @@
+[[case]]
+id = "capture-consumed-forms-reject"
+intent = "A closure that gives up a captured owner through any form refuses a second call"
+source = "cases/capture-consumed-forms-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 41
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 49
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 58
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 67
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 75
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 82
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 90
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 98
+column = 21
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 108
+column = 13
+
+[[case.expected.diagnostics]]
+code = "E_OWN_USE_AFTER_MOVE"
+line = 118
+column = 13

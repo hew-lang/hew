@@ -1,0 +1,22 @@
+// An ordering operator needs `PartialOrd` on the type parameter it compares,
+// also when the operand's type is settled after the comparison.
+
+fn bounded<T: PartialOrd>(x: T, y: T) -> bool {
+    var items = Vec.new();
+    let less = items.len() > 1 && items[0] < items[1];
+    items.push(x);
+    items.push(y);
+    less
+}
+
+fn unbounded<T>(x: T) -> bool {
+    var items = Vec.new();
+    let less = items.len() > 1 && items[0] < items[1];
+    items.push(x);
+    less
+}
+
+fn main() {
+    println(bounded(1, 2));
+    println(unbounded(1));
+}

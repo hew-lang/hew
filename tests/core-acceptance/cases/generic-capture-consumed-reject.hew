@@ -1,0 +1,165 @@
+// A closure that can run again takes a copy of its generic capture on each
+// call. An instance with no copy is refused where the program supplies the
+// type, through generic callers, bounds and trait objects alike.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+type Holder<T> {
+    value: T;
+}
+
+type Tagged<T> {
+    value: T;
+    count: i64;
+}
+
+actor Shelf<T: Send> {
+    let item: T;
+
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+fn give<T>(consume value: T) -> i64 {
+    1
+}
+
+fn twice<T>(consume value: T) -> i64 {
+    let run = move || {
+        let _owned = value;
+        1
+    };
+    run() + run()
+}
+
+fn konst<T>(consume value: T) -> fn() -> T {
+    move || value
+}
+
+fn relayed<U>(consume value: U) -> fn() -> U {
+    konst(value)
+}
+
+fn whole<T>(consume values: Vec<T>) -> fn() -> i64 {
+    move || give(values)
+}
+
+fn generic_tuple_let<T>(consume value: (T, T)) -> i64 {
+    let run = move || {
+        let (a, b) = value;
+        give(a) + give(b)
+    };
+    run() + run()
+}
+
+fn generic_record_let<T>(consume value: Holder<T>) -> i64 {
+    let run = move || {
+        let Holder { value: inner } = value;
+        give(inner)
+    };
+    run() + run()
+}
+
+fn generic_tuple_match<T>(consume value: (T, T)) -> i64 {
+    let run = move || {
+        match value {
+            (a, b) => give(a) + give(b),
+        }
+    };
+    run() + run()
+}
+
+fn generic_binder_match<T>(consume value: T) -> i64 {
+    let run = move || {
+        match value {
+            whole => give(whole),
+        }
+    };
+    run() + run()
+}
+
+fn generic_recovery<T>(consume value: Option<T>) -> i64 {
+    let run = move || {
+        let inner = value ?? return 3;
+        give(inner)
+    };
+    run() + run()
+}
+
+fn generic_record_update<T>(consume value: Tagged<T>) -> i64 {
+    let run = move || {
+        give(Tagged { ..value, count: 5 })
+    };
+    run() + run()
+}
+
+fn generic_spawn<T: Send>(consume value: T) -> i64 {
+    let run = move || {
+        let _shelf = spawn Shelf { item: value };
+        1
+    };
+    run() + run()
+}
+
+trait Tally {
+    fn tally(self) -> i64;
+}
+
+type Maker<T> {
+    make: fn[clone]() -> T;
+}
+
+impl<T> Tally for Maker<T> {
+    fn tally(self) -> i64 {
+        let value = (self.make)();
+        twice(value)
+    }
+}
+
+fn tally_of<A: Tally>(value: A) -> i64 {
+    value.tally()
+}
+
+trait Greeter {
+    fn greet(self) -> i64;
+}
+
+type Desk {
+    n: i64;
+}
+
+impl Greeter for Desk {
+    fn greet(self) -> i64 {
+        self.n
+    }
+}
+
+fn main() {
+    println(twice("text"));
+    println(twice(Lock { n: 1 }));
+    let _direct = konst(Lock { n: 2 });
+    let _through = relayed(Lock { n: 3 });
+    let _built = whole([Lock { n: 4 }]);
+    println(generic_tuple_let((Lock { n: 5 }, Lock { n: 6 })));
+    println(generic_record_let(Holder { value: Lock { n: 7 } }));
+    println(generic_tuple_match((Lock { n: 8 }, Lock { n: 9 })));
+    println(generic_binder_match(Lock { n: 10 }));
+    println(generic_recovery(.Some(Lock { n: 11 })));
+    println(generic_record_update(Tagged { value: Lock { n: 12 }, count: 1 }));
+    println(generic_spawn(Lock { n: 13 }));
+    println(tally_of(Maker { make: || Lock { n: 14 } }));
+    let erased: dyn Tally = Maker { make: || Lock { n: 15 } };
+    println(erased.tally());
+    let greeter: dyn Greeter = Desk { n: 16 };
+    let _boxed = konst(greeter);
+}

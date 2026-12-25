@@ -235,14 +235,7 @@ impl Builder<'_, '_> {
         if let Some(capability) = ordering {
             if matches!(
                 left_ty,
-                ResolvedTy::Tuple(_)
-                    | ResolvedTy::Named {
-                        head: hew_types::TypeHead::Builtin(
-                            hew_types::BuiltinType::Option | hew_types::BuiltinType::Result
-                        ),
-                        ..
-                    }
-                    | ResolvedTy::Named { .. }
+                ResolvedTy::Tuple(_) | ResolvedTy::Named { .. } | ResolvedTy::Unit
             ) {
                 let StepLeft::Expr(left) = left else {
                     return Err(

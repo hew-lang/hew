@@ -1,0 +1,13 @@
+[[case]]
+id = "lambda-actor-send-instance-refused"
+intent = "A non-`Send` instantiation of a bounded lambda actor capture is refused once, at the call."
+source = "cases/lambda-actor-send-instance-refused.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 11
+column = 5

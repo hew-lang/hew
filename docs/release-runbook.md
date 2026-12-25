@@ -269,8 +269,8 @@ commit. Preserve a completed check's evidence while its inputs remain unchanged.
 - [ ] Sanitizer and nightly evidence covers the contracts changed for this
       release. Retained results identify their tested revision and scope; any
       selected or required job has executed and passed (see [Known gaps](#known-gaps-tracked))
-- [ ] TSan/Miri gaps have been assessed where changed concurrency or unsafe
-      contracts need that evidence; retain applicable prior decisions otherwise
+- [ ] The Miri gap has been assessed where changed unsafe contracts need that
+      evidence; retain applicable prior decisions otherwise
 - [ ] FreeBSD nightly is green or has a known-issue note (check [Actions → FreeBSD CI](https://github.com/hew-lang/hew/actions/workflows/freebsd.yml))
 - [ ] CHANGELOG.md has either a populated `[Unreleased]` section or the dated
       `[X.Y.Z]` section for the intended release
@@ -676,9 +676,9 @@ relevant release packaging proof. Resolve major supported-platform build/run
 regressions and preserve actual nonblocking failure results.
 Select sanitizer and nightly review by the contracts changed. An applicable
 prior result remains evidence for its recorded revision and scope; a selected
-or required `gate-sanitizers` job must execute ASan and pass. Current workflows
-do not execute TSan or Miri. Assess that gap when changed concurrency or unsafe
-contracts need it, and retain applicable prior decisions for other changes
+or required `gate-sanitizers` job must execute ASan and pass. Runtime TSan runs
+nightly. Current workflows do not execute Miri. Assess that gap when changed
+unsafe contracts need it, and retain applicable prior decisions for other changes
 (see [Sanitizer trust contract](#sanitizer-trust-contract)).
 
 macOS release notes:
@@ -780,7 +780,7 @@ cause keyword-highlighting gaps that are invisible from this repo's CI.
 | Minimal runtime, link-race & lowering | nightly-extras.yml (daily / manual dispatch)                            | Blocks nightly result; dispatch before same-day cut       |
 | Runtime E2E and workspace coverage    | coverage.yml (weekly / manual dispatch)                                 | Informational; dispatch when coverage evidence needed     |
 | Rust and npm security advisories      | advisories.yml (daily / manual dispatch)                                | Fix or record before the cut; release-checks also gates   |
-| TSan (Rust runtime)                   | Local `make tsan`; no current workflow job                              | Assess gap when affected; prior decisions may apply       |
+| TSan (Rust runtime)                   | nightly-sanitizers.yml (`make tsan`, all features, unit + integration)  | Blocks nightly result; review when relevant               |
 | Miri                                  | Local `make miri`; no current workflow job                              | Assess gap when affected; prior decisions may apply       |
 | Codegen silent-failure lint           | codegen-lint.yml (PR)                                                   | Advisory                                                  |
 | Local cross-platform build            | `make pre-release`                                                      | Recommended                                               |
@@ -799,17 +799,17 @@ ASan execution therefore fails the job without an intermediate result file or
 waiver parser.
 
 The current [nightly sanitizer workflow](../.github/workflows/nightly-sanitizers.yml)
-executes `make asan`, six partitions of `make core-safety`, the
+executes `make asan`, `make tsan` over the runtime's unit and integration
+tests with every feature, six partitions of `make core-safety`, the
 `make test-host-safety` and `make test-extern-bytes-safety` integrations, and
 `make fuzz-smoke`. Every job blocks the nightly result. When that evidence is
 relevant, record the reviewed run's revision and job outcomes; a successful
 run is evidence only for that revision and scope.
 
-Current workflows contain no TSan or Miri jobs, so current CI evidence for
-either is unavailable. `make tsan` and `make miri` remain local entry points,
-not recurring CI proof. Review missing race, aliasing and pointer-provenance
-coverage when changed contracts need it; retain applicable prior decisions
-otherwise. A green ASan or nightly result does not supply
+Current workflows contain no Miri job, so current CI evidence for it is
+unavailable. `make miri` remains a local entry point, not recurring CI proof.
+Review missing aliasing and pointer-provenance coverage when changed contracts
+need it; retain applicable prior decisions otherwise. A green ASan or nightly result does not supply
 that missing evidence or establish safety sign-off.
 
 - **The release-branch ASan gate is only as broad as `make asan`.** Today
@@ -847,13 +847,12 @@ that missing evidence or establish safety sign-off.
   publish the LLVM packages the release build uses. Validate linux-aarch64
   on Ubuntu 24.04 arm64 instead (CI `ubuntu-24.04-arm`, or an Ubuntu 24.04
   arm VM/container / remote host).
-- **TSan (Rust runtime): current CI evidence unavailable.** The local
-  `make tsan` target instruments the standard library, libtest and runtime
-  together. It selects native runtime unit tests with `--no-default-features`
-  by default; `TSAN_TEST_ARGS` and `TSAN_TEST_FILTER` select additional features,
-  integration tests and name filters. It stops on a reported race and uses no
-  default suppressions. Record the actual toolchain, target and executed scope;
-  no current nightly TSan job is available to review.
+- **TSan (Rust runtime) covers the runtime crate only.** `make tsan`
+  instruments the standard library, libtest and runtime together. Nightly runs
+  it over the unit and integration tests with every feature, serially; Loom
+  models compile out of TSan builds. Any report fails the job. The suppressions in
+  `hew-runtime/tsan.supp` name the frames each rule covers and why. Generated
+  programs and the compiler are not run under TSan.
 - **WASM capabilities** include in-memory pipes and cooperative timers on
   WASI. File-backed streams require explicit host directory grants. Networking
   still requires the native target. Use the

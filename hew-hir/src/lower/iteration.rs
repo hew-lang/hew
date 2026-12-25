@@ -643,6 +643,7 @@ impl LowerCtx<'_> {
             ty: ResolvedTy::Unit,
             span,
             exit: None,
+            continues: false,
         })
     }
 
@@ -696,6 +697,14 @@ impl LowerCtx<'_> {
             iterable
         };
         let mut iter_init = self.lower_expr(iterable, IntentKind::Read);
+        if iter_init.ty == ResolvedTy::Never {
+            return HirExprKind::Block(self.make_unit_block(
+                Vec::new(),
+                Some(iter_init),
+                ResolvedTy::Never,
+                span,
+            ));
+        }
         let iter_ty = match &plan.kind {
             Kind::Range => {
                 self.push_scope();
@@ -751,14 +760,7 @@ impl LowerCtx<'_> {
                 }
                 cursor_ty
             }
-            Kind::Diverges => {
-                return HirExprKind::Block(self.make_unit_block(
-                    Vec::new(),
-                    Some(iter_init),
-                    ResolvedTy::Never,
-                    span,
-                ));
-            }
+            Kind::Diverges => unreachable!("the checker gave this iterable the type `!`"),
         };
 
         self.push_scope();
@@ -1012,6 +1014,7 @@ impl LowerCtx<'_> {
             ty: ResolvedTy::Unit,
             span,
             exit: None,
+            continues: false,
         })
     }
 }

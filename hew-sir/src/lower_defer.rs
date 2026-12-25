@@ -373,7 +373,7 @@ impl Builder<'_, '_> {
         }
         self.finish_recovery_scopes_at(0, &preserved, return_site)?;
         self.finish_task_scopes_at(0, return_site)?;
-        self.end_loans_since(0)?;
+        self.end_loans_before_drain(0)?;
         self.drain_exit_at(0, &preserved, return_site)?;
         // A seat the body owes back cannot be returned unsettled; a local's
         // storage has ended.
@@ -384,6 +384,15 @@ impl Builder<'_, '_> {
             .find(|&&place| self.is_seat(place))
         {
             return Err(self.unsettled_error(seat, UnsettledUse::Return));
+        }
+        if let Some(seat) = self
+            .seats
+            .maybe_empty
+            .iter()
+            .copied()
+            .find(|&place| self.state_field(place).is_some())
+        {
+            return Err(self.state_hole_error(seat));
         }
         let returned = self.returned_receiver.take();
         if let (Some(result), Some((ty, shape))) = (&mut value, dual) {
@@ -569,7 +578,10 @@ impl Builder<'_, '_> {
                 ),
                 None,
             )
-        } else if matches!(self.callable.instance, crate::CallableInstance::Generic(_)) {
+        } else if matches!(self.callable.instance, crate::CallableInstance::Generic(_))
+            || self.service.module.defs.kind(self.callable.declaration)
+                == hew_types::DeclarationKind::DefaultImplMethod
+        {
             (
                 format!(
                     "{spelled} is used after an earlier step moved it out: in this \
@@ -693,7 +705,7 @@ impl Builder<'_, '_> {
 
     /// The source spelling of `place` for a refusal: its binding, then each
     /// field selected beneath it.
-    fn place_name(&self, place: PlaceId) -> Option<String> {
+    pub(super) fn place_name(&self, place: PlaceId) -> Option<String> {
         let mut root = place;
         let mut fields = Vec::new();
         while let PlaceOrigin::Aggregate {
@@ -938,6 +950,7 @@ impl Builder<'_, '_> {
             .as_ref()
             .map(|b| b.preserved.clone())
             .unwrap_or_default();
+        self.hold_loans_for_defers(loan_floor);
         let mut steps = self.plan_task_joins(floor, true);
         // A constructor can fail while its caller is still collecting local
         // argument loans. Those loans are live, but have no lexical cleanup

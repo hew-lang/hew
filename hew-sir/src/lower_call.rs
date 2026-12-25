@@ -4,12 +4,12 @@ use crate::{SirLoweringError, SirOwnershipError};
 
 use super::{
     collection_type_arguments, dyn_boundary_passing, evaluation_sequence, is_initial_value_type,
-    lower_initial_value_transfer, positional_call_target, require_initial_scalar_read,
-    require_type_facts, BindingTarget, BlockArg, Builder, CallResult, CallTarget, CallUnwind,
-    DefId, Edge, FaultHandback, HirExpr, HirExprKind, IntentKind, OpId, Operand, OwnKind,
-    OwnedBindingUse, PlaceId, PlaceOrigin, PreparedCallee, Provenance, ResolvedRef, ResolvedTy,
-    SemAbiParam, SemCallable, SemCallableKind, SemOpKind, SemParamPassing, SemSignature,
-    SemTerminator, TypeInstanceKey, ValueDef, ValueId, WritableRoot,
+    lower_initial_value_transfer, positional_call_target, require_type_facts, BindingTarget,
+    BlockArg, Builder, CallResult, CallTarget, CallUnwind, DefId, Edge, FaultHandback, HirExpr,
+    HirExprKind, IntentKind, OpId, Operand, OwnKind, OwnedBindingUse, PlaceId, PlaceOrigin,
+    PreparedCallee, Provenance, ResolvedRef, ResolvedTy, SemAbiParam, SemCallable, SemCallableKind,
+    SemOpKind, SemParamPassing, SemSignature, SemTerminator, TypeInstanceKey, ValueDef, ValueId,
+    WritableRoot,
 };
 
 enum ReceiverCall {
@@ -214,16 +214,6 @@ impl Builder<'_, '_> {
         self.lower_place_read(expr, loans, false)
     }
 
-    /// The caller has chosen a borrowed read, so a source that hands over a
-    /// resource only lends it: the callee's signature decides, not the
-    /// argument's own intent.
-    fn require_projection_read(expr: &HirExpr) -> Result<(), SirLoweringError> {
-        if expr.intent == IntentKind::Consume {
-            return Ok(());
-        }
-        require_initial_scalar_read(expr.intent)
-    }
-
     pub(super) fn lower_place_read(
         &mut self,
         expr: &HirExpr,
@@ -299,16 +289,10 @@ impl Builder<'_, '_> {
         }
         let (object, shape, field) = match &expr.kind {
             HirExprKind::FieldAccess { object, field } => {
-                if !exclusive {
-                    Self::require_projection_read(expr)?;
-                }
                 let (shape, field) = self.aggregate_projection_shape(expr, object, field)?;
                 (object.as_ref(), shape, field)
             }
             HirExprKind::TupleIndex { tuple, index } => {
-                if !exclusive {
-                    Self::require_projection_read(expr)?;
-                }
                 let field = self.tuple_projection_index(expr, tuple, *index)?;
                 let ty = self.ty(&tuple.ty);
                 if is_initial_value_type(&ty) && !exclusive {
@@ -649,25 +633,96 @@ impl Builder<'_, '_> {
         place: PlaceId,
         expression: &HirExpr,
     ) -> Result<bool, SirLoweringError> {
-        if !matches!(
-            self.places[place.0 as usize].origin,
-            crate::PlaceOrigin::ActorState { .. }
-        ) {
+        if self.state_field(place).is_none() {
             return Ok(false);
         }
         let ty = self.ty(&expression.ty);
         self.service.require_type_facts(&ty)?;
-        if self.service.checked_facts.rows()[&TypeInstanceKey(ty)].clone
-            == hew_types::CloneKind::None
-        {
-            if self.binding_root_is_mutable(expression)? {
-                return Ok(false);
-            }
-            return Err(
-                "an actor state field without a copy must be consumed from a mutable seat".into(),
-            );
+        if self.has_no_copy(&ty) {
+            let read = self.place_name(place);
+            self.note_state_take(place, read, &ty, &expression.span);
+            return Ok(false);
         }
         Ok(true)
+    }
+
+    /// Remember that this body takes `place`, or part of it, out of actor
+    /// state at `span`, for a refusal where a path returns without storing a
+    /// replacement. `read` names the value taken, of type `ty`.
+    pub(super) fn note_state_take(
+        &mut self,
+        place: PlaceId,
+        read: Option<String>,
+        ty: &ResolvedTy,
+        span: &hew_parser::ast::Span,
+    ) {
+        if self.state_field(place).is_some() {
+            self.state_takes
+                .entry(place)
+                .or_insert_with(|| super::StateTake {
+                    read,
+                    ty: ty.clone(),
+                    span: span.clone(),
+                });
+        }
+    }
+
+    /// Refuse a return that leaves the actor state at `place` empty: the actor
+    /// keeps it for its next message. The checker refuses this where the types
+    /// are known, so only an instantiation whose type has no copy gets here.
+    pub(super) fn state_hole_error(&mut self, place: PlaceId) -> SirLoweringError {
+        let name = self
+            .place_name(place)
+            .unwrap_or_else(|| "a state field".to_string());
+        let taken = self.state_takes.get(&place).cloned();
+        let help = taken.as_ref().map(|taken| {
+            let read = taken.read.clone().unwrap_or_else(|| name.clone());
+            let field = self
+                .copied_field(&taken.ty)
+                .map_or_else(String::new, |field| format!(", as in `{read}.{field}`,"));
+            format!(
+                "in this instantiation `{}` has no copy; read `{read}` in place{field} pass it to \
+                 a function that borrows it, or re-initialize `{name}` before every exit",
+                taken.ty.user_facing()
+            )
+        });
+        SirLoweringError::Ownership {
+            kind: SirOwnershipError::UnsettledSeat,
+            message: format!(
+                "actor state `{name}` is consumed here and is not re-initialized on every exit"
+            ),
+            span: taken.map(|taken| taken.span),
+            detail: help.map(|help| {
+                Box::new(crate::SirRefusalDetail {
+                    step: None,
+                    help: vec![help],
+                    source: None,
+                })
+            }),
+        }
+    }
+
+    /// The first field of record `ty` this body can read that has a copy.
+    fn copied_field(&mut self, ty: &ResolvedTy) -> Option<String> {
+        let ResolvedTy::Named { head, .. } = ty else {
+            return None;
+        };
+        let nominal = head.nominal()?;
+        let crate::AggregateShapeRef::Record(id) = self.service.require_aggregate_shape(ty).ok()?
+        else {
+            return None;
+        };
+        let defs = &self.service.module.defs;
+        let accessor = defs.module(self.function.declaration);
+        self.service.aggregate_shapes[id.0 as usize]
+            .fields
+            .iter()
+            .find(|field| {
+                defs.inaccessible_record_field(nominal, &field.name, accessor)
+                    .is_none()
+                    && !self.has_no_copy(&field.ty)
+            })
+            .map(|field| field.name.clone())
     }
 
     /// Whether a place is a `var self` method's receiver seat or lies beneath
@@ -690,20 +745,6 @@ impl Builder<'_, '_> {
                 _ => return false,
             }
         }
-    }
-
-    /// Whether the binding this expression is rooted at was declared mutable.
-    pub(super) fn binding_root_is_mutable(
-        &mut self,
-        expression: &HirExpr,
-    ) -> Result<bool, SirLoweringError> {
-        let Some(place) = self.resolve_binding_place(expression)? else {
-            return Ok(false);
-        };
-        Ok(self
-            .binding_declarations
-            .get(&place.binding)
-            .is_some_and(|declaration| self.source_bindings[*declaration].mutable))
     }
 
     /// Taking a field from an owned temporary transfers its siblings into the
@@ -970,7 +1011,7 @@ impl Builder<'_, '_> {
             self.service.require_type_facts(&ty)?;
             let own = OwnKind::of_ty(&ty, self.service.checked_facts.rows())?;
             params.push(SemAbiParam {
-                passing: dyn_boundary_passing(own),
+                passing: dyn_boundary_passing(own, param.ownership),
                 ty,
                 caller_visible_projection: false,
             });

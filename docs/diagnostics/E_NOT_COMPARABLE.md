@@ -5,8 +5,9 @@ Two values are compared with `==`, `!=`, `<` or similar, but their type has no e
 `==` and `!=` need an `Eq` implementation for the operand type, and `<`, `<=`,
 `>` and `>=` need `PartialOrd`. Records and enums get them only when every
 member has them, and some types (functions, actor handles, opaque runtime
-values) never do. Inside a generic function the type parameter needs the
-bound before it can be compared.
+values) never do. An `indirect enum` has them only through its own `impl`.
+Inside a generic function the type parameter needs the bound before it can be
+compared.
 
 ## Example
 

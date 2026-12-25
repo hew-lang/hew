@@ -224,3 +224,17 @@ fn a_context_variant_takes_one_record() {
     let result = hew_parser::parse("fn f() { let x = .c { a: 1 }; }");
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
 }
+
+#[test]
+fn a_record_literal_name_takes_no_parentheses() {
+    for source in [
+        "const I: c = (.o) { a: 1 };",
+        "const I: c = (O) { a: 1 };",
+        "const I: c = (O<T>) { a: 1 };",
+    ] {
+        let result = hew_parser::parse(source);
+        assert!(!result.errors.is_empty(), "accepted {source}");
+    }
+    let result = hew_parser::parse("const I: c = (.o { a: 1 });");
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+}

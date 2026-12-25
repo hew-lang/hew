@@ -136,6 +136,8 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- `hew fmt` keeps the space in `[.. .variant]`. It printed `...`, which does
+  not parse, so it refused to format the file.
 - An operand that never produces a value, as in `f(panic("p"))`, `f(return 1)`
   or `[return 1]`, ends the expression around it after the operands before it
   have run. It failed inside the compiler.
@@ -376,6 +378,8 @@ schema` also says what each command writes, contacts and runs.
 
 ### Changed (breaking)
 
+- Parentheses around the name of a record literal, as in `(.point) { x: 1 }`,
+  are a syntax error for every kind of name.
 - A generic type written as an annotation needs its type arguments, and a
   selective import of a private name is refused.
 - A `Result` that ends a loop body or a branch of an `if` or `match` statement,

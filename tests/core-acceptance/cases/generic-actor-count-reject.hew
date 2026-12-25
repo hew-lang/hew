@@ -8,8 +8,8 @@ actor Cell<T> {
 fn h0<T: Send>() -> i64 {
     let cell = spawn Cell<T>;
     match cell.get0() {
-        Ok(n) => n,
-        Err(_) => 0,
+        .Ok(n) => n,
+        .Err(_) => 0,
     }
 }
 fn h1<T: Send>() -> i64 { h0<(T, i64)>() + h0<(i64, T)>() }

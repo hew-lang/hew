@@ -488,6 +488,9 @@
 - `hew build`, `hew run` and `hew test` optimize by default. `-g` builds for a
   debugger, without optimization, and `--opt-level 0` compiles fastest.
   `--release` still trims paths and writes to `target/release`.
+- On Windows, starting a child with a missing working directory returns
+  `ProcessError.NotFound` rather than `LaunchFailed`, matching the other
+  hosts and the `ProcessError` documentation.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

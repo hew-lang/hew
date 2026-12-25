@@ -1,8 +1,8 @@
 // An actor state field used as a `match` or `if let` scrutinee reads as a
-// local does: the match borrows to test, and an arm that binds a payload by
-// value takes the field on that arm's path. A peek refills the field in the
-// arm; a test-only arm leaves it where it is. A `while let` takes it on each
-// iteration whose arm binds the payload.
+// local does: the match borrows to test, and an arm that gives its payload away
+// takes the field on that arm's path. An arm can put the payload back; a
+// test-only arm leaves it where it is. A `while let` takes it on each iteration
+// whose arm gives the payload away.
 
 #[resource]
 type Conn {

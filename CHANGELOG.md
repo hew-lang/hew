@@ -364,9 +364,9 @@
   where it gives the value away. Taking the whole capture and replacing it on
   some paths, or renaming it as in `let kept = lock`, previously failed inside
   the compiler.
-- A named actor can read the payload of an enum in a `let` field in place, also
-  through a nested `match`, and one that takes a payload out of its state is
-  refused at the move instead of at the pattern.
+- A named actor can read the payload of an enum in a field in place, as in
+  `.Some(lock) => lock.n`, also through a nested `match`. One that takes a payload
+  out of its state is refused at the move instead of at the pattern.
 - A tuple or record pattern inside a payload, as in
   `.Pair((lock, count)) => lock.n + count`, reads a borrowed parameter, a
   capture or actor state in place. It was refused, with an error that named an

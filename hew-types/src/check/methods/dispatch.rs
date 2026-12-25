@@ -296,16 +296,18 @@ impl Checker {
     ) -> Ty {
         let (receiver, receiver_ty) = receiver;
         let mut receiver_transfer_recorded = false;
-        let result = self.check_method_call_inner(
-            (receiver, receiver_ty),
-            required_trait,
-            method,
-            method_span,
-            explicit_type_args,
-            args,
-            span,
-            &mut receiver_transfer_recorded,
-        );
+        let result = self.at_proof_site(span, |checker| {
+            checker.check_method_call_inner(
+                (receiver, receiver_ty),
+                required_trait,
+                method,
+                method_span,
+                explicit_type_args,
+                args,
+                span,
+                &mut receiver_transfer_recorded,
+            )
+        });
         let key = SpanKey::in_module(span, self.current_module_idx);
         // `Trait.method(value)` checked the call on its value.
         if required_trait.is_none() && self.trait_qualified_calls.contains(&key) {

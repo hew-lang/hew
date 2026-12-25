@@ -60,6 +60,7 @@ pub mod effects;
 mod error_display;
 mod exhaustiveness;
 mod expressions;
+pub use expressions::specialization_bound_violation;
 mod generic_callables;
 mod generic_schema;
 pub use generic_schema::AssociatedTypeSchemas;
@@ -3328,6 +3329,7 @@ impl Checker {
             active_trait_proofs: self.active_trait_proofs.clone(),
             proven_conformance: self.proven_conformance.clone(),
             trait_proof_limit_reached: self.trait_proof_limit_reached,
+            trait_proof_site: self.trait_proof_site.clone(),
             source_impl_declarations: self.source_impl_declarations.clone(),
             rejected_impl_declarations: self.rejected_impl_declarations.clone(),
             reported_unknown_bounds: self.reported_unknown_bounds.clone(),

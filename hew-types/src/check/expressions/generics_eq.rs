@@ -28,6 +28,42 @@ type GenericInstantiation = (crate::DefId, BTreeMap<crate::ParamHead, Ty>);
 type GenericDemands = HashMap<Option<crate::DefId>, Vec<GenericRequirement>>;
 type GenericEdges = HashMap<crate::DefId, Vec<GenericCallEdge>>;
 
+/// Why a trait call selects no body.
+enum SelectionFailure {
+    /// It selects by a type that a concrete application leaves abstract.
+    Unsettled(Ty),
+    /// Proving the impl needs more nested trait proofs than the compiler makes.
+    ProofLimit,
+}
+
+/// The instances the program's calls reach, each with the calls it makes.
+/// Applications share them, so each instance is worked out once.
+struct InstanceGraph<'a> {
+    edges: &'a GenericEdges,
+    requirements: &'a GenericDemands,
+    ids: HashMap<GenericInstantiation, usize>,
+    nodes: Vec<InstanceNode>,
+}
+
+struct InstanceNode {
+    instance: GenericInstantiation,
+    /// The instances it calls, or the limit it meets.
+    calls: Option<Result<Vec<usize>, String>>,
+}
+
+impl InstanceGraph<'_> {
+    fn node(&mut self, (callee, substitution): Instance) -> usize {
+        let instance = (callee, substitution.into_iter().collect());
+        *self.ids.entry(instance).or_insert_with_key(|instance| {
+            self.nodes.push(InstanceNode {
+                instance: instance.clone(),
+                calls: None,
+            });
+            self.nodes.len() - 1
+        })
+    }
+}
+
 impl PendingInstantiation {
     fn follow(&self, edge: &GenericCallEdge, instance: Instance) -> Self {
         let (callee, substitution) = instance;
@@ -687,19 +723,68 @@ impl Checker {
             &self.default_bounds(pending.callee),
             &arguments,
         );
+        let actuals: HashMap<_, _> = parameters
+            .iter()
+            .copied()
+            .zip(arguments.iter().cloned())
+            .collect();
         let name = self
             .defs
             .callable_diagnostic_path(pending.callee)
             .into_owned();
         self.enforce_reached_bounds(pending.report_module.as_deref(), |checker| {
-            checker.enforce_named_type_param_bounds(
-                &parameters,
-                &bounds,
-                &arguments,
-                &pending.report_span,
-                Some(&name),
-            );
+            for parameter in checker.registry.associated_types.binders(&parameters) {
+                for bound in bounds.of(parameter.id) {
+                    let reported = checker.errors.len();
+                    let mut required = ParamBounds::default();
+                    required.push(parameter.id, bound.clone());
+                    checker.enforce_named_type_param_bounds(
+                        &parameters,
+                        &required,
+                        &arguments,
+                        &pending.report_span,
+                        Some(&name),
+                    );
+                    let subject = checker.normalize_for_use(
+                        &checker.instantiate_schema_type(&Ty::param(parameter), &actuals),
+                    );
+                    let help = checker.unmet_default_help(pending, &subject, bound);
+                    for error in &mut checker.errors[reported..] {
+                        if error.kind == TypeErrorKind::BoundsNotSatisfied
+                            && !subject.contains_instant()
+                        {
+                            error.suggestions = vec![help.clone()];
+                        }
+                    }
+                }
+            }
         })
+    }
+
+    /// What makes a call of a conditional default valid when `subject` does not
+    /// meet `bound`.
+    fn unmet_default_help(
+        &self,
+        pending: &PendingInstantiation,
+        subject: &Ty,
+        bound: &TraitRef,
+    ) -> String {
+        let method = self.defs.name(pending.callee);
+        let implement = match subject {
+            Ty::Named {
+                head: crate::TypeHead::Nominal(_),
+                ..
+            } => format!(
+                "implement `{}` for `{}`, ",
+                self.trait_ref_display(bound),
+                subject.user_facing()
+            ),
+            _ => String::new(),
+        };
+        format!(
+            "{implement}write `{method}` in the impl instead of inheriting it, or remove the \
+             calls that reach `{method}`"
+        )
     }
 
     /// Enforce bounds that an application in `module` reaches, and say whether
@@ -806,12 +891,13 @@ impl Checker {
             });
             let conditional = inheriting.is_some() && self.default_is_conditional(site.callee);
             let rooted = !still_abstract && !conditional;
-            if let Some(owner) = if rooted { inheriting } else { caller } {
+            if let Some(owner) = caller {
                 edges.entry(owner).or_default().push(GenericCallEdge {
                     callee: site.callee,
                     dispatch: site.dispatch,
                     substitution: substitution.clone(),
                     settled: rooted,
+                    counted: rooted && inheriting.is_none(),
                 });
             }
             if !rooted {
@@ -851,6 +937,7 @@ impl Checker {
                             .map(|param| (*param, Ty::param(*param)))
                             .collect(),
                         settled: false,
+                        counted: false,
                     });
             }
         }
@@ -864,7 +951,7 @@ impl Checker {
         &self,
         edge: &GenericCallEdge,
         actuals: &HashMap<crate::ParamHead, Ty>,
-    ) -> Result<Option<Instance>, Ty> {
+    ) -> Result<Option<Instance>, SelectionFailure> {
         let substitution = edge
             .substitution
             .iter()
@@ -878,7 +965,7 @@ impl Checker {
         dispatch: Dispatch,
         callee: crate::DefId,
         substitution: HashMap<crate::ParamHead, Ty>,
-    ) -> Result<Option<Instance>, Ty> {
+    ) -> Result<Option<Instance>, SelectionFailure> {
         if dispatch == Dispatch::Direct {
             return Ok(Some((callee, substitution)));
         }
@@ -893,7 +980,7 @@ impl Checker {
             let abstract_ty = Ty::param(*parameter);
             let ty = self.instantiate_schema_type(&abstract_ty, &substitution);
             let ty = self.project_assoc_types(&ty);
-            ResolvedTy::from_ty(&ty).map_err(|_| ty)
+            ResolvedTy::from_ty(&ty).map_err(|_| SelectionFailure::Unsettled(ty))
         };
         let receiver = settled(&crate::ParamHead::receiver(declaring))?;
         let trait_args = info
@@ -901,7 +988,7 @@ impl Checker {
             .iter()
             .map(settled)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(self.selected_instance(declaring, callee, &receiver, &trait_args, &substitution))
+        self.selected_instance(declaring, callee, &receiver, &trait_args, &substitution)
     }
 
     fn selected_instance(
@@ -911,14 +998,26 @@ impl Checker {
         receiver: &ResolvedTy,
         trait_args: &[ResolvedTy],
         substitution: &HashMap<crate::ParamHead, Ty>,
-    ) -> Option<Instance> {
-        let selected = self
+    ) -> Result<Option<Instance>, SelectionFailure> {
+        let Some(mut selection) = self
             .trait_selection
-            .as_ref()?
-            .lock()
-            .ok()?
-            .select_trait_method(declaring, callee, receiver, trait_args)?;
-        let binders = self.impl_method_binders.get(&selected.declaration)?;
+            .as_ref()
+            .and_then(|selection| selection.lock().ok())
+        else {
+            return Ok(None);
+        };
+        selection.trait_proof_limit_reached = false;
+        let selected = selection.select_trait_method(declaring, callee, receiver, trait_args);
+        if selected.is_none() && selection.trait_proof_limit_reached {
+            return Err(SelectionFailure::ProofLimit);
+        }
+        drop(selection);
+        let Some((selected, binders)) = selected.and_then(|selected| {
+            let binders = self.impl_method_binders.get(&selected.declaration)?;
+            Some((selected, binders))
+        }) else {
+            return Ok(None);
+        };
         let method_args = self
             .fn_sigs
             .get(&callee)
@@ -932,7 +1031,7 @@ impl Checker {
             .zip(selected.impl_arguments.iter().map(ResolvedTy::to_ty))
             .chain(binders.method_params.iter().copied().zip(method_args))
             .collect();
-        Some((selected.declaration, actuals))
+        Ok(Some((selected.declaration, actuals)))
     }
 
     /// Report a trait call that selects its impl by a type a concrete
@@ -941,9 +1040,13 @@ impl Checker {
     fn report_unsettled_dispatch(
         &self,
         pending: &PendingInstantiation,
-        ty: &Ty,
+        failure: &SelectionFailure,
         new_errors: &mut Vec<TypeError>,
     ) {
+        // An application that meets a limit is refused before this.
+        let SelectionFailure::Unsettled(ty) = failure else {
+            return;
+        };
         if ty.contains_error()
             || ty.has_inference_var()
             || !self.errors.is_empty()
@@ -1289,12 +1392,10 @@ impl Checker {
         .then_some(concrete)
     }
 
-    /// Prove a concrete application has a demand before charging its forward
-    /// walk against the instantiation budget. Potential close/transfer demands
-    /// can be trivial after substitution, even along a long generic call chain.
-    /// A cycle back to the same instance is conservatively relevant, and so is
-    /// a type past the specialization bounds, which recursion that grows its
-    /// type arguments always reaches: the discharge walk decides both.
+    /// Prove a concrete application has a demand before walking its calls.
+    /// Potential close/transfer demands can be trivial after substitution, even
+    /// along a long generic call chain. A cycle back to the same instance is
+    /// conservatively relevant: the discharge walk decides it.
     fn generic_instantiation_is_relevant(
         &self,
         root: &GenericInstantiation,
@@ -1309,7 +1410,6 @@ impl Checker {
         let mut work = vec![Visit::Enter(root.clone())];
         // The path from the root to the instance being visited.
         let mut active = HashSet::new();
-        let mut visited = 0usize;
         while let Some(visit) = work.pop() {
             let instance = match visit {
                 Visit::Enter(instance) => instance,
@@ -1322,20 +1422,8 @@ impl Checker {
             let children = match relevant.get(&instance) {
                 Some(false) => continue,
                 Some(true) => None,
-                None => {
-                    visited += 1;
-                    let decided_by_walk = visited > MAX_INSTANTIATION_COUNT
-                        || active.contains(&instance)
-                        || instance
-                            .1
-                            .values()
-                            .any(|ty| ty_specialization_bound_violation(ty).is_some());
-                    if decided_by_walk {
-                        None
-                    } else {
-                        self.demand_free_calls(&instance, requirements, edges)
-                    }
-                }
+                None if active.contains(&instance) => None,
+                None => self.demand_free_calls(&instance, requirements, edges),
             };
             let Some(children) = children else {
                 relevant.extend(active.into_iter().map(|instance| (instance, true)));
@@ -1429,7 +1517,7 @@ impl Checker {
         let mut callers: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::new();
         let mut dispatchers: HashMap<crate::DefId, Vec<crate::DefId>> = HashMap::new();
         for (caller, calls) in edges {
-            for call in calls {
+            for call in calls.iter().filter(|call| !call.counted) {
                 match call.dispatch {
                     Dispatch::Direct => &mut callers,
                     Dispatch::Trait => &mut dispatchers,
@@ -1477,9 +1565,12 @@ impl Checker {
             .map(|(caller, calls)| {
                 let calls = calls
                     .iter()
-                    .filter(|call| match call.dispatch {
-                        Dispatch::Direct => demanded.contains(&call.callee),
-                        Dispatch::Trait => demanded_slots.contains(&call.callee),
+                    .filter(|call| {
+                        !call.counted
+                            && match call.dispatch {
+                                Dispatch::Direct => demanded.contains(&call.callee),
+                                Dispatch::Trait => demanded_slots.contains(&call.callee),
+                            }
                     })
                     .cloned()
                     .collect();
@@ -1565,7 +1656,7 @@ impl Checker {
         let mut generic = settled.map_or_else(HashMap::new, |settled| settled.generic.clone());
         // Every edge stays in the memo: a root's impl can fill a slot that a
         // dependency dispatches to.
-        let (roots, mut edges) =
+        let (mut roots, mut edges) =
             self.partition_generic_instantiation_sites(sites, settled.is_none());
         for (caller, calls) in settled.into_iter().flat_map(|settled| &settled.edges) {
             edges
@@ -1574,10 +1665,6 @@ impl Checker {
                 .extend(calls.iter().cloned());
         }
         let mut requirements = self.settle_generic_requirements(requirements);
-        if requirements.is_empty() && generic.is_empty() {
-            return (generic, edges);
-        }
-
         let mut service =
             TypeFactService::new(self.type_fact_context_with_selection(), BTreeMap::new());
         let mut resource_roots = Vec::new();
@@ -1595,6 +1682,12 @@ impl Checker {
         for (owner, demands) in requirements {
             generic.entry(owner).or_default().extend(demands);
         }
+        roots.extend(
+            resource_roots
+                .into_iter()
+                .map(|root| (Dispatch::Direct, root)),
+        );
+        self.refuse_unbounded_instantiations(&mut roots, &generic, &edges, &mut new_errors);
         if generic.is_empty() {
             self.errors.extend(new_errors);
             return (generic, edges);
@@ -1624,7 +1717,6 @@ impl Checker {
             }
             work.push(root);
         }
-        work.extend(resource_roots);
         self.walk_generic_instantiations(work, &generic, &demanding, &mut service, &mut new_errors);
         self.errors.extend(new_errors);
         (generic, edges)
@@ -1655,6 +1747,179 @@ impl Checker {
         settled
     }
 
+    /// Refuse, at its call, each application whose instances have no practical
+    /// end. Lowering makes every instance that is left.
+    fn refuse_unbounded_instantiations(
+        &self,
+        roots: &mut Vec<(Dispatch, PendingInstantiation)>,
+        requirements: &GenericDemands,
+        edges: &GenericEdges,
+        new_errors: &mut Vec<TypeError>,
+    ) {
+        let mut graph = InstanceGraph {
+            edges,
+            requirements,
+            ids: HashMap::new(),
+            nodes: Vec::new(),
+        };
+        roots.retain(|(dispatch, root)| {
+            let Some((chain, reason)) = self.instantiation_limit(*dispatch, root, &mut graph)
+            else {
+                return true;
+            };
+            let reported = self.errors.iter().chain(&*new_errors).any(|error| {
+                error.kind == TypeErrorKind::SpecializationLimit
+                    && error.span == root.report_span
+                    && error.source_module == root.report_module
+            });
+            if !reported {
+                new_errors.push(self.specialization_limit_error(
+                    &chain,
+                    &reason,
+                    root.report_span.clone(),
+                    root.report_module.clone(),
+                ));
+            }
+            false
+        });
+    }
+
+    /// The limit that the instances `root` reaches meet, with the calls that
+    /// lead to it. One chain of calls is followed to its end before the next,
+    /// so recursion that grows its type arguments (`fn f<T>() { g<Vec<T>>() }`)
+    /// reaches a type bound at once.
+    fn instantiation_limit(
+        &self,
+        dispatch: Dispatch,
+        root: &PendingInstantiation,
+        graph: &mut InstanceGraph<'_>,
+    ) -> Option<(Vec<crate::DefId>, String)> {
+        let oversized = root
+            .substitution
+            .values()
+            .find_map(ty_specialization_bound_violation);
+        if let Some(reason) = oversized {
+            return Some((vec![root.callee], reason));
+        }
+        let start = match self.dispatched_instance(dispatch, root.callee, root.substitution.clone())
+        {
+            Ok(Some(instance)) => graph.node(instance),
+            Err(SelectionFailure::ProofLimit) => {
+                return Some((vec![root.callee], self.proof_limit_reason(root.callee)));
+            }
+            Ok(None) | Err(SelectionFailure::Unsettled(_)) => return None,
+        };
+        let mut seen = HashSet::new();
+        // Each reached instance and the one that called it.
+        let mut reached: Vec<(usize, Option<usize>)> = Vec::new();
+        let mut work = vec![(start, None)];
+        while let Some((node, caller)) = work.pop() {
+            if !seen.insert(node) {
+                continue;
+            }
+            let position = reached.len();
+            reached.push((node, caller));
+            let limit = if reached.len() > MAX_INSTANTIATION_COUNT {
+                Some(format!(
+                    "exceeded {MAX_INSTANTIATION_COUNT} concrete instantiations"
+                ))
+            } else {
+                match self.instance_calls(node, graph) {
+                    Ok(calls) => {
+                        work.extend(calls.iter().rev().map(|call| (*call, Some(position))));
+                        None
+                    }
+                    Err(reason) => Some(reason.clone()),
+                }
+            };
+            if let Some(reason) = limit {
+                let mut chain = Vec::new();
+                let mut position = Some(position);
+                while let Some((node, caller)) = position.map(|position| reached[position]) {
+                    chain.push(graph.nodes[node].instance.0);
+                    position = caller;
+                }
+                chain.reverse();
+                return Some((chain, reason));
+            }
+        }
+        None
+    }
+
+    /// The instances `node` calls, or the limit one of its calls meets.
+    fn instance_calls<'a>(
+        &self,
+        node: usize,
+        graph: &'a mut InstanceGraph<'_>,
+    ) -> Result<&'a [usize], &'a String> {
+        if graph.nodes[node].calls.is_none() {
+            let calls = self.instantiate_calls(node, graph);
+            graph.nodes[node].calls = Some(calls);
+        }
+        graph.nodes[node]
+            .calls
+            .as_ref()
+            .expect("the calls were just recorded")
+            .as_deref()
+    }
+
+    fn instantiate_calls(
+        &self,
+        node: usize,
+        graph: &mut InstanceGraph<'_>,
+    ) -> Result<Vec<usize>, String> {
+        let (declaration, substitution) = graph.nodes[node].instance.clone();
+        let substitution = substitution.into_iter().collect();
+        let mut calls = Vec::new();
+        for edge in graph.edges.get(&declaration).into_iter().flatten() {
+            match self.instantiate_call_edge(edge, &substitution) {
+                Ok(Some(call)) => calls.push(call),
+                Err(SelectionFailure::ProofLimit) => {
+                    return Err(self.proof_limit_reason(edge.callee));
+                }
+                Ok(None) | Err(SelectionFailure::Unsettled(_)) => {}
+            }
+        }
+        let closes = graph
+            .requirements
+            .get(&Some(declaration))
+            .into_iter()
+            .flatten()
+            .filter(|requirement| requirement.kind == GenericRequirementKind::ResourceClose);
+        for requirement in closes {
+            let Some(concrete) = self.instantiate_generic_requirement(requirement, &substitution)
+            else {
+                continue;
+            };
+            for (method, receiver, arguments) in self.resource_close_instances(&concrete) {
+                let Some(signature) = self.fn_sigs.get(&method) else {
+                    continue;
+                };
+                if !receiver.has_type_parameters() && !signature.type_params.is_empty() {
+                    let actuals = signature.type_params.iter().copied().zip(arguments);
+                    calls.push((method, actuals.collect()));
+                }
+            }
+        }
+        calls
+            .into_iter()
+            .map(|call| {
+                let oversized = call.1.values().find_map(ty_specialization_bound_violation);
+                match oversized {
+                    Some(reason) => Err(format!("{reason}: the type grows at each call")),
+                    None => Ok(graph.node(call)),
+                }
+            })
+            .collect()
+    }
+
+    fn proof_limit_reason(&self, method: crate::DefId) -> String {
+        format!(
+            "exceeded {MAX_TRAIT_PROOF_QUERIES} nested trait proofs to select `{}`",
+            self.defs.callable_diagnostic_path(method)
+        )
+    }
+
     fn walk_generic_instantiations(
         &mut self,
         roots: Vec<PendingInstantiation>,
@@ -1667,55 +1932,28 @@ impl Checker {
         let mut visited: HashSet<(GenericInstantiation, bool, Span, Option<String>)> =
             HashSet::new();
         for root in roots {
-            // Each root follows one chain of calls to its end before the next,
-            // so recursion that grows its type arguments (`fn f<T>() {
-            // g<Vec<T>>() }`) reaches a type bound at once. A limit is
-            // reported, never skipped, and ends its root.
-            let mut charged = 0usize;
             let mut work = vec![root];
             while let Some(mut pending) = work.pop() {
-                let mut limit = pending
-                    .substitution
-                    .values()
-                    .find_map(ty_specialization_bound_violation);
-                if let Some(reason) = limit.as_mut().filter(|_| pending.chain.len() > 1) {
-                    reason.push_str(": the type grows at each call");
-                }
-                if limit.is_none() {
-                    let instance = (
-                        pending.callee,
-                        pending
-                            .substitution
-                            .iter()
-                            .map(|(parameter, ty)| (*parameter, ty.clone()))
-                            .collect(),
-                    );
-                    if !self.generic_instantiation_is_relevant(
-                        &instance,
-                        requirements,
-                        edges,
-                        &mut relevant,
-                    ) || !visited.insert((
-                        instance,
-                        pending.settled,
-                        pending.report_span.clone(),
-                        pending.report_module.clone(),
-                    )) {
-                        continue;
-                    }
-                    charged += 1;
-                    limit = (charged > MAX_INSTANTIATION_COUNT).then(|| {
-                        format!("exceeded {MAX_INSTANTIATION_COUNT} concrete instantiations")
-                    });
-                }
-                if let Some(reason) = limit {
-                    new_errors.push(self.specialization_limit_error(
-                        &pending.chain,
-                        &reason,
-                        pending.report_span.clone(),
-                        pending.report_module.clone(),
-                    ));
-                    break;
+                let instance = (
+                    pending.callee,
+                    pending
+                        .substitution
+                        .iter()
+                        .map(|(parameter, ty)| (*parameter, ty.clone()))
+                        .collect(),
+                );
+                if !self.generic_instantiation_is_relevant(
+                    &instance,
+                    requirements,
+                    edges,
+                    &mut relevant,
+                ) || !visited.insert((
+                    instance,
+                    pending.settled,
+                    pending.report_span.clone(),
+                    pending.report_module.clone(),
+                )) {
+                    continue;
                 }
 
                 // A default the type may not call raises no demands of its own.
@@ -1766,11 +2004,22 @@ impl Checker {
     }
 }
 
-/// The instances one application may reach. Recursion that never ends meets a
-/// type bound first; this bounds a finite program that fans out.
-const MAX_INSTANTIATION_COUNT: usize = 16 * 1024;
+/// The instances one application may reach, itself included. It bounds a program
+/// whose calls fan out; recursion that never ends meets a type bound first.
+const MAX_INSTANTIATION_COUNT: usize = 1024;
 const MAX_INSTANTIATION_TYPE_DEPTH: usize = 64;
 const MAX_INSTANTIATION_TYPE_NODES: usize = 1024;
+
+/// The trait proofs that may be open at once. A proof for a nested type opens a
+/// conformance query and an impl query at each level, so every type within the
+/// depth bound has room.
+pub(in crate::check) const MAX_TRAIT_PROOF_QUERIES: usize = 2 * (MAX_INSTANTIATION_TYPE_DEPTH + 1);
+
+/// The bound on a type argument's depth or size that `ty` is past, if any.
+#[must_use]
+pub fn specialization_bound_violation(ty: &ResolvedTy) -> Option<String> {
+    ty_specialization_bound_violation(&ty.to_ty())
+}
 
 #[expect(
     clippy::too_many_lines,

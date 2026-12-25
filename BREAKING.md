@@ -65,6 +65,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   `dyn Trait`. It ran when the body did not use the bound, and otherwise failed
   inside the compiler. Implement the bound for the type, or write the method in
   the impl.
+- A call that would need an unbounded number of versions of a generic function is
+  refused with `E_LIMIT_SPECIALIZATION` in every function, also one that nothing
+  calls, as in `fn wrap<T>(n: i64) -> i64 { wrap<Option<T>>(n - 1) }` called from
+  an unused function. Keep the type the same across recursive calls, or remove
+  the unused function.
 - The `hash` of an `impl Hash` must be `(self) -> i64`, and the `eq` of an
   `impl Eq` must be `(self, other: Self) -> bool` (`E_TRAIT_IMPL_SIGNATURE`).
   A method that took `self` or `other` with `consume` ran; remove the `consume`.

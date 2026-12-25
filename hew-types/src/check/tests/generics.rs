@@ -5090,6 +5090,76 @@ fn main() {
     assert_eq!(error.kind.channel(), crate::error::DiagChannel::Limitation);
 }
 
+/// The specialization limits, checked without a value of the growing type or a
+/// demand on it.
+#[test]
+fn unbounded_specialization_is_refused_at_the_call() {
+    for body in [
+        "f<(T, T)>(n - 1)",
+        "f<Option<T>>(n - 1)",
+        "f<(T, i64)>(n - 1) + f<(i64, T)>(n - 1)",
+    ] {
+        let source = format!(
+            "fn f<T>(n: i64) -> i64 {{ if n == 0 {{ return 0; }} {body} }}\n\
+             fn main() {{ println(f<i64>(3)); }}\n"
+        );
+        let output = check_source(&source);
+        let [error] = output.errors.as_slice() else {
+            panic!("expected one error for `{body}`, got: {:?}", output.errors);
+        };
+        assert_eq!(error.kind, TypeErrorKind::SpecializationLimit, "{body}");
+        assert_eq!(&source[error.span.clone()], "f<i64>(3)", "{body}");
+    }
+}
+
+/// `h{levels}` reaches `2^(levels + 1) - 1` instances, none with a large type.
+fn fan_out(levels: usize) -> String {
+    let mut source = "fn h0<T>(n: i64) -> i64 { n }\n".to_string();
+    for level in 1..=levels {
+        let next = level - 1;
+        source.push_str(&format!(
+            "fn h{level}<T>(n: i64) -> i64 {{ h{next}<(T, i64)>(n) + h{next}<(i64, T)>(n) }}\n"
+        ));
+    }
+    source.push_str(&format!("fn main() {{ println(h{levels}<i64>(1)); }}\n"));
+    source
+}
+
+#[test]
+fn a_call_that_fans_out_is_bounded_by_its_instance_count() {
+    let output = check_source(&fan_out(9));
+    assert!(output.errors.is_empty(), "{:?}", output.errors);
+
+    let source = fan_out(10);
+    let output = check_source(&source);
+    let [error] = output.errors.as_slice() else {
+        panic!("expected one error, got: {:?}", output.errors);
+    };
+    assert_eq!(error.kind, TypeErrorKind::SpecializationLimit);
+    assert_eq!(&source[error.span.clone()], "h10<i64>(1)");
+}
+
+#[test]
+fn an_operator_bound_on_instant_names_the_operators_it_has() {
+    let output = check_source(
+        "fn diff<T: Sub>(a: T, b: T) -> T { a - b }\n\
+         fn main() { let a = instant.now(); let _ = diff(a, a); }\n",
+    );
+    let [error] = output.errors.as_slice() else {
+        panic!("expected one error, got: {:?}", output.errors);
+    };
+    assert_eq!(error.kind, TypeErrorKind::BoundsNotSatisfied);
+    assert!(!error.message.contains("i64"), "{}", error.message);
+    assert!(
+        error
+            .suggestions
+            .iter()
+            .any(|help| help.contains("`instant - instant` gives a `duration`")),
+        "{:?}",
+        error.suggestions
+    );
+}
+
 /// Explicit type arguments must match a nominal declaration's parameters. A
 /// user type that shares a builtin's spelling is that user type, so
 /// `Sink<i64>` after `actor Sink` names the actor with one argument too many.

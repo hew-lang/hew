@@ -863,6 +863,11 @@ impl Checker {
                 crate::check::types::INSTANT_SELECTION_REASON,
                 vec![crate::check::types::INSTANT_SELECTION_HELP.to_string()],
             )
+        } else if ty.is_instant() && self.arithmetic_trait(bound.trait_id) {
+            (
+                "",
+                vec![crate::check::types::INSTANT_OPERATOR_HELP.to_string()],
+            )
         } else {
             ("", Vec::new())
         }

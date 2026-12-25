@@ -6,6 +6,7 @@
     reason = "submodules mirror the legacy check namespace during the split"
 )]
 use super::*;
+use crate::check::expressions::MAX_TRAIT_PROOF_QUERIES;
 use crate::type_facts::{ImplMethodSlot, SelectedTraitMethod, ValueCapability};
 
 struct MatchedTraitImpl {
@@ -843,6 +844,18 @@ impl Checker {
         matches
     }
 
+    /// Run `prove`, whose exhausted trait proofs are reported at `span`.
+    pub(in crate::check) fn at_proof_site<T>(
+        &mut self,
+        span: &Span,
+        prove: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let outer = self.trait_proof_site.replace(span.clone());
+        let result = prove(self);
+        self.trait_proof_site = outer;
+        result
+    }
+
     fn with_trait_proof<T: Default>(
         &mut self,
         kind: TraitProofKind,
@@ -850,29 +863,37 @@ impl Checker {
         bound: &TraitRef,
         prove: impl FnOnce(&mut Self, &Ty, &TraitRef) -> T,
     ) -> T {
-        // Each ordinary obligation may open both a conformance query and an
-        // impl query. Bound strictly growing chains as well as equal cycles.
-        const MAX_PROOF_QUERIES: usize = 128;
         if self.active_trait_proofs.is_empty() {
             self.trait_proof_limit_reached = false;
         }
         if self.trait_proof_limit_reached {
             return T::default();
         }
-        if self.active_trait_proofs.len() >= MAX_PROOF_QUERIES {
+        // Bound strictly growing chains as well as equal cycles.
+        if self.active_trait_proofs.len() >= MAX_TRAIT_PROOF_QUERIES {
             self.trait_proof_limit_reached = true;
-            let span = self
-                .checking_declaration
-                .and_then(|id| self.defs.site(id))
-                .map_or(0..0, crate::DeclarationOccurrence::span);
+            let span = self.trait_proof_site.clone().unwrap_or_else(|| {
+                self.checking_declaration
+                    .and_then(|id| self.defs.site(id))
+                    .map_or(0..0, crate::DeclarationOccurrence::span)
+            });
             let (_, receiver, requested) = &self.active_trait_proofs[0];
             let message = format!(
-                "trait proof for `{}: {}` exceeded {MAX_PROOF_QUERIES} nested queries; \
-                 the required types may keep growing without a finite proof",
+                "E_LIMIT_SPECIALIZATION: proving `{}: {}` exceeded {MAX_TRAIT_PROOF_QUERIES} \
+                 nested trait proofs",
                 receiver.user_facing(),
                 self.trait_ref_display(requested),
             );
-            self.report_error(TypeErrorKind::InvalidOperation, &span, message);
+            self.report_error_with_suggestions(
+                TypeErrorKind::SpecializationLimit,
+                &span,
+                message,
+                vec![
+                    "use a type that nests less deeply, or an impl whose bounds do not need \
+                      an ever larger type"
+                        .to_string(),
+                ],
+            );
             return T::default();
         }
         let receiver = self
@@ -1676,6 +1697,7 @@ impl Checker {
     /// the `instant` it is or holds.
     pub(in crate::check) fn bound_needs_i64_impl(&mut self, ty: &Ty, bound: &TraitRef) -> bool {
         ty.contains_instant()
+            && !self.arithmetic_trait(bound.trait_id)
             && self.type_satisfies_bound(&super::types::lowered_instant(ty), bound)
     }
 

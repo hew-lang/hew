@@ -257,10 +257,6 @@ schema` also says what each command writes, contacts and runs.
 - `for` loops, `?` conversions, interpolation, map keys, `clone` through a
   collection and a resource's `close` work with a generic impl or type that
   names an associated type. These failed inside the compiler or were refused.
-- Calling a trait default with a bound on `Self`, such as
-  `where Self: PartialOrd`, for a type that does not meet the bound is refused
-  with `E_TRAIT_BOUND` at the call, also through generic code. It was an
-  internal compiler error.
 - A container of a `Clone` parameter, such as `Vec<T>` or a record, satisfies a
   `Clone` bound.
 - A container of an associated type meets a bound that its trait declares for
@@ -279,6 +275,10 @@ schema` also says what each command writes, contacts and runs.
   call is refused with `E_LIMIT_SPECIALIZATION`, also when each call wraps the
   type in another one. These failed inside the compiler or never finished
   compiling.
+- `E_LIMIT_SPECIALIZATION` points at the call that needs too many versions of a
+  generic function, not at the function. A type nested 64 levels deep can use a
+  trait implemented level by level, and one level more is this error, not an
+  internal compiler error.
 - Arming and cancelling a timer takes constant time however many timers
   are pending, and stopping an actor cancels only its own timers.
 - A completion call to a local actor makes at most 2 heap allocations end
@@ -376,6 +376,13 @@ schema` also says what each command writes, contacts and runs.
   or an associated type (`E_TRAIT_BOUND`). The call ran the `i64` impl.
 - A type that contains itself by value through an associated type is refused
   with `E_RECURSIVE_TYPE`.
+- A call that needs an unbounded number of versions of a generic function is
+  refused in a function that nothing calls, too (`E_LIMIT_SPECIALIZATION`).
+- A call of a trait default with a bound on `Self`, such as
+  `where Self: Display`, is refused with `E_TRAIT_BOUND` for a type that does
+  not meet the bound, also through another default, through generic code and in a
+  coercion to `dyn Trait`. The call compiled and ran when the default's body did
+  not need the bound, and otherwise failed inside the compiler.
 - An `impl Hash` whose `hash` is not `(self) -> i64`, or an `impl Eq` whose `eq`
   is not `(self, other: Self) -> bool`, is refused with
   `E_TRAIT_IMPL_SIGNATURE`. So is an impl method with more or fewer type

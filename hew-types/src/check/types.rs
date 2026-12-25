@@ -2943,6 +2943,9 @@ pub(super) struct GenericCallEdge {
     /// The caller is a default inherited by an impl for concrete types, which
     /// answers for the demands of this call where it is written.
     pub(super) settled: bool,
+    /// The call names none of its caller's parameters, so it is an application
+    /// of its own. Its caller only counts the instances it reaches.
+    pub(super) counted: bool,
 }
 
 /// The dependency prefix of a checkpoint's generic requirement discharge.
@@ -3548,6 +3551,12 @@ pub(super) const INSTANT_SELECTION_REASON: &str =
     "; impl selection treats `instant` and `i64` as the same type";
 pub(super) const INSTANT_SELECTION_HELP: &str =
     "use a record that holds the `instant`, such as `type Deadline { at: instant; }`";
+
+/// What to write when an operator trait refuses an `instant`: its operators mix
+/// types, and those traits return the type of their operands.
+pub(super) const INSTANT_OPERATOR_HELP: &str =
+    "write the operator where the type is `instant`: `instant - instant` gives a `duration`, \
+     and `instant + duration` and `instant - duration` give an `instant`";
 
 /// `ty` with each `instant` as the `i64` it is once checked. Two impls whose
 /// trait arguments differ only there cannot be told apart at a call.
@@ -4337,6 +4346,9 @@ pub struct Checker {
     pub(super) proven_conformance: HashSet<(Ty, TraitRef)>,
     /// Abort remaining candidates after this root proof exhausts its budget.
     pub(super) trait_proof_limit_reached: bool,
+    /// The call or application whose proofs run now, where a proof that
+    /// exhausts its budget is reported.
+    pub(super) trait_proof_site: Option<Span>,
     pub(super) source_impl_declarations:
         HashMap<(ResolvedTy, Option<crate::DefId>), Vec<SourceImplDeclaration>>,
     pub(super) rejected_impl_declarations: HashSet<crate::DefId>,
@@ -5208,6 +5220,7 @@ impl Checker {
             active_trait_proofs: Vec::new(),
             proven_conformance: HashSet::new(),
             trait_proof_limit_reached: false,
+            trait_proof_site: None,
             source_impl_declarations: HashMap::new(),
             rejected_impl_declarations: HashSet::new(),
             reported_unknown_bounds: HashSet::new(),

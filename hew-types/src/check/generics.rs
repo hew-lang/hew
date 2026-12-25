@@ -587,7 +587,14 @@ impl Checker {
                 self.record_send_obligation(resolved_arg, span, send_operands);
                 continue;
             }
-            if self.type_satisfies_bound(resolved_arg, bound) {
+            self.trait_proof_limit_reached = false;
+            let satisfied = self.at_proof_site(span, |checker| {
+                checker.type_satisfies_bound(resolved_arg, bound)
+            });
+            if !satisfied && self.trait_proof_limit_reached {
+                continue;
+            }
+            if satisfied {
                 if marker == Some(MarkerTrait::Send) {
                     self.record_send_obligation(resolved_arg, span, send_operands);
                 }
@@ -620,6 +627,8 @@ impl Checker {
             let mut suggestions = if self.bound_needs_i64_impl(resolved_arg, bound) {
                 msg.push_str(super::types::INSTANT_SELECTION_REASON);
                 vec![super::types::INSTANT_SELECTION_HELP.to_string()]
+            } else if resolved_arg.is_instant() && self.arithmetic_trait(bound.trait_id) {
+                vec![super::types::INSTANT_OPERATOR_HELP.to_string()]
             } else if matches!(resolved_arg, Ty::Never) {
                 vec![
                     "this value comes from an expression that always leaves, through `return`, \

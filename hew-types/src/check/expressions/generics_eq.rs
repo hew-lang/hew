@@ -940,8 +940,9 @@ impl Checker {
             let still_abstract = substitution
                 .values()
                 .any(|ty| Self::ty_mentions_type_params(ty, &caller_params));
-            // An impl for concrete types answers for the defaults it inherits,
-            // except for a conditional one, which it does not run. A call does.
+            // An impl for concrete types answers for `==` in the defaults it
+            // inherits, except in a conditional one, which it does not run. A
+            // call does.
             let inheriting = caller.filter(|caller| {
                 self.defs.kind(*caller) == crate::DeclarationKind::DefaultImplMethod
             });
@@ -1603,7 +1604,7 @@ impl Checker {
                 substitution: signature.type_params.into_iter().zip(arguments).collect(),
                 report_span: span.clone(),
                 report_module: module.clone(),
-                inherited: pending.is_some_and(|site| site.inherited),
+                inherited: false,
                 settled: false,
                 chain,
             });
@@ -2240,7 +2241,17 @@ impl Checker {
                     pending.settled = false;
                 }
                 let demands = requirements.get(&Some(pending.callee));
-                for requirement in demands.into_iter().flatten().filter(|_| !pending.settled) {
+                for requirement in demands.into_iter().flatten() {
+                    // An impl answers for the comparisons in a default it
+                    // inherits, and a call for everything else.
+                    let answered = if requirement.kind == GenericRequirementKind::Eq {
+                        pending.settled
+                    } else {
+                        pending.inherited
+                    };
+                    if answered {
+                        continue;
+                    }
                     let Some(concrete) =
                         self.instantiate_generic_requirement(requirement, &pending.substitution)
                     else {

@@ -3002,7 +3002,7 @@ pub(super) struct GenericCallEdge {
     pub(super) dispatch: Dispatch,
     pub(super) substitution: HashMap<crate::ParamHead, Ty>,
     /// The caller is a default inherited by an impl for concrete types, which
-    /// answers for the demands of this call where it is written.
+    /// answers for the comparisons this call reaches where it is written.
     pub(super) settled: bool,
     /// The call names none of its caller's parameters, so it is an application
     /// of its own. Its caller only counts the instances it reaches.
@@ -3067,10 +3067,9 @@ pub(super) struct PendingInstantiation {
     pub(super) report_span: Span,
     pub(super) report_module: Option<String>,
     /// Reached from an impl that inherits a default rather than from a call,
-    /// so the conditional defaults on the way do not run.
+    /// so only comparisons are checked and conditional defaults do not run.
     pub(super) inherited: bool,
-    /// An impl answers for this instance's own demands. Only the conditional
-    /// defaults it reaches are still to be checked.
+    /// An impl answers for this instance's comparisons.
     pub(super) settled: bool,
     /// Callee declarations from the concrete root to here, so a chain that
     /// outruns a specialization bound can be named in the diagnostic.

@@ -1,0 +1,11 @@
+[[case]]
+id = "trait-default-copy-uncalled"
+intent = "A type with no copy operation can implement a trait whose uncalled defaults need one"
+source = "cases/trait-default-copy-uncalled.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "2\n2\n2\n2\nunlock 1\n"
+exit = 0

@@ -136,6 +136,8 @@
 
 ### Fixed
 
+- `hew fmt` keeps the space in `[.. .variant]`. It printed `...`, which does
+  not parse, so it refused to format the file.
 - An operand that never produces a value, as in `f(panic("p"))`, `f(return 1)`
   or `[return 1]`, ends the expression around it after the operands before it
   have run. It failed inside the compiler.
@@ -427,6 +429,8 @@
 
 ### Changed (breaking)
 
+- Parentheses around the name of a record literal, as in `(.point) { x: 1 }`,
+  are a syntax error for every kind of name.
 - A closure that takes a captured resource out of its capture is call-once and
   closes it exactly once, whichever form takes it. Destructuring, matching,
   recovering, spawning with or updating such a capture previously failed inside

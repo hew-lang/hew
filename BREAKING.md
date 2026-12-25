@@ -38,6 +38,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   and `let b: Box = ...` for your own `type Box<T>`, are refused with
   `E_ARGUMENT_COUNT`. Such a type matched no value, so a program could keep one
   only where nothing used it. Write `Vec<i64>`, or leave out the annotation.
+- A record literal's name cannot be in parentheses: `(.point) { x: 1 }` and
+  `(Pair<i64>) { a: 1, b: 2 }` are syntax errors, as `(Point) { x: 1 }` was.
+  Remove the parentheses around the name.
 - `import shapes.{area};` is refused with `E_VISIBILITY_PRIVATE` when `area` is
   private to `shapes`, and with `E_VISIBILITY_PACKAGE` when it is
   `package`-visible in another package. Before, the import compiled and bound

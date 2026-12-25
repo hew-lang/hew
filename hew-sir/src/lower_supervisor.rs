@@ -349,6 +349,7 @@ impl InstanceService<'_> {
                 ty: result_ty.clone(),
                 span: span.clone(),
                 exit: None,
+                continues: false,
             },
             span,
             is_generator: false,

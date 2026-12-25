@@ -45,26 +45,44 @@ def mutation_witnesses(original, env, attempt):
         + source[after:]
         + "\ndeclare void @proof_touch(ptr)\n",
     }
-    # Force a second release in a successor basic block. This is a separate
-    # check of CFG extraction; an instruction-local scan alone must fail it.
-    function_end = source.index("\n}", after)
-    tail = source[after:function_end]
-    target = re.search(r"br label %([-a-zA-Z0-9_.$]+)", tail)
-    if not target:
-        raise RuntimeError("No cleanup successor for the CFG mutation")
-    label = re.search(
-        r"(?m)^" + re.escape(target.group(1)) + r":[^\n]*\n", source[after:function_end]
+    split = releasing_block_split(source, match)
+    # A second release in a successor basic block is a separate check of CFG
+    # extraction; an instruction-local scan alone must fail it.
+    variants["successor-release"] = split.replace(
+        "proof_successor:\n", f"proof_successor:\n{call}\n"
     )
-    if not label:
-        raise RuntimeError("Missing cleanup block in CFG witness")
-    insert = after + label.end()
-    variants["successor-release"] = source[:insert] + call + "\n" + source[insert:]
     for name, text in variants.items():
         attempt(f"LLVM {name}", reject_variant, name, text, env)
     attempt("escaped release symbol", reject_escape, source)
-    attempt("forged post-release marks", reject_forged_marks, original, env)
+    attempt("forged post-release marks", reject_forged_marks, split, env)
     attempt("empty LLVM coverage", reject_empty, env)
     return len(variants) + 3
+
+
+def releasing_block_split(source, release):
+    """Branch to a new block after `release`, a match in `source`.
+
+    The optimizer may end every releasing block with a return, so the emitted
+    code need not have a successor of its own to check.
+    """
+    start = source.rindex("\ndefine ", 0, release.start())
+    labels = re.findall(
+        r"(?m)^([-\w.$]+):", source[start : release.start()], re.ASCII
+    )
+    if not labels:
+        raise RuntimeError("No block label before the frame-free witness")
+    after = release.end()
+    end = source.index("\n}", after)
+    # Phis must name the block that now holds the original terminator.
+    rest = re.sub(
+        rf", %{re.escape(labels[-1])} \]", ", %proof_successor ]", source[after:end]
+    )
+    return (
+        source[:after]
+        + "\n  br label %proof_successor\nproof_successor:"
+        + rest
+        + source[end:]
+    )
 
 
 def reject_variant(name, text, env):
@@ -106,10 +124,12 @@ def reject_escape(source):
     print("Rejected escaped release symbol as unsupported", flush=True)
 
 
-def reject_forged_marks(original, env):
+def reject_forged_marks(source, env):
     # An untrusted certificate producer must not be able to omit post-release
     # marks and still convince Lean of success.
-    graph = json.loads(invoke([TARGET / "extract", original]))
+    path = TARGET / "split-release.ll"
+    path.write_text(source)
+    graph = json.loads(invoke([TARGET / "extract", path]))
     function = next(f for f in graph["functions"] if any(marks_for(f)))
     proof = TARGET / "reject-forged-marks.lean"
     proof.write_text(

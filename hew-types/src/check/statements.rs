@@ -120,6 +120,7 @@ impl Checker {
     /// Mark `root` moved. Whether a failure can find it empty is decided
     /// by SIR, which knows which steps can fail.
     pub(in crate::check) fn move_binding(&mut self, root: Ident, span: &Span) {
+        self.give_up_payload_named(root, span);
         self.env.mark_moved(root, span.clone());
     }
 
@@ -130,6 +131,7 @@ impl Checker {
         path: crate::env::PlacePath,
         span: &Span,
     ) {
+        self.give_up_payload_named(root, span);
         self.env.mark_place_moved(root, path, span.clone());
     }
 
@@ -504,87 +506,85 @@ impl Checker {
     ) -> Option<super::types::CheckedForMethod> {
         let receiver = self.method_receiver_type(&self.normalize_for_use(receiver), method, span);
         let mut impl_args = Vec::new();
-        let (signature, target, parameter, trait_args) =
-            if let Some(parameter) = self.register_projection_bound_subject(&receiver) {
-                let (bounds, hits) = self.bound_receiver_method_candidates(
-                    parameter,
-                    &receiver,
-                    method,
-                    Some(required_trait),
-                );
-                let [(declaring, signature)] = hits.as_slice() else {
-                    return None;
-                };
-                let selected: Vec<_> = bounds
-                    .into_iter()
-                    .filter(|bound| bound.trait_id == *declaring)
-                    .collect();
-                let [bound] = selected.as_slice() else {
-                    return None;
-                };
-                let (signature, _, _) = self.instantiate_bound_method_signature(
-                    receiver.clone(),
-                    *declaring,
-                    signature.clone(),
-                    &selected,
-                );
-                let (declaring_trait, method) = self.trait_method_ids_of(*declaring, method)?;
-                (
-                    signature,
-                    CallTarget::StaticTraitMethod {
-                        declaring_trait,
-                        method,
-                    },
-                    Some(parameter),
-                    bound.args.clone(),
-                )
-            } else if let Ty::TraitObject { traits } = &receiver {
-                let slot = self.dyn_layout_slot_of(traits, required_trait, method, span)?;
-                let bound = &traits[slot.bound];
-                let mut signature = self.lookup_trait_method(slot.trait_id, method)?;
-                self.apply_trait_object_bound_substitutions(&mut signature, bound);
-                (
-                    signature,
-                    CallTarget::DynamicVtable {
-                        declaring_trait: slot.declaring_trait,
-                        method: slot.method,
-                        slot: slot.slot,
-                    },
-                    None,
-                    bound.args.clone(),
-                )
-            } else {
-                let (declaration, signature, arguments) =
-                    if Self::canonical_primitive_or_builtin_key(&receiver).is_some() {
-                        let (declaring, signature, arguments) = self
-                            .select_primitive_trait_method(&receiver, method, Some(required_trait))
-                            .ok()??;
-                        if declaring != required_trait {
-                            return None;
-                        }
-                        let declaration = signature.impl_method.as_ref()?.declaration;
-                        (declaration, signature, arguments)
-                    } else {
-                        let super::dispatch_table::MethodSelection::Unique(
-                            _,
-                            declaration,
-                            Some(arguments),
-                        ) = self.select_trait_method_by_name(&receiver, required_trait, method)
-                        else {
-                            return None;
-                        };
-                        let signature =
-                            self.selected_dot_method_sig(&receiver, declaration, Some(&arguments))?;
-                        (declaration, signature, arguments)
-                    };
-                impl_args = arguments;
-                (
-                    signature,
-                    CallTarget::ImplMethod(declaration),
-                    None,
-                    Vec::new(),
-                )
+        let (signature, target, parameter, trait_args) = if let Some(parameter) =
+            self.register_projection_bound_subject(&receiver)
+        {
+            let (bounds, hits) = self.bound_receiver_method_candidates(
+                parameter,
+                &receiver,
+                method,
+                Some(required_trait),
+            );
+            let [(declaring, signature)] = hits.as_slice() else {
+                return None;
             };
+            let selected: Vec<_> = bounds
+                .into_iter()
+                .filter(|bound| bound.trait_id == *declaring)
+                .collect();
+            let [bound] = selected.as_slice() else {
+                return None;
+            };
+            let (signature, _, _) = self.instantiate_bound_method_signature(
+                receiver.clone(),
+                *declaring,
+                signature.clone(),
+                &selected,
+            );
+            let ids = self.record_bound_call(&receiver, *declaring, method, bound, &[], span)?;
+            (
+                signature,
+                CallTarget::static_trait(ids.0, ids.1),
+                Some(parameter),
+                bound.args.clone(),
+            )
+        } else if let Ty::TraitObject { traits } = &receiver {
+            let slot = self.dyn_layout_slot_of(traits, required_trait, method, span)?;
+            let bound = &traits[slot.bound];
+            let mut signature = self.lookup_trait_method(slot.trait_id, method)?;
+            self.apply_trait_object_bound_substitutions(&mut signature, bound);
+            (
+                signature,
+                CallTarget::DynamicVtable {
+                    declaring_trait: slot.declaring_trait,
+                    method: slot.method,
+                    slot: slot.slot,
+                },
+                None,
+                bound.args.clone(),
+            )
+        } else {
+            let (declaration, signature, arguments) =
+                if Self::canonical_primitive_or_builtin_key(&receiver).is_some() {
+                    let (declaring, signature, arguments) = self
+                        .select_primitive_trait_method(&receiver, method, Some(required_trait))
+                        .ok()??;
+                    if declaring != required_trait {
+                        return None;
+                    }
+                    let declaration = signature.impl_method.as_ref()?.declaration;
+                    (declaration, signature, arguments)
+                } else {
+                    let super::dispatch_table::MethodSelection::Unique(
+                        _,
+                        declaration,
+                        Some(arguments),
+                    ) = self.select_trait_method_by_name(&receiver, required_trait, method)
+                    else {
+                        return None;
+                    };
+                    let signature =
+                        self.selected_dot_method_sig(&receiver, declaration, Some(&arguments))?;
+                    (declaration, signature, arguments)
+                };
+            impl_args = arguments;
+            (
+                signature,
+                CallTarget::ImplMethod(declaration),
+                None,
+                Vec::new(),
+            )
+        };
         if !signature.params.is_empty() || !signature.type_params.is_empty() {
             return None;
         }
@@ -806,14 +806,19 @@ impl Checker {
                 Ty::Named {
                     head: crate::TypeHead::Builtin(BuiltinType::VecIter),
                     args,
-                } if args.len() == 1 && self.borrows_vector_cursor(iterable, &args[0]) => (
-                    args[0].clone(),
-                    Kind::Sequence {
-                        length: RuntimeCallFamily::Vector(VecValueOp::Len),
-                        borrowed: true,
-                        iter_receiver: true,
-                    },
-                ),
+                } if args.len() == 1 && self.borrows_vector_cursor(iterable, &args[0]) => {
+                    // The loop runs over the vector itself, so the program
+                    // never instantiates the snapshot `iter` takes.
+                    self.forget_generic_instantiation(&iterable.1);
+                    (
+                        args[0].clone(),
+                        Kind::Sequence {
+                            length: RuntimeCallFamily::Vector(VecValueOp::Len),
+                            borrowed: true,
+                            iter_receiver: true,
+                        },
+                    )
+                }
                 Ty::Error => return Some(Ty::Error),
                 Ty::Never => (Ty::Never, Kind::Diverges),
                 _ => return self.check_iterator_loop(iterable, &receiver, span),
@@ -1761,8 +1766,13 @@ impl Checker {
                         self.record_value_transfer(value, span);
                     }
                 }
+                // `_` binds nothing: a place keeps its value, and a temporary
+                // is cleaned up at the end of the statement.
                 if matches!(pattern.0, Pattern::Wildcard) && !borrowed_value {
-                    if let Some((value, span)) = value {
+                    if let Some((value, span)) = value
+                        .as_ref()
+                        .filter(|(value, _)| self.expr_place(value).is_none())
+                    {
                         self.record_value_transfer(value, span);
                         self.record_expression_cleanup_effect(value, span, &val_ty);
                     }
@@ -1822,12 +1832,13 @@ impl Checker {
                     // skip the gate when the value type is unresolved — the root
                     // error has already fired and cascades would obscure it.
                     let resolved_val_ty = self.subst.resolve(&val_ty);
-                    // A wildcard took the whole initializer above.
-                    if let Some(value) = value
-                        .as_ref()
-                        .filter(|_| !matches!(pattern.0, Pattern::Wildcard))
-                    {
-                        self.record_scrutinee_take(value, &resolved_val_ty, borrowed_value);
+                    if let Some(value) = value.as_ref() {
+                        self.record_scrutinee_take(
+                            value,
+                            &resolved_val_ty,
+                            borrowed_value,
+                            [pattern],
+                        );
                     }
                     let maybe_refutable_kind =
                         self.binding_refutable_kind(&pattern.0, &resolved_val_ty);
@@ -2391,6 +2402,7 @@ impl Checker {
                             .insert(SpanKey::in_module(&target.1, self.current_module_idx));
                     }
                     if let Some((root, path)) = self.expr_place(&target.0) {
+                        self.take_changed_place(root, &path, &target.1);
                         self.env.reinit_place(root, &path);
                         if path.is_empty() {
                             self.env.set_borrowed_value(root, borrowed_value);
@@ -2670,7 +2682,12 @@ impl Checker {
     ) {
         let scrutinee_place = self.expr_place(&scrutinee.0);
         let scrutinee_loan = self.reads_affine_loan(&scrutinee.0, &scrutinee.1);
-        self.record_scrutinee_take(scrutinee, scrutinee_ty, scrutinee_loan);
+        self.record_scrutinee_take(
+            scrutinee,
+            scrutinee_ty,
+            scrutinee_loan,
+            arms.iter().map(|arm| &arm.pattern),
+        );
         let ownership_entry = self.env.ownership_snapshot();
         let mut fall_through = ownership_entry.clone();
         let mut arm_exits = Vec::with_capacity(arms.len());

@@ -1,0 +1,21 @@
+// A collection, option or tuple that holds a resource has no clone.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(self.n);
+    }
+}
+
+fn main() {
+    let list: Vec<Lock> = [Lock { n: 1 }];
+    let list_copy = list.clone();
+    let slot: Option<Lock> = .Some(Lock { n: 2 });
+    let slot_copy = slot.clone();
+    let map: HashMap<string, Lock> = HashMap.new();
+    let map_copy = map.clone();
+}

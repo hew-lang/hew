@@ -180,6 +180,7 @@ impl Checker {
     pub(super) fn pop_scope_with_cleanup(&mut self) {
         self.record_scope_cleanup_effects();
         self.env.pop_scope();
+        self.report_refused_lent_uses();
     }
 
     pub(super) fn record_return_cleanup_effects(&mut self) {

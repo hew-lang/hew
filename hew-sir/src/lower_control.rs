@@ -191,6 +191,7 @@ impl Builder<'_, '_> {
         kind: SemOpKind,
     ) -> Result<ValueId, SirLoweringError> {
         if let SemOpKind::LoadTake { place } = &kind {
+            self.refuse_repeated_take(*place, result_ty)?;
             self.end_binding_loans_on(*place)?;
         }
         let value = self.fresh_value();

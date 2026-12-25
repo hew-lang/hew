@@ -72,7 +72,7 @@ impl Checker {
                 ),
             };
             let mut err =
-                crate::error::TypeError::new(TypeErrorKind::InvalidOperation, check.span, message);
+                crate::error::TypeError::new(TypeErrorKind::NotCloneable, check.span, message);
             if let Some(module) = check.source_module {
                 err = err.with_source_module(module);
             }
@@ -178,7 +178,7 @@ impl Checker {
     ) {
         let message =
             Self::affine_record_clone_error_message(receiver_name, affine_name, marker, member);
-        self.report_error(TypeErrorKind::InvalidOperation, span, message);
+        self.report_error(TypeErrorKind::NotCloneable, span, message);
     }
 
     pub(super) fn affine_record_clone_error_message(

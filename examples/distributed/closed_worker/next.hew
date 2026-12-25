@@ -3,10 +3,38 @@ import std.io;
 import std.net.cluster;
 import std.os;
 
+/// Wait until the node is Alive in this node's view.
+fn wait_alive(node: NodeId) {
+    let observation = cluster.watch().expect("watch membership");
+    loop {
+        for member in observation.snapshot().expect("read membership").members {
+            if member.id == node && member.state == cluster.State.Alive {
+                return;
+            }
+        }
+        if observation.changes.recv().is_none() {
+            panic("node stopped while waiting for a worker");
+        }
+    }
+}
+
+/// Look up a published worker. A worker that stops answering for a few
+/// seconds is declared dead, and a lookup in flight reports Partition. The
+/// worker returns Alive once it answers again, so wait for that and ask again.
+/// The caller's deadline bounds the wait for a worker that never returns.
+fn acquire(name: string) -> Result<Worker, LookupError> {
+    loop {
+        let location = cluster.wait_registered(name).expect("wait for publication");
+        match Node.lookup<Worker>(name) {
+            .Err(.Partition) => wait_alive(location.node_id()),
+            other => return other,
+        }
+    }
+}
+
 fn dispatch() {
     // B implements capacity privately. Only public operations are callable remotely.
-    let _ = cluster.wait_registered("B").expect("wait for publication");
-    match Node.lookup<Worker>("B") {
+    match acquire("B") {
         .Err(.TypeMismatch) => println("REFUSED B missing capacity"),
         .Err(error) => panic(f"failed before admission: {error}"),
         .Ok(_) => panic("old worker admitted for a new operation"),
@@ -14,8 +42,7 @@ fn dispatch() {
     // Wait for the direct connection even if the first coordinator relays
     // the upgraded name before the worker connects.
     assert(io.read_line().expect("read upgrade").expect("launcher") == "upgraded");
-    let _ = cluster.wait_registered("upgraded").expect("wait for publication");
-    let worker = Node.lookup<Worker>("upgraded").expect("upgraded worker");
+    let worker = acquire("upgraded").expect("upgraded worker");
     let capacity = worker.capacity().expect("capacity");
     assert(capacity == 1);
     let result = worker.compute(Job { id: 7, input: Operand { value: 10 } }).expect("reply");

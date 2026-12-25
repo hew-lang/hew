@@ -16,12 +16,39 @@ fn finish(worker: Worker, expected: string, request: Job) {
     println(f"DONE {name} {result.id} {result.square}");
 }
 
+/// Wait until the node is Alive in this node's view.
+fn wait_alive(node: NodeId) {
+    let observation = cluster.watch().expect("watch membership");
+    loop {
+        for member in observation.snapshot().expect("read membership").members {
+            if member.id == node && member.state == cluster.State.Alive {
+                return;
+            }
+        }
+        if observation.changes.recv().is_none() {
+            panic("node stopped while waiting for a worker");
+        }
+    }
+}
+
+/// Look up a published worker. A worker that stops answering for a few
+/// seconds is declared dead, and a lookup in flight reports Partition. The
+/// worker returns Alive once it answers again, so wait for that and ask again.
+/// The caller's deadline bounds the wait for a worker that never returns.
+fn acquire(name: string) -> Result<Worker, LookupError> {
+    loop {
+        let location = cluster.wait_registered(name).expect("wait for publication");
+        match Node.lookup<Worker>(name) {
+            .Err(.Partition) => wait_alive(location.node_id()),
+            other => return other,
+        }
+    }
+}
+
 fn dispatch() {
-    let _ = cluster.wait_registered("A").expect("wait for publication");
-    let a = Node.lookup<Worker>("A").expect("first worker");
+    let a = acquire("A").expect("first worker");
     finish(a, "A", job(1));
-    let _ = cluster.wait_registered("B").expect("wait for publication");
-    let b = Node.lookup<Worker>("B").expect("second worker");
+    let b = acquire("B").expect("second worker");
     finish(b, "B", job(2));
 
     // The launcher removes A only after it has entered compute. A lost
@@ -35,20 +62,17 @@ fn dispatch() {
     }
     finish(b, "B", outstanding);
     finish(b, "B", job(4));
-    let _ = cluster.wait_registered("incompatible").expect("wait for publication");
-    match Node.lookup<Worker>("incompatible") {
+    match acquire("incompatible") {
         .Err(.TypeMismatch) => println("REFUSED incompatible"),
         .Err(error) => panic(f"failed before admission: {error}"),
         .Ok(_) => panic("changed input tag admitted"),
     }
-    let _ = cluster.wait_registered("fallible").expect("wait for publication");
-    match Node.lookup<Worker>("fallible") {
+    match acquire("fallible") {
         .Err(.TypeMismatch) => println("REFUSED fallible"),
         .Err(error) => panic(f"failed before admission: {error}"),
         .Ok(_) => panic("changed failure signature admitted"),
     }
-    let _ = cluster.wait_registered("upgraded").expect("wait for publication");
-    let next = Node.lookup<Worker>("upgraded").expect("compatible upgrade");
+    let next = acquire("upgraded").expect("compatible upgrade");
     finish(next, "upgraded", job(5));
     finish(b, "B", job(6));
     let resume = io.read_line().expect("wait for rollback").expect("launcher closed");

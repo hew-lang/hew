@@ -1729,6 +1729,20 @@ impl DefTable {
         id
     }
 
+    /// Every body minted for a trait slot's default, one per impl that
+    /// inherits it, in minting order.
+    #[must_use]
+    pub fn default_impl_bodies_of(&self, slot: DefId) -> Vec<DefId> {
+        let mut bodies: Vec<DefId> = self
+            .default_bodies
+            .iter()
+            .filter(|((_, owner_slot), _)| *owner_slot == slot)
+            .map(|(_, body)| *body)
+            .collect();
+        bodies.sort_unstable_by_key(|body| body.0);
+        bodies
+    }
+
     /// The body identity the checker minted for this source impl and slot.
     #[must_use]
     pub fn default_impl_body(&self, implementation: DefId, slot: DefId) -> Option<DefId> {

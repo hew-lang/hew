@@ -1701,11 +1701,13 @@ impl Checker {
                     // `Self` and `Self.Item` in the body mean this trait's own
                     // receiver, exactly as in its signatures.
                     let previous = self.checking_declaration.replace(declaration);
+                    let previous_default = self.checking_trait_default.replace(declaration);
                     let previous_trait = self
                         .current_trait_for_self_projection
                         .replace(trait_declaration);
                     self.check_function_as(&fn_decl, &qualified);
                     self.current_trait_for_self_projection = previous_trait;
+                    self.checking_trait_default = previous_default;
                     self.checking_declaration = previous;
                 }
             }

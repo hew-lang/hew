@@ -487,6 +487,7 @@ impl LowerCtx<'_> {
                             }
                         }
                         let receiver = self.current_impl_self_ty.clone().expect("impl receiver");
+                        let previous_default = self.current_default_body.replace(body);
                         let hir_method =
                             self.with_default_bindings(default_method, body, &receiver, |ctx| {
                                 ctx.lower_fn_with_name_and_impl_params(
@@ -497,6 +498,7 @@ impl LowerCtx<'_> {
                                     Some(body),
                                 )
                             });
+                        self.current_default_body = previous_default;
                         let Some(hir_method) = hir_method else {
                             continue;
                         };

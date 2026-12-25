@@ -962,9 +962,10 @@ pub struct TypeCheckOutput {
     /// through this side-table — see `hew_mir::lower` where the actor
     /// layout is constructed.
     pub actor_protocol_descriptors: HashMap<String, crate::actor_protocol::ActorProtocolDescriptor>,
-    /// Resolver-minted identities for every lambda actor, keyed by the span of
-    /// its `actor` expression. HIR synthesizes one actor declaration per entry.
-    pub lambda_actor_declarations: HashMap<SpanKey, crate::actor_protocol::LambdaActorIdentity>,
+    /// Resolver-minted identities for every lambda actor, keyed by its site.
+    /// HIR synthesizes one actor declaration per entry.
+    pub lambda_actor_declarations:
+        HashMap<crate::actor_protocol::LambdaActorSite, crate::actor_protocol::LambdaActorIdentity>,
     /// Intrinsic-declaration side-table: function name → intrinsic key.
     ///
     /// Populated for every `#[intrinsic("key")] pub fn name(...)` declaration
@@ -4728,7 +4729,10 @@ pub struct Checker {
     pub(super) actor_protocol_descriptors:
         HashMap<String, crate::actor_protocol::ActorProtocolDescriptor>,
     pub(super) lambda_actor_declarations:
-        HashMap<SpanKey, crate::actor_protocol::LambdaActorIdentity>,
+        HashMap<crate::actor_protocol::LambdaActorSite, crate::actor_protocol::LambdaActorIdentity>,
+    /// The trait method whose default body is being checked: its lambda
+    /// actors take one identity per impl that inherits the default.
+    pub(super) checking_trait_default: Option<crate::DefId>,
     pub(super) impl_alias_scopes: Vec<ImplAliasScope>,
     /// When set, the resolver is inside a trait-body context that gives
     /// meaning to `Self::Bar` as a projection into this trait's associated
@@ -5279,6 +5283,7 @@ impl Checker {
             opened_owner: None,
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),
+            checking_trait_default: None,
             impl_alias_scopes: Vec::new(),
             current_trait_for_self_projection: None,
             associated_schema_parameters: super::AssociatedTypeSchemas::default(),

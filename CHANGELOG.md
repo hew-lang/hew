@@ -141,6 +141,8 @@
   their captures differed. Two files of one directory module can also hold
   closures at the same position, which crashed the compiler, and a generic
   call refused in both files is reported in each.
+- A lambda actor in a trait default runs as its own actor in each impl that
+  inherits the default. Two such impls failed inside the compiler.
 - A trait with `Send` as a supertrait can be implemented for a type that is
   `Send`. Every such impl was refused with a request for `impl Send`.
 - A parameter or receiver whose type has its own `Clone` is copied where the

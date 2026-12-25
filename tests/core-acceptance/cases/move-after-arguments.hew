@@ -1,0 +1,129 @@
+// A call takes a value it consumes after its other arguments, so they can
+// still read it.
+#[resource]
+type Request {
+    path: string;
+    id: i64;
+}
+
+impl Request {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+
+    fn label(self) -> string {
+        f"{self.path}#{self.id}"
+    }
+
+    fn respond(consume self, body: string) {
+        println(f"{self.id} answers {body}");
+    }
+}
+
+type Pair {
+    left: Request;
+    right: Request;
+}
+
+trait Handler {
+    fn handle(self, consume request: Request, note: string);
+}
+
+type Echo {
+}
+
+impl Handler for Echo {
+    fn handle(self, consume request: Request, note: string) {
+        println(f"{request.id} handled {note}");
+    }
+}
+
+fn request(id: i64) -> Request {
+    Request { path: "/", id }
+}
+
+fn answer(consume request: Request, first: string, second: string) {
+    println(f"{request.id} {first} {second}");
+}
+
+fn respond(consume request: Request, body: string) {
+    println(f"{request.id} {body}");
+}
+
+fn keep(consume pair: Pair, body: string) {
+    println(f"{pair.left.id} {body}");
+}
+
+fn dispatch<H: Handler>(handler: H, consume request: Request) {
+    handler.handle(request, request.label());
+}
+
+fn noted(note: string, value: string) -> string {
+    println(note);
+    value
+}
+
+gen fn echo(consume request: Request, body: string) -> string {
+    yield f"{request.id} yields {body}";
+}
+
+actor Desk {
+    receive fn file(consume request: Request, note: string) -> i64 {
+        println(f"filed {note}");
+        request.id
+    }
+}
+
+fn refused(request: Request) -> string fails string {
+    return error f"refused {request.id}";
+}
+
+fn refuse(consume request: Request) -> string fails string {
+    respond(request, refused(request)?);
+    "answered"
+}
+
+fn main() {
+    let method = request(1);
+    method.respond(method.path);
+    let several = request(2);
+    answer(several, noted("first", several.label()), noted("second", several.path));
+    let named = request(3);
+    respond(request: named, body: named.label());
+    let pair = Pair { left: request(4), right: request(5) };
+    respond(pair.left, pair.left.label());
+    println(pair.right.id);
+    let whole = Pair { left: request(6), right: request(7) };
+    keep(whole, whole.right.label());
+    dispatch(Echo {}, request(8));
+    let value = respond;
+    let called = request(9);
+    value(called, called.label());
+    let yielded = request(10);
+    for text in echo(yielded, yielded.label()) {
+        println(text);
+    }
+    let desk = spawn Desk;
+    let sent = request(11);
+    println(desk.file(sent, sent.label()).expect("filed"));
+    scope {
+        let forked = request(12);
+        await fork respond(forked, forked.label());
+        let answered = request(13);
+        await fork answered.respond(answered.label());
+    };
+    let owned = request(16);
+    let later = move || respond(owned, owned.label());
+    later();
+
+    // An argument that fails leaves the value with the caller.
+    println(refuse(request(17)) handle error { error });
+
+    // A later argument may store a new value; the call keeps the first one.
+    var replaced = request(14);
+    respond(replaced, {
+        replaced = request(15);
+        replaced.label()
+    });
+    println(replaced.id);
+}

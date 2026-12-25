@@ -1804,8 +1804,8 @@ pub struct PayloadVariantPattern {
 }
 
 /// Checker-resolved summary of one match arm's pattern.
-///
-/// Keyed by `SpanKey::from(&arm.pattern.1)` in the
+/// Keyed by the arm pattern's module-qualified span in the
+/// Keyed by `SpanKey::in_module(&arm.pattern.1, 0)` in the
 /// `TypeCheckOutput::pattern_resolutions` side table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArmResolution {
@@ -2155,18 +2155,6 @@ pub struct SpanKey {
     pub end: usize,
     /// 0 = root compilation unit; N = N-th non-root module (1-based topo order).
     pub module_idx: u32,
-}
-
-impl From<&Span> for SpanKey {
-    /// Constructs a root-module key (`module_idx` = 0).
-    /// Use [`SpanKey::in_module`] when recording types for non-root modules.
-    fn from(s: &Span) -> Self {
-        Self {
-            start: s.start,
-            end: s.end,
-            module_idx: 0,
-        }
-    }
 }
 
 impl SpanKey {

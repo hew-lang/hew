@@ -3511,12 +3511,12 @@ impl Checker {
         {
             // A defer body is checked again at each exit, each time with a
             // fresh variable: one requirement stands for the operand.
-            let module = &self.current_module;
+            let module = self.current_diagnostic_source_module();
             for requirements in self.generic_requirements.values_mut() {
                 requirements.retain(|requirement| {
                     requirement.kind != super::types::GenericRequirementKind::ActorOperand(operand)
                         || requirement.span != *span
-                        || requirement.source_module != *module
+                        || requirement.source_module != module
                 });
             }
             self.record_generic_requirement(

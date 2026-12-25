@@ -870,6 +870,23 @@ impl Checker {
     /// module is imported (`scoped_module_item_name`'s bare-for-root behaviour
     /// is dead for the fn-sig family). `None` only for bare-by-design roots
     /// (REPL fragments, source-less roots).
+    /// The peer file the current item sits in, when it is not its module's
+    /// entry file. A directory module assembles several files whose spans are
+    /// file-relative, so a declaration identified only by its span names its
+    /// peer file as well; the entry file keeps the bare span.
+    pub(super) fn peer_file_tag(&self) -> Option<String> {
+        let file = self.item_file_routing_token(
+            self.current_module.as_deref(),
+            self.current_item_source.as_ref(),
+        )?;
+        Some(
+            std::path::Path::new(&file)
+                .file_stem()?
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+
     pub(super) fn canonical_fn_owner(&self) -> Option<&str> {
         self.current_module
             .as_deref()
@@ -1482,8 +1499,11 @@ impl Checker {
     /// re-deriving the same paths from the same span.
     pub(super) fn declare_lambda_actor(&mut self, span: &std::ops::Range<usize>) {
         let module = self.current_declaration_module();
-        let actor_path =
-            crate::def_table::lambda_actor_declaration_path(self.current_module.as_deref(), span);
+        let actor_path = crate::def_table::lambda_actor_declaration_path(
+            self.current_module.as_deref(),
+            self.peer_file_tag().as_deref(),
+            span,
+        );
         let handler_path = crate::def_table::lambda_actor_handler_path(&actor_path);
         let mut minted: Vec<crate::DefId> = Vec::new();
         for (kind, name, path) in [
@@ -1521,7 +1541,7 @@ impl Checker {
         let [actor, handler] = <[crate::DefId; 2]>::try_from(minted)
             .expect("one actor and one handler identity per lambda actor");
         self.lambda_actor_declarations.insert(
-            SpanKey::from(span),
+            SpanKey::in_module(span, self.current_module_idx),
             crate::actor_protocol::LambdaActorIdentity {
                 actor,
                 handler,

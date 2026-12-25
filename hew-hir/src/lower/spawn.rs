@@ -564,7 +564,7 @@ impl LowerCtx<'_> {
     ) -> (HirExprKind, ResolvedTy) {
         let Some(identity) = self
             .lambda_actor_declarations
-            .get(&SpanKey::from(span))
+            .get(&self.mk_key(span))
             .cloned()
         else {
             self.diagnostics.push(HirDiagnostic::new(

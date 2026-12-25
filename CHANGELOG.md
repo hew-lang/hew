@@ -136,6 +136,11 @@
 
 ### Fixed
 
+- Lambda actors at the same position in two modules each run their own body.
+  The second one ran the first one's body, or failed inside the compiler when
+  their captures differed. Two files of one directory module can also hold
+  closures at the same position, which crashed the compiler, and a generic
+  call refused in both files is reported in each.
 - A parameter or receiver whose type has its own `Clone` is copied where the
   body copies it, and only then. Through `dyn`, a direct call or a generic
   bound, the compiler could copy it before the call instead, so a default

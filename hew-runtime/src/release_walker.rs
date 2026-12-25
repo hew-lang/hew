@@ -103,11 +103,12 @@ pub(crate) enum ReleaseItem {
 }
 
 impl ReleaseItem {
-    /// Whether this only frees what held a value once that value is released.
-    /// A root that keeps code loaded is not: what the value left may need it.
+    /// Whether this only frees memory that held a value. The callback of
+    /// `Storage` may do more, such as answer a caller or let go of code, and
+    /// what the value left may need the code a root keeps loaded.
     fn is_spent_storage(&self) -> bool {
         match self {
-            Self::Storage { .. } | Self::ManagedBacking { .. } | Self::Allocation { .. } => true,
+            Self::ManagedBacking { .. } | Self::Allocation { .. } => true,
             Self::CodeRoot(root) => root.is_static(),
             _ => false,
         }
@@ -929,8 +930,8 @@ pub unsafe extern "C" fn hew_release_value_begin(
 /// with the caller, where no traversal started this release or it gives storage
 /// back to another account.
 ///
-/// What is left is released in the order it was left, so only a release with
-/// nothing else to run after it may leave anything.
+/// What is left is released in the order it was left. A release that leaves
+/// anything must also leave whatever has to follow it.
 /// # Safety
 /// `state` is the live invocation of a consuming release, which owns the fresh
 /// optional `cursor`.
@@ -1538,7 +1539,7 @@ mod tests {
     }
 
     #[test]
-    fn left_owners_follow_the_storage_of_their_parent_and_precede_its_sibling() {
+    fn left_owners_keep_their_order_and_precede_the_next_sibling() {
         const PARENT: HewValueLayout = HewValueLayout {
             size: size_of::<*const c_void>(),
             align: align_of::<*const c_void>(),
@@ -1587,7 +1588,7 @@ mod tests {
         // SAFETY: the driver owns the fresh cursor and every borrowed parent
         // outlives it; no release here waits.
         unsafe { crate::abandoned_release::release_abandoned(HewReleaseCursor::new(pending)) };
-        assert_eq!(*events.borrow(), [1, -1, 2, -2, 4, -4, 3, -3, 5, -5, 6, -6]);
+        assert_eq!(*events.borrow(), [1, 2, 4, -4, -2, 3, -3, 5, -5, -1, 6, -6]);
     }
 
     #[test]

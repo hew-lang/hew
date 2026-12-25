@@ -305,52 +305,54 @@ fn combine<'ctx>(
     Ok(())
 }
 
-/// Which of these releases, listed in order, may leave owners to the traversal
-/// that started the enclosing one: those with nothing after them that has to
-/// run first.
-pub(super) fn may_leave_owners(
-    module: &PhysicalModule,
-    actions: impl DoubleEndedIterator<Item = Option<DestroyAction>>,
-) -> Vec<bool> {
-    let mut last = true;
-    let mut answers: Vec<_> = actions
-        .rev()
-        .map(|action| {
-            let answer = last;
-            last &= !action.is_some_and(|action| module.releases.runs_in_place(action));
-            answer
-        })
-        .collect();
-    answers.reverse();
-    answers
+/// How the parts of a value are released, in their order.
+#[derive(Default)]
+pub(super) struct Parts {
+    /// Whether an earlier part may have left owners to the traversal that
+    /// started the enclosing release.
+    left: bool,
 }
 
-/// Release one part of the value the enclosing release consumes. The `last`
-/// part leaves its owners to the traversal in progress instead of nesting
-/// another, so a chain of any length takes the same native stack.
-pub(super) fn part<'ctx>(
-    values: &ValueEmitter<'_, 'ctx>,
-    frame: &coro::Frame<'ctx>,
-    source: PointerValue<'ctx>,
-    recipe: &PhysicalValueRecipe,
-    action: DestroyAction,
-    last: bool,
-) -> CodegenResult<()> {
-    let layout = values
-        .module
-        .target
-        .layout(&recipe.ty)
-        .ok_or_else(|| CodegenError::FailClosed("released part lacks layout".into()))?;
-    if !last || !values.module.releases.suspends(action) {
-        return slot(values, frame, source, layout, action);
-    }
-    let indirect = match action {
-        DestroyAction::Resource(_) => return slot(values, frame, source, layout, action),
-        DestroyAction::Aggregate(_) => false,
-        DestroyAction::Variant(_) => values.variant_layout(&recipe.ty)?.is_indirect,
-        _ => true,
-    };
-    if !indirect {
+impl Parts {
+    /// Release the next part of the value the enclosing release consumes.
+    ///
+    /// A part whose release can suspend is left to the traversal in progress
+    /// instead of nesting another, so a chain of any length takes the same
+    /// native stack. Every later part whose release a program can observe is
+    /// left too, and so keeps its place.
+    pub(super) fn release<'ctx>(
+        &mut self,
+        values: &ValueEmitter<'_, 'ctx>,
+        frame: &coro::Frame<'ctx>,
+        source: PointerValue<'ctx>,
+        recipe: &PhysicalValueRecipe,
+        action: DestroyAction,
+    ) -> CodegenResult<()> {
+        let layout = values
+            .module
+            .target
+            .layout(&recipe.ty)
+            .ok_or_else(|| CodegenError::FailClosed("released part lacks layout".into()))?;
+        let releases = &values.module.releases;
+        if self.left {
+            return if releases.is_observable(action) {
+                leave(values, frame, source, &recipe.ty)
+            } else {
+                slot(values, frame, source, layout, action)
+            };
+        }
+        if !releases.suspends(action) || matches!(action, DestroyAction::Resource(_)) {
+            return slot(values, frame, source, layout, action);
+        }
+        self.left = true;
+        let inline = match action {
+            DestroyAction::Aggregate(_) => true,
+            DestroyAction::Variant(_) => !values.variant_layout(&recipe.ty)?.is_indirect,
+            _ => false,
+        };
+        if !inline {
+            return leave(values, frame, source, &recipe.ty);
+        }
         let callee = callback(
             values.ctx,
             values.target_data,
@@ -359,38 +361,44 @@ pub(super) fn part<'ctx>(
             layout,
             action,
         )?;
-        return invoke(
+        invoke(
             values,
             frame,
             callee.as_global_value().as_pointer_value(),
             source,
             true,
-        );
+        )
     }
-    let cursor = if let Some(cursor) = begin(values, source, action)? {
-        cursor
-    } else {
-        let pointer = values.ctx.ptr_type(AddressSpace::default());
-        let descriptor = managed::ensure_value_layout(
-            values.ctx,
-            values.target_data,
-            values.llvm,
-            values.module,
-            &recipe.ty,
-        )?;
-        let take = get_or_declare_external(
-            values.llvm,
-            "hew_release_value_begin",
-            pointer.fn_type(&[pointer.into(); 2], false),
-        )?;
-        suspend::call_value(
-            values.builder,
-            take,
-            &[source.into(), descriptor.into()],
-            "release.cursor",
-        )?
-        .into_pointer_value()
-    };
+}
+
+/// Leave the value in `source` to the traversal that started this release, or
+/// release it here where none did.
+fn leave<'ctx>(
+    values: &ValueEmitter<'_, 'ctx>,
+    frame: &coro::Frame<'ctx>,
+    source: PointerValue<'ctx>,
+    ty: &ResolvedTy,
+) -> CodegenResult<()> {
+    let pointer = values.ctx.ptr_type(AddressSpace::default());
+    let descriptor = managed::ensure_value_layout(
+        values.ctx,
+        values.target_data,
+        values.llvm,
+        values.module,
+        ty,
+    )?;
+    let take = get_or_declare_external(
+        values.llvm,
+        "hew_release_value_begin",
+        pointer.fn_type(&[pointer.into(); 2], false),
+    )?;
+    let cursor = suspend::call_value(
+        values.builder,
+        take,
+        &[source.into(), descriptor.into()],
+        "release.cursor",
+    )?
+    .into_pointer_value();
     leave_or_drain(values, frame, cursor)
 }
 
@@ -989,17 +997,14 @@ fn fields<'ctx>(
         fields.push((recipe, action, field, initialized));
     }
     frame.bind_root_entries(values.ctx, values.builder, &roots)?;
-    let last = may_leave_owners(
-        values.module,
-        fields.iter().map(|&(_, action, ..)| Some(action)),
-    );
-    for ((recipe, action, field, initialized), last) in fields.into_iter().zip(last) {
+    let mut parts = Parts::default();
+    for (recipe, action, field, initialized) in fields {
         // The selected child's own invocation takes over its live descendants.
         values
             .builder
             .build_store(initialized, values.ctx.i8_type().const_zero())
             .llvm_ctx("transfer a field into its consuming release")?;
-        part(values, frame, field, recipe, action, last)?;
+        parts.release(values, frame, field, recipe, action)?;
     }
     Ok(())
 }
@@ -1193,21 +1198,19 @@ fn body<'ctx>(
             Ok(())
         }
         _ => {
-            let cursor = begin(values, source, action)?.ok_or_else(|| {
-                CodegenError::FailClosed("plain release selected for continuation".into())
-            })?;
+            let cursor = begin(values, source, action)?;
             leave_or_drain(values, frame, cursor)
         }
     }
 }
 
 /// Take the contents of a collection, shared handle or erased value as a fresh
-/// traversal, or `None` for an owner released field by field.
+/// traversal.
 fn begin<'ctx>(
     values: &ValueEmitter<'_, 'ctx>,
     source: PointerValue<'ctx>,
     action: DestroyAction,
-) -> CodegenResult<Option<PointerValue<'ctx>>> {
+) -> CodegenResult<PointerValue<'ctx>> {
     use hew_mir::physical::{SequenceReleaseOrder, SEQUENCE_RELEASE_ORDER};
     let (symbol, by_slot, extra) = match action {
         DestroyAction::Vector(_) => match SEQUENCE_RELEASE_ORDER {
@@ -1239,9 +1242,13 @@ fn begin<'ctx>(
             true,
             Some(values.ctx.i32_type().const_int(1, false).into()),
         ),
-        _ => return Ok(None),
+        _ => {
+            return Err(CodegenError::FailClosed(
+                "plain release selected for continuation".into(),
+            ))
+        }
     };
-    open(values, source, symbol, by_slot, extra).map(Some)
+    open(values, source, symbol, by_slot, extra)
 }
 
 fn release_sink<'ctx>(

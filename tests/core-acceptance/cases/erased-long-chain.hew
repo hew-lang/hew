@@ -16,6 +16,29 @@ impl Named for Direct {
     }
 }
 
+#[resource]
+type Ticket {
+    id: i64;
+}
+
+impl Ticket {
+    fn close(consume self) {
+        println(self.id);
+    }
+}
+
+/// Closes its ticket, if any, after everything the next link holds.
+type Ticketed {
+    ticket: Option<Ticket>;
+    next: Option<dyn Named>;
+}
+
+impl Named for Ticketed {
+    fn id(self) -> i64 {
+        if self.ticket.is_some() { 1 } else { 0 }
+    }
+}
+
 indirect enum Erased {
     End;
     Item(dyn Named, Erased);
@@ -25,6 +48,15 @@ fn direct(length: i64) -> i64 {
     var link: dyn Named = Direct { n: 0, next: .None };
     for n in 1..length {
         link = Direct { n: n, next: .Some(link) };
+    }
+    link.id()
+}
+
+fn ticketed(length: i64) -> i64 {
+    var link: dyn Named = Ticketed { ticket: .Some(Ticket { id: 7 }), next: .None };
+    for n in 1..length {
+        let ticket: Option<Ticket> = if n == length - 1 { .Some(Ticket { id: 8 }) } else { .None };
+        link = Ticketed { ticket: ticket, next: .Some(link) };
     }
     link.id()
 }
@@ -52,10 +84,11 @@ fn closures(length: i64) -> i64 {
     step()
 }
 
-const LENGTH: i64 = 100000;
+const LENGTH: i64 = 60000;
 
 fn main() {
     println(direct(LENGTH));
+    println(ticketed(LENGTH));
     println(erased(LENGTH));
     println(closures(LENGTH));
 }

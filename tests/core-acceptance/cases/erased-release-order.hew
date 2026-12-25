@@ -141,6 +141,81 @@ fn captures() {
     let _outer = move || inner() + fourth.id();
 }
 
+/// Holds a closure, so its release can wait.
+#[resource]
+type Guard {
+    id: i64;
+    note: fn() -> i64;
+}
+
+impl Guard {
+    fn close(consume self) {
+        print(f"g{self.id} ");
+    }
+}
+
+type Sharing {
+    ticket: Ticket;
+    shared: Rc<Guard>;
+}
+
+impl Named for Sharing {
+    fn id(self) -> i64 {
+        self.ticket.id
+    }
+}
+
+type Root {
+    last: Rc<Guard>;
+    count: Rc<i64>;
+    first: Option<dyn Named>;
+}
+
+impl Named for Root {
+    fn id(self) -> i64 {
+        self.count.strong_count()
+    }
+}
+
+#[resource]
+type Watcher {
+    guard: Weak<Guard>;
+    count: Weak<i64>;
+}
+
+impl Watcher {
+    fn close(consume self) {
+        print(f"{self.guard.upgrade().is_some()} {self.count.upgrade().is_some()} ");
+    }
+}
+
+type Watching {
+    watcher: Watcher;
+}
+
+impl Named for Watching {
+    fn id(self) -> i64 {
+        0
+    }
+}
+
+/// A shared part keeps its place behind the parts released before it.
+fn shared() {
+    let guard = Rc.new(Guard { id: 9, note: || 1 });
+    let _root: dyn Named = Root {
+        last: guard.clone(),
+        count: Rc.new(1),
+        first: .Some(Sharing { ticket: Ticket { id: 5 }, shared: guard }),
+    };
+}
+
+fn watched() {
+    let guard = Rc.new(Guard { id: 9, note: || 1 });
+    let count = Rc.new(1);
+    let watcher = Watcher { guard: guard.downgrade(), count: count.downgrade() };
+    let _root: dyn Named = Root { last: guard, count: count, first: .Some(Watching { watcher: watcher }) };
+}
+
 fn main() {
     trees();
     println("trees");
@@ -152,4 +227,8 @@ fn main() {
     println("captures");
     rows();
     println("rows");
+    shared();
+    println("shared");
+    watched();
+    println("watched");
 }

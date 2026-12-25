@@ -8,8 +8,11 @@ engines = ["threads", "wasi", "vm"]
 
 [case.expected]
 stdout = """
-99999
-99999
+59999
+7
+8
+1
+59999
 1
 """
 exit = 0

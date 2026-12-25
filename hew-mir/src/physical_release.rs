@@ -44,8 +44,25 @@ pub fn release_fields(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Effects {
     semantic: ReleaseProperties,
+    held: Held,
+}
+
+/// What a value gets from any one of the owners it holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Held {
     suspends: bool,
-    in_place: bool,
+    observable: bool,
+}
+
+impl std::ops::BitOr for Held {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self {
+            suspends: self.suspends || other.suspends,
+            observable: self.observable || other.observable,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -89,8 +106,10 @@ impl ReleaseEffects {
                 );
                 Ok(Effects {
                     semantic: required(&resource.ty)?.whole,
-                    suspends,
-                    in_place: true,
+                    held: Held {
+                        suspends,
+                        observable: true,
+                    },
                 })
             })
             .collect::<Result<_, PhysicalError>>()?;
@@ -120,7 +139,6 @@ impl ReleaseEffects {
         project!(map, map_glue, whole, |_| true);
         project!(set, set_glue, whole, |_| true);
         project!(shared, shared_glue, whole, |_| true);
-        table.settle_in_place(module);
         Ok(Self { table })
     }
 
@@ -142,16 +160,15 @@ impl ReleaseEffects {
     /// owners whose stored descriptor supplies the concrete release effect.
     #[must_use]
     pub fn suspends(&self, action: DestroyAction) -> bool {
-        self.table.holds(action).suspends
+        self.table.holds(action).held.suspends
     }
 
-    /// Whether releasing a value through `action` runs a user-visible action
-    /// before it returns, even where it may leave its last owners to a
-    /// traversal that continues afterwards. Nothing a sibling left there may
-    /// come before such a release.
+    /// Whether a program can tell when a value is released through `action`:
+    /// the release may run a `close`, or give up a counted reference that a
+    /// `close` can count or upgrade.
     #[must_use]
-    pub fn runs_in_place(&self, action: DestroyAction) -> bool {
-        self.table.holds(action).in_place
+    pub fn is_observable(&self, action: DestroyAction) -> bool {
+        self.table.holds(action).held.observable
     }
 }
 
@@ -177,19 +194,20 @@ impl Tables {
                 let holds = glue
                     .variants
                     .iter()
-                    .any(|case| table.any_recipe(&case.fields));
+                    .map(|case| table.any_recipe(&case.fields))
+                    .fold(Held::default(), |held, case| held | case);
                 settled &= !raise(&mut table.variant[glue.id.0 as usize], holds);
             }
             for glue in &module.vector_glue {
                 let holds = if matches!(glue.ty, hew_types::ResolvedTy::Array(_, 0)) {
-                    false
+                    Held::default()
                 } else {
                     table.recipe(&glue.element)
                 };
                 settled &= !raise(&mut table.vector[glue.id.0 as usize], holds);
             }
             for glue in &module.map_glue {
-                let holds = table.recipe(&glue.key) || table.recipe(&glue.value);
+                let holds = table.recipe(&glue.key) | table.recipe(&glue.value);
                 settled &= !raise(&mut table.map[glue.id.0 as usize], holds);
             }
             for glue in &module.set_glue {
@@ -197,69 +215,34 @@ impl Tables {
                 settled &= !raise(&mut table.set[glue.id.0 as usize], holds);
             }
             // Releasing the last strong reference runs the payload's own
-            // release, so a shared handle answers exactly as its payload does.
+            // release, so a shared handle suspends exactly as its payload does.
             for glue in &module.shared_glue {
-                let holds = table.recipe(&glue.payload);
+                let holds = Held {
+                    observable: true,
+                    ..table.recipe(&glue.payload)
+                };
                 settled &= !raise(&mut table.shared[glue.id.0 as usize], holds);
             }
         }
         table
     }
 
-    /// A collection, shared handle or erased value hands its contents over whole
-    /// where its release can suspend. A record or enum does so field by field.
-    fn settle_in_place(&mut self, module: &PhysicalModule) {
-        for row in [
-            &mut self.vector,
-            &mut self.map,
-            &mut self.set,
-            &mut self.shared,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            row.in_place = row.semantic.runs_user_code && !row.suspends;
-        }
-        // A type that holds itself adds nothing of its own, so start from none.
-        for row in self.aggregate.iter_mut().chain(&mut self.variant) {
-            row.in_place = false;
-        }
-        let mut settled = false;
-        while !settled {
-            settled = true;
-            let any = |table: &Self, fields: &[PhysicalValueRecipe]| {
-                fields
-                    .iter()
-                    .filter_map(|field| field.destroy)
-                    .any(|action| table.holds(action).in_place)
-            };
-            for glue in &module.aggregate_glue {
-                let in_place = any(self, &glue.fields);
-                let row = &mut self.aggregate[glue.id.0 as usize].in_place;
-                settled &= *row == in_place;
-                *row = in_place;
-            }
-            for glue in &module.variant_glue {
-                let in_place = glue.variants.iter().any(|case| any(self, &case.fields));
-                let row = &mut self.variant[glue.id.0 as usize].in_place;
-                settled &= *row == in_place;
-                *row = in_place;
-            }
-        }
-    }
-
     fn holds(&self, action: DestroyAction) -> Effects {
         match action {
             DestroyAction::Encoding(_)
             | DestroyAction::StringRelease
-            | DestroyAction::BytesRelease
-            | DestroyAction::EndHandle
+            | DestroyAction::BytesRelease => Effects::default(),
+            DestroyAction::EndHandle
             | DestroyAction::ActorRelease
             | DestroyAction::StartKeysRelease | DestroyAction::ChildrenRelease
             // A weak handle owns no payload; dropping one only decrements.
-            | DestroyAction::WeakRelease => Effects::default(),
+            | DestroyAction::WeakRelease => Effects {
+                held: Held { suspends: false, observable: true },
+                ..Effects::default()
+            },
             DestroyAction::Callable | DestroyAction::TraitObject | DestroyAction::SharedTraitObject => Effects {
-                semantic: ReleaseProperties::ERASED, suspends: true, in_place: false,
+                semantic: ReleaseProperties::ERASED,
+                held: Held { suspends: true, observable: true },
             },
             DestroyAction::Resource(id) => self.resource[id.0 as usize],
             DestroyAction::Aggregate(id) => self.aggregate[id.0 as usize],
@@ -271,20 +254,21 @@ impl Tables {
         }
     }
 
-    fn recipe(&self, recipe: &PhysicalValueRecipe) -> bool {
+    fn recipe(&self, recipe: &PhysicalValueRecipe) -> Held {
         recipe
             .destroy
-            .is_some_and(|action| self.holds(action).suspends)
+            .map_or_else(Held::default, |action| self.holds(action).held)
     }
 
-    fn any_recipe(&self, recipes: &[PhysicalValueRecipe]) -> bool {
-        recipes.iter().any(|recipe| self.recipe(recipe))
+    fn any_recipe(&self, recipes: &[PhysicalValueRecipe]) -> Held {
+        recipes
+            .iter()
+            .fold(Held::default(), |held, recipe| held | self.recipe(recipe))
     }
 }
 
-/// Add newly discovered suspension and report whether the fixpoint moved.
-fn raise(entry: &mut Effects, suspends: bool) -> bool {
-    let changed = suspends && !entry.suspends;
-    entry.suspends |= suspends;
-    changed
+/// Add newly discovered effects and report whether the fixpoint moved.
+fn raise(entry: &mut Effects, held: Held) -> bool {
+    let raised = entry.held | held;
+    std::mem::replace(&mut entry.held, raised) != raised
 }

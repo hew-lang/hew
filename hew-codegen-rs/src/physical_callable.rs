@@ -174,14 +174,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                             self.module,
                             &format!("{name}_release"),
                             |values, frame, environment| {
-                                let order =
+                                let mut parts = release::Parts::default();
+                                for index in
                                     hew_mir::physical::release_field_indices(glue.fields.len())
-                                        .collect::<Vec<_>>();
-                                let last = release::may_leave_owners(
-                                    values.module,
-                                    order.iter().map(|&index| glue.fields[index].destroy),
-                                );
-                                for (index, last) in order.into_iter().zip(last) {
+                                {
                                     let field = &glue.fields[index];
                                     let index = index as u32;
                                     let live = environment_mask_bit(
@@ -215,7 +211,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                                             environment,
                                             index,
                                         )?;
-                                        release::part(values, frame, slot, field, action, last)?;
+                                        parts.release(values, frame, slot, field, action)?;
                                     }
                                     values
                                         .builder

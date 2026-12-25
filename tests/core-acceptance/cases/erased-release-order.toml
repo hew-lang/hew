@@ -13,5 +13,7 @@ stdout = """
 0 9 1 o2 3 4 5 6 7 closes
 11 6 7 8 9 10 5 0 1 2 3 4 captures
 0 1 10 11 20 21 rows
+5 g9 shared
+true true g9 watched
 """
 exit = 0

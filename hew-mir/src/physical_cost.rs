@@ -429,7 +429,7 @@ impl FunctionCostCtx<'_> {
                 events.push(self.make_event(
                     &op.provenance,
                     CostCategory::Copy,
-                    CostAction::DeepCopy,
+                    CostAction::UserClone,
                     self.value_binding_name(source.value),
                     Some(ty.user_facing().to_string()),
                     format!("clone {} payload", ty.user_facing()),
@@ -2282,7 +2282,7 @@ fn describe_clone(
         ),
         CloneAction::Encoding(_) => (CostAction::DeepCopy, format!("deep copy {name}")),
         CloneAction::User(_) => (CostAction::UserClone, format!("clone {name}")),
-        CloneAction::TraitObjectDetach => (CostAction::DeepCopy, format!("clone {name} payload")),
+        CloneAction::TraitObjectDetach => (CostAction::UserClone, format!("clone {name} payload")),
     };
     Ok(Some(result))
 }

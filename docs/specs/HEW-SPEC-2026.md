@@ -2266,7 +2266,11 @@ A value held in a copy-on-write container or shared box (`Vec`, `HashMap`,
 holder, including a collection's own `.clone()`, shares the storage, and each
 held value's `Clone` runs once, when a write or consuming call detaches that
 copy. An explicit `.clone()` of a `dyn (Trait + Clone)` is the one exception:
-it runs the implementor's `Clone` at the call (§3.8.2). A
+it runs the implementor's `Clone` at the call (§3.8.2), wherever the `dyn`
+value is reached, so `r.d.clone()`, `v[0].clone()` and a `.clone()` of the
+value `m.get(k)` yields each run it. A copy of a holder still shares: a
+derived `r.clone()`, `v.clone()` of a `Vec<dyn (Trait + Clone)>` and
+`.clone()` of an `Option<dyn (Trait + Clone)>` share the box. A
 parameter's declared contract, borrowed or `consume`, is what callers and
 callable types see, and inference never changes it (§3.7.2).
 

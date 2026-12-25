@@ -136,10 +136,6 @@
 
 ### Fixed
 
-- An explicit `.clone()` of a `dyn (Trait + Clone)` runs the implementor's
-  `Clone` at the call. It used to share the box, so the `Clone` ran only if
-  the copy was later written or consumed, and a copy that was only read
-  never ran it.
 - A parameter or receiver whose type has its own `Clone` is copied where the
   body copies it, and only then. Through `dyn`, a direct call or a generic
   bound, the compiler could copy it before the call instead, so a default
@@ -443,6 +439,10 @@
 
 ### Changed (breaking)
 
+- An explicit `.clone()` of a `dyn (Trait + Clone)` runs the implementor's
+  `Clone` at the call and gives the copy a box of its own, so the copy counts
+  against `#[max_heap]` at once. It used to share the box, and a copy that was
+  only read never ran the `Clone`.
 - A borrowed parameter whose type has an authored `Clone` runs it where the
   body copies the parameter, even when the caller does not use the argument
   again. Declare the parameter `consume` to take the caller's value instead.

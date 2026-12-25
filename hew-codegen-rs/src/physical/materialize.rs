@@ -162,6 +162,18 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 return self.emit_edge(normal);
             }
         }
+        // The source's `.clone()` of a shared trait object builds a box of
+        // its own from the borrowed source. A refused copy published nothing.
+        if let [PhysicalOp::Clone {
+            dest,
+            source,
+            action: CloneAction::TraitObjectDetach,
+        }] = operations
+        {
+            let status = self.clone_dyn_payload(*source, *dest)?;
+            self.enter_acquired(status, failure)?;
+            return self.emit_edge(normal);
+        }
         if let [operation @ PhysicalOp::Clone {
             dest,
             source,
@@ -173,7 +185,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                 action,
                 CloneAction::StringRetain
                     | CloneAction::TraitObjectRetain
-                    | CloneAction::TraitObjectDetach
                     | CloneAction::BytesRetain
                     | CloneAction::Vector(_)
                     | CloneAction::Array(_)
@@ -198,9 +209,6 @@ impl<'ctx> FunctionEmitter<'_, 'ctx> {
                     .into_int_value();
                 self.enter_acquired(status, failure)?;
                 self.emit_op(operation)?;
-                if *action == CloneAction::TraitObjectDetach {
-                    self.detach_dyn_copy(*dest, failure)?;
-                }
                 return self.emit_edge(normal);
             }
             // A weak or actor handle still needs its physical retain, but

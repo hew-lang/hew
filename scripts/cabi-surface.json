@@ -6502,6 +6502,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_dyn_shared_clone( *const HewTraitObject, *mut HewTraitObject, ) -> i32",
+        "wasm32-wasip1": "fn hew_dyn_shared_clone( *const HewTraitObject, *mut HewTraitObject, ) -> i32"
+      },
+      "symbol": "hew_dyn_shared_clone"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_dyn_shared_detach( *mut HewTraitObject) -> i32",
         "wasm32-wasip1": "fn hew_dyn_shared_detach( *mut HewTraitObject) -> i32"
       },

@@ -2216,7 +2216,12 @@ class ExecutorV1 {
         const source = this.read(act, op.source);
         if (source.kind !== "dyn" || source.closed)
           throw new Error("missing trait object to clone");
-        this.define(act, op.dst, this.cloneDynamic(act, source));
+        const copy = this.cloneDynamic(act, source);
+        this.define(act, op.dst, copy);
+        if (this.host.observe.hot) {
+          const type = act.managedTypes.get(op.source);
+          if (type != null) this.managed.produced({ value: copy, type });
+        }
         return;
       }
       case "move":

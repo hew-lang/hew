@@ -113,7 +113,7 @@ use self::types::{
     DeferredHashSetAdmission, DeferredInferenceHole, DeferredMonomorphicSite, DeferredNegateCheck,
     DeferredRangeBoundCheck, DeferredVecAdmission, ImplAliasEntry, ImplAliasScope, IndexContext,
     IntegerTypeInfo, PendingLoweringFact, SourceExternDeclaration, TraitAssociatedTypeInfo,
-    TraitImplArgs, TraitInfo, TraitProofKind,
+    TraitImplArgs, TraitInfo, TraitMethodSelections, TraitProofKind,
 };
 pub use self::types::{
     ActorMethodKind, ActorStateGuard, AllocationClass, ArithmeticDispatch, ArmResolution,
@@ -783,6 +783,7 @@ impl Checker {
             active_trait_proofs: self.active_trait_proofs.clone(),
             current_type_param_bounds: self.current_type_param_bounds.clone(),
             serial_layouts: self.serial_layouts.clone(),
+            trait_method_selections: Some(TraitMethodSelections::default()),
             ..Self::new(self.module_registry.clone())
         }
     }
@@ -3297,7 +3298,9 @@ impl Checker {
             trait_super: self.trait_super.clone(),
             trait_impls: self.trait_impls.clone(),
             trait_selection: None,
+            trait_method_selections: None,
             active_trait_proofs: self.active_trait_proofs.clone(),
+            provisional_trait_proofs: 0,
             trait_proof_limit_reached: self.trait_proof_limit_reached,
             source_impl_declarations: self.source_impl_declarations.clone(),
             rejected_impl_declarations: self.rejected_impl_declarations.clone(),

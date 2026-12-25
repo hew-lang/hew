@@ -165,6 +165,19 @@ pub(super) struct SourceExternDeclaration {
 /// Resource parameter and optional hook, before signature resolution.
 pub(super) type BlockingOnArgs = Result<(String, Option<String>), &'static str>;
 
+/// Answers a trait selection snapshot keeps. Only answers that no enclosing
+/// proof's provisional result decided are kept.
+#[derive(Debug, Clone, Default)]
+pub(super) struct TraitMethodSelections {
+    /// By declaring trait, method, receiver and trait arguments.
+    pub(super) methods: HashMap<
+        (crate::DefId, crate::DefId, ResolvedTy, Vec<ResolvedTy>),
+        Option<crate::type_facts::SelectedTraitMethod>,
+    >,
+    /// Conformance proofs by receiver and bound.
+    pub(super) conformance: HashMap<(Ty, TraitRef), bool>,
+}
+
 /// A pool function awaiting signature validation, which
 /// runs once every declared type has its class facts.
 #[derive(Debug, Clone)]
@@ -3579,7 +3592,7 @@ pub(super) struct PrimitiveTraitMethod {
 
 /// A trait a generic binder is bounded by, resolved once where the bound is
 /// written: `F: From<Low>`, `I: Iterator<Item = A>`, `T: Send`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TraitRef {
     /// The declared trait, or the sourceless row of a compiler predicate.
     pub trait_id: crate::DefId,
@@ -4279,8 +4292,14 @@ pub struct Checker {
     pub(super) trait_impls: BTreeMap<(ResolvedTy, crate::DefId), Vec<TraitImplArgs>>,
     /// Settled declaration authority shared by effect solving and IR consumers.
     pub(super) trait_selection: Option<crate::type_facts::TraitSelection>,
+    /// Trait method selections a selection snapshot has answered. Only a
+    /// snapshot keeps them: the checker that admits the program still changes.
+    pub(super) trait_method_selections: Option<TraitMethodSelections>,
     /// Ordinary trait obligations currently being proven, with applied arguments.
     pub(super) active_trait_proofs: Vec<(TraitProofKind, Ty, TraitRef)>,
+    /// How many proofs have answered with a provisional default, for a cycle
+    /// or the query budget. An answer computed while this changed is not kept.
+    pub(super) provisional_trait_proofs: usize,
     /// Abort remaining candidates after this root proof exhausts its budget.
     pub(super) trait_proof_limit_reached: bool,
     pub(super) source_impl_declarations:
@@ -5150,7 +5169,9 @@ impl Checker {
             trait_super: HashMap::new(),
             trait_impls: BTreeMap::new(),
             trait_selection: None,
+            trait_method_selections: None,
             active_trait_proofs: Vec::new(),
+            provisional_trait_proofs: 0,
             trait_proof_limit_reached: false,
             source_impl_declarations: HashMap::new(),
             rejected_impl_declarations: HashSet::new(),

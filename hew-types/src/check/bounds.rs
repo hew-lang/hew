@@ -310,6 +310,13 @@ impl Checker {
         self.fn_sigs.get(&self.current_callable_declaration()?)
     }
 
+    /// Whether each type parameter's bounds come from its declaration alone,
+    /// with no enclosing frame or signature adding to them. A proof about a
+    /// parameter then means the same wherever it is asked.
+    fn binders_answer_alone(&self) -> bool {
+        self.current_type_param_bounds.is_empty() && self.checking_signature().is_none()
+    }
+
     /// The parameter's declaration-owned bounds, plus the enclosing frames
     /// and the signature whose body is being checked.
     pub(in crate::check) fn active_bounds_of(&self, param: crate::TypeParamId) -> Vec<TraitRef> {
@@ -839,9 +846,11 @@ impl Checker {
             self.trait_proof_limit_reached = false;
         }
         if self.trait_proof_limit_reached {
+            self.provisional_trait_proofs += 1;
             return T::default();
         }
         if self.active_trait_proofs.len() >= MAX_PROOF_QUERIES {
+            self.provisional_trait_proofs += 1;
             self.trait_proof_limit_reached = true;
             let span = self
                 .checking_declaration
@@ -875,6 +884,7 @@ impl Checker {
         };
         let query = (kind, receiver.clone(), bound.clone());
         if self.active_trait_proofs.contains(&query) {
+            self.provisional_trait_proofs += 1;
             return T::default();
         }
         self.active_trait_proofs.push(query);
@@ -1173,6 +1183,42 @@ impl Checker {
     /// Resolve one statically dispatched trait slot, including the bindings
     /// established while proving the receiver and applied trait together.
     pub(crate) fn select_trait_method(
+        &mut self,
+        declaring_trait: crate::DefId,
+        method: crate::DefId,
+        receiver: &ResolvedTy,
+        trait_args: &[ResolvedTy],
+    ) -> Option<crate::type_facts::SelectedTraitMethod> {
+        // A selection snapshot never changes, so each answer is computed once.
+        // A chain of nested receivers then proves each level once rather than
+        // once per instance that reaches it.
+        let key = (
+            declaring_trait,
+            method,
+            receiver.clone(),
+            trait_args.to_vec(),
+        );
+        let closed = self.binders_answer_alone();
+        if let Some(selected) = self
+            .trait_method_selections
+            .as_ref()
+            .filter(|_| closed)
+            .and_then(|memo| memo.methods.get(&key))
+        {
+            return selected.clone();
+        }
+        let provisional = self.provisional_trait_proofs;
+        let selected =
+            self.select_trait_method_uncached(declaring_trait, method, receiver, trait_args);
+        if closed && self.provisional_trait_proofs == provisional {
+            if let Some(memo) = &mut self.trait_method_selections {
+                memo.methods.insert(key, selected.clone());
+            }
+        }
+        selected
+    }
+
+    fn select_trait_method_uncached(
         &mut self,
         declaring_trait: crate::DefId,
         method: crate::DefId,
@@ -1633,12 +1679,48 @@ impl Checker {
         if marker.is_some() {
             return self.type_satisfies_registered_bound(ty, bound);
         }
-        self.with_trait_proof(
+        // A selection snapshot keeps each finished proof that no enclosing
+        // proof's provisional answer decided, so nested receivers are proven
+        // once each.
+        let key = (
+            self.subst.resolve(ty),
+            TraitRef {
+                trait_id: bound.trait_id,
+                args: bound.args.iter().map(|ty| self.subst.resolve(ty)).collect(),
+                assoc: bound
+                    .assoc
+                    .iter()
+                    .map(|(name, ty)| (*name, self.subst.resolve(ty)))
+                    .collect(),
+            },
+        );
+        // An inference variable's binding can still change, so only a
+        // settled question has one answer.
+        let settled = self.binders_answer_alone()
+            && !key.0.has_inference_var()
+            && !key.1.args.iter().any(Ty::has_inference_var)
+            && !key.1.assoc.iter().any(|(_, ty)| ty.has_inference_var());
+        if let Some(answer) = self
+            .trait_method_selections
+            .as_ref()
+            .filter(|_| settled)
+            .and_then(|memo| memo.conformance.get(&key))
+        {
+            return *answer;
+        }
+        let provisional = self.provisional_trait_proofs;
+        let answer = self.with_trait_proof(
             TraitProofKind::Conformance,
             ty,
             bound,
             Self::type_satisfies_registered_bound,
-        )
+        );
+        if settled && self.provisional_trait_proofs == provisional {
+            if let Some(memo) = &mut self.trait_method_selections {
+                memo.conformance.insert(key, answer);
+            }
+        }
+        answer
     }
 
     fn type_satisfies_registered_bound(&mut self, ty: &Ty, bound: &TraitRef) -> bool {

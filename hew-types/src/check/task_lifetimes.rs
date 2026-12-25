@@ -1,4 +1,4 @@
-use super::cleanup_effects::CleanupTarget;
+use super::cleanup_effects::{CleanupSession, CleanupTarget};
 use super::effects::{EffectBody, EffectCallSite, EffectGraph};
 use super::types::PendingCallableTarget;
 use super::{
@@ -108,9 +108,9 @@ struct CallTargetBinding<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum OriginCarrierQuery {
+enum OriginCarrierQuery<'a> {
     TaskEscape,
-    Effects,
+    Effects(&'a CleanupSession<'a>),
 }
 
 #[derive(Clone, Default)]
@@ -553,101 +553,6 @@ impl Checker {
         environments.intern(bindings, environments.types(actuals).clone(), None)
     }
 
-    pub(super) fn callable_environment(
-        &self,
-        owner: &EffectBody,
-        site: Option<&SpanKey>,
-        (types, actuals): (&HashMap<crate::ParamHead, crate::Ty>, usize),
-        receiver: Option<IndirectCallCandidates>,
-        environments: &mut OriginEnvironments,
-    ) -> usize {
-        let mut arguments = site
-            .and_then(|site| {
-                self.pending_callable_arguments
-                    .get(site)
-                    .map(|pending| self.task_call_arguments(owner, pending, actuals))
-            })
-            .unwrap_or_default();
-        if let Some(receiver) = receiver {
-            if let Some(formal) = self
-                .callable_formals
-                .get(owner)
-                .and_then(|formals| formals.first())
-            {
-                arguments.retain(|(binding, _)| binding != formal);
-                arguments.push((
-                    *formal,
-                    ActualSource {
-                        candidates: receiver,
-                        actuals,
-                    },
-                ));
-            }
-        }
-        if arguments.is_empty() {
-            if let Some(site) = site {
-                arguments = self.generic_call_arguments(owner, site, actuals);
-            }
-        }
-        let parameters = match owner {
-            EffectBody::Declaration(declaration) => self
-                .fn_sigs
-                .get(declaration)
-                .map(|signature| signature.params.clone()),
-            EffectBody::Closure(site) => self
-                .expr_types
-                .get(site)
-                .and_then(|ty| ty.callable_signature())
-                .map(|(_, params, _)| params.to_vec()),
-            _ => None,
-        };
-        if let (Some(formals), Some(parameters)) = (self.callable_formals.get(owner), parameters) {
-            if let Some(offset) = formals.len().checked_sub(parameters.len()) {
-                let closed: HashSet<_> = formals
-                    .iter()
-                    .skip(offset)
-                    .zip(parameters)
-                    .filter_map(|(formal, parameter)| {
-                        let ty = self
-                            .subst
-                            .resolve(&parameter.ty)
-                            .substitute_type_params_parallel(types);
-                        (!self.effect_origin_carrier_type(&ty, &mut environments.effect_carriers))
-                            .then_some(*formal)
-                    })
-                    .collect();
-                arguments.retain(|(formal, _)| !closed.contains(formal));
-            }
-        }
-        // Forwarding a formal preserves its existing source environment. This
-        // also makes ordinary recursive forwarding a finite instance.
-        for (_, source) in &mut arguments {
-            if source.candidates.known.is_empty() && !source.candidates.may_be_unknown {
-                source.actuals = 0;
-            }
-            let mut seen = HashSet::new();
-            while let [CallableCandidate::Formal(formal)] = source.candidates.known.as_slice() {
-                if source.candidates.may_be_unknown || !seen.insert((*formal, source.actuals)) {
-                    break;
-                }
-                let Some(parent) = environments.values[source.actuals].bindings.get(formal) else {
-                    break;
-                };
-                *source = parent.clone();
-            }
-        }
-        let parent = matches!(owner, EffectBody::Closure(_)).then_some(actuals);
-        environments.intern(arguments.into_iter().collect(), types.clone(), parent)
-    }
-
-    fn effect_origin_carrier_type(
-        &self,
-        ty: &crate::Ty,
-        cache: &mut HashMap<crate::Ty, bool>,
-    ) -> bool {
-        self.origin_carrier_type(ty, cache, OriginCarrierQuery::Effects)
-    }
-
     fn current_task_lifetime(&self) -> TaskLifetime {
         let owner = self.effect_graph.current_body.clone();
         self.task_lifetimes
@@ -1009,9 +914,13 @@ impl Checker {
         query: OriginCarrierQuery,
     ) -> (bool, Vec<crate::Ty>) {
         use crate::{BuiltinType, Ty};
-        let effects = matches!(query, OriginCarrierQuery::Effects);
-        if effects
-            && self
+        let session = match query {
+            OriginCarrierQuery::Effects(session) => Some(session),
+            OriginCarrierQuery::TaskEscape => None,
+        };
+        let effects = session.is_some();
+        if session.is_some_and(|session| {
+            session
                 .cleanup_type_targets(ty, &HashMap::new(), true)
                 .iter()
                 .any(|target| {
@@ -1022,7 +931,7 @@ impl Checker {
                             | CleanupTarget::Unknown(_)
                     )
                 })
-        {
+        }) {
             return (true, Vec::new());
         }
         match ty {
@@ -2055,5 +1964,104 @@ impl Checker {
             }
         }
         environments
+    }
+}
+
+impl CleanupSession<'_> {
+    pub(super) fn callable_environment(
+        &self,
+        owner: &EffectBody,
+        site: Option<&SpanKey>,
+        (types, actuals): (&HashMap<crate::ParamHead, crate::Ty>, usize),
+        receiver: Option<IndirectCallCandidates>,
+        environments: &mut OriginEnvironments,
+    ) -> usize {
+        let mut arguments = site
+            .and_then(|site| {
+                self.pending_callable_arguments
+                    .get(site)
+                    .map(|pending| self.task_call_arguments(owner, pending, actuals))
+            })
+            .unwrap_or_default();
+        if let Some(receiver) = receiver {
+            if let Some(formal) = self
+                .callable_formals
+                .get(owner)
+                .and_then(|formals| formals.first())
+            {
+                arguments.retain(|(binding, _)| binding != formal);
+                arguments.push((
+                    *formal,
+                    ActualSource {
+                        candidates: receiver,
+                        actuals,
+                    },
+                ));
+            }
+        }
+        if arguments.is_empty() {
+            if let Some(site) = site {
+                arguments = self.generic_call_arguments(owner, site, actuals);
+            }
+        }
+        let parameters = match owner {
+            EffectBody::Declaration(declaration) => self
+                .fn_sigs
+                .get(declaration)
+                .map(|signature| signature.params.clone()),
+            EffectBody::Closure(site) => self
+                .expr_types
+                .get(site)
+                .and_then(|ty| ty.callable_signature())
+                .map(|(_, params, _)| params.to_vec()),
+            _ => None,
+        };
+        if let (Some(formals), Some(parameters)) = (self.callable_formals.get(owner), parameters) {
+            if let Some(offset) = formals.len().checked_sub(parameters.len()) {
+                let closed: HashSet<_> = formals
+                    .iter()
+                    .skip(offset)
+                    .zip(parameters)
+                    .filter_map(|(formal, parameter)| {
+                        let ty = self
+                            .subst
+                            .resolve(&parameter.ty)
+                            .substitute_type_params_parallel(types);
+                        (!self.effect_origin_carrier_type(&ty, &mut environments.effect_carriers))
+                            .then_some(*formal)
+                    })
+                    .collect();
+                arguments.retain(|(formal, _)| !closed.contains(formal));
+            }
+        }
+        // Forwarding a formal preserves its existing source environment. This
+        // also makes ordinary recursive forwarding a finite instance.
+        for (_, source) in &mut arguments {
+            if source.candidates.known.is_empty() && !source.candidates.may_be_unknown {
+                source.actuals = 0;
+            }
+            let mut seen = HashSet::new();
+            while let [CallableCandidate::Formal(formal)] = source.candidates.known.as_slice() {
+                if source.candidates.may_be_unknown || !seen.insert((*formal, source.actuals)) {
+                    break;
+                }
+                let Some(parent) = environments.values[source.actuals].bindings.get(formal) else {
+                    break;
+                };
+                *source = parent.clone();
+            }
+        }
+        let parent = matches!(owner, EffectBody::Closure(_)).then_some(actuals);
+        environments.intern(arguments.into_iter().collect(), types.clone(), parent)
+    }
+
+    /// The effect query reads cleanup targets through this session, whose
+    /// class facts persist while the checker is frozen for effect solving.
+    fn effect_origin_carrier_type(
+        &self,
+        ty: &crate::Ty,
+        cache: &mut HashMap<crate::Ty, bool>,
+    ) -> bool {
+        self.origin_carrier_type(ty, cache, OriginCarrierQuery::Effects(self))
     }
 }

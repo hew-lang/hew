@@ -14,7 +14,7 @@ enum PatternDiscardSink<'a> {
     GeneratorCursors(&'a mut Vec<(Ty, super::IndirectCallCandidates)>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CleanupValue {
     ty: Ty,
     absent: Vec<Vec<String>>,
@@ -818,41 +818,14 @@ impl Checker {
         }
         effects
     }
-
-    pub(super) fn cleanup_type_targets(
-        &self,
-        ty: &Ty,
-        substitutions: &HashMap<ParamHead, Ty>,
-        unknown: bool,
-    ) -> Vec<CleanupTarget> {
-        cleanup_targets(
-            &CleanupValue::for_type(self.subst.resolve(ty)),
-            substitutions,
-            self,
-            unknown,
-        )
-    }
 }
 
-impl CleanupValue {
-    fn for_type(ty: Ty) -> Self {
-        Self {
-            ty,
-            absent: Vec::new(),
-            owned: None,
-            own_close: false,
-            static_callable: false,
-            candidates: super::IndirectCallCandidates::unknown(),
-        }
-    }
-}
-
-/// The effect solver borrows the checker immutably for this entire snapshot.
-/// Only exact type classification is retained; per-value release state is walked
-/// for each query.
+/// The effect solver borrows the checker immutably for this entire snapshot,
+/// so a value's release targets are walked once and kept.
 pub(super) struct CleanupSession<'a> {
     checker: &'a Checker,
     facts: crate::TypeFactService,
+    walked: std::cell::RefCell<HashMap<(CleanupValue, bool), Vec<CleanupTarget>>>,
 }
 
 impl std::ops::Deref for CleanupSession<'_> {
@@ -870,6 +843,7 @@ impl<'a> CleanupSession<'a> {
                 checker.type_fact_context(),
                 std::collections::BTreeMap::new(),
             ),
+            walked: std::cell::RefCell::default(),
         }
     }
 
@@ -946,8 +920,17 @@ impl<'a> CleanupSession<'a> {
         unknown: bool,
     ) -> Vec<CleanupTarget> {
         let mut value = value.clone();
-        value.ty = self.subst.resolve(&value.ty);
-        cleanup_targets(&value, substitutions, self, unknown)
+        value.ty = self
+            .subst
+            .resolve(&value.ty)
+            .substitute_type_params_parallel(substitutions);
+        let key = (value, unknown);
+        if let Some(targets) = self.walked.borrow().get(&key) {
+            return targets.clone();
+        }
+        let targets = cleanup_targets(&key.0, &HashMap::new(), self, unknown);
+        self.walked.borrow_mut().insert(key, targets.clone());
+        targets
     }
 }
 
@@ -1085,7 +1068,9 @@ fn cleanup_class_is_trivial(
     ) -> Result<(crate::ValueClass, crate::CloneKind), crate::ClassError>,
     grows: impl FnOnce(crate::NominalId) -> bool,
 ) -> bool {
-    match crate::ResolvedTy::from_ty(ty) {
+    // An open literal settles to a scalar of its kind, and every width has
+    // the same class, so it classifies at its default.
+    match crate::ResolvedTy::from_ty(&ty.materialize_literal_defaults()) {
         Ok(ty) => matches!(
             classify(&ty),
             Ok((

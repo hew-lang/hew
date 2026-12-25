@@ -65,11 +65,11 @@ Old spellings and layouts quoted below are history, not current guidance.
   `dyn Trait`. It ran when the body did not use the bound, and otherwise failed
   inside the compiler. Implement the bound for the type, or write the method in
   the impl.
-- A call that would need an unbounded number of versions of a generic function is
-  refused with `E_LIMIT_SPECIALIZATION` in every function, also one that nothing
-  calls, as in `fn wrap<T>(n: i64) -> i64 { wrap<Option<T>>(n - 1) }` called from
-  an unused function. Keep the type the same across recursive calls, or remove
-  the unused function.
+- A call that names concrete types and would need an unbounded number of versions
+  of a generic function is refused with `E_LIMIT_SPECIALIZATION` also when it is
+  in a function that nothing calls, as `wrap<i64>(3)` is with
+  `fn wrap<T>(n: i64) -> i64 { wrap<Option<T>>(n - 1) }`. Keep the type the same
+  across recursive calls, or remove the unused function.
 - The `hash` of an `impl Hash` must be `(self) -> i64`, and the `eq` of an
   `impl Eq` must be `(self, other: Self) -> bool` (`E_TRAIT_IMPL_SIGNATURE`).
   A method that took `self` or `other` with `consume` ran; remove the `consume`.
@@ -90,6 +90,9 @@ Old spellings and layouts quoted below are history, not current guidance.
   branch of an `if` or `match` statement too: `if ready { save() }` is
   `E_RESULT_DROPPED`, as `save();` was. Handle the failure with `?`, `match`
   or `handle`, or write `let _ = save();`.
+- `fork save();` is `E_RESULT_DROPPED` when `save` can fail. Keep the task and
+  `await` it, or write `let _ = fork save();`. A forked call of an actor's
+  handler that declares no failure is still accepted.
 - `path.combine(a, b)` is now `path.join(a, b)`. Rename the calls; the result
   is the same.
 - `string.lines()` no longer adds an empty last line for text that ends in a
@@ -297,10 +300,37 @@ Old spellings and layouts quoted below are history, not current guidance.
   into an actor at `spawn`. Use a transferred handle through its actor.
   Compiler consumers matching ownership enums must handle
   `ValueClass::AffineHandle` and `DestroyAction::EndHandle`.
+- A type satisfies a trait without an `impl` only when it declares every
+  method the trait declares, defaults included, and takes the receiver of
+  each the way the trait does (`self`, `var self` or `consume self`).
+  A trait whose own methods all have defaults always needs an `impl`, and
+  neither an actor's `receive fn` nor a built-in method such as `Vec.len`
+  satisfies a trait method.
+  Anything less is `E_TRAIT_BOUND`, or `E_TYPE_MISMATCH` when converting to
+  `dyn Trait`. Move the methods from `impl Type` to `impl Trait for Type`,
+  which also inherits the trait's defaults, and write each receiver as the
+  trait does.
+- A call that leaves one of its callee's type parameters open is
+  `E_TYPE_ANNOTATION_NEEDED` even in a function that is never called, as in
+  `f(.Ok(3))` for `fn f<T, E>(x: Result<T, E>)`. Name the type arguments
+  (`f<i64, string>(.Ok(3))`) or give the argument a declared type.
+- An `indirect enum` derives no ordering. Comparing one with `<`, `<=`, `>` or
+  `>=` is `E_NOT_COMPARABLE`, even in a function that is never called, and
+  passing one where `T: Ord` or `T: PartialOrd` is required is
+  `E_TRAIT_BOUND`, even when nothing compares it. The same applies to a
+  value that holds one. Write `impl PartialOrd` or `impl Ord` for the enum,
+  or drop the bound if nothing compares.
+- `<`, `<=`, `>` and `>=` on values whose type settles after the comparison
+  need the same `PartialOrd` bound as any other type parameter
+  (`E_NOT_COMPARABLE`). With `var items = Vec.new();`, this used to run:
+  `fn f<T>(x: T) { ... let less = items[0] < items[1]; items.push(x); }`.
+  Add the bound the comparison needs:
+  `fn f<T: PartialOrd>(x: T) { ... let less = items[0] < items[1]; items.push(x); }`.
 - `nowait` is a callable qualifier and `#[nowait]` a declaration attribute.
   A `#[nowait]` function, a `fn[nowait]` parameter and an interceptor body
   outside its delegation must finish without waiting; move waiting work out
-  of them.
+  of them. A method called on a literal, or on a variable that holds one, is
+  checked like any other: `21.run()` is refused when `run` waits.
 
 - `hew wire check --against` now fails on new required fields and on
   optional fields removed without `reserved`, even when a field carries

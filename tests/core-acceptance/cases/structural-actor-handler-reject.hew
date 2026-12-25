@@ -1,0 +1,35 @@
+// A `receive fn` is a message handler: calling it on a handle sends a message
+// and yields a `Result`. It never satisfies a trait without an `impl`.
+
+trait Ping {
+    fn ping(self) -> i64;
+}
+
+actor Answers {
+    receive fn ping() -> i64 {
+        1
+    }
+}
+
+actor Declares {
+    receive fn ping() -> i64 {
+        2
+    }
+}
+
+impl Ping for Declares {
+    fn ping(self) -> i64 {
+        3
+    }
+}
+
+fn pinged<P: Ping>(target: P) -> i64 {
+    target.ping()
+}
+
+fn main() {
+    println(pinged(spawn Declares));
+    println(pinged(spawn Answers));
+    let object: dyn Ping = spawn Answers;
+    println(object.ping());
+}

@@ -1,0 +1,11 @@
+[[case]]
+id = "structural-trait-default"
+intent = "An impl inherits trait defaults, and a type declaring every method satisfies the trait without one"
+source = "cases/structural-trait-default.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "18\n105\n72\n107\n"
+exit = 0

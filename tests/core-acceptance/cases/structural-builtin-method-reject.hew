@@ -1,0 +1,21 @@
+// The runtime supplies a built-in method, so it never satisfies a trait
+// without an `impl`.
+
+trait Len {
+    fn len(self) -> i64;
+}
+
+impl Len for string {
+    fn len(self) -> i64 {
+        7
+    }
+}
+
+fn size<T: Len>(value: T) -> i64 {
+    value.len()
+}
+
+fn main() {
+    println(size("ab"));
+    println(size([1, 2, 3]));
+}

@@ -106,12 +106,23 @@ pub(crate) fn missing_module(
     let mut help = misplaced_module_help(importer, anchor, &segments, ctx);
     if help.is_empty() {
         help.extend(
-            similar_module(importer, anchor, &segments, ctx, std_roots)
-                .map(|similar| format!("did you mean `{similar}`?"))
-                .or_else(|| {
-                    in_package
-                        .then(|| format!("if it is a package, add it with `hew add {module}`"))
-                }),
+            [
+                Some(importer.parent().unwrap_or(Path::new("."))),
+                package_dir(anchor),
+            ]
+            .into_iter()
+            .flatten()
+            .find_map(|dir| {
+                let folder = dir.join(segments.iter().collect::<PathBuf>());
+                folder_help(&module, modules_in(&folder, ctx.documents))
+            })
+            .or_else(|| {
+                similar_module(importer, anchor, &segments, ctx, std_roots)
+                    .map(|similar| format!("did you mean `{similar}`?"))
+            })
+            .or_else(|| {
+                in_package.then(|| format!("if it is a package, add it with `hew add {module}`"))
+            }),
         );
     }
     MissingModule { message, help }
@@ -159,14 +170,46 @@ fn missing_std_module(module: &str, segments: &[&str], std_roots: &[PathBuf]) ->
             Some("set HEW_STD to a std/ directory".to_string()),
         );
     }
-    let help = misnamed_hew_std_cause().or_else(|| {
-        nearest_std_module(segments.last()?, std_roots)
-            .map(|nearest| format!("did you mean `{nearest}`?"))
-    });
+    let help = misnamed_hew_std_cause()
+        .or_else(|| {
+            let inside = std_modules(std_roots)
+                .iter()
+                .map(ModulePath::dotted)
+                .filter_map(|name| Some(name.strip_prefix(module)?.strip_prefix('.')?.to_string()))
+                .filter(|name| !name.contains('.'))
+                .collect();
+            folder_help(module, inside)
+        })
+        .or_else(|| {
+            nearest_std_module(segments.last()?, std_roots)
+                .map(|nearest| format!("did you mean `{nearest}`?"))
+        });
     MissingModule::new(
         format!("module `{module}` not found in the standard library"),
         help,
     )
+}
+
+/// The help for an import that names a folder: which modules are in it.
+fn folder_help(module: &str, mut inside: Vec<String>) -> Option<String> {
+    const SHOWN: usize = 6;
+    inside.sort();
+    inside.dedup();
+    let first = inside.first()?;
+    let listed = inside
+        .iter()
+        .take(SHOWN)
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = match inside.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    Some(format!(
+        "`{module}` is a folder of modules ({listed}{more}); import one of them, such as \
+         `{module}.{first}`"
+    ))
 }
 
 /// `module` names `rest` below the package `package` in `dir`, which has no
@@ -195,9 +238,22 @@ fn missing_in_package(
             display_path(&flat_form),
             display_path(&directory_form),
         ),
-        nearest_module(dir, rest, documents)
-            .map(|nearest| format!("did you mean `{package}.{}`?", nearest.join("."))),
+        folder_help(
+            module,
+            modules_in(&dir.join(rest.iter().collect::<PathBuf>()), documents),
+        )
+        .or_else(|| {
+            nearest_module(dir, rest, documents)
+                .map(|nearest| format!("did you mean `{package}.{}`?", nearest.join(".")))
+        }),
     )
+}
+
+fn package_dir(anchor: &ModuleAnchor) -> Option<&Path> {
+    match anchor {
+        ModuleAnchor::Package { dir, .. } => Some(dir),
+        _ => None,
+    }
 }
 
 /// The module that a misspelled or shortened import most likely means.
@@ -215,10 +271,7 @@ fn similar_module(
         }
     }
     let importer_dir = importer.parent().unwrap_or(Path::new("."));
-    let package_dir = match anchor {
-        ModuleAnchor::Package { dir, .. } if dir != importer_dir => Some(dir.as_path()),
-        _ => None,
-    };
+    let package_dir = package_dir(anchor).filter(|dir| *dir != importer_dir);
     if let Some(module) = std::iter::once(importer_dir)
         .chain(package_dir)
         .find_map(|dir| nearest_module(dir, segments, ctx.documents))

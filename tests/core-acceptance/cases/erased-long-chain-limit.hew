@@ -1,0 +1,51 @@
+// An actor with a heap limit gets back every link of a long `dyn` or closure
+// chain it drops.
+
+trait Named {
+    fn id(self) -> i64;
+}
+
+type Link {
+    n: i64;
+    next: Option<dyn Named>;
+}
+
+impl Named for Link {
+    fn id(self) -> i64 {
+        self.n
+    }
+}
+
+fn wrap(consume next: fn() -> i64, last: bool) -> fn() -> i64 {
+    move || if last { 1 } else { next() }
+}
+
+const LENGTH: i64 = 50000;
+
+#[max_heap(1000000)]
+actor Limited {
+    receive fn links() -> i64 {
+        var link: dyn Named = Link { n: 0, next: .None };
+        for n in 1..LENGTH {
+            link = Link { n: n, next: .Some(link) };
+        }
+        link.id()
+    }
+
+    receive fn closures() -> i64 {
+        var step: fn() -> i64 = || 0;
+        for n in 0..LENGTH {
+            step = wrap(step, n == LENGTH - 1);
+        }
+        step()
+    }
+}
+
+fn main() {
+    let limited = spawn Limited;
+    // Each round fits only once the one before it was given back.
+    for _ in 0..3 {
+        println(limited.links().expect("the links fit"));
+        println(limited.closures().expect("the closures fit"));
+    }
+}

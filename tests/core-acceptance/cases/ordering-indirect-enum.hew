@@ -1,0 +1,90 @@
+// An indirect enum is ordered by its own implementation, alone, inside other
+// values and through a bound. Other enums derive their ordering.
+import std.sort;
+import std.vec;
+
+indirect enum List {
+    Cons(i64, List);
+    Nil;
+}
+
+fn total(list: List) -> i64 {
+    match list {
+        .Cons(head, rest) => head + total(rest),
+        .Nil => 0,
+    }
+}
+
+impl Ord for List {
+    fn lt(self, other: List) -> bool { total(self) < total(other) }
+    fn le(self, other: List) -> bool { total(self) <= total(other) }
+    fn gt(self, other: List) -> bool { total(self) > total(other) }
+    fn ge(self, other: List) -> bool { total(self) >= total(other) }
+}
+
+indirect enum Chain<T> {
+    Link(T, Chain<T>);
+    End;
+}
+
+fn depth<T>(chain: Chain<T>) -> i64 {
+    match chain {
+        .Link(_, rest) => 1 + depth(rest),
+        .End => 0,
+    }
+}
+
+impl<T: PartialOrd> PartialOrd for Chain<T> {
+    fn lt(self, other: Chain<T>) -> bool { depth(self) < depth(other) }
+    fn le(self, other: Chain<T>) -> bool { depth(self) <= depth(other) }
+    fn gt(self, other: Chain<T>) -> bool { depth(self) > depth(other) }
+    fn ge(self, other: Chain<T>) -> bool { depth(self) >= depth(other) }
+}
+
+type Entry {
+    rank: i64;
+    list: List;
+}
+
+enum Level {
+    Low;
+    Mid(i64);
+    High(string);
+}
+
+fn before<T: PartialOrd>(left: T, right: T) -> bool {
+    left < right
+}
+
+fn before_end<T: PartialOrd>(first: T, chain: Chain<T>) -> bool {
+    before((first, chain), (first, Chain.End))
+}
+
+fn main() {
+    let small = List.Cons(1, List.Nil);
+    let large = List.Cons(2, List.Cons(3, List.Nil));
+    println(f"{small < large} {small <= large} {small > large} {small >= large}");
+    println(before(large, small));
+
+    let some: Option<List> = .Some(small);
+    let none: Option<List> = .None;
+    println(f"{(1, large) < (1, small)} {some < none} {before(none, some)}");
+    println(Entry { rank: 1, list: small } < Entry { rank: 1, list: large });
+
+    for list in sort.sort([large, List.Nil, small]) {
+        println(total(list));
+    }
+    println(vec.max([small, large]).map(total) ?? 0);
+    println(vec.min([small, large]).map(total) ?? 0);
+
+    let chain: Chain<i64> = .Link(7, .End);
+    println(f"{chain > Chain.End} {before_end(1, chain)}");
+
+    for level in sort.sort([Level.High("x"), Level.Mid(2), Level.Low, Level.Mid(1)]) {
+        match level {
+            .Low => println("low"),
+            .Mid(n) => println(n),
+            .High(text) => println(text),
+        }
+    }
+}

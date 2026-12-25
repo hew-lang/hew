@@ -3977,14 +3977,13 @@ Semantics:
    `consume self` of its own linear type, an inherent method or a trait
    impl's, the receiver is already being consumed. A trait default is written
    for any type, so for a linear one it must itself consume `self`, as by a
-   call of a required `consume self` method; a program
-   that calls one that does not is refused with `E_MUST_CONSUME`.
-   While the method's own
-   frame holds the receiver itself, in `self` or another local it was moved
-   to, a fault or cancellation inside the method, the abandonment action
-   included, releases the receiver's fields without abandoning it a second
-   time. `abandon(self)` in an ordinary consuming method runs the action, as
-   it does anywhere else. The abandonment action may borrow, rebind or
+   call of a required `consume self` method; a program that calls one that
+   does not is refused with `E_MUST_CONSUME`. While the method's own frame
+   holds the receiver itself, in `self` or another local it was moved to, a
+   fault or cancellation inside the method, the abandonment action included,
+   releases the receiver's fields without abandoning it a second time.
+   `abandon(self)` in an ordinary consuming method runs the action, as it
+   does anywhere else. The abandonment action may borrow, rebind or
    destructure `self` but may not move it whole, into a call, another value,
    another consuming method or `abandon`: that is `E_ABANDON_MOVES_SELF`,
    since the moved receiver would be abandoned again by the action it is

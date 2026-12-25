@@ -7,6 +7,7 @@
 //
 // Change the greeting in `page`, or how `visit` counts. The next request runs
 // the new code, and the count carries on.
+import std.net;
 import std.net.http.server as http;
 
 actor Counter {
@@ -32,25 +33,13 @@ fn answer(consume request: http.Request, counter: Counter) {
     }
 }
 
-fn main() {
+fn main() fails net.NetError {
     let counter = spawn Counter;
-    let server = match http.listen("127.0.0.1:8080") {
-        .Ok(server) => server,
-        .Err(error) => panic(f"cannot listen: {error}"),
-    };
+    let server = http.listen("127.0.0.1:8080")?;
     println("open http://127.0.0.1:8080");
     scope {
-        loop {
-            match server.accept() {
-                .Ok(request) => {
-                    fork answer(request, counter);
-                }
-                .Err(.Cancelled(_)) => break,
-                .Err(error) => {
-                    println(f"accept failed: {error}");
-                    break;
-                }
-            }
+        for request in server.incoming() {
+            fork answer(request, counter);
         }
     }
 }

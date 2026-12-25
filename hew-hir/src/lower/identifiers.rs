@@ -233,13 +233,13 @@ impl LowerCtx<'_> {
                 span.clone(),
             )
         };
-        let lowered_args = self.lower_positional_call_args(args, &span);
+        let lowered_args = self.lower_call_args(args, &span);
         (
             HirExprKind::Call {
                 target: CallTarget::IndirectFunctionValue,
                 callee: Box::new(field_access),
-                args: lowered_args,
-                evaluation_order: Vec::new(),
+                args: lowered_args.args,
+                evaluation_order: lowered_args.evaluation_order,
             },
             ret_ty,
         )

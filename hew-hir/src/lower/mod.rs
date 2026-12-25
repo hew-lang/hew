@@ -843,6 +843,8 @@ struct LowerCtx<'checked> {
     /// `self.field` projections the checker resolved to the enclosing actor's
     /// own state.
     actor_self_state_fields: &'checked HashSet<SpanKey>,
+    /// See [`hew_types::TypeCheckOutput::moves_after_arguments`].
+    moves_after_arguments: &'checked HashSet<SpanKey>,
     /// Type-annotation spans of state fields that `init` initializes (D447).
     actor_deferred_field_decls: &'checked HashSet<SpanKey>,
     /// Assignment target spans that are a deferred field's first store (D447).

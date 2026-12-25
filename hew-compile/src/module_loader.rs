@@ -947,7 +947,7 @@ fn ambiguous_import(
 ) -> FrontendFailure {
     let paths = found
         .iter()
-        .map(|path| path.display().to_string())
+        .map(|path| crate::diagnostics::display_path(path))
         .collect::<Vec<_>>()
         .join("` and `");
     missing_import(
@@ -1171,11 +1171,11 @@ pub(crate) fn resolve_file_imports_internal(
                             MissingModule {
                                 message: format!(
                                     "installed dependency `{source_module}` has no canonical root module `{last}.hew` at {}",
-                                    display_path(&package_dir),
+                                    crate::diagnostics::portable_path(&package_dir),
                                 ),
                                 help: vec![format!(
                                     "a library package exposes `<package-name>.hew`; create `{}` and set `[package] main = \"{last}.hew\"` (new packages get this layout from `hew init --lib {source_module}`)",
-                                    display_path(&expected),
+                                    crate::diagnostics::portable_path(&expected),
                                 )],
                             },
                         ));
@@ -1369,11 +1369,7 @@ fn check_duplicate_pub_names(
                 .dir()
                 .and_then(|dir| path.strip_prefix(dir).ok())
             {
-                Some(relative) => relative
-                    .iter()
-                    .map(|component| component.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("/"),
+                Some(relative) => crate::diagnostics::portable_path(relative),
                 None => display_path(path),
             };
             let entry = shown(&membership.entry);

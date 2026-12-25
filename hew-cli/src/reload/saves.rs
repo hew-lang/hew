@@ -9,50 +9,35 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::watch::Stamp;
+
 /// Two changes to a directory this close may leave it with the same time.
 const TIME_STEP: Duration = Duration::from_secs(1);
 
 /// How far the time of a file may lag behind the clock.
 const CLOCK_LAG: Duration = Duration::from_millis(20);
 
-/// What tells one save of a file from the next.
-#[derive(Debug, PartialEq, Eq)]
-struct State {
-    modified: SystemTime,
-    length: u64,
-    /// Editors save by renaming another file over this one.
-    inode: u64,
-}
+/// The stamp of no file.
+const UNKNOWN: Stamp = Stamp {
+    modified: UNIX_EPOCH,
+    length: 0,
+    inode: 0,
+};
 
-impl State {
-    /// The state of no file.
-    const UNKNOWN: Self = Self {
-        modified: UNIX_EPOCH,
-        length: 0,
-        inode: 0,
-    };
-
-    fn of(path: &Path) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = path.metadata().ok()?;
-        Some(Self {
-            modified: metadata.modified().ok()?,
-            length: metadata.len(),
-            inode: metadata.ino(),
-        })
-    }
+fn stamp(path: &Path) -> Option<Stamp> {
+    Stamp::of(&path.metadata().ok()?)
 }
 
 /// A directory and what was in it when it was last looked at.
 struct Directory {
-    state: Option<State>,
+    state: Option<Stamp>,
     entries: BTreeSet<PathBuf>,
 }
 
 impl Directory {
     fn of(path: &Path) -> Self {
         // A file that appears between the two is listed again later.
-        let state = State::of(path);
+        let state = stamp(path);
         let entries = std::fs::read_dir(path)
             .into_iter()
             .flatten()
@@ -63,7 +48,7 @@ impl Directory {
 
     /// Whether `path` holds the same files as it did.
     fn is_same(&self, path: &Path) -> bool {
-        let state = State::of(path);
+        let state = stamp(path);
         self.state == state
             && state.is_none_or(|state| state.modified.elapsed().is_ok_and(|age| age > TIME_STEP))
     }
@@ -74,7 +59,7 @@ pub(super) struct Saves {
     /// A file with this time or a later one may have been saved after the last
     /// compile began.
     read_at: SystemTime,
-    files: BTreeMap<PathBuf, Option<State>>,
+    files: BTreeMap<PathBuf, Option<Stamp>>,
     directories: BTreeMap<PathBuf, Directory>,
 }
 
@@ -92,7 +77,7 @@ impl Saves {
         self.read_at = SystemTime::now() - CLOCK_LAG;
         self.files.clear();
         for path in files {
-            self.files.insert(path.clone(), State::of(path));
+            self.files.insert(path.clone(), stamp(path));
             if let Some(directory) = path.parent() {
                 self.directories
                     .entry(directory.to_path_buf())
@@ -105,9 +90,9 @@ impl Saves {
     /// now.
     pub(super) fn found(&mut self, path: &Path) {
         self.files.entry(path.to_path_buf()).or_insert_with(|| {
-            State::of(path)
+            stamp(path)
                 .filter(|state| state.modified < self.read_at)
-                .or(Some(State::UNKNOWN))
+                .or(Some(UNKNOWN))
         });
     }
 
@@ -116,7 +101,7 @@ impl Saves {
     pub(super) fn changed<'a>(&mut self, files: impl Iterator<Item = &'a PathBuf>) -> Vec<PathBuf> {
         let mut changed = Vec::new();
         for path in files {
-            let now = State::of(path);
+            let now = stamp(path);
             let differs = match self.files.get(path) {
                 Some(before) => *before != now,
                 // The last compile was the first to need this file.
@@ -148,7 +133,7 @@ impl Saves {
             let now = Directory::of(path);
             let is_new = |entry: &&PathBuf| match before {
                 Some(before) => !before.entries.contains(*entry),
-                None => State::of(entry).is_some_and(|state| state.modified >= self.read_at),
+                None => stamp(entry).is_some_and(|state| state.modified >= self.read_at),
             };
             appeared.extend(now.entries.iter().filter(is_new).cloned());
             self.directories.insert(path.to_path_buf(), now);

@@ -66,9 +66,11 @@ impl TaskExecution {
         (task != 0 && context == current_context() as usize).then_some(task)
     }
 
+    /// Whether nothing but a wake can move this task: its poll has returned
+    /// pending, or it waits in an ordinary function.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn parked(&self) -> bool {
-        self.phase.parked()
+        self.phase.parked() || self.wait.stackful_waiting()
     }
 
     #[cfg(not(target_arch = "wasm32"))]

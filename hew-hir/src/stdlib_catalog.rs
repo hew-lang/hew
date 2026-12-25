@@ -4,7 +4,7 @@
 //! exported runtime symbols; compiler/codegen magic uses distinct linkage
 //! variants so the catalog never pretends a HIR shim name is a C ABI symbol.
 
-use hew_types::{CallTarget, CallableParameter, MathGenericOp, ResolvedTy, RuntimeCallFamily};
+use hew_types::{CallTarget, CallableParameter, ResolvedTy, RuntimeCallFamily};
 
 use crate::ids::ItemId;
 
@@ -12,24 +12,6 @@ use crate::ids::ItemId;
 pub enum BuiltinClass {
     ClassA,
     ClassB,
-}
-
-/// The row a generic math operation selects for its operand type.
-#[must_use]
-pub fn generic_math_intrinsic(
-    op: MathGenericOp,
-    operand_ty: &ResolvedTy,
-) -> Option<&'static BuiltinEntry> {
-    let endpoint = match (operand_ty, op) {
-        (ResolvedTy::I64, MathGenericOp::Abs) => "abs",
-        (ResolvedTy::I64, MathGenericOp::Min) => "min",
-        (ResolvedTy::I64, MathGenericOp::Max) => "max",
-        (ResolvedTy::F64, MathGenericOp::Abs) => "abs_f",
-        (ResolvedTy::F64, MathGenericOp::Min) => "min_f",
-        (ResolvedTy::F64, MathGenericOp::Max) => "max_f",
-        _ => return None,
-    };
-    BuiltinEntry::callable(endpoint)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -590,52 +572,6 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         BuiltinLinkage::RuntimeFfiShim {
             symbol: "hew_assert",
         },
-    ),
-    // Class A: the closed i64/f64 overloads `math.abs`, `math.min` and
-    // `math.max` dispatch to from the checker's `GenericMathIntrinsic`
-    // rewrite. These are HIR callee symbols, not source spellings: the math
-    // functions are only reachable as `math.*` (A409).
-    direct(
-        "abs",
-        BuiltinClass::ClassA,
-        I64,
-        BuiltinTy::I64,
-        BuiltinLinkage::CalleeNameDispatchOnly,
-    ),
-    direct(
-        "min",
-        BuiltinClass::ClassA,
-        I64_I64,
-        BuiltinTy::I64,
-        BuiltinLinkage::CalleeNameDispatchOnly,
-    ),
-    direct(
-        "max",
-        BuiltinClass::ClassA,
-        I64_I64,
-        BuiltinTy::I64,
-        BuiltinLinkage::CalleeNameDispatchOnly,
-    ),
-    direct(
-        "abs_f",
-        BuiltinClass::ClassA,
-        F64,
-        BuiltinTy::F64,
-        BuiltinLinkage::CalleeNameDispatchOnly,
-    ),
-    direct(
-        "min_f",
-        BuiltinClass::ClassA,
-        F64_F64,
-        BuiltinTy::F64,
-        BuiltinLinkage::CalleeNameDispatchOnly,
-    ),
-    direct(
-        "max_f",
-        BuiltinClass::ClassA,
-        F64_F64,
-        BuiltinTy::F64,
-        BuiltinLinkage::CalleeNameDispatchOnly,
     ),
     // Class A: monomorphic print/println overloads.
     print_entry!("println_i32", "println", I32),

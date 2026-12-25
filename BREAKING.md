@@ -455,6 +455,13 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- Float `math.min` and `math.max` give `-0.0` and `+0.0` for the two zeros,
+  in either order. Before, the result depended on the engine, the operand
+  order and the optimisation level: native `-O0` gave `+0.0` from
+  `math.min(+0.0, -0.0)`, WASI `-O0` gave `+0.0` from either `min` and `-0.0`
+  from either `max`, and the sandbox VM gave the first operand of both. NaN
+  results are unchanged. Code that relied on the sign of a zero result gets
+  the IEEE 754-2019 `minimumNumber`/`maximumNumber` answer everywhere.
 - A borrowed parameter whose type has an authored `Clone`, directly or through
   a field, variant, tuple or array element or closure capture, runs that
   `Clone` wherever the body copies it, as in `var rest = t`. The compiler used
@@ -719,6 +726,11 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Native, ABI and wire changes
 
+- **Rust tools matching `hew_types::CallTarget`** handle the new
+  `NumericMath` variant, which carries a `math.abs`, `math.min` or `math.max`
+  call until SIR selects its operation. `hew_types::runtime_call::MathIntrinsic`
+  has no `AbsI64`, `MinI64` or `MaxI64`, and sandbox bytecode has no such math
+  shim: integer `abs`, `min` and `max` compile to comparisons.
 - `hew_compile::FrontendOptions` has no `companion` field, and
   `hew_wasm::sandbox::compile_tests_to_sandbox_bytecode` no longer takes one.
   The frontend finds the file a `_test.hew` file tests from its path.

@@ -1,0 +1,11 @@
+[[case]]
+id = "math-instant-min-max"
+intent = "math.min and math.max order two instants, directly and through a generic body."
+source = "cases/math-instant-min-max.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "true true\ntrue true\n"
+exit = 0

@@ -1,0 +1,15 @@
+import std.math;
+
+fn later<T: Num>(a: T, b: T) -> T {
+    math.max(a, b)
+}
+
+fn main() {
+    let first = instant.now();
+    sleep(2ms);
+    let second = instant.now();
+    let earliest = math.min(second, first);
+    let latest = later(first, second);
+    println(f"{second.duration_since(earliest) >= 2ms} {latest.duration_since(first) >= 2ms}");
+    println(f"{earliest.duration_since(first) == 0ns} {second.duration_since(latest) == 0ns}");
+}

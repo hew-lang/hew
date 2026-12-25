@@ -2336,8 +2336,8 @@ pub enum MethodCallRewrite {
         target: crate::check::dispatch::CallTarget,
         c_symbol: String,
     },
-    /// Rewrite a generic `math.abs/min/max` call to the concrete intrinsic
-    /// selected from the lowered argument type in HIR.
+    /// Lower a `math.abs/min/max` call to `CallTarget::NumericMath`; SIR
+    /// selects the operation from the substituted operand type.
     GenericMathIntrinsic { op: MathGenericOp },
     /// Builtin `Generator<Y, R>::next()` consumption. HIR emits a dedicated
     /// `HirExprKind::GeneratorNext`; MIR lowers it to `Instr::GeneratorNext`,
@@ -2453,7 +2453,7 @@ pub enum UserComparisonDispatch {
     Ordering { method: crate::DefId },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MathGenericOp {
     Abs,
     Min,

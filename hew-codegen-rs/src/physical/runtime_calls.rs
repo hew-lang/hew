@@ -1450,13 +1450,15 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
             M::Fmod => Some("fmod"),
             _ => None,
         };
-        let mut arguments = transfers
+        let arguments = transfers
             .iter()
             .map(|transfer| self.load(argument_source(transfer), "math.argument"))
             .collect::<CodegenResult<Vec<_>>>()?;
-        let first = *arguments.first().ok_or_else(|| {
-            CodegenError::FailClosed("physical math intrinsic lacks its operand".into())
-        })?;
+        if arguments.is_empty() {
+            return Err(CodegenError::FailClosed(
+                "physical math intrinsic lacks its operand".into(),
+            ));
+        }
         let declaration = if let Some(symbol) = libm_symbol {
             let f64_ty = self.ctx.f64_type();
             let param_count = arguments.len();
@@ -1469,12 +1471,12 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                 M::Log => "llvm.log",
                 M::Sin => "llvm.sin",
                 M::Cos => "llvm.cos",
-                M::AbsI64 => "llvm.abs",
-                M::MinI64 => "llvm.smin",
-                M::MaxI64 => "llvm.smax",
                 M::AbsF64 => "llvm.fabs",
-                M::MinF64 => "llvm.minnum",
-                M::MaxF64 => "llvm.maxnum",
+                // IEEE 754-2019 minimumNumber/maximumNumber: a NaN operand
+                // loses and -0 orders below +0, on every target and at
+                // every optimisation level.
+                M::MinF64 => "llvm.minimumnum",
+                M::MaxF64 => "llvm.maximumnum",
                 M::Pow => "llvm.pow",
                 M::Floor => "llvm.floor",
                 M::Ceil => "llvm.ceil",
@@ -1515,38 +1517,9 @@ impl<'a, 'ctx> FunctionEmitter<'a, 'ctx> {
                     CodegenError::FailClosed(format!("LLVM math intrinsic `{name}` is unavailable"))
                 })?
         };
-        if kind == M::AbsI64 {
-            // Keep the minimum input defined while routing it to the checked
-            // overflow edge, rather than creating poison before that branch.
-            arguments.push(self.ctx.bool_type().const_zero().into());
-        }
         let arguments: Vec<BasicMetadataValueEnum<'ctx>> =
             arguments.into_iter().map(Into::into).collect();
         let value = self.runtime_call_value(declaration, &arguments, "math.result")?;
-        if kind == M::AbsI64 {
-            let operand = first.into_int_value();
-            let overflow = self
-                .builder
-                .build_int_compare(
-                    IntPredicate::EQ,
-                    operand,
-                    operand.get_type().const_int(1 << 63, false),
-                    "math.abs.overflow",
-                )
-                .llvm_ctx("check integer absolute value overflow")?;
-            return self.emit_checked_choice(
-                overflow,
-                value.into_int_value(),
-                result,
-                normal,
-                failure.ok_or_else(|| {
-                    CodegenError::FailClosed(
-                        "integer absolute value lacks its overflow edge".into(),
-                    )
-                })?,
-                "math.abs",
-            );
-        }
         if failure.is_some() {
             return Err(CodegenError::FailClosed(
                 "infallible math intrinsic carries a failure edge".into(),

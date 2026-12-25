@@ -1508,8 +1508,8 @@ function checkSliceBounds(start: number, end: number, length: number): void {
 
 /// `std.math`. Native emits the LLVM intrinsic for each of these, so the
 /// mapping is to the matching IEEE operation rather than to whatever JS spells
-/// similarly: `Round` is half away from zero, `MinF64`/`MaxF64` follow
-/// `minnum`/`maxnum` where a NaN operand loses, and `Fma` is fused.
+/// similarly: `Round` is half away from zero, `MinF64`/`MaxF64` are IEEE
+/// 754-2019 `minimumNumber`/`maximumNumber`, and `Fma` is fused.
 const MATH_SHIMS = {
   Sqrt: float1(Math.sqrt),
   Exp: float1(Math.exp),
@@ -1540,21 +1540,13 @@ const MATH_SHIMS = {
   // JavaScript `%` on numbers is C `fmod`: the result takes the dividend's sign.
   Fmod: float2((x, y) => x % y),
   Copysign: float2(copysign),
-  MinF64: float2(minnum),
-  MaxF64: float2(maxnum),
+  MinF64: float2(minimumNumber),
+  MaxF64: float2(maximumNumber),
   Fma: (_host, args) => num(fma(real(args, 0), real(args, 1), real(args, 2))),
   // `powi` takes an i32 exponent, so the second operand is an integer.
   Powi: (_host, args) => num(Math.pow(real(args, 0), Number(integer(args, 1)))),
   // f64::from_bits: reinterpret the bit pattern, not a numeric conversion.
   FromBits: (_host, args) => num(fromBits(integer(args, 0))),
-  AbsI64: (_host, args) => {
-    const value = integer(args, 0);
-    if (value === -(1n << 63n))
-      throw new ShimFault("integer_overflow", "integer overflow");
-    return int(value < 0n ? -value : value);
-  },
-  MinI64: (_host, args) => int(bigMin(integer(args, 0), integer(args, 1))),
-  MaxI64: (_host, args) => int(bigMax(integer(args, 0), integer(args, 1))),
 } satisfies Record<string, RuntimeShim>;
 
 function float1(apply: (x: number) => number): RuntimeShim {
@@ -1584,17 +1576,20 @@ function copysign(magnitude: number, sign: number): number {
   return negative ? -Math.abs(magnitude) : Math.abs(magnitude);
 }
 
-/// `llvm.minnum`: a NaN operand loses, and operands that compare equal - the
-/// two zeros - resolve to the first, which is what native returns.
-function minnum(left: number, right: number): number {
+/// IEEE 754-2019 `minimumNumber`, as native's `llvm.minimumnum`: a NaN
+/// operand loses, both NaN gives NaN, and -0 orders below +0 in either order.
+function minimumNumber(left: number, right: number): number {
   if (Number.isNaN(left)) return right;
   if (Number.isNaN(right)) return left;
+  if (left === 0 && right === 0) return Object.is(left, -0) ? left : right;
   return right < left ? right : left;
 }
 
-function maxnum(left: number, right: number): number {
+/// IEEE 754-2019 `maximumNumber`: as `minimumNumber`, with +0 above -0.
+function maximumNumber(left: number, right: number): number {
   if (Number.isNaN(left)) return right;
   if (Number.isNaN(right)) return left;
+  if (left === 0 && right === 0) return Object.is(left, -0) ? right : left;
   return right > left ? right : left;
 }
 

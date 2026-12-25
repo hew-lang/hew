@@ -1495,9 +1495,6 @@ const schema19 = {
             "Log",
             "Sin",
             "Cos",
-            "AbsI64",
-            "MinI64",
-            "MaxI64",
             "AbsF64",
             "MinF64",
             "MaxF64",
@@ -60515,9 +60512,6 @@ const schema94 = {
         "Log",
         "Sin",
         "Cos",
-        "AbsI64",
-        "MinI64",
-        "MaxI64",
         "AbsF64",
         "MinF64",
         "MaxF64",
@@ -60628,9 +60622,6 @@ function validate291(
       data === "Log" ||
       data === "Sin" ||
       data === "Cos" ||
-      data === "AbsI64" ||
-      data === "MinI64" ||
-      data === "MaxI64" ||
       data === "AbsF64" ||
       data === "MinF64" ||
       data === "MaxF64" ||

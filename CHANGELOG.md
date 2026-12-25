@@ -136,6 +136,16 @@
 
 ### Fixed
 
+- `math.min`, `math.max` and `math.abs` work inside a generic body such as
+  `fn bigger<T: Num>(a: T, b: T) -> T { math.max(a, b) }`, where they failed
+  inside the compiler, and at every `Num` type: all integer widths, signed
+  and unsigned, and `f32`. Before, only `i64` and `f64` compiled. `abs` of a
+  narrow signed minimum, such as `-128 as i8`, traps as an integer overflow.
+- Float `math.min` and `math.max` follow IEEE 754-2019 `minimumNumber` and
+  `maximumNumber` on every engine and at every optimisation level: a NaN loses
+  to the other operand, two NaNs give NaN, `min` of the two zeros is `-0.0`
+  and `max` is `+0.0`, whichever order they come in.
+- `"-0.0".to_float()` returns `-0.0`. It returned `+0.0`.
 - A parameter or receiver whose type has its own `Clone` is copied where the
   body copies it, and only then. Through `dyn`, a direct call or a generic
   bound, the compiler could copy it before the call instead, so a default

@@ -2422,6 +2422,9 @@ impl Builder<'_, '_> {
                 value_required,
                 &[],
             ),
+            CallTarget::NumericMath(op) => self
+                .lower_numeric_math(expr, *op, (args, evaluation_order))
+                .map(Some),
             CallTarget::User(_) | CallTarget::ImplMethod(_) | CallTarget::IndirectFunctionValue => {
                 self.lower_direct_call(expr, value_required)
             }

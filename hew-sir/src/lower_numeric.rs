@@ -2,7 +2,7 @@
 //! Integer limits come from the checker for the requested compilation target.
 
 use hew_parser::ast::BinaryOp;
-use hew_types::TryConversionKind;
+use hew_types::{runtime_call::MathIntrinsic, MathGenericOp, TryConversionKind};
 
 use crate::SirLoweringError;
 
@@ -280,5 +280,123 @@ impl Builder<'_, '_> {
         let failure = self.numeric_exit(absent);
         self.merge_match_exits(vec![success, failure], &result_ty)?
             .ok_or_else(|| SirLoweringError::from("checked conversion has no result"))
+    }
+}
+
+impl Builder<'_, '_> {
+    /// `math.abs`, `math.min` and `math.max` at the operand type this instance
+    /// substitutes. Integers compare in their own signedness and width, and a
+    /// signed `abs` negates through the checked subtraction that traps on the
+    /// minimum. Floats use the `f64` runtime rows, which follow IEEE 754-2019
+    /// `minimumNumber`/`maximumNumber`; an `f32` widens and narrows around
+    /// them, which is exact for all three operations.
+    pub(super) fn lower_numeric_math(
+        &mut self,
+        expr: &HirExpr,
+        op: MathGenericOp,
+        (args, evaluation_order): (&[HirExpr], &[usize]),
+    ) -> Result<ValueId, SirLoweringError> {
+        let ty = self.ty(&expr.ty);
+        let arity = if op == MathGenericOp::Abs { 1 } else { 2 };
+        if args.len() != arity {
+            return Err(format!("math {op:?} takes {arity} operands").into());
+        }
+        let mut operands = vec![None; arity];
+        for index in crate::lower::evaluation_sequence(evaluation_order, arity) {
+            if self.ty(&args[index].ty) != ty {
+                return Err(format!("math {op:?} operand does not have the result type").into());
+            }
+            operands[index] = Some(self.lower_read_operand(&args[index], "math operand")?.value);
+        }
+        let operands: Vec<ValueId> = operands.into_iter().flatten().collect();
+        if ty.is_float() {
+            return self.float_math(expr, op, &ty, &operands);
+        }
+        if !ty.is_integer() {
+            return Err(format!("math {op:?} has no operation for `{ty}`").into());
+        }
+        let (candidate, condition) = match (op, operands.as_slice()) {
+            (MathGenericOp::Abs, [value]) => {
+                if ty.is_unsigned_integer() {
+                    return Ok(*value);
+                }
+                let zero = self.numeric_integer(&ty, 0)?;
+                let negative = self.numeric_compare(BinaryOp::Less, *value, zero)?;
+                let otherwise = self.branch_candidate_test(negative)?;
+                let negated = self.lower_checked_binary(
+                    expr,
+                    BinaryOp::Subtract,
+                    Operand { value: zero },
+                    Operand { value: *value },
+                )?;
+                let exits = vec![self.numeric_exit(negated), {
+                    self.restore_control_state(&otherwise);
+                    self.numeric_exit(*value)
+                }];
+                return self
+                    .merge_match_exits(exits, &ty)?
+                    .ok_or_else(|| SirLoweringError::from("math abs has no result"));
+            }
+            (MathGenericOp::Min, [left, right]) => (
+                (*right, *left),
+                self.numeric_compare(BinaryOp::Less, *right, *left)?,
+            ),
+            (MathGenericOp::Max, [left, right]) => (
+                (*right, *left),
+                self.numeric_compare(BinaryOp::Greater, *right, *left)?,
+            ),
+            _ => unreachable!("operand count was checked above"),
+        };
+        let otherwise = self.branch_candidate_test(condition)?;
+        let exits = vec![self.numeric_exit(candidate.0), {
+            self.restore_control_state(&otherwise);
+            self.numeric_exit(candidate.1)
+        }];
+        self.merge_match_exits(exits, &ty)?
+            .ok_or_else(|| SirLoweringError::from("math min or max has no result"))
+    }
+
+    fn float_math(
+        &mut self,
+        expr: &HirExpr,
+        op: MathGenericOp,
+        ty: &ResolvedTy,
+        operands: &[ValueId],
+    ) -> Result<ValueId, SirLoweringError> {
+        let widened = operands
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let value = if *ty == ResolvedTy::F64 {
+                    *value
+                } else {
+                    self.numeric_cast(*value, &ResolvedTy::F64)?
+                };
+                Ok((index, value))
+            })
+            .collect::<Result<Vec<_>, SirLoweringError>>()?;
+        let family = hew_types::RuntimeCallFamily::MathIntrinsic(match op {
+            MathGenericOp::Abs => MathIntrinsic::AbsF64,
+            MathGenericOp::Min => MathIntrinsic::MinF64,
+            MathGenericOp::Max => MathIntrinsic::MaxF64,
+        });
+        // The runtime row is typed `f64`; its call takes the widened operands
+        // and returns `f64` whatever the source operand type.
+        let call = HirExpr {
+            node: expr.node,
+            site: expr.site,
+            ty: ResolvedTy::F64,
+            intent: expr.intent,
+            kind: HirExprKind::Literal(hew_hir::HirLiteral::Unit),
+            span: expr.span.clone(),
+        };
+        let result = self
+            .lower_runtime_operation_with(&call, family, (&[], &[]), true, &widened)?
+            .ok_or_else(|| SirLoweringError::from("float math has no result"))?;
+        if *ty == ResolvedTy::F64 {
+            Ok(result)
+        } else {
+            self.numeric_cast(result, ty)
+        }
     }
 }

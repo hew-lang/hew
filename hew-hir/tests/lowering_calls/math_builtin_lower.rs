@@ -1,7 +1,7 @@
 use hew_hir::{lower_program, verify_hir, HirExprKind, HirItem, ResolutionCtx};
 use hew_types::{
     module_registry::ModuleRegistry, runtime_call::MathIntrinsic, CallTarget, Checker,
-    RuntimeCallFamily,
+    MathGenericOp, RuntimeCallFamily,
 };
 use std::collections::BTreeSet;
 
@@ -104,36 +104,6 @@ fn math_builtin_identifiers_resolve_to_typed_intrinsics() {
             "fn sample() -> f64 { math.cos(1.0) }",
         ),
         (
-            "abs",
-            MathIntrinsic::AbsI64,
-            "fn sample() -> i64 { math.abs(-9) }",
-        ),
-        (
-            "min",
-            MathIntrinsic::MinI64,
-            "fn sample() -> i64 { math.min(7, 3) }",
-        ),
-        (
-            "max",
-            MathIntrinsic::MaxI64,
-            "fn sample() -> i64 { math.max(7, 3) }",
-        ),
-        (
-            "abs_f",
-            MathIntrinsic::AbsF64,
-            "fn sample() -> f64 { math.abs(-9.0) }",
-        ),
-        (
-            "min_f",
-            MathIntrinsic::MinF64,
-            "fn sample() -> f64 { math.min(7.0, 3.0) }",
-        ),
-        (
-            "max_f",
-            MathIntrinsic::MaxF64,
-            "fn sample() -> f64 { math.max(7.0, 3.0) }",
-        ),
-        (
             "pow",
             MathIntrinsic::Pow,
             "fn sample() -> f64 { math.pow(2.0, 10.0) }",
@@ -194,26 +164,8 @@ fn math_intrinsic_source_catalog_and_runtime_inventory_are_total() {
 
     for key in source_keys {
         match key.as_str() {
-            "math.abs" | "math.min" | "math.max" => {
-                let op = match key.as_str() {
-                    "math.abs" => hew_types::MathGenericOp::Abs,
-                    "math.min" => hew_types::MathGenericOp::Min,
-                    "math.max" => hew_types::MathGenericOp::Max,
-                    _ => unreachable!(),
-                };
-                for operand in [hew_types::ResolvedTy::I64, hew_types::ResolvedTy::F64] {
-                    let entry = hew_hir::stdlib_catalog::generic_math_intrinsic(op, &operand)
-                        .expect("generic math catalog supports i64 and f64");
-                    assert!(
-                        matches!(
-                            entry.call_target(),
-                            CallTarget::Runtime(RuntimeCallFamily::MathIntrinsic(_))
-                        ),
-                        "{key} overload `{}` must select a typed math runtime family",
-                        entry.name
-                    );
-                }
-            }
+            // SIR selects these per instance from the operand type.
+            "math.abs" | "math.min" | "math.max" => {}
             _ => {
                 let symbol = key.strip_prefix("math.").expect("math key");
                 assert!(
@@ -235,4 +187,33 @@ fn math_intrinsic_module_alias_retains_canonical_typed_target() {
         "sqrt",
         MathIntrinsic::Sqrt,
     );
+}
+
+#[test]
+fn generic_math_lowers_to_an_operation_chosen_after_substitution() {
+    let output = lower(
+        "fn bigger<T: Num>(a: T, b: T) -> T { math.max(a, b) }\n\
+         fn smaller(a: i32, b: i32) -> i32 { math.min(a, b) }\n\
+         fn size(x: f32) -> f32 { math.abs(x) }",
+    );
+    for (name, op) in [
+        ("bigger", MathGenericOp::Max),
+        ("smaller", MathGenericOp::Min),
+        ("size", MathGenericOp::Abs),
+    ] {
+        let function = output
+            .module
+            .items
+            .iter()
+            .find_map(|item| match item {
+                HirItem::Function(function) if function.name == name => Some(function),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name} must be present"));
+        let tail = function.body.tail.as_deref().expect("function has a tail");
+        let HirExprKind::Call { target, .. } = &tail.kind else {
+            panic!("{name} tail must be a call, got {tail:#?}");
+        };
+        assert_eq!(*target, CallTarget::NumericMath(op), "{name}");
+    }
 }

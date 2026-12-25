@@ -1460,6 +1460,10 @@ fn a_result_that_ends_a_discarded_branch_is_dropped() {
     let dropped = |body: &str| {
         let source = format!(
             "fn save(n: i64) -> i64 fails string {{ n }}\n\
+             actor Store {{\n\
+             receive fn save(n: i64) -> i64 fails string {{ n }}\n\
+             receive fn show(n: i64) {{ println(n); }}\n\
+             }}\n\
              fn main() {{ let o: Option<i64> = .Some(1); {body} println(o.is_some()); }}"
         );
         let errors = check_source(&source).errors;
@@ -1489,6 +1493,14 @@ fn a_result_that_ends_a_discarded_branch_is_dropped() {
         ("if true { for n in 0..2 { save(n) } }", 1),
         ("while o.is_none() { save(1) }", 1),
         ("loop { if true { break; } save(1) }", 1),
+        ("scope { fork save(1); }", 1),
+        ("scope { fork { save(1) }; }", 1),
+        ("scope { for n in 0..2 { fork save(n); } }", 1),
+        ("scope { let _ = fork save(1); }", 0),
+        ("scope { let t = fork save(1); let _ = await t; }", 0),
+        ("scope { fork println(1); }", 0),
+        ("let s = spawn Store; scope { fork s.save(1); }", 1),
+        ("let s = spawn Store; scope { fork s.show(1); }", 0),
         ("if true { let _ = save(1); }", 0),
         ("if true { save(1) handle _ { 0 } }", 0),
         (

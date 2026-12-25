@@ -327,22 +327,45 @@ impl Checker {
     /// discard. An explicit binding records that choice.
     fn refuse_dropped_result(&mut self, ty: &Ty, span: &Span) {
         let resolved = self.subst.resolve(ty);
-        let Some((_, error)) = resolved.as_result() else {
+        let task = match &resolved {
+            Ty::Task(result) => Some(&**result),
+            _ => None,
+        };
+        let Some((_, error)) = task.unwrap_or(&resolved).as_result() else {
             return;
+        };
+        // The runtime reports an actor that crashes, so a forked call may run
+        // on its own when its handler declares no failure.
+        let declares_no_failure = matches!(
+            error,
+            Ty::Named { head, args }
+                if *head == crate::KnownDecl::ActorError.head()
+                    && matches!(args.first(), Some(Ty::Named { head, .. })
+                        if *head == crate::KnownDecl::Never.head())
+        );
+        if task.is_some() && declares_no_failure {
+            return;
+        }
+        let code = TypeErrorKind::ResultDropped.as_kind_str();
+        let error = error.user_facing();
+        let (message, help) = if task.is_some() {
+            (
+                format!("{code}: nothing reads this task's `Result` with error type `{error}`"),
+                "keep the task and `await` it, or discard its failure deliberately with \
+                 `let _ = <task>;`",
+            )
+        } else {
+            (
+                format!("{code}: discarded `Result` with error type `{error}`"),
+                "handle it with `?`, `match` or `handle`, or discard it deliberately with \
+                 `let _ = <expr>;`",
+            )
         };
         self.report_error_with_suggestions(
             TypeErrorKind::ResultDropped,
             span,
-            format!(
-                "{}: discarded `Result` with error type `{}`",
-                TypeErrorKind::ResultDropped.as_kind_str(),
-                error.user_facing()
-            ),
-            vec![
-                "handle it with `?`, `match` or `handle`, or discard it deliberately with \
-                 `let _ = <expr>;`"
-                    .to_string(),
-            ],
+            message,
+            vec![help.to_string()],
         );
     }
 

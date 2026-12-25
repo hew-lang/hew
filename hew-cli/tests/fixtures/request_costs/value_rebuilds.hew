@@ -9,6 +9,11 @@ type Log {
     last: i64;
 }
 
+type Pair {
+    left: Log;
+    right: Log;
+}
+
 enum Stage {
     Empty;
     Open(Vec<i64>);
@@ -19,6 +24,10 @@ fn added(log: Log, line: i64) -> Log {
     var lines = log.lines;
     lines.push(line);
     Log { lines: lines, last: line }
+}
+
+fn added_left(pair: Pair, line: i64) -> Pair {
+    Pair { left: added(pair.left, line), right: pair.right }
 }
 
 fn advanced(stage: Stage, line: i64) -> Stage {
@@ -55,6 +64,23 @@ fn parameter() -> i64 {
     log.lines.len()
 }
 
+fn chained() -> i64 {
+    var log = Log { lines: [], last: 0 };
+    for i in 0 .. STEPS / 2 {
+        log = added(added(log, i), i);
+    }
+    log.lines.len()
+}
+
+fn nested() -> i64 {
+    let empty = Log { lines: [], last: 0 };
+    var pair = Pair { left: empty, right: empty };
+    for i in 0..STEPS {
+        pair = added_left(pair, i);
+    }
+    pair.left.lines.len()
+}
+
 fn enum_parameter() -> i64 {
     var stage: Stage = .Empty;
     for i in 0..STEPS {
@@ -86,6 +112,8 @@ actor Driver {
     receive fn run() {
         sample("field", field);
         sample("parameter", parameter);
+        sample("chained", chained);
+        sample("nested", nested);
         sample("enum_parameter", enum_parameter);
         sample("matched_local", matched_local);
     }

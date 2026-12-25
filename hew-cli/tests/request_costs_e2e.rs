@@ -451,8 +451,8 @@ fn row_loops_stay_within_their_budgets() {
 fn rebuilding_a_value_changes_its_parts_in_place() {
     // Sixteen steps per round. A step that copied the collection it changes
     // would show here as a detach, and would make the loop quadratic.
-    let budget = || RoundBudget {
-        allocations: 4,
+    let budget = |allocations| RoundBudget {
+        allocations,
         string_bytes: 0,
         string_retains: 0,
         slots: 0,
@@ -462,10 +462,12 @@ fn rebuilding_a_value_changes_its_parts_in_place() {
     assert_rounds(
         "value_rebuilds",
         &[
-            ("field", 16, budget()),
-            ("parameter", 16, budget()),
-            ("enum_parameter", 16, budget()),
-            ("matched_local", 16, budget()),
+            ("field", 16, budget(4)),
+            ("parameter", 16, budget(4)),
+            ("chained", 16, budget(4)),
+            ("nested", 16, budget(5)),
+            ("enum_parameter", 16, budget(4)),
+            ("matched_local", 16, budget(4)),
         ],
     );
 }

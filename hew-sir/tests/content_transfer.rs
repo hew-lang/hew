@@ -119,6 +119,7 @@ fn a_parameter_whose_part_is_rewritten_is_owned() {
         "var lines = log.lines; lines.push(1); Log { lines: lines, last: 1 }",
         "let Log { lines, last } = log; var more = lines; more.push(last); Log { lines: more, last: 1 }",
         "Log { lines: grown(log.lines), last: 1 }",
+        "Log { lines: grown(log.lines), last: log.last }",
     ] {
         let source = format!(
             "fn grown(lines: Vec<i64>) -> Vec<i64> {{ var more = lines; more.push(1); more }}
@@ -128,6 +129,22 @@ fn a_parameter_whose_part_is_rewritten_is_owned() {
         assert_eq!(passing(&source), SemParamPassing::Consume, "{body}");
         assert_eq!(copies(&source), 0, "{body}");
     }
+}
+
+#[test]
+fn passing_on_one_part_owns_the_parameter_when_other_parts_are_read_later() {
+    let source = "fn added(log: Log) -> Log {
+            var lines = log.lines;
+            lines.push(1);
+            Log { lines: lines, last: log.last + 1 }
+        }
+        fn work(pair: Pair) -> Pair { Pair { left: added(pair.left), right: pair.right } }
+        fn main() {
+            let log = Log { lines: [], last: 0 };
+            println(work(Pair { left: log, right: log }).left.last);
+        }";
+    assert_eq!(passing(source), SemParamPassing::Consume);
+    assert_eq!(copies(source), 0);
 }
 
 #[test]
@@ -152,6 +169,11 @@ fn a_parameter_that_every_caller_keeps_stays_borrowed() {
     for (main, expected) in [
         ("work(log)", SemParamPassing::Consume),
         ("twice(log)", SemParamPassing::Consume),
+        (
+            "{ var n = 0; for i in 0..3 { n += work(made(i)); } n }",
+            SemParamPassing::Consume,
+        ),
+        ("{ let f = || work(log); f() }", SemParamPassing::Borrow),
         ("work(log) + log.lines.len()", SemParamPassing::Borrow),
         ("work(log) + log.last", SemParamPassing::Borrow),
         ("twice(log) + log.lines.len()", SemParamPassing::Borrow),
@@ -166,6 +188,7 @@ fn a_parameter_that_every_caller_keeps_stays_borrowed() {
     ] {
         let source = format!(
             "{work} {twice}
+            fn made(n: i64) -> Log {{ Log {{ lines: [n], last: n }} }}
             fn run() -> i64 {{ let log = Log {{ lines: [], last: 0 }}; {main} }}
             fn main() {{ println(run()); }}"
         );

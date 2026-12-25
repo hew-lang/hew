@@ -8,6 +8,7 @@ use super::{
     ResolvedTy, SemCallable, SemOpKind, SemParamPassing, SemTerminator, SirLoweringError,
     TypeCheckOutput, TypeInstanceKey,
 };
+use crate::last_uses::{LastUses, Owner};
 use crate::{BoundaryDecision, BoundaryOperand, InvocationCallee, SemFunction, ValueId};
 use std::collections::{HashMap, HashSet};
 
@@ -222,154 +223,6 @@ impl ContentFlow {
     }
 }
 
-/// What a call argument reads, to tell whether its caller needs it again.
-#[derive(Clone, Copy)]
-enum Root {
-    Place(crate::PlaceId),
-    Value(ValueId),
-    /// Some part of a value.
-    Part(ValueId),
-}
-
-/// Finds the arguments that a body is finished with once a call returns.
-///
-/// This only weighs costs. An argument taken for finished that is needed after
-/// all is copied at the call.
-struct LastUses<'a> {
-    function: &'a SemFunction,
-    blocks: HashMap<crate::BlockId, &'a crate::SemBlock>,
-    sources: HashMap<ValueId, Root>,
-}
-
-impl<'a> LastUses<'a> {
-    fn new(function: &'a SemFunction) -> Self {
-        let mut sources = HashMap::new();
-        for op in function.blocks.iter().flat_map(crate::SemBlock::operations) {
-            let root = match &op.kind {
-                SemOpKind::LoadBorrow { place } => Root::Place(*place),
-                SemOpKind::BeginBorrow { owner } => Root::Value(owner.value),
-                SemOpKind::AggregateProjectBorrow {
-                    aggregate: source, ..
-                }
-                | SemOpKind::VariantProjectBorrow { source, .. } => Root::Part(source.value),
-                _ => continue,
-            };
-            sources.extend(op.results.iter().map(|result| (result.id, root)));
-        }
-        Self {
-            function,
-            blocks: function.blocks.iter().map(|b| (b.id, b)).collect(),
-            sources,
-        }
-    }
-
-    fn root(&self, value: ValueId) -> Root {
-        let mut root = Root::Value(value);
-        while let Root::Value(value) | Root::Part(value) = root {
-            root = match (self.sources.get(&value), root) {
-                (Some(&Root::Value(source)), Root::Part(_)) => Root::Part(source),
-                (Some(&source), _) => source,
-                (None, _) => break,
-            };
-        }
-        root
-    }
-
-    /// Whether `outer` is `inner` or contains it.
-    fn contains(&self, outer: crate::PlaceId, inner: crate::PlaceId) -> bool {
-        let mut place = inner;
-        while place != outer {
-            match self.function.places[place.0 as usize].origin {
-                crate::PlaceOrigin::Aggregate {
-                    base: crate::PlaceBase::Place(parent),
-                    ..
-                } => place = parent,
-                _ => return false,
-            }
-        }
-        true
-    }
-
-    fn reads(&self, op: &crate::SemOp, root: Root) -> bool {
-        let mut read = false;
-        match root {
-            Root::Place(place) => op.kind.visit_places(|other| {
-                read |= self.contains(place, other) || self.contains(other, place);
-            }),
-            Root::Value(value) | Root::Part(value) => {
-                // A number read from another part does not need this one.
-                let other = matches!(root, Root::Part(_))
-                    && !op.results.is_empty()
-                    && op.results.iter().all(|result| result.own == OwnKind::None);
-                if !other
-                    && !matches!(
-                        op.kind,
-                        SemOpKind::DestroyValue { .. } | SemOpKind::EndBorrow { .. }
-                    )
-                {
-                    op.visit_operands(|_, operand| read |= operand.value == value);
-                }
-            }
-        }
-        read
-    }
-
-    /// Whether nothing reads `root` after operation `index` of `block`.
-    fn finished(&self, root: Root, block: &'a crate::SemBlock, index: usize) -> bool {
-        let deferred = self
-            .function
-            .blocks
-            .iter()
-            .flat_map(crate::SemBlock::operations)
-            .any(|op| matches!(op.kind, SemOpKind::RegisterDefer { .. }) && self.reads(op, root));
-        if deferred {
-            return false;
-        }
-        let mut seen = HashSet::new();
-        let mut pending = vec![(block, index)];
-        while let Some((block, start)) = pending.pop() {
-            let mut replaced = false;
-            for op in block.operations().skip(start) {
-                replaced = match (&op.kind, root) {
-                    (
-                        SemOpKind::AllocPlace { place }
-                        | SemOpKind::StoreInit { place, .. }
-                        | SemOpKind::StoreAssign { place, .. }
-                        | SemOpKind::EndLifetime { place },
-                        Root::Place(root),
-                    ) => self.contains(*place, root),
-                    _ => false,
-                };
-                if replaced {
-                    break;
-                }
-                if self.reads(op, root) {
-                    return false;
-                }
-            }
-            if replaced {
-                continue;
-            }
-            let after_call = start > block.ops.len();
-            if let (Root::Value(value) | Root::Part(value), false) = (root, after_call) {
-                let mut read = false;
-                block
-                    .terminator
-                    .visit_operands(|_, operand| read |= operand.value == value);
-                if read {
-                    return false;
-                }
-            }
-            block.terminator.visit_successors(|edge| {
-                if seen.insert(edge.target) {
-                    pending.push((self.blocks[&edge.target], 0));
-                }
-            });
-        }
-        true
-    }
-}
-
 impl Uses {
     /// Find the arguments that callers are finished with after a call. A
     /// caller's own borrowed parameter is only as finished as its argument.
@@ -411,17 +264,19 @@ impl Uses {
                         continue;
                     }
                     let uses = uses.get_or_insert_with(|| LastUses::new(function));
-                    let root = uses.root(arg.operand.value);
-                    if !uses.finished(root, block, after) {
+                    let value = arg.operand.value;
+                    let contents = uses.contents(value);
+                    let source = match contents.owner {
+                        Owner::Value(value) => params.get(&value),
+                        Owner::Place(_) => None,
+                    };
+                    if source.is_none() && !uses.owns(contents.owner)
+                        || !uses.finished(&contents, block, after)
+                    {
                         continue;
                     }
-                    let value = arg.operand.value;
                     self.finished
                         .insert((function.callable, value, (target, index)));
-                    let source = match root {
-                        Root::Value(value) | Root::Part(value) => params.get(&value),
-                        Root::Place(_) => None,
-                    };
                     if let Some(&source) = source {
                         let targets = self.given_forwards.entry(source).or_default();
                         targets.push((target, index));

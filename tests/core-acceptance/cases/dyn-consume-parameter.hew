@@ -1,0 +1,63 @@
+// A `dyn` call hands ownership to a `consume` parameter, so a resource closes
+// inside the method that takes it.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+trait Sink {
+    fn put(self, consume lock: Lock, label: string) -> i64;
+    fn join(self, consume left: string, right: string) -> string;
+    fn into_total(consume self, consume lock: Lock) -> i64;
+}
+
+type Counter {
+    base: i64;
+}
+
+impl Sink for Counter {
+    fn put(self, consume lock: Lock, label: string) -> i64 {
+        println(f"put {label}");
+        self.base + lock.n
+    }
+    fn join(self, consume left: string, right: string) -> string {
+        left + right
+    }
+    fn into_total(consume self, consume lock: Lock) -> i64 {
+        self.base * lock.n
+    }
+}
+
+type Holder {
+    held: Lock;
+}
+
+impl Sink for Holder {
+    fn put(self, consume lock: Lock, label: string) -> i64 {
+        println(f"hold {label}");
+        self.held.n + lock.n
+    }
+    fn join(self, consume left: string, right: string) -> string {
+        right + left
+    }
+    fn into_total(consume self, consume lock: Lock) -> i64 {
+        println("total");
+        self.held.n * lock.n
+    }
+}
+
+fn main() {
+    let sinks: Vec<dyn Sink> = [Counter { base: 10 }, Holder { held: Lock { n: 20 } }];
+    for sink in sinks.into_iter() {
+        println(sink.put(Lock { n: 1 }, "a"));
+        println(sink.join("x", "y"));
+        println(sink.into_total(Lock { n: 2 }));
+    }
+}

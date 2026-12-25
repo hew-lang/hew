@@ -1,0 +1,32 @@
+// A call names a type parameter that nothing else settles: two impls supply
+// the bound's argument, and no argument mentions `T`.
+
+trait Keyed<K> {
+    fn key(self) -> K;
+}
+
+impl Keyed<string> for i64 {
+    fn key(self) -> string {
+        "text"
+    }
+}
+
+impl Keyed<bool> for i64 {
+    fn key(self) -> bool {
+        true
+    }
+}
+
+fn unused<K, X: Keyed<K>>(x: X) -> i64 {
+    let _key = x.key();
+    3
+}
+
+fn untied<T>(x: i64) -> i64 {
+    x
+}
+
+fn main() {
+    println(unused(5));
+    println(untied(6));
+}

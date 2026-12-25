@@ -3016,7 +3016,8 @@ by negating the reverse strict comparison.
   methods.
 - `Ord` and `PartialOrd` are derived lexicographically by field order when every
   field is itself ordered. Primitive numeric types (`i8`–`i64`, `u8`–`u64`,
-  `f32`, `f64`, `isize`, `usize`, `char`) are ordered.
+  `f32`, `f64`, `isize`, `usize`, `char`) are ordered. A recursive (indirect)
+  enum derives neither; an `impl` orders it, and every value that holds it.
 - Writing `impl Eq for T { … }` (likewise `Ord`, `PartialOrd`, `Hash`) is legal
   and **overrides** the derived implementation for `T`. A type with a real
   invariant — a case-insensitive key, a tolerance-based float comparison — states
@@ -4382,9 +4383,14 @@ fn render_all(shapes: Vec<dyn (Shape + Clone)>) {
 
 Trait satisfaction is structural, with one exception: the arithmetic traits
 (§3.6) are satisfied only by an explicit `impl`. Otherwise a type satisfies a
-trait when it declares every method the trait declares, with the trait's signature, whether those
+trait when it declares every method the trait declares, with the trait's
+signature and receiver (`self`, `var self` or `consume self`), whether those
 declarations come from an `impl Trait for T` block or from an inherent
-`impl T` block. A `dyn Trait` slot names the declaration that satisfies it,
+`impl T` block. A default is inherited only through `impl Trait for T`, so a
+type that declares only the required methods does not satisfy the trait. An
+actor's `receive fn` is a message handler, and the runtime supplies a built-in
+method such as `Vec.len`, so neither satisfies a trait method. A
+`dyn Trait` slot names the declaration that satisfies it,
 so an inherent method fills the slot exactly as an `impl Trait for T` method
 does. A trait with no required method of its own - a marker trait, or one
 whose methods all carry defaults - is not satisfied structurally and still

@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-consume-resource-parameter"
+intent = "A dyn call moves a resource into a consuming parameter, which closes it once"
+source = "cases/dyn-consume-resource-parameter.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "close 3\n3\n"
+exit = 0

@@ -140,6 +140,8 @@ jobs:
             else
               nextest_report=target/nextest/ci/ratchet.xml
             fi
+            # The guest script moves the two-process report aside.
+            export nextest_report
             stage_reports() {
               mkdir -p "$GITHUB_WORKSPACE/ci-reports"
               for report in \

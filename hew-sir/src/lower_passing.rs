@@ -525,10 +525,6 @@ impl<'a> InstanceService<'a> {
                 if passing == SemParamPassing::Borrow {
                     params.insert(arg.value, slot);
                     borrowed.insert(slot);
-                    if self.actor_sources.contains_key(&function.callable) {
-                        // The mailbox gives a handler its arguments.
-                        graph.given.push(slot);
-                    }
                 }
                 if passing == SemParamPassing::Consume
                     || passing == SemParamPassing::Borrow && silent.contains(&arg.ty)

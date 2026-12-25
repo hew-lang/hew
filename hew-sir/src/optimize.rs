@@ -436,13 +436,23 @@ pub(crate) fn transfer_module_dead_field_reads(module: &mut SemModule) {
 ///
 /// An arm without an owned payload can rebuild the value from its tag, so the
 /// arms that do carry one receive the original contents instead of a copy.
-/// A body the verifier refuses keeps its copies.
+/// A match the verifier refuses keeps its copy.
 pub(crate) fn transfer_module_matched_locals(module: &mut SemModule) {
     let (checks, functions) = crate::verify::BodyChecks::split(module);
     let mut silent = checks.silent_types();
     for function in functions {
-        if let Some(proposed) = transfer_matched_locals(&checks, &mut silent, function) {
-            if checks.accept(&proposed) {
+        let Some((proposed, transferred)) =
+            transfer_matched_locals(&checks, &mut silent, function, None)
+        else {
+            continue;
+        };
+        if checks.accept(&proposed) {
+            *function = proposed;
+            continue;
+        }
+        for operation in transferred {
+            let one = transfer_matched_locals(&checks, &mut silent, function, Some(operation));
+            if let Some((proposed, _)) = one.filter(|(proposed, _)| checks.accept(proposed)) {
                 *function = proposed;
             }
         }
@@ -451,7 +461,8 @@ pub(crate) fn transfer_module_matched_locals(module: &mut SemModule) {
 
 /// One match whose scrutinee is a copy of a local.
 struct MatchedLocal {
-    /// The block that copies the local and the edge taken once it has.
+    /// The copy of the local, its block and the edge taken once it is made.
+    operation: crate::OpId,
     source: BlockId,
     normal: crate::Edge,
     place: crate::PlaceId,
@@ -464,7 +475,8 @@ fn transfer_matched_locals(
     checks: &crate::verify::BodyChecks<'_>,
     silent: &mut crate::element_loans::SilentTypes<'_>,
     function: &SemFunction,
-) -> Option<SemFunction> {
+    only: Option<crate::OpId>,
+) -> Option<(SemFunction, Vec<crate::OpId>)> {
     let switches = function
         .blocks
         .iter()
@@ -483,7 +495,10 @@ fn transfer_matched_locals(
     let roots = transferable_roots(function, &plan, checks.facts);
     let mut matched = matched_locals(function, &plan, &roots)?;
     // A payload that moves out is released before the local's scope ends.
-    matched.retain(|local| silent.contains(&function.places[local.place.0 as usize].ty));
+    matched.retain(|local| {
+        only.is_none_or(|only| only == local.operation)
+            && silent.contains(&function.places[local.place.0 as usize].ty)
+    });
     if matched.is_empty() {
         return None;
     }
@@ -557,7 +572,8 @@ fn transfer_matched_locals(
     proposed.blocks.extend(added);
     let reachable = build_cfg_index(&proposed).rpo().iter().copied().collect();
     compact_unreachable(&mut proposed, &reachable);
-    Some(proposed)
+    let transferred = matched.iter().map(|local| local.operation).collect();
+    Some((proposed, transferred))
 }
 
 /// Find the matches whose payload arms are finished with the local they test.
@@ -599,7 +615,7 @@ fn matched_locals(
                 && arg.value == scrutinee.value
                 && cfg.predecessors_of(target.id).len() == 1
             {
-                candidates.push((block.id, normal, place, target.id, arms));
+                candidates.push((operation.id, block.id, normal, place, target.id, arms));
             }
         }
     }
@@ -610,7 +626,7 @@ fn matched_locals(
     let flow = PlaceFlow::new(function, plan, roots);
     let live = flow.live_out_sets(function, &defers);
     let mut matched = Vec::new();
-    for (source, normal, place, switch, arms) in candidates {
+    for (operation, source, normal, place, switch, arms) in candidates {
         let kept = |arm: &crate::SemVariantArm| {
             let mut needs = live.get(&arm.target.target)?.clone();
             for operation in blocks[&arm.target.target].operations().rev() {
@@ -629,6 +645,7 @@ fn matched_locals(
             .collect();
         if let Some(rebuilt) = rebuilt {
             matched.push(MatchedLocal {
+                operation,
                 source,
                 normal: normal.clone(),
                 place,

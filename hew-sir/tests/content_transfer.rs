@@ -43,12 +43,15 @@ fn copies(source: &str) -> usize {
         .count()
 }
 
+/// How `work` takes its last parameter.
 fn passing(source: &str) -> SemParamPassing {
     let module = optimized(&format!("{LOG}{source}"));
     let callable = function(&module, "work").callable;
     module.lowered().module.callables[callable.0 as usize]
         .signature
-        .params[0]
+        .params
+        .last()
+        .expect("a parameter")
         .passing
 }
 
@@ -265,4 +268,61 @@ fn a_match_copies_a_local_that_a_payload_arm_keeps() {
         }
         fn main() { let _ = work(2); }";
     assert_ne!(copies(source), 0);
+}
+
+#[test]
+fn a_refused_match_does_not_stop_the_others() {
+    let source = "indirect enum List { Nil; Cons(Vec<i64>, List); }
+        fn work(n: i64) -> i64 {
+            var held: Option<Vec<i64>> = .Some([]);
+            var list: List = .Cons([], .Nil);
+            for i in 0..n {
+                if let .Some(lines) = held { var more = lines; more.push(i); held = .Some(more); }
+                match list {
+                    .Nil => {}
+                    .Cons(lines, rest) => {
+                        var more = lines;
+                        more.push(i);
+                        list = .Cons(more, rest);
+                    }
+                }
+            }
+            n
+        }
+        fn main() { println(work(2)); }";
+    let module = optimized(&format!("{LOG}{source}"));
+    let work = function(&module, "work");
+    let copied: Vec<_> = work
+        .blocks
+        .iter()
+        .flat_map(hew_sir::SemBlock::operations)
+        .filter_map(|operation| match operation.kind {
+            SemOpKind::LoadCopy { place } => {
+                Some(work.places[place.0 as usize].ty.user_facing().to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!copied.iter().any(|ty| ty.contains("Option")), "{copied:?}");
+}
+
+#[test]
+fn an_actor_method_borrows_what_its_callers_keep() {
+    for (rest, expected) in [
+        ("0", SemParamPassing::Consume),
+        ("log.last", SemParamPassing::Borrow),
+    ] {
+        let source = format!(
+            "actor Keeper {{
+                let base: i64 = 0;
+                fn work(log: Log) -> i64 {{ var lines = log.lines; lines.push(base); lines.len() }}
+                receive fn run() -> i64 {{
+                    let log = Log {{ lines: [], last: 0 }};
+                    work(log) + {rest}
+                }}
+            }}
+            fn main() {{ let keeper = spawn Keeper; let _ = keeper.run(); }}"
+        );
+        assert_eq!(passing(&source), expected, "{rest}");
+    }
 }

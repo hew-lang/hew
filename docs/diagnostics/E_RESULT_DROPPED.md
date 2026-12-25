@@ -10,7 +10,14 @@ a sealed request for retry.
 
 The same goes for a `Result` that ends a loop body or a branch of an `if` or
 `match` statement, as in `if ready { save("notes") }`: nothing uses the
-branch's value.
+branch's value. A deferred call such as `defer save("notes");` drops its result
+too. Handle the failure inside the action, as in
+`defer { save("notes") handle e { println(e); } }`.
+
+It also goes for a forked call that can fail, as in `fork save("notes");`:
+nothing awaits the task, so nothing learns of the failure. Keep the task and
+`await` it. A forked call of an actor's handler that declares no failure needs
+nothing, because the runtime reports an actor that crashes.
 
 ## Example
 

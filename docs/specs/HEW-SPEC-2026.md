@@ -1171,7 +1171,8 @@ enter an interceptor.
   Result, including actor delivery and standard-library calls. A Result that
   ends a block is the block's value. It is discarded when nothing uses that
   value: at the end of a loop body, or of a branch of an `if` or `match`
-  statement, as in `if ready { save() }`.
+  statement, as in `if ready { save() }`, or as the action of a `defer`, as
+  in `defer save();`.
 - Unrecoverable failure is modelled as **trap** (panic). A trap:
   - terminates the current actor
   - is observed by its supervisor
@@ -6960,8 +6961,11 @@ is rejected (§3.7.8). Actor state is not shared mutable capture storage.
 
 An unbound `fork` gives up direct access to the result, but its parent still
 drains the child. It is not detached work, and discarding its handle does not
-suppress a structured fault. If the child returns an ordinary Result, inspect
-that value when the application needs its error.
+suppress a structured fault. When the child's result is a Result, a bare
+`fork` statement is `E_RESULT_DROPPED`: await the task, or write
+`let _ = fork call();` to record a deliberate discard. A forked actor call
+whose handler declares no failure is exempt, because the runtime reports an
+actor that crashes.
 
 ### 4.4 Awaiting Tasks
 

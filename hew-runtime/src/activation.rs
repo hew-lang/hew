@@ -1018,8 +1018,12 @@ pub(crate) fn activate_queued_actor(actor: *mut HewActor) {
                 // Adapters consume their payload fields or lifecycle obligation
                 // on entry. Until this claim, cancellation and failed checks
                 // leave the same envelope responsible for typed cleanup.
+                // The payload's slots become the handler's frame slots here.
                 // SAFETY: this activation exclusively owns the envelope.
-                unsafe { (*envelope_ptr).ingress_drop = None };
+                unsafe {
+                    (*envelope_ptr).ingress_drop = None;
+                    crate::cow_envelope::release_slots_at_dispatch(envelope_ptr);
+                }
                 let dispatch_result = catch_unwind(AssertUnwindSafe(|| match dispatch {
                     DispatchTarget::User(user_dispatch) =>
                     // SAFETY: `user_dispatch` is the actor's registered

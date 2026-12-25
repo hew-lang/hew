@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/missing_brace_at_end.hew:4:6: error[E_UNEXPECTED_EOF]: expected `}`, found end of file
+ 4 |     }
+   |      ^
+  = help: the `{` on line 1 is never closed

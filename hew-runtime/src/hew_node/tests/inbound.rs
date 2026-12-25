@@ -6,7 +6,6 @@ use crate::hew_node::inbound::{
     INBOUND_ASK_REPLY_ADMISSION_HOOK, INBOUND_ROUTER_AFTER_INCREMENT_HOOK,
 };
 use crate::peer_binding::{ClaimState, ConnectionOrigin};
-use crate::util::CondvarExt;
 use std::sync::LazyLock;
 
 /// The test pairs expose bound listeners before returning. The dial completes

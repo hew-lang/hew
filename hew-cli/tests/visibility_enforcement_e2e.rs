@@ -491,3 +491,90 @@ fn unclassified_errors_have_no_other_constructor() {
         );
     }
 }
+
+/// Write `files` below a fresh directory and return it with the text output
+/// of `hew check main.hew`.
+fn check_files(files: &[(&str, &str)]) -> (tempfile::TempDir, String) {
+    let dir = support::tempdir();
+    for (name, content) in files {
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.parent().expect("file has a directory")).expect("create directory");
+        fs::write(path, content).expect("write source");
+    }
+    let output = Command::new(hew_binary())
+        .arg("check")
+        .arg("main.hew")
+        .current_dir(dir.path())
+        .output()
+        .expect("hew binary must run");
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    (dir, stderr)
+}
+
+/// A module's imports are bound while its importer is checked, so the refusal
+/// has to name the module and leave the importer's own names alone.
+#[test]
+fn private_selective_import_is_reported_in_the_file_that_wrote_it() {
+    let (_dir, stderr) = check_files(&[
+        (
+            "main.hew",
+            "import two;\nfn main() {\n    println(two.g());\n    println(area());\n}\n",
+        ),
+        (
+            "two.hew",
+            "import shapes.{area};\npub fn g() -> i64 { area() }\n",
+        ),
+        ("shapes.hew", "fn area() -> i64 { 3 }\n"),
+    ]);
+    let errors: Vec<_> = stderr
+        .lines()
+        .filter(|line| line.contains("error["))
+        .collect();
+    assert_eq!(errors.len(), 2, "{stderr}");
+    assert!(
+        errors[0].contains("two.hew:1:1: error[E_VISIBILITY_PRIVATE]"),
+        "{stderr}"
+    );
+    assert!(
+        errors[1].contains("main.hew:4:13: error[E_UNDEFINED_FUNCTION]"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("unused import"), "{stderr}");
+}
+
+#[test]
+fn private_type_import_is_one_error() {
+    let (_dir, stderr) = check_files(&[
+        (
+            "main.hew",
+            "import shapes.{Hidden};\nfn f(h: Hidden) -> i64 { 1 }\nfn main() {}\n",
+        ),
+        ("shapes.hew", "type Hidden { x: i64; }\n"),
+    ]);
+    assert_eq!(stderr.matches("error[").count(), 1, "{stderr}");
+    assert!(stderr.contains("E_VISIBILITY_PRIVATE"), "{stderr}");
+    assert!(!stderr.contains("unused import"), "{stderr}");
+}
+
+#[test]
+fn unused_import_is_reported_in_its_file_of_a_directory_module() {
+    let (_dir, stderr) = check_files(&[
+        (
+            "hew.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "main.hew",
+            "import util;\nfn main() { println(util.g()); }\n",
+        ),
+        ("util/util.hew", "pub fn u() -> i64 { 1 }\n"),
+        (
+            "util/half.hew",
+            "import std.math;\npub fn g() -> i64 { 2 }\n",
+        ),
+    ]);
+    assert!(
+        stderr.contains("half.hew:1:1: warning: unused import: `math`"),
+        "{stderr}"
+    );
+}

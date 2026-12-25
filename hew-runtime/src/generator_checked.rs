@@ -234,6 +234,10 @@ pub unsafe extern "C" fn hew_managed_visit_generator(
 ) -> i32 {
     use crate::owned_value_budget::visit::{hew_managed_visit_callable, slot_bytes, storage};
     use hew_cabi::managed::{visit_value, DESCEND, SKIP_DESCENDANTS};
+    // SAFETY: the walk retains this slot.
+    if unsafe { crate::owned_value_budget::postpone(hew_managed_visit_generator, slot, visitor) } {
+        return 0;
+    }
     // SAFETY: the generator's affine owner excludes mutation during this walk.
     unsafe {
         let pointer = slot.cast::<*mut HewCheckedGenerator>().read();
@@ -272,8 +276,11 @@ pub unsafe extern "C" fn hew_managed_visit_generator(
                 generator.invocation_slot_bytes,
             ) {
                 DESCEND => {
-                    let status =
-                        hew_managed_visit_callable(ptr::from_ref(callable).cast(), visitor);
+                    let complete = (*visitor).complete();
+                    let status = hew_managed_visit_callable(
+                        ptr::from_ref(callable).cast(),
+                        &raw const complete,
+                    );
                     if status != 0 {
                         return status;
                     }

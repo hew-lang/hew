@@ -1,0 +1,18 @@
+[[case]]
+id = "close-releases-now"
+intent = "What a close drops is released before the close goes on, also when the closed value is an element of a collection, so counts and an actor's heap limit see it at once."
+source = "cases/close-releases-now.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+2
+1 cell 1 2 vector 1 1 map 1
+1 cell 1 2 vector 1 1 map 1
+1 cell 1 2 vector 1 1 map 1
+closed after 20000
+1
+"""
+exit = 0

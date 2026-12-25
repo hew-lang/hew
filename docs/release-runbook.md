@@ -427,10 +427,11 @@ browser compiler and VM. The programs runner executes native acceptance,
 documentation examples, compiled Hew tests and the MQTT client. Both must
 pass for the Linux x86-64 result to succeed.
 
-Ordinary toolchains carry one executable, with language-server and Observe entry
-points at `hew lsp` and `hew observe`. The experimental Linux x86_64 live SDK
-also carries `hew-live-host`, `hew-live-node`, their matching shared runtime and
-prepared transport. Its packaged acceptance uses `--experimental-live` to check
+Ordinary toolchains carry `hew`, with language-server and Observe entry points at
+`hew lsp` and `hew observe`. Every archive with a shared runtime, so all but
+Windows and musl, also carries `hew-live-host`, the worker that keeps the
+`hew eval` prompt's values; staging fails without it. The experimental Linux
+x86_64 live SDK adds `hew-live-node` and prepared transport. Its packaged acceptance uses `--experimental-live` to check
 that complete layout and execute a relocated persistent actor session.
 
 Apply the platform policy above to every result on the recorded `release_sha`.
@@ -848,8 +849,8 @@ that missing evidence or establish safety sign-off.
   arm VM/container / remote host).
 - **TSan (Rust runtime) covers the runtime crate only.** `make tsan`
   instruments the standard library, libtest and runtime together. Nightly runs
-  it over the unit and integration tests with every feature, serially, skipping
-  loom models; any report fails the job. The suppressions in
+  it over the unit and integration tests with every feature, serially; Loom
+  models compile out of TSan builds. Any report fails the job. The suppressions in
   `hew-runtime/tsan.supp` name the frames each rule covers and why. Generated
   programs and the compiler are not run under TSan.
 - **WASM capabilities** include in-memory pipes and cooperative timers on

@@ -1,0 +1,23 @@
+trait Logger {
+    fn log(self, m: string);
+    fn info(self, m: string) {
+        self.log(m)
+    }
+}
+
+type Console {
+}
+
+impl Console {
+    fn log(self, m: string) {
+        println(m)
+    }
+}
+
+fn use_it<L: Logger>(l: L) {
+    l.log("x")
+}
+
+fn main() {
+    use_it(Console {})
+}

@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/misspelt_spawn_field.hew:9:23: error[E_SPAWN_ARG_UNKNOWN]: actor `A` has no field `nmae`
+ 9 |     let a = spawn A { nmae: 1 };
+   |                       ^^^^
+  = help: did you mean `name`?

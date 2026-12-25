@@ -297,7 +297,7 @@ function clonePair(key: VmValue, value: VmValue): [VmValue, VmValue] {
   try {
     return [copied, cloneValue(value)];
   } catch (error) {
-    if (error instanceof FailedCopy) error.partial.push(copied);
+    if (error instanceof FailedCopy) error.partial.unshift(copied);
     throw error;
   }
 }
@@ -327,7 +327,7 @@ function publishTable(
       }
     } catch (error) {
       if (error instanceof FailedCopy)
-        error.partial.push({ kind: "map", storage: result });
+        error.partial.unshift({ kind: "map", storage: result });
       throw error;
     }
     old.owners--;
@@ -502,7 +502,8 @@ export function* sharedOperation(
 
 /** Open-addressed collection operations preserve native callback ordering:
  * growth hashes occupied slots before probing the incoming key. Staged slots
- * borrow their owners until every fallible callback has completed. */
+ * borrow their owners until every fallible callback has completed. A map takes
+ * the key it inserts unless `keyLent`, as in older v1 packages, which borrow it. */
 export function* collectionOperation(
   pkg: PackageV1,
   request: Extract<RuntimeContinuation, { handler: "collection" }>,
@@ -510,6 +511,7 @@ export function* collectionOperation(
   callbacks: number[],
   shape: number | null | undefined,
   layout?: ManagedType,
+  keyLent = false,
 ): ValueProgram {
   const { family, operation } = request;
   if (family === "Vector") {
@@ -736,7 +738,7 @@ export function* collectionOperation(
     const target = publishTable(
       receiver,
       staged,
-      family === "Map" && !entry ? args[1]! : undefined,
+      keyLent && !entry ? args[1]! : undefined,
     );
     // Reload after a detach. The probe referenced the source's children.
     const prior = target.entries.get(result.slot);
@@ -746,11 +748,20 @@ export function* collectionOperation(
       else yield { kind: "release", value: args[1]!, retainedType: keyType };
     } else {
       target.entries.set(result.slot, {
-        key: prior?.key ?? cloneValue(args[1]!),
+        key: prior?.key ?? (keyLent ? cloneValue(args[1]!) : args[1]!),
         value: args[2]!,
       });
-      if (prior)
+      if (prior && keyLent)
         yield { kind: "release", value: prior.value, retainedType: valueType };
+      else if (prior) {
+        const displaced = [prior.value, args[1]!];
+        yield {
+          kind: "release",
+          retained: displaced,
+          retainedType: [valueType!, keyType!],
+          value: { kind: "vector", elementType: "", items: displaced },
+        };
+      }
     }
     target.tombstones.delete(result.slot);
     return family === "Set"

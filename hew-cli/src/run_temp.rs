@@ -17,6 +17,8 @@
 
 use std::path::Path;
 
+use hew_pkg::project;
+
 /// A directory this invocation owns; dropping it removes it and everything
 /// the build put in it.
 pub struct RunTempDir {
@@ -35,7 +37,7 @@ pub fn create(purpose: &str) -> std::io::Result<RunTempDir> {
     create_in(&std::env::temp_dir(), purpose)
 }
 
-fn create_in(parent: &Path, purpose: &str) -> std::io::Result<RunTempDir> {
+pub(crate) fn create_in(parent: &Path, purpose: &str) -> std::io::Result<RunTempDir> {
     let prefix = format!("hew-{purpose}-");
     let mut builder = tempfile::Builder::new();
     builder.prefix(&prefix);
@@ -50,11 +52,23 @@ fn create_in(parent: &Path, purpose: &str) -> std::io::Result<RunTempDir> {
     Ok(RunTempDir { directory })
 }
 
-/// The name a temporary build gives its program: the source's stem, so the
-/// program's `argv[0]`, `ps` listings and debugger sessions name the program
-/// rather than a placeholder. A stem that is not a plain file name (empty, or
+/// The name a temporary build gives its program: the name `hew build` gives a
+/// package's binary, or else the source's stem, so the program's `argv[0]`,
+/// `ps` listings, `hew observe` and debugger sessions name the program rather
+/// than a placeholder. A stem that is not a plain file name (empty, or
 /// `.`/`..`) falls back to `main`.
 pub fn program_stem(source: &Path) -> String {
+    let directory = source.parent().map(|parent| match parent.as_os_str() {
+        here if here.is_empty() => Path::new("."),
+        _ => parent,
+    });
+    let package = directory.and_then(|directory| project::resolve_package(directory).ok());
+    if let Some(package) = package {
+        let same = |path: &Path| path.canonicalize().ok();
+        if same(source).is_some_and(|source| same(&package.entry_path()) == Some(source)) {
+            return package.manifest.package.binary_name().to_owned();
+        }
+    }
     source
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -110,6 +124,18 @@ mod tests {
 
     #[test]
     fn programs_are_named_after_their_source() {
+        let package = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| {
+            let path = package.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        write(
+            "hew.toml",
+            "[package]\nname = \"acme.shop\"\nversion = \"0.1.0\"\nedition = \"2026\"\n",
+        );
+        assert_eq!(program_stem(&write("main.hew", "")), "shop");
+        assert_eq!(program_stem(&write("tool.hew", "")), "tool");
         assert_eq!(program_stem(Path::new("src/server.hew")), "server");
         assert_eq!(program_stem(Path::new("main.hew")), "main");
         assert_eq!(program_stem(Path::new("..")), "main");

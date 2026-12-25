@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/hash_comment.hew:1:1: error[E_INVALID_TOKEN]: unexpected character `#`
+ 1 | # A greeting.
+   | ^
+  = help: a comment starts with `//`, and an attribute is written `#[name]`

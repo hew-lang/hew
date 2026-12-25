@@ -310,6 +310,9 @@ impl LowerCtx<'_> {
         dispatch_ty: ResolvedTy,
         span: Span,
     ) -> HirExpr {
+        if value.ty == ResolvedTy::Never {
+            return value;
+        }
         let Some((method_name, display_trait, display_method)) =
             self.require_display_binding(span.clone())
         else {

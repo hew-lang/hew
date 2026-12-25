@@ -184,7 +184,9 @@ pub fn glob(pattern: string) -> Result<GlobResult, PathError> {
     }
 }
 
-/// Combine two path segments with the platform path separator.
+/// Join two path segments with the platform path separator.
+///
+/// A rooted `b` replaces `a`.
 ///
 /// # Examples
 ///
@@ -192,10 +194,10 @@ pub fn glob(pattern: string) -> Result<GlobResult, PathError> {
 /// import std.path;
 ///
 /// fn main() {
-///     println(path.combine("/home/user", "file.txt"));   // "/home/user/file.txt"
+///     println(path.join("/home/user", "file.txt"));   // "/home/user/file.txt"
 /// }
 /// ```
-pub fn combine(a: string, b: string) -> string {
+pub fn join(a: string, b: string) -> string {
     let windows = native_separator() == "\\";
     if windows && has_volume(b) {
         return b;

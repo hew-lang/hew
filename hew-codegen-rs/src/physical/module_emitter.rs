@@ -13,7 +13,7 @@ pub(super) fn build_module<'ctx>(
     name: &str,
     machine: &TargetMachine,
 ) -> CodegenResult<Module<'ctx>> {
-    assemble_module(ctx, physical, name, machine, None, None, false)
+    assemble_module(ctx, physical, name, machine, None, None, None, false)
 }
 
 pub(super) fn build_module_with_host<'ctx>(
@@ -23,10 +23,24 @@ pub(super) fn build_module_with_host<'ctx>(
     machine: &TargetMachine,
     host: Option<&HostExport<'_>>,
     debug_source: Option<DebugSource<'_>>,
+    reload: Option<&ReloadPlan>,
 ) -> CodegenResult<Module<'ctx>> {
-    assemble_module(ctx, physical, name, machine, host, debug_source, true)
+    assemble_module(
+        ctx,
+        physical,
+        name,
+        machine,
+        host,
+        debug_source,
+        reload,
+        true,
+    )
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument selects one independent property of the image"
+)]
 fn assemble_module<'ctx>(
     ctx: &'ctx Context,
     physical: &PhysicalModule,
@@ -34,8 +48,11 @@ fn assemble_module<'ctx>(
     machine: &TargetMachine,
     host: Option<&HostExport<'_>>,
     debug_source: Option<DebugSource<'_>>,
+    reload: Option<&ReloadPlan>,
     closed: bool,
 ) -> CodegenResult<Module<'ctx>> {
+    let named = host.map(|export| export.with_names_from_source(physical));
+    let physical = named.as_deref().unwrap_or(physical);
     let triple = machine.get_triple();
     let triple_text = triple.as_str().to_string_lossy();
     if triple_text != physical.target.triple {
@@ -68,6 +85,7 @@ fn assemble_module<'ctx>(
         ramps: BTreeMap::new(),
         value_callbacks: BTreeMap::new(),
         debug,
+        replaceable: reload.is_some(),
     };
     if host.is_some_and(|export| export.live_code_ownership) {
         let pointer = ctx.ptr_type(AddressSpace::default());
@@ -100,9 +118,12 @@ fn assemble_module<'ctx>(
     emitter.emit_actor_descriptors()?;
     emitter.emit_actor_codec_registration()?;
     emitter.emit_actor_ingress_adapters()?;
-    emitter.emit_functions(debug::optimizes(machine))?;
+    // A caller cannot reserve the frame of a body that may be replaced.
+    emitter.emit_functions(debug::optimizes(machine) && reload.is_none())?;
     c_export::emit(&emitter)?;
-    emitter.emit_entry(command_cleanup)?;
+    if reload.is_none_or(|plan| plan.generation == 0) {
+        emitter.emit_entry(command_cleanup, reload.is_some())?;
+    }
     for callable in &physical.callables {
         let body = if callable.is_resumable {
             emitter.ramps.get(&callable.id)
@@ -112,6 +133,9 @@ fn assemble_module<'ctx>(
         if let Some(body) = body {
             symtab::tag_callable(*body, callable.id);
         }
+    }
+    if let Some(plan) = reload {
+        reload::emit(&emitter, plan)?;
     }
     if let Some(export) = host {
         host::emit(&emitter, export)?;
@@ -1327,7 +1351,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
             .emit(&plan)?;
             if callable.is_resumable {
                 self.emit_sync_wrapper(callable)?;
-            } else if callable.is_authored_close && self.module.target.stackful_polls() {
+            } else if callable.is_authored_close {
                 self.scope_ordinary_close(value)?;
             }
         }
@@ -1371,7 +1395,11 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         Ok(())
     }
 
-    fn emit_entry(&self, command_cleanup: Option<FunctionValue<'ctx>>) -> CodegenResult<()> {
+    fn emit_entry(
+        &self,
+        command_cleanup: Option<FunctionValue<'ctx>>,
+        replaceable: bool,
+    ) -> CodegenResult<()> {
         if !self.module.test_entries.is_empty() {
             return self.emit_test_dispatcher();
         }
@@ -1396,7 +1424,10 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         // in a WASI command without a scheduler.
         self.emit_image_registration(&builder)?;
         self.emit_process_runtime_start(&builder, wrapper)?;
-        self.emit_actor_observe_registration(&builder)?;
+        self.emit_actor_observe_registration(&builder, str::to_owned)?;
+        if replaceable {
+            reload::start(self, &builder)?;
+        }
         self.emit_selected_entry_body(&builder, wrapper, entry_id, plan.action.clone())?;
         if self.module.target.triple.contains("wasi") {
             self.emit_wasi_command_start(wrapper, command_cleanup)?;
@@ -1608,7 +1639,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
         builder.position_at_end(entry);
         self.emit_image_registration(&builder)?;
         self.emit_process_runtime_start(&builder, wrapper)?;
-        self.emit_actor_observe_registration(&builder)?;
+        self.emit_actor_observe_registration(&builder, str::to_owned)?;
         let selected = self.llvm.add_function(
             "hew_test_selected",
             self.ctx.i64_type().fn_type(&[], false),

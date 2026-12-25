@@ -130,7 +130,7 @@ fn main() {
 
 #[test]
 fn a_deadline_cancels_and_drains_a_never_returning_child() {
-    run_task(
+    run_timed_task(
         r#"
 fn main() {
     scope within 5ms {
@@ -295,7 +295,7 @@ fn recovery_transfers_an_owned_result_after_fault_cleanup() {
 
 #[test]
 fn recovery_distinguishes_its_deadline_after_cleanup() {
-    run_task(
+    run_timed_task(
         r#"
 fn main() {
     let result = scope within 1ms {
@@ -332,7 +332,7 @@ fn main() {
 
 #[test]
 fn parent_cancellation_bypasses_inner_recovery() {
-    run_task(
+    run_timed_task(
         r#"fn main() {
     scope within 1ms {
         defer println("outer cleanup");
@@ -393,7 +393,7 @@ fn task_selection_preserves_the_loser_and_transfers_owned_results() {
 
 #[test]
 fn task_selection_timer_preserves_both_tasks_and_evaluates_duration_once() {
-    run_task(
+    run_timed_task(
         r#"fn duration() -> duration {
     println("timer");
     0ms
@@ -430,7 +430,7 @@ fn main() {
 
 #[test]
 fn task_selection_cancellation_drains_children_before_the_parent_defer() {
-    run_task(
+    run_timed_task(
         r#"
 fn main() {
     scope within 20ms {
@@ -494,7 +494,7 @@ fn main() {
 
 #[test]
 fn task_selection_releases_prepared_loans_when_timer_evaluation_faults() {
-    run_task(
+    run_timed_task(
         r#"
 fn work(label: string) -> i64 { sleep(1s); label.len() }
 fn duration() -> duration { panic("timer preparation failed"); }
@@ -535,6 +535,22 @@ fn main() {
 }
 
 fn run_task(source: &str, expected: &str, status: i32, diagnostic: &str) {
+    run_task_with(None, source, expected, status, diagnostic);
+}
+
+/// Run a program whose deadlines and timers decide its output on the
+/// deterministic driver's clock, so a slow host cannot reorder them.
+fn run_timed_task(source: &str, expected: &str, status: i32, diagnostic: &str) {
+    run_task_with(Some(""), source, expected, status, diagnostic);
+}
+
+fn run_task_with(
+    driver: Option<&str>,
+    source: &str,
+    expected: &str,
+    status: i32,
+    diagnostic: &str,
+) {
     require_codegen();
     let dir = tempdir();
     let input = dir.path().join("tasks.hew");
@@ -549,7 +565,11 @@ fn run_task(source: &str, expected: &str, status: i32, diagnostic: &str) {
             .arg(&binary);
         let output = run_bounded_command(build, format!("build native task O{opt}"));
         assert!(output.status.success(), "{}", describe_output(&output));
-        let output = run_bounded_command(Command::new(binary), format!("run native task O{opt}"));
+        let mut run = Command::new(binary);
+        if let Some(schedule) = driver {
+            run.env("HEW_DETERMINISTIC", schedule);
+        }
+        let output = run_bounded_command(run, format!("run native task O{opt}"));
         assert_eq!(
             output.status.code(),
             Some(status),
@@ -792,7 +812,7 @@ fn main() {
 
 #[test]
 fn scope_deadline_interrupts_its_body_and_runs_cleanup() {
-    run_task(
+    run_timed_task(
         r#"
 fn main() {
     defer println("parent cleanup");
@@ -811,7 +831,7 @@ fn main() {
 
 #[test]
 fn scope_deadline_reaches_a_nested_call_before_scope_cleanup() {
-    run_task(
+    run_timed_task(
         r#"
 fn wait_for_work() {
     defer println("call cleanup");

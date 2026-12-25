@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/number_as_condition.hew:3:8: error[E_TYPE_MISMATCH]: type mismatch: expected `bool`, found `i64`
+ 3 |     if x {
+   |        ^
+  = help: a condition is a `bool`; compare the number, as in `count != 0`

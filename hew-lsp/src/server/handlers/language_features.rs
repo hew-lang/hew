@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use dashmap::DashMap;
+use hew_analysis::util::compute_line_offsets;
 use tower_lsp_server::jsonrpc::Result;
 use tower_lsp_server::ls_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CodeActionResponse,
@@ -16,6 +17,7 @@ use tower_lsp_server::ls_types::{
 };
 use tracing::warn;
 
+use super::super::uri::FileUriExt as _;
 use super::super::{
     analysis_tokens_to_lsp, build_document_links, internal_error, non_empty, offset_range_to_lsp,
     offset_to_line_col, position_to_offset, symbol_info_to_doc_symbol, to_lsp_completion,
@@ -219,6 +221,9 @@ pub(crate) fn completion(
     let items = match server.documents.get(uri) {
         Some(doc) => {
             let offset = position_to_offset(&doc.source, &doc.line_offsets, position);
+            if let Some(items) = import_completions(server, uri, &doc.source, offset) {
+                return CompletionResponse::Array(items);
+            }
             let analysis_items = hew_analysis::completions::complete(
                 &doc.source,
                 &doc.parse_result,
@@ -232,6 +237,46 @@ pub(crate) fn completion(
         None => vec![],
     };
     CompletionResponse::Array(items)
+}
+
+/// The modules that can continue the import path being typed at `offset`.
+fn import_completions(
+    server: &HewLanguageServer,
+    uri: &Url,
+    source: &str,
+    offset: usize,
+) -> Option<Vec<CompletionItem>> {
+    let line = source[..offset].rsplit('\n').next()?.trim_start();
+    let typed = line
+        .strip_prefix("pub ")
+        .unwrap_or(line)
+        .trim_start()
+        .strip_prefix("import ")?
+        .trim_start();
+    if !typed
+        .chars()
+        .all(|character| character.is_alphanumeric() || matches!(character, '_' | '.'))
+    {
+        return None;
+    }
+    let prefix = typed
+        .rsplit_once('.')
+        .map_or_else(Vec::new, |(prefix, _)| prefix.split('.').collect());
+    let importer = uri.to_checked_file_path()?;
+    let options = hew_compile::FrontendOptions {
+        pkg_path: server.extra_pkg_paths.first().cloned(),
+        ..hew_compile::FrontendOptions::default()
+    };
+    Some(
+        hew_compile::importable_segments(&importer, &prefix, &options)
+            .into_iter()
+            .map(|label| CompletionItem {
+                label,
+                kind: Some(CompletionItemKind::MODULE),
+                ..CompletionItem::default()
+            })
+            .collect(),
+    )
 }
 
 pub(super) fn append_concurrency_snippets(
@@ -660,26 +705,35 @@ pub(crate) fn folding_range(
 /// Format the document as one whole-document edit. `Err` carries the
 /// message to show when the formatter refuses to rewrite the document, so
 /// the refusal reaches the user instead of passing silently.
+///
+/// Editors format on save under a short deadline, and formatting needs only
+/// the text, so this parses the open buffer instead of waiting for analysis.
 pub(crate) fn formatting(
     server: &HewLanguageServer,
     params: &DocumentFormattingParams,
 ) -> std::result::Result<Option<Vec<TextEdit>>, String> {
     let uri = &params.text_document.uri;
-    let Some(doc) = server.documents.get(uri) else {
+    let open = server
+        .open_documents
+        .read()
+        .ok()
+        .and_then(|open| Some(open.get(uri)?.source.clone()));
+    let Some(source) = open else {
         return Ok(None);
     };
-    if hew_pkg::generate::is_generated(&doc.source) {
+    if hew_pkg::generate::is_generated(&source) {
         return Ok(Some(vec![]));
     }
-    let formatted = hew_parser::fmt::format_checked(&doc.source, &doc.parse_result.program)
+    let program = hew_parser::parse(&source).program;
+    let formatted = hew_parser::fmt::format_checked(&source, &program)
         .map_err(|e| format!("hew fmt left the file unchanged: {e}"))?;
-    if formatted == doc.source {
+    if formatted == source {
         // Already canonical: signal success with an empty edit list.
         return Ok(Some(vec![]));
     }
-    // Whole-document replacement. Use offset_range_to_lsp — not doc.source.len() as raw bytes —
+    // Whole-document replacement. Use offset_range_to_lsp — not source.len() as raw bytes —
     // so that the LSP Position::character field is UTF-16 code units, as the spec requires.
-    let range = offset_range_to_lsp(&doc.source, &doc.line_offsets, 0, doc.source.len());
+    let range = offset_range_to_lsp(&source, &compute_line_offsets(&source), 0, source.len());
     Ok(Some(vec![TextEdit {
         range,
         new_text: formatted,

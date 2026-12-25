@@ -56,6 +56,7 @@ const fn person(effects: Effects) -> Effects {
 const MISSING: &str = "the registry, for dependencies that are not installed";
 const REGISTRY: &str = "the registry";
 const DEPENDENCIES: &str = "hew.lock and .hew/packages when a dependency is missing";
+const GENERATED: &str = "generated sources that are out of date";
 const MANIFEST: &str = "hew.toml, hew.lock and .hew/packages";
 
 /// Every command that does something itself, by its path after `hew`.
@@ -110,9 +111,10 @@ const COMMANDS: &[(&str, Effects)] = &[
         compiles("generated sources, unless --check", true),
     ),
     ("init", writes("hew.toml, starter sources and .gitignore")),
+    ("live", person(compiles("a temporary build", true))),
     ("lsp", person(READS)),
-    ("machine diagram", READS),
-    ("machine list", READS),
+    ("machine diagram", writes(GENERATED)),
+    ("machine list", writes(GENERATED)),
     (
         "new",
         writes("a new package directory and its Git repository"),

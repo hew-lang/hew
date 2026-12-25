@@ -1,0 +1,6 @@
+fn main() {
+    let c = 'a';
+    if c == "a" {
+        println("x");
+    }
+}

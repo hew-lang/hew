@@ -1794,10 +1794,12 @@ dependencies = [
  "time",
  "tokio",
  "toml",
+ "toml_edit",
  "tower",
  "tracing",
  "ts-rs",
  "url",
+ "walkdir",
  "wasmparser 0.262.0",
  "windows-sys 0.61.2",
  "zeroize",
@@ -1909,6 +1911,7 @@ dependencies = [
  "clap",
  "hew-cabi",
  "hew-observe-protocol",
+ "libc",
  "libloading",
  "object 0.40.0",
  "serde",
@@ -2032,6 +2035,7 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "toml",
+ "toml_edit",
  "windows-sys 0.61.2",
  "zstd",
 ]
@@ -4823,6 +4827,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml_edit"
+version = "0.25.19+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd43688c4858d7264ae1cf9a9f874a67c3feb74a883b1cd7bebd6a4ea8307218"
+dependencies = [
+ "indexmap",
+ "toml_datetime",
+ "toml_parser",
+ "toml_writer",
+ "winnow",
+]
+
+[[package]]
 name = "toml_parser"
 version = "1.1.5+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5863,6 +5880,9 @@ name = "winnow"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "winx"

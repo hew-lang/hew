@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/machine_step_unknown_event.hew:13:20: error[E_PATH_MEMBER_NOT_FOUND]: type `D.Event` has no variant `Oepn`
+ 13 |     let _ = d.step(.Oepn);
+    |                    ^^^^^
+  = help: did you mean `.Open`?

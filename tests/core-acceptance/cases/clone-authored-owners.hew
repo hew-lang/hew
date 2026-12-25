@@ -1,0 +1,195 @@
+// A type's own Clone runs for every copy of it, whatever the type owns and
+// wherever it is stored. Each copy adds 100 to a tag.
+
+type Item {
+    name: string;
+    count: Rc<i64>;
+    seen: Weak<i64>;
+    parts: Vec<Rc<i64>>;
+    tag: i64;
+}
+
+impl Clone for Item {
+    fn clone(self) -> Item {
+        var added = 0;
+        for _ in 0..10 {
+            added += 10;
+        }
+        let count = Rc.new(self.count.get() + 1);
+        Item { name: f"{self.name}'", count: count, seen: count.downgrade(), parts: self.parts, tag: self.tag + added }
+    }
+}
+
+impl Hash for Item {
+    fn hash(self) -> i64 {
+        var sum = 0;
+        for n in 0..3 {
+            sum += n;
+        }
+        sum
+    }
+}
+
+impl Eq for Item {
+    fn eq(self, other: Item) -> bool {
+        self.tag == other.tag
+    }
+}
+
+trait Tagged {
+    fn tagged(self) -> i64;
+}
+
+impl Tagged for Item {
+    fn tagged(self) -> i64 {
+        self.tag
+    }
+}
+
+indirect enum Chain {
+    Link(Rc<i64>, i64);
+    More(Chain);
+}
+
+impl Clone for Chain {
+    fn clone(self) -> Chain {
+        match self {
+            .Link(count, tag) => .Link(Rc.new(count.get()), tag + 100),
+            .More(rest) => .More(rest.clone()),
+        }
+    }
+}
+
+type Box<T> {
+    value: T;
+    tag: i64;
+}
+
+impl<T: Clone> Clone for Box<T> {
+    fn clone(self) -> Box<T> {
+        Box { value: self.value.clone(), tag: self.tag + 100 }
+    }
+}
+
+type Alias = Item;
+
+type Record {
+    item: Alias;
+}
+
+enum Choice {
+    Full(Alias);
+    Empty;
+}
+
+indirect enum List {
+    Cons(Item, List);
+    Nil;
+}
+
+fn item(tag: i64) -> Item {
+    let count = Rc.new(0);
+    Item { name: "n", count: count, seen: count.downgrade(), parts: [Rc.new(tag)], tag: tag }
+}
+
+fn duplicate<T: Clone>(value: T) -> T {
+    value.clone()
+}
+
+fn show(place: string, item: Item) {
+    let live = match item.seen.upgrade() {
+        .Some(count) => count.get(),
+        .None => -1,
+    };
+    println(f"{place} {item.name} {item.tag} {item.count.get()} {live} {item.parts.len()}");
+}
+
+fn chain_tag(chain: Chain) -> i64 {
+    match chain {
+        .Link(_, tag) => tag,
+        .More(rest) => chain_tag(rest),
+    }
+}
+
+fn aggregates() {
+    let one = item(1);
+    show("direct", one.clone());
+    let record = Record { item: item(2) };
+    show("record", record.clone().item);
+    let choice: Choice = .Full(item(3));
+    match choice.clone() {
+        .Full(inner) => show("enum", inner),
+        .Empty => println("empty"),
+    }
+    let list: List = .Cons(item(4), .Cons(item(5), .Nil));
+    match list.clone() {
+        .Cons(first, _) => show("list", first),
+        .Nil => println("nil"),
+    }
+    let option: Option<Item> = .Some(item(6));
+    match option.clone() {
+        .Some(inner) => show("option", inner),
+        .None => println("none"),
+    }
+    let pair: (Alias, i64) = (item(7), 2);
+    show("tuple", pair.clone().0);
+    let array: [Item; 2] = [item(8), item(9)];
+    show("array", array.clone()[1]);
+    show("generic", duplicate(item(10)));
+    show("nested", duplicate((item(11), [item(12)])).0);
+    show("original", one);
+}
+
+fn collections() {
+    var vector = [item(1)];
+    let kept = vector.clone();
+    vector.push(item(2));
+    show("vector", vector.remove(0));
+    println(kept.len());
+    var map: HashMap<string, Item> = HashMap.new();
+    map.insert("a", item(3));
+    let map_kept = map.clone();
+    map.insert("b", item(4));
+    match map.remove("a") {
+        .Some(inner) => show("map", inner),
+        .None => println("none"),
+    }
+    println(map_kept.len());
+    var set: HashSet<Item> = HashSet.new();
+    set.insert(item(5));
+    let set_kept = set.clone();
+    set.insert(item(6));
+    println(f"set {set.contains(item(105))} {set.contains(item(5))} {set_kept.contains(item(5))}");
+}
+
+fn others() {
+    let chain: Chain = .More(.Link(Rc.new(1), 1));
+    println(f"chain {chain_tag(chain.clone())} {chain_tag(chain)}");
+    let boxed = Box { value: Box { value: Rc.new(1), tag: 1 }, tag: 2 };
+    let copy = [boxed].clone()[0].clone();
+    println(f"box {copy.tag >= 102} {copy.value.tag >= 101}");
+    let shared: dyn (Tagged + Clone) = item(1);
+    println(f"dyn {shared.clone().tagged()}");
+}
+
+actor Keeper {
+    var held: Item = item(20);
+    receive fn copy() -> i64 {
+        held.clone().tag
+    }
+    receive fn stop_at(limit: i64) -> i64 {
+        var last = held;
+        while last.tag < limit {
+            last = last.clone();
+        }
+        last.tag
+    }
+}
+
+fn main() fails ActorError {
+    aggregates();
+    collections();
+    others();
+    let keeper = spawn Keeper;
+    println(f"actor {keeper.copy()?} {keeper.stop_at(1000)?}");
+}

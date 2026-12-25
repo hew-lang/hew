@@ -203,6 +203,8 @@ pub unsafe extern "C" fn hew_connmgr_free(mgr: *mut HewConnMgr) {
                 break;
             }
             for worker in workers {
+                #[cfg(test)]
+                crate::hew_node::CONNMGR_FREE_JOIN_HOOK.hit();
                 crate::util::report_join_panic("connection reconnect worker", worker.join());
             }
         }

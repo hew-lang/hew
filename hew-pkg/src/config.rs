@@ -132,10 +132,10 @@ pub fn registry_identity(api_url: &str) -> String {
     }
 }
 
-/// Canonical identity of the compiled-in default registry.
+/// Canonical identity of the default registry, which `HEW_REGISTRY` selects.
 #[must_use]
 pub fn default_registry_identity() -> String {
-    registry_identity(DEFAULT_REGISTRY_API)
+    registry_identity(&discover_registry().api)
 }
 
 /// Return canonical identities for all configured named registries.

@@ -27,8 +27,8 @@ mod wait;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use wait::WorkerInbox;
 pub use wait::{
-    hew_stackful_close_enter, hew_stackful_close_leave, hew_stackful_publish, hew_stackful_wait,
-    hew_stackful_wait_begin, hew_stackful_wait_end,
+    hew_stackful_close_enter, hew_stackful_close_leave, hew_stackful_publish,
+    hew_stackful_suppress, hew_stackful_wait, hew_stackful_wait_begin, hew_stackful_wait_end,
 };
 pub(crate) use wait::{next_ticket, take_wait_park, wake_waiting_turn, Deliver, WaitSignal};
 #[cfg(all(test, hew_stack_switch))]
@@ -81,6 +81,40 @@ pub(crate) fn published_invocation() -> *mut HewCoroState {
 pub(crate) fn publish_invocation(state: *mut HewCoroState) -> *mut HewCoroState {
     // SAFETY: this thread's own slot.
     unsafe { std::mem::replace(&mut (*slots()).state, state.cast()).cast() }
+}
+
+/// Count a deferred region that ordinary code on this thread enters or leaves.
+fn suppress(change: i32) {
+    // SAFETY: this thread's own slot.
+    let slots = unsafe { &mut *slots() };
+    slots.suppressed = slots.suppressed.wrapping_add_signed(change);
+}
+
+/// Whether the code running on this thread is inside a deferred region, its
+/// own or one of the resumable function it runs for.
+pub(crate) fn suppressed() -> bool {
+    // SAFETY: this thread's own slot.
+    let slots = unsafe { &*slots() };
+    let state = slots.state.cast::<HewCoroState>();
+    // SAFETY: a published invocation is live while its body runs.
+    slots.suppressed != 0 || !state.is_null() && unsafe { crate::coro_state::suppressed(state) }
+}
+
+/// Clear the poll state a nested root left behind, and give the code that
+/// entered the root its own back.
+pub(crate) fn leave_root(outer: (u32, *mut HewCoroState)) {
+    settle();
+    // SAFETY: this thread's own slot.
+    let slots = unsafe { &mut *slots() };
+    slots.suppressed = outer.0;
+    slots.state = outer.1.cast();
+}
+
+/// The poll state of the code about to enter a root.
+pub(crate) fn enter_root() -> (u32, *mut HewCoroState) {
+    // SAFETY: this thread's own slot.
+    let slots = unsafe { &*slots() };
+    (slots.suppressed, slots.state.cast())
 }
 
 /// Clear the poll state a turn left behind, between turns.
@@ -558,9 +592,7 @@ pub unsafe extern "C" fn hew_stackful_poll(budget: u32) -> i32 {
     let slots = unsafe { &mut *slots() };
     slots.budget = i32::try_from(budget).unwrap_or(i32::MAX);
     let state = slots.state.cast::<HewCoroState>();
-    // SAFETY: a published invocation is live while its body runs.
-    let invocation_suppressed = !state.is_null() && unsafe { crate::coro_state::suppressed(state) };
-    if slots.suppressed != 0 || invocation_suppressed {
+    if suppressed() {
         return 0;
     }
     #[cfg(not(target_arch = "wasm32"))]

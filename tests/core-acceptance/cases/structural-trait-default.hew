@@ -1,0 +1,45 @@
+// An `impl` inherits a trait's defaults. A type that declares every method,
+// the defaulted one included, needs none.
+
+trait Shape {
+    fn area(self) -> i64;
+    fn double(self) -> i64 {
+        self.area() * 2
+    }
+}
+
+type Square {
+    side: i64;
+}
+
+impl Shape for Square {
+    fn area(self) -> i64 {
+        self.side * self.side
+    }
+}
+
+type Slab {
+    size: i64;
+}
+
+impl Slab {
+    fn area(self) -> i64 {
+        self.size
+    }
+    fn double(self) -> i64 {
+        self.size + 100
+    }
+}
+
+fn double<S: Shape>(shape: S) -> i64 {
+    shape.double()
+}
+
+fn main() {
+    println(double(Square { side: 3 }));
+    println(double(Slab { size: 5 }));
+    let shapes: Vec<dyn Shape> = [Square { side: 6 }, Slab { size: 7 }];
+    for shape in shapes.into_iter() {
+        println(shape.double());
+    }
+}

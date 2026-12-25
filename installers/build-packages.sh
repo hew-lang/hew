@@ -205,6 +205,7 @@ build_tarball() {
     else
         warn "binary not found: ${release_dir}/hew"
     fi
+    install -m755 "${release_dir}/hew-live-host" "${staging}/bin/"
 
     # `make release` owns the complete library product: the flat native
     # fallback, target-specific native archives, and portable WASI archives.

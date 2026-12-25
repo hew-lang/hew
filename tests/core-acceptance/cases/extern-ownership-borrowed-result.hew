@@ -1,0 +1,7 @@
+extern "C" {
+    fn hew_vec_get_owned(v: i64, index: i64) -> i64;
+}
+
+fn main() {
+    println(unsafe { hew_vec_get_owned(0, 0) });
+}

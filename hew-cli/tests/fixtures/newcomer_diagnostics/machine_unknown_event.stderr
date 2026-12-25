@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/machine_unknown_event.hew:7:8: error[E_MACHINE_DECLARATION]: machine `D` has no input event `Opn`
+ 7 |     on Opn: Shut => Ajar;
+   |        ^^^
+  = help: did you mean `Open`?

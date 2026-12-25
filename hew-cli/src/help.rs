@@ -41,8 +41,8 @@ const COMMAND_GROUPS: &[(&str, &[&str])] = &[
     (
         "Develop",
         &[
-            "build", "run", "check", "test", "bench", "fmt", "fix", "eval", "debug", "generate",
-            "clean",
+            "build", "run", "live", "check", "test", "bench", "fmt", "fix", "eval", "debug",
+            "generate", "clean",
         ],
     ),
     ("Dependencies", &["add", "remove", "update", "tree", "pkg"]),

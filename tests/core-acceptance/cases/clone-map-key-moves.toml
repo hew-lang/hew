@@ -1,0 +1,39 @@
+[[case]]
+id = "clone-map-key-moves"
+intent = "A map takes a key that its caller gives up without running its Clone; a key used again is copied once, and an equal key is released."
+source = "cases/clone-map-key-moves.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+moved a new key
+close 2
+released an equal key
+clone 3
+still have 3
+stored 50
+clone 6
+close 106
+lent 1 6
+found true
+close 7
+close 12
+close 13
+released the old value, then the equal key
+close 11
+close 14
+in an actor
+close 1021
+close 22
+done
+close 6
+close 3
+close 1
+close 103
+close 5
+close 21
+close 1022
+"""
+exit = 0

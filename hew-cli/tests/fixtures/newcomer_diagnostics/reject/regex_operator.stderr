@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/reject/regex_operator.hew:3:13: error[E_REGEX_OP_REMOVED]: Hew has no `=~` operator
+ 3 |     if text =~ "a.*" {
+   |             ^^
+  = help: match on the text, as in `match text { re"..." => ..., _ => ... }`, or call `is_match` on a `std.text.regex` pattern

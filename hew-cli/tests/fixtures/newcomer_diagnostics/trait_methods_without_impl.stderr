@@ -1,0 +1,10 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/trait_methods_without_impl.hew:36:13: error[E_TRAIT_BOUND]: type `Task` does not implement trait `Job` required by `J`
+ 36 |     println(work(Task { steps: 1 }));
+    |             ^^^^^^^^^^^^^^^^^^^^^^^
+  = help: `Task.run` takes `self`, but `Job` declares it with `var self`
+  = help: `Task.finish` takes `self`, but `Job` declares it with `consume self`
+  = help: `Task` has no `pause`, which `Job` requires
+  = help: `Task` has no `stop`, which `Job` requires
+  = help: `Task` has no `restart`, which `Job` gives a default
+  = help: write `impl Job for Task`, move `run` and `finish` into it with the trait's receivers, and add `pause` and `stop`
+  = help: write `impl Named for Task` and move `name` into it

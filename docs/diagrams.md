@@ -39,8 +39,8 @@ flowchart TD
 - `hew tool compile --dump-sir <file.hew>` — inspect the ownership IR
 - `hew tool compile --dump-mir physical <file.hew>` — inspect physical MIR without LLVM emission
 - `hew tool compile --emit-dir <dir> <file.hew>` — write LLVM/object/WASM artefacts for the Rust codegen path
-- `hew machine diagram [--format mermaid|graphviz|json] <file.hew>` — render machine declarations
-- `hew machine list <file.hew>` — list machines, states, and events
+- `hew machine diagram [--format mermaid|dot|json] [file.hew]` — draw the machines of a file or package
+- `hew machine list [--format text|json] [file.hew]` — list machines, states, events and transitions
 
 `hew tool compile` does not accept `--emit-mlir` or `--emit-obj`; it accepts
 `--emit-dir` (directory for emitted `.ll`/`.o`/`.wasm` artefacts) and
@@ -181,7 +181,7 @@ block-beta
         columns 5
         wire["envelope.rs<br/>CBOR EnvelopeFrame<br/>ControlFrame"]
         transport["transport.rs<br/>HewTransportOps vtable<br/>Protected channels"]
-        connection["connection/mod.rs<br/>Connection Manager<br/>MAX_CONNS=64"]
+        connection["connection/mod.rs<br/>Connection Manager<br/>MAX_CONNS=128"]
         hew_node["hew_node/mod.rs<br/>HewNode<br/>HewRegistry"]
         remote_sup["hew_node/monitor_link.rs<br/>Cross-node Monitor & Link"]
     end
@@ -236,7 +236,7 @@ block-beta
 | `HEW_MSG_BUDGET`         | 256    | `actor/mod.rs` |
 | `SAFEPOINT_BUDGET` | 4000 | `hew-sir` |
 | `HEW_MAX_WORKERS`        | 256    | `actor/mod.rs` |
-| `MAX_CONNS`              | 64     | `transport.rs` |
+| `MAX_CONNS`              | 128    | `transport.rs` |
 | `MAX_FRAME_SIZE`         | 16 MiB | `transport.rs` |
 | `PARK_TIMEOUT`           | 10 ms  | `scheduler.rs` |
 

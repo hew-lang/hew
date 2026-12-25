@@ -441,10 +441,132 @@ fn a_dotted_package_imports_itself_by_its_whole_name() {
     let check = hew_in(root, &["check", "main.hew"]);
     assert!(!check.status.success(), "{}", describe_output(&check));
     assert!(
-        text(&check).contains("`meshcore.wire` is not declared in hew.toml"),
+        text(&check).contains("module `meshcore.wire` not found"),
         "{}",
         text(&check)
     );
+}
+
+/// One file has one name in the module graph, so a cycle is found whichever
+/// spelling closes it.
+#[test]
+fn an_import_cycle_is_named_through_either_spelling_of_a_module() {
+    let workspace = support::tempdir();
+    let root = workspace.path();
+    write(root, "hew.toml", &manifest("app"));
+    write(root, "main.hew", "import store;\n\nfn main() {}\n");
+    write(root, "store.hew", "import app.routes;\n");
+    write(root, "routes/routes.hew", "import app.store;\n");
+
+    let check = hew_in(root, &["check"]);
+    assert!(!check.status.success(), "{}", describe_output(&check));
+    let output = text(&check);
+    assert!(
+        output.contains("error[E_IMPORT_CYCLE]: import cycle: `app.routes` imports `store` here")
+            && output.contains("note: `store` imports `app.routes` here, closing the cycle"),
+        "{output}"
+    );
+
+    // Negative control: without the import back there is no cycle.
+    write(root, "routes/routes.hew", "pub fn count() -> i64 { 0 }\n");
+    let check = hew_in(root, &["check"]);
+    assert!(check.status.success(), "{}", describe_output(&check));
+}
+
+#[test]
+fn a_missing_module_is_reported_where_it_is_imported() {
+    let workspace = support::tempdir();
+    let root = workspace.path();
+    write(root, "http/hew.toml", &manifest("acme.http"));
+    write(root, "http/http.hew", "pub fn port() -> i64 { 80 }\n");
+    write(root, "http/client.hew", "pub fn get() -> i64 { 1 }\n");
+    write(
+        root,
+        "app/hew.toml",
+        &format!(
+            "{}\n[dependencies]\n\"acme.http\" = {{ path = \"../http\" }}\n",
+            manifest("app")
+        ),
+    );
+    write(root, "app/main.hew", "import store;\n\nfn main() {}\n");
+
+    for (import, message, help) in [
+        (
+            "app.missing",
+            "package `app` has no `missing.hew` or `missing/missing.hew`",
+            None,
+        ),
+        (
+            "app.stroe",
+            "package `app` has no `stroe.hew` or `stroe/stroe.hew`",
+            Some("did you mean `app.store`?"),
+        ),
+        (
+            "acme.http.cleint",
+            "package `acme.http` has no `cleint.hew` or `cleint/cleint.hew`",
+            Some("did you mean `acme.http.client`?"),
+        ),
+    ] {
+        write(root, "app/store.hew", &format!("\nimport {import};\n"));
+        // A path below the current directory is shown from there.
+        for (dir, args, file) in [
+            (root.join("app"), &["check"][..], "store.hew"),
+            (root.to_path_buf(), &["check", "app"][..], "app/store.hew"),
+        ] {
+            let check = hew_in(&dir, args);
+            assert!(!check.status.success(), "{}", describe_output(&check));
+            let output = text(&check);
+            let file = file.replace('/', std::path::MAIN_SEPARATOR_STR);
+            assert!(
+                output.contains(&format!(
+                    "{file}:2:1: error[E_MODULE_NOT_FOUND]: module `{import}` not found: {message}"
+                )),
+                "{output}"
+            );
+            assert_eq!(
+                output.contains("= help: "),
+                help.is_some_and(|help| output.contains(help)),
+                "{output}"
+            );
+        }
+    }
+
+    write(root, "app/store.hew", "import \"mian.hew\";\n");
+    let check = hew_in(&root.join("app"), &["check"]);
+    let output = text(&check);
+    assert!(
+        output.contains(
+            "store.hew:1:1: error[E_MODULE_NOT_FOUND]: imported file `mian.hew` not found"
+        ) && output.contains("did you mean `\"main.hew\"`?"),
+        "{output}"
+    );
+}
+
+/// A test file that does not compile has tests that never ran.
+#[test]
+fn a_test_file_with_a_missing_import_fails_the_run() {
+    require_codegen();
+    let workspace = support::tempdir();
+    let root = workspace.path();
+    write(root, "hew.toml", &manifest("app"));
+    write(root, "main.hew", "fn main() {}\n");
+    write(root, "good_test.hew", "#[test]\nfn good() {}\n");
+    let run = hew_in(root, &["test"]);
+    assert!(run.status.success(), "{}", describe_output(&run));
+
+    write(
+        root,
+        "bad_test.hew",
+        "import nowhere;\n\n#[test]\nfn bad() {}\n",
+    );
+    let run = hew_in(root, &["test"]);
+    assert!(!run.status.success(), "{}", describe_output(&run));
+    let output = text(&run);
+    assert!(
+        output.contains("bad_test.hew:1:1: error[E_MODULE_NOT_FOUND]: module `nowhere` not found"),
+        "{output}"
+    );
+    assert_eq!(output.matches("error[").count(), 1, "{output}");
 }
 
 #[test]
@@ -458,7 +580,7 @@ fn running_a_file_without_main_names_the_file() {
     assert!(!run.status.success(), "{}", describe_output(&run));
     let output = text(&run);
     assert!(
-        output.contains("E_NO_MAIN") && output.contains("library.hew has no `fn main`"),
+        output.contains("error[E_NO_MAIN]: ") && output.contains("library.hew has no `fn main`"),
         "{output}"
     );
     assert!(
@@ -534,4 +656,49 @@ fn a_nested_file_reaches_package_modules_by_their_path_from_the_root() {
     );
     let diagnostic = text(&ambiguous);
     assert!(diagnostic.contains("E_IMPORT_AMBIGUOUS"), "{diagnostic}");
+}
+
+/// `foo_test.hew` sees the public items of `foo.hew`, and `hew check` and
+/// `hew test` agree about it however the test names them.
+#[test]
+fn a_test_file_sees_the_file_it_tests_with_and_without_an_import() {
+    require_codegen();
+    let workspace = support::tempdir();
+    let root = workspace.path();
+    write(root, "hew.toml", &manifest("app"));
+    write(
+        root,
+        "main.hew",
+        "pub fn answer() -> i64 { hidden() }\nfn hidden() -> i64 { 42 }\nfn main() { println(answer()); }\n",
+    );
+    for (import, call) in [
+        ("", "answer()"),
+        ("import main;\n", "main.answer()"),
+        ("import main as tested;\n", "tested.answer()"),
+        ("import main.{answer};\n", "answer()"),
+        ("import \"main.hew\";\n", "answer()"),
+    ] {
+        write(
+            root,
+            "main_test.hew",
+            &format!("{import}#[test]\nfn answers() {{ assert({call} == 42); }}\n"),
+        );
+        for args in [&["check", "main_test.hew"][..], &["test"]] {
+            let output = hew_in(root, args);
+            assert!(
+                output.status.success() && !text(&output).contains("warning"),
+                "{args:?} with {import:?}: {}",
+                describe_output(&output)
+            );
+        }
+    }
+
+    write(
+        root,
+        "main_test.hew",
+        "#[test]\nfn answers() { assert(hidden() == 42); }\n",
+    );
+    for args in [&["check", "main_test.hew"][..], &["test"]] {
+        assert!(!hew_in(root, args).status.success(), "{args:?}");
+    }
 }

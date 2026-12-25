@@ -721,7 +721,10 @@ mod every_attribute {
     fn non_duration_argument_rejected() {
         let output = check_source("actor Ticker { #[every(5)] receive fn tick() {} } fn main() {}");
         assert!(
-            invalid_op_contains(&output, "must be a duration literal"),
+            output
+                .errors
+                .iter()
+                .any(|error| error.kind == TypeErrorKind::InvalidDuration),
             "a bare integer is not a duration; got: {:#?}",
             output.errors
         );

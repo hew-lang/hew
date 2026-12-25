@@ -1,0 +1,4 @@
+hew-cli/tests/fixtures/newcomer_diagnostics/character_compared_with_text.hew:3:13: error[E_TYPE_MISMATCH]: type mismatch: expected `char`, found `string`
+ 3 |     if c == "a" {
+   |             ^^^
+  = help: a character is written in single quotes, as in `'a'`

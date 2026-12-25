@@ -266,11 +266,9 @@ fn module_not_found_has_span_and_suggestion() {
         span["start_line"], 1,
         "the bad `import` is on line 1 of the fixture: {span}",
     );
-    assert!(
-        not_found["message"]
-            .as_str()
-            .unwrap()
-            .contains("std.net.http.server"),
+    assert_eq!(
+        not_found["help"],
+        serde_json::json!(["did you mean `std.net.http.server`?"]),
         "a std-module typo close to `std.net.http.server` must suggest it: {not_found}",
     );
     assert!(
@@ -293,12 +291,47 @@ fn module_not_found_suggests_an_exact_leaf_match_at_the_wrong_nesting() {
         .iter()
         .find(|d| d["code"] == "E_MODULE_NOT_FOUND")
         .unwrap_or_else(|| panic!("expected an E_MODULE_NOT_FOUND diagnostic: {diagnostics:?}"));
-    assert!(
-        not_found["message"]
-            .as_str()
-            .unwrap()
-            .contains("std.net.http.server"),
+    assert_eq!(
+        not_found["help"],
+        serde_json::json!(["did you mean `std.net.http.server`?"]),
         "the right leaf name at the wrong nesting must still suggest `std.net.http.server`: {not_found}",
+    );
+}
+
+/// A program with errors is analysed only in part, so its warnings may be
+/// wrong: `sum` is reassigned by the line that does not parse yet.
+#[test]
+fn fix_repairs_errors_before_it_acts_on_warnings() {
+    let source = "func total(a: i64, b: i64) -> i64 {\n    var sum = a\n    sum += b\n    sum\n}\n\nfn main() {\n    var three = total(1, 2);\n    println(three);\n    println(missing);\n}\n";
+    let (_dir, path) = write_fixture(source);
+    let file = path.to_str().unwrap();
+
+    let checked = run(&["check", file]);
+    assert!(
+        support::strip_ansi(&String::from_utf8_lossy(&checked.stderr))
+            .contains(&format!("help: run `hew fix {file}` to apply 3 fixes")),
+        "{}",
+        describe_output(&checked)
+    );
+
+    let parsed = source
+        .replace("func total", "fn total")
+        .replace("sum = a\n", "sum = a;\n")
+        .replace("sum += b\n", "sum += b;\n");
+    run(&["fix", file]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), parsed);
+
+    // `missing` is still an error, so `var three` stays as written.
+    run(&["fix", file]);
+    assert_eq!(fs::read_to_string(&path).unwrap(), parsed);
+
+    let complete = parsed.replace("    println(missing);\n", "");
+    fs::write(&path, &complete).unwrap();
+    let fixed = run(&["fix", file]);
+    assert!(fixed.status.success(), "{}", describe_output(&fixed));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        complete.replace("var three", "let three")
     );
 }
 

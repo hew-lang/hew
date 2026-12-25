@@ -832,11 +832,13 @@ fn announce_signal_stop() {
     if main.is_none() && work.is_empty() {
         return;
     }
+    let finishing = if work.is_empty() {
+        "main".to_owned()
+    } else {
+        actors(work.len())
+    };
     write_report(
-        &format!(
-            "stopping; finishing {} ({bound}). Signal again to end now.",
-            actors(work.len())
-        ),
+        &format!("stopping; finishing {finishing} ({bound}). Signal again to end now."),
         main,
         &work,
     );
@@ -1836,8 +1838,8 @@ fn describe(actor: &crate::actor::HewActor, running: Option<&[RunningTurn]>) -> 
     if activity.is_none() && queued <= 0 && !timer_pending {
         return None;
     }
-    let dispatch = actor.dispatch.map_or(0, |dispatch| dispatch as usize);
-    let type_name = crate::actor_names::type_name(dispatch);
+    let type_name = crate::actor_names::type_of(actor)
+        .unwrap_or_else(|| crate::actor_names::UNNAMED.to_owned());
     let handler = activity
         .as_ref()
         .and_then(|activity| turn_handler(actor, activity, running.unwrap_or_default()));

@@ -178,7 +178,7 @@ impl fmt::Display for CycleError {
             if i > 0 {
                 write!(f, " -> ")?;
             }
-            write!(f, "{id}")?;
+            write!(f, "{}", id.dotted())?;
         }
         Ok(())
     }

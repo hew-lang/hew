@@ -1,6 +1,6 @@
 //! Shared frontend compilation drivers for files, documents, and in-memory programs.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hew_parser::ast::{ImportDecl, Item, Program};
@@ -8,7 +8,7 @@ use hew_parser::ast::{ImportDecl, Item, Program};
 use crate::compile_time;
 use crate::diagnostics::{
     build_module_source_map, fail_on_warning_diagnostics, is_stdlib_owned_diagnostic,
-    is_warning_diagnostic, macro_type_origin, merge_prior_diagnostics,
+    is_warning_diagnostic, macro_type_origin, merge_prior_diagnostics, paths_name_same_file,
     retain_user_facing_diagnostics, type_diagnostic_to_frontend, CheckOutput, FrontendDiagnostic,
     FrontendFailure, SourceSnapshot, StdlibSources,
 };
@@ -18,8 +18,9 @@ use crate::manifest::{load_project_context, project_context_for_program, Project
 use crate::module_graph::resolve_imports_internal;
 use crate::module_loader::{
     canonical_direct_stdlib_module_for_source, file_import, module_membership,
+    resolve_module_import,
 };
-use crate::source_set::read_source;
+use crate::source_set::{read_source, resolve_candidate};
 
 #[derive(Debug)]
 pub struct TypeCheckResult {
@@ -704,13 +705,16 @@ fn run_admitted_document_frontend(
     }
 
     let entry_selection = options.entry_selection;
-    let companion = options.companion.as_deref();
-    if let Some(companion) = companion {
+    if let Some(companion) = implied_companion(Path::new(input), &state.program, options) {
+        state
+            .program
+            .items
+            .retain(|(item, _)| !repeats_companion(item, Path::new(input), &companion, options));
         // First, as an import written at the top of the file: the test file's
         // own declarations (a trait impl) resolve against it.
         state.program.items.insert(
             0,
-            file_import(companion_import_path(Path::new(input), companion)),
+            file_import(companion_import_path(Path::new(input), &companion)),
         );
     }
 
@@ -731,6 +735,30 @@ fn run_admitted_document_frontend(
         return state.stop(FrontendFailure::message_only("parsing failed"));
     }
     state
+}
+
+/// Whether `item` imports the module that a test file already compiles with,
+/// adding no name of its own. `import store;` in `store/store_test.hew` means
+/// what the test has anyway, so it is redundant rather than a collision.
+fn repeats_companion(
+    item: &Item,
+    test: &Path,
+    companion: &Path,
+    options: &FrontendOptions,
+) -> bool {
+    let Item::Import(import) = item else {
+        return false;
+    };
+    let renames = import.module_alias.is_some()
+        || import
+            .spec
+            .iter()
+            .flat_map(hew_parser::ast::ImportSpec::items)
+            .any(|name| name.alias.is_some());
+    !renames
+        && import.file_path.is_none()
+        && resolve_module_import(test, &import.path, options)
+            .is_some_and(|module| paths_name_same_file(&module, companion))
 }
 
 /// The frontend stages every host shares once a program exists: import
@@ -773,6 +801,7 @@ fn run_frontend_after_parse_with_dependency_cache(
     ) {
         return state.stop(failure);
     }
+    crate::frontend_options::order_handlers(&mut state.program, &options.handler_order);
 
     let (typecheck_result, type_diagnostics) = typecheck_program_with_dependency_cache(
         &state.program,
@@ -939,6 +968,39 @@ fn finalize_check_state(
         source: state.source.to_string(),
     };
     Ok((output, state))
+}
+
+/// The source `<stem>.hew` whose public items `<stem>_test.hew` sees without an
+/// import. `None` when the test renames that module in an import or imports its
+/// file by path: that import then decides which names it binds.
+fn implied_companion(
+    input: &Path,
+    program: &Program,
+    options: &FrontendOptions,
+) -> Option<PathBuf> {
+    if !input.to_str()?.ends_with("_test.hew") {
+        return None;
+    }
+    let file = resolve_candidate(&options.documents, input)?;
+    let membership = module_membership(&file, options)?;
+    let companion = membership.test_companion(&file)?;
+    let imported = program.items.iter().any(|(item, _)| {
+        let Item::Import(import) = item else {
+            return false;
+        };
+        if repeats_companion(item, &file, companion, options) {
+            return false;
+        }
+        let source = match &import.file_path {
+            Some(path) => resolve_candidate(
+                &options.documents,
+                &file.parent().unwrap_or(Path::new(".")).join(path),
+            ),
+            None => resolve_module_import(&file, &import.path, options),
+        };
+        source.as_deref() == Some(companion)
+    });
+    (!imported).then(|| companion.to_path_buf())
 }
 
 /// Normalize a synthetic companion import path into a POSIX-style relative or

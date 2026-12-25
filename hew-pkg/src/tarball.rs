@@ -107,17 +107,32 @@ pub fn pack(
     exclude: &[String],
     include: &[String],
 ) -> Result<PackResult, TarballError> {
-    let mut files = crate::package_fs::collect_package_snapshot(dir)?;
-    files.retain(|file| include.is_empty() || matches_any_glob(&file.path, include));
-    files.retain(|file| !matches_any_glob(&file.path, exclude));
+    pack_with_manifest(dir, exclude, include, |_| Ok(()))
+}
 
-    if !files.iter().any(|file| file.path == "hew.toml") {
+/// Like [`pack`], after `edit_manifest` has changed the packed `hew.toml`.
+pub(crate) fn pack_with_manifest(
+    dir: &Path,
+    exclude: &[String],
+    include: &[String],
+    edit_manifest: impl FnOnce(&mut Vec<u8>) -> Result<(), TarballError>,
+) -> Result<PackResult, TarballError> {
+    let mut files = crate::package_fs::collect_package_snapshot(dir)?;
+    files.retain(|file| is_packed(&file.path, exclude, include));
+
+    let Some(manifest) = files.iter_mut().find(|file| file.path == "hew.toml") else {
         return Err(TarballError::MissingManifest);
-    }
+    };
+    edit_manifest(&mut manifest.contents)?;
 
     crate::native_archive::prepare(dir, &mut files)?;
 
     pack_files(&files)
+}
+
+/// Whether the `exclude` and `include` patterns pack the file at `path`.
+pub(crate) fn is_packed(path: &str, exclude: &[String], include: &[String]) -> bool {
+    (include.is_empty() || matches_any_glob(path, include)) && !matches_any_glob(path, exclude)
 }
 
 pub(crate) fn pack_files(

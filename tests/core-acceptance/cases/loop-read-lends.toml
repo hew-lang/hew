@@ -1,0 +1,14 @@
+[[case]]
+id = "loop-read-lends"
+intent = "A loop over a vector that something else keeps reads its elements in place, and bodies that keep, change or replace them see what an owned element would give."
+source = "cases/loop-read-lends.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.env]
+HEW_OBSERVE = "hot"
+
+[case.expected]
+stdout = "170 1\n40\ntrue\n102 2\npart 5\n12\n2\n150\npart 0 0;part 1 1;part 2 2;part 3 3;part 4 4;part 5 5; 1 new\n6\n"
+exit = 0

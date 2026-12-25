@@ -1,0 +1,13 @@
+[[case]]
+id = "structural-builtin-method-reject"
+intent = "A built-in method does not satisfy a trait without an impl"
+source = "cases/structural-builtin-method-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TRAIT_BOUND"
+line = 20
+column = 13

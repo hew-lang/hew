@@ -705,7 +705,7 @@ mod for_loop_iterable_fail_closed {
         let output = checker.check_program(&result.program);
         assert!(
             output.errors.iter().any(|e| {
-                e.kind == TypeErrorKind::NotIterable && e.message.contains("not iterable")
+                e.kind == TypeErrorKind::NotIterable && e.message.contains("type `bool`")
             }),
             "expected 'not iterable' diagnostic for bool iterable; got: {errs:?}",
             errs = output.errors
@@ -1396,7 +1396,7 @@ fn main() {
 
     #[test]
     fn error_typed_iterable_does_not_emit_extra_not_iterable_diagnostic() {
-        // Ty::Error propagates silently; no spurious "type is not iterable".
+        // Ty::Error propagates silently; no spurious `E_NOT_ITERABLE`.
         let errors = check_for_over(Ty::Error);
         assert!(
             !errors
@@ -1408,7 +1408,7 @@ fn main() {
 
     #[test]
     fn never_typed_iterable_does_not_emit_not_iterable_diagnostic() {
-        // Ty::Never is divergent; no spurious "type is not iterable".
+        // Ty::Never is divergent; no spurious `E_NOT_ITERABLE`.
         let errors = check_for_over(Ty::Never);
         assert!(
             !errors
@@ -1452,5 +1452,85 @@ fn diverging_if_arm_leaves_the_value_arm_type_in_argument_position() {
             .contains("type `!` does not implement trait `Display`")),
         "{:#?}",
         both.errors
+    );
+}
+
+#[test]
+fn a_result_that_ends_a_discarded_branch_is_dropped() {
+    let dropped = |body: &str| {
+        let source = format!(
+            "fn save(n: i64) -> i64 fails string {{ n }}\n\
+             actor Store {{\n\
+             receive fn save(n: i64) -> i64 fails string {{ n }}\n\
+             receive fn show(n: i64) {{ println(n); }}\n\
+             }}\n\
+             fn main() {{ let o: Option<i64> = .Some(1); {body} println(o.is_some()); }}"
+        );
+        let errors = check_source(&source).errors;
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.kind == TypeErrorKind::ResultDropped),
+            "{body}: {errors:#?}"
+        );
+        errors.len()
+    };
+    for (body, count) in [
+        ("if true { save(1) }", 1),
+        ("if true { save(1) } else { save(2) }", 2),
+        (
+            "if true { save(1) } else if let .Some(n) = o { save(n) } else { println(0); }",
+            2,
+        ),
+        ("if let .Some(n) = o { save(n) }", 1),
+        ("match 1 { 1 => save(1), _ => { save(2) } }", 2),
+        (
+            "match 1 { 1 => if true { save(1) } else { save(2) }, _ => save(3) }",
+            3,
+        ),
+        ("for n in 0..2 { save(n) }", 1),
+        ("for n in 0..2 { if true { save(n) } }", 1),
+        ("if true { for n in 0..2 { save(n) } }", 1),
+        ("while o.is_none() { save(1) }", 1),
+        ("loop { if true { break; } save(1) }", 1),
+        ("defer save(1);", 1),
+        ("defer { save(1) }", 1),
+        ("defer { save(1); }", 1),
+        ("defer err { save(1) }", 1),
+        ("defer { let _ = save(1); }", 0),
+        ("defer println(1);", 0),
+        ("scope { fork save(1); }", 1),
+        ("scope { fork { save(1) }; }", 1),
+        ("scope { for n in 0..2 { fork save(n); } }", 1),
+        ("scope { let _ = fork save(1); }", 0),
+        ("scope { let t = fork save(1); let _ = await t; }", 0),
+        ("scope { fork println(1); }", 0),
+        ("let s = spawn Store; scope { fork s.save(1); }", 1),
+        ("let s = spawn Store; scope { fork s.show(1); }", 0),
+        ("if true { let _ = save(1); }", 0),
+        ("if true { save(1) handle _ { 0 } }", 0),
+        (
+            "let n = if true { save(1) } else { save(2) }; let _ = n;",
+            0,
+        ),
+    ] {
+        assert_eq!(dropped(body), count, "{body}");
+    }
+}
+
+#[test]
+fn a_deferred_dropped_result_suggests_what_a_deferred_action_accepts() {
+    let errors = check_source(
+        "fn save(n: i64) -> i64 fails string { n }\n\
+         fn main() { defer save(1); }",
+    )
+    .errors;
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(
+        errors[0].suggestions,
+        [
+            "handle it inside the action with `match` or `handle`, or discard it \
+          deliberately with `defer { let _ = <expr>; }`"
+        ]
     );
 }

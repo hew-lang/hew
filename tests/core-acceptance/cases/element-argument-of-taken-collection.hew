@@ -1,0 +1,58 @@
+// An element with no copy is borrowed from its collection, so a call that
+// takes the collection cannot also read the element.
+#[resource]
+type Item {
+    id: i64;
+}
+
+impl Item {
+    fn close(consume self) {}
+}
+
+type Pair {
+    left: Item;
+    right: Item;
+}
+
+type Shelf {
+    pairs: Vec<Pair>;
+}
+
+impl Shelf {
+    fn pick(consume self, item: Item) -> i64 {
+        item.id + self.pairs.len()
+    }
+}
+
+fn both(item: Item, consume items: Vec<Item>) -> i64 {
+    item.id + items.len()
+}
+
+fn count(consume items: Vec<Item>) -> i64 {
+    items.len()
+}
+
+fn call_reads_element() {
+    let items = [Item { id: 1 }];
+    let first = items[0];
+    println(both(first, items));
+}
+
+fn method_reads_field_of_element() {
+    let shelf = Shelf { pairs: [Pair { left: Item { id: 1 }, right: Item { id: 2 } }] };
+    let pair = shelf.pairs[0];
+    println(shelf.pick(pair.left));
+}
+
+fn later_read() {
+    let items = [Item { id: 1 }];
+    let first = items[0];
+    let n = count(items);
+    println(n + first.id);
+}
+
+fn main() {
+    call_reads_element();
+    method_reads_field_of_element();
+    later_read();
+}

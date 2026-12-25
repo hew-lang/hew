@@ -28,7 +28,7 @@ mod clone_rc;
 mod collections;
 mod dispatch;
 mod module_resolution;
-mod named_method_resolution;
+pub(super) mod named_method_resolution;
 mod primitive_trait_dispatch;
 mod runtime_rewrite;
 mod runtime_symbol_dispatch;
@@ -88,8 +88,10 @@ impl CollectionKind {
     /// Methods this collection implements without a source declaration.
     fn builtin_method_names(self) -> &'static [&'static str] {
         match self {
-            CollectionKind::HashMap => &["len", "insert", "contains_key", "is_empty", "get"],
-            CollectionKind::HashSet => &["len", "insert", "contains", "is_empty"],
+            CollectionKind::HashMap => {
+                &["len", "insert", "contains_key", "is_empty", "get", "remove"]
+            }
+            CollectionKind::HashSet => &["len", "insert", "contains", "is_empty", "remove"],
         }
     }
 

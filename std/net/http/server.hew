@@ -13,9 +13,9 @@
 //! fn main() {
 //!     match http.listen(":8080") {
 //!         .Ok(server) => {
-//!             let req = server.accept().expect("accept request");
-//!             req.respond_text(200, "Hello from Hew!").expect("respond_text succeeds");
-//!             server.close();
+//!             for req in server.incoming() {
+//!                 let _ = req.respond_text(200, "Hello from Hew!");
+//!             }
 //!         }
 //!         .Err(err) => {
 //!             println(f"{err}");
@@ -25,6 +25,8 @@
 //! ```
 
 import std.net;
+
+import std.stream;
 
 /// Settings for a listener. The connection count must be between 1 and 1024.
 /// Each request head and body gets its own positive timeout. An optional
@@ -38,9 +40,9 @@ pub type Limits {
 /// An HTTP server bound to a TCP address.
 ///
 /// Created by calling `http.listen(addr)`, which returns `Err` when the
-/// address cannot be bound. Use `accept()` to wait for incoming requests in a
-/// loop. Closing the server stops it listening; requests it accepted, and their
-/// responses, go on.
+/// address cannot be bound. Use `incoming()` to serve requests in a loop, or
+/// `accept()` to take one at a time. Closing the server stops it listening;
+/// requests it accepted, and their responses, go on.
 #[resource]
 #[opaque]
 pub type Server {
@@ -144,6 +146,44 @@ impl Server {
         unsafe {
             hew_http_server_close(self)
         };
+    }
+
+    /// The requests this server accepts, one per receive, as a stream that
+    /// owns the server and closes it when the stream closes.
+    ///
+    /// A shutdown request ends the stream, so on Ctrl-C or SIGTERM a loop over
+    /// it finishes the current request and `main` continues after the loop. When
+    /// the process runs out of descriptors, new clients wait until others close.
+    /// Any other accept failure traps. Read `port` before calling this.
+    ///
+    /// Handle each request in its own task when one slow response must not
+    /// delay the next request.
+    ///
+    /// # Examples
+    ///
+    /// ```hew,no_run
+    /// import std.net;
+    /// import std.net.http.server as http;
+    ///
+    /// fn main() fails net.NetError {
+    ///     let server = http.listen("127.0.0.1:8080")?;
+    ///     for req in server.incoming() {
+    ///         let _ = req.respond_text(200, f"you asked for {req.path()}");
+    ///     }
+    /// }
+    /// ```
+    pub fn incoming(consume self) -> Stream<Request> {
+        stream.from_generator(accepted_requests(self))
+    }
+}
+
+gen fn accepted_requests(consume server: Server) -> Request {
+    loop {
+        match server.accept() {
+            .Ok(request) => yield request,
+            .Err(.Cancelled(_)) => return,
+            .Err(error) => panic(f"incoming: {error}"),
+        }
     }
 }
 

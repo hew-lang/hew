@@ -72,7 +72,7 @@ impl Checker {
                 ),
             };
             let mut err =
-                crate::error::TypeError::new(TypeErrorKind::InvalidOperation, check.span, message);
+                crate::error::TypeError::new(TypeErrorKind::NotCloneable, check.span, message);
             if let Some(module) = check.source_module {
                 err = err.with_source_module(module);
             }

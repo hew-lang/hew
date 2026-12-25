@@ -1466,7 +1466,7 @@ impl Checker {
         {
             self.check_arity(args, 0, "`Vec.clone`", span);
             self.report_error(
-                TypeErrorKind::InvalidOperation,
+                TypeErrorKind::NotCloneable,
                 span,
                 format!(
                     "`Vec<{}>.clone()` is not supported: a pipe half is cloned one handle at a \

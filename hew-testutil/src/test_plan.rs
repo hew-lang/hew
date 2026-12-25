@@ -262,7 +262,7 @@ const RULES: &[Rule] = &[
     rule(".github/workflows/advisories.yml", &[], Tests::None),
     rule(".github/workflows/coverage.yml", &[], Tests::None),
     rule(".github/workflows/formal-", &[], Tests::None),
-    rule(".github/workflows/freebsd.yml", &[], Tests::None),
+    rule(".github/workflows/freebsd", &[], Tests::None),
     rule(".github/workflows/nightly-", &[], Tests::None),
     rule(".github/workflows/observe-desktop-mac.yml", &[], Tests::None),
 ];

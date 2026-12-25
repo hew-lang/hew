@@ -112,6 +112,7 @@ impl Checker {
             }
         } else if let Some((root, path)) = place {
             self.env.discount_mutation_receiver_read(root);
+            self.take_changed_place(root, &path, &receiver.1);
             self.mark_binding_written(root, span);
             self.replace_place_value_candidates(
                 receiver,
@@ -2230,6 +2231,7 @@ impl Checker {
                                         &receiver.1,
                                         crate::env::PlaceUse::Release,
                                     );
+                                    self.give_up_payload_named(*receiver_name, &receiver.1);
                                     match self.env.mark_released(*receiver_name, receiver.1.clone())
                                     {
                                         Some(Some(prior)) => {
@@ -3183,6 +3185,7 @@ impl Checker {
         args: &[CallArg],
         span: &Span,
     ) -> Option<(AppliedCallSignature, usize)> {
+        let receiver = self_ty.clone();
         let (sig, trait_params, holes) =
             self.instantiate_bound_method_signature(self_ty, declaring, sig, bounds);
         let applied = self.apply_instantiated_call_signature_with_assoc(
@@ -3203,6 +3206,14 @@ impl Checker {
             }),
         );
         if bounds.len() == 1 {
+            self.record_bound_call(
+                &receiver,
+                declaring,
+                method,
+                &bounds[0],
+                &applied.type_args,
+                span,
+            );
             return Some((applied, 0));
         }
         // Application freshens the signature's open variables; link the
@@ -3210,10 +3221,19 @@ impl Checker {
         for (declared, applied) in sig.params.iter().zip(&applied.params) {
             self.try_unify_with_owner_identity(&declared.ty, applied);
         }
-        if trait_params.is_empty() {
-            return Some((applied, 0));
-        }
-        let chosen = self.select_bound(subject, noun, method, &holes, bounds, span)?;
+        let chosen = if trait_params.is_empty() {
+            0
+        } else {
+            self.select_bound(subject, noun, method, &holes, bounds, span)?
+        };
+        self.record_bound_call(
+            &receiver,
+            declaring,
+            method,
+            &bounds[chosen],
+            &applied.type_args,
+            span,
+        );
         Some((applied, chosen))
     }
 

@@ -643,6 +643,7 @@ impl LowerCtx<'_> {
             ty: ResolvedTy::Unit,
             span,
             exit: None,
+            continues: false,
         })
     }
 
@@ -1013,6 +1014,7 @@ impl LowerCtx<'_> {
             ty: ResolvedTy::Unit,
             span,
             exit: None,
+            continues: false,
         })
     }
 }

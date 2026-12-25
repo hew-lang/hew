@@ -1,0 +1,14 @@
+[[case]]
+id = "element-read-lends"
+intent = "An indexed element that is only read costs no copy, and a program cannot tell: writes, escapes, shared handles and actor state keep the values they had."
+source = "cases/element-read-lends.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.env]
+HEW_OBSERVE = "hot"
+
+[case.expected]
+stdout = "24 1\n-1\n3\n3\n5\n6\n0\n1 part 1 9\npart 2 3\npart 3 0\n1 50\n3 7\n13\n100 1\n2\n2\npart 2 part 40\npart 3 4 part 50 1\npart 2\n"
+exit = 0

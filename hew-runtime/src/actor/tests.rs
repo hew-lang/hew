@@ -1368,6 +1368,16 @@ fn make_stop_test_actor(initial_state: HewActorState) -> (*mut HewActor, *mut He
     make_stop_test_actor_with_id(1, initial_state)
 }
 
+/// A stop-test actor published under a fresh identity, as every spawned
+/// actor is, so the held-pointer entry points can pin it. The caller holds
+/// `runtime_test_guard()` and untracks the actor before freeing it.
+fn make_tracked_stop_test_actor(initial_state: HewActorState) -> (*mut HewActor, *mut HewMailbox) {
+    let (actor, mailbox) = make_stop_test_actor_with_id(0, initial_state);
+    // SAFETY: the helper returned a fully initialized actor this test owns.
+    assert!(unsafe { live_actors::track_test_actor(actor) });
+    (actor, mailbox)
+}
+
 fn make_stop_test_actor_with_id(
     id: u64,
     initial_state: HewActorState,
@@ -1460,7 +1470,7 @@ fn idle_stop_retires_ask_enqueued_before_sender_wake_cas() {
             // SAFETY: upheld by the caller; this method exists so the
             // closure captures the Send wrapper as a whole, rather than
             // disjoint-capturing its raw-pointer fields.
-            unsafe { ask_with_channel_pinned(self.actor, 1, ptr::null_mut(), 0, self.ch.cast()) }
+            unsafe { hew_actor_ask_with_channel(self.actor, 1, ptr::null_mut(), 0, self.ch) }
         }
     }
 
@@ -2753,9 +2763,11 @@ fn cross_runtime_send_fails_closed() {
 
     // Control: re-stamp as the default runtime and the SAME send now
     // succeeds (the check is invisible single-runtime).
+    // A same-runtime actor is published under this runtime's identity.
     // SAFETY: the test owns `actor`.
     unsafe {
         (*actor).runtime_id = crate::runtime_id::RuntimeId::DEFAULT;
+        assert!(live_actors::track_test_actor(actor));
     }
     // SAFETY: as above.
     let ok_rc = unsafe { hew_actor_try_send(actor, 1, ptr::null_mut(), 0) };
@@ -2767,6 +2779,7 @@ fn cross_runtime_send_fails_closed() {
 
     // SAFETY: the test fully owns the actor and its mailbox.
     unsafe {
+        assert!(live_actors::untrack_actor(actor));
         drop(Box::from_raw(actor));
         mailbox::hew_mailbox_free(mailbox);
     }
@@ -2779,8 +2792,8 @@ fn cross_runtime_send_fails_closed() {
 #[test]
 fn injected_drop_fault_reports_loss_not_delivery() {
     let _guard = crate::runtime_test_guard();
-    let actor_id = 0xD40Bu64;
-    let (actor, mailbox) = make_stop_test_actor_with_id(actor_id, HewActorState::Idle);
+    let (actor, mailbox) = make_tracked_stop_test_actor(HewActorState::Idle);
+    let actor_id = actor_id_of(actor);
 
     // Two drops: one for the tell below, one for the ask.
     crate::deterministic::hew_fault_clear_all();
@@ -2828,6 +2841,7 @@ fn injected_drop_fault_reports_loss_not_delivery() {
     crate::deterministic::hew_deterministic_reset();
     // SAFETY: the test fully owns the actor and its mailbox.
     unsafe {
+        assert!(live_actors::untrack_actor(actor));
         drop(Box::from_raw(actor));
         mailbox::hew_mailbox_free(mailbox);
     }
@@ -5118,7 +5132,8 @@ fn stop_idle_actor_is_idempotent_and_requests_no_shutdown() {
 
 #[test]
 fn stop_runnable_actor_does_not_request_shutdown() {
-    let (actor, mailbox) = make_stop_test_actor(HewActorState::Runnable);
+    let _guard = crate::runtime_test_guard();
+    let (actor, mailbox) = make_tracked_stop_test_actor(HewActorState::Runnable);
 
     // SAFETY: actor/mailbox pointers are valid for the duration of the test.
     unsafe {
@@ -5139,6 +5154,7 @@ fn stop_runnable_actor_does_not_request_shutdown() {
             0,
             "the stop is out of band — nothing is ever enqueued"
         );
+        assert!(live_actors::untrack_actor(actor));
         mailbox::hew_mailbox_free(mailbox);
         drop(Box::from_raw(actor));
     }
@@ -5171,7 +5187,8 @@ fn logical_fault_allocation_does_not_publish_an_actor_crash() {
 
 #[test]
 fn terminate_queued_continuation_latches_cancellation() {
-    let (actor, mailbox) = make_stop_test_actor(HewActorState::Runnable);
+    let _guard = crate::runtime_test_guard();
+    let (actor, mailbox) = make_tracked_stop_test_actor(HewActorState::Runnable);
     // SAFETY: this fixture owns both allocations. The parked pointer is
     // only a presence marker; no scheduler runs or dereferences it.
     unsafe {
@@ -5192,6 +5209,7 @@ fn terminate_queued_continuation_latches_cancellation() {
         (*actor)
             .suspended_cont
             .store(ptr::null_mut(), Ordering::Release);
+        assert!(live_actors::untrack_actor(actor));
         mailbox::hew_mailbox_free(mailbox);
         drop(Box::from_raw(actor));
     }
@@ -5732,7 +5750,8 @@ fn close_then_stop_runnable_actor_requests_no_shutdown() {
 
 #[test]
 fn terminate_running_actor_latches_the_stop_flag_without_enqueueing() {
-    let (actor, mailbox) = make_stop_test_actor(HewActorState::Running);
+    let _guard = crate::runtime_test_guard();
+    let (actor, mailbox) = make_tracked_stop_test_actor(HewActorState::Running);
 
     // SAFETY: actor/mailbox pointers are valid for the duration of the test.
     unsafe {
@@ -5751,6 +5770,7 @@ fn terminate_running_actor_latches_the_stop_flag_without_enqueueing() {
             0,
             "the stop must consume no queue slot and allocate no node"
         );
+        assert!(live_actors::untrack_actor(actor));
         mailbox::hew_mailbox_free(mailbox);
         drop(Box::from_raw(actor));
     }
@@ -5758,7 +5778,8 @@ fn terminate_running_actor_latches_the_stop_flag_without_enqueueing() {
 
 #[test]
 fn close_then_terminate_running_actor_latches_the_stop_flag() {
-    let (actor, mailbox) = make_stop_test_actor(HewActorState::Running);
+    let _guard = crate::runtime_test_guard();
+    let (actor, mailbox) = make_tracked_stop_test_actor(HewActorState::Running);
 
     // SAFETY: actor/mailbox pointers are valid for the duration of the test.
     unsafe {
@@ -5790,6 +5811,7 @@ fn close_then_terminate_running_actor_latches_the_stop_flag() {
             "the stop must consume no queue slot and allocate no node"
         );
 
+        assert!(live_actors::untrack_actor(actor));
         mailbox::hew_mailbox_free(mailbox);
         drop(Box::from_raw(actor));
     }
@@ -7922,4 +7944,259 @@ fn native_send_wait_retry_preserves_translated_interface_slot() {
     hew_actor_handle_release(actor);
     assert_eq!(live_actors::identity_counts_for_test(), (0, 0));
     drop(sched);
+}
+
+/// Rendezvous for the gated child turn in
+/// `held_pointer_send_keeps_a_crashing_supervised_child_until_its_wake`.
+static CRASH_SEND_GATE: Mutex<
+    Option<(
+        std::sync::Arc<std::sync::Barrier>,
+        std::sync::Arc<std::sync::Barrier>,
+    )>,
+> = Mutex::new(None);
+
+const CRASH_SEND_GATE_MSG: i32 = 1;
+const CRASH_SEND_CRASH_MSG: i32 = 2;
+
+unsafe extern "C-unwind" fn crash_send_gated_dispatch(
+    _ctx: *mut crate::execution_context::HewExecutionContext,
+    _state: *mut c_void,
+    msg_type: i32,
+    _data: *mut c_void,
+    _size: usize,
+    _borrow_mode: i32,
+) -> *mut c_void {
+    if msg_type == CRASH_SEND_GATE_MSG {
+        let gate = CRASH_SEND_GATE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some((entered, release)) = gate {
+            entered.wait();
+            release.wait();
+        }
+    }
+    ptr::null_mut()
+}
+
+/// Spawn an idle actor with a one-slot `Block` mailbox, fill the slot, and
+/// park a held-pointer sender inside its capacity wait under its pin. Returns
+/// the actor and the sender, whose result is the send's error code.
+fn park_blocked_held_pointer_sender() -> (*mut HewActor, std::thread::JoinHandle<i32>) {
+    let opts = HewActorOpts {
+        init_state: ptr::null_mut(),
+        state_size: 0,
+        dispatch: Some(noop_dispatch),
+        mailbox_capacity: 1,
+        overflow: HewOverflowPolicy::Block as i32,
+        coalesce_match_fn: None,
+        coalesce_fallback: 0,
+        message_drop_fn: None,
+        budget: 0,
+        cycle_capable: 0,
+    };
+    // SAFETY: opts is valid for the duration of the call.
+    let actor = unsafe { hew_actor_spawn_opts(&raw const opts) };
+    assert!(!actor.is_null());
+    // SAFETY: the actor is live; its mailbox lives as long as it does.
+    let mb = unsafe { (*actor).mailbox.cast::<mailbox::HewMailbox>() };
+    // Fill the slot without scheduling the actor, so it stays idle and full.
+    // SAFETY: as above.
+    let filled = unsafe { mailbox::hew_mailbox_send(mb, 1, ptr::null_mut(), 0) };
+    assert_eq!(filled, HewError::Ok as i32);
+    let (hook, entered, release) = mailbox::BlockPreWaitHookGuard::install(mb);
+    // SAFETY: the sender pins the actor before it reads it.
+    let target = unsafe { crate::send_ptr::SendPtr::new(actor) };
+    // SAFETY: the actor is live when the send begins; the send pins it.
+    let sender = std::thread::spawn(move || unsafe {
+        actor_send_result_internal(target.as_ptr(), 2, ptr::null_mut(), 0)
+    });
+    // The sender holds its pin and is about to sleep for capacity. It keeps
+    // `block_wait` until the condvar releases it, so a close cannot slip past.
+    entered.wait();
+    release.wait();
+    drop(hook);
+    (actor, sender)
+}
+
+/// Wake a sender left blocked on an actor a failed free leaked.
+///
+/// # Safety
+///
+/// `actor` was leaked rather than freed, so it and its mailbox are allocated.
+unsafe fn release_leaked_blocked_sender(actor: *mut HewActor) {
+    // SAFETY: forwarded from this function's contract.
+    unsafe { mailbox::mailbox_close((*actor).mailbox.cast()) };
+}
+
+/// Freeing an idle actor while a held-pointer sender sleeps on its full
+/// `Block` mailbox closes the mailbox before waiting out lifetime references:
+/// the sender wakes refused and drops its pin, the free finishes, and the
+/// mailbox stays allocated until the woken sender has left it.
+#[test]
+fn free_wakes_a_held_pointer_sender_blocked_for_capacity() {
+    let _guard = crate::runtime_test_guard();
+    let (actor, sender) = park_blocked_held_pointer_sender();
+    // SAFETY: the test owns the actor; the sender only holds a pin.
+    let rc = unsafe { hew_actor_free(actor) };
+    if rc != 0 {
+        // SAFETY: a failed free leaks the actor, so its mailbox is still
+        // allocated; closing it releases the sender, whose ingress would
+        // otherwise hold the runtime's teardown and hang the failure.
+        unsafe { release_leaked_blocked_sender(actor) };
+    }
+    assert_eq!(rc, 0, "the free must not wait out a sender nothing wakes");
+    assert_eq!(
+        sender.join().expect("sender thread"),
+        HewError::ErrActorStopped as i32,
+        "the blocked sender must be refused as stopped"
+    );
+}
+
+static CLEANUP_FREE_TARGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static CLEANUP_FREE_SEEN: AtomicBool = AtomicBool::new(false);
+
+fn record_cleanup_free(actor: *mut HewActor) {
+    if actor.addr() == CLEANUP_FREE_TARGET.load(Ordering::Acquire) {
+        CLEANUP_FREE_SEEN.store(true, Ordering::Release);
+    }
+}
+
+/// Runtime cleanup closes a tracked actor's mailbox before waiting for its
+/// pins, so a sender blocked for capacity wakes and the actor is freed.
+#[test]
+fn cleanup_wakes_a_held_pointer_sender_blocked_for_capacity() {
+    let _guard = crate::runtime_test_guard();
+    let (actor, sender) = park_blocked_held_pointer_sender();
+    CLEANUP_FREE_TARGET.store(actor.addr(), Ordering::Release);
+    CLEANUP_FREE_SEEN.store(false, Ordering::Release);
+    set_pre_queue_destroy_hook_for_test(Some(record_cleanup_free));
+    // SAFETY: no scheduler workers or dispatches exist under the test guard.
+    unsafe { cleanup_all_actors() };
+    set_pre_queue_destroy_hook_for_test(None);
+    let freed = CLEANUP_FREE_SEEN.load(Ordering::Acquire);
+    if !freed {
+        // SAFETY: as in the free case, the leaked actor is still allocated.
+        unsafe { release_leaked_blocked_sender(actor) };
+    }
+    assert!(freed, "cleanup must free the actor rather than leak it");
+    assert_eq!(
+        sender.join().expect("sender thread"),
+        HewError::ErrActorStopped as i32
+    );
+}
+
+/// A held-pointer send whose message crashes a supervised child must keep the
+/// child allocated until the sender's wake is done.
+///
+/// The child runs on the only worker, parked inside its first turn. The sender
+/// links the crash message and parks before its wake; the child then drains
+/// that message itself, crashes, and its supervisor frees it on the same
+/// worker, so no activation reference is left by then. The sender's pin is
+/// the one reference the free can still find: it must wait for it, and it
+/// finalizes only after the sender returns. Without the pin the free
+/// finalizes first and the sender's wake reads freed memory.
+#[test]
+fn held_pointer_send_keeps_a_crashing_supervised_child_until_its_wake() {
+    let _guard = crate::runtime_test_guard();
+    let _scheduler = scheduler::RealSchedulerForTest::install_with_workers(1);
+    crate::deterministic::hew_deterministic_reset();
+
+    let gate_entered = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let gate_release = std::sync::Arc::new(std::sync::Barrier::new(2));
+    *CRASH_SEND_GATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some((
+        std::sync::Arc::clone(&gate_entered),
+        std::sync::Arc::clone(&gate_release),
+    ));
+
+    // SAFETY: the test owns the supervisor; the child pointer is used only
+    // while the supervisor keeps it, and by the sender before its free.
+    unsafe {
+        let sup =
+            crate::supervisor::hew_supervisor_new(crate::supervisor::STRATEGY_ONE_FOR_ONE, 5, 60);
+        assert!(!sup.is_null());
+        let spec = crate::supervisor::HewChildSpec {
+            name: ptr::null(),
+            init_state: ptr::null_mut(),
+            init_state_size: 0,
+            dispatch: Some(crash_send_gated_dispatch),
+            sys_dispatch: None,
+            restart_policy: crate::supervisor::RESTART_PERMANENT,
+            mailbox_capacity: -1,
+            overflow: 1,
+            coalesce_match_fn: None,
+            coalesce_fallback: 1,
+            message_drop_fn: None,
+            cycle_capable: 0,
+            lifecycle_fn: None,
+            init_fn: None,
+            config: ptr::null_mut(),
+            config_size: 0,
+        };
+        assert_eq!(
+            crate::supervisor::hew_supervisor_add_child_spec(sup, &raw const spec),
+            0
+        );
+        assert_eq!(crate::supervisor::hew_supervisor_start(sup), 0);
+        let child = crate::supervisor::hew_supervisor_get_child_wait(sup, 0, 5_000);
+        assert!(!child.is_null(), "the child must start");
+        let child_id = (*child).id;
+
+        // Park the child inside its first turn; the next one it runs crashes.
+        hew_actor_send(child, CRASH_SEND_GATE_MSG, ptr::null_mut(), 0);
+        gate_entered.wait();
+        crate::deterministic::hew_fault_inject_crash(child_id, 1);
+
+        let (send_hook, send_entered, send_release) = SendPostEnqueueHookGuard::install(child_id);
+        let (free_hook, progress, free_release) = install_free_progress_hook_for_test(child_id);
+        let child_addr = child as usize;
+        // The child is live when the send begins.
+        let sender = std::thread::spawn(move || {
+            hew_actor_send(
+                child_addr as *mut HewActor,
+                CRASH_SEND_CRASH_MSG,
+                ptr::null_mut(),
+                0,
+            );
+        });
+        // The crash message is linked; the sender has not attempted its wake.
+        send_entered.wait();
+
+        // The child finishes its first turn, drains the crash message without
+        // the sender's wake, crashes, and its supervisor frees it.
+        gate_release.wait();
+        let first = progress
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the supervisor must free the crashed child");
+
+        // The sender finishes its wake. With the pin the child is still
+        // allocated; without it the wake reads freed memory, which ASan
+        // reports, and the assertion below fails either way.
+        send_release.wait();
+        sender.join().expect("sender thread");
+        assert_eq!(
+            first,
+            FreeProgress::WaitingForReferences,
+            "the free must wait for the sender still inside its send"
+        );
+        free_release.send(()).expect("free waits for release");
+        assert_eq!(
+            progress.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(FreeProgress::Finalizing),
+            "the free must finish once the sender has returned"
+        );
+        assert!(
+            crate::supervisor::test_wait_for_restart(sup, 1, 5_000) >= 1,
+            "the supervisor must restart the child"
+        );
+        drop(free_hook);
+        drop(send_hook);
+        crate::supervisor::hew_supervisor_stop(sup);
+    }
+    *CRASH_SEND_GATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+    crate::deterministic::hew_deterministic_reset();
 }

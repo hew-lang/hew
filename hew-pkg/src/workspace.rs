@@ -72,8 +72,8 @@ pub enum WorkspaceError {
     Manifest {
         /// The manifest that failed.
         path: PathBuf,
-        /// The underlying error.
-        source: manifest::ManifestError,
+        /// The underlying error, boxed to keep the result small.
+        source: Box<manifest::ManifestError>,
     },
     /// The root manifest's `[workspace]` table is malformed.
     Invalid {
@@ -152,7 +152,7 @@ pub fn load(root: &Path) -> Result<Workspace, WorkspaceError> {
         let manifest = manifest::parse_manifest(&manifest_path).map_err(|source| {
             WorkspaceError::Manifest {
                 path: manifest_path.clone(),
-                source,
+                source: Box::new(source),
             }
         })?;
         if let Some(first) = seen.insert(manifest.package.name.clone(), dir.clone()) {
@@ -176,12 +176,12 @@ fn member_dirs(root: &Path) -> Result<(PathBuf, BTreeSet<PathBuf>), WorkspaceErr
         .canonicalize()
         .map_err(|error| WorkspaceError::Manifest {
             path: root.join(MANIFEST_FILE),
-            source: error.into(),
+            source: Box::new(error.into()),
         })?;
     let path = root.join(MANIFEST_FILE);
     let text = std::fs::read_to_string(&path).map_err(|error| WorkspaceError::Manifest {
         path: path.clone(),
-        source: error.into(),
+        source: Box::new(error.into()),
     })?;
     let file: WorkspaceFile = toml::from_str(&text).map_err(|error| WorkspaceError::Invalid {
         path: path.clone(),
@@ -334,8 +334,10 @@ pub fn join(directory: &Path, name: &str) -> Result<Option<PathBuf>, WorkspaceEr
     }
     let path = workspace.root.join(MANIFEST_FILE);
     let entry = crate::resolver::workspace_lock_path(&workspace.root, &directory);
-    manifest::add_workspace_member(&path, &entry)
-        .map_err(|source| WorkspaceError::Manifest { path, source })?;
+    manifest::add_workspace_member(&path, &entry).map_err(|source| WorkspaceError::Manifest {
+        path,
+        source: Box::new(source),
+    })?;
     Ok(Some(workspace.root))
 }
 
@@ -417,11 +419,14 @@ impl Workspace {
             .canonicalize()
             .map_err(|error| WorkspaceError::Manifest {
                 path: dir.join(MANIFEST_FILE),
-                source: error.into(),
+                source: Box::new(error.into()),
             })?;
         let path = dir.join(MANIFEST_FILE);
-        let manifest = manifest::parse_manifest(&path)
-            .map_err(|source| WorkspaceError::Manifest { path, source })?;
+        let manifest =
+            manifest::parse_manifest(&path).map_err(|source| WorkspaceError::Manifest {
+                path,
+                source: Box::new(source),
+            })?;
         Ok(Self {
             root: dir.clone(),
             members: vec![Member { dir, manifest }],

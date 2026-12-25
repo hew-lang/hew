@@ -934,13 +934,16 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
                 .members;
             let failure = Failure::new(
                 Kind::Usage,
-                format!("`{}` is a workspace, not a package", path.display()),
+                format!(
+                    "`{}` is a workspace, not a package",
+                    hew_compile::portable_path(&path)
+                ),
             );
             return Err(members.iter().fold(failure, |failure, member| {
                 let member_path = resolver::workspace_lock_path(&directory, &member.dir);
                 failure.help(format!(
                     "`hew add --path {}` adds {}",
-                    path.join(member_path).display(),
+                    hew_compile::portable_path(&path.join(member_path)),
                     member.name()
                 ))
             }));
@@ -948,7 +951,10 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
         Err(error) => {
             return Err(Failure::new(
                 Kind::Manifest,
-                format!("cannot load the package at `{}`: {error}", path.display()),
+                format!(
+                    "cannot load the package at `{}`: {error}",
+                    hew_compile::portable_path(&path)
+                ),
             ))
         }
     };
@@ -961,7 +967,7 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
             Kind::Manifest,
             format!(
                 "the package at `{}` is called `{}`, not `{name}`",
-                path.display(),
+                hew_compile::portable_path(&path),
                 package.name
             ),
         ));
@@ -972,7 +978,7 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
                 Kind::Manifest,
                 format!(
                     "the package at `{}` is version {}, which `{requirement}` does not admit",
-                    path.display(),
+                    hew_compile::portable_path(&path),
                     package.version
                 ),
             ));
@@ -986,11 +992,7 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
             features: None,
             default_features: None,
             registry: None,
-            // A manifest is shared between platforms, and all of them read `/`.
-            path: Some(
-                path.to_string_lossy()
-                    .replace(std::path::MAIN_SEPARATOR, "/"),
-            ),
+            path: Some(hew_compile::portable_path(&path)),
         }),
         member: None,
     })
@@ -1407,6 +1409,11 @@ pub fn packages_placed_by_hand(root: &Path) -> bool {
     !root.join(crate::project::LOCK_FILE).exists() && !root.join(INSTALLED_MARKER).exists()
 }
 
+/// Remove an installed entry, or anything else, without following links:
+/// removing `.hew/packages` leaves the sources of its linked path
+/// dependencies alone.
+pub use crate::atomic_fs::remove_entry;
+
 /// Whether `.hew/packages` holds a version that admits every requirement of
 /// the package `m` and of everything it depends on.
 fn unlocked_packages_satisfy(root: &Path, m: &manifest::HewManifest) -> bool {
@@ -1530,8 +1537,12 @@ fn current_lock(
 /// With a `native_target`, registry packages with a `[native]` Rust crate
 /// also select their signed prebuilt for that target and pin it in
 /// `hew.lock`; publish passes `None` because it never links native code.
-/// Returns canonical installed roots mapped to their resolved local sources,
-/// including copies on platforms that do not materialize packages as links.
+/// Path dependencies are linked: a symbolic link on Unix and a directory
+/// junction on Windows, so a package's installed root and its source
+/// canonicalize to one directory. Windows copies one a junction cannot
+/// reach, on a network share or a volume without reparse points. Returns
+/// each canonical installed root of a path dependency, link or copy, mapped
+/// to its resolved local source.
 ///
 /// # Errors
 ///
@@ -1846,6 +1857,24 @@ pub(crate) fn install_dependencies(
         });
 
         let link = crate::paths::package_link(&local_packages, name)?;
+        if let Some(outer) = crate::paths::linked_package_above(&local_packages, &link) {
+            let current = resolved
+                .get(&outer)
+                .is_some_and(|other| matches!(other.source, resolver::PackageSource::Path(_)));
+            if !current {
+                // The link of a path dependency the project no longer has.
+                let stale = crate::paths::package_link(&local_packages, &outer)?;
+                crate::atomic_fs::remove_entry(&stale)
+                    .map_err(|e| format!("cannot remove {}: {e}", stale.display()))?;
+            }
+        }
+        if let Some(outer) = crate::paths::linked_package_above(&local_packages, &link) {
+            return Err(format!(
+                "cannot install {name} inside {outer}: {outer} is a path dependency, \
+                 so {name} would be written into its source"
+            )
+            .into());
+        }
         if let Some(parent) = link.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -2803,7 +2832,7 @@ fn pack_publish_members(
                 if !archive.files.iter().any(|file| file == relative) {
                     return Err(format!(
                         "E_PUBLISH_MISSING_INPUT: compilation input `{}` is excluded from workspace dependency `{}`",
-                        relative.display(), sibling.name()
+                        hew_compile::portable_path(relative), sibling.name()
                     ));
                 }
                 Ok(())
@@ -3508,8 +3537,14 @@ fn cmd_remove(package: &str) {
                     return;
                 }
             };
-            if std::fs::symlink_metadata(&link).is_ok() {
-                if let Err(e) = remove_path_for_replacement(&link) {
+            let packages = project_packages_path(&cwd);
+            if let Some(outer) = crate::paths::linked_package_above(&packages, &link) {
+                eprintln!(
+                    "warning: left {} alone: it is inside {outer}, a path dependency's source",
+                    link.display()
+                );
+            } else if std::fs::symlink_metadata(&link).is_ok() {
+                if let Err(e) = crate::atomic_fs::remove_entry(&link) {
                     eprintln!("warning: could not remove {}: {e}", link.display());
                 }
             }
@@ -4166,7 +4201,6 @@ fn project_packages_path(cwd: &Path) -> PathBuf {
 
 #[derive(Debug, Clone, Copy)]
 enum LocalPackageMaterialization {
-    #[cfg(any(unix, windows))]
     Linked,
     Copied,
 }
@@ -4174,31 +4208,27 @@ enum LocalPackageMaterialization {
 impl LocalPackageMaterialization {
     fn verb(self) -> &'static str {
         match self {
-            #[cfg(any(unix, windows))]
             Self::Linked => "linked",
             Self::Copied => "copied",
         }
     }
 }
 
+/// Link the path dependency at `target` into `link`. On Windows a junction
+/// cannot reach a network share or live on a FAT or exFAT volume; there the
+/// package is copied instead, so a project kept on a share still installs.
 fn replace_local_package_materialization(
     link: &Path,
     target: &Path,
 ) -> std::io::Result<LocalPackageMaterialization> {
-    #[cfg(unix)]
-    {
-        replace_local_package_link(link, target)?;
-        Ok(LocalPackageMaterialization::Linked)
-    }
-    #[cfg(not(unix))]
-    {
+    match replace_local_package_link(link, target) {
+        Ok(()) => Ok(LocalPackageMaterialization::Linked),
         #[cfg(windows)]
-        if replace_local_package_junction(link, target).is_ok() {
-            return Ok(LocalPackageMaterialization::Linked);
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+            replace_local_package_copy(link, target)?;
+            Ok(LocalPackageMaterialization::Copied)
         }
-        // A junction cannot reach a network share or live on every filesystem.
-        replace_local_package_copy(link, target)?;
-        Ok(LocalPackageMaterialization::Copied)
+        Err(error) => Err(error),
     }
 }
 
@@ -4228,12 +4258,12 @@ fn replace_registry_package_copy_verified(
     })?;
     let staged = unique_materialization_path(destination, "copy")?;
     if let Err(error) = copy_dir(source, &staged) {
-        let _ = remove_path_for_replacement(&staged);
+        let _ = crate::atomic_fs::remove_entry(&staged);
         return Err(error);
     }
     let staged_checksum = checksum::compute_dir_checksum(&staged)?;
     if staged_checksum != expected_checksum {
-        let _ = remove_path_for_replacement(&staged);
+        let _ = crate::atomic_fs::remove_entry(&staged);
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!(
@@ -4305,122 +4335,56 @@ fn replace_directory_coherently(staged: &Path, destination: &Path) -> std::io::R
             ))),
         };
     }
-    remove_path_for_replacement(&backup)
+    crate::atomic_fs::remove_entry(&backup)
 }
 
-#[cfg(unix)]
+/// Point `link` at the local package directory `target`. An earlier link
+/// or copy there is replaced all at once or not at all: on failure the
+/// previous entry is back in place. Only the link is ever removed, never
+/// what it points to.
 fn replace_local_package_link(link: &Path, target: &Path) -> std::io::Result<()> {
-    if let Ok(existing) = std::fs::read_link(link) {
-        if existing == target {
+    let existing = std::fs::symlink_metadata(link);
+    if let Ok(metadata) = &existing {
+        if metadata.file_type().is_symlink()
+            && std::fs::canonicalize(target)
+                .is_ok_and(|target| std::fs::canonicalize(link).is_ok_and(|link| link == target))
+        {
             return Ok(());
         }
-    } else if std::fs::symlink_metadata(link).is_ok() {
-        return Err(std::io::Error::other(format!(
-            "{} exists and is not a symlink",
-            link.display()
-        )));
-    }
-
-    crate::atomic_fs::replace_symlink_atomic(link, target)
-}
-
-/// Link `link` to the package at `target` with a directory junction, which,
-/// unlike a symbolic link, needs no privilege.
-#[cfg(windows)]
-fn replace_local_package_junction(link: &Path, target: &Path) -> std::io::Result<()> {
-    let target = target.canonicalize()?;
-    let existing = std::fs::symlink_metadata(link).ok();
-    if existing
-        .as_ref()
-        .is_some_and(|metadata| metadata.file_type().is_symlink())
-        && link.canonicalize().is_ok_and(|current| current == target)
-    {
-        return Ok(());
     }
     let staged = unique_materialization_path(link, "link")?;
-    std::fs::create_dir(&staged)?;
-    let installed = crate::atomic_fs::set_junction(&staged, &target).and_then(|()| {
-        if existing.is_some() {
-            remove_path_for_replacement(link)?;
-        }
-        std::fs::rename(&staged, link)
-    });
-    if installed.is_err() {
-        let _ = std::fs::remove_dir(&staged);
+    crate::atomic_fs::create_dir_link(target, &staged)?;
+    // Renaming a link over a link or file replaces it in one step on Unix.
+    // Windows cannot rename over a directory, which a junction is, so the
+    // old entry is moved aside first and restored if the swap fails.
+    let replaced = match existing {
+        #[cfg(unix)]
+        Ok(metadata) if !metadata.is_dir() => std::fs::rename(&staged, link),
+        _ => replace_directory_coherently(&staged, link),
+    };
+    if replaced.is_err() {
+        let _ = crate::atomic_fs::remove_entry(&staged);
     }
-    installed
+    replaced
 }
 
-#[cfg_attr(
-    unix,
-    allow(
-        dead_code,
-        reason = "portable install fallback is selected on non-Unix and unit-tested on Unix"
-    )
-)]
+/// Copy the package at `target` into `link`, for a Windows volume that
+/// cannot hold a junction. An earlier entry is replaced all at once or not
+/// at all, and a link there is removed without touching what it points to.
+#[cfg(windows)]
 fn replace_local_package_copy(link: &Path, target: &Path) -> std::io::Result<()> {
-    if !target.is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("{} is not an installed package directory", target.display()),
-        ));
+    let staged = unique_materialization_path(link, "copy")?;
+    let copied = copy_dir(target, &staged).and_then(|()| {
+        if std::fs::symlink_metadata(link).is_ok() {
+            replace_directory_coherently(&staged, link)
+        } else {
+            std::fs::rename(&staged, link)
+        }
+    });
+    if copied.is_err() {
+        let _ = crate::atomic_fs::remove_entry(&staged);
     }
-    let parent = link.parent().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{} has no parent directory", link.display()),
-        )
-    })?;
-    std::fs::create_dir_all(parent)?;
-
-    let file_name = link.file_name().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{} has no final path component", link.display()),
-        )
-    })?;
-    let temp = link.with_file_name(format!(
-        ".{}.tmp-{}",
-        file_name.to_string_lossy(),
-        std::process::id()
-    ));
-    if std::fs::symlink_metadata(&temp).is_ok() {
-        remove_path_for_replacement(&temp)?;
-    }
-
-    if let Err(err) = copy_dir(target, &temp) {
-        let _ = remove_path_for_replacement(&temp);
-        return Err(err);
-    }
-    if std::fs::symlink_metadata(link).is_ok() {
-        remove_path_for_replacement(link)?;
-    }
-    std::fs::rename(temp, link)
-}
-
-#[cfg_attr(
-    unix,
-    allow(
-        dead_code,
-        reason = "portable install fallback is selected on non-Unix and unit-tested on Unix"
-    )
-)]
-fn remove_path_for_replacement(path: &Path) -> std::io::Result<()> {
-    let metadata = std::fs::symlink_metadata(path)?;
-    #[cfg(windows)]
-    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&metadata.file_type()) {
-        return std::fs::remove_dir(path);
-    }
-    if metadata.file_type().is_symlink() || metadata.is_file() {
-        std::fs::remove_file(path)
-    } else if metadata.is_dir() {
-        std::fs::remove_dir_all(path)
-    } else {
-        Err(std::io::Error::other(format!(
-            "{} is neither a file nor a directory",
-            path.display()
-        )))
-    }
+    copied
 }
 
 /// Recursively copy `src` to `dst`, skipping `.git`, `target`, and `.hew`.
@@ -4575,61 +4539,143 @@ mod tests {
         assert!(dst.path().join("hew.toml").exists());
     }
 
-    #[test]
-    fn replace_local_package_copy_replaces_existing_tree() {
+    fn local_package(version: &str) -> tempfile::TempDir {
         let src = tempfile::tempdir().unwrap();
         std::fs::write(
             src.path().join("hew.toml"),
-            "[package]\nname=\"x\"\nversion=\"0.2.0\"\n",
+            format!("[package]\nname=\"x\"\nversion=\"{version}\"\n"),
         )
         .unwrap();
-        std::fs::write(src.path().join("x.hew"), "pub fn answer() -> i64 { 2 }").unwrap();
+        std::fs::write(src.path().join("x.hew"), version).unwrap();
+        src
+    }
 
+    fn assert_linked(link: &Path, target: &Path) {
+        assert!(std::fs::symlink_metadata(link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::canonicalize(link).unwrap(),
+            std::fs::canonicalize(target).unwrap()
+        );
+    }
+
+    fn assert_intact(src: &Path, version: &str) {
+        assert_eq!(std::fs::read_to_string(src.join("x.hew")).unwrap(), version);
+        assert!(src.join("hew.toml").is_file());
+    }
+
+    #[test]
+    fn reinstalling_a_path_dependency_replaces_only_the_link() {
+        let first = local_package("0.1.0");
+        let second = local_package("0.2.0");
         let project = tempfile::tempdir().unwrap();
-        let link = project.path().join(".hew").join("packages").join("x");
+        let packages = project.path().join(".hew").join("packages");
+        let link = packages.join("x");
+
+        // A copy left by an earlier install is replaced by a link.
         std::fs::create_dir_all(&link).unwrap();
         std::fs::write(link.join("stale.hew"), "old").unwrap();
-
-        replace_local_package_copy(&link, src.path()).unwrap();
-
-        assert_eq!(
-            std::fs::read_to_string(link.join("x.hew")).unwrap(),
-            "pub fn answer() -> i64 { 2 }"
-        );
+        replace_local_package_link(&link, first.path()).unwrap();
+        assert_linked(&link, first.path());
         assert!(!link.join("stale.hew").exists());
+
+        replace_local_package_link(&link, first.path()).unwrap();
+        replace_local_package_link(&link, second.path()).unwrap();
+        assert_linked(&link, second.path());
+        assert_intact(first.path(), "0.1.0");
+        assert_intact(second.path(), "0.2.0");
+        assert_eq!(
+            std::fs::read_dir(&packages).unwrap().count(),
+            1,
+            "no staged or previous entry is left behind"
+        );
+
+        // A registry copy replaces the link, and uninstall removes it,
+        // without reaching into the package it pointed to.
+        let checksum = checksum::compute_dir_checksum(first.path()).unwrap();
+        replace_registry_package_copy_verified(&link, first.path(), &checksum).unwrap();
+        assert!(!std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_intact(first.path(), "0.1.0");
+        replace_local_package_link(&link, second.path()).unwrap();
+        crate::atomic_fs::remove_entry(&link).unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
+        assert_intact(second.path(), "0.2.0");
     }
 
     #[cfg(windows)]
     #[test]
-    fn a_junction_replaces_the_copy_of_a_local_package() {
-        let src = tempfile::tempdir().unwrap();
-        std::fs::write(src.path().join("x.hew"), "new").unwrap();
+    fn a_path_dependency_on_a_network_share_is_refused_before_linking() {
         let project = tempfile::tempdir().unwrap();
-        let link = project.path().join(".hew").join("packages").join("x");
-        std::fs::create_dir_all(&link).unwrap();
-        std::fs::write(link.join("stale.hew"), "old").unwrap();
-
-        for _ in 0..2 {
-            replace_local_package_junction(&link, src.path()).unwrap();
-            assert_eq!(
-                link.canonicalize().unwrap(),
-                src.path().canonicalize().unwrap()
+        let packages = project.path().join(".hew").join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        let link = packages.join("x");
+        for target in [
+            r"\\server.invalid\share\x",
+            r"\\?\UNC\server.invalid\share\x",
+        ] {
+            let error = replace_local_package_link(&link, Path::new(target)).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::Unsupported, "{error}");
+            assert!(
+                error.to_string().contains("not on a local drive"),
+                "{error}"
             );
         }
-        let other = tempfile::tempdir().unwrap();
-        replace_local_package_junction(&link, other.path()).unwrap();
-        assert_eq!(
-            link.canonicalize().unwrap(),
-            other.path().canonicalize().unwrap()
-        );
-        // Neither replacing the link nor removing it reaches the package.
-        remove_path_for_replacement(&link).unwrap();
-        assert!(src.path().join("x.hew").exists());
-        assert!(other.path().exists());
-        assert_eq!(
-            std::fs::read_dir(link.parent().unwrap()).unwrap().count(),
-            0
-        );
+        assert_eq!(std::fs::read_dir(&packages).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_dependency_reached_through_a_share_is_copied() {
+        let src = local_package("0.3.0");
+        let canonical = std::fs::canonicalize(src.path()).unwrap();
+        let canonical = canonical.to_string_lossy();
+        let (drive, rest) = canonical
+            .strip_prefix(r"\\?\")
+            .and_then(|path| path.split_once(":\\"))
+            .unwrap();
+        // The same directory through the administrative share of its drive.
+        let shared = PathBuf::from(format!(r"\\localhost\{drive}$\{rest}"));
+        let project = tempfile::tempdir().unwrap();
+        let packages = project.path().join(".hew").join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        let link = packages.join("x");
+
+        let materialized = replace_local_package_materialization(&link, &shared).unwrap();
+        assert_eq!(materialized.verb(), "copied");
+        assert!(!std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_intact(&link, "0.3.0");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_for_a_volume_without_junctions_replaces_only_the_link() {
+        let first = local_package("0.1.0");
+        let second = local_package("0.2.0");
+        let project = tempfile::tempdir().unwrap();
+        let packages = project.path().join(".hew").join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        let link = packages.join("x");
+
+        replace_local_package_link(&link, first.path()).unwrap();
+        replace_local_package_copy(&link, second.path()).unwrap();
+        assert!(!std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_intact(&link, "0.2.0");
+        assert_intact(first.path(), "0.1.0");
+        replace_local_package_copy(&link, first.path()).unwrap();
+        assert_intact(&link, "0.1.0");
+        assert_intact(second.path(), "0.2.0");
+        assert_eq!(std::fs::read_dir(&packages).unwrap().count(), 1);
     }
 
     #[test]

@@ -132,16 +132,18 @@ fn if_branch_result_ty(then_ty: &ResolvedTy, else_ty: Option<&ResolvedTy>) -> Re
 /// The source extent a block's lexical scope covers: from its first statement
 /// to the end of its tail expression.
 fn block_extent(block: &Block) -> std::ops::Range<usize> {
-    let start = block
-        .stmts
+    items_extent(&block.stmts, block.trailing_expr.as_deref())
+}
+
+/// The extent of a run of statements and the tail expression after it.
+fn items_extent(stmts: &[Spanned<Stmt>], tail: Option<&Spanned<Expr>>) -> std::ops::Range<usize> {
+    let start = stmts
         .first()
         .map(|(_, span)| span.start)
-        .or_else(|| block.trailing_expr.as_ref().map(|expr| expr.1.start));
-    let end = block
-        .trailing_expr
-        .as_ref()
+        .or_else(|| tail.map(|expr| expr.1.start));
+    let end = tail
         .map(|expr| expr.1.end)
-        .or_else(|| block.stmts.last().map(|(_, span)| span.end));
+        .or_else(|| stmts.last().map(|(_, span)| span.end));
     match (start, end) {
         (Some(start), Some(end)) if end > start => start..end,
         _ => 0..0,

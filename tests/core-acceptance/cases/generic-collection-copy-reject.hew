@@ -1,0 +1,77 @@
+// A generic body that copies a collection owes a copy of the elements at each
+// instantiation. A resource has none, so the call is refused.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"close {self.n}");
+    }
+}
+
+impl Eq for Lock {
+    fn eq(self, other: Lock) -> bool {
+        self.n == other.n
+    }
+}
+
+impl Hash for Lock {
+    fn hash(self) -> i64 {
+        self.n
+    }
+}
+
+fn dup<T>(v: Vec<T>) -> Vec<T> {
+    v.clone()
+}
+
+fn dup_twice<T>(v: Vec<T>) -> i64 {
+    dup(v).len() + dup(v).len()
+}
+
+fn dup_nested<T>(v: Vec<Vec<T>>) -> i64 {
+    v.clone().len()
+}
+
+fn kept<T>(v: Vec<T>) -> i64 {
+    v.filter(|_| true).len()
+}
+
+fn mapped<T>(v: Vec<T>) -> i64 {
+    v.map(|_| 1).len()
+}
+
+fn cursor<T>(v: Vec<T>) -> i64 {
+    v.iter().count()
+}
+
+fn dup_map<K: Hash + Eq>(m: HashMap<K, i64>) -> HashMap<K, i64> {
+    m.clone()
+}
+
+fn key_count<K: Hash + Eq>(m: HashMap<K, i64>) -> i64 {
+    m.keys().len()
+}
+
+fn copied<C: Clone>(value: C) -> C {
+    value.clone()
+}
+
+fn main() {
+    let locks = [Lock { n: 1 }];
+    println(dup(locks).len());
+    println(dup_twice(locks));
+    println(dup_nested([[Lock { n: 2 }]]));
+    println(kept(locks));
+    println(mapped(locks));
+    println(cursor(locks));
+    println(copied(locks).len());
+    var owners: HashMap<Lock, i64> = {};
+    owners.insert(Lock { n: 3 }, 1);
+    println(dup_map(owners).len());
+    println(key_count(owners));
+    println(copied(owners).len());
+}

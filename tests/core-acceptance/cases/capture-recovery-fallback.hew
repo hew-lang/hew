@@ -1,0 +1,55 @@
+// The fallback of `??` and the handler of a failure take what they return, so
+// a closure that supplies its capture there gives it up.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+fn number(lock: Lock) -> i64 {
+    lock.n
+}
+
+fn fallback(consume held: Option<Lock>, consume spare: Lock) -> i64 {
+    let run = move || held ?? spare;
+    let lock = run();
+    number(lock)
+}
+
+fn local_fallback(consume spare: Lock) -> i64 {
+    let run = move || {
+        let held: Option<Lock> = .None;
+        held ?? spare
+    };
+    let lock = run();
+    number(lock)
+}
+
+fn handled(consume opened: Result<Lock, string>, consume spare: Lock) -> i64 {
+    let run = move || {
+        opened handle _error {
+            spare
+        }
+    };
+    let lock = run();
+    number(lock)
+}
+
+fn generic_fallback<T>(consume held: Option<T>, consume spare: T) -> fn() -> T {
+    move || held ?? spare
+}
+
+fn main() {
+    println(fallback(.Some(Lock { n: 1 }), Lock { n: 2 }));
+    println(fallback(.None, Lock { n: 3 }));
+    println(local_fallback(Lock { n: 4 }));
+    println(handled(.Err("no"), Lock { n: 5 }));
+    let run = generic_fallback(.None, "spare");
+    println(run() + run());
+}

@@ -152,6 +152,15 @@ pub(super) enum PatternArmBody<'a> {
     /// body. `lower_let_else` destructures the packed value back into fresh
     /// bindings that escape into the enclosing scope.
     Bindings(Span),
+    /// The statements after a `let PAT = expr else { ... }` whose names read
+    /// the scrutinee in place, and the block's tail.
+    Rest {
+        stmts: &'a [Spanned<Stmt>],
+        tail: Option<&'a Spanned<Expr>>,
+        expected_ty: &'a ResolvedTy,
+        close: Option<Span>,
+        span: Span,
+    },
 }
 
 /// What a pattern condition does when an operand fails: run `if let`'s `else`
@@ -176,7 +185,7 @@ impl PatternArm<'_> {
         match &self.body {
             PatternArmBody::Expr(expr) => expr.1.end,
             PatternArmBody::Condition { body_span, .. } => body_span.end,
-            PatternArmBody::Bindings(span) => span.end,
+            PatternArmBody::Rest { span, .. } | PatternArmBody::Bindings(span) => span.end,
         }
     }
 }
@@ -1629,6 +1638,24 @@ impl LowerCtx<'_> {
                 block_result_ty,
                 body_span,
             ),
+            PatternArmBody::Rest {
+                stmts,
+                tail,
+                expected_ty,
+                close,
+                span,
+            } => {
+                let mut block = self.lower_block_items(stmts, *tail, expected_ty, close.clone());
+                block.continues = true;
+                HirExpr {
+                    node: self.ids.node(),
+                    site: self.ids.site(),
+                    ty: block.ty.clone(),
+                    intent: IntentKind::Read,
+                    kind: HirExprKind::Block(block),
+                    span: span.clone(),
+                }
+            }
             PatternArmBody::Bindings(span) => {
                 self.pack_arm_bindings(bindings, nested, body_prelude, span.clone())
             }

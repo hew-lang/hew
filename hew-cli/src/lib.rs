@@ -1565,18 +1565,26 @@ fn write_deps(path: Option<&Path>, target: &Path, prerequisites: &[PathBuf]) -> 
 /// `target/release/<name>` rather than a full absolute path. Otherwise only
 /// a Windows verbatim prefix, which nobody types, is dropped.
 fn display_relative_to_cwd(path: &Path) -> std::path::PathBuf {
-    let Ok(cwd) = std::env::current_dir() else {
-        return hew_compile::display_path(path).into();
-    };
-    // Windows can enter a directory by its short name, while a canonical
-    // path spells it out.
-    path.strip_prefix(&cwd)
+    std::env::current_dir()
         .ok()
-        .or_else(|| path.strip_prefix(cwd.canonicalize().ok()?).ok())
-        .map_or_else(
-            || hew_compile::display_path(path).into(),
-            std::path::Path::to_path_buf,
-        )
+        .and_then(|cwd| path_below(path, &cwd))
+        .unwrap_or_else(|| hew_compile::display_path(path).into())
+}
+
+/// `path` relative to `dir`, when it lies below it as written or as resolved.
+/// A resolved source path differs in spelling from a directory reached through
+/// a link (`/var` on macOS), a Windows short name, or the verbatim `\\?\`
+/// prefix.
+pub(crate) fn path_below(path: &Path, dir: &Path) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(hew_compile::display_path(path));
+    [Some(dir.to_path_buf()), std::fs::canonicalize(dir).ok()]
+        .into_iter()
+        .flatten()
+        .find_map(|dir| {
+            path.strip_prefix(hew_compile::display_path(&dir))
+                .ok()
+                .map(Path::to_path_buf)
+        })
 }
 
 fn cmd_compile(a: &args::CompileArgs) {

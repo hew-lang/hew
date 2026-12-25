@@ -464,6 +464,9 @@ impl LowerCtx<'_> {
                             ));
                             continue;
                         };
+                        if self.unavailable_default_bodies.contains(&body) {
+                            continue;
+                        }
                         let symbol = self.emitted_impl_method_symbol(
                             body,
                             &symbol_self_name,

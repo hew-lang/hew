@@ -3446,6 +3446,7 @@ impl Checker {
             actor_protocol_descriptors: self.actor_protocol_descriptors.clone(),
             lambda_actor_declarations: self.lambda_actor_declarations.clone(),
             checking_trait_default: self.checking_trait_default,
+            unavailable_default_bodies: self.unavailable_default_bodies.clone(),
             impl_alias_scopes: self.impl_alias_scopes.clone(),
             current_trait_for_self_projection: self.current_trait_for_self_projection.clone(),
             associated_schema_parameters: self.associated_schema_parameters.clone(),
@@ -4559,6 +4560,7 @@ impl Checker {
             } else {
                 HashMap::new()
             },
+            unavailable_default_bodies: std::mem::take(&mut self.unavailable_default_bodies),
             pattern_resolutions: std::mem::take(&mut self.pending_pattern_resolutions)
                 .into_iter()
                 .map(|(k, mut arm)| {

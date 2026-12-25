@@ -1107,7 +1107,7 @@ impl Checker {
             type_name, method, ..
         }) = &callee
         {
-            self.enforce_receiver_obligations(sig, method, type_name, span);
+            self.enforce_receiver_obligations(sig, &resolved_type_args, method, type_name, span);
         }
 
         if record_call_type_args && !sig.type_params.is_empty() {

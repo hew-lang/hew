@@ -152,6 +152,10 @@
   bounds and a trait's associated type bounds, so `f"{item}"` on a
   `T: Display` or `Self.Item: Display` value compiles there as it does in the
   method body.
+- An associated type bounded by `Ord` orders its values in a trait default.
+- A generic impl of a trait with a `Clone` supertrait is accepted when its
+  receiver clones under the impl's bounds, through a conditional
+  `impl Clone` or the derived copy.
 - A parameter or receiver whose type has its own `Clone` is copied where the
   body copies it, and only then. Through `dyn`, a direct call or a generic
   bound, the compiler could copy it before the call instead, so a default
@@ -458,6 +462,12 @@
 - A written `impl Send` or `impl Sync` is refused with
   `E_DERIVED_PREDICATE_IMPL`. The compiler derives both from a type's fields,
   and a written impl let a type holding an `Rc` cross an actor boundary.
+- A trait impl for a bare type parameter is refused with `E_BLANKET_IMPL`;
+  it was accepted and applied to no type.
+- A trait method's `where Self: ..` clause is proved at each call and at each
+  coercion to `dyn` of the trait. A receiver that does not satisfy it was
+  accepted, so a default could send an `Rc` to another actor or fail inside
+  the compiler.
 - A borrowed parameter whose type has an authored `Clone` runs it where the
   body copies the parameter, even when the caller does not use the argument
   again. Declare the parameter `consume` to take the caller's value instead.

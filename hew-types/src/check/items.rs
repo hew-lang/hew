@@ -3515,6 +3515,36 @@ impl Checker {
         }
     }
 
+    /// A trait default whose `where Self: ..` clause this impl's receiver
+    /// does not satisfy is never callable on it; its body, checked only under
+    /// that clause, is not lowered. A receiver that names the impl's own
+    /// parameters may satisfy a derived predicate or a conditional impl at
+    /// some arguments, so it is decided per call instead; with no impl of a
+    /// written trait for its type at all, it satisfies the clause at none.
+    fn withhold_unsatisfiable_defaults(&mut self, span: &Span) {
+        let Some(implementation) = self.source_impl_declaration(span) else {
+            return;
+        };
+        for body in self.defs.default_impl_bodies_in(implementation) {
+            let Some(obligations) = self
+                .fn_sigs
+                .get(&body)
+                .map(|sig| sig.receiver_obligations.clone())
+            else {
+                continue;
+            };
+            let unsatisfied = obligations.iter().any(|obligation| {
+                !self.type_satisfies_bound(&obligation.arg, &obligation.bound)
+                    && (!obligation.arg.has_type_parameters()
+                        || (crate::DefTable::as_predicate(obligation.bound.trait_id).is_none()
+                            && !self.has_trait_impl(&obligation.arg, obligation.bound.trait_id)))
+            });
+            if unsatisfied {
+                self.unavailable_default_bodies.insert(body);
+            }
+        }
+    }
+
     /// Whether `bound` names the prelude `From` trait, by the same trait
     /// identity impl registration files the impl's methods under.
     fn trait_bound_is_from(&mut self, bound: &TraitBound) -> bool {
@@ -3612,6 +3642,7 @@ impl Checker {
                 );
                 self.current_type_param_bounds.push(bounds);
                 self.require_supertrait_impls(type_name, &self_ty, trait_id, span);
+                self.withhold_unsatisfiable_defaults(span);
                 self.current_type_param_bounds.pop();
             }
 

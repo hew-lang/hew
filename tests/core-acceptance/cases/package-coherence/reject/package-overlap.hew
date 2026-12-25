@@ -1,3 +1,0 @@
-import "../data/reject/conflict.hew";
-
-fn main() {}

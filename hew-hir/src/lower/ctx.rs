@@ -153,6 +153,7 @@ impl<'checked> LowerCtx<'checked> {
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: &tc_output.lambda_actor_declarations,
             current_default_body: None,
+            unavailable_default_bodies: &tc_output.unavailable_default_bodies,
             pending_lambda_actors: Vec::new(),
             actor_method_inputs: &tc_output.suspension_effects.actor_method_inputs,
             snapshot_methods: Vec::new(),

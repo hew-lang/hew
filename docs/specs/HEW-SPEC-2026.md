@@ -2949,6 +2949,11 @@ trait arguments by unification. Bounds do not establish disjointness. Thus
 `impl<T> Render for Wrapped<T>` conflicts with `impl Render for Wrapped<i64>`,
 while `impl Render for Wrapped<i64>` and `impl Render for Wrapped<string>` are
 permitted. Hew has no specialization or declaration-order tie breaker.
+An impl's receiver must name a type: `impl<T> Trait for T` is refused
+(`E_BLANKET_IMPL`), since a method call selects its impl by the receiver's
+type. A trait method's `where Self: ..` clause holds of every receiver it is
+called on and of every type coerced to a `dyn` of the trait; a type that does
+not satisfy it still implements the trait's other methods.
 
 **Trait declaration:**
 

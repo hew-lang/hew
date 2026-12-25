@@ -40,6 +40,16 @@ Old spellings and layouts quoted below are history, not current guidance.
   refused where it crosses an actor boundary, a field holds shared state such
   as an `Rc`; hold the value itself instead. A user trait that happens to be
   named `Send` is not affected.
+- A trait impl for a bare type parameter, `impl<T: Bound> Trait for T`, is
+  refused with `E_BLANKET_IMPL`. Such an impl was accepted but applied to no
+  type. Implement the trait for each type that needs it, or write a generic
+  function with the bound.
+- A trait method's `where Self: ..` clause is proved for the receiver at each
+  call, `E_TRAIT_BOUND` at the call, and for each type coerced to `dyn` of the
+  trait. A call on a receiver that does not satisfy it, or through a type
+  parameter whose bounds do not give it, was accepted and could send an `Rc`
+  to another actor. Add the bound to the parameter, or call the method only on
+  types that satisfy the clause.
 - A generic type in an annotation needs its type arguments: `fn f(v: Vec)`,
   and `let b: Box = ...` for your own `type Box<T>`, are refused with
   `E_ARGUMENT_COUNT`. Such a type matched no value, so a program could keep one

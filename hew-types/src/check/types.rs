@@ -995,6 +995,10 @@ pub struct TypeCheckOutput {
     /// WHEN-OBSOLETE: never; this table is the checker's authoritative
     /// output for match semantics downstream.
     pub pattern_resolutions: HashMap<SpanKey, ArmResolution>,
+    /// Trait default bodies whose `where Self: ..` clause this impl's receiver
+    /// does not satisfy. The method cannot be called on that receiver, so HIR
+    /// lowers no body for it.
+    pub unavailable_default_bodies: HashSet<crate::DefId>,
     /// Canonical declaration-order field plans for every accepted record-shaped
     /// pattern. Omitted fields under `..` are materialized as wildcard entries,
     /// so downstream consumers never need to distinguish rest syntax from `_`.
@@ -4732,6 +4736,7 @@ pub struct Checker {
     /// The trait method whose default body is being checked: its lambda
     /// actors take one identity per impl that inherits the default.
     pub(super) checking_trait_default: Option<crate::DefId>,
+    pub(super) unavailable_default_bodies: HashSet<crate::DefId>,
     pub(super) impl_alias_scopes: Vec<ImplAliasScope>,
     /// When set, the resolver is inside a trait-body context that gives
     /// meaning to `Self::Bar` as a projection into this trait's associated
@@ -5283,6 +5288,7 @@ impl Checker {
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),
             checking_trait_default: None,
+            unavailable_default_bodies: HashSet::new(),
             impl_alias_scopes: Vec::new(),
             current_trait_for_self_projection: None,
             associated_schema_parameters: super::AssociatedTypeSchemas::default(),

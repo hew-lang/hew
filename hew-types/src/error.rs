@@ -1401,6 +1401,8 @@ pub enum TypeErrorKind {
     OrphanImpl,
     /// A written impl of `Send` or `Sync`, which the compiler derives
     DerivedPredicateImpl,
+    /// A trait impl whose receiver is a bare type parameter
+    BlanketImpl,
     /// Feature is not available on the selected compilation target
     PlatformLimitation,
     /// A declaration whose members reach it at a growing instantiation, so
@@ -1991,6 +1993,7 @@ impl TypeErrorKind {
             Self::ForbiddenShadowing => "E_FORBIDDEN_SHADOWING",
             Self::OrphanImpl => "E_ORPHAN_IMPL",
             Self::DerivedPredicateImpl => "E_DERIVED_PREDICATE_IMPL",
+            Self::BlanketImpl => "E_BLANKET_IMPL",
             Self::PlatformLimitation => "E_TARGET_UNSUPPORTED",
             Self::ClassRecursion => "E_LIMIT_CLASS_RECURSION",
             Self::SpecializationLimit => "E_LIMIT_SPECIALIZATION",
@@ -2275,6 +2278,7 @@ impl TypeErrorKind {
             Self::DerivedPredicateImpl => {
                 "`Send` or `Sync` was implemented by hand; the compiler derives them."
             }
+            Self::BlanketImpl => "A trait was implemented for a bare type parameter.",
             Self::PlatformLimitation => {
                 "Feature is unavailable or restricted on the selected compilation target."
             }
@@ -2543,6 +2547,7 @@ impl TypeErrorKind {
             Self::ForbiddenShadowing,
             Self::OrphanImpl,
             Self::DerivedPredicateImpl,
+            Self::BlanketImpl,
             Self::PlatformLimitation,
             Self::ClassRecursion,
             Self::SpecializationLimit,

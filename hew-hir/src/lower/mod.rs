@@ -874,6 +874,9 @@ struct LowerCtx<'checked> {
         hew_types::actor_protocol::LambdaActorSite,
         hew_types::actor_protocol::LambdaActorIdentity,
     >,
+    /// Trait default bodies the receiver's `where Self: ..` rules out.
+    /// See `TypeCheckOutput::unavailable_default_bodies`.
+    unavailable_default_bodies: &'checked HashSet<hew_types::DefId>,
     /// The impl body a trait default is being lowered as, if any: each one
     /// owns its copy's lambda actors.
     current_default_body: Option<hew_types::DefId>,

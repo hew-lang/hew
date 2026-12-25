@@ -977,6 +977,92 @@ fn debugger_displays_managed_values_before_and_after_suspension() {
     }
 }
 
+const VECTOR_ARGUMENTS_SRC: &str = r#"type Item {
+    name: string;
+    n: i64;
+}
+
+fn look(xs: Vec<i64>, names: Vec<string>, items: Vec<Item>, empty: Vec<f64>) -> i64 {
+    for name in names {
+        println(name);
+    }
+    xs.len() + items.len() + empty.len()
+}
+
+fn main() {
+    println(look([3, 4, 5], ["ann", "bob"], [Item { name: "x", n: 1 }], []));
+}
+"#;
+
+/// A breakpoint on a function stops with its arguments readable, vectors show
+/// their elements, and lowering's own variables stay hidden.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[test]
+fn breakpoint_on_a_function_shows_its_arguments_and_vector_elements() {
+    require_codegen();
+    let dbg = require_debugger();
+    let fixture = build_debug_fixture("vector-arguments", VECTOR_ARGUMENTS_SRC);
+    let src = debugger_quote(fixture.src.to_str().expect("source path"));
+    let mut command = Command::new(dbg);
+    let steps = if dbg == "lldb" {
+        command.arg("-b");
+        [
+            debugger_summaries(dbg),
+            "breakpoint set --name look".to_string(),
+            "run".to_string(),
+            "frame variable".to_string(),
+            format!("breakpoint set --file {src} --line 8"),
+            "continue".to_string(),
+            "frame variable".to_string(),
+        ]
+    } else {
+        command.arg("--batch");
+        [
+            debugger_summaries(dbg),
+            "break look".to_string(),
+            "run".to_string(),
+            "info args".to_string(),
+            format!("break {src}:8"),
+            "continue".to_string(),
+            "info locals".to_string(),
+        ]
+    };
+    for step in steps {
+        command
+            .arg(if dbg == "lldb" { "-o" } else { "-ex" })
+            .arg(step);
+    }
+    command.arg(&fixture.binary);
+    let out = run_debugger_query(command, format!("{dbg} function arguments"));
+    let text = String::from_utf8_lossy(&out.stdout);
+    for expected in [
+        "Vec(3) = {3, 4, 5}",
+        r#"Vec(2) = {"ann", "bob"}"#,
+        "Vec(1) = {{",
+        "Vec(0)",
+    ] {
+        let expected = if dbg == "lldb" {
+            expected.replace(" = {", " {")
+        } else {
+            expected.to_string()
+        };
+        assert!(
+            text.contains(&expected),
+            "`{expected}` missing from {}:\n{text}",
+            debugger_identity(dbg)
+        );
+    }
+    assert!(
+        text.lines()
+            .any(|line| line.contains("name = ") && line.ends_with("\"ann\"")),
+        "the loop variable is missing:\n{text}"
+    );
+    assert!(
+        !text.contains("__hew_"),
+        "a variable the source never declared is shown:\n{text}"
+    );
+}
+
 /// A305, reference/type-class coverage: a string local reassigned after a
 /// suspend point must never read as the raii-null-after-move interior null
 /// (`s = 0x0`) — it reports unavailable until the replacement value's range

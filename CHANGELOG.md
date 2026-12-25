@@ -216,10 +216,10 @@ schema` also says what each command writes, contacts and runs.
   closed value is an element of a collection. A loop in such a `close` could
   exceed the actor's heap limit with values it had already dropped.
 - Encoding a value nested more than 127 levels deep, such as a linked list of
-  a million nodes, fails with `cannot encode: nesting exceeds the limit of
-127`. TOML also refuses more than 80 nested tables or arrays, as its parser
-  does. Encoding used to overflow the stack, or to write a document that decoding
-  refuses.
+  a million nodes, fails with
+  `cannot encode: nesting exceeds the limit of 127`. TOML also refuses more
+  than 80 nested tables or arrays, as its parser does. Encoding used
+  to overflow the stack, or to write a document that decoding refuses.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.

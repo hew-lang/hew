@@ -8,8 +8,8 @@ use super::{
     require_aggregate_shape, require_variant_shape, AggregateShapeRef, BTreeMap, BTreeSet,
     BodySource, Builder, BytesLiteralId, CallableId, CallableInstance, CallableState,
     CallableTable, Cow, DefId, EntryAdapter, EntryExitAction, FunctionSourceOrigin, HashMap,
-    HashSet, HirExpr, HirExprKind, HirFn, HirModule, InstanceService, LoweringInput, OwnKind,
-    ResolvedTy, SemAbiParam, SemCallConv, SemCallable, SemCallableKind, SemFunction,
+    HashSet, HirExpr, HirExprKind, HirFn, HirItem, HirModule, InstanceService, LoweringInput,
+    OwnKind, ResolvedTy, SemAbiParam, SemCallConv, SemCallable, SemCallableKind, SemFunction,
     SemGenericTemplate, SemModule, SemParamPassing, SemSignature, SirInstanceKey,
     SirLoweringStatus, SirRootSelectionError, StringLiteralId, TypeCheckOutput, TypeFactService,
     TypeInstanceKey, TypeSubstitution, VariantShapeId, VecDeque, SIR_GENERIC_INSTANCE_CAP,
@@ -32,6 +32,8 @@ impl<'a> InstanceService<'a> {
             by_instance: HashMap::new(),
             closures: Vec::new(),
             actors: Vec::new(),
+            lambda_instances: HashMap::new(),
+            awaiting_lambda: false,
             actor_sources: HashMap::new(),
             supervisors: Vec::new(),
             synthetic_sources: HashMap::new(),
@@ -1125,6 +1127,60 @@ impl<'a> InstanceService<'a> {
         if let Some(&body) = self.direct_bodies.get(&callable) {
             self.request_body(body);
         }
+        self.demand_lambda_actors(callable);
+    }
+
+    /// The generic lambda actor declaration at this path.
+    pub(super) fn lambda_template(&self, path: &str) -> Option<&'a hew_hir::HirActorDecl> {
+        self.lambda_templates()
+            .find(|actor| self.module.defs.path(actor.declaration) == path)
+    }
+
+    pub(super) fn lambda_templates(&self) -> impl Iterator<Item = &'a hew_hir::HirActorDecl> {
+        let module: &'a HirModule = self.module;
+        module.items.iter().filter_map(|item| match item {
+            HirItem::Actor(actor)
+                if actor.lambda_handle_ty.is_some() && !actor.type_params.is_empty() =>
+            {
+                Some(actor)
+            }
+            _ => None,
+        })
+    }
+
+    /// Admit the lambda actors a specialized body declares as soon as the body
+    /// is demanded. A handle it returns or passes on can be called by a body
+    /// lowered before it, and that call selects its actor by handle type.
+    fn demand_lambda_actors(&mut self, callable: CallableId) {
+        if self.lambda_templates().next().is_none() {
+            return;
+        }
+        // A body with no checked source reports that when it is lowered.
+        let Ok(input) = self.input_for_callable(callable) else {
+            return;
+        };
+        let span = input.function.span.clone();
+        let substitution = input.substitution;
+        let enclosed: Vec<_> = self
+            .lambda_templates()
+            .filter(|actor| {
+                span.start <= actor.span.start
+                    && actor.span.end <= span.end
+                    && actor
+                        .type_params
+                        .iter()
+                        .all(|parameter| substitution.params.contains(parameter))
+            })
+            .collect();
+        for template in enclosed {
+            let args = template
+                .type_params
+                .iter()
+                .map(|parameter| substitution.apply(&ResolvedTy::param(*parameter)))
+                .collect();
+            // A refusal is reported by the spawn that needs this instance.
+            let _ = self.require_lambda_instance(template, args);
+        }
     }
 
     /// Demand the `close` body of every newly admitted `#[resource]` record
@@ -1236,6 +1292,8 @@ impl<'a> InstanceService<'a> {
     }
 
     pub(super) fn lower_pending(&mut self) {
+        // Bodies set aside in a row, waiting for a lambda actor instance.
+        let mut waiting = 0;
         loop {
             self.demand_record_closes();
             if self.pending.is_empty() {
@@ -1249,6 +1307,19 @@ impl<'a> InstanceService<'a> {
             }
             self.set_state(callable, CallableState::Lowering);
             let result = self.lower_callable(callable);
+            // A generic body declares the actor; lower the ones still queued
+            // before refusing the handle.
+            if std::mem::take(&mut self.awaiting_lambda)
+                && result.is_err()
+                && waiting < self.pending.len()
+            {
+                waiting += 1;
+                self.callable_facts.discard_body(callable);
+                self.set_state(callable, CallableState::Queued);
+                self.pending.push_back(callable);
+                continue;
+            }
+            waiting = 0;
             let hit_limit = matches!(result, Err(SirLoweringError::Limit(_)));
             self.record_callable_result(callable, result);
             if hit_limit {

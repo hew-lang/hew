@@ -348,7 +348,7 @@ impl Checker {
     /// The refusal of `op` between two values of type `ty`, when it has no
     /// ordering.
     fn ordering_error(&mut self, op: BinaryOp, ty: &Ty, span: &Span) -> Option<TypeError> {
-        if self.registry.implements_marker(ty, MarkerTrait::PartialOrd)
+        if self.type_has_marker(ty, MarkerTrait::PartialOrd)
             && self.component_without_ordering(ty).is_none()
         {
             return None;

@@ -3922,9 +3922,7 @@ impl Checker {
     /// A lambda actor call crosses an actor boundary, so its message must be
     /// `Send` (`E_DUPLEX_NON_SEND`).
     fn enforce_lambda_actor_message_send(&mut self, actual: &Ty, sp: &Span) {
-        if matches!(actual, Ty::Error | Ty::Var(_))
-            || self.registry.implements_marker(actual, MarkerTrait::Send)
-        {
+        if matches!(actual, Ty::Error | Ty::Var(_)) || self.type_is_send(actual) {
             return;
         }
         self.report_non_send(

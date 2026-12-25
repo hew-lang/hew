@@ -333,6 +333,18 @@ impl LowerCtx<'_> {
                 .filter(|(key, _)| within(key))
                 .flat_map(|(_, args)| args.iter().cloned()),
         );
+        // `T.make()` names its binder nowhere else.
+        named.extend(
+            self.method_call_rewrites
+                .iter()
+                .filter(|(key, _)| within(key))
+                .filter_map(|(_, rewrite)| match rewrite {
+                    hew_types::MethodCallRewrite::BinderStaticCall(call) => {
+                        Some(Ty::param(call.self_param))
+                    }
+                    _ => None,
+                }),
+        );
         let mut type_params: Vec<_> = self
             .current_fn_type_params
             .iter()

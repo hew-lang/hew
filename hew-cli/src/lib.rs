@@ -1562,13 +1562,21 @@ fn write_deps(path: Option<&Path>, target: &Path, prerequisites: &[PathBuf]) -> 
 /// Render `path` relative to the current directory when it falls under it
 /// (the common case: a package root is an absolute path, but invocation
 /// happens from inside — or above — it), so the status line reads
-/// `target/release/<name>` rather than a full absolute path. Falls back to
-/// `path` unchanged when it is not.
+/// `target/release/<name>` rather than a full absolute path. Otherwise only
+/// a Windows verbatim prefix, which nobody types, is dropped.
 fn display_relative_to_cwd(path: &Path) -> std::path::PathBuf {
-    std::env::current_dir()
+    let Ok(cwd) = std::env::current_dir() else {
+        return hew_compile::display_path(path).into();
+    };
+    // Windows can enter a directory by its short name, while a canonical
+    // path spells it out.
+    path.strip_prefix(&cwd)
         .ok()
-        .and_then(|cwd| path.strip_prefix(&cwd).ok())
-        .map_or_else(|| path.to_path_buf(), std::path::Path::to_path_buf)
+        .or_else(|| path.strip_prefix(cwd.canonicalize().ok()?).ok())
+        .map_or_else(
+            || hew_compile::display_path(path).into(),
+            std::path::Path::to_path_buf,
+        )
 }
 
 fn cmd_compile(a: &args::CompileArgs) {

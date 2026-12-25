@@ -677,7 +677,7 @@ impl LowerCtx<'_> {
             (var_name.to_string(), None)
         } else {
             (
-                format!("__forelem_{}", self.ids.binding().0),
+                format!("__hew_forelem_{}", self.ids.binding().0),
                 Some(pattern.clone()),
             )
         };

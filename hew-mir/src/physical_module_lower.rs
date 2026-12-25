@@ -1600,6 +1600,9 @@ fn lower_function(
                     site_offset(&operation.provenance)
                         .or_else(|| site_offset(&block.terminator_provenance))
                 }
+                // A jump belongs to the statement before it, not to the one whose
+                // evaluation opened the block.
+                hew_sir::SemTerminator::Goto(_) if !block.ops.is_empty() => None,
                 _ => site_offset(&block.terminator_provenance),
             };
             if let Some(offset) = terminator_offset {
@@ -1686,16 +1689,26 @@ pub(crate) fn function_attribution(
             | StorageOrigin::BlockArgument(value) => function.binding_naming(value),
             StorageOrigin::ActorState { .. } | StorageOrigin::Capture { .. } => None,
         };
-        let Some(binding) = binding else { continue };
+        // Lowering names the variables it adds itself `__hew_…`.
+        let Some(binding) = binding.filter(|binding| !binding.name.starts_with("__hew_")) else {
+            continue;
+        };
+        // An owned parameter is stored in a place of its own on entry, and
+        // the source name belongs to that place.
+        let parameter = match entry.origin {
+            StorageOrigin::Local(place) | StorageOrigin::Aggregate(place) => {
+                parameter_stored_in(function, place)
+            }
+            _ => parameters
+                .iter()
+                .position(|parameter| *parameter == entry.id),
+        };
         locals.insert(
             entry.id,
             PhysicalDebugLocal {
                 name: binding.name.clone(),
                 decl: u32::try_from(binding.span.start).unwrap_or(u32::MAX),
-                parameter: parameters
-                    .iter()
-                    .position(|parameter| *parameter == entry.id)
-                    .and_then(|index| u32::try_from(index + 1).ok()),
+                parameter: parameter.and_then(|index| u32::try_from(index + 1).ok()),
             },
         );
     }
@@ -1709,6 +1722,24 @@ pub(crate) fn function_attribution(
         changes: BTreeMap::new(),
         sites,
     }
+}
+
+/// The index of the parameter that the entry block stores in `place`.
+fn parameter_stored_in(function: &SemFunction, place: hew_sir::PlaceId) -> Option<usize> {
+    let entry = function
+        .blocks
+        .iter()
+        .find(|block| block.id == function.entry)?;
+    entry.ops.iter().find_map(|op| match &op.kind {
+        hew_sir::SemOpKind::StoreInit {
+            place: stored,
+            value,
+        } if *stored == place => function
+            .params
+            .iter()
+            .position(|parameter| parameter.value == value.value),
+        _ => None,
+    })
 }
 
 pub(crate) fn terminator_result(terminator: &SemTerminator) -> Option<&hew_sir::ValueDef> {

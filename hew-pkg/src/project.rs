@@ -482,9 +482,9 @@ mod tests {
         let error = resolve_package(dir.path()).expect_err("workspace root");
 
         assert!(
-            error.to_string().ends_with(
-                "is a workspace root, not a package; run in a member or use `--workspace`"
-            ),
+            error
+                .to_string()
+                .ends_with("is a workspace root, not a package; run the command in a member"),
             "{error}"
         );
     }

@@ -420,6 +420,14 @@ Old spellings and layouts quoted below are history, not current guidance.
   different sources for one name were refused before.
 - `hew test` leaves out the tests of a package nested in the one it tests,
   unless their workspace lists it. Run `hew test DIR` for those.
+- `hew test` fails when a test file's imports cannot be resolved. It printed a
+  warning, left out that file's tests and could pass. Fix the import.
+- Diagnostics, in text and in `--format json`, name a file below the current
+  directory relative to it. A package's files had absolute paths. A source
+  given to the command as an absolute path keeps it.
+- A module that `hew.toml` does not declare is reported as
+  `E_MODULE_NOT_FOUND` with its place in the source. It was `E_MESSAGE` without
+  one.
 - Copying an `indirect enum` calls an authored `Clone` for the values in a
   node before those in the nodes below it. It finished each inner node where
   its field stood before. This matters only if your `clone` has effects that

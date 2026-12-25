@@ -6,9 +6,10 @@ use std::collections::HashSet;
 use hew_parser::ast::{Ident, Span};
 
 use super::scope::Binding;
+use super::types::TraitRef;
 use super::Checker;
 use crate::error::{find_similar, TypeErrorKind};
-use crate::{TraitRef, Ty};
+use crate::Ty;
 
 /// How Hew does what `method` does on a receiver of type `receiver`, where
 /// that is more than another method name.

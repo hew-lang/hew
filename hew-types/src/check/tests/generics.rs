@@ -5146,6 +5146,59 @@ fn an_operator_bound_on_instant_names_the_operators_it_has() {
     );
 }
 
+#[test]
+fn an_unmet_condition_of_an_impl_is_named_where_it_fails() {
+    let conditional_display = "trait Base { fn n(self) -> i64; \
+         fn twice(self) -> i64 where Self: Display { self.n() * 2 } }\n\
+         type B<T> { t: T; }\n\
+         impl<T: Display> Display for B<T> { fn fmt(self) -> string { \"b\" } }\n\
+         impl<T> Base for B<T> { fn n(self) -> i64 { 3 } }\n\
+         type Z { }\n";
+    let conditional_width = "type P { x: i64; }\n\
+         type Span<T> { low: T; high: T; }\n\
+         trait Width { fn width(self) -> i64; }\n\
+         impl<T: Sub> Width for Span<T> { fn width(self) -> i64 { 1 } }\n\
+         fn wide<T: Width>(t: T) -> i64 { t.width() }\n";
+    let instant_operators = "`instant - instant` gives a `duration`";
+    for (declarations, call, advice) in [
+        (
+            conditional_display,
+            "B { t: B { t: Z {} } }.twice()",
+            "implement `Display` for `Z`",
+        ),
+        (
+            conditional_width,
+            "Span { low: P { x: 1 }, high: P { x: 2 } }.width()",
+            "needs `P: Sub`",
+        ),
+        (
+            conditional_width,
+            "Span { low: instant.now(), high: instant.now() }.width()",
+            instant_operators,
+        ),
+        (
+            conditional_width,
+            "wide(Span { low: instant.now(), high: instant.now() })",
+            instant_operators,
+        ),
+        (
+            "fn diff<T: Sub>(a: T, b: T) -> i64 { let _ = a - b; 1 }\n",
+            "diff([instant.now()], [instant.now()])",
+            "use a record that holds the value",
+        ),
+    ] {
+        let output = check_source(&format!("{declarations}fn main() {{ println({call}); }}\n"));
+        let [error] = output.errors.as_slice() else {
+            panic!("expected one error for `{call}`, got: {:?}", output.errors);
+        };
+        assert!(
+            error.suggestions.iter().any(|help| help.contains(advice)),
+            "`{call}`: {:?}",
+            error.suggestions
+        );
+    }
+}
+
 /// Explicit type arguments must match a nominal declaration's parameters. A
 /// user type that shares a builtin's spelling is that user type, so
 /// `Sink<i64>` after `actor Sink` names the actor with one argument too many.

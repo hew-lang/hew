@@ -1,0 +1,12 @@
+[[case]]
+id = "generic-actor-count"
+intent = "A generic actor counts as one version and one for its handler, so 256 actor types fit beside the calls that spawn them"
+source = "cases/generic-actor-count.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+
+[case.expected]
+exit = 0
+stdout = """
+512
+"""

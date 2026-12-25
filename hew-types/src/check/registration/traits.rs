@@ -857,19 +857,40 @@ impl Checker {
         }
     }
 
-    fn instant_bound_advice(&mut self, ty: &Ty, bound: &TraitRef) -> (&'static str, Vec<String>) {
+    /// Why a type that holds an `instant` does not meet `bound`, and what to
+    /// write instead. Empty when the `instant` is not the reason.
+    pub(in crate::check) fn instant_bound_advice(
+        &mut self,
+        ty: &Ty,
+        bound: &TraitRef,
+    ) -> (String, Vec<String>) {
+        use crate::check::types::{
+            INSTANT_OPERATOR_HELP, INSTANT_SELECTION_HELP, INSTANT_SELECTION_REASON,
+        };
+        if !ty.contains_instant() {
+            return (String::new(), Vec::new());
+        }
+        let condition = self.unmet_impl_condition(ty, bound);
+        if let Some((part, condition)) = &condition {
+            if part.is_instant() && self.arithmetic_trait(condition.trait_id) {
+                return (
+                    format!(
+                        "; its impl needs `instant: {}`",
+                        self.trait_ref_display(condition)
+                    ),
+                    vec![INSTANT_OPERATOR_HELP.to_string()],
+                );
+            }
+        }
         if self.bound_needs_i64_impl(ty, bound) {
             (
-                crate::check::types::INSTANT_SELECTION_REASON,
-                vec![crate::check::types::INSTANT_SELECTION_HELP.to_string()],
+                INSTANT_SELECTION_REASON.to_string(),
+                vec![INSTANT_SELECTION_HELP.to_string()],
             )
         } else if ty.is_instant() && self.arithmetic_trait(bound.trait_id) {
-            (
-                "",
-                vec![crate::check::types::INSTANT_OPERATOR_HELP.to_string()],
-            )
+            (String::new(), vec![INSTANT_OPERATOR_HELP.to_string()])
         } else {
-            ("", Vec::new())
+            (String::new(), Vec::new())
         }
     }
 

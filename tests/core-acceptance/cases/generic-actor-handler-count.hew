@@ -1,0 +1,26 @@
+// Each version of `h0` spawns its own `Cell<T>`.
+actor Cell<T> {
+    var n: i64 = 1;
+    receive fn get0() -> i64 { n + 0 }
+    receive fn get1() -> i64 { n + 1 }
+    receive fn get2() -> i64 { n + 2 }
+    receive fn get3() -> i64 { n + 3 }
+    receive fn get4() -> i64 { n + 4 }
+}
+
+fn h0<T: Send>() -> i64 {
+    let cell = spawn Cell<T>;
+    cell.get0().expect("live cell")
+}
+fn h1<T: Send>() -> i64 { h0<(T, i64)>() + h0<(i64, T)>() }
+fn h2<T: Send>() -> i64 { h1<(T, i64)>() + h1<(i64, T)>() }
+fn h3<T: Send>() -> i64 { h2<(T, i64)>() + h2<(i64, T)>() }
+fn h4<T: Send>() -> i64 { h3<(T, i64)>() + h3<(i64, T)>() }
+fn h5<T: Send>() -> i64 { h4<(T, i64)>() + h4<(i64, T)>() }
+fn h6<T: Send>() -> i64 { h5<(T, i64)>() + h5<(i64, T)>() }
+fn h7<T: Send>() -> i64 { h6<(T, i64)>() + h6<(i64, T)>() }
+fn h8<T: Send>() -> i64 { h7<(T, i64)>() + h7<(i64, T)>() }
+
+fn main() {
+    println(h8<i64>());
+}

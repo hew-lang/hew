@@ -785,6 +785,26 @@ impl Checker {
         }
     }
 
+    /// The type parameters a call's arguments bind, when it calls a generic
+    /// declaration with all of them.
+    fn call_schema_parameters(
+        &self,
+        site: &SpanKey,
+        arguments: &[Ty],
+    ) -> Option<Vec<crate::ParamHead>> {
+        let declaration = self.selected_callable_declaration_at(site)?;
+        self.schema_parameters(declaration, arguments)
+    }
+
+    fn schema_parameters(
+        &self,
+        declaration: crate::DefId,
+        arguments: &[Ty],
+    ) -> Option<Vec<crate::ParamHead>> {
+        let parameters = &self.fn_sigs.get(&declaration)?.type_params;
+        (!parameters.is_empty() && arguments.len() >= parameters.len()).then(|| parameters.clone())
+    }
+
     /// The settled actuals of every binder `declaration`'s body is generic
     /// over, projections of its own parameters included, when `arguments`
     /// supplies all of its type parameters.
@@ -793,17 +813,14 @@ impl Checker {
         declaration: crate::DefId,
         arguments: &[Ty],
     ) -> Option<Vec<Ty>> {
-        let formals = &self.fn_sigs.get(&declaration)?.type_params;
-        if formals.is_empty() || arguments.len() < formals.len() {
-            return None;
-        }
+        let formals = self.schema_parameters(declaration, arguments)?;
         let mut bindings = formals
             .iter()
             .copied()
             .zip(arguments.iter().cloned())
             .collect();
         Some(
-            self.extend_schema_bindings(formals, &mut bindings)
+            self.extend_schema_bindings(&formals, &mut bindings)
                 .iter()
                 .map(|binder| self.finalize_type_for_handoff(&bindings[binder]))
                 .collect(),

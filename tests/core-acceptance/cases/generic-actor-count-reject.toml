@@ -1,0 +1,12 @@
+[[case]]
+id = "generic-actor-count-reject"
+intent = "A call that needs more versions of actors and handlers than the limit is refused at the call"
+source = "cases/generic-actor-count-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 60
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "E_LIMIT_SPECIALIZATION"
+line = 23
+column = 13

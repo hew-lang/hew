@@ -2780,6 +2780,7 @@ impl Checker {
                         self.similar_methods(&resolved, method),
                         crate::check::advice::foreign_method_advice(&resolved, method)
                             .map(str::to_string)
+                            .or_else(|| self.conditional_method_help(&resolved, method))
                             .into_iter()
                             .collect(),
                     )

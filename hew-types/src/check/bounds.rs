@@ -1435,12 +1435,13 @@ impl Checker {
                 let bounds = row
                     .bounds
                     .map_types(|ty| ty.substitute_type_params_parallel(&substitutions));
-                bounds.iter().find_map(|(subject, condition)| {
+                let unmet = bounds.iter().find_map(|(subject, condition)| {
                     let argument = self.impl_bound_subject(*subject, &substitutions, &bounds)?;
                     (!argument.has_inference_var()
                         && !self.type_satisfies_bound(&argument, condition))
                     .then(|| (argument, condition.clone()))
-                })
+                });
+                unmet
             } else {
                 None
             };

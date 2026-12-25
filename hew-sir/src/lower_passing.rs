@@ -250,10 +250,29 @@ impl<'a> InstanceService<'a> {
     }
 
     /// Whether copying `ty` runs an authored `Clone`, directly or through a
-    /// member that copies field by field. A collection or shared handle
+    /// member that copies field by field: a record or variant field, a tuple
+    /// or array element, or a closure capture. A collection or shared handle
     /// retains its backing, so its copy runs no code. Discovery has admitted
     /// every shape and clone body the program reaches.
     fn copy_runs_authored_clone(&self, ty: &ResolvedTy) -> bool {
+        self.copy_reaches_authored_clone(ty, &|| self.erased_callable_runs_authored_clone())
+    }
+
+    /// An erased callable copies whichever environment it holds. Only a
+    /// closure the program builds can be held, so the answer is whether any
+    /// of their captures runs an authored `Clone`.
+    fn erased_callable_runs_authored_clone(&self) -> bool {
+        self.checked_facts.rows().keys().any(|key| {
+            matches!(key.0.callable_body(), ResolvedTy::Closure { .. })
+                && self.copy_reaches_authored_clone(&key.0, &|| false)
+        })
+    }
+
+    fn copy_reaches_authored_clone(
+        &self,
+        ty: &ResolvedTy,
+        erased_callable: &dyn Fn() -> bool,
+    ) -> bool {
         use hew_types::CloneKind;
         let mut pending = vec![ty.clone()];
         let mut seen = HashSet::new();
@@ -270,13 +289,10 @@ impl<'a> InstanceService<'a> {
             if row.clone != CloneKind::FieldWise {
                 continue;
             }
-            match &ty {
-                // A callable's type does not name what its environment
-                // captured, so its copy may reach any authored Clone.
-                ResolvedTy::Function { .. }
-                | ResolvedTy::Closure { .. }
-                | ResolvedTy::GenericCallable { .. } => {
-                    if !self.clone_impls.is_empty() {
+            match ty.callable_body() {
+                ResolvedTy::Closure { captures, .. } => pending.extend(captures.iter().cloned()),
+                ResolvedTy::Function { .. } => {
+                    if erased_callable() {
                         return true;
                     }
                 }

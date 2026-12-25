@@ -136,6 +136,12 @@
 
 ### Fixed
 
+- A parameter or receiver whose type has its own `Clone` is copied where the
+  body copies it, and only then. Through `dyn`, a direct call or a generic
+  bound, the compiler could copy it before the call instead, so a default
+  method that called `self.clone()` saw the copy as `self`. A default method
+  declared `consume self` now takes its receiver through `dyn`, where it
+  failed inside the compiler.
 - `hew fmt` keeps the space in `[.. .variant]`. It printed `...`, which does
   not parse, so it refused to format the file.
 - An operand that never produces a value, as in `f(panic("p"))`, `f(return 1)`
@@ -484,6 +490,9 @@
 
 ### Changed (breaking)
 
+- A borrowed parameter whose type has an authored `Clone` runs it where the
+  body copies the parameter, even when the caller does not use the argument
+  again. Declare the parameter `consume` to take the caller's value instead.
 - Parentheses around the name of a record literal, as in `(.point) { x: 1 }`,
   are a syntax error for every kind of name.
 - A closure that takes a captured resource out of its capture is call-once and

@@ -1,0 +1,51 @@
+// An actor owns the copy of each value sent to it, so a receive handler
+// moves its parameter without a Clone, and an argument built in place at
+// the send, at spawn or for a supervisor child is never copied.
+type P {
+    n: i64;
+}
+
+impl Clone for P {
+    fn clone(self) -> P {
+        println(f"clone {self.n}");
+        P { n: self.n + 10 }
+    }
+}
+
+actor A {
+    receive fn go(p: P) -> i64 {
+        println("go body");
+        let q = p;
+        q.n
+    }
+}
+
+actor Holder {
+    let p: P;
+
+    receive fn get() -> i64 {
+        self.p.n
+    }
+}
+
+supervisor S {
+    child h: Holder { p: P { n: 3 } };
+}
+
+fn main() {
+    let a = spawn A;
+    match a.go(P { n: 1 }) {
+        .Ok(n) => println(n),
+        .Err(_) => println("err"),
+    }
+    let h = spawn Holder { p: P { n: 2 } };
+    match h.get() {
+        .Ok(n) => println(n),
+        .Err(_) => println("err"),
+    }
+    let s = spawn S;
+    match s.h.get() {
+        .Ok(n) => println(n),
+        .Err(_) => println("err"),
+    }
+}

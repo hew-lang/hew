@@ -519,6 +519,19 @@ Old spellings and layouts quoted below are history, not current guidance.
   returns. It used to close when the caller's binding went out of scope, after
   the statements that follow the call. Move work that needs the resource open
   before the call or into the default.
+- A borrowed parameter whose type has an authored `Clone`, directly or through
+  a field, variant, tuple or array element or closure capture, runs that
+  `Clone` wherever the body copies it, as in `var rest = t`. The compiler used
+  to take the caller's value instead when the caller did not use it again, and
+  skip the copy; it could also run the `Clone` in the caller, before the body,
+  when the caller kept the value. A program whose `Clone` prints or counts now
+  sees the copy at the place it is written. To take the caller's value
+  without a copy, declare the parameter `consume`, as in
+  `fn weigh(consume t: Tree)`. This matters most in an accumulator written
+  `v = add(v, x)`: with a borrowed parameter every call copies the whole
+  value, so a loop over a record with such a field becomes quadratic (about
+  1.5 million instructions growing to 140 million at 5,000 calls), and
+  declaring the parameter `consume` restores the in-place cost exactly.
 - `encode` in `std.encoding.json`, `yaml`, `toml`, `cbor` and `msgpack` faults
   for a value nested more than 127 levels deep, the limit that `decode` already
   had. In TOML, tables and the arrays of one value are also limited to 80 levels

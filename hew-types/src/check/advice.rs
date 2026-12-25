@@ -8,7 +8,7 @@ use hew_parser::ast::{Ident, Span};
 use super::scope::Binding;
 use super::Checker;
 use crate::error::{find_similar, TypeErrorKind};
-use crate::Ty;
+use crate::{TraitRef, Ty};
 
 /// How Hew does what `method` does on a receiver of type `receiver`, where
 /// that is more than another method name.
@@ -211,7 +211,13 @@ impl Checker {
 
     /// How to print a value of `ty`, which has no `Display`.
     pub(super) fn printing_advice(&mut self, ty: &Ty) -> String {
-        let shown = ty.user_facing().to_string();
+        // An impl that covers the type can lack it only for a part.
+        let shown = self
+            .lang_trait(crate::LangItem::Display)
+            .and_then(|display| self.unmet_impl_condition(ty, &TraitRef::bare(display)))
+            .map_or_else(|| ty.clone(), |(part, _)| part)
+            .user_facing()
+            .to_string();
         if matches!(ty, Ty::Task(_)) {
             return "wait for the task's result with `await`, and print that".to_string();
         }

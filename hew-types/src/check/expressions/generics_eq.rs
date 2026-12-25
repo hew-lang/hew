@@ -943,15 +943,11 @@ impl Checker {
             if actor.kind != TypeDefKind::Actor || actor.type_params.is_empty() {
                 continue;
             }
-            for (_, callback) in self.defs.declarations().filter(|(_, callback)| {
-                self.defs.owner(*callback) == Some(nominal.declaration())
-                    && matches!(
-                        self.defs.kind(*callback),
-                        crate::DeclarationKind::ActorInit
-                            | crate::DeclarationKind::ActorReceive
-                            | crate::DeclarationKind::ActorMethod
-                    )
-            }) {
+            for (_, callback) in self
+                .defs
+                .declarations()
+                .filter(|(_, callback)| self.defs.owner(*callback) == Some(nominal.declaration()))
+            {
                 edges
                     .entry(nominal.declaration())
                     .or_default()
@@ -1869,13 +1865,28 @@ impl Checker {
         // Each reached instance and the one that called it.
         let mut reached: Vec<(usize, Option<usize>)> = Vec::new();
         let mut work = vec![(start, None)];
+        let (mut functions, mut actors) = (0, 0);
         while let Some((node, caller)) = work.pop() {
             if !seen.insert(node) {
                 continue;
             }
+            let declaration = graph.nodes[node].instance.0;
+            if self.is_actor(declaration) {
+                actors += 1;
+                // Lowering refuses a program with this many actor types.
+                if actors > MAX_INSTANTIATION_COUNT {
+                    continue;
+                }
+            } else if !self
+                .defs
+                .owner(declaration)
+                .is_some_and(|owner| self.is_actor(owner))
+            {
+                functions += 1;
+            }
             let position = reached.len();
             reached.push((node, caller));
-            let limit = if reached.len() > MAX_INSTANTIATION_COUNT {
+            let limit = if functions > MAX_INSTANTIATION_COUNT {
                 Some(format!(
                     "exceeded {MAX_INSTANTIATION_COUNT} concrete instantiations"
                 ))
@@ -1900,6 +1911,10 @@ impl Checker {
             }
         }
         None
+    }
+
+    fn is_actor(&self, declaration: crate::DefId) -> bool {
+        self.defs.kind(declaration) == crate::DeclarationKind::Actor
     }
 
     /// The instances `node` calls, or the limit one of its calls meets.
@@ -2073,8 +2088,9 @@ impl Checker {
     }
 }
 
-/// The instances one application may reach, itself included. It bounds a program
-/// whose calls fan out; recursion that never ends meets a type bound first.
+/// The generic functions one application may reach, itself included. It bounds a
+/// program whose calls fan out; recursion that never ends meets a type bound
+/// first. Lowering bounds actors and their handlers for the whole program.
 const MAX_INSTANTIATION_COUNT: usize = 1024;
 const MAX_INSTANTIATION_TYPE_DEPTH: usize = 64;
 const MAX_INSTANTIATION_TYPE_NODES: usize = 1024;

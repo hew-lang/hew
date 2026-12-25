@@ -2563,7 +2563,7 @@ fn clone_on_unsupported_type_fails_closed() {
     else {
         panic!("{diagnostics:#}")
     };
-    assert_eq!(diagnostic["code"], "InvalidOperation", "{diagnostic:#}");
+    assert_eq!(diagnostic["code"], "E_NOT_CLONEABLE", "{diagnostic:#}");
     assert_eq!(
         (
             &diagnostic["span"]["start_line"],

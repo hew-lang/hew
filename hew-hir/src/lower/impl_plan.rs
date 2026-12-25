@@ -582,7 +582,7 @@ pub(super) fn trait_method_to_fn_decl(method: &TraitMethod) -> FnDecl {
         decl_span: 0..0,
         fn_span: method.span.clone(),
         intrinsic: None,
-        consumes_self: false,
+        consumes_self: method.consumes_self,
     }
 }
 

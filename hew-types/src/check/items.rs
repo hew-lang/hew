@@ -1674,7 +1674,7 @@ impl Checker {
                         decl_span: 0..0,
                         fn_span: method.span.clone(),
                         intrinsic: None,
-                        consumes_self: false,
+                        consumes_self: method.consumes_self,
                     };
                     let Some(trait_declaration) = self.named_item_declaration(td.name) else {
                         continue;

@@ -24,14 +24,26 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The suites run in partitions, as on the macOS and Windows nightly: each
+  # job boots its own guest and builds what it tests. Runner hosts differ in
+  # speed by about two to one, so the limit is set by the slowest of them.
   build-and-test:
-    name: Build & test (FreeBSD x86_64)
+    name: Build & test (FreeBSD x86_64, ${{ matrix.suite }} ${{ matrix.label }})
     runs-on: ubuntu-24.04
-    # Everything runs inside an emulated guest. Setup, the build and nextest
-    # take 80-110 minutes and core acceptance (about 3,400 case runs) another
-    # 60-80, so a 180-minute limit cut four of the seven runs from Dec 2 to
-    # Dec 8 off inside core acceptance. A hosted job may run for six hours.
-    timeout-minutes: 300
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # `shards` is the partition count of the entry's own suite; keep it
+        # equal to the number of entries for that suite. nextest numbers its
+        # partitions from 1, core acceptance from 0.
+        include:
+          - { suite: nextest, shard: 1, shards: 4, label: 1/4 }
+          - { suite: nextest, shard: 2, shards: 4, label: 2/4 }
+          - { suite: nextest, shard: 3, shards: 4, label: 3/4 }
+          - { suite: nextest, shard: 4, shards: 4, label: 4/4 }
+          - { suite: acceptance, shard: 0, shards: 2, label: 1/2 }
+          - { suite: acceptance, shard: 1, shards: 2, label: 2/2 }
 
     steps:
       - name: Checkout code
@@ -60,8 +72,7 @@ jobs:
             # unpinned-by-design(wasmtime): the guest installs from pkg, which serves
             # one wasmtime per package branch and takes no version selector. The
             # alternative is building wasmtime from source inside a VM step that
-            # already runs near its time limit. Every other runner takes the pinned
-            # release asset.
+            # is long already. Every other runner takes the pinned release asset.
             # node24 runs hew-wasm-host's side-module runner in wasi_run_e2e,
             # matching the Node 24 that setup-node provides on the Linux gates.
             pkg install -y -r FreeBSD llvm${{ env.LLVM_MAJOR }} gdb rustup-init python312 cmake ninja git gmake bash pkgconf libffi libxml2 wasmtime node24
@@ -144,41 +155,48 @@ jobs:
 
           # ── Tests ──────────────────────────────────────────────────────
 
-          # Install cargo-nextest for slow-timeout envelope (FreeBSD's pkg
-          # does not yet carry cargo-nextest, so install via cargo).
-          cargo install cargo-nextest --locked --version 0.9.120
           # Keep permanent build products on disk. A single checkout
           # needs neither incremental state nor Rust test debug sections.
           export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
           export TMPDIR="$HOME/scratch"
           df -h "$TMPDIR" target
 
-          # Default features include "full" (profiler + quic),
-          # so all QUIC transport tests run without an explicit flag.
-          # The ci profile applies the same slow-timeout = 3x60 s envelope
-          # as all other platforms and includes dwarf_debugger_locals_e2e.
-          gmake test
-
-          # hew-cabi is excluded from the workspace run above because its
-          # cfg(test) runtime stubs collide with hew-runtime's real symbols
-          # at link time. Run it on its own so the C-ABI ownership contract
-          # is actually proven on this platform rather than merely skipped.
-          gmake test-cabi
-
-          # The authenticated exact checkout must also prove compiled Hew,
-          # including loopback network and resource surfaces. Workspace
-          # nextest alone does not execute these language-level gates.
-          gmake core-acceptance
-          gmake test-hew-ratchet
+          case "${{ matrix.suite }}" in
+            nextest)
+              # FreeBSD's pkg does not yet carry cargo-nextest.
+              cargo install cargo-nextest --locked --version 0.9.120
+              # Default features include "full" (profiler + quic), so all
+              # QUIC transport tests run without an explicit flag. The ci
+              # profile applies the same slow-timeout envelope as the other
+              # platforms and includes dwarf_debugger_locals_e2e.
+              gmake test-weighted NEXTEST_SHARD_BUILD=1 \
+                NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ matrix.shards }}
+              # hew-cabi is excluded from the workspace run because its
+              # cfg(test) runtime stubs collide with hew-runtime's real
+              # symbols at link time. Run it on its own, once, so the C-ABI
+              # ownership contract is proven on this platform.
+              if test "${{ matrix.shard }}" = 1; then gmake test-cabi; fi
+              ;;
+            acceptance)
+              # Compiled Hew, including loopback network and resource
+              # surfaces. Workspace nextest alone does not execute these
+              # language-level gates.
+              gmake core-acceptance \
+                CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/${{ matrix.shards }}"
+              if test "${{ matrix.shard }}" = 0; then gmake test-hew-ratchet; fi
+              ;;
+            *) echo "unknown suite ${{ matrix.suite }}" >&2; exit 1 ;;
+          esac
           HEW_FREEBSD_CI
 
       - name: Upload test reports
         # The guest stages only JUnit files for the action's copyback.
-        if: always()
+        # Core acceptance writes no JUnit; its second partition has no report.
+        if: always() && (matrix.suite == 'nextest' || matrix.shard == 0)
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           report_paths: "ci-reports/*.xml"
-          check_name: Test Results (FreeBSD)
+          check_name: Test Results (FreeBSD ${{ matrix.suite }} ${{ matrix.label }})
           fail_on_failure: true
           fail_on_parse_error: true
           require_tests: true

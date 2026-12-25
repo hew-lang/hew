@@ -138,6 +138,7 @@ impl<'checked> LowerCtx<'checked> {
             current_return_type: None,
             current_actor_self: None,
             actor_self_state_fields: &tc_output.actor_self_state_fields,
+            moves_after_arguments: &tc_output.moves_after_arguments,
             actor_deferred_field_decls: &tc_output.actor_deferred_field_decls,
             first_stores: &tc_output.first_stores,
             for_loop_plans: &tc_output.for_loop_plans,

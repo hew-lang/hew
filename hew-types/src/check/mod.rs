@@ -3184,6 +3184,7 @@ impl Checker {
                 .protected_prelude_declaration_collisions
                 .clone(),
             actor_self_state_fields: self.actor_self_state_fields.clone(),
+            moves_after_arguments: self.moves_after_arguments.clone(),
             actor_deferred_field_decls: self.actor_deferred_field_decls.clone(),
             first_stores: self.first_stores.clone(),
             actor_deferred_fields: self.actor_deferred_fields.clone(),
@@ -4452,6 +4453,7 @@ impl Checker {
                 .collect(),
             extern_method_signatures: std::mem::take(&mut self.extern_method_signatures),
             actor_self_state_fields: std::mem::take(&mut self.actor_self_state_fields),
+            moves_after_arguments: std::mem::take(&mut self.moves_after_arguments),
             actor_deferred_field_decls: std::mem::take(&mut self.actor_deferred_field_decls),
             first_stores: std::mem::take(&mut self.first_stores),
             for_loop_plans,

@@ -2200,8 +2200,12 @@ impl Checker {
                         })
                         .flatten();
                     let prepared_depth = self.prepared_inputs.len();
-                    if !sig.consumes_receiver && !args.is_empty() {
-                        self.prepare_argument_loan(&receiver.0, &receiver.1);
+                    if !args.is_empty() {
+                        if sig.consumes_receiver {
+                            self.prepare_moved_argument(&receiver.0, &receiver.1);
+                        } else {
+                            self.prepare_argument_loan(&receiver.0, &receiver.1);
+                        }
                     }
                     let applied_sig = self.apply_instantiated_call_signature_with_assoc(
                         &sig,
@@ -2223,7 +2227,7 @@ impl Checker {
                             ),
                         }),
                     );
-                    self.prepared_inputs.truncate(prepared_depth);
+                    self.settle_prepared_inputs(prepared_depth);
                     // Actor receive-method dispatch on a bare actor-typed
                     // receiver — e.g. an actor field holding a reference
                     // (`let out: W; out.put(arg)`) or a `let target: Printer`
@@ -2884,7 +2888,7 @@ impl Checker {
                         // impl is selected at run time, so there is nothing to discharge here.
                         None,
                     );
-                    self.prepared_inputs.truncate(prepared_depth);
+                    self.settle_prepared_inputs(prepared_depth);
                     applied_sig.return_type
                 } else {
                     for arg in args {

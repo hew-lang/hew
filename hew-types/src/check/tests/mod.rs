@@ -17,6 +17,7 @@ pub(super) use hew_parser::module::{Module, ModuleGraph, ModulePath};
 
 mod actor_delivery;
 mod actor_fields;
+mod argument_moves;
 mod arithmetic;
 mod async_io;
 mod basic;

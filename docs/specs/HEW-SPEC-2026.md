@@ -12512,9 +12512,14 @@ fn main() {
 **Binding and evaluation (normative).** Each argument binds to the parameter
 it names; a positional argument binds to the parameter at its position. The
 arguments are evaluated left to right as written, after the receiver of a
-method call, and then passed in parameter order. An argument that reads a
-part of a value a later argument moves has read it before the move, so
-`keep(t.id, t)` is valid. When a later argument faults, the owners that earlier arguments produced are released. Every
+method call, and then passed in parameter order. A variable, or a field of
+one, that the call takes by `consume` moves after the other arguments are
+evaluated. They can read it wherever they stand, so `keep(t.id, t)`,
+`keep(t, t.id)` and `req.respond_text(200, req.path())` are valid. Another
+argument that changes or moves a value after reading it, or a closure that
+captures it, is refused (`E_OWN_USE_AFTER_MOVE`). The receiver of a
+`consume self` call through a `dyn` object moves first. When a later argument
+faults, the owners that earlier arguments produced are released. Every
 parameter without a default must be supplied exactly once. A parameter with
 `= expression` may be omitted; a name alone does not make it optional.
 
@@ -12744,7 +12749,7 @@ operands; it does not reorder them, so `a() + b() * c()` calls `a`, `b` and
 - `a ?? b` evaluates `b` only when `a` is `None`.
 - A call evaluates the callee, or the receiver of a method call, then the
   arguments left to right as written (§12.7): `pick()(note())` calls `pick`
-  before `note`.
+  before `note`. A variable that the call consumes moves last.
 - Tuple, array and `Vec` literal elements, record literal fields and the
   parts of an `f"..."` string are evaluated left to right as written, whatever
   order the record type declares its fields in.

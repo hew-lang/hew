@@ -1,5 +1,6 @@
 //! Binding-resolved callable construction and invocation contracts.
 
+use super::types::{LaterArguments, PreparedAccess};
 use super::{
     Checker, ClosureCaptureFact, Expr, FnSig, HashMap, MarkerTrait, ResolvedTy, ScrutineeRead,
     Span, Spanned, Ty, TypeDefKind, TypeError, TypeErrorKind,
@@ -10,6 +11,31 @@ use crate::{
     ClosureCaptureConsumption,
 };
 use hew_parser::ast::Ident;
+
+/// The expressions whose value a block or branch can produce.
+fn branch_results(expr: &Expr) -> Vec<&Spanned<Expr>> {
+    match expr {
+        Expr::Block(block) => block.trailing_expr.as_deref().into_iter().collect(),
+        Expr::UnsafeBlock(block) => block.trailing_expr.as_deref().into_iter().collect(),
+        Expr::If {
+            then_block,
+            else_block: Some(other),
+            ..
+        } => vec![&**then_block, &**other],
+        Expr::IfLet {
+            body,
+            else_body: Some(other),
+            ..
+        } => body
+            .trailing_expr
+            .as_deref()
+            .into_iter()
+            .chain([&**other])
+            .collect(),
+        Expr::Match { arms, .. } => arms.iter().map(|arm| &arm.body).collect(),
+        _ => Vec::new(),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SnapshotSupport {
@@ -384,20 +410,7 @@ impl Checker {
         let Some((root, path)) = self.expr_place(expr) else {
             return match expr {
                 Expr::FieldAccess { object, .. } => loan(object),
-                Expr::Block(block) => block.trailing_expr.as_deref().is_some_and(loan),
-                Expr::UnsafeBlock(block) => block.trailing_expr.as_deref().is_some_and(loan),
-                Expr::If {
-                    then_block,
-                    else_block: Some(other),
-                    ..
-                } => loan(then_block) || loan(other),
-                Expr::IfLet {
-                    body,
-                    else_body: Some(other),
-                    ..
-                } => body.trailing_expr.as_deref().is_some_and(loan) || loan(other),
-                Expr::Match { arms, .. } => arms.iter().any(|arm| loan(&arm.body)),
-                _ => false,
+                _ => branch_results(expr).into_iter().any(loan),
             };
         };
         let Some(binding) = self.env.lookup_ref(root) else {
@@ -1137,25 +1150,146 @@ impl Checker {
     /// Lowering can snapshot a cloneable argument before evaluating the next
     /// one. An affine place, including a receiver, must stay live until invocation.
     pub(super) fn prepare_argument_loan(&mut self, expr: &Expr, span: &Span) -> bool {
-        let Some((root, path)) = self.expr_place(expr) else {
-            return false;
+        if let Some((root, path)) = self.expr_place(expr) {
+            self.prepare_affine_place(root, path, span, PreparedAccess::Argument);
+            return true;
+        }
+        let borrowed = self.reads_affine_loan(expr, span);
+        if borrowed {
+            self.prepare_element_loans(expr, span);
+        }
+        borrowed
+    }
+
+    /// Hold the collections that an argument borrows an element from.
+    fn prepare_element_loans(&mut self, expr: &Expr, argument: &Span) {
+        let lender = match expr {
+            Expr::FieldAccess { object, .. } | Expr::Index { object, .. } => &**object,
+            Expr::MethodCall { receiver, .. } => &**receiver,
+            _ => {
+                for result in branch_results(expr) {
+                    self.prepare_element_loans(&result.0, argument);
+                }
+                return;
+            }
         };
-        let key = super::SpanKey::in_module(span, self.current_module_idx);
-        if let Some(binding) = self.env.lookup_ref(root) {
-            if self
-                .expr_types
-                .get(&key)
-                .is_some_and(|ty| self.place_read_transfers_ownership(&self.subst.resolve(ty)))
-            {
+        if let Some((root, path)) = self.expr_place(&lender.0) {
+            if let Some(binding) = self.env.lookup_ref(root).map(|binding| binding.id) {
                 self.prepared_inputs.push(super::types::PreparedInput {
-                    binding: binding.id,
+                    binding,
                     path,
-                    span: span.clone(),
-                    access: super::types::PreparedAccess::Argument,
+                    span: argument.clone(),
+                    access: PreparedAccess::Argument,
                 });
             }
+        } else {
+            self.prepare_element_loans(&lender.0, argument);
         }
-        true
+    }
+
+    fn prepare_affine_place(
+        &mut self,
+        root: hew_parser::ast::Ident,
+        path: Vec<String>,
+        span: &Span,
+        access: PreparedAccess,
+    ) {
+        let key = super::SpanKey::in_module(span, self.current_module_idx);
+        let affine = self
+            .expr_types
+            .get(&key)
+            .is_some_and(|ty| self.place_read_transfers_ownership(&self.subst.resolve(ty)));
+        let Some(binding) = self.env.lookup_ref(root).map(|binding| binding.id) else {
+            return;
+        };
+        if affine {
+            self.prepared_inputs.push(super::types::PreparedInput {
+                binding,
+                path,
+                span: span.clone(),
+                access,
+            });
+        }
+    }
+
+    /// The call takes this place once its other arguments are evaluated, so
+    /// they may still read it.
+    pub(super) fn prepare_moved_argument(&mut self, expr: &Expr, span: &Span) {
+        if let Some((root, path)) = self.expr_place(expr) {
+            self.prepare_affine_place(
+                root,
+                path,
+                span,
+                PreparedAccess::Moved {
+                    later: LaterArguments::Ignore,
+                    closure: self.lambda_capture_depth,
+                },
+            );
+        }
+    }
+
+    /// Whether a read of `path` in `binding` comes from a later argument of
+    /// the call that takes it, at `moved_at` once that move is recorded.
+    pub(super) fn reads_moved_argument(
+        &mut self,
+        root: hew_parser::ast::Ident,
+        path: &[String],
+        moved_at: Option<&Span>,
+    ) -> bool {
+        let Some(binding) = self.env.lookup_ref(root).map(|binding| binding.id) else {
+            return false;
+        };
+        let current = self.lambda_capture_depth;
+        let mut found = false;
+        for input in &mut self.prepared_inputs {
+            if let PreparedAccess::Moved { later, closure } = &mut input.access {
+                if *closure == current
+                    && *later != LaterArguments::Replace
+                    && input.binding == binding
+                    && (path.starts_with(&input.path) || input.path.starts_with(path))
+                    && moved_at.is_none_or(|moved_at| *moved_at == input.span)
+                {
+                    *later = LaterArguments::Read;
+                    found = true;
+                }
+            }
+        }
+        found
+    }
+
+    /// The call is ready: end its input loans and record which moves waited.
+    /// An owner that the call takes cannot also be on loan to it.
+    pub(super) fn settle_prepared_inputs(&mut self, depth: usize) {
+        let inputs = self.prepared_inputs.split_off(depth);
+        for (index, input) in inputs.iter().enumerate() {
+            if !matches!(
+                input.access,
+                PreparedAccess::Moved {
+                    later: LaterArguments::Read,
+                    ..
+                }
+            ) {
+                continue;
+            }
+            let key = super::SpanKey::in_module(&input.span, self.current_module_idx);
+            if let Some(loan) = inputs[index + 1..].iter().find(|loan| {
+                loan.access == PreparedAccess::Argument
+                    && loan.binding == input.binding
+                    && (loan.path.starts_with(&input.path) || input.path.starts_with(&loan.path))
+            }) {
+                let name = self
+                    .env
+                    .binding_name_by_id(input.binding)
+                    .map(|(name, binding)| (name.name.as_str().to_string(), binding.ty.clone()));
+                if let Some((name, ty)) = name {
+                    let error = self
+                        .use_after_move_error(&name, &ty, &loan.span, Some(&input.span))
+                        .with_note(input.span.clone(), "value was consumed here");
+                    self.errors.push(error);
+                }
+            }
+            self.moves_after_arguments.insert(key);
+        }
     }
 
     pub(super) fn record_argument_consumption(
@@ -1165,7 +1299,7 @@ impl Checker {
         span: &Span,
     ) {
         if ownership != crate::ParameterOwnership::Consume {
-            if !self.prepare_argument_loan(expr, span) && !self.reads_affine_loan(expr, span) {
+            if !self.prepare_argument_loan(expr, span) {
                 let key = super::SpanKey::in_module(span, self.current_module_idx);
                 if let Some(ty) = self.expr_types.get(&key).cloned() {
                     self.record_expression_cleanup_effect(expr, span, &ty);
@@ -1185,6 +1319,7 @@ impl Checker {
             );
         }
         self.record_value_transfer(expr, span);
+        self.prepare_moved_argument(expr, span);
     }
 
     fn is_current_closure_capture(&self, root: hew_parser::ast::Ident) -> bool {
@@ -1234,27 +1369,48 @@ impl Checker {
         let Some(binding) = self.env.lookup_ref(root) else {
             return false;
         };
+        let (binding, ty) = (binding.id, binding.ty.clone());
+        if !read {
+            for input in &mut self.prepared_inputs {
+                if let PreparedAccess::Moved { later, .. } = &mut input.access {
+                    if input.binding == binding && *later == LaterArguments::Ignore {
+                        *later = LaterArguments::Replace;
+                    }
+                }
+            }
+        }
         let origin = self
             .prepared_inputs
             .iter()
             .find(|loan| {
-                loan.binding == binding.id
+                loan.binding == binding
                     && (path.starts_with(&loan.path) || loan.path.starts_with(path))
-                    && (!read || loan.access == super::types::PreparedAccess::Exclusive)
+                    && !matches!(
+                        loan.access,
+                        PreparedAccess::Moved { later, .. } if later != LaterArguments::Read
+                    )
+                    && (!read || loan.access == PreparedAccess::Exclusive)
             })
             .map(|loan| (loan.span.clone(), loan.access));
         let Some((origin, access)) = origin else {
             return false;
         };
+        if matches!(access, PreparedAccess::Moved { .. }) {
+            let error = self
+                .use_after_move_error(root.name.as_str(), &ty, span, Some(&origin))
+                .with_note(origin, "value was consumed here");
+            self.errors.push(error);
+            return true;
+        }
         self.report_error_with_note(
             kind,
             span,
-            if access == super::types::PreparedAccess::Argument {
+            if access == PreparedAccess::Argument {
                 format!(
                     "cannot move or change `{}` while an earlier argument borrows it",
                     Self::render_place(root, path)
                 )
-            } else if access == super::types::PreparedAccess::Task {
+            } else if access == PreparedAccess::Task {
                 format!(
                     "cannot change prepared task `{}` while other selection sources are evaluated",
                     Self::render_place(root, path)
@@ -1263,7 +1419,7 @@ impl Checker {
                 format!(
                     "cannot access `{}` while a prepared call holds an {} loan",
                     Self::render_place(root, path),
-                    if access == super::types::PreparedAccess::Exclusive {
+                    if access == PreparedAccess::Exclusive {
                         "exclusive"
                     } else {
                         "input"
@@ -1271,9 +1427,9 @@ impl Checker {
                 )
             },
             &origin,
-            if access == super::types::PreparedAccess::Argument {
+            if access == PreparedAccess::Argument {
                 "this borrow must remain valid until the call returns".into()
-            } else if access == super::types::PreparedAccess::Task {
+            } else if access == PreparedAccess::Task {
                 "selection borrows this task until its winning branch is chosen".into()
             } else {
                 "the prepared call retains this loan until cancellation and cleanup finish".into()

@@ -12,6 +12,11 @@ The same goes for a `Result` that ends a loop body or a branch of an `if` or
 `match` statement, as in `if ready { save("notes") }`: nothing uses the
 branch's value.
 
+It also goes for a forked call that can fail, as in `fork save("notes");`:
+nothing awaits the task, so nothing learns of the failure. Keep the task and
+`await` it. A forked call of an actor's handler that declares no failure needs
+nothing, because the runtime reports an actor that crashes.
+
 ## Example
 
 ```hew,compile_fail

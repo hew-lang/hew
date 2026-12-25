@@ -2,7 +2,7 @@
 id = "actor-state-payload-refill"
 intent = "An actor gives away a payload it keeps and stores a replacement, or reads it in place"
 source = "cases/actor-state-payload-refill.hew"
-suites = ["acceptance"]
+suites = ["acceptance", "safety"]
 kind = "run"
 timeout_seconds = 60
 

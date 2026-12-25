@@ -2,7 +2,7 @@
 id = "payload-parts-read-in-place"
 intent = "A pattern nested in a payload reads its parts where the owner keeps them"
 source = "cases/payload-parts-read-in-place.hew"
-suites = ["acceptance"]
+suites = ["acceptance", "safety"]
 kind = "run"
 timeout_seconds = 60
 

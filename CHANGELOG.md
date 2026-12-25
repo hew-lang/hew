@@ -136,6 +136,12 @@
 
 ### Fixed
 
+- A parameter or receiver whose type has its own `Clone` is copied where the
+  body copies it, and only then. Through `dyn`, a direct call or a generic
+  bound, the compiler could copy it before the call instead, so a default
+  method that called `self.clone()` saw the copy as `self`. A default method
+  declared `consume self` now takes its receiver through `dyn`, where it
+  failed inside the compiler.
 - `hew fmt` keeps the space in `[.. .variant]`. It printed `...`, which does
   not parse, so it refused to format the file.
 - An operand that never produces a value, as in `f(panic("p"))`, `f(return 1)`
@@ -222,6 +228,10 @@
   on every platform.
 - The language server renames a field when the workspace is opened through a
   symbolic link.
+- A type parameter's `Send`, `Copy` or `PartialOrd` bound is honoured where
+  lambda actors capture, receive and reply, where `Rc.get` reads a value and
+  where tuples of the parameter are ordered. A generic `actor |m: T|` with
+  `T: Send` is no longer refused.
 - Two packages can give one type a method of the same name through different
   traits. A trait the calling file cannot see no longer makes the call
   ambiguous, and calls through a bound no longer fail inside the compiler.
@@ -432,6 +442,9 @@
 - `instant` does not satisfy a `Num` bound, matching its operators:
   `math.max(a, b)` and `fn total<T: Num>(a: T, b: T) -> T` refuse two
   instants with `E_TRAIT_BOUND`.
+- A borrowed parameter whose type has an authored `Clone` runs it where the
+  body copies the parameter, even when the caller does not use the argument
+  again. Declare the parameter `consume` to take the caller's value instead.
 - Parentheses around the name of a record literal, as in `(.point) { x: 1 }`,
   are a syntax error for every kind of name.
 - A closure that takes a captured resource out of its capture is call-once and
@@ -491,6 +504,9 @@
 - `hew build`, `hew run` and `hew test` optimize by default. `-g` builds for a
   debugger, without optimization, and `--opt-level 0` compiles fastest.
   `--release` still trims paths and writes to `target/release`.
+- On Windows, starting a child with a missing working directory returns
+  `ProcessError.NotFound` rather than `LaunchFailed`, matching the other
+  hosts and the `ProcessError` documentation.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

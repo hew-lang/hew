@@ -1,0 +1,11 @@
+[[case]]
+id = "dyn-default-authored-clone"
+intent = "A default method borrows its receiver as declared; an authored Clone runs only where the body copies."
+source = "cases/dyn-default-authored-clone.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "before clone\nclone 2\nafter clone\nbase 2\nbase 12\n212\n-- twins\nclone 2\nclone 2\nbase 12\nbase 12\n24\n-- maybe false\nmaybe body\nbase 2\n2\n-- maybe true\nmaybe body\nclone 2\nbase 12\n12\n-- keep false\nkeep body\nbase 2\n2\n-- concrete, kept\nbefore clone\nclone 3\nafter clone\nbase 3\nbase 13\n313\nkeep body\nbase 3\n3\nbase 3\n3\n-- generic, kept\nbefore clone\nclone 3\nafter clone\nbase 3\nbase 13\n313\n3\n-- consume\nspend body\nclone 4\nbase 4\nbase 14\n18\n-- wrapper\nunwrap body\nclone 5\n15\n5\n"
+exit = 0

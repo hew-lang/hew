@@ -1,0 +1,159 @@
+// A type parameter's `Send` bound admits it at every lambda actor boundary:
+// a capture, a message and a reply.
+type Parcel {
+    label: string;
+    weight: i64;
+}
+
+fn captured<T: Send>(consume value: T) {
+    let holder = actor move |n: i64| {
+        let _kept = value;
+        println(f"captured {n}");
+    };
+    let _ = holder(1);
+    stop(holder);
+    stopped(holder);
+}
+
+fn delivered<T: Send>(consume value: T) {
+    let sink = actor |message: T| {
+        let _kept = message;
+        println("delivered");
+    };
+    let _ = sink(value);
+    stop(sink);
+    stopped(sink);
+}
+
+fn replied<T: Send>(consume value: T) -> Option<T> {
+    let echo = actor |message: T| -> T { message };
+    let reply: Option<T> = match echo(value) {
+        .Ok(message) => .Some(message),
+        .Err(_) => .None,
+    };
+    stop(echo);
+    stopped(echo);
+    reply
+}
+
+// A bound on an `impl` reaches a capture of the whole generic value.
+type Holder<T> {
+    item: T;
+}
+
+impl<T: Send> Holder<T> {
+    fn hold(consume self) {
+        let holder = actor move |n: i64| {
+            let _kept = self;
+            println(f"held {n}");
+        };
+        let _ = holder(2);
+        stop(holder);
+        stopped(holder);
+    }
+}
+
+// A generic body's lambda actor can be returned, and called by a body that was
+// lowered before the generic one.
+actor Relay {
+    let turns: i64;
+    receive fn pass(sink: actor(string)) -> i64 {
+        let _ = sink("relayed");
+        turns
+    }
+}
+
+fn printer_for<T: Send>() -> actor(T) {
+    actor |message: T| {
+        let _kept = message;
+        println("made");
+    }
+}
+
+fn relay_through(relay: Relay) {
+    let sink: actor(string) = printer_for();
+    match relay.pass(sink) {
+        .Ok(_) => {},
+        .Err(_) => println("no relay"),
+    }
+}
+
+// The bound of a generic actor reaches a lambda actor in its handler.
+actor Keeper<T: Send> {
+    let tag: i64;
+    receive fn keep(value: T) -> i64 {
+        let holder = actor |message: T| {
+            let _kept = message;
+            println(f"keeper {tag}");
+        };
+        let _ = holder(value);
+        stop(holder);
+        stopped(holder);
+        tag
+    }
+}
+
+// A handle received as a parameter accepts the bounded message type.
+fn forwarded<T: Send>(sink: actor(T) -> (), consume value: T) {
+    let _ = sink(value);
+}
+
+// The body names `T` only as a call's type argument.
+fn held_len<T: Send>() -> i64 {
+    let held: Vec<T> = Vec.new();
+    held.len()
+}
+
+fn measures<T: Send>() {
+    let sizer = actor |base: i64| {
+        println(base + held_len<T>());
+    };
+    let _ = sizer(4);
+    stop(sizer);
+    stopped(sizer);
+}
+
+// A lambda actor that names no binder is an ordinary actor, even inside a
+// generic function nothing calls; a call no handle can reach resolves to it.
+fn never_called<T>() {
+    let idle = actor |count: u8| {
+        println(count);
+    };
+    stop(idle);
+}
+
+fn call_each(handles: Vec<actor(u8)>) {
+    for handle in handles {
+        let _ = handle(1);
+    }
+}
+
+fn main() {
+    call_each([]);
+    measures<string>();
+    measures<Parcel>();
+    relay_through(spawn Relay { turns: 1 });
+    let texts = spawn Keeper<string> { tag: 1 };
+    let parcels = spawn Keeper<Parcel> { tag: 2 };
+    let _ = texts.keep("text");
+    let _ = parcels.keep(Parcel { label: "crate", weight: 7 });
+    Holder { item: "text" }.hold();
+    let printer = actor |line: string| {
+        println(line);
+    };
+    forwarded(printer, "forwarded");
+    stop(printer);
+    stopped(printer);
+    captured("text");
+    captured(Parcel { label: "crate", weight: 7 });
+    delivered("text");
+    delivered(Parcel { label: "crate", weight: 7 });
+    match replied("echoed") {
+        .Some(text) => println(text),
+        .None => println("no reply"),
+    }
+    match replied(Parcel { label: "crate", weight: 7 }) {
+        .Some(parcel) => println(f"{parcel.label} {parcel.weight}"),
+        .None => println("no reply"),
+    }
+}

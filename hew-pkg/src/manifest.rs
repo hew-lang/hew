@@ -558,13 +558,6 @@ pub fn validate_for_publish(manifest: &HewManifest) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
-
-    fn write_temp(content: &str) -> tempfile::NamedTempFile {
-        let mut f = tempfile::NamedTempFile::new().unwrap();
-        f.write_all(content.as_bytes()).unwrap();
-        f
-    }
 
     #[test]
     fn main_must_name_a_file_inside_the_package() {
@@ -594,8 +587,8 @@ mod tests {
 
     #[test]
     fn parse_minimal_manifest() {
-        let f = write_temp("[package]\nname = \"myproject\"\nversion = \"0.1.0\"\n");
-        let m = parse_manifest(f.path()).unwrap();
+        let text = "[package]\nname = \"myproject\"\nversion = \"0.1.0\"\n";
+        let m = parse_manifest_text(text).unwrap();
         assert_eq!(m.package.name, "myproject");
         assert_eq!(m.package.version, "0.1.0");
         assert!(m.package.description.is_none());
@@ -604,10 +597,8 @@ mod tests {
 
     #[test]
     fn parse_full_manifest() {
-        let f = write_temp(
-            "[package]\nname = \"myproject\"\nversion = \"0.1.0\"\ndescription = \"An example Hew project\"\n\n[dependencies]\n\"std::net::http\" = \"1.0\"\n\"ecosystem::db::postgres\" = \"1.0\"\n\"myorg::router\" = \"0.5\"\n",
-        );
-        let m = parse_manifest(f.path()).unwrap();
+        let text = "[package]\nname = \"myproject\"\nversion = \"0.1.0\"\ndescription = \"An example Hew project\"\n\n[dependencies]\n\"std::net::http\" = \"1.0\"\n\"ecosystem::db::postgres\" = \"1.0\"\n\"myorg::router\" = \"0.5\"\n";
+        let m = parse_manifest_text(text).unwrap();
         assert_eq!(m.package.name, "myproject");
         assert_eq!(
             m.package.description.as_deref(),
@@ -623,10 +614,8 @@ mod tests {
 
     #[test]
     fn parse_native_section_with_a_crate() {
-        let f = write_temp(
-            "[package]\nname = \"hew::db::sqlite\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n[native]\ncrate = \".\"\nlink-libs = [\"sqlite3\"]\n",
-        );
-        let m = parse_manifest(f.path()).unwrap();
+        let text = "[package]\nname = \"hew::db::sqlite\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n[native]\ncrate = \".\"\nlink-libs = [\"sqlite3\"]\n";
+        let m = parse_manifest_text(text).unwrap();
         let n = m.native.expect("native section");
         assert_eq!(n.rust_crate().expect("rust crate").dir, ".");
         assert_eq!(n.inputs_for(NativeOs::Linux).link_libs, ["sqlite3"]);
@@ -639,10 +628,10 @@ mod tests {
             ("kind = \"staticlib\"\ncrate = \".\"\n", 7, "kind"),
             ("crate = \".\"\nkind = \"cdylib\"\nlib = \"x\"\n", 8, "kind"),
         ] {
-            let f = write_temp(&format!(
+            let text = &format!(
                 "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n[native]\n{fields}"
-            ));
-            let error = parse_manifest(f.path()).unwrap_err().to_string();
+            );
+            let error = parse_manifest_text(text).unwrap_err().to_string();
             assert!(
                 error.starts_with(&format!(
                     "E_INVALID_NATIVE: line {line}: [native] `{field}` is no longer read"
@@ -658,10 +647,8 @@ mod tests {
 
     #[test]
     fn native_roundtrips_through_serialize() {
-        let f = write_temp(
-            "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n[native]\ncrate = \"native\"\n",
-        );
-        let m = parse_manifest(f.path()).unwrap();
+        let text = "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n[native]\ncrate = \"native\"\n";
+        let m = parse_manifest_text(text).unwrap();
         let serialized = toml::to_string(&m).unwrap();
         assert!(serialized.contains("[native]"), "{serialized}");
         assert!(serialized.contains("crate = \"native\""), "{serialized}");
@@ -669,8 +656,8 @@ mod tests {
 
     #[test]
     fn missing_required_field_is_error() {
-        let f = write_temp("[package]\nname = \"missingversion\"\n");
-        assert!(parse_manifest(f.path()).is_err());
+        let text = "[package]\nname = \"missingversion\"\n";
+        assert!(parse_manifest_text(text).is_err());
     }
 
     #[test]
@@ -692,15 +679,15 @@ mod tests {
 
     #[test]
     fn path_dependency_defaults_to_any_version() {
-        let file = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"app\"\n",
             "version = \"0.1.0\"\n",
             "\n[dependencies]\n",
             "local = { path = \"../local\" }\n",
-        ));
+        );
 
-        let manifest = parse_manifest(file.path()).unwrap();
+        let manifest = parse_manifest_text(text).unwrap();
         let DepSpec::Table(dependency) = &manifest.dependencies["local"] else {
             panic!("expected path dependency table");
         };
@@ -710,7 +697,7 @@ mod tests {
 
     #[test]
     fn parse_manifest_with_all_new_fields() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"fullpkg\"\n",
             "version = \"1.2.3\"\n",
@@ -723,8 +710,8 @@ mod tests {
             "readme = \"README.md\"\n",
             "exclude = [\"tests/*\", \".github/*\"]\n",
             "\n[dependencies]\n",
-        ));
-        let m = parse_manifest(f.path()).unwrap();
+        );
+        let m = parse_manifest_text(text).unwrap();
         assert_eq!(m.package.name, "fullpkg");
         assert_eq!(m.package.version, "1.2.3");
         assert_eq!(
@@ -750,8 +737,8 @@ mod tests {
 
     #[test]
     fn old_format_backward_compat() {
-        let f = write_temp("[package]\nname = \"oldpkg\"\nversion = \"0.1.0\"\n");
-        let m = parse_manifest(f.path()).unwrap();
+        let text = "[package]\nname = \"oldpkg\"\nversion = \"0.1.0\"\n";
+        let m = parse_manifest_text(text).unwrap();
         assert_eq!(m.package.name, "oldpkg");
         assert!(m.package.description.is_none());
         assert!(m.package.authors.is_none());
@@ -871,7 +858,7 @@ mod tests {
 
     #[test]
     fn parse_table_dependency() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"tabdep\"\n",
             "version = \"0.1.0\"\n",
@@ -879,8 +866,8 @@ mod tests {
             "\"std::net::http\" = \"^1.0\"\n",
             "\"alice::db::postgres\" = { version = \"^2.0\", optional = true }\n",
             "\"alice::telemetry\" = { version = \"^1.0\", features = [\"otlp\"] }\n",
-        ));
-        let m = parse_manifest(f.path()).unwrap();
+        );
+        let m = parse_manifest_text(text).unwrap();
         assert_eq!(m.dependencies["std::net::http"].version_req(), "^1.0");
         assert!(matches!(
             m.dependencies["std::net::http"],
@@ -904,7 +891,7 @@ mod tests {
 
     #[test]
     fn parse_dev_dependencies() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"devdep\"\n",
             "version = \"0.1.0\"\n",
@@ -912,8 +899,8 @@ mod tests {
             "\"std::net::http\" = \"^1.0\"\n",
             "\n[dev-dependencies]\n",
             "\"testing::assert\" = \"^1.0\"\n",
-        ));
-        let m = parse_manifest(f.path()).unwrap();
+        );
+        let m = parse_manifest_text(text).unwrap();
         assert_eq!(m.dependencies.len(), 1);
         assert_eq!(m.dev_dependencies.len(), 1);
         assert_eq!(m.dev_dependencies["testing::assert"].version_req(), "^1.0");
@@ -929,14 +916,14 @@ mod tests {
     /// arbitrary map key, not a struct field.
     #[test]
     fn dev_dependencies_typo_rejected_by_dep_table() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"typo\"\n",
             "version = \"0.1.0\"\n",
             "\n[dev-dependencies]\n",
             "hew.math.stats = \"0.3\"\n",
-        ));
-        let error = parse_manifest(f.path()).expect_err("unknown field must be rejected");
+        );
+        let error = parse_manifest_text(text).expect_err("unknown field must be rejected");
         let message = error.to_string();
         assert!(
             message.contains("math"),
@@ -946,13 +933,14 @@ mod tests {
 
     #[test]
     fn hew_manifest_rejects_unknown_top_level_field() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"unknownfield\"\n",
             "version = \"0.1.0\"\n",
             "\nunknown-section-value = true\n",
-        ));
-        let error = parse_manifest(f.path()).expect_err("unknown top-level field must be rejected");
+        );
+        let error =
+            parse_manifest_text(text).expect_err("unknown top-level field must be rejected");
         assert!(
             error.to_string().contains("unknown-section-value"),
             "{error}"
@@ -961,19 +949,19 @@ mod tests {
 
     #[test]
     fn package_rejects_unknown_field() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"unknownpkgfield\"\n",
             "version = \"0.1.0\"\n",
             "typo-field = \"oops\"\n",
-        ));
-        let error = parse_manifest(f.path()).expect_err("unknown package field must be rejected");
+        );
+        let error = parse_manifest_text(text).expect_err("unknown package field must be rejected");
         assert!(error.to_string().contains("typo-field"), "{error}");
     }
 
     #[test]
     fn native_lib_rejects_unknown_field() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"unknownnativefield\"\n",
             "version = \"0.1.0\"\n",
@@ -981,8 +969,8 @@ mod tests {
             "\n[native]\n",
             "crate = \".\"\n",
             "typo = \"oops\"\n",
-        ));
-        let error = parse_manifest(f.path()).expect_err("unknown native field must be rejected");
+        );
+        let error = parse_manifest_text(text).expect_err("unknown native field must be rejected");
         assert!(error.to_string().contains("typo"), "{error}");
     }
 
@@ -991,14 +979,14 @@ mod tests {
     /// "default-features")]`); the underscore spelling is now unknown.
     #[test]
     fn dep_table_accepts_hyphenated_default_features() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"defaultfeatures\"\n",
             "version = \"0.1.0\"\n",
             "\n[dependencies]\n",
             "pkg = { version = \"^1.0\", default-features = false }\n",
-        ));
-        let m = parse_manifest(f.path()).unwrap();
+        );
+        let m = parse_manifest_text(text).unwrap();
         let DepSpec::Table(dep) = &m.dependencies["pkg"] else {
             panic!("expected table dependency");
         };
@@ -1007,7 +995,7 @@ mod tests {
 
     #[test]
     fn parse_features() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"feat\"\n",
             "version = \"0.1.0\"\n",
@@ -1016,8 +1004,8 @@ mod tests {
             "json = []\n",
             "tls = [\"std::crypto\"]\n",
             "full = [\"json\", \"tls\"]\n",
-        ));
-        let m = parse_manifest(f.path()).unwrap();
+        );
+        let m = parse_manifest_text(text).unwrap();
         assert_eq!(m.features["default"], vec!["json"]);
         assert!(m.features["json"].is_empty());
         assert_eq!(m.features["tls"], vec!["std::crypto"]);
@@ -1026,38 +1014,38 @@ mod tests {
 
     #[test]
     fn parse_edition_and_hew_version() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"edpkg\"\n",
             "version = \"0.1.0\"\n",
             "edition = \"2026\"\n",
             "hew = \">=0.8.0\"\n",
-        ));
-        let m = parse_manifest(f.path()).unwrap();
+        );
+        let m = parse_manifest_text(text).unwrap();
         assert_eq!(m.package.edition, "2026");
         assert_eq!(m.package.hew.as_deref(), Some(">=0.8.0"));
     }
 
     #[test]
     fn missing_edition_defaults_to_current() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"defpkg\"\n",
             "version = \"0.1.0\"\n",
-        ));
-        let m = parse_manifest(f.path()).unwrap();
+        );
+        let m = parse_manifest_text(text).unwrap();
         assert_eq!(m.package.edition, "2026");
     }
 
     #[test]
     fn unsupported_edition_is_rejected() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"futurepkg\"\n",
             "version = \"0.1.0\"\n",
             "edition = \"2027\"\n",
-        ));
-        let err = parse_manifest(f.path()).expect_err("edition 2027 must be rejected");
+        );
+        let err = parse_manifest_text(text).expect_err("edition 2027 must be rejected");
         match err {
             ManifestError::UnsupportedEdition { edition, supported } => {
                 assert_eq!(edition, "2027");
@@ -1069,14 +1057,14 @@ mod tests {
 
     #[test]
     fn parse_path_dependency() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"pathdep\"\n",
             "version = \"0.1.0\"\n",
             "\n[dependencies]\n",
             "\"alice::router\" = { version = \"^1.0\", path = \"../router\" }\n",
-        ));
-        let m = parse_manifest(f.path()).unwrap();
+        );
+        let m = parse_manifest_text(text).unwrap();
         match &m.dependencies["alice::router"] {
             DepSpec::Table(t) => {
                 assert_eq!(t.path.as_deref(), Some("../router"));
@@ -1087,14 +1075,14 @@ mod tests {
 
     #[test]
     fn parse_registry_override_dependency() {
-        let f = write_temp(concat!(
+        let text = concat!(
             "[package]\n",
             "name = \"regdep\"\n",
             "version = \"0.1.0\"\n",
             "\n[dependencies]\n",
             "\"corp::auth\" = { version = \"^1.0\", registry = \"internal\" }\n",
-        ));
-        let m = parse_manifest(f.path()).unwrap();
+        );
+        let m = parse_manifest_text(text).unwrap();
         match &m.dependencies["corp::auth"] {
             DepSpec::Table(t) => {
                 assert_eq!(t.registry.as_deref(), Some("internal"));

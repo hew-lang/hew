@@ -1398,7 +1398,7 @@ unsafe fn admit_bound_native_request(
                 crate::tracing::SPAN_MAX_HEAP_EXCEEDED,
                 crate::internal::types::HEW_TRAP_HEAP_EXCEEDED,
             );
-            hew_actor_trap(actor, crate::internal::types::HEW_TRAP_HEAP_EXCEEDED);
+            trap_live_actor(actor, crate::internal::types::HEW_TRAP_HEAP_EXCEEDED);
             if reply.is_null() && (*envelope).request.is_some() {
                 return mailbox::SendOutcome::Oom;
             }

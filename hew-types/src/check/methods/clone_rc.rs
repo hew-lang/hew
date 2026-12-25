@@ -721,10 +721,7 @@ impl Checker {
             // share access via `rc.clone()` instead.
             "get" => {
                 self.check_arity(args, 0, "`Rc.get`", span);
-                if !self
-                    .registry
-                    .implements_marker(&inner_ty, MarkerTrait::Copy)
-                {
+                if !self.type_has_marker(&inner_ty, MarkerTrait::Copy) {
                     self.report_error(
                         TypeErrorKind::BoundsNotSatisfied,
                         span,

@@ -1,0 +1,42 @@
+// A lambda actor runs once per message, so a bounded capture it takes needs a
+// copy. A stream or a resource has none, and its instantiation is refused.
+import std.stream;
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+fn captured<T: Send>(consume value: T) {
+    let holder = actor move |n: i64| {
+        let _kept = value;
+        println(n);
+    };
+    let _ = holder(1);
+    stop(holder);
+}
+
+fn drained<T: Send + Encode>(consume output: stream.Stream<T>) {
+    let holder = actor move |n: i64| {
+        let _kept = output;
+        println(n);
+    };
+    let _ = holder(1);
+    stop(holder);
+}
+
+fn main() {
+    let (input, output): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    input.close();
+    captured(output);
+    captured(Lock { n: 1 });
+    let (sink, source): (stream.Sink<i64>, stream.Stream<i64>) = stream.pipe(1).expect("pipe");
+    sink.close();
+    drained(source);
+}

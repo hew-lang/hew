@@ -302,6 +302,47 @@ impl LowerCtx<'_> {
         )
     }
 
+    /// The enclosing binders a lambda actor names in its protocol, state or
+    /// body. It is a template over those; naming none, it is an ordinary actor.
+    fn lambda_actor_type_params(
+        &self,
+        span: &Span,
+        handle_ty: &ResolvedTy,
+        state_fields: &[HirField],
+    ) -> Vec<hew_types::ParamHead> {
+        if self.current_fn_type_params.is_empty() {
+            return Vec::new();
+        }
+        let outer = self.mk_key(span);
+        let within = |key: &&SpanKey| {
+            key.module_idx == outer.module_idx && outer.start <= key.start && key.end <= outer.end
+        };
+        let mut named: Vec<Ty> = std::iter::once(handle_ty)
+            .chain(state_fields.iter().map(|field| &field.ty))
+            .map(ResolvedTy::to_ty)
+            .collect();
+        named.extend(
+            self.expr_types
+                .iter()
+                .filter(|(key, _)| within(key))
+                .map(|(_, ty)| ty.clone()),
+        );
+        named.extend(
+            self.call_type_args
+                .iter()
+                .filter(|(key, _)| within(key))
+                .flat_map(|(_, args)| args.iter().cloned()),
+        );
+        let mut type_params: Vec<_> = self
+            .current_fn_type_params
+            .iter()
+            .copied()
+            .filter(|parameter| named.iter().any(|ty| ty.mentions_type_param(*parameter)))
+            .collect();
+        type_params.sort_unstable_by_key(|parameter| parameter.id);
+        type_params
+    }
+
     /// Build and record the actor declaration one lambda actor lowers to.
     #[expect(
         clippy::too_many_arguments,
@@ -359,6 +400,7 @@ impl LowerCtx<'_> {
             exit: None,
             continues: false,
         };
+        let type_params = self.lambda_actor_type_params(span, handle_ty, &state_fields);
         let id = self.mint_body_item();
         if self.current_module_idx == 0 && !self.lowering_injected_items {
             self.root_item_ids.insert(id);
@@ -369,7 +411,7 @@ impl LowerCtx<'_> {
             declaration: identity.actor,
             name: identity.path.clone(),
             defining_module: None,
-            type_params: Vec::new(),
+            type_params,
             state_fields,
             init: None,
             mailbox_bounds: None,

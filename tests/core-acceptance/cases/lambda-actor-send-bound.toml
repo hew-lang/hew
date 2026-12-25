@@ -1,0 +1,11 @@
+[[case]]
+id = "lambda-actor-send-bound"
+intent = "A type parameter bounded by `Send` can be captured by a lambda actor and can be its message and reply type."
+source = "cases/lambda-actor-send-bound.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "4\n4\nmade\nkeeper 1\nkeeper 2\nheld 2\nforwarded\ncaptured 1\ncaptured 1\ndelivered\ndelivered\nechoed\ncrate 7\n"
+exit = 0

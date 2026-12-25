@@ -134,8 +134,12 @@ fn semaphore_owned_waits_match_on_native_and_wasi() {
     }
 }
 
-#[test]
-fn curated_playground_examples_run_under_wasi() {
+const PLAYGROUND_SHARDS: usize = 5;
+
+/// Compile and run every fifth runnable example of the curated playground,
+/// starting from `shard`. One test for all of them can pass the 300-second
+/// watchdog on a hosted Windows runner.
+fn assert_playground_shard(shard: usize) {
     require_wasi_runner();
 
     let manifest = load_playground_manifest();
@@ -160,7 +164,7 @@ fn curated_playground_examples_run_under_wasi() {
         .filter(|entry| entry.capabilities.wasi == "runnable")
         .collect();
 
-    for entry in runnable {
+    for entry in runnable.into_iter().skip(shard).step_by(PLAYGROUND_SHARDS) {
         let source = playground_root().join(&entry.source_path);
         let expected = fs::read_to_string(playground_root().join(&entry.expected_path))
             .expect("read expected output");
@@ -182,6 +186,35 @@ fn curated_playground_examples_run_under_wasi() {
             entry.id,
             stderr,
         );
+    }
+}
+
+mod curated_playground {
+    use super::assert_playground_shard;
+
+    #[test]
+    fn examples_0_run_under_wasi() {
+        assert_playground_shard(0);
+    }
+
+    #[test]
+    fn examples_1_run_under_wasi() {
+        assert_playground_shard(1);
+    }
+
+    #[test]
+    fn examples_2_run_under_wasi() {
+        assert_playground_shard(2);
+    }
+
+    #[test]
+    fn examples_3_run_under_wasi() {
+        assert_playground_shard(3);
+    }
+
+    #[test]
+    fn examples_4_run_under_wasi() {
+        assert_playground_shard(4);
     }
 }
 

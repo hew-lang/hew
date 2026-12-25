@@ -676,7 +676,7 @@ impl Checker {
             }
             slots.push(slot);
         }
-        self.prepared_inputs.truncate(prepared_depth);
+        self.settle_prepared_inputs(prepared_depth);
         if refused {
             return Ty::Error;
         }
@@ -1097,7 +1097,7 @@ impl Checker {
             }
         }
 
-        self.prepared_inputs.truncate(prepared_depth);
+        self.settle_prepared_inputs(prepared_depth);
         self.finish_argument_projection_checks();
         self.deferred_argument_projections = enclosing_projections;
 
@@ -3717,7 +3717,7 @@ impl Checker {
                         self.record_argument_consumption(param.ownership, expr, sp);
                     }
                 }
-                self.prepared_inputs.truncate(prepared_depth);
+                self.settle_prepared_inputs(prepared_depth);
                 self.reject_interceptor_return(&ret, span);
                 self.check_callable_receiver(func_ty, func);
                 *ret

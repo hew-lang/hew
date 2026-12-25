@@ -796,7 +796,7 @@ impl Checker {
         if let Some(tc) = timeout {
             self.check_against(&tc.duration.0, &tc.duration.1, &Ty::Duration);
         }
-        self.prepared_inputs.truncate(prepared_depth);
+        self.settle_prepared_inputs(prepared_depth);
 
         let resolved_expected = expected.map(|ty| self.subst.resolve(ty));
         let mut result_ty: Option<Ty> = match &resolved_expected {

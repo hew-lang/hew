@@ -1,0 +1,158 @@
+// An actor gives away the payload of an enum it keeps and stores a replacement
+// on every path, or reads the payload where it is. A lambda actor's captures
+// and a named actor's fields behave alike.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+enum Held {
+    Nested(Option<Lock>);
+    Pair((Lock, i64));
+    Empty;
+}
+
+fn give(consume value: Lock) -> i64 {
+    value.n
+}
+
+actor Keeper {
+    var held: Option<Lock>;
+    let nested: Held;
+    let pair: Held;
+
+    receive fn swap(x: i64) -> i64 {
+        match held {
+            .Some(lock) => {
+                let n = give(lock);
+                held = .Some(Lock { n: n + x });
+                n
+            }
+            .None => x,
+        }
+    }
+
+    receive fn drain() -> i64 {
+        var total = 0;
+        for i in 0..3 {
+            if let .Some(lock) = held {
+                total = total + give(lock);
+                held = .Some(Lock { n: i });
+            }
+        }
+        total
+    }
+
+    receive fn read_nested() -> i64 {
+        match nested {
+            .Nested(inner) => match inner {
+                .Some(lock) => lock.n,
+                .None => 0,
+            }
+            _ => 0,
+        }
+    }
+
+    receive fn read_pair() -> i64 {
+        match pair {
+            .Pair((lock, count)) => lock.n + count,
+            _ => 0,
+        }
+    }
+}
+
+fn lambda_refill(consume held: Option<Lock>) {
+    let keeper = actor move |x: i64| -> i64 {
+        match held {
+            .Some(lock) => {
+                let n = give(lock);
+                if x > 1 {
+                    held = .None;
+                } else {
+                    held = .Some(Lock { n: n + x });
+                }
+                n
+            }
+            .None => -1,
+        }
+    };
+    println(keeper(1).expect("first"));
+    println(keeper(2).expect("second"));
+    println(keeper(3).expect("third"));
+    stop(keeper);
+    stopped(keeper);
+}
+
+fn lambda_let_else(consume held: Option<Lock>) {
+    let keeper = actor move |x: i64| -> i64 {
+        let .Some(lock) = held else {
+            return -1;
+        };
+        held = .None;
+        give(lock) + x
+    };
+    println(keeper(1).expect("first"));
+    println(keeper(1).expect("second"));
+    stop(keeper);
+    stopped(keeper);
+}
+
+fn lambda_whole(consume lock: Lock) {
+    let keeper = actor move |x: i64| -> i64 {
+        let n = give(lock);
+        lock = Lock { n: n + x };
+        n
+    };
+    println(keeper(1).expect("first"));
+    println(keeper(1).expect("second"));
+    stop(keeper);
+    stopped(keeper);
+}
+
+fn lambda_pair(consume held: Held) {
+    let keeper = actor move |x: i64| -> i64 {
+        match held {
+            .Pair((lock, count)) => {
+                let n = give(lock);
+                held = .Pair((Lock { n: n + x }, count + 1));
+                n + count
+            }
+            _ => 0,
+        }
+    };
+    println(keeper(1).expect("first"));
+    println(keeper(1).expect("second"));
+    stop(keeper);
+    stopped(keeper);
+}
+
+fn main() {
+    println("lambda refill");
+    lambda_refill(.Some(Lock { n: 5 }));
+    println("lambda let-else");
+    lambda_let_else(.Some(Lock { n: 20 }));
+    println("lambda whole");
+    lambda_whole(Lock { n: 30 });
+    println("lambda pair");
+    lambda_pair(.Pair((Lock { n: 40 }, 1)));
+    println("named");
+    let keeper = spawn Keeper {
+        held: .Some(Lock { n: 50 }),
+        nested: .Nested(.Some(Lock { n: 60 })),
+        pair: .Pair((Lock { n: 70 }, 7)),
+    };
+    println(keeper.swap(1).expect("swap"));
+    println(keeper.swap(1).expect("swap again"));
+    println(keeper.drain().expect("drain"));
+    println(keeper.read_nested().expect("nested"));
+    println(keeper.read_nested().expect("nested again"));
+    println(keeper.read_pair().expect("pair"));
+    println(keeper.read_pair().expect("pair again"));
+}

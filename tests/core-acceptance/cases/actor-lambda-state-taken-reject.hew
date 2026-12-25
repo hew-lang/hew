@@ -1,6 +1,6 @@
-// A lambda actor keeps its captures between messages, so a handler cannot take
-// one that has no copy, or the payload of a captured enum. It reads them in
-// place.
+// A lambda actor keeps its captures between messages, so a handler that takes
+// one with no copy, or the payload of a captured enum, must store a replacement
+// on every path. A named actor's state fields follow the same rule.
 
 #[resource]
 type Lock {
@@ -133,6 +133,92 @@ fn tuple_payload(consume held: Held) {
     println(adder(3).expect("answer"));
 }
 
+fn refilled_sometimes(consume held: Option<Lock>) {
+    let adder = actor move |x: i64| -> i64 {
+        match held {
+            .Some(lock) => {
+                let n = give(lock);
+                if x > 1 {
+                    held = .None;
+                }
+                n + x
+            }
+            .None => x,
+        }
+    };
+    println(adder(3).expect("answer"));
+}
+
+fn let_else_refilled_sometimes(consume held: Option<Lock>) {
+    let adder = actor move |x: i64| -> i64 {
+        let .Some(lock) = held else {
+            return x;
+        };
+        let n = give(lock);
+        if x > 1 {
+            held = .None;
+        }
+        n + x
+    };
+    println(adder(3).expect("answer"));
+}
+
+fn whole_refilled_sometimes(consume lock: Lock) {
+    let adder = actor move |x: i64| -> i64 {
+        let n = give(lock);
+        if x > 1 {
+            lock = Lock { n: 6 };
+        }
+        n + x
+    };
+    println(adder(3).expect("answer"));
+}
+
+fn leaves_early(consume held: Option<Lock>) {
+    let adder = actor move |x: i64| -> i64 {
+        match held {
+            .Some(lock) => {
+                if x > 1 {
+                    return x;
+                }
+                let n = give(lock);
+                held = .None;
+                n
+            }
+            .None => x,
+        }
+    };
+    println(adder(3).expect("answer"));
+}
+
+actor Keeper {
+    var held: Option<Lock>;
+    let kept: Option<Lock>;
+
+    receive fn refilled_sometimes(x: i64) -> i64 {
+        match held {
+            .Some(lock) => {
+                let n = give(lock);
+                if x > 1 {
+                    held = .None;
+                }
+                n + x
+            }
+            .None => x,
+        }
+    }
+
+    receive fn renamed(x: i64) -> i64 {
+        match kept {
+            .Some(lock) => {
+                let own = lock;
+                own.n + x
+            }
+            .None => x,
+        }
+    }
+}
+
 fn main() {
     whole(Lock { n: 1 });
     whole_renamed(Lock { n: 2 });
@@ -144,4 +230,10 @@ fn main() {
     inner_closure(.Some(Lock { n: 8 }));
     field(Entry { slot: .Some(Lock { n: 9 }), count: 0 });
     tuple_payload(.Pair((Lock { n: 10 }, 1)));
+    refilled_sometimes(.Some(Lock { n: 11 }));
+    let_else_refilled_sometimes(.Some(Lock { n: 12 }));
+    whole_refilled_sometimes(Lock { n: 13 });
+    leaves_early(.Some(Lock { n: 14 }));
+    let keeper = spawn Keeper { held: .Some(Lock { n: 15 }), kept: .None };
+    println(keeper.refilled_sometimes(1).expect("answer"));
 }

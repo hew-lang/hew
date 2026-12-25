@@ -232,12 +232,16 @@ fn a_payload_taken_from_a_lambda_actor_names_the_read() {
     assert_eq!(
         refusal(&program),
         "\
-program.hew:10:19: error[E_OWN_CONSUME_BORROWED]: actor state `held` is consumed here and is not \
-re-initialized on every exit
- 10 |             .Some(lock) => {
-    |                   ^^^^
-  = help: the actor keeps `held` for its next message, and `Lock` has no copy to take; read `lock` \
-in place, as in `lock.n`, or pass it to a function that borrows it
+program.hew:11:28: error[E_USE_AFTER_CONSUME]: actor state `held` is consumed here through `lock` \
+and is not re-initialized on every exit
+ 11 |                 let kept = lock;
+    |                            ^^^^
+program.hew:7:9: note: actor state outlives the handler that consumed it
+ 7 |     let held: Option<Lock> = .Some(Lock { n: 1 });
+   |         ^^^^
+  = help: re-initialize `held` before leaving the body, or finish any fallible arguments before \
+moving the field
+  = help: read `lock` in place, as in `lock.n`, or pass it to a function that borrows it
 "
     );
 

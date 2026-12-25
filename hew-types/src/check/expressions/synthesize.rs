@@ -1471,7 +1471,10 @@ impl Checker {
         }
         if let Some(error) = uninitialized_read.filter(|_| !is_write_target) {
             self.errors.push(error);
-        } else if is_moved && !is_write_target {
+        } else if is_moved
+            && !is_write_target
+            && !self.reads_moved_argument(ident, &[], moved_at.as_ref())
+        {
             let mut err = self.use_after_move_error(name, &ty, span, moved_at.as_ref());
             if let Some(moved_span) = moved_at {
                 err = err.with_note(moved_span, "value was consumed here");

@@ -644,8 +644,12 @@ impl Checker {
             self.env
                 .note_lent_read(owner, path, span, self.place_base_depth > 0);
         }
-        let Some((conflict, moved_path, moved_at)) = self.env.place_move_conflict(root, path)
-        else {
+        let conflict = self.env.place_move_conflict(root, path);
+        let moved_at = conflict.as_ref().map(|(_, _, moved_at)| moved_at.clone());
+        if self.reads_moved_argument(root, path, moved_at.as_ref()) {
+            return;
+        }
+        let Some((conflict, moved_path, moved_at)) = conflict else {
             return;
         };
         // A place read only to project further into it is not a whole-value

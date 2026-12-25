@@ -18,8 +18,7 @@ fn fetch(port: i64, path: string) -> string {
 fn serve_one(requests: Stream<http.Request>, port: i64, path: string) {
     let reply = fork fetch(port, path);
     let request = requests.recv().expect("a request");
-    let asked = request.path();
-    request.respond_text(200, f"served {asked}").expect("respond");
+    request.respond_text(200, f"served {request.path()}").expect("respond");
     println(await reply);
 }
 

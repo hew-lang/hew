@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use dashmap::DashMap;
+use hew_analysis::util::compute_line_offsets;
 use tower_lsp_server::jsonrpc::Result;
 use tower_lsp_server::ls_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CodeActionResponse,
@@ -704,26 +705,35 @@ pub(crate) fn folding_range(
 /// Format the document as one whole-document edit. `Err` carries the
 /// message to show when the formatter refuses to rewrite the document, so
 /// the refusal reaches the user instead of passing silently.
+///
+/// Editors format on save under a short deadline, and formatting needs only
+/// the text, so this parses the open buffer instead of waiting for analysis.
 pub(crate) fn formatting(
     server: &HewLanguageServer,
     params: &DocumentFormattingParams,
 ) -> std::result::Result<Option<Vec<TextEdit>>, String> {
     let uri = &params.text_document.uri;
-    let Some(doc) = server.documents.get(uri) else {
+    let open = server
+        .open_documents
+        .read()
+        .ok()
+        .and_then(|open| Some(open.get(uri)?.source.clone()));
+    let Some(source) = open else {
         return Ok(None);
     };
-    if hew_pkg::generate::is_generated(&doc.source) {
+    if hew_pkg::generate::is_generated(&source) {
         return Ok(Some(vec![]));
     }
-    let formatted = hew_parser::fmt::format_checked(&doc.source, &doc.parse_result.program)
+    let program = hew_parser::parse(&source).program;
+    let formatted = hew_parser::fmt::format_checked(&source, &program)
         .map_err(|e| format!("hew fmt left the file unchanged: {e}"))?;
-    if formatted == doc.source {
+    if formatted == source {
         // Already canonical: signal success with an empty edit list.
         return Ok(Some(vec![]));
     }
-    // Whole-document replacement. Use offset_range_to_lsp — not doc.source.len() as raw bytes —
+    // Whole-document replacement. Use offset_range_to_lsp — not source.len() as raw bytes —
     // so that the LSP Position::character field is UTF-16 code units, as the spec requires.
-    let range = offset_range_to_lsp(&doc.source, &doc.line_offsets, 0, doc.source.len());
+    let range = offset_range_to_lsp(&source, &compute_line_offsets(&source), 0, source.len());
     Ok(Some(vec![TextEdit {
         range,
         new_text: formatted,

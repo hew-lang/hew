@@ -2961,6 +2961,7 @@ fn main() -> i64 {
             &machine,
             None,
             None,
+            None,
         )
         .unwrap();
         if opt == OptLevel::O0 {
@@ -3022,6 +3023,7 @@ fn main() -> i64 {
             verified_fault.module(),
             "whole_program_fault",
             &machine,
+            None,
             None,
             None,
         )
@@ -3107,6 +3109,7 @@ fn main() -> i64 {
         verified.module(),
         "internal_attrs",
         &machine,
+        None,
         None,
         None,
     )
@@ -3246,6 +3249,7 @@ fn main() -> i64 {
             verified.module(),
             "wasm_coro_stack",
             &machine,
+            None,
             None,
             None,
         )

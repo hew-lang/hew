@@ -693,7 +693,7 @@ fn repl_loads_and_runs_hello_world_file() {
 
     let output = run_eval_with_stdin(
         &["eval"],
-        ":load examples/playground/basics/hello_world.hew\n:quit\n",
+        ":load examples/playground/basics/hello_world.hew\nmain()\n:quit\n",
     );
 
     assert!(
@@ -708,6 +708,18 @@ fn repl_loads_and_runs_hello_world_file() {
     assert!(
         stdout.contains("Loaded examples/playground/basics/hello_world.hew"),
         "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn a_script_that_calls_main_is_refused() {
+    let output = run_eval_with_stdin(&["eval", "main()"], "");
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("statements cannot call `main` here"),
+        "stderr: {stderr}"
     );
 }
 
@@ -764,7 +776,7 @@ fn repl_displays_typed_generator_description() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("<generator yielding i64, returning ()>\n"),
+        stdout.contains("<Generator<i64, ()>>\n"),
         "stdout: {stdout}"
     );
     assert!(
@@ -787,11 +799,11 @@ fn repl_type_command_surfaces_diagnostic_when_no_type_info() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("could not determine type: no type information for expression"),
+        stderr.contains("1 | None\n") && !stderr.contains("let "),
         "stderr: {stderr}"
     );
     assert!(
-        !stdout.contains("could not determine type"),
+        stdout.is_empty(),
         "diagnostic must be emitted on stderr, not stdout: {stdout}"
     );
     assert!(!stdout.contains("unknown"), "stdout: {stdout}");
@@ -1279,7 +1291,7 @@ fn eval_repl_load_valid_file_succeeds() {
         stdout.contains(&format!("Loaded {}", path.display())),
         "stdout: {stdout}"
     );
-    assert!(stdout.contains("added 1 item"), "stdout: {stdout}");
+    assert!(stdout.contains(": 1 definition.\n"), "stdout: {stdout}");
     assert!(stdout.contains("42\n"), "stdout: {stdout}");
 }
 
@@ -1316,7 +1328,7 @@ fn eval_repl_load_resolves_sibling_imports_relative_to_file_path() {
     assert!(stdout.contains("42\n"), "stdout: {stdout}");
 }
 
-/// `:clear` must emit "Session cleared." to stdout regardless of whether the
+/// `:clear` must confirm on stdout regardless of whether the
 /// codegen backend is available — it is a pure session-state operation.
 #[test]
 fn eval_repl_clear_emits_confirmation() {
@@ -1329,7 +1341,7 @@ fn eval_repl_clear_emits_confirmation() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("Session cleared."),
+        stdout.contains("Cleared "),
         "expected :clear confirmation on stdout, got: {stdout}"
     );
 }
@@ -1358,7 +1370,10 @@ fn eval_repl_clear_resets_session_state() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("42\n"), "stdout: {stdout}");
-    assert!(stdout.contains("Session cleared."), "stdout: {stdout}");
+    assert!(
+        stdout.contains("Cleared 1 definition and 0 values.\n"),
+        "stdout: {stdout}"
+    );
     assert!(stdout.contains("99\n"), "stdout: {stdout}");
 }
 
@@ -1368,7 +1383,7 @@ fn eval_repl_session_commands_introspect_state() {
 
     let output = run_eval_with_stdin(
         &["eval"],
-        "fn answer(x: i64) -> i64 { x + 1 }\n:session\n:items\n:quit\n",
+        "fn answer(x: i64) -> i64 { x + 1 }\n:session\n:quit\n",
     );
 
     assert!(
@@ -1379,10 +1394,7 @@ fn eval_repl_session_commands_introspect_state() {
     );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Session state:"), "stdout: {stdout}");
-    assert!(stdout.contains("1 remembered item"), "stdout: {stdout}");
-    assert!(stdout.contains("Remembered items (1):"), "stdout: {stdout}");
-    assert!(stdout.contains("fn answer"), "stdout: {stdout}");
+    assert_eq!(stdout, "fn answer(x: i64) -> i64\n");
 }
 
 #[test]
@@ -1404,30 +1416,9 @@ fn eval_repl_load_reports_session_delta() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains(&format!("Loaded {} (added 1 item)", path.display())),
+        stdout.contains(&format!("Loaded {}: 1 definition.", path.display())),
         "stdout: {stdout}"
     );
-}
-
-#[test]
-fn eval_repl_clear_reports_removed_session_delta() {
-    require_codegen();
-
-    let output = run_eval_with_stdin(
-        &["eval"],
-        "fn answer(x: i64) -> i64 { x + 1 }\n:clear\n:quit\n",
-    );
-
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Session cleared."), "stdout: {stdout}");
-    assert!(stdout.contains("Removed 1 item."), "stdout: {stdout}");
 }
 
 #[test]
@@ -1719,7 +1710,7 @@ fn eval_wasm_interactive_mode_rejected() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("interactive REPL is not supported"),
+        stderr.contains("the prompt runs on this machine only"),
         "expected rejection diagnostic in stderr, got: {stderr}"
     );
     assert!(
@@ -2269,11 +2260,12 @@ fn eval_json_manifest_message_diagnostic_stays_in_json() {
     assert_eq!(v["status"], "compile_error", "unexpected status: {v}");
     let diagnostics = v["diagnostics"].as_str().unwrap_or("");
     assert!(
-        diagnostics.contains("module `math` is not declared in hew.toml"),
+        diagnostics.contains("module `math` not found")
+            && diagnostics.contains("hew.toml declares no dependency with that name"),
         "expected manifest diagnostic in JSON payload: {diagnostics:?}"
     );
     assert!(
-        diagnostics.contains("hew add math"),
+        diagnostics.contains("did you mean `std.math`?"),
         "expected manifest hint in JSON payload: {diagnostics:?}"
     );
 }
@@ -2550,7 +2542,7 @@ fn eval_repl_non_tty_suppresses_interactive_chrome() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !stdout.contains("Hew REPL"),
-        "piped hew eval must not print the startup banner: {stdout}"
+        "piped hew eval must not print the greeting: {stdout}"
     );
     assert!(
         !stdout.contains("Type :help"),

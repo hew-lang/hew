@@ -15,6 +15,7 @@ use crate::manifest::{
     load_lockfile_from, load_manifest_from, load_manifest_metadata_from,
     verify_locked_project_package, LockedPackageCheck,
 };
+use crate::missing_module::{missing_file, missing_module, MissingModule};
 use crate::source_set::{read_source, resolve_candidate, SourceSet};
 
 #[derive(Clone, Debug)]
@@ -33,10 +34,23 @@ pub struct ImportResolutionContext<'a> {
     pub locked_versions: Option<&'a [(String, String)]>,
     pub package_name: Option<&'a str>,
     pub project_dir: &'a Path,
+    /// See [`FrontendOptions::import_dirs`].
+    pub import_dirs: &'a [PathBuf],
     /// The run's standard-library roots, from [`FrontendOptions::std_roots`].
     pub std_roots: &'a [PathBuf],
     /// Open buffers that override on-disk content while resolving imports.
     pub documents: &'a SourceSet,
+}
+
+impl ImportResolutionContext<'_> {
+    fn import_dirs_of(&self, importer: &Path) -> impl Iterator<Item = &Path> {
+        let shared = if self.import_dirs.is_empty() || importer.is_file() {
+            &[]
+        } else {
+            self.import_dirs
+        };
+        shared.iter().map(PathBuf::as_path)
+    }
 }
 
 /// The module imports of a package's root file that its manifest does not
@@ -49,14 +63,14 @@ pub(crate) fn undeclared_imports(
     source_file: &Path,
     items: &[Spanned<Item>],
     ctx: &ImportResolutionContext<'_>,
-) -> Result<Vec<String>, FrontendFailure> {
+) -> Result<Vec<FrontendDiagnostic>, FrontendFailure> {
     let Some(manifest_deps) = ctx.manifest_deps else {
         return Ok(Vec::new());
     };
     let std_roots = comparable_std_roots(ctx.std_roots, ctx.documents);
     let anchor = importer_anchor(source_file, ctx, &std_roots)?;
     let mut errors = Vec::new();
-    for (item, _) in items {
+    for (item, span) in items {
         let Item::Import(decl) = item else { continue };
         if decl.file_path.is_some() || decl.path.segments.is_empty() {
             continue;
@@ -73,18 +87,28 @@ pub(crate) fn undeclared_imports(
         {
             continue;
         }
-        let resolves_locally = module_candidates(&decl.path, source_file, &anchor, ctx, &std_roots)
-            .candidates
-            .iter()
-            .any(|entry| {
-                entry.2 != CandidateRoot::Dependency
-                    && resolve_module_candidate(ctx, &std_roots, entry)
-                        .is_ok_and(|found| found.is_some())
-            });
+        let candidates =
+            module_candidates(&decl.path, source_file, &anchor, ctx, &std_roots).candidates;
+        let resolves_locally = candidates.iter().any(|entry| {
+            entry.2 != CandidateRoot::Dependency
+                && resolve_module_candidate(ctx, &std_roots, entry)
+                    .is_ok_and(|found| found.is_some())
+        });
         if !resolves_locally {
-            let source_module = segments.join(".");
-            errors.push(format!(
-                "Error: module `{source_module}` is not declared in hew.toml\n  hint: add it with `hew add {source_module}`"
+            let missing = missing_module(
+                source_file,
+                &decl.path,
+                &anchor,
+                ctx,
+                &std_roots,
+                candidates.into_iter().map(|(path, _, root)| (path, root)),
+            );
+            errors.push(import_diagnostic(
+                ctx,
+                source_file,
+                span,
+                "E_MODULE_NOT_FOUND",
+                missing,
             ));
         }
     }
@@ -95,77 +119,6 @@ fn is_builtin_module(module_path: &str) -> bool {
     module_path.starts_with("std::")
         || module_path.starts_with("hew::")
         || module_path.starts_with("ecosystem::")
-}
-
-/// The closest existing `std` module to a mistyped import's last path
-/// segment: an exact leaf match (`std.server` -> `std.net.http.server`, a missed or
-/// mis-nested path segment) when one exists, else a near-miss typo
-/// (`std.servr` -> `std.net.http.server`).
-///
-/// Near-miss matching compares leaf names, since whole dotted paths differ by
-/// more than [`hew_types::error::find_similar`]'s threshold. The exact leaf
-/// match is checked first because `find_similar` filters exact matches out.
-fn nearest_std_module(leaf: &str, search_paths: &[PathBuf]) -> Option<String> {
-    let mut modules = Vec::new();
-    for root in search_paths {
-        let std_dir = root.join("std");
-        if std_dir.is_dir() {
-            collect_std_module_names(&std_dir, &mut modules);
-        }
-    }
-    let module_leaf = |module: &ModulePath| module.segments.last().map_or("", |leaf| leaf.as_str());
-    if let Some(exact) = modules.iter().find(|module| module_leaf(module) == leaf) {
-        return Some(exact.dotted());
-    }
-    let leaves: Vec<&str> = modules.iter().map(module_leaf).collect();
-    let best_leaf = hew_types::error::find_similar(leaf, leaves.iter().copied())
-        .into_iter()
-        .next()?;
-    modules
-        .iter()
-        .find(|module| module_leaf(module) == best_leaf)
-        .map(ModulePath::dotted)
-}
-
-/// Recursively collect every `std.…` module path reachable under `std_dir`
-/// into `out`.
-///
-/// Recognizes the same two entry-file shapes as the import resolver
-/// (`<dir>/<dir-name>.hew` and flat `<name>.hew`). Runs only on a failed
-/// import, so it is not cached.
-fn collect_std_module_names(std_dir: &Path, out: &mut Vec<ModulePath>) {
-    let mut segments = vec!["std".to_string()];
-    collect_module_names_at(std_dir, &mut segments, out);
-}
-
-fn collect_module_names_at(dir: &Path, segments: &mut Vec<String>, out: &mut Vec<ModulePath>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
-                continue;
-            };
-            segments.push(name.to_string());
-            collect_module_names_at(&path, segments, out);
-            segments.pop();
-        } else if path.extension().is_some_and(|ext| ext == "hew") {
-            let Some(stem) = path.file_stem().and_then(std::ffi::OsStr::to_str) else {
-                continue;
-            };
-            if segments.last().map(String::as_str) == Some(stem) {
-                // `<dir>/<dir-name>.hew` — the directory's own canonical entry.
-                out.push(ModulePath::new(segments.iter()));
-            } else {
-                // A flat file: its own name is the trailing path segment.
-                segments.push(stem.to_string());
-                out.push(ModulePath::new(segments.iter()));
-                segments.pop();
-            }
-        }
-    }
 }
 
 pub(crate) fn file_import(file_path: String) -> Spanned<Item> {
@@ -350,22 +303,26 @@ fn membership_of(
     documents: &SourceSet,
 ) -> Result<hew_types::module_registry::ModuleMembership, FrontendFailure> {
     let anchor = anchor_for(file, std_roots, documents)?;
-    let list_dir = |dir: &Path| {
-        let mut files = if documents.filesystem {
-            hew_types::module_registry::filesystem_dir_listing(dir)
-        } else {
-            Vec::new()
-        };
-        for path in documents.files_in(dir) {
-            if !files.contains(&path) {
-                files.push(path);
-            }
-        }
-        files
-    };
     Ok(hew_types::module_registry::module_membership(
-        &anchor, file, &list_dir,
+        &anchor,
+        file,
+        &|dir| source_files_in(dir, documents),
     ))
+}
+
+/// The Hew sources directly in `dir`, on disk or open.
+pub(crate) fn source_files_in(dir: &Path, documents: &SourceSet) -> Vec<PathBuf> {
+    let mut files = if documents.filesystem {
+        hew_types::module_registry::filesystem_dir_listing(dir)
+    } else {
+        Vec::new()
+    };
+    for path in documents.files_in(dir) {
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    files
 }
 
 /// Which module the source file at `path` belongs to: the one answer the
@@ -420,6 +377,7 @@ pub fn resolve_module_import(
         locked_versions: locked_versions.as_deref(),
         package_name: package_name.as_deref(),
         project_dir: &project_dir,
+        import_dirs: &options.import_dirs,
         std_roots: &std_roots,
         documents: &options.documents,
     };
@@ -542,7 +500,7 @@ fn holds_modules(directory: &Path, depth: usize) -> bool {
 /// a directory module from a nested module that repeats its own name, so the
 /// resolver carries the form rather than reading it back off the path.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CandidateForm {
+pub(crate) enum CandidateForm {
     Directory,
     Flat,
 }
@@ -623,7 +581,7 @@ pub(crate) fn resolve_prelude_std_source(
 
 /// Why `std.*` resolves nowhere when `HEW_STD` names a directory not called
 /// `std`: its parent is the std root, so the std it names is never read.
-fn misnamed_hew_std_cause() -> Option<String> {
+pub(crate) fn misnamed_hew_std_cause() -> Option<String> {
     hew_types::module_registry::misnamed_hew_std().map(|std_dir| {
         format!(
             "HEW_STD names `{}`, but it must name a directory called `std`",
@@ -634,7 +592,7 @@ fn misnamed_hew_std_cause() -> Option<String> {
 
 /// Where an import candidate comes from, in search order (spec 3.5.3).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CandidateRoot {
+pub(crate) enum CandidateRoot {
     /// The standard-library root, for `std.*` imports only.
     Std,
     /// The importing file's own package, reached through its whole name.
@@ -654,7 +612,7 @@ struct ModuleCandidates {
 
 /// The part of an import path below the package `package`, when the path
 /// starts with the package's whole dotted name.
-fn package_relative<'p>(
+pub(crate) fn package_relative<'p>(
     path: &'p hew_parser::ast::Path,
     package: &ModulePath,
 ) -> Option<&'p [Spanned<hew_parser::ast::Ident>]> {
@@ -671,20 +629,29 @@ fn package_relative<'p>(
 /// Whether the manifest declares the dependency an import path names: the
 /// dependency itself or a module inside it.
 fn declares_dependency(manifest_deps: Option<&[String]>, segments: &[&str]) -> bool {
-    manifest_deps.is_some_and(|deps| {
-        deps.iter().any(|dependency| {
+    declared_dependency(manifest_deps, segments).is_some()
+}
+
+/// How many leading segments of an import path name a declared dependency.
+pub(crate) fn declared_dependency(
+    manifest_deps: Option<&[String]>,
+    segments: &[&str],
+) -> Option<usize> {
+    manifest_deps?
+        .iter()
+        .filter_map(|dependency| {
             let declared = dependency
                 .split("::")
                 .flat_map(|part| part.split('.'))
                 .collect::<Vec<_>>();
-            segments.starts_with(&declared)
+            segments.starts_with(&declared).then_some(declared.len())
         })
-    })
+        .max()
 }
 
 /// The directory form `a/b/c/c.hew` and flat form `a/b/c.hew` of a module
 /// path below `base`.
-fn module_forms(base: &Path, segments: &[&str]) -> [(PathBuf, CandidateForm); 2] {
+pub(crate) fn module_forms(base: &Path, segments: &[&str]) -> [(PathBuf, CandidateForm); 2] {
     let relative = segments.iter().collect::<PathBuf>();
     let last = segments.last().copied().unwrap_or_default();
     [
@@ -783,6 +750,14 @@ fn module_candidates(
         CandidateRoot::Relative,
         true,
     );
+    for directory in ctx.import_dirs_of(importer) {
+        push(
+            &mut out.candidates,
+            module_forms(directory, &segments),
+            CandidateRoot::Relative,
+            true,
+        );
+    }
     if let ModuleAnchor::Package { dir, .. } = anchor {
         if importer_dir != dir.as_path() {
             push(
@@ -882,7 +857,7 @@ fn dependency_candidates(
 
 /// Whether a module path repeats its last segment, the spelling that names a
 /// directory module's entry file (`pkg.dir.dir` for `pkg/dir/dir.hew`).
-fn repeats_last_segment(segments: &[&str]) -> bool {
+pub(crate) fn repeats_last_segment(segments: &[&str]) -> bool {
     matches!(segments, [.., parent, last] if parent == last)
 }
 
@@ -910,88 +885,80 @@ fn resolve_module_candidate(
     Ok(roots_a_module.then_some(canonical))
 }
 
-/// A positioned resolver diagnostic on the import at `span`, or a plain one
-/// when the importing file can no longer be read.
+/// A resolver diagnostic on the import at `span`, or a plain one when the
+/// importing file can no longer be read.
+fn import_diagnostic(
+    ctx: &ImportResolutionContext<'_>,
+    source_file: &Path,
+    span: &Range<usize>,
+    code: &str,
+    MissingModule { message, help }: MissingModule,
+) -> FrontendDiagnostic {
+    match read_source(ctx.documents, source_file) {
+        Ok(source) => FrontendDiagnostic::coded_message_with_notes(
+            code,
+            message,
+            span.clone(),
+            source,
+            &source_file.display().to_string(),
+            Vec::new(),
+            help,
+        ),
+        Err(_) => FrontendDiagnostic::coded_message(code, message),
+    }
+}
+
 fn import_failure(
     ctx: &ImportResolutionContext<'_>,
     source_file: &Path,
     span: &Range<usize>,
-    code: &'static str,
+    code: &str,
     message: String,
 ) -> FrontendFailure {
-    match read_source(ctx.documents, source_file) {
-        Ok(module_source) => FrontendFailure::coded_message_at(
-            code,
-            message,
-            span.clone(),
-            &module_source,
-            &source_file.display().to_string(),
-        ),
-        Err(_) => FrontendFailure::coded_message(code, message),
-    }
+    let help = Vec::new();
+    missing_import(
+        ctx,
+        source_file,
+        span,
+        code,
+        MissingModule { message, help },
+    )
 }
 
-/// Why a module import found nothing, beyond the paths it tried: a directory
-/// module beside a file that belongs to no package, or a module that sits in
-/// a parent directory of the importing file.
-fn module_not_found_hints(
-    importer: &Path,
-    anchor: &hew_types::module_registry::ModuleAnchor,
-    segments: &[&str],
+fn missing_import(
     ctx: &ImportResolutionContext<'_>,
-) -> String {
-    use hew_types::module_registry::ModuleAnchor;
-    let importer_dir = importer.parent().unwrap_or(Path::new("."));
-    let [(directory_form, _), (flat_form, _)] = module_forms(Path::new(""), segments);
-    let source_module = segments.join(".");
-    if matches!(anchor, ModuleAnchor::Loose)
-        && resolve_candidate(ctx.documents, &importer_dir.join(&directory_form)).is_some()
-    {
-        return format!(
-            "\n  note: {} forms a directory module, and directory modules belong to a package\n  \
-             help: run `hew init` in this directory, or import `{source_module}.{}` for the entry file alone",
-            display_path(&directory_form),
-            segments.last().copied().unwrap_or_default(),
-        );
-    }
-    let Some(found) = importer_dir.ancestors().skip(1).find_map(|dir| {
-        [&directory_form, &flat_form]
-            .into_iter()
-            .map(|form| dir.join(form))
-            .find(|candidate| resolve_candidate(ctx.documents, candidate).is_some())
-    }) else {
-        return String::new();
-    };
-    let help = match anchor {
-        ModuleAnchor::Package {
-            dir,
-            name: Some(package),
-        } if found.starts_with(dir) => {
-            let below = found
-                .strip_prefix(dir)
-                .unwrap_or(&found)
-                .with_extension("");
-            let mut module = package.segments.iter().map(|segment| segment.as_str()).collect::<Vec<_>>();
-            let below = below
-                .iter()
-                .filter_map(|segment| segment.to_str())
-                .collect::<Vec<_>>();
-            // `dir/dir.hew` is reached as `dir`.
-            let below = if repeats_last_segment(&below) {
-                &below[..below.len() - 1]
-            } else {
-                &below[..]
-            };
-            if below != [module.last().copied().unwrap_or_default()] {
-                module.extend(below);
-            }
-            format!("import `{}` names it through the package", module.join("."))
-        }
-        _ => "imports are relative to the importing file; a package (`hew init`) names its modules from its root".to_string(),
-    };
-    format!(
-        "\n  note: `{}` is in a parent directory of the importing file\n  help: {help}",
-        display_path(&found)
+    source_file: &Path,
+    span: &Range<usize>,
+    code: &str,
+    missing: MissingModule,
+) -> FrontendFailure {
+    FrontendFailure::new(
+        missing.message.clone(),
+        vec![import_diagnostic(ctx, source_file, span, code, missing)],
+    )
+}
+
+fn ambiguous_import(
+    ctx: &ImportResolutionContext<'_>,
+    source_file: &Path,
+    span: &Range<usize>,
+    import: &str,
+    found: &[PathBuf],
+) -> FrontendFailure {
+    let paths = found
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join("` and `");
+    missing_import(
+        ctx,
+        source_file,
+        span,
+        "E_IMPORT_AMBIGUOUS",
+        MissingModule {
+            message: format!("import `{import}` is ambiguous: both `{paths}` exist"),
+            help: vec!["rename or remove one of them".to_string()],
+        },
     )
 }
 
@@ -1048,19 +1015,35 @@ pub(crate) fn resolve_file_imports_internal(
                     ));
                 }
                 let resolved = source_dir.join(file_path);
-                if let Some(canonical) = resolve_candidate(ctx.documents, &resolved) {
-                    canonical
+                let mut found: Vec<_> = std::iter::once(source_dir)
+                    .chain(ctx.import_dirs_of(source_file))
+                    .filter_map(|dir| resolve_candidate(ctx.documents, &dir.join(file_path)))
+                    .collect();
+                found.sort();
+                found.dedup();
+                if let [canonical] = found.as_slice() {
+                    canonical.clone()
+                } else if !found.is_empty() {
+                    return Err(ambiguous_import(
+                        ctx,
+                        source_file,
+                        &items[*idx].1,
+                        file_path,
+                        &found,
+                    ));
                 } else {
-                    return Err(FrontendFailure::message_only(format!(
-                        "Error: imported file not found: {file_path} (resolved to {})",
-                        resolved.display()
-                    )));
+                    return Err(missing_import(
+                        ctx,
+                        source_file,
+                        &items[*idx].1,
+                        "E_MODULE_NOT_FOUND",
+                        missing_file(file_path, &resolved, ctx.documents),
+                    ));
                 }
             }
             Item::Import(decl) if !decl.path.segments.is_empty() => {
                 let segments = import_segments(&decl.path);
                 let source_module = segments.join(".");
-                let is_std_import = segments.join("::").starts_with("std::");
                 let ModuleCandidates {
                     candidates,
                     locked_project_candidates,
@@ -1095,16 +1078,13 @@ pub(crate) fn resolve_file_imports_internal(
                 resolved.sort_by(|(left, _, _), (right, _, _)| left.cmp(right));
 
                 if resolved.len() > 1 {
-                    let paths = resolved
-                        .iter()
-                        .map(|(path, _, _)| path.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join("` and `");
-                    return Err(FrontendFailure::coded_message(
-                        "E_IMPORT_AMBIGUOUS",
-                        format!(
-                            "Error: import `{source_module}` is ambiguous: both `{paths}` exist.\n  Rename or remove one to resolve the ambiguity."
-                        ),
+                    let paths: Vec<_> = resolved.into_iter().map(|(path, _, _)| path).collect();
+                    return Err(ambiguous_import(
+                        ctx,
+                        source_file,
+                        &items[*idx].1,
+                        &source_module,
+                        &paths,
                     ));
                 }
 
@@ -1183,60 +1163,37 @@ pub(crate) fn resolve_file_imports_internal(
                     let last = *segments.last().expect("path is non-empty");
                     if let Some(package_dir) = installed_package_dir.filter(|dir| dir.is_dir()) {
                         let expected = package_dir.join(last).with_extension("hew");
-                        return Err(FrontendFailure::coded_message(
+                        return Err(missing_import(
+                            ctx,
+                            source_file,
+                            &items[*idx].1,
                             "E_PACKAGE_ROOT_MISSING",
-                            format!(
-                                "Error: installed dependency `{source_module}` has no canonical root module `{last}.hew` at {}\n  hint: a library package exposes `<package-name>.hew`; create `{}` and set `[package] main = \"{last}.hew\"` (new packages get this layout from `hew init --lib {source_module}`)",
-                                package_dir.display(),
-                                expected.display(),
-                            ),
+                            MissingModule {
+                                message: format!(
+                                    "installed dependency `{source_module}` has no canonical root module `{last}.hew` at {}",
+                                    display_path(&package_dir),
+                                ),
+                                help: vec![format!(
+                                    "a library package exposes `<package-name>.hew`; create `{}` and set `[package] main = \"{last}.hew\"` (new packages get this layout from `hew init --lib {source_module}`)",
+                                    display_path(&expected),
+                                )],
+                            },
                         ));
                     }
-                    let tried = candidates
-                        .iter()
-                        .map(|(candidate, _, _)| display_path(candidate))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let hint = if declares_dependency(ctx.manifest_deps, &segments) {
-                        "\n  hint: this dependency is declared in hew.toml — run `hew pkg install`"
-                            .to_string()
-                    } else if is_std_import {
-                        misnamed_hew_std_cause()
-                            .map(|cause| format!("\n  hint: {cause}"))
-                            .or_else(|| {
-                                nearest_std_module(last, &std_roots)
-                                    .map(|nearest| format!("\n  did you mean `{nearest}`?"))
-                            })
-                            .unwrap_or_default()
-                    } else {
-                        let hints = module_not_found_hints(source_file, &anchor, &segments, ctx);
-                        if hints.is_empty() && ctx.manifest_deps.is_some() {
-                            "\n  hint: add this module to [dependencies] in hew.toml".to_string()
-                        } else {
-                            hints
-                        }
-                    };
-                    let message = if is_std_import && std_roots.is_empty() {
-                        // No std root at all: the toolchain's std is missing,
-                        // not this one module.
-                        let probed = hew_types::module_registry::compiler_stdlib_root_candidates()
-                            .iter()
-                            .map(|root| display_path(&root.join("std")))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        format!(
-                            "std not found: module `{source_module}` needs the toolchain's \
-                             standard library (tried: {probed}); set HEW_STD to a std/ directory"
-                        )
-                    } else {
-                        format!("module `{source_module}` not found (tried: {tried}){hint}")
-                    };
-                    return Err(import_failure(
+                    let missing = missing_module(
+                        source_file,
+                        &decl.path,
+                        &anchor,
+                        ctx,
+                        &std_roots,
+                        candidates.into_iter().map(|(path, _, root)| (path, root)),
+                    );
+                    return Err(missing_import(
                         ctx,
                         source_file,
                         &items[*idx].1,
                         "E_MODULE_NOT_FOUND",
-                        message,
+                        missing,
                     ));
                 }
             }
@@ -1246,6 +1203,11 @@ pub(crate) fn resolve_file_imports_internal(
         let Some(resolved_import) =
             resolve_completed_import_internal(&canonical, ctx, &items[*idx].0, diagnostics)?
         else {
+            // The import closes a cycle. The graph needs the file it leads to,
+            // which the module's spelling alone does not say.
+            if let Item::Import(decl) = &mut items[*idx].0 {
+                decl.resolved_source_paths = vec![canonical];
+            }
             continue;
         };
 

@@ -219,11 +219,10 @@ fn test_split_empty_separator_returns_codepoints() {
 }
 
 #[test]
-fn test_lines_splits_lf_and_preserves_trailing_empty_line() {
+fn test_lines_treats_a_final_newline_as_the_end_of_the_last_line() {
     var expected: Vec<string> = Vec.new();
     expected.push("alpha");
     expected.push("beta");
-    expected.push("");
     assert_string_vec_eq(("alpha\nbeta\n").lines(), expected);
 }
 
@@ -236,10 +235,10 @@ fn test_lines_normalizes_crlf_sequences() {
 }
 
 #[test]
-fn test_lines_returns_single_empty_line_for_empty_input() {
-    var expected: Vec<string> = Vec.new();
-    expected.push("");
-    assert_string_vec_eq(("").lines(), expected);
+fn test_lines_of_an_empty_string_are_none() {
+    assert("".lines().is_empty());
+    assert("\n".lines() == [""]);
+    assert("a\n\n".lines() == ["a", ""]);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //
 // Run:
 //   hew machine diagram examples/machine/connection_lifecycle.hew
-//   hew machine diagram examples/machine/connection_lifecycle.hew --format graphviz
+//   hew machine diagram examples/machine/connection_lifecycle.hew --format dot
 //   hew machine diagram examples/machine/connection_lifecycle.hew --format json
 //
 // The composite desugars to a flat machine before the diagram is drawn, so

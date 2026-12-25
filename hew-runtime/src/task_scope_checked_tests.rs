@@ -6,21 +6,21 @@ use crate::wake::blocking::Readiness;
 use hew_cabi::value::HewTypeOwnershipKind;
 use std::sync::{mpsc, Condvar};
 
+/// Two workers, whatever the host: the gated tests hold one child blocked on
+/// each worker at once, and the default count follows the CPUs available,
+/// which is one under a tight CPU quota.
 struct TaskRuntime {
+    _scheduler: crate::scheduler::RealSchedulerForTest,
     _guard: crate::RuntimeTestGuard,
 }
 
 impl TaskRuntime {
     fn new() -> Self {
         let guard = crate::runtime_test_guard();
-        crate::scheduler::init_real_scheduler_for_test();
-        Self { _guard: guard }
-    }
-}
-
-impl Drop for TaskRuntime {
-    fn drop(&mut self) {
-        crate::scheduler::hew_runtime_cleanup();
+        Self {
+            _scheduler: crate::scheduler::RealSchedulerForTest::install_with_workers(2),
+            _guard: guard,
+        }
     }
 }
 

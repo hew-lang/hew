@@ -3,11 +3,12 @@
 An imported module was not found.
 
 `import a.b` looks for `a/b.hew` next to the importing file, then in the
-package's dependencies and the standard library. The message lists where it
-looked.
+package and its dependencies. `import std.a` looks only in the standard
+library. The message says which of these was searched, and the help line names
+the module that a misspelled import most likely means.
 
 ## How to fix
 
-Check the spelling and the file's location. For a package, add it with `hew
-add`. For the standard library, check the module name in the standard library
-reference.
+Check the spelling and the file's location. If the module belongs to another
+package, add that package with `hew add`. If `hew.toml` already declares it, run
+`hew pkg install`.

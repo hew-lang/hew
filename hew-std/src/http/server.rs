@@ -382,6 +382,27 @@ impl Drop for Listener {
     }
 }
 
+/// How long to wait for room after the system refused another connection.
+const SHORTAGE_RETRY: Duration = Duration::from_millis(100);
+
+/// How often a lasting shortage is reported.
+const SHORTAGE_REPORT_INTERVAL: Duration = Duration::from_mins(1);
+
+/// Whether the process or the system has run out of descriptors or memory for
+/// another connection. The listener itself still works.
+fn is_shortage(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    let shortages = [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM];
+    #[cfg(windows)]
+    let shortages = {
+        use windows_sys::Win32::Networking::WinSock::{WSAEMFILE, WSAENOBUFS};
+        [WSAEMFILE, WSAENOBUFS]
+    };
+    error
+        .raw_os_error()
+        .is_some_and(|code| shortages.contains(&code))
+}
+
 async fn admit(
     listener: &tokio::net::TcpListener,
     queue: &Arc<Queue>,
@@ -390,6 +411,7 @@ async fn admit(
 ) {
     let cap = limits.map_or(MAX_CONNECTIONS, |limits| limits.max_connections);
     let connections = Arc::new(tokio::sync::Semaphore::new(cap));
+    let mut shortage_reported: Option<Instant> = None;
     loop {
         // The default listener waits for room before accepting. A configured
         // listener takes a socket first so it can reject excess clients promptly.
@@ -426,7 +448,22 @@ async fn admit(
             }
             // The client left before it was admitted.
             Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {}
-            // Out of descriptors, or the like.
+            // Connections close and give the process room again, so a busy
+            // server waits instead of failing its accept loop.
+            Err(error) if is_shortage(&error) => {
+                let now = Instant::now();
+                if shortage_reported.is_none_or(|last| now - last >= SHORTAGE_REPORT_INTERVAL) {
+                    shortage_reported = Some(now);
+                    eprintln!(
+                        "hew: the HTTP server cannot take another connection yet: {error}; \
+                         new clients wait until others close."
+                    );
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(SHORTAGE_RETRY) => {}
+                    _ = open.changed() => return,
+                }
+            }
             Err(error) => {
                 let (reported, taken) = oneshot::channel();
                 queue.push(Arrival::Failed {

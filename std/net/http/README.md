@@ -7,6 +7,32 @@ HTTP client and server helpers. The package contains the inbound server at
 with typed route values and fallible named-parameter extraction. Pass either
 server API's method and raw target to the same table.
 
+## Serve requests
+
+`server.incoming()` yields each request in turn. It takes over the server, and
+it ends when the program is asked to stop. On Ctrl-C or SIGTERM this server
+finishes the current request, leaves the loop and returns from `main`:
+
+```hew,no_run
+import std.net;
+import std.net.http.server as http;
+
+fn main() fails net.NetError {
+    let server = http.listen(":8080")?;
+    println("Listening on http://localhost:8080");
+    for req in server.incoming() {
+        let path = req.path();
+        req.respond_text(200, f"Hello from {path}") handle error {
+            println(f"could not reply: {error}");
+        };
+    }
+}
+```
+
+Use `server.accept()` to take one request, or to keep the server value for
+`stop_accepting()`. A shutdown request makes `accept` return
+`NetError.Cancelled`.
+
 ## Bound a server and drain accepted requests
 
 `http.listen(addr)` serves up to 1024 connections and leaves extra clients in

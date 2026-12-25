@@ -948,7 +948,7 @@ pub unsafe extern "C" fn hew_release_leave(
             return 0;
         }
         if let Some(waiting) = cursor.as_ref() {
-            assert!(waiting.current_layout.is_none());
+            debug_assert!(waiting.current_layout.is_none());
             if waiting
                 .value_owner
                 .as_ref()
@@ -1570,7 +1570,7 @@ mod tests {
         };
         let leaves: [_; 4] = [3, 4, 5, 6].map(|id| parent(id, Vec::new()));
         let slots = leaves.each_ref().map(ptr::from_ref);
-        let [third, fourth, fifth, sixth] = slots.each_ref().map(|slot| items(slot));
+        let [third, fourth, fifth, sixth] = slots.each_ref().map(items);
         let second = parent(2, vec![HewReleaseCursor::new(fourth), ptr::null_mut()]);
         let second_slot = ptr::from_ref(&second);
         let first = parent(

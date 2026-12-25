@@ -151,9 +151,26 @@ pub(crate) fn display_filename(filename: &str) -> String {
     }) {
         return written;
     }
-    hew_compile::display_source_path(std::path::Path::new(filename))
-        .display()
-        .to_string()
+    let shown = hew_compile::display_source_path(std::path::Path::new(filename));
+    if named_absolutely(&shown) {
+        return shown.display().to_string();
+    }
+    // A package's own files are admitted by absolute path. From below the
+    // current directory they read as the user would write them.
+    crate::display_relative_to_cwd(&shown).display().to_string()
+}
+
+/// Whether the command line gives `path`, or a source beside or above it, as
+/// an absolute path. Whoever does so expects absolute paths back.
+fn named_absolutely(path: &std::path::Path) -> bool {
+    std::env::args_os().skip(1).any(|argument| {
+        let argument = std::path::Path::new(&argument);
+        argument.is_absolute()
+            && argument
+                .extension()
+                .is_some_and(|extension| extension == "hew")
+            && argument.parent().is_some_and(|dir| path.starts_with(dir))
+    })
 }
 
 const ROOT_SOURCE_CONTEXT_UNAVAILABLE: &str =

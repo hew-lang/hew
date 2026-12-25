@@ -28,6 +28,8 @@ use crate::target::TargetSpec;
 pub struct CompileOptions {
     /// Explicit source overlays consumed by the ordinary frontend resolver.
     pub documents: hew_compile::SourceSet,
+    /// Receive handlers whose position a running program already depends on.
+    pub handler_order: std::collections::BTreeMap<String, Vec<String>>,
     pub opt_level: Option<hew_codegen_rs::OptLevel>,
     /// Write the shared source coverage map and instrument block entries.
     pub coverage_map: Option<PathBuf>,
@@ -119,6 +121,7 @@ pub(crate) fn frontend_options(target: &TargetSpec, options: &CompileOptions) ->
         ignore_lockfile: false,
         check_recovered_parse: false,
         documents: options.documents.clone(),
+        handler_order: options.handler_order.clone(),
     }
 }
 
@@ -146,6 +149,7 @@ pub(crate) fn frontend_options_for_check(options: &CompileOptions) -> FrontendOp
         ignore_lockfile: false,
         check_recovered_parse: false,
         documents: options.documents.clone(),
+        handler_order: options.handler_order.clone(),
     }
 }
 
@@ -233,16 +237,7 @@ pub(crate) fn render_frontend_diagnostics(
                                 message: &note.message,
                             })
                             .collect();
-                        if inner.code == "E_MESSAGE" {
-                            crate::diagnostic::render_diagnostic(
-                                source,
-                                filename,
-                                &clamped,
-                                &format!("{prefix}{}", inner.message),
-                                &notes,
-                                &help,
-                            );
-                        } else if (inner.stage == hew_compile::DiagnosticSource::Sir
+                        if (inner.stage == hew_compile::DiagnosticSource::Sir
                             || inner.channel != DiagChannel::User)
                             && !inner.code.starts_with("E_")
                         {
@@ -280,15 +275,8 @@ pub(crate) fn render_frontend_diagnostics(
                             );
                         }
                     }
-                    _ if inner.code == "E_MESSAGE" => {
-                        crate::diagnostic::emit_plain_diagnostic_line(&format!(
-                            "{prefix}{}",
-                            inner.message
-                        ));
-                    }
                     _ if inner.stage == hew_compile::DiagnosticSource::Sir
-                        || inner.channel != DiagChannel::User
-                        || inner.code == "E_SOURCE_SELECTION" =>
+                        || inner.channel != DiagChannel::User =>
                     {
                         crate::diagnostic::emit_plain_diagnostic_line(&format!(
                             "{prefix}{}: {}",
@@ -300,10 +288,17 @@ pub(crate) fn render_frontend_diagnostics(
                             ));
                         }
                     }
-                    _ => crate::diagnostic::emit_plain_diagnostic_line(&format!(
-                        "error[{}]: {}",
-                        inner.code, inner.message
-                    )),
+                    _ => {
+                        crate::diagnostic::emit_plain_diagnostic_line(&format!(
+                            "error[{}]: {}",
+                            inner.code, inner.message
+                        ));
+                        for line in &help {
+                            crate::diagnostic::emit_plain_diagnostic_line(&format!(
+                                "  = help: {line}"
+                            ));
+                        }
+                    }
                 }
             }
             FrontendDiagnosticKind::Parse(error) => crate::diagnostic::render_parse_diagnostic(

@@ -61,6 +61,7 @@ mod platform;
 mod playground;
 mod process;
 mod query;
+mod reload;
 mod router;
 mod run_temp;
 mod side_module;
@@ -286,7 +287,11 @@ fn emit_semantic_error(code: &str, message: &str, channel: DiagChannel) -> DiagC
             code, message, channel,
         ));
     } else {
-        diagnostic::emit_plain_diagnostic_line(&format!("{}{code}: {message}", channel.prefix()));
+        let line = match channel {
+            DiagChannel::User => format!("error[{code}]: {message}"),
+            _ => format!("{}{code}: {message}", channel.prefix()),
+        };
+        diagnostic::emit_plain_diagnostic_line(&line);
     }
     channel
 }
@@ -303,15 +308,36 @@ fn lower_file_to_semantics(
     ),
     DiagChannel,
 > {
+    lower_file_observed(input_path, target, options, &mut |_, _| ())
+}
+
+fn lower_file_observed(
+    input_path: &Path,
+    target: &target::TargetSpec,
+    options: &compile::CompileOptions,
+    observe: ObserveProgram<'_>,
+) -> Result<
+    (
+        hew_compile::SessionOutput,
+        native_link::ProgramInputs,
+        std::sync::Arc<hew_compile::SourceSnapshot>,
+    ),
+    DiagChannel,
+> {
     let input = input_path.display().to_string();
     let fopts = compile::frontend_options(target, options);
     let state = hew_compile::run_file_frontend_to_typecheck(&input, &fopts).map_err(|failure| {
+        observe(None, failure.inputs);
         let channel = compile::render_frontend_diagnostics(&failure.diagnostics);
         if failure.diagnostics.is_empty() {
             failure::report_frontend(&input, &failure.message);
         }
         channel.unwrap_or(DiagChannel::User)
     })?;
+    observe(
+        Some(&state.program),
+        state.typecheck_result.sources.inputs(),
+    );
     compile::render_frontend_diagnostics(&state.diagnostics);
     let tco = state.typecheck_result.tco.as_ref().ok_or_else(|| {
         emit_semantic_error(
@@ -378,6 +404,13 @@ fn lower_file_to_physical_for_target(
     Ok((lower_session_to_physical(&output)?, inputs, sources))
 }
 
+/// Receives the resolved program behind a lowering, or none when the frontend
+/// refused it, and every file the frontend read or looked for.
+type ObserveProgram<'a> = &'a mut dyn FnMut(
+    Option<&hew_parser::ast::Program>,
+    Vec<hew_types::compile_time::CompilationInput>,
+);
+
 /// Lower a file that is built into an executable. An executable starts at
 /// `main`; without one the link would fail on the platform's start symbol
 /// instead of naming the program.
@@ -385,6 +418,7 @@ fn lower_program_to_physical(
     input_path: &Path,
     target: &target::TargetSpec,
     options: &compile::CompileOptions,
+    observe: ObserveProgram<'_>,
 ) -> Result<
     (
         hew_mir::VerifiedPhysicalModule,
@@ -393,13 +427,13 @@ fn lower_program_to_physical(
     ),
     DiagChannel,
 > {
-    let (output, inputs, sources) = lower_file_to_semantics(input_path, target, options)?;
+    let (output, inputs, sources) = lower_file_observed(input_path, target, options, observe)?;
     if output.semantics().module.entry_callable.is_none() && !target.is_wasm_freestanding() {
         return Err(emit_semantic_error(
             "E_NO_MAIN",
             &format!(
                 "{} has no `fn main`, so it cannot be built or run as a program\n  \
-                 hint: add `fn main() {{ ... }}`, or check a library with `hew check` and run its tests with `hew test`",
+                 = help: add `fn main() {{ ... }}`, or check a library with `hew check` and run its tests with `hew test`",
                 display_relative_to_cwd(input_path).display()
             ),
             DiagChannel::User,
@@ -669,7 +703,7 @@ fn emit_module_with_triple(
     emit_llvm: bool,
     source_path: Option<&Path>,
     source: Option<(&str, &str)>,
-    emission: ExecutableOptions,
+    emission: ExecutableOptions<'_>,
 ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
     let display_source = source_path.map(compile::debug_source_path);
     let options = hew_codegen_rs::PhysicalEmitOptions {
@@ -728,7 +762,7 @@ fn emit_module_for_target(
     emit_llvm: bool,
     source_path: Option<&Path>,
     source: Option<(&str, &str)>,
-    emission: ExecutableOptions,
+    emission: ExecutableOptions<'_>,
 ) -> Result<hew_codegen_rs::EmitArtefacts, DiagChannel> {
     emit_module_with_triple(
         pipeline,
@@ -1133,7 +1167,8 @@ fn compile_build_binary_with_hew_lib(
 ) -> Result<Vec<PathBuf>, DiagChannel> {
     let wall_started = std::time::Instant::now();
     let lower_started = std::time::Instant::now();
-    let (physical, inputs, sources) = lower_program_to_physical(input, target, options)?;
+    let (physical, inputs, sources) =
+        lower_program_to_physical(input, target, options, &mut |_, _| ())?;
     if target.is_wasm() {
         refuse_native_for_wasm(&inputs)?;
     }
@@ -1146,6 +1181,7 @@ fn compile_build_binary_with_hew_lib(
     let emission = ExecutableOptions {
         link_units: true,
         node_support: options.node_support.mask(),
+        reload: None,
     };
     let artefacts = emit_module_for_target(
         &physical,
@@ -1791,7 +1827,7 @@ fn compile_temp_wasi_module(
 
     let result = (|| -> Result<Vec<PathBuf>, DiagChannel> {
         let (pipeline, inputs, sources) =
-            lower_program_to_physical(Path::new(input), &target_spec, options)?;
+            lower_program_to_physical(Path::new(input), &target_spec, options, &mut |_, _| ())?;
         refuse_native_for_wasm(&inputs)?;
         let emit_dir = tmp_dir_of_path(&wasm_path);
         // Emit the wasm object only — the WASI runtime link happens in
@@ -1950,6 +1986,20 @@ fn create_run_temp_artifact(
         prerequisites: Vec::new(),
         interrupts,
         _cleanup: TempExecutableCleanup::TempDir { _temp_dir: tmp_dir },
+    }
+}
+
+fn cmd_live(a: &reload::LiveArgs) {
+    #[cfg(unix)]
+    reload::run(a);
+    #[cfg(not(unix))]
+    {
+        let _ = a;
+        failure::exit(
+            Kind::Usage,
+            "`hew live` needs Linux, FreeBSD or macOS. \
+             `hew run --watch` restarts a program on every change here.",
+        );
     }
 }
 
@@ -2386,14 +2436,14 @@ struct CheckSources {
 impl CheckSources {
     fn select(a: &args::CheckArgs, resolved: &package::Input) -> Result<Self, Failure> {
         let first = resolved.source();
-        let label = first.display().to_string();
         let Some(package) = resolved.package() else {
             return Ok(Self {
+                label: first.display().to_string(),
                 first,
                 rest: None,
-                label,
             });
         };
+        let label = display_relative_to_cwd(&first).display().to_string();
         let unread = |directory: &Path| {
             hew_pkg::project::UnreadModules::below(directory).map_err(|error| {
                 Failure::new(
@@ -2777,6 +2827,15 @@ fn resolve_debug_target(requested: Option<&str>) -> target::ExecutionTarget {
     target
 }
 
+/// Arguments every gdb launch starts with. The program names Hew's gdb script
+/// too, and gdb would warn that it does not trust that copy, so the launcher
+/// loads the script itself.
+fn quiet_gdb_args() -> Vec<String> {
+    ["-q", "-iex", "set auto-load python-scripts off"]
+        .map(str::to_string)
+        .to_vec()
+}
+
 /// Quote one LLDB command argument, independently of the host shell.
 fn lldb_script_import(path: &str) -> String {
     let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
@@ -2800,7 +2859,7 @@ fn resolve_debugger_invocation(
 
     if which_exists("gdb") {
         let gdb_script = find_debug_script("hew-gdb.py");
-        let mut gdb_args = Vec::new();
+        let mut gdb_args = quiet_gdb_args();
         if let Some(script) = &gdb_script {
             gdb_args.push("-x".to_string());
             gdb_args.push(script.clone());
@@ -2848,7 +2907,7 @@ fn resolve_debugger_attach(pid: u32) -> Result<(String, Vec<String>), String> {
         ));
     }
     if which_exists("gdb") {
-        let mut args = Vec::new();
+        let mut args = quiet_gdb_args();
         if let Some(script) = find_debug_script("hew-gdb.py") {
             args.extend(["-x".to_string(), script]);
         }

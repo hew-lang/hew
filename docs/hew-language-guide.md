@@ -91,6 +91,54 @@ is never used. See
 [Module search paths & stdlib discovery](../README.md#module-search-paths--stdlib-discovery)
 for the documented resolver precedence.
 
+## Edit a running program
+
+`hew live` runs a program and replaces its code each time you save. Start the
+[live counter](../examples/live_counter.hew), a small web server with one actor
+that counts visits:
+
+```sh
+hew live examples/live_counter.hew
+# open http://127.0.0.1:8080
+```
+
+Reload the page a few times, change the text in `page`, save, and reload again.
+The new text appears and the count carries on, because the actor that holds it
+never stopped. `hew live` reports each change:
+
+```text
+hew live: applied page in 0.63 s; 1 running actor kept its state.
+```
+
+Code that is already running finishes as it was. Each message an actor takes
+next, and each function called next, runs the new version. Closures and lambda
+actors that already exist keep the code they were made with.
+
+- **An edit that does not compile** changes nothing. The errors are printed and
+  the program keeps running its last version.
+- **An edit that changes an actor's fields, or the message or reply of a
+  handler,** does not fit the actors that are running. `hew live` says so, and
+  the program keeps running its last version until you type `r` and press Enter.
+  A restart begins again from `main`, with fresh state. `hew live --restart`
+  does this without asking.
+- **An edit to a package's C, C++ or Rust code** also needs a restart.
+- **An edit to `main`,** to a supervisor or to an actor's initial values takes
+  effect at the next restart, because that code has already run. A loop that is
+  already running keeps its earlier code too. `hew live` names both when it
+  applies the rest of an edit.
+
+A file read by `include_str!` or `embed!` and the inputs of a source generator
+count as part of the program, so saving one of them applies it.
+
+New functions, actors and handlers can be added at any time. If the program
+crashes or ends, the next save runs it again. An actor that crashed without a
+supervisor stays gone while the program runs, so `hew live` names it with the
+next edit it applies and offers a restart. A supervised actor comes back by
+itself, running the new code.
+
+`hew live` works on Linux with glibc, FreeBSD and macOS. Elsewhere,
+`hew run --watch` restarts the program on every save.
+
 ## Core idioms
 
 - Primitive types are lowercase: `i64`, `string`, `f64`, `bool`, `char` — never `Int`, `String`, `Float`.
@@ -2704,6 +2752,66 @@ spec:
 Leave several seconds between the deadline and the grace period for the stop
 hooks that run after the cut. The specification is §5.9 of HEW-SPEC-2026.
 
+### Ship a service in a container
+
+A Hew program is one executable that needs only the C library, so its image
+can hold little else. This service reads its port from the environment,
+answers a health check, and leaves its loop when the platform sends SIGTERM:
+
+```hew,no_run
+import std.net;
+import std.net.http.server as http;
+import std.os;
+
+fn main() fails net.NetError {
+    let port = os.env("PORT") ?? "8080";
+    let server = http.listen(f"0.0.0.0:{port}")?;
+    println(f"listening on {port}");
+    for req in server.incoming() {
+        let reply = match req.path() {
+            "/healthz" => "ok",
+            path => f"hello from {path}",
+        };
+        // A client that has already gone is no reason to stop serving.
+        let _ = req.respond_text(200, reply);
+    }
+    println("stopped");
+}
+```
+
+Listen on `0.0.0.0`: a server on `127.0.0.1` cannot be reached from outside
+its container. The `Dockerfile` beside `hew.toml` builds the program in the Hew
+image and copies it into a small one:
+
+```text
+FROM ghcr.io/hew-lang/hew AS build
+COPY . .
+RUN ["hew", "build", "--release", "-o", "app"]
+
+FROM gcr.io/distroless/cc-debian13
+COPY --from=build /work/app /app
+ENV HEW_SHUTDOWN_WITHIN=8s
+EXPOSE 8080
+ENTRYPOINT ["/app"]
+```
+
+List `target`, `.hew` and `.git` in `.dockerignore`. Then build it, run it and
+stop it:
+
+```sh
+docker build -t hello .
+docker run -d --name hello -p 8080:8080 hello
+curl localhost:8080/healthz
+docker stop hello
+docker logs hello
+```
+
+The log ends with `stopped`: `docker stop` waits 10 seconds before it kills the
+program, and `HEW_SHUTDOWN_WITHIN` keeps the stop inside that. The second image
+must carry a glibc at least as new as the one in the image that built the
+program, which is Ubuntu 24.04. Debian 13 and Ubuntu 24.04 do, Debian 12 does
+not, and Alpine has no glibc.
+
 ### Own a resource with an actor
 
 Keep a file, socket, or other non-sendable value inside one actor. Open it in
@@ -3941,6 +4049,20 @@ initial child descent and scoped transition rules in Mermaid. Use
 guards, actions and hooks. Parent and wildcard rules appear once at their
 declared scope. The caller chooses the root state; arrows into initial children
 represent the explicit `initial` declarations.
+
+`hew machine list` prints each machine's states, events and transitions as
+text, or as JSON with `--format json`. Both commands take a file, or cover the
+whole package when you name none.
+
+To try a machine, step it at the `hew eval` prompt:
+
+```text
+hew> :load traffic_light.hew
+hew> var light = TrafficLight.Red;
+hew> let _ = light.step(.Tick);
+hew> light
+Green
+```
 
 To export an SVG:
 

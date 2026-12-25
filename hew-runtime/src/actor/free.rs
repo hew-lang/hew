@@ -2423,6 +2423,11 @@ pub(crate) unsafe fn hew_actor_trap_from_activation(actor: *mut HewActor, error_
 /// notification.
 fn publish_crash_fault_record(
     actor: live_actors::ActorIncarnation,
+    #[cfg_attr(
+        not(unix),
+        expect(unused_variables, reason = "code reload is Unix only")
+    )]
+    dispatch: Option<HewDispatchFn>,
     terminal: i32,
     error_code: i32,
     supervisor: *mut c_void,
@@ -2437,6 +2442,8 @@ fn publish_crash_fault_record(
         let cancelled_by_shutdown = crate::fault::cancelled_by_shutdown(error_code);
         if !cancelled_by_shutdown {
             crate::crash::note_unrecovered_crash();
+            #[cfg(unix)]
+            crate::reload::note_unsupervised_crash(dispatch);
             crate::exit_status::record_unrecovered_actor_fault();
         }
         return crate::exit_status::FaultRecord::NONE;
@@ -2716,6 +2723,7 @@ pub(crate) unsafe fn hew_actor_trap_inner(
 
     let fault_record = publish_crash_fault_record(
         live_actors::ActorIncarnation::from_parts(actor_id, a.local_pid_id),
+        a.dispatch,
         terminal,
         error_code,
         supervisor,

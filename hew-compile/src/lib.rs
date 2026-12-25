@@ -16,6 +16,7 @@ mod host;
 mod host_admission;
 pub mod live;
 mod manifest;
+mod missing_module;
 mod module_graph;
 mod module_loader;
 mod pipeline;
@@ -36,7 +37,7 @@ pub use diagnostics::{
     FrontendFailure, FrontendMessageDiagnostic, FrontendMessageNote, SourceSnapshot,
     FRONTEND_DIAGNOSTIC_DOCS, SESSION_DIAGNOSTIC_DOCS,
 };
-pub use frontend_options::{FrontendOptions, HostAdmission};
+pub use frontend_options::{declaration_name, FrontendOptions, HostAdmission};
 pub use manifest::{
     compiler_supports, default_edition, validate_manifest_text, DepSpec, DepTable,
     COMPILER_VERSION, DEFAULT_EDITION, SUPPORTED_EDITIONS,

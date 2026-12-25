@@ -1,0 +1,14 @@
+[[case]]
+id = "rebuild-moves-parts"
+intent = "Taking a part out of a value, changing it and rebuilding the whole moves the part, and every other holder keeps the contents it had, also when a step fails."
+source = "cases/rebuild-moves-parts.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "wasi", "vm"]
+
+[case.env]
+HEW_OBSERVE = "hot"
+
+[case.expected]
+stdout = "a/0 a,b/1 a,b,c/2\na/0 a,z/1 a,b/1\na,changed/1\nno line 5 in 2\na,b/1\nidle; count 0; open 2; n2 3; open 4; n4 5; open 6\ndeferred a/1\na,b\na,b/1 a/9\nidle; tux 5; tuxxx 7\n2 true\n1 2 2\nk/0 k,l/1\n3\ntrue\n50 0\n"
+exit = 1

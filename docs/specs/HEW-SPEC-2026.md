@@ -2243,7 +2243,8 @@ cost of each operation is stated in §1.3.
 method or receive handler, the compiler infers for each parameter of ordinary
 data whether the callee borrows the argument or receives the caller's
 reference. At the caller's last use of a value, an argument for a parameter
-that the callee changes, stores or returns hands its reference over, so
+that the callee stores, returns or changes in whole or in part hands its
+reference over, so
 `v = add(v, x)` writes in place inside `add` when `v` was unique, exactly as a
 `consume` parameter would. Inference never lends a value that escapes the call:
 a parameter the callee stores, returns, captures or sends receives a reference

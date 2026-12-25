@@ -32,9 +32,164 @@ struct Uses {
     pending: Vec<Slot>,
     forwards: HashMap<Slot, Vec<Slot>>,
     has_private_slots: bool,
+    rewritten: Vec<Slot>,
+    content_forwards: HashMap<Slot, Vec<Slot>>,
+}
+
+/// Where the contents of a parameter can be held inside one body.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Holder {
+    Value(ValueId),
+    Place(crate::PlaceId),
+}
+
+/// How contents move between the holders of one body.
+#[derive(Default)]
+struct ContentFlow {
+    flows: HashMap<Holder, Vec<Holder>>,
+    stores: HashMap<crate::PlaceId, usize>,
+    calls: HashMap<ValueId, Vec<Slot>>,
+}
+
+impl ContentFlow {
+    fn new(function: &SemFunction) -> Self {
+        let mut graph = Self::default();
+        for place in &function.places {
+            if let crate::PlaceOrigin::Aggregate {
+                base: crate::PlaceBase::Place(parent),
+                ..
+            } = place.origin
+            {
+                graph.flow(Holder::Place(parent), Holder::Place(place.id));
+                // A projected place is initialized with its parent.
+                graph.stores.insert(place.id, 1);
+            }
+        }
+        let blocks: HashMap<_, _> = function.blocks.iter().map(|b| (b.id, b)).collect();
+        for block in &function.blocks {
+            for op in block.operations() {
+                match &op.kind {
+                    SemOpKind::StoreInit { place, value }
+                    | SemOpKind::StoreAssign { place, value } => {
+                        graph.flow(Holder::Value(value.value), Holder::Place(*place));
+                        *graph.stores.entry(*place).or_default() += 1;
+                    }
+                    SemOpKind::LoadCopy { place }
+                    | SemOpKind::LoadTake { place }
+                    | SemOpKind::LoadBorrow { place } => {
+                        graph.flow(Holder::Place(*place), Holder::Value(op.results[0].id));
+                    }
+                    SemOpKind::CopyValue { source }
+                    | SemOpKind::Move { source }
+                    | SemOpKind::BeginBorrow { owner: source }
+                    | SemOpKind::AggregateProjectCopy {
+                        aggregate: source, ..
+                    }
+                    | SemOpKind::AggregateProjectBorrow {
+                        aggregate: source, ..
+                    }
+                    | SemOpKind::VariantProjectCopy { source, .. }
+                    | SemOpKind::VariantProjectBorrow { source, .. }
+                    | SemOpKind::VariantDestructure { source, .. } => {
+                        for result in &op.results {
+                            graph.flow(Holder::Value(source.value), Holder::Value(result.id));
+                        }
+                    }
+                    SemOpKind::TaskInvoke {
+                        callee: InvocationCallee::Direct(target),
+                        args,
+                        ..
+                    } => {
+                        graph.call(*target, args);
+                    }
+                    _ => {}
+                }
+            }
+            if let SemTerminator::SwitchVariant {
+                scrutinee, arms, ..
+            } = &block.terminator
+            {
+                for field in arms.iter().flat_map(|arm| &arm.fields) {
+                    graph.flow(Holder::Value(scrutinee.value), Holder::Value(field.id));
+                }
+            }
+            if let SemTerminator::Call { callee, args, .. } = &block.terminator {
+                graph.call(*callee, args);
+            }
+            block.terminator.visit_successors(|edge| {
+                for (arg, param) in edge.args.iter().zip(&blocks[&edge.target].args) {
+                    graph.flow(Holder::Value(arg.value), Holder::Value(param.value));
+                }
+            });
+        }
+        graph
+    }
+
+    fn flow(&mut self, from: Holder, to: Holder) {
+        self.flows.entry(from).or_default().push(to);
+    }
+
+    fn call(&mut self, target: CallableId, args: &[BoundaryOperand]) {
+        for (index, arg) in args.iter().enumerate() {
+            let slots = self.calls.entry(arg.operand.value).or_default();
+            slots.push((target, index));
+        }
+    }
 }
 
 impl Uses {
+    /// Find parameters whose contents, or some part of them, a body rewrites.
+    ///
+    /// Borrowing such a parameter forces a copy of the part on every call, so
+    /// a caller that is finished with its value would still pay for it. Reads
+    /// stay borrowed: owning would only move their retains to the caller.
+    fn collect_rewrites(
+        &mut self,
+        function: &SemFunction,
+        params: &[(ValueId, Slot)],
+        ordinary: &impl Fn(&ResolvedTy) -> bool,
+    ) {
+        let graph = ContentFlow::new(function);
+        for &(value, slot) in params {
+            let mut seen = HashSet::new();
+            let mut pending = vec![Holder::Value(value)];
+            while let Some(holder) = pending.pop() {
+                if !seen.insert(holder) {
+                    continue;
+                }
+                match holder {
+                    Holder::Value(value) => {
+                        for &target in graph.calls.get(&value).into_iter().flatten() {
+                            self.content_forwards.entry(target).or_default().push(slot);
+                        }
+                    }
+                    Holder::Place(place) => {
+                        if graph.stores.get(&place).is_some_and(|&count| count > 1)
+                            && ordinary(&function.places[place.0 as usize].ty)
+                        {
+                            self.rewritten.push(slot);
+                        }
+                    }
+                }
+                pending.extend(graph.flows.get(&holder).into_iter().flatten().copied());
+            }
+        }
+    }
+
+    /// A caller's value is rewritten when a callee rewrites what it is given.
+    fn own_rewritten(&mut self, borrowed: &HashSet<Slot>) {
+        let mut seen = HashSet::new();
+        while let Some(slot) = self.rewritten.pop() {
+            if seen.insert(slot) {
+                if borrowed.contains(&slot) {
+                    self.pending.push(slot);
+                }
+                self.rewritten
+                    .extend(self.content_forwards.remove(&slot).unwrap_or_default());
+            }
+        }
+    }
+
     fn collect(
         &mut self,
         function: &SemFunction,
@@ -159,6 +314,7 @@ impl<'a> InstanceService<'a> {
         boundaries.extend(self.value_capabilities.values().filter_map(|v| v.callable));
         boundaries.extend(self.structural_display.values().filter_map(|s| s.display));
         let mut graph = Uses::default();
+        let mut borrowed = HashSet::new();
         for function in &self.functions {
             let header = &self.table.callables[function.callable.0 as usize];
             for op in function.blocks.iter().flat_map(crate::SemBlock::operations) {
@@ -175,13 +331,22 @@ impl<'a> InstanceService<'a> {
                 continue;
             }
             let mut params = HashMap::new();
+            let mut held = Vec::new();
             for (index, arg) in function.params.iter().enumerate() {
-                if header.signature.params[index].passing == SemParamPassing::Borrow
-                    && self.ordinary(&arg.ty)
-                {
-                    params.insert(arg.value, (function.callable, index));
+                let passing = header.signature.params[index].passing;
+                if !self.ordinary(&arg.ty) {
+                    continue;
+                }
+                let slot = (function.callable, index);
+                if passing == SemParamPassing::Borrow {
+                    params.insert(arg.value, slot);
+                    borrowed.insert(slot);
+                }
+                if matches!(passing, SemParamPassing::Borrow | SemParamPassing::Consume) {
+                    held.push((arg.value, slot));
                 }
             }
+            graph.collect_rewrites(function, &held, &|ty| self.ordinary(ty));
             if !params.is_empty() {
                 graph.collect(
                     function,
@@ -190,6 +355,7 @@ impl<'a> InstanceService<'a> {
                 );
             }
         }
+        graph.own_rewritten(&borrowed);
         // Propagate only new owning obligations. A recursive component
         // without an owning use remains borrowed.
         let mut plan = Plan {

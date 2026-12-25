@@ -1,0 +1,97 @@
+//! Values that a program updates by taking a part out, changing it and
+//! building the whole again.
+import "probe.hew";
+
+const STEPS: i64 = 16;
+
+type Log {
+    lines: Vec<i64>;
+    last: i64;
+}
+
+enum Stage {
+    Empty;
+    Open(Vec<i64>);
+    Closed(Vec<i64>);
+}
+
+fn added(log: Log, line: i64) -> Log {
+    var lines = log.lines;
+    lines.push(line);
+    Log { lines: lines, last: line }
+}
+
+fn advanced(stage: Stage, line: i64) -> Stage {
+    match stage {
+        .Empty => .Open([line]),
+        .Open(lines) => {
+            var more = lines;
+            more.push(line);
+            .Closed(more)
+        }
+        .Closed(lines) => {
+            var more = lines;
+            more.push(line);
+            .Open(more)
+        }
+    }
+}
+
+fn field() -> i64 {
+    var log = Log { lines: [], last: 0 };
+    for i in 0..STEPS {
+        var lines = log.lines;
+        lines.push(i);
+        log = Log { lines: lines, last: i };
+    }
+    log.lines.len()
+}
+
+fn parameter() -> i64 {
+    var log = Log { lines: [], last: 0 };
+    for i in 0..STEPS {
+        log = added(log, i);
+    }
+    log.lines.len()
+}
+
+fn enum_parameter() -> i64 {
+    var stage: Stage = .Empty;
+    for i in 0..STEPS {
+        stage = advanced(stage, i);
+    }
+    match stage {
+        .Empty => 0,
+        .Open(lines) => lines.len(),
+        .Closed(lines) => lines.len(),
+    }
+}
+
+fn matched_local() -> i64 {
+    var held: Option<Vec<i64>> = .Some([]);
+    for i in 0..STEPS {
+        if let .Some(lines) = held {
+            var more = lines;
+            more.push(i);
+            held = .Some(more);
+        }
+    }
+    match held {
+        .Some(lines) => lines.len(),
+        .None => 0,
+    }
+}
+
+actor Driver {
+    receive fn run() {
+        sample("field", field);
+        sample("parameter", parameter);
+        sample("enum_parameter", enum_parameter);
+        sample("matched_local", matched_local);
+    }
+}
+
+fn main() {
+    let driver = spawn Driver;
+    driver.run().expect("driver finishes");
+}

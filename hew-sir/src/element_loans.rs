@@ -18,55 +18,21 @@ use hew_types::runtime_call::ArrayValueOp;
 use hew_types::{ResolvedTy, RuntimeCallFamily, RuntimeResultEffect, TypeInstanceKey, VecValueOp};
 
 use crate::ownership::TypeFactTable;
-use crate::verify::CallableContext;
+use crate::verify::BodyChecks;
 use crate::{
-    AggregateShapeRef, BindingTarget, BlockId, BoundaryDecision, CallResult, CallableId, OpId,
-    Operand, OwnKind, PlaceId, PlaceOrigin, SemAggregateShape, SemBlock, SemFunction, SemModule,
-    SemOp, SemOpKind, SemTerminator, SemVariantShape, ValueDef, ValueId,
+    AggregateShapeRef, BindingTarget, BlockId, BoundaryDecision, CallResult, OpId, Operand,
+    OwnKind, PlaceId, PlaceOrigin, SemBlock, SemFunction, SemModule, SemOp, SemOpKind,
+    SemTerminator, ValueDef, ValueId,
 };
 
 /// Lend every indexed element whose copy a body only reads.
 ///
 /// The module must already pass [`crate::verify_module`], and the caller
 /// verifies it again after the last pass.
-pub fn lend_module_elements(module: &mut SemModule) {
-    let SemModule {
-        defs,
-        type_facts,
-        aggregate_shapes,
-        variant_shapes,
-        resources,
-        callables,
-        closures,
-        callable_specializations,
-        actors,
-        supervisors,
-        vtables,
-        offloads,
-        release_effects,
-        clone_impls,
-        functions,
-        ..
-    } = module;
-    let context = crate::verify::callable_context(
-        defs,
-        callables,
-        closures,
-        callable_specializations,
-        actors,
-        supervisors,
-        vtables,
-        offloads,
-        release_effects,
-    );
+pub(crate) fn lend_module_elements(module: &mut SemModule) {
+    let (checks, functions) = BodyChecks::split(module);
     let mut pass = Pass {
-        defs,
-        facts: type_facts,
-        aggregates: aggregate_shapes,
-        variants: variant_shapes,
-        resources,
-        clone_impls,
-        context: &context,
+        checks: &checks,
         silent: BTreeMap::new(),
     };
     for function in functions {
@@ -97,13 +63,7 @@ impl Loan {
 }
 
 struct Pass<'a> {
-    defs: &'a hew_types::DefTable,
-    facts: &'a TypeFactTable,
-    aggregates: &'a [SemAggregateShape],
-    variants: &'a [SemVariantShape],
-    resources: &'a BTreeMap<ResolvedTy, crate::ResourceRelease>,
-    clone_impls: &'a BTreeMap<ResolvedTy, CallableId>,
-    context: &'a CallableContext<'a>,
+    checks: &'a BodyChecks<'a>,
     silent: BTreeMap<ResolvedTy, bool>,
 }
 
@@ -118,8 +78,12 @@ impl Pass<'_> {
         if sites.is_empty() {
             return;
         }
-        let moved =
-            crate::optimize::dead_local_reads(self.defs, function, self.aggregates, self.facts);
+        let moved = crate::optimize::dead_local_reads(
+            self.checks.defs,
+            function,
+            self.checks.aggregates,
+            self.checks.facts,
+        );
         let mut attempts = MAX_ATTEMPTS;
         self.lend_sites(function, &sites, &moved, &mut attempts);
     }
@@ -171,15 +135,7 @@ impl Pass<'_> {
     /// A local that moved out at its last use must still do so. A loan held
     /// there would make that use share the whole collection.
     fn conflicts(&self, function: &SemFunction, moved: &[OpId]) -> Option<Conflicts> {
-        let refused = crate::verify::verify_body(
-            self.defs,
-            function,
-            self.context,
-            self.facts,
-            self.aggregates,
-            self.variants,
-            self.resources,
-        );
+        let refused = self.checks.refusals(function);
         if !refused.is_empty() {
             return Some(
                 refused
@@ -193,8 +149,12 @@ impl Pass<'_> {
                     .collect(),
             );
         }
-        let still =
-            crate::optimize::dead_local_reads(self.defs, function, self.aggregates, self.facts);
+        let still = crate::optimize::dead_local_reads(
+            self.checks.defs,
+            function,
+            self.checks.aggregates,
+            self.checks.facts,
+        );
         let mut lost = Conflicts::new();
         for block in &function.blocks {
             for op in block.operations() {
@@ -223,7 +183,7 @@ impl Pass<'_> {
             locals: proposal.locals.clone(),
             covered: proposal.blocks.keys().copied().collect(),
         };
-        proposal.apply(function, self.facts);
+        proposal.apply(function, self.checks.facts);
         Some(loan)
     }
 
@@ -249,9 +209,10 @@ impl Pass<'_> {
         }
         // A recursive type is silent when everything else it reaches is.
         self.silent.insert(ty.clone(), true);
-        let silent = !self.clone_impls.contains_key(ty)
+        let silent = !self.checks.clone_impls.contains_key(ty)
             && !crate::is_actor_reference(ty)
             && self
+                .checks
                 .facts
                 .get(&TypeInstanceKey(ty.clone()))
                 .is_some_and(|row| {
@@ -260,8 +221,12 @@ impl Pass<'_> {
                         hew_types::ValueClass::BitCopy | hew_types::ValueClass::CowValue
                     )
                 })
-            && crate::derived_capability_components(ty, self.aggregates, self.variants)
-                .is_ok_and(|parts| parts.iter().all(|part| self.is_silent(part)));
+            && crate::derived_capability_components(
+                ty,
+                self.checks.aggregates,
+                self.checks.variants,
+            )
+            .is_ok_and(|parts| parts.iter().all(|part| self.is_silent(part)));
         if !silent {
             // Answers found while this one was assumed may rest on it.
             self.silent.retain(|_, answer| !*answer);
@@ -1045,7 +1010,7 @@ fn collection_owners(
 }
 
 /// The first value and operation identities the body does not use.
-fn next_identities(function: &SemFunction) -> (u32, u32) {
+pub(crate) fn next_identities(function: &SemFunction) -> (u32, u32) {
     let mut value = 0;
     let mut op = 0;
     for param in &function.params {

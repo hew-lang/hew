@@ -454,10 +454,13 @@ ifneq ($(strip $(NEXTEST_WORKSPACE_FILTER)),)
 # an absent expected test only when the unfiltered inventory still contains it
 # and the exact active filter excludes it; a selected test missing from JUnit
 # remains a hard error.
-NEXTEST_WORKSPACE_ARGS += --filterset '$(NEXTEST_WORKSPACE_FILTER)'
+# A shard's filterset is longer than the recipe text Windows can hand a shell,
+# so recipes read it from the environment.
+export NEXTEST_WORKSPACE_FILTER
+NEXTEST_WORKSPACE_ARGS += --filterset "$$NEXTEST_WORKSPACE_FILTER"
 NEXTEST_RATCHET_INVENTORY_ARGS = --full-inventory "$(NEXTEST_FULL_INVENTORY)" --selected-inventory "$(NEXTEST_SELECTED_INVENTORY)"
 NEXTEST_PREPARE_FULL_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --message-format json > "$(NEXTEST_FULL_INVENTORY)"
-NEXTEST_PREPARE_SELECTED_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset '$(NEXTEST_WORKSPACE_FILTER)' --message-format json > "$(NEXTEST_SELECTED_INVENTORY)"
+NEXTEST_PREPARE_SELECTED_INVENTORY = $(TEST_RUN_ENV) cargo nextest list $(NEXTEST_WORKSPACE_SELECTION_ARGS) --filterset "$$NEXTEST_WORKSPACE_FILTER" --message-format json > "$(NEXTEST_SELECTED_INVENTORY)"
 endif
 # nextest keeps its store under the workspace's `target/nextest`, not under
 # `CARGO_TARGET_DIR`, so an out-of-tree build still reports here.

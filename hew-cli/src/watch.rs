@@ -7,7 +7,7 @@ use std::process::Child;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
-use notify::{RecursiveMode, Watcher};
+use notify::{RecursiveMode, Watcher, WatcherKind};
 
 use crate::diagnostic;
 
@@ -158,19 +158,29 @@ fn differences(before: &Sources, after: &Sources) -> Vec<PathBuf> {
     saved.chain(gone).map(|(path, _)| path.clone()).collect()
 }
 
+/// Whether notify's backend here is `kqueue`. Given a directory to watch, it
+/// also watches what appears in it, `target` and everything below included, so
+/// it is given only sources and the directories are looked at instead.
+fn uses_kqueue() -> bool {
+    notify::RecommendedWatcher::kind() == WatcherKind::Kqueue
+}
+
 /// Watches the Hew sources below some directories.
 ///
 /// A file event only says to look again: what changed is read from the files.
 /// Backends differ in what they report, and `kqueue` watches the file it
 /// opened rather than the name, so a save that renames a new file over a source
-/// leaves the new one unwatched. Every directory and source is therefore
-/// watched by itself, and watched afresh after each change.
+/// leaves the new one unwatched. Each source and directory is therefore
+/// watched by itself, never a whole tree, and watched afresh after a change.
 struct SourceWatcher {
     events: mpsc::Sender<()>,
     received: mpsc::Receiver<()>,
     watcher: Option<notify::RecommendedWatcher>,
     roots: Vec<(PathBuf, bool)>,
     sources: Sources,
+    /// The times of the directories in `sources` at the last scan, which only
+    /// `kqueue` needs.
+    directory_times: Vec<Option<SystemTime>>,
     include_markdown: bool,
     /// The files may differ from `sources`.
     stale: bool,
@@ -185,6 +195,7 @@ impl SourceWatcher {
             watcher: None,
             roots: Vec::new(),
             sources: Sources::new(),
+            directory_times: Vec::new(),
             include_markdown,
             stale: false,
         }
@@ -239,7 +250,10 @@ impl SourceWatcher {
                 );
             });
         let mut paths = watcher.paths_mut();
-        for path in self.sources.keys() {
+        for (path, stamp) in &self.sources {
+            if stamp.is_none() && uses_kqueue() {
+                continue;
+            }
             if let Err(error) = paths.add(path, RecursiveMode::NonRecursive) {
                 // One that has gone since the scan shows in the next.
                 if path.exists() {
@@ -255,6 +269,25 @@ impl SourceWatcher {
         self.stale = true;
     }
 
+    fn times_of_directories(&self) -> Vec<Option<SystemTime>> {
+        self.sources
+            .iter()
+            .filter(|(_, stamp)| stamp.is_none())
+            .map(|(path, _)| path.metadata().and_then(|found| found.modified()).ok())
+            .collect()
+    }
+
+    /// Whether a file may have come or gone in a directory since the last scan.
+    /// A time less than a second old may not tell two changes apart.
+    fn directories_moved(&self) -> bool {
+        let times = self.times_of_directories();
+        times != self.directory_times
+            || times
+                .iter()
+                .flatten()
+                .any(|time| time.elapsed().is_ok_and(|age| age < Duration::from_secs(1)))
+    }
+
     /// Wait up to `SETTLE` for a file event. Once a burst of them is over,
     /// return the sources that changed, as canonical paths.
     fn changes(&mut self) -> Vec<PathBuf> {
@@ -264,7 +297,13 @@ impl SourceWatcher {
             return Vec::new();
         }
         if !std::mem::take(&mut self.stale) {
+            // Left to settle until the next call, as an event is.
+            self.stale = uses_kqueue() && self.directories_moved();
             return Vec::new();
+        }
+        if uses_kqueue() {
+            // Read before the scan, so a later change still shows.
+            self.directory_times = self.times_of_directories();
         }
         let mut sources = Sources::new();
         for (root, recursive) in &self.roots {

@@ -269,7 +269,7 @@ impl Checker {
             }
             arguments.push(actual);
         }
-        self.prepared_inputs.truncate(prepared_depth);
+        self.settle_prepared_inputs(prepared_depth);
         let choices: Vec<_> = signatures
             .iter()
             .map(|(rx, sig)| (rx.clone(), self.project_assoc_types(&sig.return_type)))

@@ -28,6 +28,9 @@
 - `http.Server.incoming()` yields requests as a stream that ends on a shutdown
   request, so `for req in server.incoming()` serves until Ctrl-C or SIGTERM.
 - `io.lines()` yields the lines of standard input as a stream.
+- A call takes the values it consumes after its other arguments are evaluated,
+  so they can read the same value, as in `req.respond_text(200, req.path())`.
+  This used to be a use after move.
 - `hew fmt` without a path formats the package around the current directory.
 - `hew check` and the language server give `foo_test.hew` the `pub` items of
   `foo.hew` beside it, as `hew test` does. A test file may also import the
@@ -152,6 +155,9 @@ schema` also says what each command writes, contacts and runs.
 - A call that takes a collection together with an element borrowed from it, as
   in `both(first, items)`, is refused with an error that names the element
   instead of an internal compiler error.
+- Passing a borrowed element of a collection to a call that takes the
+  collection, as in `f(bag.items[0], bag)`, is refused with an explanation. It
+  used to end in an internal compiler error.
 - A generator can yield an `#[opaque]` resource, such as an HTTP request. It
   stopped the compiler with an internal error.
 - A failed `hew test` shows each failure once. It used to print the message

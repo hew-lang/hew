@@ -430,6 +430,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   different sources for one name were refused before.
 - `hew test` leaves out the tests of a package nested in the one it tests,
   unless their workspace lists it. Run `hew test DIR` for those.
+- `hew pkg install` refuses a package that would be installed inside a path
+  dependency, such as `a.b` beside `a = { path = "../a" }`: `a.b` lives at
+  `.hew/packages/a/b`, which is the `b` directory of a's own source. The
+  install used to write a link or copy there, or delete that directory when
+  replacing it. Depend on one of the two by version, or rename one so that
+  neither name begins with the other's.
 - `hew test` fails when a test file's imports cannot be resolved. It printed a
   warning, left out that file's tests and could pass. Fix the import.
 - Diagnostics, in text and in `--format json`, name a file below the current

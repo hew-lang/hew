@@ -73,8 +73,8 @@ pub enum ResolveError {
     Manifest {
         /// The manifest that failed to load.
         path: PathBuf,
-        /// The underlying parse/read failure.
-        source: ManifestError,
+        /// The underlying parse/read failure, boxed to keep the result small.
+        source: Box<ManifestError>,
     },
     /// The manifest resolved, but its entry-point source file is missing.
     MissingEntry {
@@ -274,7 +274,7 @@ pub fn resolve_package(start: &Path) -> Result<ResolvedPackage, ResolveError> {
     let manifest =
         manifest::parse_manifest(&manifest_path).map_err(|source| ResolveError::Manifest {
             path: manifest_path.clone(),
-            source,
+            source: Box::new(source),
         })?;
     let resolved = ResolvedPackage {
         root,

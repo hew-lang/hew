@@ -53,6 +53,24 @@ pub fn min<T: Num>(a: T, b: T) -> T {}
 #[intrinsic("math.max")]
 pub fn max<T: Num>(a: T, b: T) -> T {}
 
+/// Whether `candidate` replaces `best` as a running minimum, given
+/// `less`, the caller's `candidate < best`.
+///
+/// A float answers by IEEE 754-2019 `minimumNumber`: a NaN `best` is replaced
+/// by any candidate, a NaN candidate never replaces a number, and `-0.0`
+/// replaces `+0.0`. Every other ordered type answers `less`.
+#[intrinsic("math.replaces_min")]
+pub fn replaces_min<T: PartialOrd>(candidate: T, best: T, less: bool) -> bool {}
+
+/// Whether `candidate` replaces `best` as a running maximum, given
+/// `greater`, the caller's `candidate > best`.
+///
+/// A float answers by IEEE 754-2019 `maximumNumber`: a NaN `best` is replaced
+/// by any candidate, a NaN candidate never replaces a number, and `+0.0`
+/// replaces `-0.0`. Every other ordered type answers `greater`.
+#[intrinsic("math.replaces_max")]
+pub fn replaces_max<T: PartialOrd>(candidate: T, best: T, greater: bool) -> bool {}
+
 // ── Integer operations ────────────────────────────────────────────────
 /// An invalid mathematical input range.
 #[open]

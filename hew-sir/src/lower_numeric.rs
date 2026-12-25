@@ -296,6 +296,9 @@ impl Builder<'_, '_> {
         op: MathGenericOp,
         (args, evaluation_order): (&[HirExpr], &[usize]),
     ) -> Result<ValueId, SirLoweringError> {
+        if matches!(op, MathGenericOp::ReplacesMin | MathGenericOp::ReplacesMax) {
+            return self.lower_replaces_extreme(op, (args, evaluation_order));
+        }
         let ty = self.ty(&expr.ty);
         let arity = if op == MathGenericOp::Abs { 1 } else { 2 };
         if args.len() != arity {
@@ -345,7 +348,7 @@ impl Builder<'_, '_> {
                 (*right, *left),
                 self.numeric_compare(BinaryOp::Greater, *right, *left)?,
             ),
-            _ => unreachable!("operand count was checked above"),
+            _ => unreachable!("operand count and operation were checked above"),
         };
         let otherwise = self.branch_candidate_test(condition)?;
         let exits = vec![self.numeric_exit(candidate.0), {
@@ -354,6 +357,88 @@ impl Builder<'_, '_> {
         }];
         self.merge_match_exits(exits, &ty)?
             .ok_or_else(|| SirLoweringError::from("math min or max has no result"))
+    }
+
+    /// `math.replaces_min(candidate, best, ordered)`: whether a running
+    /// minimum (or maximum) takes `candidate`. A float instance answers with
+    /// `minimumNumber`/`maximumNumber`: the candidate replaces `best` when the
+    /// operation's result differs from `best` bit for bit, so a NaN `best`
+    /// loses, a NaN candidate never wins and `-0.0` replaces `+0.0`. Any other
+    /// `PartialOrd` instance answers with `ordered`, the caller's own `<` or
+    /// `>`, and leaves the operands untouched, so owned elements are never
+    /// read here.
+    fn lower_replaces_extreme(
+        &mut self,
+        op: MathGenericOp,
+        (args, evaluation_order): (&[HirExpr], &[usize]),
+    ) -> Result<ValueId, SirLoweringError> {
+        let [candidate, best, ordered] = args else {
+            return Err(format!("math {op:?} takes a candidate, a best and an order").into());
+        };
+        let ty = self.ty(&candidate.ty);
+        if self.ty(&best.ty) != ty || self.ty(&ordered.ty) != ResolvedTy::Bool {
+            return Err(format!("math {op:?} operands have mismatched types").into());
+        }
+        if !ty.is_float() {
+            if ![candidate, best]
+                .iter()
+                .all(|operand| matches!(operand.kind, HirExprKind::BindingRef { .. }))
+            {
+                return Err(format!("math {op:?} compares named bindings only").into());
+            }
+            return Ok(self.lower_read_operand(ordered, "math order")?.value);
+        }
+        let mut operands = [None, None];
+        for index in crate::lower::evaluation_sequence(evaluation_order, args.len()) {
+            // The caller's order is evaluated for its effects; the float
+            // answer does not use it.
+            let value = self.lower_read_operand(&args[index], "math operand")?.value;
+            if index < 2 {
+                operands[index] = Some(if ty == ResolvedTy::F64 {
+                    value
+                } else {
+                    self.numeric_cast(value, &ResolvedTy::F64)?
+                });
+            }
+        }
+        let [Some(candidate_value), Some(best_value)] = operands else {
+            return Err(format!("math {op:?} evaluated no operands").into());
+        };
+        let extreme = if op == MathGenericOp::ReplacesMin {
+            MathGenericOp::Min
+        } else {
+            MathGenericOp::Max
+        };
+        let chosen = self.float_math(
+            best,
+            extreme,
+            &ResolvedTy::F64,
+            &[best_value, candidate_value],
+        )?;
+        let chosen_bits = self.float_bits(best, chosen)?;
+        let best_bits = self.float_bits(best, best_value)?;
+        self.numeric_compare(BinaryOp::NotEqual, chosen_bits, best_bits)
+    }
+
+    fn float_bits(&mut self, at: &HirExpr, value: ValueId) -> Result<ValueId, SirLoweringError> {
+        let call = HirExpr {
+            node: at.node,
+            site: at.site,
+            ty: ResolvedTy::U64,
+            intent: at.intent,
+            kind: HirExprKind::Literal(hew_hir::HirLiteral::Unit),
+            span: at.span.clone(),
+        };
+        self.lower_runtime_operation_with(
+            &call,
+            hew_types::RuntimeCallFamily::FloatMethod(
+                hew_types::runtime_call::FloatMethodOp::ToBits,
+            ),
+            (&[], &[]),
+            true,
+            &[(0, value)],
+        )?
+        .ok_or_else(|| SirLoweringError::from("float bits have no result"))
     }
 
     fn float_math(
@@ -379,6 +464,9 @@ impl Builder<'_, '_> {
             MathGenericOp::Abs => MathIntrinsic::AbsF64,
             MathGenericOp::Min => MathIntrinsic::MinF64,
             MathGenericOp::Max => MathIntrinsic::MaxF64,
+            MathGenericOp::ReplacesMin | MathGenericOp::ReplacesMax => {
+                return Err("a replacement test is not a float operation".into())
+            }
         });
         // The runtime row is typed `f64`; its call takes the widened operands
         // and returns `f64` whatever the source operand type.

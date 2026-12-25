@@ -1271,6 +1271,24 @@ const HANDWRITTEN_CATALOG: &[BuiltinEntry] = &[
         },
     ),
     direct(
+        "math.replaces_min",
+        BuiltinClass::ClassB,
+        F64_F64,
+        BuiltinTy::Bool,
+        BuiltinLinkage::CompilerIntrinsic {
+            intrinsic: "math.replaces_min",
+        },
+    ),
+    direct(
+        "math.replaces_max",
+        BuiltinClass::ClassB,
+        F64_F64,
+        BuiltinTy::Bool,
+        BuiltinLinkage::CompilerIntrinsic {
+            intrinsic: "math.replaces_max",
+        },
+    ),
+    direct(
         "math.round",
         BuiltinClass::ClassB,
         F64,

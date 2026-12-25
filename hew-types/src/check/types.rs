@@ -2458,6 +2458,11 @@ pub enum MathGenericOp {
     Abs,
     Min,
     Max,
+    /// Whether a candidate replaces a running minimum: IEEE 754-2019
+    /// `minimumNumber` for floats, the caller's `<` answer otherwise.
+    ReplacesMin,
+    /// As `ReplacesMin`, for a running maximum and `maximumNumber`.
+    ReplacesMax,
 }
 
 /// A codec format: the `hew_codec::Format` the runtime's `hew_ser_new` and

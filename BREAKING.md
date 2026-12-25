@@ -462,6 +462,10 @@ Old spellings and layouts quoted below are history, not current guidance.
   from either `max`, and the sandbox VM gave the first operand of both. NaN
   results are unchanged. Code that relied on the sign of a zero result gets
   the IEEE 754-2019 `minimumNumber`/`maximumNumber` answer everywhere.
+- `vec.min` and `vec.max` over floats skip NaN elements unless every element
+  is NaN, where a leading NaN used to win. Of the two zeros, `vec.min` returns
+  `-0.0` and `vec.max` returns `+0.0`, where they returned whichever came
+  first.
 - A borrowed parameter whose type has an authored `Clone`, directly or through
   a field, variant, tuple or array element or closure capture, runs that
   `Clone` wherever the body copies it, as in `var rest = t`. The compiler used
@@ -733,7 +737,8 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 - **Rust tools matching `hew_types::CallTarget`** handle the new
   `NumericMath` variant, which carries a `math.abs`, `math.min` or `math.max`
-  call until SIR selects its operation. `hew_types::runtime_call::MathIntrinsic`
+  call until SIR selects its operation, and `hew_types::MathGenericOp` has
+  `ReplacesMin` and `ReplacesMax`. `hew_types::runtime_call::MathIntrinsic`
   has no `AbsI64`, `MinI64` or `MaxI64`, and sandbox bytecode has no such math
   shim: integer `abs`, `min` and `max` compile to comparisons.
 - `hew_compile::FrontendOptions` has no `companion` field, and

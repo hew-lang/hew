@@ -145,6 +145,12 @@
   `maximumNumber` on every engine and at every optimisation level: a NaN loses
   to the other operand, two NaNs give NaN, `min` of the two zeros is `-0.0`
   and `max` is `+0.0`, whichever order they come in.
+- `vec.min` and `vec.max` over `f64` or `f32` follow the same rule whatever
+  the element order: a NaN element loses to numbers, so `[NaN, 1.0]` and
+  `[1.0, NaN]` both give `1.0`, and all-NaN gives NaN. Other ordered types
+  keep their order and the first of equal elements. `math.replaces_min` and
+  `math.replaces_max` give the same answer for a running minimum or maximum
+  in a generic fold.
 - `"-0.0".to_float()` returns `-0.0`. It returned `+0.0`.
 - A parameter or receiver whose type has its own `Clone` is copied where the
   body copies it, and only then. Through `dyn`, a direct call or a generic

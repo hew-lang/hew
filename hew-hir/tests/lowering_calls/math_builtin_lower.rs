@@ -165,7 +165,7 @@ fn math_intrinsic_source_catalog_and_runtime_inventory_are_total() {
     for key in source_keys {
         match key.as_str() {
             // SIR selects these per instance from the operand type.
-            "math.abs" | "math.min" | "math.max" => {}
+            "math.abs" | "math.min" | "math.max" | "math.replaces_min" | "math.replaces_max" => {}
             _ => {
                 let symbol = key.strip_prefix("math.").expect("math key");
                 assert!(

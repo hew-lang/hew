@@ -377,6 +377,9 @@ schema` also says what each command writes, contacts and runs.
 
 ### Changed (breaking)
 
+- A borrowed parameter whose type has an authored `Clone` runs it where the
+  body copies the parameter, even when the caller does not use the argument
+  again. Declare the parameter `consume` to take the caller's value instead.
 - A generic type written as an annotation needs its type arguments, and a
   selective import of a private name is refused.
 - A `Result` that ends a loop body or a branch of an `if` or `match` statement,

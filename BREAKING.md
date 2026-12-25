@@ -389,6 +389,15 @@ Old spellings and layouts quoted below are history, not current guidance.
 
 ### Behaviour changes
 
+- A borrowed parameter whose type has an authored `Clone`, directly or through
+  a field, variant, tuple or array element or closure capture, runs that
+  `Clone` wherever the body copies it, as in `var rest = t`. The compiler used
+  to take the caller's value instead when the caller did not use it again, and
+  skip the copy; it could also run the `Clone` in the caller, before the body,
+  when the caller kept the value. A program whose `Clone` prints or counts now
+  sees the copy at the place it is written. To take the caller's value
+  without a copy, declare the parameter `consume`, as in
+  `fn weigh(consume t: Tree)`.
 - `encode` in `std.encoding.json`, `yaml`, `toml`, `cbor` and `msgpack` faults
   for a value nested more than 127 levels deep, the limit that `decode` already
   had. In TOML, tables and the arrays of one value are also limited to 80 levels

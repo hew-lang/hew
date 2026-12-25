@@ -229,6 +229,9 @@ schema` also says what each command writes, contacts and runs.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
+- Reading `rows[i]`, or looping over a vector that something else keeps, no
+  longer copies an element that the body only looks at. An HTTP route makes
+  about a tenth of the collection copies it did.
 - A `Clone` that panics while a record, enum, closure, array, vector, map or
   set is being copied runs the `defer`s and closes of the code that asked for
   the copy. They were skipped, and an actor whose handler failed this way

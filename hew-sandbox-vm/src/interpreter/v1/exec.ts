@@ -207,6 +207,12 @@ const CANCELLED_MAIN: Fault = {
 /// unbounded recursion failing well inside the default step budget.
 const MAX_FRAME_DEPTH = 20_000;
 
+/// Deepest the VM runs Hew code nested inside one of its own operations, as
+/// when a copy runs a Clone body that copies again. Each nesting holds host
+/// stack, so past this a call fails with `StackOverflow` rather than
+/// exhausting the host's stack.
+const MAX_NESTED_RUNS = 200;
+
 /** Main and each of its forked tasks can progress independently. They
  * have distinct wait nodes but share the root identity in diagnostics. */
 type WaitOwner = ActorInstance | { readonly identity: 0n };
@@ -927,6 +933,8 @@ class ExecutorV1 {
   private nextFaultDebt = 0;
   private readonly consumedResources = new WeakSet<object>();
   private running = false;
+  /// How many `runFrame` calls are on the host stack.
+  private nestedRuns = 0;
   /// What the current operation's copy has built so far, which counts against
   /// the heap while later authored clones run. The next operation lets it go.
   private building: ManagedLease[] = [];
@@ -1251,6 +1259,15 @@ class ExecutorV1 {
   }
 
   private runFrame(frame: Activation): void {
+    this.nestedRuns++;
+    try {
+      this.runFrameBody(frame);
+    } finally {
+      this.nestedRuns--;
+    }
+  }
+
+  private runFrameBody(frame: Activation): void {
     this.current = frame;
     this.running = true;
     frame.context.turn!.state = "running";
@@ -5435,11 +5452,12 @@ class ExecutorV1 {
       }
       case "Safepoint": {
         // A function's entry safepoint is its stack check (HEW-SPEC-2026
-        // §2.2): past the frame limit the call fails with `StackOverflow`
+        // §2.2): past the frame or nesting limit the call fails with
+        // `StackOverflow`
         // and its parameters follow the cancellation cleanup.
         if (
           term.cancel &&
-          act.depth > MAX_FRAME_DEPTH &&
+          (act.depth > MAX_FRAME_DEPTH || this.nestedRuns > MAX_NESTED_RUNS) &&
           act.block.id === act.fn.entry
         ) {
           act.fault = { kind: "trap", trap: "stack_overflow" };

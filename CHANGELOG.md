@@ -357,6 +357,8 @@ schema` also says what each command writes, contacts and runs.
 
 - A generic type written as an annotation needs its type arguments, and a
   selective import of a private name is refused.
+- A `Result` that ends a loop body or a branch of an `if` or `match` statement,
+  as in `if ready { save() }`, is `E_RESULT_DROPPED`, as `save();` already was.
 - `HashSet.clone()` on a type parameter needs a `Clone` bound
   (`E_ELEMENT_NO_COPY`).
 - `hew test` fails when a test file's imports cannot be resolved, instead of

@@ -21,37 +21,6 @@ pub fn hew_home() -> PathBuf {
     std::env::var("HEW_HOME").map_or_else(|_| home_dir().join(".hew"), PathBuf::from)
 }
 
-/// `path` as Hew shows it to people and writes it to `hew.toml` and
-/// `hew.lock`: components joined by `/`, which every platform reads, so a
-/// suggestion can be pasted and a manifest moves between hosts. A verbatim
-/// Windows path (`\\?\...`) only works with `\`, and is kept as it is.
-#[must_use]
-pub fn portable(path: &Path) -> String {
-    use std::path::Component;
-    let mut text = String::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) if prefix.kind().is_verbatim() => {
-                return path.to_string_lossy().into_owned();
-            }
-            Component::Prefix(prefix) => {
-                text.push_str(&prefix.as_os_str().to_string_lossy().replace('\\', "/"));
-            }
-            Component::RootDir => text.push('/'),
-            other => {
-                if !text.is_empty() && !text.ends_with('/') {
-                    text.push('/');
-                }
-                text.push_str(&other.as_os_str().to_string_lossy());
-            }
-        }
-    }
-    if text.is_empty() {
-        text.push('.');
-    }
-    text
-}
-
 pub(crate) fn package_link(base: &Path, package_name: &str) -> Result<PathBuf, String> {
     if !crate::package_name::is_valid(package_name) {
         return Err(crate::package_name::invalid_message(package_name));
@@ -87,25 +56,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    use super::{hew_home, portable};
-
-    #[test]
-    fn portable_paths_join_with_forward_slashes() {
-        let joined = std::path::Path::new("..").join("ws").join("util");
-        assert_eq!(portable(&joined), "../ws/util");
-        assert_eq!(portable(std::path::Path::new("./util")), "./util");
-        assert_eq!(portable(std::path::Path::new("")), ".");
-        assert_eq!(portable(std::path::Path::new("/srv/pkg")), "/srv/pkg");
-        #[cfg(windows)]
-        {
-            assert_eq!(portable(std::path::Path::new(r"C:\src\pkg")), "C:/src/pkg");
-            assert_eq!(
-                portable(std::path::Path::new(r"\\host\share\pkg")),
-                "//host/share/pkg"
-            );
-            assert_eq!(portable(std::path::Path::new(r"\\?\C:\src")), r"\\?\C:\src");
-        }
-    }
+    use super::hew_home;
 
     // Serialize env-var–mutating tests: `std::env::set_var` / `remove_var`
     // are not thread-safe when multiple tests share the same process.

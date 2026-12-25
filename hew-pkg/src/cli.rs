@@ -16,8 +16,8 @@ use crate::package_name::{
     invalid_message as invalid_package_name_message, is_valid as is_valid_package_name,
 };
 use crate::{
-    checksum, client, config, credentials, failure, index, lockfile, manifest, package_fs, paths,
-    publish, registry, resolver, signing, tarball,
+    checksum, client, config, credentials, failure, index, lockfile, manifest, package_fs, publish,
+    registry, resolver, signing, tarball,
 };
 
 /// The everyday dependency commands, flattened into the `hew` CLI's top
@@ -934,13 +934,16 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
                 .members;
             let failure = Failure::new(
                 Kind::Usage,
-                format!("`{}` is a workspace, not a package", paths::portable(&path)),
+                format!(
+                    "`{}` is a workspace, not a package",
+                    hew_compile::portable_path(&path)
+                ),
             );
             return Err(members.iter().fold(failure, |failure, member| {
                 let member_path = resolver::workspace_lock_path(&directory, &member.dir);
                 failure.help(format!(
                     "`hew add --path {}` adds {}",
-                    paths::portable(&path.join(member_path)),
+                    hew_compile::portable_path(&path.join(member_path)),
                     member.name()
                 ))
             }));
@@ -950,7 +953,7 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
                 Kind::Manifest,
                 format!(
                     "cannot load the package at `{}`: {error}",
-                    paths::portable(&path)
+                    hew_compile::portable_path(&path)
                 ),
             ))
         }
@@ -964,7 +967,7 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
             Kind::Manifest,
             format!(
                 "the package at `{}` is called `{}`, not `{name}`",
-                paths::portable(&path),
+                hew_compile::portable_path(&path),
                 package.name
             ),
         ));
@@ -975,7 +978,7 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
                 Kind::Manifest,
                 format!(
                     "the package at `{}` is version {}, which `{requirement}` does not admit",
-                    paths::portable(&path),
+                    hew_compile::portable_path(&path),
                     package.version
                 ),
             ));
@@ -989,7 +992,7 @@ fn local_addition(command: &AddCommand, root: &Path, path: &Path) -> Result<Addi
             features: None,
             default_features: None,
             registry: None,
-            path: Some(paths::portable(&path)),
+            path: Some(hew_compile::portable_path(&path)),
         }),
         member: None,
     })
@@ -2829,7 +2832,7 @@ fn pack_publish_members(
                 if !archive.files.iter().any(|file| file == relative) {
                     return Err(format!(
                         "E_PUBLISH_MISSING_INPUT: compilation input `{}` is excluded from workspace dependency `{}`",
-                        paths::portable(relative), sibling.name()
+                        hew_compile::portable_path(relative), sibling.name()
                     ));
                 }
                 Ok(())

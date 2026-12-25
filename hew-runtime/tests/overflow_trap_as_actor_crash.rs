@@ -35,11 +35,10 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use hew_runtime::actor::hew_actor_send;
-use hew_runtime::crash::{hew_crash_log_count, last_crash};
 use hew_runtime::deterministic::hew_deterministic_reset;
 use hew_runtime::supervisor::{
     hew_supervisor_add_child_spec, hew_supervisor_get_child_wait, test_wait_for_restart,
-    ExitReason, HewChildSpec,
+    HewChildSpec,
 };
 use testkit::ensure_scheduler;
 
@@ -93,35 +92,6 @@ impl DispatchSignal {
 static DISPATCH_COUNT: AtomicI32 = AtomicI32::new(0);
 static DISPATCH_SIGNAL: DispatchSignal = DispatchSignal::new();
 
-/// Wait for the crash log to grow past `log_before`, then return the signal
-/// number recorded in the newest crash report.
-///
-/// The crash log is populated in `signal.rs::handle_crash_recovery_impl` before
-/// the supervisor is notified, so the report is always available before any
-/// restart cycle completes. There is no race between "report written" and
-/// "actor freed."
-///
-/// # Safety
-///
-/// `hew_crash_log_count` and `last_crash` are lock-free reads from
-/// a global ring buffer. Safe to call from any thread.
-unsafe fn wait_for_crash_report_signal(log_before: i32, timeout: Duration) -> Option<i32> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        // SAFETY: hew_crash_log_count is a lock-free read of the global crash
-        // ring buffer counter; safe from any thread.
-        let count = unsafe { hew_crash_log_count() };
-        if count > log_before {
-            let report = last_crash().expect("the ring holds the new crash");
-            return Some(report.code);
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
 /// Normal dispatch: counts and signals.
 unsafe extern "C-unwind" fn counting_dispatch(
     _ctx: *mut hew_runtime::execution_context::HewExecutionContext,
@@ -147,13 +117,13 @@ unsafe extern "C-unwind" fn counting_dispatch(
 /// 3. A trap message triggers `trapping_dispatch` — the actor executes a
 ///    real hardware trap; the handler reports it and re-raises the signal.
 ///
-/// The child continues through the historical restart assertions only if the
-/// process-fatal handler fails to terminate it; that counterfactual exits zero,
-/// which the parent rejects just as strongly as an unexpected signal/status.
+/// The child then waits for its own death. A child that survives the trap
+/// exits zero once the wait ends, which the parent rejects as it would any
+/// status other than the trap's.
 #[test]
 #[allow(
     clippy::too_many_lines,
-    reason = "the death test retains the old recovery path as counterfactual teeth"
+    reason = "the death test defines its dispatch and both process roles inline"
 )]
 fn overflow_hardware_trap_is_process_fatal_under_unwind_safe_raii() {
     const CHILD_MARKER: &str = "HEW_OVERFLOW_HARDWARE_TRAP_CHILD";
@@ -284,10 +254,9 @@ fn overflow_hardware_trap_is_process_fatal_under_unwind_safe_raii() {
         );
         assert_eq!(sup.start(), 0, "supervisor must start");
 
-        // Step 1: wait for the child to be spawned and record its identity.
+        // Step 1: wait for the child to be spawned.
         let child = hew_supervisor_get_child_wait(sup.as_ptr(), 0, 5_000);
         assert!(!child.is_null(), "child actor must be spawned within 5s");
-        let original_id = (*child).id;
 
         // Step 2: send a normal message — confirms the actor is live and
         // dispatch is wired before we exercise the trap path.
@@ -298,87 +267,12 @@ fn overflow_hardware_trap_is_process_fatal_under_unwind_safe_raii() {
             DISPATCH_COUNT.load(Ordering::SeqCst)
         );
 
-        // Record crash log position before triggering the trap.
-        // SAFETY: hew_crash_log_count is a lock-free global read.
-        #[allow(
-            clippy::cast_sign_loss,
-            reason = "hew_crash_log_count returns i32; we store it as i32 for comparison"
-        )]
-        let log_before: i32 = hew_crash_log_count();
-
-        // Step 3: send a message that triggers the real hardware trap.
+        // Step 3: send a message that triggers the real hardware trap. The
+        // trap ends this process, but the host's fault reporting can keep it
+        // alive for seconds first (Windows Error Reporting does), so wait
+        // well past that rather than racing it.
         hew_actor_send(child, MSG_TRAP, std::ptr::null_mut(), 0);
-
-        // Step 6: wait for the crash report to appear in the global log.
-        //
-        // The crash log is populated in handle_crash_recovery_impl before the
-        // supervisor is notified, so the report is always available before the
-        // restart cycle begins. There is no race between "report written" and
-        // "actor freed."
-        //
-        // SAFETY: wait_for_crash_report_signal only reads global lock-free state.
-        let crash_signal = wait_for_crash_report_signal(log_before, Duration::from_secs(5))
-            .expect("crash report must appear in the global log within 5s after hardware trap");
-
-        // Step 4: wait for the supervisor to complete the restart cycle.
-        let restart_count = test_wait_for_restart(sup.as_ptr(), 1, 5_000);
-        assert!(
-            restart_count >= 1,
-            "supervisor must complete a restart cycle after the trap (got {restart_count})"
-        );
-
-        // Step 5: the restarted child has a new identity — the original actor
-        // was replaced, not recycled.
-        let restarted = hew_supervisor_get_child_wait(sup.as_ptr(), 0, 5_000);
-        assert!(
-            !restarted.is_null(),
-            "restarted child must be available within 5s"
-        );
-        assert_ne!(
-            (*restarted).id,
-            original_id,
-            "restarted actor must have a new identity (trap must not resurrect the crashed actor)"
-        );
-
-        // Step 5 continued: the restarted actor processes messages normally,
-        // proving the process is still alive and the supervisor is functional.
-        let pre = DISPATCH_COUNT.load(Ordering::SeqCst);
-        hew_actor_send(restarted, MSG_NORMAL, std::ptr::null_mut(), 0);
-        assert!(
-            DISPATCH_SIGNAL.wait_for(pre + 1, Duration::from_secs(5)),
-            "restarted actor must process messages normally (pre={pre}, post={})",
-            DISPATCH_COUNT.load(Ordering::SeqCst)
-        );
-
-        // Step 6 assertions: the crash signal must be SIGILL or SIGTRAP.
-        // The crash log stores the raw signal number (not mapped through
-        // ExitReason), so we compare directly.
-        //
-        //   - x86-64 (Linux + macOS): ud2       → SIGILL = 4
-        //   - aarch64 macOS:          brk #1    → SIGILL = 4
-        //   - aarch64 Linux:          brk #1    → SIGTRAP = 5
-        let sigill: i32 = libc::SIGILL;
-        // The MSVC CRT does not define SIGTRAP; the runtime uses the canonical
-        // POSIX number (5) as a raw signal id and Windows never delivers it for
-        // a trap (EXCEPTION_ILLEGAL_INSTRUCTION maps to SIGILL=4). Use the
-        // numeric value directly off-Unix so the assertion stays portable.
-        #[cfg(unix)]
-        let sigtrap: i32 = libc::SIGTRAP;
-        #[cfg(not(unix))]
-        let sigtrap: i32 = 5;
-        assert!(
-            crash_signal == sigill || crash_signal == sigtrap,
-            "overflow trap must deliver SIGILL ({sigill}) or SIGTRAP ({sigtrap}), \
-             got signal {crash_signal}"
-        );
-
-        // Confirm the crash was routed through ExitReason::Signal (not Normal
-        // or HeapExceeded) by mapping through the same path the supervisor uses.
-        let exit_reason = ExitReason::from_error_code(crash_signal);
-        assert!(
-            matches!(exit_reason, ExitReason::Signal(_)),
-            "crash signal {crash_signal} must map to ExitReason::Signal, got {exit_reason:?}"
-        );
+        std::thread::sleep(Duration::from_mins(1));
     }
 
     hew_deterministic_reset();

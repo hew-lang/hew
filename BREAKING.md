@@ -512,6 +512,12 @@ Old spellings and layouts quoted below are history, not current guidance.
   `hew build` used to need `--release` or `--opt-level 2` for that. Pass
   `-g` for a debugger, or `--opt-level 0` for the fastest compile. `[native]`
   C, C++ and assembly sources follow the same level.
+- On Windows, `process.start_with_options` and
+  `Command.output_with_options` return `ProcessError.NotFound` for a
+  working directory that does not exist, as Linux, macOS and FreeBSD do.
+  They returned `LaunchFailed`. A working directory that is a file still
+  returns `LaunchFailed`. Match `NotFound` where the missing directory was
+  handled as `LaunchFailed`.
 - The browser and mobile sandbox ends a run with `budget_exhausted` and
   `allocation budget exhausted` once the program has allocated 512 MiB for
   strings, collections and output. The count includes memory the program has

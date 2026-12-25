@@ -1078,7 +1078,7 @@ playground-check: playground-manifest-check sandbox-vm-deps $(if $(strip $(HEW_W
 # Run the curated examples through the actual WASI runner. Fail if the
 # selector ever stops matching the test that consumes the manifest.
 playground-wasi-check: wasm-runtime hew-native ## Test: curated playground manifest under the WASI runtime
-	$(TEST_RUN_ENV) cargo nextest run -p hew-cli --test wasi_run_e2e --no-tests fail -E 'test(=curated_playground_examples_run_under_wasi)'
+	$(TEST_RUN_ENV) cargo nextest run -p hew-cli --test wasi_run_e2e --no-tests fail -E 'test(/^curated_playground::/)'
 
 .PHONY: wasi-actor-drain-check wasi-actor-lifecycle-check
 # The raw actor-set ABI is not a Hew source declaration. Exercise it directly

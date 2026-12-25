@@ -1,0 +1,37 @@
+trait Named {
+    fn name(self) -> string;
+}
+
+trait Job: Named {
+    fn run(var self) -> i64;
+    fn finish(consume self) -> i64;
+    fn pause(self) -> i64;
+    fn stop(self) -> i64;
+    fn restart(self) -> i64 {
+        self.stop()
+    }
+}
+
+type Task {
+    steps: i64;
+}
+
+impl Task {
+    fn name(self) -> string {
+        "task"
+    }
+    fn run(self) -> i64 {
+        self.steps
+    }
+    fn finish(self) -> i64 {
+        self.steps
+    }
+}
+
+fn work<J: Job>(j: J) -> string {
+    j.name()
+}
+
+fn main() {
+    println(work(Task { steps: 1 }));
+}

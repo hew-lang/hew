@@ -876,6 +876,9 @@ fields and its body becomes one receive handler. Its handle supports
 `stop(handle)` and `stopped(handle)`. A handle can be stored in a record or
 collection and called through that place; it cannot be split into pipe
 halves. Copies retain the same actor identity rather than duplicating its state.
+The body reads a capture that has no copy, and the payload of a captured enum,
+where the state keeps it; taking either is rejected, as it is in a named actor
+that does not store a replacement.
 
 A lambda that names the binding holding its own handle is refused. Use a named
 actor for recursive protocols, keeping actor state separate from the handle
@@ -1168,8 +1171,11 @@ enter an interceptor.
 - A bare expression statement whose value is `Result<T, E>` is
   `E_RESULT_DROPPED`. Use `?`, `match` or `handle` to deal with the error, or
   `let _ = call();` to record a deliberate discard. This applies to every
-  Result, including actor delivery and standard-library calls. A Result used
-  as a block tail or passed to another expression is not discarded.
+  Result, including actor delivery and standard-library calls. A Result that
+  ends a block is the block's value. It is discarded when nothing uses that
+  value: at the end of a loop body, or of a branch of an `if` or `match`
+  statement, as in `if ready { save() }`, or as the action of a `defer`, as
+  in `defer save();`.
 - Unrecoverable failure is modelled as **trap** (panic). A trap:
   - terminates the current actor
   - is observed by its supervisor
@@ -2495,7 +2501,11 @@ fn main() {
 
 Captured types must satisfy the actor boundary's sendability rules. A borrowed
 view cannot outlive its owner by being captured. Writes to a capture make it a
-mutable state field of the actor alone (§2.1.3); the enclosing binding never changes. See §3.8.6 for
+mutable state field of the actor alone (§2.1.3); the enclosing binding never changes.
+The body may take a capture that has no copy, or the payload of a captured
+enum, only if it stores a replacement before every exit, as for a named actor's
+state field; otherwise it is `E_USE_AFTER_CONSUME` where the value is given
+away. See §3.8.6 for
 ordinary closure capabilities and private mutable captures.
 
 #### 3.4.6 What IS Allowed (Within an Actor)
@@ -2661,9 +2671,9 @@ This provides clean, namespaced access to stdlib functionality. The module name 
 
 | Module             | Example functions                                                                                                                                            |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `std.net.http.server` | `http.listen`, `http.listen_with`, listener `.accept()`/`.port()`, `.stop_accepting()`, `.cancel_connections()`, request accessors and consuming `.respond*()` methods |
+| `std.net.http.server` | `http.listen`, `http.listen_with`, server `.incoming()`/`.accept()`/`.port()`, `.stop_accepting()`, `.cancel_connections()`, request accessors and consuming `.respond*()` methods |
 | `std.fs`           | `fs.read`, `fs.write`, `fs.append`, `fs.exists`, `fs.delete`, `fs.size`                                                                                     |
-| `std.io`           | `io.read_line`, `io.write`, `io.write_err`, `io.read_all`                                                                                                   |
+| `std.io`           | `io.read_line`, `io.lines`, `io.write`, `io.write_err`, `io.read_all`                                                                                       |
 | `std.os`           | `os.args_count`, `os.args`, `os.env`, `os.set_env`, `os.has_env`, `os.cwd`, `os.home_dir`, `os.hostname`, `os.pid`                                          |
 | `std.net`          | `net.listen`, `net.connect`, `net.connect_timeout`, `net.parse_endpoint`; `Connection.recv/send/finish/split/close` (§6.4.7)                               |
 | `std.text.regex`   | `regex.new`, `regex.is_match`, `regex.find`, `regex.replace`                                                                                                |
@@ -3014,7 +3024,8 @@ by negating the reverse strict comparison.
   methods.
 - `Ord` and `PartialOrd` are derived lexicographically by field order when every
   field is itself ordered. Primitive numeric types (`i8`–`i64`, `u8`–`u64`,
-  `f32`, `f64`, `isize`, `usize`, `char`) are ordered.
+  `f32`, `f64`, `isize`, `usize`, `char`) are ordered. A recursive (indirect)
+  enum derives neither; an `impl` orders it, and every value that holds it.
 - Writing `impl Eq for T { … }` (likewise `Ord`, `PartialOrd`, `Hash`) is legal
   and **overrides** the derived implementation for `T`. A type with a real
   invariant — a case-insensitive key, a tolerance-based float comparison — states
@@ -4216,6 +4227,13 @@ order:
 3. a collection's elements in index order, then the collection's own storage;
 4. a record's or an enum payload's fields in reverse declaration order.
 
+The last strong owner of an `Rc` releases its payload in that owner's place in
+this order. Everything a `close` body drops is released before that body
+goes on. Because this order is observable, releasing values nested in one another
+may use stack for each level whose release runs a `close`. Vectors, maps, sets,
+`indirect enum` nodes, `Rc` payloads, `dyn` values and closures that run none
+may nest to any depth.
+
 A temporary that a statement creates without naming it, such as the value
 of `issue(1)` in `let n = issue(1).id;`, ends with that statement in every
 block and function body: it is released before the next statement runs. Only
@@ -4285,7 +4303,10 @@ fn main() {
 `for element in values` and `values[index]` borrow each element at every
 instantiation. The body cannot move such a loan out, mutate its owner while
 the loan is live, or assume an implicit clone merely because one particular
-instantiation is copyable.
+instantiation is copyable. An operation that copies the whole collection, such
+as `values.clone()`, `values.filter(...)` or `map.keys()`, needs an element copy
+at each instantiation; one whose element or key type has none is rejected at the
+call that supplies the type.
 
 Ownership is obtained through `into_iter()` or an explicit `clone` under
 `T: Clone`. `into_iter()` acquires an owned vector using ordinary value
@@ -4373,9 +4394,14 @@ fn render_all(shapes: Vec<dyn (Shape + Clone)>) {
 
 Trait satisfaction is structural, with one exception: the arithmetic traits
 (§3.6) are satisfied only by an explicit `impl`. Otherwise a type satisfies a
-trait when it declares every method the trait declares, with the trait's signature, whether those
+trait when it declares every method the trait declares, with the trait's
+signature and receiver (`self`, `var self` or `consume self`), whether those
 declarations come from an `impl Trait for T` block or from an inherent
-`impl T` block. A `dyn Trait` slot names the declaration that satisfies it,
+`impl T` block. A default is inherited only through `impl Trait for T`, so a
+type that declares only the required methods does not satisfy the trait. An
+actor's `receive fn` is a message handler, and the runtime supplies a built-in
+method such as `Vec.len`, so neither satisfies a trait method. A
+`dyn Trait` slot names the declaration that satisfies it,
 so an inherent method fills the slot exactly as an `impl Trait for T` method
 does. A trait with no required method of its own - a marker trait, or one
 whose methods all carry defaults - is not satisfied structurally and still
@@ -4653,7 +4679,31 @@ is rejected with a diagnostic that removes it.
 ownership. It does not itself require mutation or
 call-once invocation. A capture without an independent snapshot operation
 requires `move`. Consuming a captured owner during invocation, including
-returning it or transferring it into another value, requires call-once.
+returning it, transferring it into another value or binding it by name in a
+pattern, requires call-once. An enum lends its payload instead: a name an arm
+binds out of a captured enum reads the capture in place, and only an arm that
+transfers that name on some path takes the enum. The rest of the block after a
+`let ... else` is that pattern's arm, though it opens no block: its defers run
+with the enclosing block's, before any local of either is released. A pattern
+that binds only values with a snapshot operation leaves the capture whole, so
+the closure stays repeatable; `_` and a field `..` leaves out take nothing.
+
+`_` binds nothing, in a capture or any other place. `let _ = value`, a `_` arm
+and a `_` inside a pattern neither move nor copy the place they are given. Its
+owner keeps it: later code can use it, a `#[resource]` closes when that owner
+goes, and a `#[linear]` value must still be consumed. A temporary that `_`
+discards is cleaned up at the end of the statement, after the body that
+`match`, `if let` or `while let` chose; a linear temporary is rejected. A
+discarded task still joins at the end of its scope, like any other fork.
+
+A repeatable closure may take a captured value of a generic type, which leaves
+a copy behind for the next call. The enclosing body then requires a copy
+operation of that type at each instantiation, whether a call, a trait bound or
+a trait object supplies the type arguments. An instantiation whose type has
+none is rejected there. A closure whose type is `fn[once]`, by annotation, by
+its destination or because it also consumes an owner with no copy, moves the
+value out and has no such requirement. A generic body that is never
+instantiated has nothing to check.
 
 Callable parameters carry the same ownership contract as named function
 parameters. `fn(T) -> U` borrows its argument; `fn(consume T) -> U` receives an
@@ -6062,7 +6112,7 @@ Every acquisition and every operation that can fail reports it as a `Result`
 
 | Type             | Created by                                 | Methods                                                                                                                              |
 | ---------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `http.Server`    | `http.listen(addr)` or `http.listen_with(addr, limits)` → `Result<Server, NetError>` | `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
+| `http.Server`    | `http.listen(addr)` or `http.listen_with(addr, limits)` → `Result<Server, NetError>` | `.incoming()` → `Stream<http.Request>` (consumes the server; ends on a shutdown request), `.accept()` → `Result<http.Request, NetError>`, `.stop_accepting()`, `.cancel_connections()`, `.close()` |
 | `http.Request` | `server.accept()` | `.path()`/`.method()` → `string`, `.body(encoding)` → `Result<string, NetError>`, `.header(name)` → `Result<Option<string>, NetError>`, `.headers()` → `Result<Vec<(string, string)>, NetError>`; `.respond*()` consumes the request; `.close()` abandons it |
 | `client.Response` | `client.request/get/post` → `Result<Response, HttpError>` | `.status()`, `.body()` → `Result<string, HttpError>`, `.header(name)`/`.content_type()` → `Result<Option<string>, HttpError>`, `.headers()` → `Result<Vec<(string, string)>, HttpError>`, `.close()` |
 | `net.Listener`   | `net.listen(addr) -> Result<Listener, NetError>` | `.accept()` → `Result<net.Connection, NetError>`, `.close()` |
@@ -6280,6 +6330,7 @@ JSON includes declaration IDs, parent IDs and formatted source logic;
 `--machine` accepts a qualified imported name when simple names are ambiguous.
 
 ```
+hew machine diagram                                     # the enclosing package
 hew machine diagram traffic_light.hew                   # Mermaid (default)
 hew machine diagram traffic_light.hew --format dot      # Graphviz DOT
 hew machine diagram traffic_light.hew --format json     # JSON schema
@@ -6940,8 +6991,11 @@ is rejected (§3.7.8). Actor state is not shared mutable capture storage.
 
 An unbound `fork` gives up direct access to the result, but its parent still
 drains the child. It is not detached work, and discarding its handle does not
-suppress a structured fault. If the child returns an ordinary Result, inspect
-that value when the application needs its error.
+suppress a structured fault. When the child's result is a Result, a bare
+`fork` statement is `E_RESULT_DROPPED`: await the task, or write
+`let _ = fork call();` to record a deliberate discard. A forked actor call
+whose handler declares no failure is exempt, because the runtime reports an
+actor that crashes.
 
 ### 4.4 Awaiting Tasks
 
@@ -9143,6 +9197,7 @@ The other reports have these forms:
 ```text
 hew: stopping; finishing 2 actors (no deadline). Signal again to end now.
 hew: stopping; finishing 2 actors (within 25s). Signal again to end now.
+hew: stopping; finishing main (no deadline). Signal again to end now.
 hew: program cannot finish: 2 actors wait on work that cannot arrive
 hew: program cannot finish: 1 actor waits on work that cannot arrive
 hew: program cannot finish: main waits on work that cannot arrive
@@ -9157,7 +9212,7 @@ one in force, the operator's or the program's, whichever is earlier. The
 `stopping`, stall and cut headings are followed by the lines of what they
 count, in the form above. A `main` that has not returned is listed first, as
 `hew:   main: suspended` when it waits for something and `hew:   main: running`
-otherwise, and is not counted; a stall in which only `main` waits names it in
+otherwise, and is not counted; a stop or stall in which only `main` is left names it in
 its heading. The unresponsive line names the handler only
 when one was running.
 
@@ -12473,9 +12528,14 @@ fn main() {
 **Binding and evaluation (normative).** Each argument binds to the parameter
 it names; a positional argument binds to the parameter at its position. The
 arguments are evaluated left to right as written, after the receiver of a
-method call, and then passed in parameter order. An argument that reads a
-part of a value a later argument moves has read it before the move, so
-`keep(t.id, t)` is valid. When a later argument faults, the owners that earlier arguments produced are released. Every
+method call, and then passed in parameter order. A variable, or a field of
+one, that the call takes by `consume` moves after the other arguments are
+evaluated. They can read it wherever they stand, so `keep(t.id, t)`,
+`keep(t, t.id)` and `req.respond_text(200, req.path())` are valid. Another
+argument that changes or moves a value after reading it, or a closure that
+captures it, is refused (`E_OWN_USE_AFTER_MOVE`). The receiver of a
+`consume self` call through a `dyn` object moves first. When a later argument
+faults, the owners that earlier arguments produced are released. Every
 parameter without a default must be supplied exactly once. A parameter with
 `= expression` may be omitted; a name alone does not make it optional.
 
@@ -12705,7 +12765,7 @@ operands; it does not reorder them, so `a() + b() * c()` calls `a`, `b` and
 - `a ?? b` evaluates `b` only when `a` is `None`.
 - A call evaluates the callee, or the receiver of a method call, then the
   arguments left to right as written (§12.7): `pick()(note())` calls `pick`
-  before `note`.
+  before `note`. A variable that the call consumes moves last.
 - Tuple, array and `Vec` literal elements, record literal fields and the
   parts of an `f"..."` string are evaluated left to right as written, whatever
   order the record type declares its fields in.
@@ -12766,6 +12826,10 @@ arm. No later arm is tested once one is selected. Patterns may overlap; where
 a literal and a range, or two ranges, both match a value, the earlier arm
 takes it. An arm written after an unguarded wildcard or binding arm can never
 be selected, and the compiler warns that it is unreachable.
+
+**Discarded values (normative).** When every arm is `_`, a scrutinee that names
+a place stays with its owner. A value the match took, such as a temporary, that
+a selected `_` arm ignores is released whole, a resource through its `close`.
 
 ```hew
 fn note(value: i64) -> i64 {

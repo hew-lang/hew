@@ -28,6 +28,8 @@ use crate::target::TargetSpec;
 pub struct CompileOptions {
     /// Explicit source overlays consumed by the ordinary frontend resolver.
     pub documents: hew_compile::SourceSet,
+    /// Receive handlers whose position a running program already depends on.
+    pub handler_order: std::collections::BTreeMap<String, Vec<String>>,
     pub opt_level: Option<hew_codegen_rs::OptLevel>,
     /// Write the shared source coverage map and instrument block entries.
     pub coverage_map: Option<PathBuf>,
@@ -39,6 +41,8 @@ pub struct CompileOptions {
     /// Anchor an in-memory compile to a specific project directory so that
     /// manifest-aware import resolution matches `compile_file` behaviour.
     pub project_dir: Option<PathBuf>,
+    /// See [`FrontendOptions::import_dirs`].
+    pub import_dirs: Vec<PathBuf>,
     /// Exact standard-library and global-module roots for synthetic sources.
     pub module_search_paths: Option<Vec<PathBuf>>,
     /// Exact source occurrence selected as the process entry by `hew test`.
@@ -107,6 +111,7 @@ pub(crate) fn frontend_options(target: &TargetSpec, options: &CompileOptions) ->
         target: crate::session_target(target),
         pkg_path: options.pkg_path.clone(),
         project_dir: options.project_dir.clone(),
+        import_dirs: options.import_dirs.clone(),
         module_search_paths: options.module_search_paths.clone(),
         entry_selection: options.entry_selection,
         test_entry_selections: options.test_entry_selections.clone(),
@@ -116,6 +121,7 @@ pub(crate) fn frontend_options(target: &TargetSpec, options: &CompileOptions) ->
         ignore_lockfile: false,
         check_recovered_parse: false,
         documents: options.documents.clone(),
+        handler_order: options.handler_order.clone(),
     }
 }
 
@@ -133,6 +139,7 @@ pub(crate) fn frontend_options_for_check(options: &CompileOptions) -> FrontendOp
         target: hew_compile::SessionTarget::native(),
         pkg_path: options.pkg_path.clone(),
         project_dir: options.project_dir.clone(),
+        import_dirs: options.import_dirs.clone(),
         module_search_paths: options.module_search_paths.clone(),
         entry_selection: options.entry_selection,
         test_entry_selections: options.test_entry_selections.clone(),
@@ -142,6 +149,7 @@ pub(crate) fn frontend_options_for_check(options: &CompileOptions) -> FrontendOp
         ignore_lockfile: false,
         check_recovered_parse: false,
         documents: options.documents.clone(),
+        handler_order: options.handler_order.clone(),
     }
 }
 
@@ -229,16 +237,7 @@ pub(crate) fn render_frontend_diagnostics(
                                 message: &note.message,
                             })
                             .collect();
-                        if inner.code == "E_MESSAGE" {
-                            crate::diagnostic::render_diagnostic(
-                                source,
-                                filename,
-                                &clamped,
-                                &format!("{prefix}{}", inner.message),
-                                &notes,
-                                &help,
-                            );
-                        } else if (inner.stage == hew_compile::DiagnosticSource::Sir
+                        if (inner.stage == hew_compile::DiagnosticSource::Sir
                             || inner.channel != DiagChannel::User)
                             && !inner.code.starts_with("E_")
                         {
@@ -276,15 +275,8 @@ pub(crate) fn render_frontend_diagnostics(
                             );
                         }
                     }
-                    _ if inner.code == "E_MESSAGE" => {
-                        crate::diagnostic::emit_plain_diagnostic_line(&format!(
-                            "{prefix}{}",
-                            inner.message
-                        ));
-                    }
                     _ if inner.stage == hew_compile::DiagnosticSource::Sir
-                        || inner.channel != DiagChannel::User
-                        || inner.code == "E_SOURCE_SELECTION" =>
+                        || inner.channel != DiagChannel::User =>
                     {
                         crate::diagnostic::emit_plain_diagnostic_line(&format!(
                             "{prefix}{}: {}",
@@ -296,10 +288,17 @@ pub(crate) fn render_frontend_diagnostics(
                             ));
                         }
                     }
-                    _ => crate::diagnostic::emit_plain_diagnostic_line(&format!(
-                        "error[{}]: {}",
-                        inner.code, inner.message
-                    )),
+                    _ => {
+                        crate::diagnostic::emit_plain_diagnostic_line(&format!(
+                            "error[{}]: {}",
+                            inner.code, inner.message
+                        ));
+                        for line in &help {
+                            crate::diagnostic::emit_plain_diagnostic_line(&format!(
+                                "  = help: {line}"
+                            ));
+                        }
+                    }
                 }
             }
             FrontendDiagnosticKind::Parse(error) => crate::diagnostic::render_parse_diagnostic(
@@ -571,6 +570,7 @@ fn main() {
         let documents = hew_compile::SourceSet::new();
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,
@@ -662,6 +662,7 @@ fn main() {
         let documents = hew_compile::SourceSet::new();
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,
@@ -721,6 +722,7 @@ fn main() {
         let documents = hew_compile::SourceSet::new();
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,
@@ -830,6 +832,7 @@ fn main() {
         let documents = hew_compile::SourceSet::new();
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,
@@ -891,6 +894,7 @@ fn main() {
         let documents = hew_compile::SourceSet::new();
         let std_roots = hew_types::module_registry::stdlib_search_paths();
         let mut ctx = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,

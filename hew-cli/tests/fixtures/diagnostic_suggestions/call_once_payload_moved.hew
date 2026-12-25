@@ -1,0 +1,22 @@
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+fn main() {
+    let slot: Option<Lock> = .Some(Lock { n: 7 });
+    let run = move || match slot {
+        .Some(lock) => {
+            let kept = lock;
+            kept.n
+        },
+        .None => 0,
+    };
+    println(run() + run());
+}

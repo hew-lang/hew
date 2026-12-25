@@ -153,9 +153,14 @@ impl Checker {
         for field in fields {
             self.env
                 .note_use_by_id(field, &[], site, crate::env::PlaceUse::ActorInput(method));
-        }
-        for hole in self.actor_state_holes() {
-            self.push_actor_input_hole(method, hole.field, &hole.place, hole.moved_at, site);
+            self.env.note_lent_input(field, method, site);
+            let taken = self
+                .env
+                .binding_by_id(field)
+                .and_then(crate::env::Binding::first_moved_place);
+            if let Some((path, moved_at)) = taken {
+                self.report_actor_input_hole(method, field, &path, moved_at, site);
+            }
         }
     }
 

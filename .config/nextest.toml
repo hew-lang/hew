@@ -42,7 +42,7 @@ test-group = "subprocess-intensive"
 # subprocess-intensive group so at most 8 run concurrently, preventing
 # compiler-process oversubscription that inflates compile times and causes
 # the eval hang-guard to fire spuriously.
-filter = "binary(eval_e2e)"
+filter = "binary(eval_e2e) | binary(eval_prompt)"
 test-group = "subprocess-intensive"
 
 [[profile.default.overrides]]
@@ -154,7 +154,7 @@ slow-timeout = { period = "120s", terminate-after = 4 }
 # link + subprocess execute).  Route them into the subprocess-intensive group
 # so at most 8 run concurrently, preventing compiler-process oversubscription
 # that inflates compile times and causes the eval hang-guard to fire spuriously.
-filter = "binary(eval_e2e)"
+filter = "binary(eval_e2e) | binary(eval_prompt)"
 test-group = "subprocess-intensive"
 
 [[profile.ci.overrides]]

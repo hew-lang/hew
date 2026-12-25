@@ -59,6 +59,8 @@ fn module_qualified_intrinsic_spellings(name: &str) -> Vec<String> {
 pub(super) struct AppliedCallSignature {
     pub(super) params: Vec<Ty>,
     pub(super) return_type: Ty,
+    /// The arguments bound to the signature's own type parameters.
+    pub(super) type_args: Vec<Ty>,
 }
 
 #[derive(Clone, Copy)]
@@ -674,7 +676,7 @@ impl Checker {
             }
             slots.push(slot);
         }
-        self.prepared_inputs.truncate(prepared_depth);
+        self.settle_prepared_inputs(prepared_depth);
         if refused {
             return Ty::Error;
         }
@@ -1095,7 +1097,7 @@ impl Checker {
             }
         }
 
-        self.prepared_inputs.truncate(prepared_depth);
+        self.settle_prepared_inputs(prepared_depth);
         self.finish_argument_projection_checks();
         self.deferred_argument_projections = enclosing_projections;
 
@@ -1128,6 +1130,7 @@ impl Checker {
         AppliedCallSignature {
             params: freshened_params,
             return_type: freshened_ret,
+            type_args: resolved_type_args,
         }
     }
 
@@ -3714,7 +3717,7 @@ impl Checker {
                         self.record_argument_consumption(param.ownership, expr, sp);
                     }
                 }
-                self.prepared_inputs.truncate(prepared_depth);
+                self.settle_prepared_inputs(prepared_depth);
                 self.reject_interceptor_return(&ret, span);
                 self.check_callable_receiver(func_ty, func);
                 *ret

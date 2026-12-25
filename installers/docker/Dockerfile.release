@@ -30,7 +30,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends gcc libc-dev lld ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=tarball bin/hew /usr/local/bin/
+COPY --from=tarball bin/hew bin/hew-live-host /usr/local/bin/
 COPY --from=tarball lib/libhew.a /usr/local/lib/libhew.a
 COPY --from=tarball lib/wasm32-wasip1/ /usr/local/lib/wasm32-wasip1/
 # The shared runtime for `hew build --link=dynamic` (libhew.so.<version>);

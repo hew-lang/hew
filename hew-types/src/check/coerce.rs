@@ -585,7 +585,9 @@ impl Checker {
                 vec!["omit `+ Clone` to transfer a single owner, or box a cloneable value".to_string()],
             );
         } else if *expected != Ty::Error && *actual != Ty::Error {
-            let help = self.mismatch_help(expected, actual);
+            let help = self
+                .mismatch_help(expected, actual)
+                .or_else(|| self.unmet_object_bound_help(expected, actual));
             self.report_error_with_spelling_suggestions(
                 kind,
                 span,
@@ -594,6 +596,28 @@ impl Checker {
                 Vec::new(),
                 help.into_iter().collect(),
             );
+            let repeatable = self
+                .subst
+                .resolve(expected)
+                .callable_signature()
+                .is_some_and(|(required, _, _)| required.call != crate::CallableCallMode::Once);
+            if repeatable {
+                if let Some(mut error) = self.errors.pop() {
+                    if let Some(capture) = self.call_once_capture(actual) {
+                        error = self.explain_call_once(error, capture);
+                    }
+                    self.errors.push(error);
+                }
+            }
+            // A closure called too often still settles the result its caller
+            // infers, so the mismatch is the only error.
+            if let (Some((_, _, expected)), Some((found, _, actual))) =
+                (expected.callable_signature(), actual.callable_signature())
+            {
+                if found.call == crate::CallableCallMode::Once {
+                    let _ = crate::unify::unify(&mut self.subst, expected, actual);
+                }
+            }
         }
     }
 
@@ -638,6 +662,20 @@ impl Checker {
              or `.expect(\"reason\")`"
                 .to_string()
         })
+    }
+
+    /// Say which trait of a `dyn` target the value does not satisfy, and why.
+    fn unmet_object_bound_help(&mut self, expected: &Ty, actual: &Ty) -> Option<String> {
+        let Ty::TraitObject { traits } = self.subst.resolve(expected) else {
+            return None;
+        };
+        let actual = self.subst.resolve(actual);
+        let unmet = traits
+            .iter()
+            .filter_map(TraitRef::from_object_bound)
+            .find(|bound| !self.type_satisfies_bound(&actual, bound))?;
+        let lines = self.diagnose_bound_failure_suggestions(&actual, &unmet);
+        (!lines.is_empty()).then(|| lines.join("; "))
     }
 
     fn reject_local_callback(&mut self, expected: &Ty, actual: &Ty, span: &Span) -> bool {
@@ -1064,6 +1102,26 @@ impl Checker {
                     &trait_args,
                 ) {
                     fillers.push((slot.method, selection.declaration));
+                    // The object's table holds this body, so it is
+                    // instantiated here whether or not a call reaches it.
+                    let substitution = self
+                        .impl_method_binders
+                        .get(&selection.declaration)
+                        .map(|binders| {
+                            binders
+                                .impl_params
+                                .iter()
+                                .copied()
+                                .zip(selection.impl_arguments.iter().map(ResolvedTy::to_ty))
+                                .collect::<HashMap<_, _>>()
+                        })
+                        .unwrap_or_default();
+                    self.record_generic_instantiation_site(
+                        self.current_callable_declaration(),
+                        selection.declaration,
+                        substitution,
+                        span,
+                    );
                 }
             }
         }

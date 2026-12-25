@@ -141,6 +141,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             scope_loans: Vec::new(),
             metadata: None,
             scope_loan_floors: vec![0],
+            release_groups: vec![super::cleanup::ReleaseGroup::default()],
             binding_loans: Vec::new(),
             ended_loans: std::collections::HashSet::new(),
             branch_depth: 0,
@@ -154,6 +155,8 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             capture_places: HashMap::new(),
             session_places: HashMap::new(),
             argument_receiver_loans: Vec::new(),
+            pattern_loans: Vec::new(),
+            pattern_carriers: std::collections::HashSet::new(),
             guard_owners: std::collections::HashSet::new(),
             defers: Vec::new(),
             defer_bodies: Vec::new(),
@@ -164,6 +167,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             failure_exit: false,
             deferred_initialized: BTreeSet::new(),
             seats: super::deferred::SeatState::default(),
+            state_takes: BTreeMap::new(),
             slot_recovery: Vec::new(),
             indexed_receiver_loans: HashMap::new(),
             scope_parks: BTreeMap::new(),
@@ -539,16 +543,11 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         source: ValueId,
         binding_use: OwnedBindingUse,
     ) -> Result<Option<ValueId>, SirLoweringError> {
-        let name = self.source_bindings[self.binding_declarations[&binding]]
-            .name
-            .clone();
         if binding_use == OwnedBindingUse::Probe
             && self.value_own_kind(source) == Some(OwnKind::Guaranteed)
         {
             if self.ended_loans.contains(&source) {
-                return Err(SirLoweringError::Ownership { kind: SirOwnershipError::ConsumeBorrowed, message: format!(
-                    "`{name}` borrows a collection that was since mutated or drained; the loan ended there and cannot be read again"
-                ), span: None, detail: None });
+                return Err(self.ended_loan_error(binding, None));
             }
             return Ok(Some(source));
         }
@@ -559,16 +558,53 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         Ok(None)
     }
 
+    /// Refuse a read of a binding after the collection it borrows from was
+    /// taken or changed.
+    pub(super) fn ended_loan_error(
+        &self,
+        binding: BindingId,
+        span: impl Into<Option<hew_parser::ast::Span>>,
+    ) -> SirLoweringError {
+        let declared = &self.source_bindings[self.binding_declarations[&binding]];
+        let name = &declared.name;
+        let detail = (declared.span.len() == name.len()).then(|| {
+            Box::new(crate::SirRefusalDetail {
+                step: Some(crate::SirRefusalNote {
+                    span: declared.span.clone(),
+                    message: format!("`{name}` borrows from the collection here"),
+                }),
+                help: vec![format!(
+                    "read what you need from `{name}` before the collection moves or changes"
+                )],
+                source: None,
+            })
+        });
+        SirLoweringError::Ownership {
+            kind: SirOwnershipError::ConsumeBorrowed,
+            message: format!(
+                "`{name}` cannot be read once the collection it borrows from has moved or changed"
+            ),
+            span: span.into(),
+            detail,
+        }
+    }
+
     /// Refuse a transfer out of a binding that only borrows its value.
     fn borrowed_transfer(&self, binding: BindingId, source: ValueId) -> SirLoweringError {
-        let name = &self.source_bindings[self.binding_declarations[&binding]].name;
+        let declared = &self.source_bindings[self.binding_declarations[&binding]];
+        // A pattern's carrier has a name the source did not write.
+        let subject = if declared.origin == crate::BindingOrigin::Authored {
+            format!("`{}`", declared.name)
+        } else {
+            "the value this pattern takes apart".to_string()
+        };
         let detail = self
             .value_ty(source)
             .and_then(|ty| self.borrowed_binding_remedy(binding, source, &ty, None));
         SirLoweringError::Ownership {
             kind: SirOwnershipError::ConsumeBorrowed,
             message: format!(
-                "`{name}` is borrowed here; a value with no copy operation transfers only from an owning binding"
+                "{subject} is borrowed here; a value with no copy operation transfers only from an owning binding"
             ),
             span: None,
             detail,
@@ -836,6 +872,53 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             .get(field as usize)
             .cloned()
             .map(|field| (place, field))
+    }
+
+    /// Refuse to take a value out of a capture the closure must keep for its
+    /// next call. The checker refuses this at every instantiation it follows
+    /// from a written call; an impl that only an operator or an interpolation
+    /// selects is refused here, for the instance being lowered.
+    pub(super) fn refuse_repeated_take(
+        &self,
+        place: crate::PlaceId,
+        ty: &ResolvedTy,
+    ) -> Result<(), SirLoweringError> {
+        let mut root = place;
+        let field = loop {
+            match self.places.get(root.0 as usize).map(|decl| &decl.origin) {
+                Some(PlaceOrigin::Aggregate {
+                    base: crate::PlaceBase::Place(parent),
+                    ..
+                }) => root = *parent,
+                Some(PlaceOrigin::Capture { field, .. }) => break *field,
+                _ => return Ok(()),
+            }
+        };
+        let CallableInstance::Closure(id) = self.callable.instance else {
+            return Ok(());
+        };
+        let closure = &self.service.closures[id.0 as usize];
+        let (_, _, capabilities) = crate::callable_parts(&closure.ty)?;
+        if capabilities.call != hew_types::CallableCallMode::Read {
+            return Ok(());
+        }
+        let binding = closure.fields[field as usize].binding;
+        let name = self
+            .binding_declarations
+            .get(&binding)
+            .map_or("a capture", |declaration| {
+                self.source_bindings[*declaration].name.as_str()
+            });
+        Err(SirLoweringError::Ownership {
+            kind: SirOwnershipError::ConsumeBorrowed,
+            message: format!(
+                "the closure takes its capture `{name}` each time it runs, but `{ty}` has no \
+                 copy; read `{name}` instead of taking it, or declare the closure's type \
+                 `fn[once]`"
+            ),
+            span: None,
+            detail: None,
+        })
     }
 
     pub(super) fn load_capture(
@@ -1289,6 +1372,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
             scope_exit_sites: self.scope_exit_sites.clone(),
             scope_loans: self.scope_loans.clone(),
             scope_loan_floors: self.scope_loan_floors.clone(),
+            release_groups: self.release_groups.clone(),
             ended_loans: self.ended_loans.clone(),
             defers: self.defers.clone(),
             task_scopes: self.task_scopes.clone(),
@@ -1313,6 +1397,7 @@ impl<'hir, 'service> Builder<'hir, 'service> {
         self.scope_exit_sites.clone_from(&state.scope_exit_sites);
         self.scope_loans.clone_from(&state.scope_loans);
         self.scope_loan_floors.clone_from(&state.scope_loan_floors);
+        self.release_groups.clone_from(&state.release_groups);
         self.ended_loans.clone_from(&state.ended_loans);
         self.defers.clone_from(&state.defers);
         self.task_scopes.clone_from(&state.task_scopes);
@@ -1349,6 +1434,9 @@ impl<'hir, 'service> Builder<'hir, 'service> {
 
     /// End the loans opened since `depth`, innermost first.
     pub(super) fn end_loans_since(&mut self, depth: usize) -> Result<(), SirLoweringError> {
+        // A continued block's exit has already ended the loans of the matches
+        // around it.
+        let depth = depth.min(self.argument_receiver_loans.len());
         let loans = self.argument_receiver_loans.split_off(depth);
         self.end_call_loans(&loans)
     }

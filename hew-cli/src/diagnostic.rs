@@ -4,7 +4,6 @@
 //! relevant source location.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -152,9 +151,28 @@ pub(crate) fn display_filename(filename: &str) -> String {
     }) {
         return written;
     }
-    hew_compile::display_source_path(std::path::Path::new(filename))
-        .display()
-        .to_string()
+    let shown = hew_compile::display_source_path(std::path::Path::new(filename));
+    if named_absolutely(&shown) {
+        return shown.display().to_string();
+    }
+    // A package's own files are admitted by absolute path. From below the
+    // current directory they read as the user would write them.
+    crate::display_relative_to_cwd(&shown).display().to_string()
+}
+
+/// Whether the command line gives `path`, or a source beside or above it, as
+/// an absolute path. Whoever does so expects absolute paths back.
+fn named_absolutely(path: &std::path::Path) -> bool {
+    std::env::args_os().skip(1).any(|argument| {
+        let argument = std::path::Path::new(&argument);
+        argument.is_absolute()
+            && argument
+                .extension()
+                .is_some_and(|extension| extension == "hew")
+            && argument
+                .parent()
+                .is_some_and(|dir| crate::path_below(path, dir).is_some())
+    })
 }
 
 const ROOT_SOURCE_CONTEXT_UNAVAILABLE: &str =
@@ -315,8 +333,6 @@ pub struct DiagnosticNote<'a> {
     pub span: &'a Range<usize>,
     pub message: &'a str,
 }
-
-pub(crate) type ModuleSourceMap = HashMap<String, (std::sync::Arc<str>, String)>;
 
 /// Render a diagnostic message with source context and span underline.
 ///
@@ -527,20 +543,6 @@ pub(crate) fn push_lowering_invariant_notes(notes: &mut Vec<String>, block: Opti
     );
 }
 
-fn type_diagnostic_source<'a>(
-    root_source: &'a str,
-    root_filename: &'a str,
-    diagnostic: &hew_types::TypeError,
-    module_source_map: &'a ModuleSourceMap,
-) -> (&'a str, &'a str) {
-    if let Some(ref mod_name) = diagnostic.source_module {
-        if let Some((mod_src, mod_file)) = module_source_map.get(mod_name.as_str()) {
-            return (mod_src.as_ref(), mod_file.as_str());
-        }
-    }
-    (root_source, root_filename)
-}
-
 /// Render parser diagnostics using the shared CLI diagnostic layout.
 pub fn render_parse_diagnostics(source: &str, filename: &str, errors: &[hew_parser::ParseError]) {
     let _lines = LineIndexScope::new();
@@ -589,8 +591,7 @@ pub(crate) fn format_channel_message(
 /// formatter, either against source context or as a plain diagnostic line when
 /// source context is absent.
 ///
-/// This is the single authority shared by `compile::render_frontend_type_diagnostic`
-/// and [`render_type_diagnostics_with_sources`].
+/// This is the single authority behind `compile::render_frontend_type_diagnostic`.
 pub(crate) fn render_type_diagnostic(
     source_context: Option<(&str, &str)>,
     error: &hew_types::TypeError,
@@ -625,48 +626,6 @@ fn render_type_diagnostic_on_channel(
         notes,
         &help,
     );
-}
-
-/// Render type-check diagnostics using the shared CLI diagnostic layout.
-pub fn render_type_diagnostics(source: &str, filename: &str, diagnostics: &[hew_types::TypeError]) {
-    let module_source_map = ModuleSourceMap::new();
-    render_type_diagnostics_with_sources(source, filename, diagnostics, &module_source_map);
-}
-
-/// Render type-check diagnostics, routing non-root diagnostics to their source
-/// modules when `source_module` attribution is available.
-pub(crate) fn render_type_diagnostics_with_sources(
-    root_source: &str,
-    root_filename: &str,
-    diagnostics: &[hew_types::TypeError],
-    module_source_map: &ModuleSourceMap,
-) {
-    let _lines = LineIndexScope::new();
-    for diagnostic in limit_diagnostics(diagnostics, |diagnostic| {
-        diagnostic.severity == hew_types::error::Severity::Error
-    }) {
-        let (source, filename) =
-            type_diagnostic_source(root_source, root_filename, diagnostic, module_source_map);
-        let notes = diagnostic
-            .notes
-            .iter()
-            .map(|(span, message, source_module)| {
-                let (note_source, note_filename) = source_module
-                    .as_deref()
-                    .and_then(|module| module_source_map.get(module))
-                    .map_or((source, filename), |(source, filename)| {
-                        (source.as_ref(), filename.as_str())
-                    });
-                DiagnosticNote {
-                    source: note_source,
-                    filename: note_filename,
-                    span,
-                    message,
-                }
-            })
-            .collect::<Vec<_>>();
-        render_type_diagnostic(Some((source, filename)), diagnostic, &notes);
-    }
 }
 
 fn hir_source_context_unavailable_note(diagnostic: &hew_hir::HirDiagnostic) -> String {
@@ -768,79 +727,6 @@ mod tests {
             0..4,
             "cannot find function `oops` in this scope",
         )
-    }
-
-    #[test]
-    fn type_diagnostic_source_prefers_attributed_module_source() {
-        let mut diagnostic = sample_type_error();
-        diagnostic.source_module = Some("dep".to_string());
-
-        let mut module_source_map = ModuleSourceMap::new();
-        module_source_map.insert(
-            "dep".to_string(),
-            ("pub fn oops() {}\n".into(), "dep.hew".to_string()),
-        );
-
-        let (source, filename) = type_diagnostic_source(
-            "fn main() {}\n",
-            "main.hew",
-            &diagnostic,
-            &module_source_map,
-        );
-
-        assert_eq!(source, "pub fn oops() {}\n");
-        assert_eq!(filename, "dep.hew");
-    }
-
-    #[test]
-    fn type_diagnostic_source_falls_back_to_root_when_module_missing() {
-        let mut diagnostic = sample_type_error();
-        diagnostic.source_module = Some("dep".to_string());
-        let module_source_map = ModuleSourceMap::new();
-
-        let (source, filename) = type_diagnostic_source(
-            "fn main() {}\n",
-            "main.hew",
-            &diagnostic,
-            &module_source_map,
-        );
-
-        assert_eq!(source, "fn main() {}\n");
-        assert_eq!(filename, "main.hew");
-    }
-
-    #[test]
-    fn type_diagnostic_note_uses_its_own_module_source() {
-        let mut diagnostic = sample_type_error();
-        diagnostic.source_module = Some("std.net".to_string());
-        diagnostic.notes.push((
-            6..17,
-            "first declaration is here".to_string(),
-            Some("std.stream".to_string()),
-        ));
-
-        let mut module_source_map = ModuleSourceMap::new();
-        module_source_map.insert(
-            "std.net".to_string(),
-            ("net_call()\n".into(), "std/net/net.hew".to_string()),
-        );
-        module_source_map.insert(
-            "std.stream".to_string(),
-            ("first\nstream_decl\n".into(), "std/stream.hew".to_string()),
-        );
-
-        start_diagnostic_capture();
-        render_type_diagnostics_with_sources(
-            "fn main() {}\n",
-            "main.hew",
-            &[diagnostic],
-            &module_source_map,
-        );
-        let captured = finish_diagnostic_capture();
-
-        assert!(captured.contains("std/net/net.hew:1:1: error"));
-        assert!(captured.contains("std/stream.hew:2:1: note: first declaration is here"));
-        assert!(captured.contains("stream_decl"));
     }
 
     #[test]
@@ -972,23 +858,6 @@ mod tests {
                 "unexpected sourceless rendering for {channel:?}"
             );
         }
-
-        // Both CLI type-diagnostic entry points share `render_type_diagnostic`
-        // and must emit byte-identical output.
-        let frontend_diag = hew_compile::FrontendDiagnostic {
-            kind: hew_compile::FrontendDiagnosticKind::Type(error.clone()),
-            source: Some("oops()\n".into()),
-            filename: Some("main.hew".to_string()),
-            note_sources: Vec::new(),
-        };
-        start_diagnostic_capture();
-        render_type_diagnostics("oops()\n", "main.hew", &[error]);
-        let direct = finish_diagnostic_capture();
-
-        start_diagnostic_capture();
-        crate::compile::render_frontend_diagnostics(&[frontend_diag]);
-        let frontend = finish_diagnostic_capture();
-        assert_eq!(direct, frontend);
     }
 
     #[test]

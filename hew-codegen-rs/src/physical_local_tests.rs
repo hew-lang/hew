@@ -484,7 +484,7 @@ fn whole_program_images_keep_only_the_entry_body_external() {
     let linkage = |closed: bool| {
         let ctx = Context::create();
         let module = if closed {
-            build_module_with_host(&ctx, &physical, "whole", &machine, None, None)
+            build_module_with_host(&ctx, &physical, "whole", &machine, None, None, None)
         } else {
             build_module(&ctx, &physical, "open", &machine)
         }
@@ -517,7 +517,7 @@ fn whole_program_bodies_declare_their_out_params_private() {
     let declaration = |closed: bool| {
         let ctx = Context::create();
         let module = if closed {
-            build_module_with_host(&ctx, &physical, "whole", &machine, None, None)
+            build_module_with_host(&ctx, &physical, "whole", &machine, None, None, None)
         } else {
             build_module(&ctx, &physical, "open", &machine)
         }
@@ -538,4 +538,62 @@ fn whole_program_bodies_declare_their_out_params_private() {
         "{whole}"
     );
     assert!(!declaration(false).contains("noalias"));
+}
+
+#[test]
+fn a_replaceable_body_is_entered_through_its_slot() {
+    let semantic = fixture::source(
+        "fn probe(value: i64) -> i64 { value + 1 } fn main() { println(probe(2)); }",
+    );
+    let physical = physical_fixture(&semantic);
+    let machine = crate::llvm::target_machine_for_triple_with_opt_level(
+        &physical.target.triple,
+        OptLevel::O0,
+    )
+    .unwrap();
+    let build = |plan: &ReloadPlan| {
+        let ctx = Context::create();
+        let module =
+            build_module_with_host(&ctx, &physical, "live", &machine, None, None, Some(plan))
+                .unwrap();
+        module.verify().unwrap();
+        module.print_to_string().to_string()
+    };
+    let probe = symbol(&physical, "probe");
+
+    let program = build(&ReloadPlan::default());
+    assert!(program.contains(&format!(
+        "@hew.reload.slot.0 = internal global ptr @{probe}"
+    )));
+    assert!(program.contains("load atomic ptr, ptr @hew.reload.slot.0 acquire"));
+    assert!(program.contains("musttail call"));
+    let calls = program.lines().filter(|line| line.contains(" call "));
+    for call in calls {
+        assert!(!call.contains(&format!("@{probe}(")), "{call}");
+    }
+    assert!(program.contains("call void @hew_reload_start(ptr @HewReloadImage)"));
+
+    let patch = build(&ReloadPlan {
+        generation: 1,
+        redirects: vec![ReloadRedirect {
+            generation: 0,
+            slot: 0,
+            replacement: 0,
+        }],
+    });
+    assert!(patch.contains(&format!("{{ i32 0, i32 0, ptr @{probe} }}")));
+    assert!(!patch.contains("@hew_reload_start"));
+}
+
+#[test]
+fn slots_cover_the_program_and_not_its_entry_or_the_library() {
+    let semantic = fixture::source(
+        "fn probe(value: i64) -> i64 { value + 1 } \
+         fn main() { println(probe(2)); println(\"a\".to_upper()); }",
+    );
+    let physical = physical_fixture(&semantic);
+    let slots = super::super::reload::slots(&physical).unwrap();
+    let keys = slots.iter().map(|slot| &slot.key).collect::<Vec<_>>();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert!(keys[0].ends_with("probe"));
 }

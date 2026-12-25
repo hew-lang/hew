@@ -35,7 +35,6 @@ hew-codec = { path = "../hew-codec" }
 hew-compile = { path = "../hew-compile" }
 hew-wasm = { path = "../hew-wasm" }
 hew-hir = { path = "../hew-hir" }
-hew-live = { path = "../hew-live" }
 hew-sir = { path = "../hew-sir" }
 hew-lexer = { path = "../hew-lexer" }
 hew-mir = { path = "../hew-mir" }
@@ -49,17 +48,21 @@ getrandom = "0.4"
 pulldown-cmark = { version = "0.13.5", default-features = false, features = [
   "html",
 ] }
-rustyline = { version = "18", default-features = false }
+rustyline = { version = "18", default-features = false, features = [
+  "with-file-history",
+] }
 tempfile.workspace = true
 toml.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 notify = "8"
+walkdir = "2"
 wasmparser = "0.262.0"
 object = "0.40"
 proptest.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+hew-live = { path = "../hew-live" }
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]

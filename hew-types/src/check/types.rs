@@ -430,10 +430,26 @@ pub enum CheckedSelectSource {
     },
 }
 
+/// What the later arguments of a call do with a place that the call takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LaterArguments {
+    Ignore,
+    Read,
+    /// They store a new value, so the call keeps the one it was given.
+    Replace,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PreparedAccess {
     /// An affine argument whose owner must survive later arguments.
     Argument,
+    /// A place the call takes. When a later argument reads it, the call
+    /// evaluates the place after its other arguments. `closure` is the capture
+    /// boundary around the call: a closure in an argument keeps what it reads.
+    Moved {
+        later: LaterArguments,
+        closure: Option<usize>,
+    },
     Task,
     Shared,
     Exclusive,
@@ -552,6 +568,9 @@ pub struct TypeCheckOutput {
     /// of the field names, so the two spellings cannot drift apart in one
     /// backend and not another.
     pub actor_self_state_fields: HashSet<SpanKey>,
+    /// Arguments and receivers that a call takes but a later argument of the
+    /// same call reads. The call evaluates them after its other arguments.
+    pub moves_after_arguments: HashSet<SpanKey>,
     /// Type-annotation spans of actor state fields that `init` initializes.
     /// Their storage is uninitialized until init's first store.
     pub actor_deferred_field_decls: HashSet<SpanKey>,
@@ -1052,6 +1071,8 @@ pub struct ClosureCaptureFact {
     pub access: crate::ClosureCaptureAccess,
     /// Whether invocation can consume an owner from this field.
     pub consumption: crate::ClosureCaptureConsumption,
+    /// Where the body takes this field, when it does.
+    pub taken: Option<crate::env::CaptureTakeSite>,
     /// Whether the captured type satisfies the actor/task boundary marker.
     pub is_send: bool,
     /// Whether the captured type satisfies the `Sync` marker. Populated by
@@ -2864,10 +2885,27 @@ pub(super) struct GenericRequirement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
     Eq,
+    /// An ordering operator whose operand type inference had not settled, and
+    /// the bounds in force there.
+    Ordering(hew_parser::ast::BinaryOp, ParamBounds),
     MachinePayload(Box<super::machine_normalize::PayloadField>),
     CaptureSnapshot {
         root: String,
         method: Option<crate::DefId>,
+    },
+    /// A closure that can run again takes this type out of its capture `name`.
+    /// `bounded` says a `Clone` bound already promises a copy, so an instance
+    /// that fails the bound is refused there.
+    CaptureCopy {
+        name: String,
+        bounded: bool,
+    },
+    /// The collection operation `operation` copies each of the `part` of its
+    /// receiver, whose type this is. `bounded` is as for `CaptureCopy`.
+    ElementCopy {
+        operation: String,
+        part: &'static str,
+        bounded: bool,
     },
     ResourceClose,
     /// The operand of a structural actor builtin, still an inference variable
@@ -2876,6 +2914,29 @@ pub(super) enum GenericRequirementKind {
     ActorOperand(super::calls::ActorOperand),
     /// An import or offer whose actor is supplied by a generic caller.
     Service(crate::runtime_call::ServiceOp),
+}
+
+/// A closure body taking a `ty` out of the capture `binding`, where a type
+/// parameter decides whether a copy stays behind.
+#[derive(Debug, Clone)]
+pub(super) struct CaptureTake {
+    pub(super) binding: crate::env::TypeBindingId,
+    pub(super) ty: Ty,
+    pub(super) span: Span,
+    pub(super) site: Option<crate::env::CaptureTakeSite>,
+}
+
+/// Where a name an arm bound out of a kept enum comes from.
+#[derive(Debug, Clone)]
+pub(super) struct LentPayload {
+    /// The capture, state field or other lent name the arm matched.
+    pub(super) owner: crate::env::TypeBindingId,
+    /// The matched part of the owner and the arm it is lent to, when the owner
+    /// tracks moves out of it.
+    pub(super) place: Option<(crate::env::PlacePath, crate::env::LentArmId)>,
+    pub(super) ty: Ty,
+    /// The arm leaves that bind the name.
+    pub(super) leaves: Vec<SpanKey>,
 }
 
 /// One generic function call site, recorded so type obligations
@@ -3882,6 +3943,8 @@ pub struct Checker {
     /// Checker-side accumulator for
     /// [`TypeCheckOutput::actor_self_state_fields`].
     pub(super) actor_self_state_fields: HashSet<SpanKey>,
+    /// [`TypeCheckOutput::moves_after_arguments`].
+    pub(super) moves_after_arguments: HashSet<SpanKey>,
     /// See [`TypeCheckOutput::actor_deferred_field_decls`].
     pub(super) actor_deferred_field_decls: HashSet<SpanKey>,
     /// See [`TypeCheckOutput::first_stores`].
@@ -4117,6 +4180,8 @@ pub struct Checker {
     /// than once records one obligation.
     pub(super) deferred_is_checks: BTreeMap<SpanKey, DeferredIsCheck>,
     pub(super) deferred_monomorphic_sites: Vec<DeferredMonomorphicSite>,
+    /// Inference variables an error has already told the program to settle.
+    pub(super) reported_inference_vars: HashSet<TypeVar>,
     /// Tracks the span and originating module where each function was first defined
     /// (for duplicate detection and dead-code source attribution).
     ///
@@ -4355,6 +4420,12 @@ pub struct Checker {
     pub(super) lambda_captures: Vec<Ty>,
     /// Binding-accurate capture facts accumulated during lambda body checking.
     pub(super) lambda_capture_facts: Vec<ClosureCaptureFact>,
+    /// Takes out of a capture in the current closure body whose type leaves
+    /// a copy behind in only some instances.
+    pub(super) capture_takes: Vec<CaptureTake>,
+    /// Names an arm bound out of a captured enum, which keeps them until the
+    /// arm gives one away.
+    pub(super) lent_payloads: HashMap<crate::env::TypeBindingId, LentPayload>,
     /// User-written import declarations for unused-import detection; `Scope`
     /// records which of them a resolution went through.
     pub(super) reportable_imports: Vec<ReportableImport>,
@@ -4657,6 +4728,9 @@ pub struct Checker {
     /// own fields, and every other pattern shape drops it, because a variant
     /// payload or a temporary scrutinee is not a field of a caller's place.
     pub(super) pattern_place: Option<(hew_parser::ast::Ident, crate::env::PlacePath)>,
+    /// The first pattern bound since the scrutinee that takes a value kept
+    /// whole, such as a resource, apart.
+    pub(super) opened_owner: Option<Span>,
     /// Actor protocol descriptors (`receive fn` → stable hash-derived `msg_id`),
     /// built once before body checking so the active-mode
     /// `Actor`'s own actor-handle type → `TlsHandler`'s coercion can confirm an
@@ -4983,6 +5057,7 @@ impl Checker {
             canonical_std_root_sources: HashSet::new(),
             protected_prelude_declaration_collisions: HashSet::new(),
             actor_self_state_fields: HashSet::new(),
+            moves_after_arguments: HashSet::new(),
             actor_deferred_field_decls: HashSet::new(),
             first_stores: HashSet::new(),
             actor_deferred_fields: HashMap::new(),
@@ -5084,6 +5159,7 @@ impl Checker {
             deferred_range_bound_checks: Vec::new(),
             deferred_is_checks: BTreeMap::new(),
             deferred_monomorphic_sites: Vec::new(),
+            reported_inference_vars: HashSet::new(),
             fn_def_spans: HashMap::new(),
             fn_visibility: HashMap::new(),
             test_fn_names: HashSet::new(),
@@ -5155,6 +5231,8 @@ impl Checker {
             machine_body_owner: None,
             lambda_captures: Vec::new(),
             lambda_capture_facts: Vec::new(),
+            capture_takes: Vec::new(),
+            lent_payloads: HashMap::new(),
             reportable_imports: Vec::new(),
             protected_prelude_bindings: HashMap::new(),
             import_binding_spans: HashMap::new(),
@@ -5210,6 +5288,7 @@ impl Checker {
             place_write_depth: 0,
             pattern_reads: HashMap::new(),
             pattern_place: None,
+            opened_owner: None,
             actor_protocol_descriptors: HashMap::new(),
             lambda_actor_declarations: HashMap::new(),
             impl_alias_scopes: Vec::new(),

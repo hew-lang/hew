@@ -79,6 +79,15 @@ fn enable_carriers<'ctx>(
                 .into(),
         ));
     }
+    enable(ctx, module, builder, mask)
+}
+
+fn enable<'ctx>(
+    ctx: &'ctx Context,
+    module: &Module<'ctx>,
+    builder: &Builder<'ctx>,
+    mask: u8,
+) -> CodegenResult<()> {
     for (carrier, symbol) in [
         (UNIX, "hew_node_enable_unix"),
         (TCP, "hew_node_enable_tcp"),
@@ -92,6 +101,17 @@ fn enable_carriers<'ctx>(
         }
     }
     Ok(())
+}
+
+/// Enable every carrier in a program whose first node may come with a patch.
+/// It runs against the shared runtime, which holds them all.
+pub(super) fn register_all<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) -> CodegenResult<()> {
+    let Some(entry) = module.get_function(C_ENTRY_DEBUG_NAME) else {
+        return Ok(());
+    };
+    let builder = after_image_registration(ctx, module, entry)?;
+    enable(ctx, module, &builder, ALL)?;
+    verify_bounded(module)
 }
 
 /// Decide after global DCE. A helper that never runs must neither import

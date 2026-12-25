@@ -97,7 +97,7 @@ fn authoring(options: &Options, directory: &Path, timings: &mut Timings) -> Resu
         let start = Instant::now();
         let result: Value = serde_json::from_str(&output(
             Command::new(&compiler)
-                .args(["eval", "--json", "40 + 2"])
+                .args(["eval", "--format", "json", "40 + 2"])
                 .current_dir(directory),
         )?)?;
         if result["status"] != "ok" || result["stdout"].as_str().map(str::trim) != Some("42") {
@@ -120,9 +120,7 @@ fn authoring(options: &Options, directory: &Path, timings: &mut Timings) -> Resu
     ));
     let mut process = Process(
         Command::new(&compiler)
-            .args(["tool", "live"])
-            .arg("--runtime")
-            .arg(&runtime)
+            .arg("eval")
             .current_dir(directory)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -634,7 +632,7 @@ async fn main() -> Result<()> {
             "definitions": {
                 "cold": "first new eval process; OS caches are not flushed",
                 "warm": "new eval processes after the first sample; filesystem/tool caches may be warm",
-                "edit": "two source lines replace answer() then print its result in one retained hew tool live process",
+                "edit": "two source lines replace answer() then print its result in one retained hew eval prompt",
                 "cached": "in-memory Prepared handle; no compiler or Component::new in activation/invocation/replacement samples",
                 "async_difference": "paired routed minus direct service time; includes guest actor work, marshalling and scheduling, not just import dispatch",
                 "pause": "snapshot event through committed event while host admission is fenced; no concurrent ingress in this probe",

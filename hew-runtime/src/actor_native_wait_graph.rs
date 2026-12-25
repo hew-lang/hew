@@ -766,6 +766,22 @@ pub(crate) fn rehome(task: &Arc<TaskWait>, actor: ActorIncarnation) {
     }
 }
 
+/// The wait record of the task this thread polls, in or outside a turn.
+pub(crate) fn polled_task() -> Option<Arc<TaskWait>> {
+    // SAFETY: an installed context stays live until this thread replaces it,
+    // and the executor it names holds one reference to its wait record.
+    unsafe {
+        let task = crate::execution_context::current_context()
+            .as_ref()?
+            .task_wait;
+        if task.is_null() {
+            return None;
+        }
+        Arc::increment_strong_count(task);
+        Some(Arc::from_raw(task))
+    }
+}
+
 /// Withdraw an ended task from its turn, after its observers were woken.
 pub(crate) fn finish(task: &TaskWait) {
     if let Some(left) = task.leave() {
@@ -1020,7 +1036,8 @@ thread_local! {
         const { crate::recycle::BoxCache::new() };
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+// Neither Miri nor TSan can follow Loom's stack switching.
+#[cfg(all(test, not(miri), not(hew_tsan), not(target_arch = "wasm32")))]
 #[path = "actor_native_wait_graph_loom.rs"]
 mod loom_models;
 

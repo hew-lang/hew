@@ -101,10 +101,15 @@ fn spawn_fixture(binary: &Path) -> RunningFixture {
 }
 
 fn spawn_fixture_with_env(binary: &Path, env: &[(&str, &str)]) -> RunningFixture {
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command.envs(env.iter().copied());
+    spawn_command(command)
+}
+
+fn spawn_command(mut command: Command) -> RunningFixture {
+    let mut child = command
         .env("HEW_WORKERS", "2")
         .env("HEW_ACTOR_LEAK_CHECK", "1")
-        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -520,7 +525,7 @@ fn main() {
     assert_eq!(stdout, ["READY", "MAIN_DONE", "STOP_HOOK"]);
     assert_eq!(
         stderr,
-        "hew: stopping; finishing 0 actors (within 100ms). Signal again to end now.\n\
+        "hew: stopping; finishing main (within 100ms). Signal again to end now.\n\
          hew:   main: running\n"
     );
 }
@@ -567,7 +572,7 @@ fn main() {
     // have parked on the stream by the time its state is sampled.
     let stalled = stopping_census(
         &stderr,
-        "hew: stopping; finishing 0 actors (no deadline). Signal again to end now.",
+        "hew: stopping; finishing main (no deadline). Signal again to end now.",
     );
     assert_eq!(
         stalled.collect::<Vec<_>>(),
@@ -694,7 +699,7 @@ fn main() {
     let stopping = stderr.find("hew: stopping;").map_or("", |at| &stderr[at..]);
     let mut actors = stopping_census(
         stopping,
-        "hew: stopping; finishing 0 actors (no deadline). Signal again to end now.",
+        "hew: stopping; finishing main (no deadline). Signal again to end now.",
     );
     assert!(actors.next().is_none(), "{stderr}");
 }
@@ -1567,7 +1572,7 @@ fn main() {{
                     assert!(stderr.contains("shutdown cleanup failed"), "{stderr}");
                 } else {
                     // The signal may sample main before, during or after the accept.
-                    let running = "hew: stopping; finishing 0 actors (no deadline). Signal \
+                    let running = "hew: stopping; finishing main (no deadline). Signal \
                                    again to end now.\nhew:   main: running\n";
                     assert!(
                         stderr.is_empty()
@@ -2440,4 +2445,60 @@ fn main() {
         assert!(status.success(), "O{opt_level} exited {status}: {stderr}");
         assert_eq!(stdout, ["READY", "ENDED:0"], "O{opt_level} {stderr}");
     }
+}
+
+/// More clients than the process has descriptors for: `incoming()` says so
+/// once, keeps its listener, and serves again when clients leave.
+#[test]
+fn an_http_server_outlasts_running_out_of_descriptors() {
+    require_codegen();
+    let dir = support::tempdir();
+    let source = r#"
+import std.net;
+import std.net.http.server as http;
+
+fn main() fails net.NetError {
+    let server = http.listen("127.0.0.1:0")?;
+    println(f"port {server.port()}");
+    for request in server.incoming() {
+        request.respond_text(200, "served")?;
+    }
+    println("stopped");
+}
+"#;
+    let binary = compile_fixture(source, dir.path(), 0);
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "ulimit -n 64 && exec \"$0\""])
+        .arg(&binary);
+    let mut fixture = spawn_command(command);
+    let port = wait_for_line(&fixture.lines, "port ");
+    let port: u16 = port["port ".len()..].parse().expect("the server's port");
+    let connect = || TcpStream::connect(("127.0.0.1", port)).expect("connect to the server");
+
+    let idle: Vec<_> = (0..80).map(|_| connect()).collect();
+    wait_for_line(&fixture.err_lines, "hew: the HTTP server cannot take");
+    assert!(
+        fixture.child.0.try_wait().expect("poll server").is_none(),
+        "the server ended when it ran out of descriptors"
+    );
+    drop(idle);
+
+    let mut client = connect();
+    client
+        .set_read_timeout(Some(PROCESS_TIMEOUT))
+        .expect("bound the reply");
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .expect("send a request");
+    let mut reply = String::new();
+    client.read_to_string(&mut reply).expect("read the reply");
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    assert!(reply.ends_with("served"), "{reply}");
+
+    signal(&fixture, libc::SIGTERM);
+    let (status, stdout, stderr) = finish_fixture(fixture);
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(stdout.last().map(String::as_str), Some("stopped"));
+    assert_eq!(stderr.matches("cannot take").count(), 1, "{stderr}");
 }

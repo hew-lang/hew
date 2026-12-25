@@ -1,0 +1,185 @@
+// A statement stops where its value never arrives. What comes before that
+// point runs; no pattern binds, no store happens, and no arm is chosen.
+
+type Pair {
+    left: i64;
+    right: i64;
+}
+
+type Row {
+    cells: Vec<i64>;
+}
+
+enum Shape {
+    Dot;
+    Line(i64, i64);
+}
+
+fn same(value: i64) -> i64 {
+    value
+}
+
+fn say(value: i64) -> i64 {
+    println(f"say {value}");
+    value
+}
+
+fn list(value: i64) -> Vec<i64> {
+    [value]
+}
+
+fn maybe(value: i64) -> Option<i64> {
+    .Some(value)
+}
+
+fn checked(value: i64) -> i64 fails string {
+    value
+}
+
+fn tuple_pattern() -> i64 {
+    let (a, b) = (say(0), same(return 1));
+    a + b
+}
+
+fn record_pattern() -> i64 {
+    let Pair { left, right } = Pair { left: say(0), right: return 2 };
+    left + right
+}
+
+fn let_else() -> i64 {
+    let .Line(a, b) = Shape.Line(1, return 3) else {
+        return 0;
+    };
+    a + b
+}
+
+fn if_let() -> i64 {
+    let sum = if let .Line(a, b) = Shape.Line(1, return 4) {
+        a + b
+    } else {
+        0
+    };
+    sum
+}
+
+fn while_let() -> i64 {
+    while let .Line(a, b) = Shape.Line(1, return 5) {
+        println(a + b);
+    }
+    0
+}
+
+fn for_in() -> i64 {
+    for item in list(return 6) {
+        println(item);
+    }
+    0
+}
+
+fn for_range() -> i64 {
+    for item in say(0) .. same(return 7) {
+        println(item);
+    }
+    0
+}
+
+fn store_value() -> i64 {
+    var rows = [Row { cells: [1] }];
+    rows[say(0)].cells[say(1)] += return 8;
+    0
+}
+
+fn store_index() -> i64 {
+    var items = [1, 2];
+    items[same(return 9)] = say(2);
+    items.len()
+}
+
+fn append() -> i64 {
+    var text = "a";
+    text += return 10;
+    text.len()
+}
+
+fn else_if() -> i64 {
+    if same(1) == 2 {
+        return 0;
+    } else if same(return 11) == 3 {
+        return 1;
+    }
+    0
+}
+
+fn question_mark() -> i64 fails string {
+    let value = checked(return 12)?;
+    value + 1
+}
+
+fn default_value() -> i64 {
+    maybe(return 13) ?? 0
+}
+
+fn interpolation() -> string {
+    f"a{say(1)}b{same(return "14")}c"
+}
+
+fn spread() -> i64 {
+    let items = [say(1), ..list(return 15), 2];
+    items.len()
+}
+
+fn cast() -> i64 {
+    let small = same(return 16) as i32;
+    if small == 0 { 0 } else { 1 }
+}
+
+fn inner_block() -> i64 {
+    let value: i64 = {
+        let inner = same(return 17);
+        inner + 1
+    };
+    value
+}
+
+// The right side of `&&` and `||` stops the function only when it is reached.
+fn logical(first: bool, second: bool) -> string {
+    if first && same(return "left") == 1 || second && same(1) == 1 {
+        return "right";
+    }
+    "neither"
+}
+
+fn either(first: bool) -> string {
+    if first || same(return "stopped") == 1 {
+        return "short";
+    }
+    "neither"
+}
+
+fn main() {
+    println(tuple_pattern());
+    println(record_pattern());
+    println(let_else());
+    println(if_let());
+    println(while_let());
+    println(for_in());
+    println(for_range());
+    println(store_value());
+    println(store_index());
+    println(append());
+    println(else_if());
+    match question_mark() {
+        .Ok(value) => println(value),
+        .Err(text) => println(text),
+    }
+    println(default_value());
+    println(interpolation());
+    println(spread());
+    println(cast());
+    println(inner_block());
+    println(logical(true, true));
+    println(logical(false, true));
+    println(logical(false, false));
+    println(either(true));
+    println(either(false));
+}

@@ -112,6 +112,7 @@ impl Checker {
             }
         } else if let Some((root, path)) = place {
             self.env.discount_mutation_receiver_read(root);
+            self.take_changed_place(root, &path, &receiver.1);
             self.mark_binding_written(root, span);
             self.replace_place_value_candidates(
                 receiver,
@@ -2031,8 +2032,12 @@ impl Checker {
                         })
                         .flatten();
                     let prepared_depth = self.prepared_inputs.len();
-                    if !sig.consumes_receiver && !args.is_empty() {
-                        self.prepare_argument_loan(&receiver.0, &receiver.1);
+                    if !args.is_empty() {
+                        if sig.consumes_receiver {
+                            self.prepare_moved_argument(&receiver.0, &receiver.1);
+                        } else {
+                            self.prepare_argument_loan(&receiver.0, &receiver.1);
+                        }
                     }
                     let applied_sig = self.apply_instantiated_call_signature_with_assoc(
                         &sig,
@@ -2054,7 +2059,7 @@ impl Checker {
                             ),
                         }),
                     );
-                    self.prepared_inputs.truncate(prepared_depth);
+                    self.settle_prepared_inputs(prepared_depth);
                     // Actor receive-method dispatch on a bare actor-typed
                     // receiver — e.g. an actor field holding a reference
                     // (`let out: W; out.put(arg)`) or a `let target: Printer`
@@ -2226,6 +2231,7 @@ impl Checker {
                                         &receiver.1,
                                         crate::env::PlaceUse::Release,
                                     );
+                                    self.give_up_payload_named(*receiver_name, &receiver.1);
                                     match self.env.mark_released(*receiver_name, receiver.1.clone())
                                     {
                                         Some(Some(prior)) => {
@@ -2713,7 +2719,7 @@ impl Checker {
                         // impl is selected at run time, so there is nothing to discharge here.
                         None,
                     );
-                    self.prepared_inputs.truncate(prepared_depth);
+                    self.settle_prepared_inputs(prepared_depth);
                     applied_sig.return_type
                 } else {
                     for arg in args {
@@ -3179,6 +3185,7 @@ impl Checker {
         args: &[CallArg],
         span: &Span,
     ) -> Option<(AppliedCallSignature, usize)> {
+        let receiver = self_ty.clone();
         let (sig, trait_params, holes) =
             self.instantiate_bound_method_signature(self_ty, declaring, sig, bounds);
         let applied = self.apply_instantiated_call_signature_with_assoc(
@@ -3199,6 +3206,14 @@ impl Checker {
             }),
         );
         if bounds.len() == 1 {
+            self.record_bound_call(
+                &receiver,
+                declaring,
+                method,
+                &bounds[0],
+                &applied.type_args,
+                span,
+            );
             return Some((applied, 0));
         }
         // Application freshens the signature's open variables; link the
@@ -3206,10 +3221,19 @@ impl Checker {
         for (declared, applied) in sig.params.iter().zip(&applied.params) {
             self.try_unify_with_owner_identity(&declared.ty, applied);
         }
-        if trait_params.is_empty() {
-            return Some((applied, 0));
-        }
-        let chosen = self.select_bound(subject, noun, method, &holes, bounds, span)?;
+        let chosen = if trait_params.is_empty() {
+            0
+        } else {
+            self.select_bound(subject, noun, method, &holes, bounds, span)?
+        };
+        self.record_bound_call(
+            &receiver,
+            declaring,
+            method,
+            &bounds[chosen],
+            &applied.type_args,
+            span,
+        );
         Some((applied, chosen))
     }
 

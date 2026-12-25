@@ -23,9 +23,9 @@ fn user_surface_removes_imported_stdlib_diagnostics() {
     fs::create_dir_all(&std_dir).expect("create synthetic stdlib directory");
     let std_source = write_source(&std_dir, "arena.hew", "// synthetic stdlib\n");
 
-    let mut user = FrontendDiagnostic::message("user warning");
+    let mut user = FrontendDiagnostic::coded_message("E_TEST", "user warning");
     user.filename = Some(root.clone());
-    let mut stdlib = FrontendDiagnostic::message("stdlib warning");
+    let mut stdlib = FrontendDiagnostic::coded_message("E_TEST", "stdlib warning");
     stdlib.filename = Some(std_source);
     let mut diagnostics = vec![user, stdlib];
 
@@ -81,7 +81,7 @@ fn direct_stdlib_check_retains_source_diagnostics() {
     let std_dir = dir.path().join("std");
     fs::create_dir(&std_dir).expect("create stdlib directory");
     let std_source = write_source(&std_dir, "arena.hew", "// synthetic stdlib\n");
-    let mut diagnostic = FrontendDiagnostic::message("stdlib warning");
+    let mut diagnostic = FrontendDiagnostic::coded_message("E_TEST", "stdlib warning");
     diagnostic.filename = Some(std_source.clone());
     let mut diagnostics = vec![diagnostic];
 
@@ -110,7 +110,7 @@ fn user_std_directory_is_not_treated_as_the_configured_stdlib() {
     let user_std = dir.path().join("project").join("std");
     fs::create_dir_all(&user_std).expect("create user std directory");
     let user_source = write_source(&user_std, "helpers.hew", "// user source\n");
-    let mut diagnostic = FrontendDiagnostic::message("user warning");
+    let mut diagnostic = FrontendDiagnostic::coded_message("E_TEST", "user warning");
     diagnostic.filename = Some(user_source.clone());
     let mut diagnostics = vec![diagnostic];
 
@@ -303,6 +303,7 @@ fn std_http_sources(root: &Path, documents: &SourceSet) -> Vec<std::path::PathBu
     let mut program = parse_source(&source, &input).expect("parse importer fixture");
     let roots = [root.to_path_buf()];
     let mut ctx = ImportResolutionContext {
+        import_dirs: &[],
         in_progress_imports: HashSet::new(),
         resolved_imports: HashMap::new(),
         manifest_deps: None,
@@ -441,6 +442,7 @@ fn embedded_directory_modules_resolve_peers_from_relative_roots() {
         let mut program = parse_source(&source, "playground.hew").expect("import source");
         let roots = [root.to_path_buf()];
         let mut context = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,
@@ -480,6 +482,7 @@ fn embedded_directory_modules_resolve_peers_from_relative_roots() {
     }
 }
 
+/// Each undeclared import's place in `main.hew`, message and help.
 fn manifest_errors(manifest: &str, files: &[(&str, &str)], main: &str) -> Vec<String> {
     let dir = tempfile::tempdir().expect("create package fixture");
     fs::write(dir.path().join("hew.toml"), manifest).expect("write manifest");
@@ -494,6 +497,7 @@ fn manifest_errors(manifest: &str, files: &[(&str, &str)], main: &str) -> Vec<St
     let (manifest_deps, package_name) = load_manifest_metadata(dir.path()).expect("valid manifest");
     let documents = SourceSet::new();
     let ctx = ImportResolutionContext {
+        import_dirs: &[],
         in_progress_imports: HashSet::new(),
         resolved_imports: HashMap::new(),
         manifest_deps: manifest_deps.as_deref(),
@@ -505,7 +509,23 @@ fn manifest_errors(manifest: &str, files: &[(&str, &str)], main: &str) -> Vec<St
         documents: &documents,
     };
     let input = Path::new(&input).canonicalize().expect("main exists");
-    undeclared_imports(&input, &program.items, &ctx).expect("valid manifests")
+    undeclared_imports(&input, &program.items, &ctx)
+        .expect("valid manifests")
+        .into_iter()
+        .map(|diagnostic| {
+            assert_eq!(diagnostic.code(), "E_MODULE_NOT_FOUND");
+            let span = diagnostic.span().expect("an import has a place");
+            let FrontendDiagnosticKind::Message(message) = &diagnostic.kind else {
+                panic!("a resolver diagnostic is a message: {diagnostic:?}");
+            };
+            format!(
+                "{}: {}: {}",
+                &main[span],
+                message.message,
+                message.help.join("; ")
+            )
+        })
+        .collect()
 }
 
 #[test]
@@ -520,8 +540,88 @@ fn an_undeclared_dependency_is_named_with_its_fix() {
         2,
         "every undeclared import is reported: {errors:?}"
     );
-    assert!(errors[0].contains("`mylib.utils` is not declared in hew.toml"));
-    assert!(errors[0].contains("hew add mylib.utils"));
+    assert_eq!(
+        errors[0],
+        "import mylib.utils;: module `mylib.utils` not found: it is not in package `app`, and \
+         hew.toml declares no dependency with that name: if it is a package, add it with \
+         `hew add mylib.utils`"
+    );
+}
+
+#[test]
+fn a_misspelled_import_names_the_module_it_likely_means() {
+    let errors = manifest_errors(
+        "[package]\nname = \"app\"\n\n[dependencies]\n\"acme.http\" = \"1.0\"\n",
+        &[
+            ("store.hew", ""),
+            ("api/routes/routes.hew", ""),
+            ("api/notes_test.hew", ""),
+        ],
+        "import stroe;\nimport api.rotues;\nimport acme.htp.client;\nimport json;\nimport api.notes;\nfn main() {}\n",
+    );
+    let help = errors
+        .iter()
+        .map(|error| error.rsplit(": ").next().expect("a help line"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        help,
+        [
+            "did you mean `store`?",
+            "did you mean `api.routes`?",
+            "did you mean `acme.http.client`?",
+            "did you mean `std.encoding.json`?",
+            "if it is a package, add it with `hew add api.notes`",
+        ]
+    );
+}
+
+#[test]
+fn an_import_of_a_folder_names_the_modules_in_it() {
+    let folder = "[package]\nname = \"app\"\n";
+    let sources = [("api/routes.hew", ""), ("api/auth/auth.hew", "")];
+    for (module, help) in [
+        (
+            "std.net.http",
+            "`std.net.http` is a folder of modules (`client`, `codec`, `router`, `server`); \
+             import one of them, such as `std.net.http.client`",
+        ),
+        (
+            "std.encoding",
+            "`std.encoding` is a folder of modules (`base64`, `binary`, `cbor`, `compress`, \
+             `csv`, `hex` and 9 more); import one of them, such as `std.encoding.base64`",
+        ),
+        (
+            "api",
+            "`api` is a folder of modules (`auth`, `routes`); import one of them, such as \
+             `api.auth`",
+        ),
+        (
+            "app.api",
+            "`app.api` is a folder of modules (`auth`, `routes`); import one of them, such as \
+             `app.api.auth`",
+        ),
+    ] {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        write_source(dir.path(), "hew.toml", folder);
+        for (path, source) in sources {
+            std::fs::create_dir_all(dir.path().join(path).parent().unwrap()).unwrap();
+            write_source(dir.path(), path, source);
+        }
+        let main = format!("import {module};\nfn main() {{}}\n");
+        let input = write_source(dir.path(), "main.hew", &main);
+        let failure =
+            check_file(&input, &FrontendOptions::default()).expect_err("a folder is not a module");
+        let shown = failure
+            .diagnostics
+            .iter()
+            .filter_map(|diagnostic| match &diagnostic.kind {
+                FrontendDiagnosticKind::Message(message) => Some(message.help.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(shown, [help]);
+    }
 }
 
 #[test]
@@ -586,6 +686,7 @@ fn stdlib_directory_peer_imports_share_one_complete_module_owner() {
         let mut program = parse_source(&source, &input).expect("parse module-owner fixture");
         let documents = SourceSet::new();
         let mut ctx = ImportResolutionContext {
+            import_dirs: &[],
             in_progress_imports: HashSet::new(),
             resolved_imports: HashMap::new(),
             manifest_deps: None,
@@ -776,6 +877,7 @@ fn user_directory_peer_import_is_refused() {
     let mut program = parse_source(&source, &input).expect("parse module-owner fixture");
     let documents = SourceSet::new();
     let mut ctx = ImportResolutionContext {
+        import_dirs: &[],
         in_progress_imports: HashSet::new(),
         resolved_imports: HashMap::new(),
         manifest_deps: None,

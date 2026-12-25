@@ -19,6 +19,8 @@ pub enum SirDiagnosticKind {
         /// The instantiation the exit belongs to, for a generic body, such
         /// as `Result<Txn, string>.ok`.
         within: Option<String>,
+        /// The value still owned, when no binding names it.
+        temporary: Option<ValueId>,
         span: std::ops::Range<usize>,
         source_origin: crate::FunctionSourceOrigin,
     },
@@ -595,6 +597,7 @@ impl VerifiedModule {
     /// Returns semantic diagnostics if a rewritten body fails verification.
     pub fn optimize(mut self) -> Result<Self, Vec<SirDiagnostic>> {
         crate::canonicalize_module_constant_cfg(&mut self.lowered.module)?;
+        crate::element_loans::lend_module_elements(&mut self.lowered.module);
         crate::transfer_module_dead_local_reads(&mut self.lowered.module);
         self.functions = check_module_impl(
             &self.lowered.module,
@@ -1052,7 +1055,7 @@ fn check_module_impl<'a>(
             &module.variant_shapes,
             &module.resources,
         );
-        diagnostics.extend(at_user_request(module, function, function_diagnostics));
+        diagnostics.extend(at_user_source(module, function, function_diagnostics));
         if let Some(analysis) = analysis {
             functions.insert(function.callable, analysis);
         }
@@ -1509,6 +1512,28 @@ pub(crate) fn verify_function_with_context(
         defs,
         function,
         callable_context,
+        facts,
+        aggregate_shapes,
+        variant_shapes,
+        resources,
+    )
+    .0
+}
+
+/// Every check of its module that one rewritten body fails.
+pub(crate) fn verify_body(
+    defs: &hew_types::DefTable,
+    function: &SemFunction,
+    callables: &CallableContext<'_>,
+    facts: &TypeFactTable,
+    aggregate_shapes: &[SemAggregateShape],
+    variant_shapes: &[SemVariantShape],
+    resources: &BTreeMap<ResolvedTy, crate::ResourceRelease>,
+) -> Vec<SirDiagnostic> {
+    check_function_with_context(
+        defs,
+        function,
+        Some(callables),
         facts,
         aggregate_shapes,
         variant_shapes,
@@ -2010,6 +2035,7 @@ fn check_function_with_context(
                     function,
                     if violation.obligation == crate::lifetime::Obligation::Linear {
                         SirDiagnosticKind::UnconsumedLinear {
+                            temporary: violation.value.filter(|_| name.is_none()),
                             binding: name,
                             within: generic_instance_name(defs, function, callable),
                             span,
@@ -6927,9 +6953,10 @@ fn verify_own_kind(
     }
 }
 
-/// A library body's unmet linear obligation belongs to the program's call
-/// that instantiated it: report it there, where the argument can change.
-fn at_user_request(
+/// Where the program can meet an unmet linear obligation. A temporary's is
+/// the expression that produced it. A library body's belongs to the program's
+/// call that instantiated it, where the argument can change.
+fn at_user_source(
     module: &SemModule,
     function: &SemFunction,
     mut diagnostics: Vec<SirDiagnostic>,
@@ -6938,6 +6965,21 @@ fn at_user_request(
         function.source_origin,
         crate::FunctionSourceOrigin::Foreign(_)
     ) {
+        for diagnostic in &mut diagnostics {
+            if let SirDiagnosticKind::UnconsumedLinear {
+                temporary: Some(value),
+                span,
+                ..
+            } = &mut diagnostic.kind
+            {
+                if let Some(source) = function
+                    .definition_provenance(*value)
+                    .and_then(|provenance| module.debug.site_source(provenance))
+                {
+                    span.clone_from(&source.span);
+                }
+            }
+        }
         return diagnostics;
     }
     let Some((span, origin)) = user_request_site(module, function.callable) else {

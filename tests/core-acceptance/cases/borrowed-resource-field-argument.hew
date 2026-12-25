@@ -1,0 +1,81 @@
+// A borrowing call accepts a resource field of a value that is itself only
+// borrowed: a parameter, a receiver, a loop element, an indexed element, or an
+// actor's state.
+#[resource]
+type Item {
+    id: i64;
+}
+
+impl Item {
+    fn close(consume self) {
+        println(f"close {self.id}");
+    }
+}
+
+type Pair {
+    left: Item;
+    right: Item;
+    name: string;
+}
+
+type Crate {
+    pair: Pair;
+    spare: Item;
+}
+
+impl Pair {
+    fn total(self) -> i64 {
+        look(self.left) + look(self.right)
+    }
+}
+
+actor Keeper {
+    let crate: Crate;
+    receive fn sum() -> i64 {
+        look(self.crate.pair.left) + whole(self.crate.pair) + self.crate.spare.id
+    }
+}
+
+fn look(item: Item) -> i64 {
+    item.id
+}
+
+fn whole(pair: Pair) -> i64 {
+    look(pair.left) + look(pair.right)
+}
+
+fn sibling(pair: Pair) -> string {
+    let left = look(pair.left);
+    f"{left} {pair.right.id} {pair.name} {look(pair.left)}"
+}
+
+fn nested(box: Crate) -> i64 {
+    look(box.pair.right) * 10 + look(box.spare)
+}
+
+fn pair(id: i64) -> Pair {
+    Pair { left: Item { id: id }, right: Item { id: id + 1 }, name: f"pair{id}" }
+}
+
+fn main() {
+    {
+        let pairs = [pair(1)];
+        for pair in pairs {
+            println(look(pair.left));
+        }
+        let first = pairs[0];
+        println(whole(first));
+        println(first.total());
+        println(sibling(first));
+        println(look(pairs[0].right));
+    };
+    {
+        let crates = [Crate { pair: pair(3), spare: Item { id: 5 } }];
+        println(nested(crates[0]));
+    };
+    let keeper = spawn Keeper { crate: Crate { pair: pair(6), spare: Item { id: 8 } } };
+    match keeper.sum() {
+        .Ok(n) => println(n),
+        .Err(e) => println(f"{e}"),
+    }
+}

@@ -1,0 +1,161 @@
+// A closure declared `fn[once]` gives up a captured generic owner and needs no
+// copy of it, so one call closes a resource exactly once. A closure that can
+// run again takes a copy each time, which an instance with a copy allows.
+
+import std.concurrency.lifecycle.{Lifecycle};
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+type Pair<T> {
+    value: T;
+    count: i64;
+}
+
+fn drop_inside<T>(consume value: T) -> i64 {
+    let run: fn[once]() -> i64 = move || {
+        let _owned = value;
+        println("inside");
+        1
+    };
+    run()
+}
+
+fn hand_back<T>(consume value: T) -> T {
+    let run: fn[once]() -> T = move || value;
+    run()
+}
+
+fn nested<T>(consume value: T) -> i64 {
+    let outer: fn[once]() -> i64 = move || {
+        let inner: fn[once]() -> i64 = move || {
+            let _owned = value;
+            2
+        };
+        inner()
+    };
+    outer()
+}
+
+fn one_branch<T>(consume value: T, take: bool) -> i64 {
+    let run: fn[once]() -> i64 = move || {
+        if take {
+            let _owned = value;
+            println("taken");
+        }
+        3
+    };
+    run()
+}
+
+fn field<T>(consume pair: Pair<T>) -> i64 {
+    let run: fn[once]() -> i64 = move || {
+        let _owned = pair.value;
+        pair.count
+    };
+    run()
+}
+
+fn count<T>(consume values: Vec<T>) -> i64 {
+    let run = move || values.len();
+    run() + run()
+}
+
+fn copies<T: Clone>(consume value: T) -> i64 {
+    let run = move || {
+        let _owned = value;
+        4
+    };
+    run() + run()
+}
+
+fn copied_machine<M: Machine>(consume value: M) -> i64 {
+    let run = move || {
+        let _copied = value;
+        6
+    };
+    run() + run()
+}
+
+trait Source {
+    type Item;
+    fn get(self) -> Self.Item;
+}
+
+fn consume_item<S: Source>(source: S) -> i64 {
+    let item = source.get();
+    let run: fn[once]() -> i64 = move || {
+        let _owned = item;
+        5
+    };
+    run()
+}
+
+fn konst<T>(consume value: T) -> fn() -> T {
+    move || value
+}
+
+fn relayed<U>(consume value: U) -> fn() -> U {
+    konst(value)
+}
+
+fn whole_twice<T>(consume values: Vec<T>) -> i64 {
+    let run = move || {
+        let taken = values;
+        taken.len()
+    };
+    run() + run()
+}
+
+trait Tally {
+    fn tally(consume self) -> i64;
+}
+
+impl<T> Tally for Pair<T> {
+    fn tally(consume self) -> i64 {
+        let value = self.value;
+        let run = move || {
+            let _owned = value;
+            1
+        };
+        run() + run() + self.count
+    }
+}
+
+fn tally_of<A: Tally>(consume value: A) -> i64 {
+    value.tally()
+}
+
+impl Source for i64 {
+    type Item = Lock;
+    fn get(self) -> Lock {
+        Lock { n: self }
+    }
+}
+
+fn main() {
+    println(drop_inside(Lock { n: 1 }));
+    println(drop_inside("text"));
+    println(hand_back(Lock { n: 2 }).n);
+    println(nested(Lock { n: 3 }));
+    println(one_branch(Lock { n: 4 }, true));
+    println(one_branch(Lock { n: 5 }, false));
+    println(field(Pair { value: Lock { n: 6 }, count: 60 }));
+    println(count([Lock { n: 7 }, Lock { n: 8 }]));
+    println(copies("text"));
+    let created: Lifecycle<i64> = .Created;
+    println(copied_machine(created));
+    println(consume_item(9));
+    let word = relayed("again");
+    println(word() + word());
+    println(whole_twice(["a", "b"]));
+    println(tally_of(Pair { value: "text", count: 5 }));
+}

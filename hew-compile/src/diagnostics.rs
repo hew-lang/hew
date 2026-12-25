@@ -53,9 +53,7 @@ impl DiagnosticSource {
 /// semantic lowering diagnostics).
 ///
 /// `span`/`source` are `None` for the ordinary message-only sites (the code
-/// carries the identity, but there is nowhere in the source to point at —
-/// `E_IMPORT_AMBIGUOUS` spans two files, `E_PACKAGE_ROOT_MISSING` names a
-/// missing file on disk). A site that *does* have a location — such as
+/// carries the identity, but there is nowhere in the source to point at). A site that *does* have a location — such as
 /// `E_MODULE_NOT_FOUND`, ownership refusals, or specialization limits — sets
 /// both so every surface locates it instead of falling back to a zero span.
 #[derive(Debug, Clone)]
@@ -151,18 +149,6 @@ impl FrontendDiagnostic {
             FrontendDiagnosticKind::Type(error) => Some(error.span.clone()),
             FrontendDiagnosticKind::Hir(error) => Some(error.span.clone()),
         }
-    }
-
-    pub(crate) fn message(message: impl Into<String>) -> Self {
-        Self::stage_message(
-            "E_MESSAGE",
-            hew_types::error::DiagChannel::User,
-            DiagnosticSource::Frontend,
-            message,
-            None,
-            Vec::new(),
-            Vec::new(),
-        )
     }
 
     pub(crate) fn coded_message(code: &str, message: impl Into<String>) -> Self {
@@ -336,27 +322,7 @@ impl FrontendFailure {
         )
     }
 
-    /// [`FrontendFailure::coded_message`], but the diagnostic also carries a
-    /// span and the source it indexes into, so a renderer can point at it
-    /// instead of showing a bare message. Used only by `E_MODULE_NOT_FOUND`,
-    /// which can locate the offending `import` statement.
-    pub(crate) fn coded_message_at(
-        code: &str,
-        message: impl Into<String>,
-        span: Range<usize>,
-        source: &str,
-        filename: &str,
-    ) -> Self {
-        let message = message.into();
-        Self::new(
-            message.clone(),
-            vec![FrontendDiagnostic::coded_message_at(
-                code, message, span, source, filename,
-            )],
-        )
-    }
-
-    /// [`Self::coded_message_at`], with secondary cross-file locations and
+    /// [`Self::coded_message`], with a location, secondary cross-file ones and
     /// help lines. See [`FrontendDiagnostic::coded_message_with_notes`].
     pub(crate) fn coded_message_with_notes(
         code: &str,
@@ -599,6 +565,21 @@ pub fn display_path(path: &Path) -> String {
         .map(|rest| format!(r"\\{rest}"))
         .or_else(|| text.strip_prefix(r"\\?\").map(str::to_string))
         .unwrap_or(text)
+}
+
+/// `path` as Hew suggests it to people or writes it to `hew.toml` and
+/// `hew.lock`: [`display_path`] with `/` between components, which every
+/// platform reads, so a suggestion can be pasted anywhere and a manifest
+/// moves between hosts. Windows allows no `\` in a name, so there every
+/// `\` is a separator.
+#[must_use]
+pub fn portable_path(path: &Path) -> String {
+    let text = display_path(path);
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text
+    }
 }
 
 pub(crate) fn build_module_source_map(
@@ -1358,6 +1339,7 @@ mod session_error_totality_tests {
                 kind: SirDiagnosticKind::UnconsumedLinear {
                     binding: Some("token".into()),
                     within: None,
+                    temporary: None,
                     span: 16..26,
                     source_origin: FunctionSourceOrigin::RootUnit,
                 },
@@ -1474,5 +1456,26 @@ mod session_error_totality_tests {
             saw.iter().all(|&seen| seen),
             "every SessionError variant must be exercised: {saw:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod portable_path_tests {
+    use std::path::Path;
+
+    use super::portable_path;
+
+    #[test]
+    fn a_suggested_path_is_spelled_with_forward_slashes() {
+        let joined = Path::new("..").join("ws").join("util");
+        assert_eq!(portable_path(&joined), "../ws/util");
+        #[cfg(windows)]
+        {
+            assert_eq!(portable_path(Path::new(r"\\?\C:\src\pkg")), "C:/src/pkg");
+            assert_eq!(
+                portable_path(Path::new(r"\\?\UNC\host\share\pkg")),
+                "//host/share/pkg"
+            );
+        }
     }
 }

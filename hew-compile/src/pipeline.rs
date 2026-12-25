@@ -801,6 +801,7 @@ fn run_frontend_after_parse_with_dependency_cache(
     ) {
         return state.stop(failure);
     }
+    crate::frontend_options::order_handlers(&mut state.program, &options.handler_order);
 
     let (typecheck_result, type_diagnostics) = typecheck_program_with_dependency_cache(
         &state.program,

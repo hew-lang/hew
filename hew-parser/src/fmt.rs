@@ -870,7 +870,7 @@ impl<'a> Formatter<'a> {
                 self.comma_sep(&fields, write_field);
                 self.write(", ");
                 self.flush_inline_comments(dots);
-                self.format_record_base(base);
+                self.format_spread(base);
                 let after = self.token_at_or_after(base.1.end);
                 if matches!(self.tokens.get(after), Some((hew_lexer::Token::Comma, _))) {
                     self.write(",");
@@ -887,7 +887,7 @@ impl<'a> Formatter<'a> {
             Some((true, dots)) => {
                 self.flush_inline_comments(dots);
                 self.write_base_space();
-                self.format_record_base(base);
+                self.format_spread(base);
                 self.flush_comments_before_token_after(base.1.end);
             }
             Some((false, dots)) => {
@@ -896,7 +896,7 @@ impl<'a> Formatter<'a> {
             }
             None => {
                 self.write_base_space();
-                self.format_record_base(base);
+                self.format_spread(base);
                 self.flush_comments_before_token_after(base.1.end);
             }
         }
@@ -916,12 +916,18 @@ impl<'a> Formatter<'a> {
         self.write(if line_start { "}" } else { " }" });
     }
 
-    /// Write `..base`. A base that itself starts with a dot (`.Variant`) keeps
-    /// a space after the `..`, since `...` is a different token.
-    fn format_record_base(&mut self, base: &Spanned<Expr>) {
+    /// Write `..value`: a record base or an array spread.
+    fn format_spread(&mut self, value: &Spanned<Expr>) {
         self.write("..");
+        self.format_after_dots(value);
+    }
+
+    /// Write the operand of a `..` or `..=` just printed. One that itself
+    /// starts with a dot (`.Variant`) keeps a space before it, since `...` is
+    /// a different token.
+    fn format_after_dots(&mut self, operand: &Spanned<Expr>) {
         let start = self.output.len();
-        self.format_expr(base);
+        self.format_expr(operand);
         if self.output[start..].starts_with('.') {
             self.output.insert(start, ' ');
         }
@@ -955,7 +961,7 @@ impl<'a> Formatter<'a> {
         let (next_comment, cursor) = (self.next_comment, self.prev_source_pos);
         self.next_comment = 0;
         self.prev_source_pos = dots;
-        self.format_record_base(base);
+        self.format_spread(base);
         self.flush_inline_comments(end);
         self.comments = rest;
         self.next_comment = next_comment;
@@ -2853,8 +2859,7 @@ impl<'a> Formatter<'a> {
                     // The base comes first, so the fields that override it read
                     // after the value they override (D488).
                     if let Some(base) = base {
-                        self.write("..");
-                        self.format_expr(base);
+                        self.format_spread(base);
                         if !fields.is_empty() {
                             self.write(", ");
                         }
@@ -5175,9 +5180,10 @@ impl<'a> Formatter<'a> {
                 let bounds = self.trailing_list(&expr.1, "]");
                 self.delimited_list("[", "]", elements, bounds, false, true, |f, element| {
                     if element.is_spread() {
-                        f.write("..");
+                        f.format_spread(element.expr());
+                    } else {
+                        f.format_expr(element.expr());
                     }
-                    f.format_expr(element.expr());
                 });
             }
             Expr::ArrayRepeat { value, count } => {
@@ -5644,12 +5650,7 @@ impl<'a> Formatter<'a> {
                     self.write(op);
                 }
                 if let Some(e) = end {
-                    let at = self.output.len();
-                    self.format_expr(e);
-                    // `.. .o` must not close up into `...o`, which is no operator.
-                    if self.output[at..].starts_with('.') {
-                        self.output.insert(at, ' ');
-                    }
+                    self.format_after_dots(e);
                 }
             }
             Expr::Await(inner) => {

@@ -2125,6 +2125,7 @@ struct ControlState {
     scope_exit_sites: Vec<Option<hew_hir::SiteId>>,
     scope_loans: Vec<ValueId>,
     scope_loan_floors: Vec<usize>,
+    release_groups: Vec<cleanup::ReleaseGroup>,
     ended_loans: std::collections::HashSet<ValueId>,
     defers: Vec<deferred::PendingDefer>,
     task_scopes: Vec<tasks::TaskScopeFrame>,
@@ -2155,6 +2156,15 @@ struct BindingLoans {
     /// inside a branch would leave it live on the sibling path, so it only
     /// ends early where control has not diverged since.
     branch_depth: usize,
+}
+
+/// Where a body took a value out of actor state, and the value.
+#[derive(Clone)]
+struct StateTake {
+    /// The value's name, when the source gave it one.
+    read: Option<String>,
+    ty: ResolvedTy,
+    span: hew_parser::ast::Span,
 }
 
 struct MatchExit {
@@ -2271,6 +2281,8 @@ struct LoopScope {
     carried: Vec<BindingId>,
     preserved: BTreeSet<ValueId>,
     scope_floor: usize,
+    /// Loans held outside the loop, such as an enclosing match's scrutinee.
+    loan_depth: usize,
 }
 
 /// A checked local root and concrete aggregate projections. Resolving this
@@ -2350,6 +2362,8 @@ struct Builder<'hir, 'service> {
     /// opened. A loan taken inside the scope ends at every exit from it,
     /// including a loop back-edge, `break` and `return`.
     scope_loan_floors: Vec<usize>,
+    /// The release group of each scope in [`Self::scopes`].
+    release_groups: Vec<cleanup::ReleaseGroup>,
     metadata: Option<BindingId>,
     /// Scope loans a `let` binding names. Such a loan ends at the binding's
     /// last use rather than at the scope's exit: the point where the borrowed
@@ -2373,6 +2387,10 @@ struct Builder<'hir, 'service> {
     /// A terminating path must end these loans before owner cleanup; a probe
     /// loan also ends before its candidate fails or its owner transfers.
     argument_receiver_loans: Vec<ValueId>,
+    /// Loans a destructure holds for the patterns nested in it, and the
+    /// carriers of those patterns that are still to be read.
+    pattern_loans: Vec<ValueId>,
+    pattern_carriers: std::collections::HashSet<BindingId>,
     /// Names a guard binds that its arm would own once selected. A guard
     /// that consumes one meets the guard rule, not the loan it reads through.
     guard_owners: HashSet<BindingId>,
@@ -2390,6 +2408,8 @@ struct Builder<'hir, 'service> {
     /// The actor-state fields, receiver fields and locals this path may
     /// have emptied or a fault path left unsettled.
     seats: deferred::SeatState,
+    /// Where this body first took each place of actor state.
+    state_takes: BTreeMap<PlaceId, StateTake>,
     /// Each active indexed update holds its leaf and open ancestors until
     /// refill. A fault restores nested updates from the innermost out.
     slot_recovery: Vec<(ValueId, writable::Writeback)>,

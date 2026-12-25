@@ -409,6 +409,31 @@ impl Checker {
         self.record_owned_generic_requirement(self.current_callable_declaration(), kind, ty, span);
     }
 
+    /// Owe a copy of `ty` at each instantiation, when a type parameter decides
+    /// whether `operation` can copy the `part` of its receiver.
+    pub(in crate::check) fn require_element_copy(
+        &mut self,
+        operation: &str,
+        part: &'static str,
+        ty: &Ty,
+        span: &Span,
+    ) {
+        let ty = self.subst.resolve(ty);
+        if ty.has_inference_var() || self.generic_obligation_owners(&[&ty]).is_empty() {
+            return;
+        }
+        let bounded = self.promises_copy(&ty);
+        self.record_generic_requirement(
+            GenericRequirementKind::ElementCopy {
+                operation: operation.to_string(),
+                part,
+                bounded,
+            },
+            &ty,
+            span,
+        );
+    }
+
     pub(in crate::check) fn record_owned_generic_requirement(
         &mut self,
         mut owner: Option<crate::DefId>,
@@ -870,6 +895,14 @@ impl Checker {
             });
     }
 
+    /// Drop the application recorded for the call at `span`, which the program
+    /// does not make.
+    pub(in crate::check) fn forget_generic_instantiation(&mut self, span: &Span) {
+        let module = &self.current_module;
+        self.generic_fn_instantiation_sites
+            .retain(|site| site.span != *span || site.source_module != *module);
+    }
+
     /// Split the recorded applications into concrete roots and generic → generic
     /// edges.
     ///
@@ -1232,6 +1265,31 @@ impl Checker {
         new_errors
     }
 
+    fn missing_eq_error(concrete: &Ty, span: &Span, service: &mut TypeFactService) -> TypeError {
+        let error = TypeError::new(
+            TypeErrorKind::NotComparable,
+            span.clone(),
+            format!(
+                "`{}` has no selected Eq implementation for equality comparison",
+                concrete.user_facing()
+            ),
+        );
+        match Self::component_without_eq(service, concrete) {
+            Some(component) => {
+                let how = "a fixed array has no `==`; compare its elements one by one";
+                if component == *concrete {
+                    error.with_suggestion(how.to_string())
+                } else {
+                    error.with_suggestion(format!(
+                        "it holds a `{}`, and {how}",
+                        component.user_facing()
+                    ))
+                }
+            }
+            None => error,
+        }
+    }
+
     /// The refusal of an ordering whose operand settled on a type parameter
     /// that carries no `PartialOrd` bound.
     fn settled_unbounded_ordering(
@@ -1281,28 +1339,7 @@ impl Checker {
                         pending,
                     ));
                 }
-                let error = TypeError::new(
-                    TypeErrorKind::NotComparable,
-                    span.clone(),
-                    format!(
-                        "`{}` has no selected Eq implementation for equality comparison",
-                        concrete.user_facing()
-                    ),
-                );
-                match Self::component_without_eq(service, concrete) {
-                    Some(component) => {
-                        let how = "a fixed array has no `==`; compare its elements one by one";
-                        if component == *concrete {
-                            error.with_suggestion(how.to_string())
-                        } else {
-                            error.with_suggestion(format!(
-                                "it holds a `{}`, and {how}",
-                                component.user_facing()
-                            ))
-                        }
-                    }
-                    None => error,
-                }
+                Self::missing_eq_error(concrete, span, service)
             }
             GenericRequirementKind::Ordering(op, _) => self.ordering_error(*op, concrete, span)?,
             GenericRequirementKind::CaptureSnapshot { root, method }
@@ -1323,6 +1360,23 @@ impl Checker {
                     TypeError::new(TypeErrorKind::ClosureExplicitMoveRequired { name: root.clone(), ty: concrete.user_facing().to_string() }, span.clone(),
                     format!("capture `{root}` has no independent snapshot operation; use `move` to transfer it into the closure"))
                 }
+            }
+            GenericRequirementKind::CaptureCopy { name, bounded }
+                if self.place_read_transfers_ownership(concrete)
+                    && (!bounded
+                        || self.type_satisfies_trait(
+                            concrete,
+                            crate::DefTable::predicate(crate::Predicate::Clone),
+                        )) =>
+            {
+                self.capture_copy_error(requirement, name, concrete, pending, *bounded)
+            }
+            GenericRequirementKind::ElementCopy {
+                operation,
+                part,
+                bounded,
+            } if self.instance_lacks_copy(concrete, *bounded) => {
+                self.element_copy_error(requirement, operation, part, concrete, pending, *bounded)
             }
             GenericRequirementKind::Service(operation) => {
                 self.check_service_contract(concrete, *operation, span, service)?
@@ -1345,10 +1399,139 @@ impl Checker {
             GenericRequirementKind::Eq
             | GenericRequirementKind::DefaultBounds
             | GenericRequirementKind::CaptureSnapshot { .. }
+            | GenericRequirementKind::CaptureCopy { .. }
+            | GenericRequirementKind::ElementCopy { .. }
             | GenericRequirementKind::ResourceClose => return None,
         };
         error.source_module.clone_from(module);
         Some(error)
+    }
+
+    /// The refusal for an instance whose closure can run again but would leave
+    /// nothing in its capture `name` for the next call.
+    fn capture_copy_error(
+        &self,
+        requirement: &GenericRequirement,
+        name: &str,
+        concrete: &Ty,
+        pending: Option<&PendingInstantiation>,
+        bounded: bool,
+    ) -> TypeError {
+        let read = Self::capture_read_help(name);
+        let concrete = concrete.user_facing();
+        let once =
+            format!("declare the closure's type `fn[once]`, so it takes `{name}` at most once");
+        let Some(pending) = pending else {
+            return TypeError::new(
+                TypeErrorKind::BoundsNotSatisfied,
+                requirement.span.clone(),
+                format!(
+                    "the closure takes its capture `{name}`, but `{concrete}` has no copy to \
+                     leave behind for its next call"
+                ),
+            )
+            .with_suggestion(once)
+            .with_suggestion(read);
+        };
+        let callee = self.instantiated_body(pending);
+        let mut error = TypeError::new(
+            TypeErrorKind::BoundsNotSatisfied,
+            pending.report_span.clone(),
+            format!(
+                "in this instantiation `{concrete}` has no copy, so the closure in {callee} \
+                 cannot take its capture `{name}` each time it runs"
+            ),
+        )
+        .with_note_source(
+            requirement.span.clone(),
+            format!("the closure takes `{name}` here"),
+            requirement.source_module.clone(),
+        );
+        if let Some(bound) = self.clone_bound_help(requirement, pending, bounded) {
+            error = error.with_suggestion(bound);
+        }
+        error.with_suggestion(once).with_suggestion(read)
+    }
+
+    /// The generic body an instantiation reaches. A requirement sits in the
+    /// last body of the chain, which the call reaches through any generic
+    /// callers before it.
+    fn instantiated_body(&self, pending: &PendingInstantiation) -> String {
+        if self.defs.kind(pending.callee) == crate::DeclarationKind::Closure {
+            "this generic closure".to_string()
+        } else {
+            format!("`{}`", self.defs.callable_diagnostic_path(pending.callee))
+        }
+    }
+
+    /// The `Clone` bounds that would refuse an instance with no copy at its
+    /// declaration. An inferred closure parameter has no declaration to bound.
+    fn clone_bound_help(
+        &self,
+        requirement: &GenericRequirement,
+        pending: &PendingInstantiation,
+        bounded: bool,
+    ) -> Option<String> {
+        if bounded || self.defs.kind(pending.callee) == crate::DeclarationKind::Closure {
+            return None;
+        }
+        let bounds = requirement
+            .owner_type_params
+            .iter()
+            .filter(|parameter| Self::ty_mentions_type_params(&requirement.ty, &[**parameter]))
+            .map(|parameter| format!("`{}: Clone`", parameter.spelling))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        Some(format!("bound {bounds} to accept only types with a copy"))
+    }
+
+    /// Whether `concrete` has no copy and no `Clone` bound reports it.
+    fn instance_lacks_copy(&mut self, concrete: &Ty, bounded: bool) -> bool {
+        self.parameter_clone_kind(concrete) == Some(crate::type_facts::CloneKind::None)
+            && (!bounded
+                || self.type_satisfies_trait(
+                    concrete,
+                    crate::DefTable::predicate(crate::Predicate::Clone),
+                ))
+    }
+
+    /// The refusal for an instance whose elements a collection operation
+    /// cannot copy.
+    fn element_copy_error(
+        &self,
+        requirement: &GenericRequirement,
+        operation: &str,
+        part: &str,
+        concrete: &Ty,
+        pending: Option<&PendingInstantiation>,
+        bounded: bool,
+    ) -> TypeError {
+        let concrete = concrete.user_facing();
+        let Some(pending) = pending else {
+            return TypeError::new(
+                TypeErrorKind::BoundsNotSatisfied,
+                requirement.span.clone(),
+                format!("`{operation}` copies the {part}, but `{concrete}` has no copy"),
+            );
+        };
+        let callee = self.instantiated_body(pending);
+        let error = TypeError::new(
+            TypeErrorKind::BoundsNotSatisfied,
+            pending.report_span.clone(),
+            format!(
+                "in this instantiation `{concrete}` has no copy, so `{operation}` in {callee} \
+                 cannot copy the {part}"
+            ),
+        )
+        .with_note_source(
+            requirement.span.clone(),
+            format!("`{operation}` copies the {part} here"),
+            requirement.source_module.clone(),
+        );
+        match self.clone_bound_help(requirement, pending, bounded) {
+            Some(bound) => error.with_suggestion(bound),
+            None => error,
+        }
     }
 
     /// The fixed array that leaves `ty` without `==`, found through the
@@ -1449,7 +1632,7 @@ impl Checker {
     /// along a long generic call chain. A cycle back to the same instance is
     /// conservatively relevant: the discharge walk decides it.
     fn generic_instantiation_is_relevant(
-        &self,
+        &mut self,
         root: &GenericInstantiation,
         requirements: &GenericDemands,
         edges: &GenericEdges,
@@ -1492,7 +1675,7 @@ impl Checker {
     /// The calls `instance` makes, or `None` when its own body has a demand or
     /// a call whose target is not settled.
     fn demand_free_calls(
-        &self,
+        &mut self,
         instance: &GenericInstantiation,
         requirements: &GenericDemands,
         edges: &GenericEdges,
@@ -1523,7 +1706,7 @@ impl Checker {
     }
 
     fn requirement_is_demanded(
-        &self,
+        &mut self,
         requirement: &GenericRequirement,
         substitution: &HashMap<crate::ParamHead, Ty>,
     ) -> bool {
@@ -1537,6 +1720,12 @@ impl Checker {
             | GenericRequirementKind::MachinePayload(_)
             | GenericRequirementKind::Service(_) => true,
             GenericRequirementKind::CaptureSnapshot { .. } => !self.capture_is_cloneable(&concrete),
+            GenericRequirementKind::CaptureCopy { .. } => {
+                self.place_read_transfers_ownership(&concrete)
+            }
+            GenericRequirementKind::ElementCopy { bounded, .. } => {
+                self.instance_lacks_copy(&concrete, bounded)
+            }
             GenericRequirementKind::ResourceClose => {
                 !self.resource_close_instances(&concrete).is_empty()
             }
@@ -2013,6 +2202,9 @@ impl Checker {
         new_errors: &mut Vec<TypeError>,
     ) {
         let mut relevant = HashMap::new();
+        // One bound settles every copy a call owes for a type, so a call
+        // reports the first operation that lacks it.
+        let mut refused_copies: HashSet<(Span, Option<String>, Ty)> = HashSet::new();
         let mut visited: HashSet<(GenericInstantiation, bool, Span, Option<String>)> =
             HashSet::new();
         for root in roots {
@@ -2060,7 +2252,16 @@ impl Checker {
                         service,
                         Some(&pending),
                     ) {
-                        new_errors.push(error);
+                        let repeated =
+                            matches!(requirement.kind, GenericRequirementKind::ElementCopy { .. })
+                                && !refused_copies.insert((
+                                    pending.report_span.clone(),
+                                    pending.report_module.clone(),
+                                    concrete.clone(),
+                                ));
+                        if !repeated {
+                            new_errors.push(error);
+                        }
                     }
                     work.extend(self.resource_close_pending(
                         requirement,

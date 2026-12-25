@@ -581,6 +581,7 @@ impl Checker {
                 let ty = self.synthesize(&inner.0, &inner.1);
                 self.record_receiver_output(self.env.has_pending_defers());
                 let ty = self.subst.resolve(&ty);
+                self.consume_captured_operand(&inner.0, &inner.1, &ty);
                 if ty.as_option().is_some() || ty.as_result().is_some() {
                     self.check_propagating_actor_exit(span, ty.as_result().is_some());
                 }
@@ -1221,6 +1222,7 @@ impl Checker {
             SpanKey::in_module(span, self.current_module_idx),
             recovery_kind,
         );
+        self.consume_captured_operand(&operand.0, &operand.1, &container);
         let entry = self.env.ownership_snapshot();
         self.env.push_scope();
         if let Some((Some(name), binding_span)) = error {
@@ -1234,6 +1236,7 @@ impl Checker {
         } else {
             self.check_expr_with_expected(&body.0, &body.1, &payload)
         };
+        self.record_value_transfer(&body.0, &body.1);
         let taken = BranchArmExit {
             ownership: self.env.ownership_snapshot(),
             diverges: Self::arm_skips_join(&body_ty),
@@ -1484,6 +1487,9 @@ impl Checker {
         // authority on that rule) and so are assignment targets, which
         // write rather than read.
         if !is_moved && !is_write_target {
+            if shadowed {
+                self.env.note_lent_read(binding_id, &[], span, false);
+            }
             if !shadowed {
                 self.report_place_use_after_move(ident, &[], span);
             } else if let Some(moved) = moved_projection {
@@ -1576,6 +1582,7 @@ impl Checker {
             acquisition: crate::ClosureCaptureAcquisition::Snapshot,
             access: crate::ClosureCaptureAccess::Read,
             consumption: crate::ClosureCaptureConsumption::Retained,
+            taken: None,
             is_send: false,
             is_sync: false,
             use_span: span.clone(),

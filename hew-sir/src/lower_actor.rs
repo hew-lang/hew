@@ -1679,6 +1679,7 @@ impl Builder<'_, '_> {
                 ty: self.ty(&expression.ty),
                 span: expression.span.clone(),
                 exit: None,
+                continues: false,
             },
             span: expression.span.clone(),
             is_generator: false,

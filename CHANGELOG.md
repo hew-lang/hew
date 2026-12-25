@@ -95,8 +95,8 @@
   and `cow` for ownership at actor sends and codec calls.
 - `hew agent context` prints the project's packages, dependencies and source
   files as JSON. `hew agent mcp` serves the commands as Model Context
-  Protocol tools. `hew agent init` adds a Hew section to AGENTS.md. `hew agent
-schema` also says what each command writes, contacts and runs.
+  Protocol tools. `hew agent init` adds a Hew section to AGENTS.md.
+  `hew agent schema` also says what each command writes, contacts and runs.
 - `hew clean` removes build output, and `hew doctor` checks that the machine
   can build, run and debug Hew programs.
 - `hew -C DIR` runs a command in another directory. `check`, `fix`, `build`
@@ -136,6 +136,8 @@ schema` also says what each command writes, contacts and runs.
 
 ### Fixed
 
+- `hew fmt` keeps the space in `[.. .variant]`. It printed `...`, which does
+  not parse, so it refused to format the file.
 - An operand that never produces a value, as in `f(panic("p"))`, `f(return 1)`
   or `[return 1]`, ends the expression around it after the operands before it
   have run. It failed inside the compiler.
@@ -398,6 +400,57 @@ schema` also says what each command writes, contacts and runs.
   the OS error code when one is available.
 - `fs.list_dir` reports failures even when the OS supplies no error
   number. Confined code can format file, network and process errors.
+- A `match`, `if let` or `while let` whose arm is `_` no longer skips a
+  resource's `close`.
+- A pattern that leaves out a resource, as in `let (_, n) = pair` or
+  `Entry { count, .. }`, reads a captured value, a borrowed parameter or actor
+  state without taking it. These forms previously failed inside the compiler
+  or were refused as a consume.
+- `let _ = value` leaves a place with its owner, as a `_` arm does, so the value
+  stays usable. It previously counted as a move.
+- A `match`, `if let` or `let ... else` in a closure can give away the payload
+  of a captured enum, which makes the closure call-once. It was previously
+  refused even for one call. An arm that only reads the payload still leaves
+  the closure repeatable.
+- `let ... else` reads a borrowed or captured enum in place, as a `match` arm
+  does. Binding a payload that has no copy was previously refused.
+- A `defer` in a `match` arm or after a `let ... else` can read a payload the
+  pattern borrows when the function returns early or fails. It was previously
+  refused.
+- `break` out of a `match` arm that reads a captured record's enum field no
+  longer crashes the compiler.
+- A pattern can reuse the name of the value it matches, as in
+  `if let .Some(held) = held { ... }`, when the payload has no copy. The name
+  was previously reported as already moved.
+- `??` and `handle` inside a closure can return a captured resource as their
+  fallback. The compiler previously failed.
+- `E_MUST_CONSUME` for a temporary points at the expression that made the value
+  instead of the whole function.
+- A generic body reached through a trait bound, an associated function or a
+  trait object has its requirements checked for each instance. `==` on a type
+  without `Eq` in such a body previously failed inside the compiler.
+- A generic body that copies a collection's elements, as in
+  `fn dup<T>(v: Vec<T>) -> Vec<T> { v.clone() }`, is refused at the call that
+  gives it an element type with no copy. The same holds for `HashMap` keys
+  and pipelines such as `filter` and `map`. These calls previously failed inside
+  the compiler.
+- A lambda actor can take a captured value with no copy, or the payload of a
+  captured enum, when it stores a replacement on every path, as a named actor
+  can with a `var` field. One that can finish without a replacement is refused
+  where it gives the value away. Taking the whole capture and replacing it on
+  some paths, or renaming it as in `let kept = lock`, previously failed inside
+  the compiler.
+- A named actor can read the payload of an enum in a field in place, as in
+  `.Some(lock) => lock.n`, also through a nested `match`. One that takes a payload
+  out of its state is refused at the move instead of at the pattern.
+- A tuple or record pattern inside a payload, as in
+  `.Pair((lock, count)) => lock.n + count`, reads a borrowed parameter, a
+  capture or actor state in place. It was refused, with an error that named an
+  internal variable.
+- `.clone()` on a `Vec`, `HashMap`, `HashSet`, `Option` or record that holds a
+  resource reports `E_NOT_CLONEABLE`. The error had no code.
+- A resource field of a borrowed value or a capture can be passed to a
+  borrowing parameter, as in `peek(entry.lock)`.
 - The compiler checks reserved metric names against the same built-in
   series as the runtime. Glob errors are classified by cause, independently
   of the host's wording.
@@ -420,6 +473,18 @@ schema` also says what each command writes, contacts and runs.
 
 ### Changed (breaking)
 
+- Parentheses around the name of a record literal, as in `(.point) { x: 1 }`,
+  are a syntax error for every kind of name.
+- A closure that takes a captured resource out of its capture is call-once and
+  closes it exactly once, whichever form takes it. Destructuring, matching,
+  recovering, spawning with or updating such a capture previously failed inside
+  the compiler. A closure that takes a captured generic value and can run again
+  is refused at the call that instantiates it with a type that has no copy; the
+  error names the capture and the ways out.
+- A lambda actor that renames the payload of a captured enum, as in
+  `.Some(lock) => { let kept = lock; kept.n }`, and does not replace it is
+  refused (`E_USE_AFTER_CONSUME`) when the payload has no copy, as in a named
+  actor.
 - A generic type written as an annotation needs its type arguments, and a
   selective import of a private name is refused.
 - A `Result` that ends a loop body or a branch of an `if` or `match` statement,

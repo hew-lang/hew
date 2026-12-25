@@ -336,6 +336,7 @@ impl LowerCtx<'_> {
             ty,
             span: span.clone(),
             exit: None,
+            continues: false,
         })
     }
 
@@ -601,6 +602,7 @@ impl LowerCtx<'_> {
                 ty: vec_ty.clone(),
                 span: span.clone(),
                 exit: None,
+                continues: false,
             }),
             vec_ty,
         )
@@ -923,6 +925,7 @@ impl LowerCtx<'_> {
                 ty: vec_ty.clone(),
                 span: span.clone(),
                 exit: None,
+                continues: false,
             }),
             vec_ty,
         )
@@ -1327,6 +1330,7 @@ impl LowerCtx<'_> {
                 ty: result_ty.clone(),
                 span,
                 exit: None,
+                continues: false,
             }),
             result_ty,
         )

@@ -308,7 +308,11 @@ impl Checker {
             .map(|ty| self.instantiate_type_def_member(ty, &definition.type_params, args))
     }
 
-    pub(super) fn independent_record_or_tuple_field(&self, parent: &Ty, field: &str) -> Option<Ty> {
+    pub(in crate::check) fn independent_record_or_tuple_field(
+        &self,
+        parent: &Ty,
+        field: &str,
+    ) -> Option<Ty> {
         match parent {
             Ty::Tuple(items) => items.get(field.parse::<usize>().ok()?).cloned(),
             Ty::Named { head, args } => {
@@ -586,6 +590,8 @@ impl Checker {
                 .contains(&SpanKey::in_module(site, self.current_module_idx))
         }) {
             err = err.with_suggestion("use the handle through the actor that now owns it");
+        } else if let Some(capture) = self.call_once_capture(ty) {
+            err = self.explain_call_once(err, capture);
         } else if self.registry.implements_marker(ty, MarkerTrait::Clone)
             && !self.place_read_transfers_ownership(ty)
         {
@@ -621,6 +627,10 @@ impl Checker {
         }
         self.env
             .note_place_use(root, path, span, self.place_base_depth > 0);
+        if let Some(owner) = self.env.lookup_ref(root).map(|binding| binding.id) {
+            self.env
+                .note_lent_read(owner, path, span, self.place_base_depth > 0);
+        }
         let conflict = self.env.place_move_conflict(root, path);
         let moved_at = conflict.as_ref().map(|(_, _, moved_at)| moved_at.clone());
         if self.reads_moved_argument(root, path, moved_at.as_ref()) {
@@ -821,6 +831,7 @@ impl Checker {
 
     pub(super) fn enforce_spawn_transfer(&mut self, expr: &Expr, span: &Span, ty: &Ty) {
         let ty = self.normalize_for_use(ty);
+        self.consume_captured_operand(expr, span, &ty);
         if self.type_is_send(&ty)
             || self.ty_message_payload_contains_opaque(&ty).is_none()
             || !self.registry.spawn_transfer(&ty, &|param, marker| {

@@ -174,9 +174,14 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                             self.module,
                             &format!("{name}_release"),
                             |values, frame, environment| {
-                                for index in
+                                let order =
                                     hew_mir::physical::release_field_indices(glue.fields.len())
-                                {
+                                        .collect::<Vec<_>>();
+                                let last = release::may_leave_owners(
+                                    values.module,
+                                    order.iter().map(|&index| glue.fields[index].destroy),
+                                );
+                                for (index, last) in order.into_iter().zip(last) {
                                     let field = &glue.fields[index];
                                     let index = index as u32;
                                     let live = environment_mask_bit(
@@ -210,15 +215,7 @@ impl<'ctx> ModuleEmitter<'ctx, '_> {
                                             environment,
                                             index,
                                         )?;
-                                        let field_layout =
-                                            self.module.target.layout(&field.ty).ok_or_else(
-                                                || {
-                                                    CodegenError::FailClosed(
-                                                        "capture release lacks layout".into(),
-                                                    )
-                                                },
-                                            )?;
-                                        release::slot(values, frame, slot, field_layout, action)?;
+                                        release::part(values, frame, slot, field, action, last)?;
                                     }
                                     values
                                         .builder

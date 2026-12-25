@@ -115,6 +115,7 @@ fn invoke<'ctx>(
     frame: &coro::Frame<'ctx>,
     callee: PointerValue<'ctx>,
     source: PointerValue<'ctx>,
+    last: bool,
 ) -> CodegenResult<()> {
     publish_fault(values, frame)?;
     let pointer = values.ctx.ptr_type(AddressSpace::default());
@@ -125,7 +126,11 @@ fn invoke<'ctx>(
         .llvm_ctx("clear release child fault")?;
     let create = get_or_declare_external(
         values.llvm,
-        "hew_coro_state_cleanup_child",
+        if last {
+            "hew_coro_state_tail_cleanup_child"
+        } else {
+            "hew_coro_state_cleanup_child"
+        },
         pointer.fn_type(&[pointer.into()], false),
     )?;
     let child = suspend::call_value(
@@ -300,6 +305,145 @@ fn combine<'ctx>(
     Ok(())
 }
 
+/// Which of these releases, listed in order, may leave owners to the traversal
+/// that started the enclosing one: those with nothing after them that has to
+/// run first.
+pub(super) fn may_leave_owners(
+    module: &PhysicalModule,
+    actions: impl DoubleEndedIterator<Item = Option<DestroyAction>>,
+) -> Vec<bool> {
+    let mut last = true;
+    let mut answers: Vec<_> = actions
+        .rev()
+        .map(|action| {
+            let answer = last;
+            last &= !action.is_some_and(|action| module.releases.runs_in_place(action));
+            answer
+        })
+        .collect();
+    answers.reverse();
+    answers
+}
+
+/// Release one part of the value the enclosing release consumes. The `last`
+/// part leaves its owners to the traversal in progress instead of nesting
+/// another, so a chain of any length takes the same native stack.
+pub(super) fn part<'ctx>(
+    values: &ValueEmitter<'_, 'ctx>,
+    frame: &coro::Frame<'ctx>,
+    source: PointerValue<'ctx>,
+    recipe: &PhysicalValueRecipe,
+    action: DestroyAction,
+    last: bool,
+) -> CodegenResult<()> {
+    let layout = values
+        .module
+        .target
+        .layout(&recipe.ty)
+        .ok_or_else(|| CodegenError::FailClosed("released part lacks layout".into()))?;
+    if !last || !values.module.releases.suspends(action) {
+        return slot(values, frame, source, layout, action);
+    }
+    let indirect = match action {
+        DestroyAction::Resource(_) => return slot(values, frame, source, layout, action),
+        DestroyAction::Aggregate(_) => false,
+        DestroyAction::Variant(_) => values.variant_layout(&recipe.ty)?.is_indirect,
+        _ => true,
+    };
+    if !indirect {
+        let callee = callback(
+            values.ctx,
+            values.target_data,
+            values.llvm,
+            values.module,
+            layout,
+            action,
+        )?;
+        return invoke(
+            values,
+            frame,
+            callee.as_global_value().as_pointer_value(),
+            source,
+            true,
+        );
+    }
+    let cursor = if let Some(cursor) = begin(values, source, action)? {
+        cursor
+    } else {
+        let pointer = values.ctx.ptr_type(AddressSpace::default());
+        let descriptor = managed::ensure_value_layout(
+            values.ctx,
+            values.target_data,
+            values.llvm,
+            values.module,
+            &recipe.ty,
+        )?;
+        let take = get_or_declare_external(
+            values.llvm,
+            "hew_release_value_begin",
+            pointer.fn_type(&[pointer.into(); 2], false),
+        )?;
+        suspend::call_value(
+            values.builder,
+            take,
+            &[source.into(), descriptor.into()],
+            "release.cursor",
+        )?
+        .into_pointer_value()
+    };
+    leave_or_drain(values, frame, cursor)
+}
+
+/// Leave owners to the traversal that started this release, or release them
+/// here where none did.
+fn leave_or_drain<'ctx>(
+    values: &ValueEmitter<'_, 'ctx>,
+    frame: &coro::Frame<'ctx>,
+    cursor: PointerValue<'ctx>,
+) -> CodegenResult<()> {
+    let pointer = values.ctx.ptr_type(AddressSpace::default());
+    let i32_ty = values.ctx.i32_type();
+    let leave = get_or_declare_external(
+        values.llvm,
+        "hew_release_leave",
+        i32_ty.fn_type(&[pointer.into(); 2], false),
+    )?;
+    let left = suspend::call_value(
+        values.builder,
+        leave,
+        &[frame.state.into(), cursor.into()],
+        "release.left",
+    )?
+    .into_int_value();
+    let here = values
+        .ctx
+        .append_basic_block(values.value, "release.leave.none");
+    let done = values
+        .ctx
+        .append_basic_block(values.value, "release.leave.done");
+    let none = values
+        .builder
+        .build_int_compare(
+            IntPredicate::EQ,
+            left,
+            i32_ty.const_zero(),
+            "release.leave.absent",
+        )
+        .llvm_ctx("test for a traversal in progress")?;
+    values
+        .builder
+        .build_conditional_branch(none, here, done)
+        .llvm_ctx("select the traversal for remaining owners")?;
+    values.builder.position_at_end(here);
+    drain_cursor_inline(values, frame, cursor)?;
+    values
+        .builder
+        .build_unconditional_branch(done)
+        .llvm_ctx("finish remaining owners")?;
+    values.builder.position_at_end(done);
+    Ok(())
+}
+
 pub(super) fn slot<'ctx>(
     values: &ValueEmitter<'_, 'ctx>,
     frame: &coro::Frame<'ctx>,
@@ -324,6 +468,7 @@ pub(super) fn slot<'ctx>(
             frame,
             callee.as_global_value().as_pointer_value(),
             source,
+            false,
         )
     } else {
         let value = values
@@ -428,6 +573,7 @@ fn callable_slot<'ctx>(
         frame,
         callee.as_global_value().as_pointer_value(),
         source,
+        false,
     )?;
     values
         .builder
@@ -539,6 +685,7 @@ pub(super) fn handle<'ctx>(
         frame,
         callee.as_global_value().as_pointer_value(),
         source,
+        false,
     )?;
     if let Some(settled) = settled {
         values
@@ -842,18 +989,17 @@ fn fields<'ctx>(
         fields.push((recipe, action, field, initialized));
     }
     frame.bind_root_entries(values.ctx, values.builder, &roots)?;
-    for (recipe, action, field, initialized) in fields {
+    let last = may_leave_owners(
+        values.module,
+        fields.iter().map(|&(_, action, ..)| Some(action)),
+    );
+    for ((recipe, action, field, initialized), last) in fields.into_iter().zip(last) {
         // The selected child's own invocation takes over its live descendants.
         values
             .builder
             .build_store(initialized, values.ctx.i8_type().const_zero())
             .llvm_ctx("transfer a field into its consuming release")?;
-        let layout = values
-            .module
-            .target
-            .layout(&recipe.ty)
-            .ok_or_else(|| CodegenError::FailClosed("release field lacks layout".into()))?;
-        slot(values, frame, field, layout, action)?;
+        part(values, frame, field, recipe, action, last)?;
     }
     Ok(())
 }
@@ -909,24 +1055,24 @@ fn body<'ctx>(
                 combine(values, frame.state, fault, status)
             }
             hew_mir::physical::ResourceRelease::Generator => generator(values, frame, source),
-            hew_mir::physical::ResourceRelease::ActorRequest => cursor(
+            hew_mir::physical::ResourceRelease::ActorRequest => drain_cursor_inline(
                 values,
                 frame,
-                source,
-                "hew_msg_envelope_release_begin",
-                false,
-                None,
+                open(
+                    values,
+                    source,
+                    "hew_msg_envelope_release_begin",
+                    false,
+                    None,
+                )?,
             ),
             hew_mir::physical::ResourceRelease::ActorCall => {
                 handle_body(values, frame, source, Handle::ActorCall)
             }
-            hew_mir::physical::ResourceRelease::Stream => cursor(
+            hew_mir::physical::ResourceRelease::Stream => drain_cursor_inline(
                 values,
                 frame,
-                source,
-                "hew_stream_release_begin",
-                false,
-                None,
+                open(values, source, "hew_stream_release_begin", false, None)?,
             ),
             hew_mir::physical::ResourceRelease::Sink => release_sink(values, frame, source),
             _ => Err(CodegenError::FailClosed(
@@ -1003,11 +1149,8 @@ fn body<'ctx>(
                 })
                 .collect::<Vec<_>>();
             // An unfilled node has no fields to release.
-            cases.extend(
-                values
-                    .unfilled_case(variant, tag, "release.variant.unfilled")
-                    .map(|(tag, _)| (tag, done)),
-            );
+            let unfilled = values.unfilled_case(variant, tag, "release.variant.unfilled");
+            cases.extend(unfilled);
             values
                 .builder
                 .build_switch(tag, invalid, &cases)
@@ -1030,6 +1173,13 @@ fn body<'ctx>(
                     .build_unconditional_branch(done)
                     .llvm_ctx("complete variant fields")?;
             }
+            if let Some((_, unfilled)) = unfilled {
+                values.builder.position_at_end(unfilled);
+                values
+                    .builder
+                    .build_unconditional_branch(done)
+                    .llvm_ctx("finish releasing an unfilled node")?;
+            }
             values.builder.position_at_end(invalid);
             values.emit_invalid_variant_tag()?;
             values.builder.position_at_end(done);
@@ -1042,40 +1192,33 @@ fn body<'ctx>(
             }
             Ok(())
         }
-        DestroyAction::Vector(_) | DestroyAction::Array(_) => {
-            use hew_mir::physical::{SequenceReleaseOrder, SEQUENCE_RELEASE_ORDER};
-            let symbol = match SEQUENCE_RELEASE_ORDER {
-                SequenceReleaseOrder::Forward if matches!(action, DestroyAction::Array(_)) => {
-                    "hew_array_release_begin"
-                }
-                SequenceReleaseOrder::Forward => "hew_vec_release_begin",
-            };
-            cursor(values, frame, source, symbol, false, None)
+        _ => {
+            let cursor = begin(values, source, action)?.ok_or_else(|| {
+                CodegenError::FailClosed("plain release selected for continuation".into())
+            })?;
+            leave_or_drain(values, frame, cursor)
         }
-        DestroyAction::Map(_) => cursor(
-            values,
-            frame,
-            source,
-            "hew_hashmap_release_begin",
-            false,
-            None,
-        ),
-        DestroyAction::Set(_) => cursor(
-            values,
-            frame,
-            source,
-            "hew_hashset_release_begin",
-            false,
-            None,
-        ),
-        DestroyAction::Callable => cursor(
-            values,
-            frame,
-            source,
-            "hew_callable_release_begin",
-            true,
-            None,
-        ),
+    }
+}
+
+/// Take the contents of a collection, shared handle or erased value as a fresh
+/// traversal, or `None` for an owner released field by field.
+fn begin<'ctx>(
+    values: &ValueEmitter<'_, 'ctx>,
+    source: PointerValue<'ctx>,
+    action: DestroyAction,
+) -> CodegenResult<Option<PointerValue<'ctx>>> {
+    use hew_mir::physical::{SequenceReleaseOrder, SEQUENCE_RELEASE_ORDER};
+    let (symbol, by_slot, extra) = match action {
+        DestroyAction::Vector(_) => match SEQUENCE_RELEASE_ORDER {
+            SequenceReleaseOrder::Forward => ("hew_vec_release_begin", false, None),
+        },
+        DestroyAction::Array(_) => match SEQUENCE_RELEASE_ORDER {
+            SequenceReleaseOrder::Forward => ("hew_array_release_begin", false, None),
+        },
+        DestroyAction::Map(_) => ("hew_hashmap_release_begin", false, None),
+        DestroyAction::Set(_) => ("hew_hashset_release_begin", false, None),
+        DestroyAction::Callable => ("hew_callable_release_begin", true, None),
         DestroyAction::RcRelease(id) => {
             let name = format!("__hew_shared_payload_{}_layout", id.0);
             let target = values.target_data;
@@ -1084,35 +1227,21 @@ fn body<'ctx>(
                     .llvm
                     .add_global(value_descriptor_type(values.ctx, target), None, &name)
             });
-            cursor(
-                values,
-                frame,
-                source,
+            (
                 "hew_rc_release_begin",
                 false,
                 Some(descriptor.as_pointer_value().into()),
             )
         }
-        DestroyAction::SharedTraitObject => cursor(
-            values,
-            frame,
-            source,
-            "hew_dyn_shared_release_begin",
-            true,
-            None,
-        ),
-        DestroyAction::TraitObject => cursor(
-            values,
-            frame,
-            source,
+        DestroyAction::SharedTraitObject => ("hew_dyn_shared_release_begin", true, None),
+        DestroyAction::TraitObject => (
             "hew_trait_object_release_begin",
             true,
             Some(values.ctx.i32_type().const_int(1, false).into()),
         ),
-        _ => Err(CodegenError::FailClosed(
-            "plain release selected for continuation".into(),
-        )),
-    }
+        _ => return Ok(None),
+    };
+    open(values, source, symbol, by_slot, extra).map(Some)
 }
 
 fn release_sink<'ctx>(
@@ -1274,14 +1403,14 @@ fn drain_operation<'ctx>(
     combine(values, frame.state, fault, code)
 }
 
-fn cursor<'ctx>(
+/// Transfer an owner to the runtime traversal `begin_name` opens.
+fn open<'ctx>(
     values: &ValueEmitter<'_, 'ctx>,
-    frame: &coro::Frame<'ctx>,
     source: PointerValue<'ctx>,
     begin_name: &str,
     by_slot: bool,
     extra: Option<BasicMetadataValueEnum<'ctx>>,
-) -> CodegenResult<()> {
+) -> CodegenResult<PointerValue<'ctx>> {
     let pointer = values.ctx.ptr_type(AddressSpace::default());
     let owner = if by_slot {
         source.into()
@@ -1302,9 +1431,7 @@ fn cursor<'ctx>(
         args.push(extra);
     }
     let begin = get_or_declare_external(values.llvm, begin_name, pointer.fn_type(&types, false))?;
-    let cursor =
-        suspend::call_value(values.builder, begin, &args, "release.cursor")?.into_pointer_value();
-    drain_cursor_inline(values, frame, cursor)
+    Ok(suspend::call_value(values.builder, begin, &args, "release.cursor")?.into_pointer_value())
 }
 
 fn release_displaced<'ctx>(

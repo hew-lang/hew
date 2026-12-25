@@ -1,0 +1,61 @@
+// Releasing a chain of `dyn` values, closures or `indirect enum` nodes that
+// hold `dyn` values takes no stack for each link.
+
+trait Named {
+    fn id(self) -> i64;
+}
+
+type Direct {
+    n: i64;
+    next: Option<dyn Named>;
+}
+
+impl Named for Direct {
+    fn id(self) -> i64 {
+        self.n
+    }
+}
+
+indirect enum Erased {
+    End;
+    Item(dyn Named, Erased);
+}
+
+fn direct(length: i64) -> i64 {
+    var link: dyn Named = Direct { n: 0, next: .None };
+    for n in 1..length {
+        link = Direct { n: n, next: .Some(link) };
+    }
+    link.id()
+}
+
+fn erased(length: i64) -> i64 {
+    var list = Erased.End;
+    for n in 0..length {
+        list = Erased.Item(Direct { n: n, next: .None }, list);
+    }
+    match list {
+        .End => 0,
+        .Item(first, _) => first.id(),
+    }
+}
+
+fn wrap(consume next: fn() -> i64, last: bool) -> fn() -> i64 {
+    move || if last { 1 } else { next() }
+}
+
+fn closures(length: i64) -> i64 {
+    var step: fn() -> i64 = || 0;
+    for n in 0..length {
+        step = wrap(step, n == length - 1);
+    }
+    step()
+}
+
+const LENGTH: i64 = 100000;
+
+fn main() {
+    println(direct(LENGTH));
+    println(erased(LENGTH));
+    println(closures(LENGTH));
+}

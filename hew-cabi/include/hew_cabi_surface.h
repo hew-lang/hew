@@ -24,10 +24,10 @@ struct hew_cabi_manifest_row {
   const char *release_symbol;
 };
 
-#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1384u
+#define HEW_CABI_MANIFEST_FUNCTION_COUNT 1387u
 #define HEW_CABI_MANIFEST_STATIC_COUNT 25u
 
-static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1384] = {
+static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1387] = {
     {"hew_actor_abort_construction",
      "{\"native\": \"fn hew_actor_abort_construction( HewLocalPidId, *mut "
      "HewCoroState, )\", \"wasm32-wasip1\": \"fn hew_actor_abort_construction( "
@@ -2030,6 +2030,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1384] = {
      "{\"native\": \"fn hew_coro_state_status( *const HewCoroState) -> i32\", "
      "\"wasm32-wasip1\": \"fn hew_coro_state_status( *const HewCoroState) -> "
      "i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_coro_state_tail_cleanup_child",
+     "{\"native\": \"fn hew_coro_state_tail_cleanup_child( *const "
+     "HewCoroState, ) -> *mut HewCoroState\", \"wasm32-wasip1\": \"fn "
+     "hew_coro_state_tail_cleanup_child( *const HewCoroState, ) -> *mut "
+     "HewCoroState\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_coro_state_token",
@@ -5713,6 +5720,12 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1384] = {
      "*const HewReleaseCursor, ) -> *const HewValueLayout\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_release_leave",
+     "{\"native\": \"fn hew_release_leave( *const HewCoroState, *mut "
+     "HewReleaseCursor, ) -> i32\", \"wasm32-wasip1\": \"fn hew_release_leave( "
+     "*const HewCoroState, *mut HewReleaseCursor, ) -> i32\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_release_next",
      "{\"native\": \"fn hew_release_next( *mut HewReleaseCursor) -> *mut "
      "c_void\", \"wasm32-wasip1\": \"fn hew_release_next( *mut "
@@ -5729,6 +5742,13 @@ static const struct hew_cabi_manifest_row hew_cabi_manifest_functions[1384] = {
     {"hew_release_sync",
      "{\"native\": \"fn hew_release_sync( *mut HewReleaseCursor)\", "
      "\"wasm32-wasip1\": \"fn hew_release_sync( *mut HewReleaseCursor)\"}",
+     "native,wasm32-wasip1", "non-declarable", "not-applicable",
+     "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
+    {"hew_release_value_begin",
+     "{\"native\": \"fn hew_release_value_begin( *const c_void, *const "
+     "HewValueLayout, ) -> *mut HewReleaseCursor\", \"wasm32-wasip1\": \"fn "
+     "hew_release_value_begin( *const c_void, *const HewValueLayout, ) -> *mut "
+     "HewReleaseCursor\"}",
      "native,wasm32-wasip1", "non-declarable", "not-applicable",
      "no-in-signature-extent", HEW_CABI_OWNERSHIP_UNMEASURED, NULL},
     {"hew_remote_call_failure",

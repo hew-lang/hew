@@ -4220,7 +4220,8 @@ The last strong owner of an `Rc` releases its payload in that owner's place in
 this order. Everything a `close` body drops is released before that body
 goes on. Because this order is observable, releasing values nested in one another
 uses stack for each level whose release runs a `close`. Vectors, maps, sets,
-`indirect enum` nodes and `Rc` payloads that run none may nest to any depth.
+`indirect enum` nodes, `Rc` payloads, `dyn` values and closures that run none
+may nest to any depth.
 
 A temporary that a statement creates without naming it, such as the value
 of `issue(1)` in `let n = issue(1).id;`, ends with that statement in every

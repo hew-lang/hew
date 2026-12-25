@@ -45,6 +45,7 @@ pub fn release_fields(
 struct Effects {
     semantic: ReleaseProperties,
     suspends: bool,
+    in_place: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -89,6 +90,7 @@ impl ReleaseEffects {
                 Ok(Effects {
                     semantic: required(&resource.ty)?.whole,
                     suspends,
+                    in_place: true,
                 })
             })
             .collect::<Result<_, PhysicalError>>()?;
@@ -118,6 +120,7 @@ impl ReleaseEffects {
         project!(map, map_glue, whole, |_| true);
         project!(set, set_glue, whole, |_| true);
         project!(shared, shared_glue, whole, |_| true);
+        table.settle_in_place(module);
         Ok(Self { table })
     }
 
@@ -140,6 +143,15 @@ impl ReleaseEffects {
     #[must_use]
     pub fn suspends(&self, action: DestroyAction) -> bool {
         self.table.holds(action).suspends
+    }
+
+    /// Whether releasing a value through `action` runs a user-visible action
+    /// before it returns, even where it may leave its last owners to a
+    /// traversal that continues afterwards. Nothing a sibling left there may
+    /// come before such a release.
+    #[must_use]
+    pub fn runs_in_place(&self, action: DestroyAction) -> bool {
+        self.table.holds(action).in_place
     }
 }
 
@@ -194,6 +206,48 @@ impl Tables {
         table
     }
 
+    /// A collection, shared handle or erased value hands its contents over whole
+    /// where its release can suspend. A record or enum does so field by field.
+    fn settle_in_place(&mut self, module: &PhysicalModule) {
+        for row in [
+            &mut self.vector,
+            &mut self.map,
+            &mut self.set,
+            &mut self.shared,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            row.in_place = row.semantic.runs_user_code && !row.suspends;
+        }
+        // A type that holds itself adds nothing of its own, so start from none.
+        for row in self.aggregate.iter_mut().chain(&mut self.variant) {
+            row.in_place = false;
+        }
+        let mut settled = false;
+        while !settled {
+            settled = true;
+            let any = |table: &Self, fields: &[PhysicalValueRecipe]| {
+                fields
+                    .iter()
+                    .filter_map(|field| field.destroy)
+                    .any(|action| table.holds(action).in_place)
+            };
+            for glue in &module.aggregate_glue {
+                let in_place = any(self, &glue.fields);
+                let row = &mut self.aggregate[glue.id.0 as usize].in_place;
+                settled &= *row == in_place;
+                *row = in_place;
+            }
+            for glue in &module.variant_glue {
+                let in_place = glue.variants.iter().any(|case| any(self, &case.fields));
+                let row = &mut self.variant[glue.id.0 as usize].in_place;
+                settled &= *row == in_place;
+                *row = in_place;
+            }
+        }
+    }
+
     fn holds(&self, action: DestroyAction) -> Effects {
         match action {
             DestroyAction::Encoding(_)
@@ -205,7 +259,7 @@ impl Tables {
             // A weak handle owns no payload; dropping one only decrements.
             | DestroyAction::WeakRelease => Effects::default(),
             DestroyAction::Callable | DestroyAction::TraitObject | DestroyAction::SharedTraitObject => Effects {
-                semantic: ReleaseProperties::ERASED, suspends: true,
+                semantic: ReleaseProperties::ERASED, suspends: true, in_place: false,
             },
             DestroyAction::Resource(id) => self.resource[id.0 as usize],
             DestroyAction::Aggregate(id) => self.aggregate[id.0 as usize],

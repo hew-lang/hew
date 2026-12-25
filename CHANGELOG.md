@@ -176,6 +176,10 @@ schema` also says what each command writes, contacts and runs.
   closures no longer overflows the stack, on its way to an actor or back.
 - A very long chain of `Rc` values no longer overflows the stack when it is
   released, or when an actor with a heap limit builds it.
+- A very long chain of `dyn` values, or of closures that each capture the next,
+  no longer overflows the stack when it is released.
+- An `indirect enum` that holds a `dyn` value or a closure no longer stops the
+  compiler with an internal error.
 - What a `close` drops is released before the `close` goes on, also when the
   closed value is an element of a collection. A loop in such a `close` could
   exceed the actor's heap limit with values it had already dropped.

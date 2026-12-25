@@ -47,7 +47,8 @@
   `version` beside its `path`, and the published package keeps the version.
 - `hew add` and `hew remove` keep the comments and layout of `hew.toml`.
 - An import that is not found points at its line and suggests the module, file
-  or standard library module that it most likely means. An import cycle is
+  or standard library module that it most likely means. An import of a
+  folder, such as `std.net.http`, lists the modules in it. An import cycle is
   reported as one whichever way its modules are spelled.
 - Diagnostics name a package's files from the current directory instead of by
   absolute path.

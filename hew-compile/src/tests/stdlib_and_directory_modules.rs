@@ -576,6 +576,55 @@ fn a_misspelled_import_names_the_module_it_likely_means() {
 }
 
 #[test]
+fn an_import_of_a_folder_names_the_modules_in_it() {
+    let folder = "[package]\nname = \"app\"\n";
+    let sources = [("api/routes.hew", ""), ("api/auth/auth.hew", "")];
+    for (module, help) in [
+        (
+            "std.net.http",
+            "`std.net.http` is a folder of modules (`client`, `codec`, `router`, `server`); \
+             import one of them, such as `std.net.http.client`",
+        ),
+        (
+            "std.encoding",
+            "`std.encoding` is a folder of modules (`base64`, `binary`, `cbor`, `compress`, \
+             `csv`, `hex` and 9 more); import one of them, such as `std.encoding.base64`",
+        ),
+        (
+            "api",
+            "`api` is a folder of modules (`auth`, `routes`); import one of them, such as \
+             `api.auth`",
+        ),
+        (
+            "app.api",
+            "`app.api` is a folder of modules (`auth`, `routes`); import one of them, such as \
+             `app.api.auth`",
+        ),
+    ] {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        write_source(dir.path(), "hew.toml", folder);
+        for (path, source) in sources {
+            std::fs::create_dir_all(dir.path().join(path).parent().unwrap()).unwrap();
+            write_source(dir.path(), path, source);
+        }
+        let main = format!("import {module};\nfn main() {{}}\n");
+        let input = write_source(dir.path(), "main.hew", &main);
+        let failure =
+            check_file(&input, &FrontendOptions::default()).expect_err("a folder is not a module");
+        let shown = failure
+            .diagnostics
+            .iter()
+            .filter_map(|diagnostic| match &diagnostic.kind {
+                FrontendDiagnosticKind::Message(message) => Some(message.help.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(shown, [help]);
+    }
+}
+
+#[test]
 fn a_declared_dependency_covers_its_modules() {
     let errors = manifest_errors(
         "[package]\nname = \"app\"\n\n[dependencies]\n\"acme.http\" = \"1.0\"\n",

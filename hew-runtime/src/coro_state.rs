@@ -86,6 +86,9 @@ pub(crate) struct InvocationContext {
     /// invocation: a producer, which its consumer resumes after that wake, or
     /// a wait in an ordinary function, whose parked stack nothing else resumes.
     pub(crate) resumed_by_operation: bool,
+    /// The traversal that started this release and continues when it returns,
+    /// or null. A release may leave its last owners there.
+    pub(crate) release_queue: *mut crate::release_walker::HewReleaseCursor,
 }
 
 impl InvocationContext {
@@ -447,6 +450,7 @@ unsafe fn context_with_token(
         previous,
         rare: None,
         resumed_by_operation: false,
+        release_queue: std::ptr::null_mut(),
     }
 }
 
@@ -680,6 +684,25 @@ pub unsafe extern "C" fn hew_coro_state_cleanup_child(
         }
     }
     child
+}
+
+/// Create a cleanup invocation for the last step of `parent`'s release, which
+/// may leave its own last owners where the parent could.
+///
+/// # Safety
+/// As [`hew_coro_state_cleanup_child`].
+#[no_mangle]
+pub unsafe extern "C" fn hew_coro_state_tail_cleanup_child(
+    parent: *const HewCoroState,
+) -> *mut HewCoroState {
+    // SAFETY: forwarded parent contract; the child is unique until returned.
+    unsafe {
+        let child = hew_coro_state_cleanup_child(parent);
+        if let Some(child) = child.as_mut() {
+            child.execution_mut().release_queue = (*parent).execution().release_queue;
+        }
+        child
+    }
 }
 
 /// [`hew_coro_state_cleanup_child`] of the invocation running on this thread,

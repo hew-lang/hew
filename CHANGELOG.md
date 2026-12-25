@@ -47,7 +47,8 @@
   `version` beside its `path`, and the published package keeps the version.
 - `hew add` and `hew remove` keep the comments and layout of `hew.toml`.
 - An import that is not found points at its line and suggests the module, file
-  or standard library module that it most likely means. An import cycle is
+  or standard library module that it most likely means. An import of a
+  folder, such as `std.net.http`, lists the modules in it. An import cycle is
   reported as one whichever way its modules are spelled.
 - Diagnostics name a package's files from the current directory instead of by
   absolute path.
@@ -145,6 +146,9 @@ schema` also says what each command writes, contacts and runs.
   or `[return 1]`, ends the expression around it after the operands before it
   have run. It failed inside the compiler.
 - `()` can be compared with `<`, `<=`, `>` and `>=`.
+- A natively built program whose `main` holds an actor through a stream and
+  joins two or more tasks that ask that actor from ordinary functions no
+  longer hangs: each such ask fails with `CrashKind.WaitCycle`, as on WASI.
 - **Format on save keeps up with typing.** The language server formats the open
   text at once instead of waiting for the check of the last edit, which could
   outlast an editor's save deadline.
@@ -172,6 +176,8 @@ schema` also says what each command writes, contacts and runs.
   stopped the compiler with an internal error.
 - A failed `hew test` shows each failure once. It used to print the message
   again as output and a third time in the summary.
+- `--watch` sees every save on FreeBSD. A write into a source, a file renamed
+  over it and a new source beside it each rerun the command.
 - A syntax error names the mistake and the Hew spelling, and the rest of the
   file is still checked: a missing `;` points at the end of its own line, a
   missing `}` names the line of the `{` it belongs to, and habits from other
@@ -224,6 +230,10 @@ schema` also says what each command writes, contacts and runs.
   closures no longer overflows the stack, on its way to an actor or back.
 - A very long chain of `Rc` values no longer overflows the stack when it is
   released, or when an actor with a heap limit builds it.
+- A very long chain of `dyn` values, or of closures that each capture the next,
+  no longer overflows the stack when it is released.
+- An `indirect enum` that holds a `dyn` value or a closure no longer stops the
+  compiler with an internal error.
 - What a `close` drops is released before the `close` goes on, also when the
   closed value is an element of a collection. A loop in such a `close` could
   exceed the actor's heap limit with values it had already dropped.
@@ -235,6 +245,9 @@ schema` also says what each command writes, contacts and runs.
 - A `match` in generic code moves an owned payload out of a local at its last
   use, as it does in other code. It used to copy the payload.
   Encoding dynamic JSON makes about half as many allocations as before.
+- Reading `rows[i]`, or looping over a vector that something else keeps, no
+  longer copies an element that the body only looks at. An HTTP route makes
+  about a tenth of the collection copies it did.
 - A `Clone` that panics while a record, enum, closure, array, vector, map or
   set is being copied runs the `defer`s and closes of the code that asked for
   the copy. They were skipped, and an actor whose handler failed this way
@@ -366,6 +379,8 @@ schema` also says what each command writes, contacts and runs.
 
 - A generic type written as an annotation needs its type arguments, and a
   selective import of a private name is refused.
+- A `Result` that ends a loop body or a branch of an `if` or `match` statement,
+  as in `if ready { save() }`, is `E_RESULT_DROPPED`, as `save();` already was.
 - `HashSet.clone()` on a type parameter needs a `Clone` bound
   (`E_ELEMENT_NO_COPY`).
 - `hew test` fails when a test file's imports cannot be resolved, instead of

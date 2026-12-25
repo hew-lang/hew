@@ -1,0 +1,19 @@
+[[case]]
+id = "erased-release-order"
+intent = "The parts of a dyn value, closure or indirect enum close in the normative order, each with everything it holds, when the parts are erased themselves."
+source = "cases/erased-release-order.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 120
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = """
+0 1 2 3 4 10 11 12 13 14 15 20 21 22 23 24 trees
+0 10 20 30 21 11 1 chain
+0 9 1 o2 3 4 5 6 7 closes
+11 6 7 8 9 10 5 0 1 2 3 4 captures
+0 1 10 11 20 21 rows
+5 g9 shared
+true true g9 watched
+"""
+exit = 0

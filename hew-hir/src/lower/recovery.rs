@@ -548,6 +548,33 @@ impl LowerCtx<'_> {
         )
     }
 
+    /// Lower the body that replaces a failed operand, with the error its
+    /// handler names bound inside it. A `??` default has no error.
+    fn lower_recovery_body(
+        &mut self,
+        body: &Spanned<Expr>,
+        error: Option<(&Spanned<Option<Ident>>, ResolvedTy)>,
+    ) -> (Vec<HirMatchArmBinding>, HirExpr) {
+        self.push_scope();
+        let bindings = error
+            .map(|((name, binding_span), ty)| {
+                let binding = self.bind_handler_error(*name, ty.clone(), binding_span);
+                HirMatchArmBinding {
+                    span: binding.span.clone(),
+                    binding: binding.id,
+                    field_idx: 0,
+                    name: binding.name.clone(),
+                    ty,
+                    origin: binding.origin,
+                }
+            })
+            .into_iter()
+            .collect();
+        let value = self.lower_expr(body, IntentKind::Read);
+        self.pop_scope();
+        (bindings, value)
+    }
+
     pub(super) fn lower_local_recovery(
         &mut self,
         operand: &Spanned<Expr>,
@@ -601,23 +628,7 @@ impl LowerCtx<'_> {
             payload.clone(),
             span,
         );
-        self.push_scope();
-        let error_bindings = if let (Some((name, binding_span)), Some(error_ty)) = (error, error_ty)
-        {
-            let binding = self.bind_handler_error(*name, error_ty.clone(), binding_span);
-            vec![HirMatchArmBinding {
-                span: binding.span.clone(),
-                binding: binding.id,
-                field_idx: 0,
-                name: binding.name.clone(),
-                ty: error_ty,
-                origin: binding.origin,
-            }]
-        } else {
-            Vec::new()
-        };
-        let failure_body = self.lower_expr(body, IntentKind::Read);
-        self.pop_scope();
+        let (error_bindings, failure_body) = self.lower_recovery_body(body, error.zip(error_ty));
         let arms = vec![
             HirMatchArm {
                 scope: Some(self.ids.scope()),

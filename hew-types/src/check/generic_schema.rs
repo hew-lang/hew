@@ -776,19 +776,12 @@ impl Checker {
         calls: &mut HashMap<SpanKey, Vec<Ty>>,
     ) {
         for (site, arguments) in calls {
-            let Some(formals) = self.call_schema_parameters(site, arguments) else {
-                continue;
-            };
-            let mut bindings = formals
-                .iter()
-                .copied()
-                .zip(arguments.iter().cloned())
-                .collect();
-            *arguments = self
-                .extend_schema_bindings(&formals, &mut bindings)
-                .iter()
-                .map(|binder| self.finalize_type_for_handoff(&bindings[binder]))
-                .collect();
+            if let Some(expanded) = self
+                .selected_callable_declaration_at(site)
+                .and_then(|callee| self.expand_associated_schema_arguments(callee, arguments))
+            {
+                *arguments = expanded;
+            }
         }
     }
 
@@ -800,7 +793,37 @@ impl Checker {
         arguments: &[Ty],
     ) -> Option<Vec<crate::ParamHead>> {
         let declaration = self.selected_callable_declaration_at(site)?;
+        self.schema_parameters(declaration, arguments)
+    }
+
+    fn schema_parameters(
+        &self,
+        declaration: crate::DefId,
+        arguments: &[Ty],
+    ) -> Option<Vec<crate::ParamHead>> {
         let parameters = &self.fn_sigs.get(&declaration)?.type_params;
         (!parameters.is_empty() && arguments.len() >= parameters.len()).then(|| parameters.clone())
+    }
+
+    /// The settled actuals of every binder `declaration`'s body is generic
+    /// over, projections of its own parameters included, when `arguments`
+    /// supplies all of its type parameters.
+    pub(super) fn expand_associated_schema_arguments(
+        &self,
+        declaration: crate::DefId,
+        arguments: &[Ty],
+    ) -> Option<Vec<Ty>> {
+        let formals = self.schema_parameters(declaration, arguments)?;
+        let mut bindings = formals
+            .iter()
+            .copied()
+            .zip(arguments.iter().cloned())
+            .collect();
+        Some(
+            self.extend_schema_bindings(&formals, &mut bindings)
+                .iter()
+                .map(|binder| self.finalize_type_for_handoff(&bindings[binder]))
+                .collect(),
+        )
     }
 }

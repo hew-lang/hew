@@ -1,0 +1,171 @@
+// An operand that never produces a value ends the expression around it. The
+// operands before it run, and nothing after it does.
+
+#[resource]
+type Handle {
+    name: string;
+}
+
+impl Handle {
+    fn close(consume self) {
+        println(f"close {self.name}");
+    }
+}
+
+type Pair {
+    left: i64;
+    right: string;
+}
+
+enum Shape {
+    Dot;
+    Line(i64, i64);
+}
+
+impl Pair {
+    fn total<T>(self, extra: T) -> i64 {
+        self.left
+    }
+}
+
+fn say(text: string) -> string {
+    println(text);
+    text
+}
+
+fn open(name: string) -> Handle {
+    println(f"open {name}");
+    Handle { name: name }
+}
+
+fn count<T>(value: T) -> i64 {
+    1
+}
+
+fn plain(value: i64) -> i64 {
+    value
+}
+
+fn three(a: string, b: i64, c: string) -> i64 {
+    b
+}
+
+fn held(consume handle: Handle, value: i64) -> i64 {
+    value
+}
+
+fn from_generic() -> i64 {
+    count(return 1)
+}
+
+fn from_plain() -> i64 {
+    plain(return 2)
+}
+
+fn from_middle() -> i64 {
+    three(say("before"), return 3, say("after"))
+}
+
+fn from_named() -> i64 {
+    three(c: say("first"), b: return 4, a: say("never"))
+}
+
+fn from_method(pair: Pair) -> i64 {
+    pair.total(return 5)
+}
+
+fn from_field() -> i64 {
+    let pair = Pair { left: plain(return 6), right: say("never") };
+    pair.left
+}
+
+fn from_tuple() -> i64 {
+    let pair = (say("tuple"), return 7);
+    0
+}
+
+fn from_vector() -> i64 {
+    let items = [plain(1), return 8, plain(2)];
+    items.len()
+}
+
+fn from_first_element() -> i64 {
+    count([return 15])
+}
+
+fn from_while() -> i64 {
+    while (return 16) {}
+    0
+}
+
+fn from_variant() -> i64 {
+    match Shape.Line(1, return 9) {
+        .Dot => 0,
+        .Line(a, b) => a + b,
+    }
+}
+
+fn from_comparison() -> i64 {
+    if plain(1) == plain(return 10) {
+        return 0;
+    }
+    0
+}
+
+fn from_logical(wanted: bool) -> i64 {
+    if wanted && count(return 11) == 1 {
+        return 0;
+    }
+    12
+}
+
+fn from_option() -> Option<i64> {
+    let value: Option<i64> = .Some(return .None);
+    value
+}
+
+fn from_loop() -> i64 {
+    var seen = 0;
+    for i in 0..5 {
+        if i == 3 {
+            count<i64>(break);
+        }
+        seen = seen + plain(if i == 1 {
+            continue;
+        } else {
+            i
+        });
+    }
+    seen
+}
+
+fn from_resource() -> i64 {
+    held(open("a"), plain(return 13))
+}
+
+fn from_moved() -> i64 {
+    let handle = open("b");
+    held(handle, return 14)
+}
+
+fn main() {
+    println(from_generic());
+    println(from_plain());
+    println(from_middle());
+    println(from_named());
+    println(from_method(Pair { left: 0, right: "" }));
+    println(from_field());
+    println(from_tuple());
+    println(from_vector());
+    println(from_variant());
+    println(from_comparison());
+    println(from_logical(true));
+    println(from_logical(false));
+    println(from_option().is_none());
+    println(from_loop());
+    println(from_resource());
+    println(from_moved());
+    println(from_first_element());
+    println(from_while());
+    println(count(panic("stop")));
+}

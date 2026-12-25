@@ -896,7 +896,7 @@ impl HirExpr {
     }
 
     /// A leaf left behind where a drained child was.
-    fn vacant() -> Self {
+    pub(crate) fn vacant() -> Self {
         Self {
             node: HirNodeId(0),
             site: SiteId(0),

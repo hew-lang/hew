@@ -14,15 +14,20 @@ A call is refused when it leads to one of these:
 
 - a type argument that nests more than 64 levels deep or has more than 1024
   parts;
-- more than 1024 versions of generic functions;
+- more than 1024 versions of generic functions, where a generic actor counts as
+  one and each of its handlers and methods as another;
 - a trait proof that needs more nested proofs than a type 64 levels deep does.
 
 The error names the call that starts it and the functions on the way. The check
-covers every function, also one that nothing calls.
+starts at each call whose types are all known, also in a function that nothing
+calls. Inside a generic function that nothing calls, a call that passes on a type
+parameter is not checked for size.
 
-A program is refused, too, when the values it stores need more than 1024 versions
-of hand-written `clone`, `eq`, `hash`, `fmt` and `close` methods. No call is to
-blame there, so the error names one of the methods.
+The whole program has limits of its own, each 1024: versions of generic actors,
+of their handlers and methods, of closures, of generic function values, and of
+the hand-written `clone`, `eq`, `hash`, `fmt` and `close` methods that stored
+values need. A type nested too deep inside a function body is refused as well.
+These errors name a declaration instead of a call.
 
 ## Example
 

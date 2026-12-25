@@ -835,11 +835,13 @@ impl Checker {
             let (expr, sp) = arg.expr();
             self.synthesize(expr, sp);
         }
+        let mut suggestions = self.similar_methods(receiver_ty, method_name);
+        suggestions.extend(self.conditional_method_help(receiver_ty, method_name));
         self.report_error_with_suggestions(
             TypeErrorKind::UndefinedMethod,
             span,
             format!("no method `{method_name}` on {type_display_name}"),
-            self.similar_methods(receiver_ty, method_name),
+            suggestions,
         );
         Ty::Error
     }

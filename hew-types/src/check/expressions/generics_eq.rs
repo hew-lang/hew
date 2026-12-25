@@ -139,16 +139,19 @@ impl Checker {
         ) {
             return;
         }
-        let param_name = param.spelling;
-        let span = Span {
-            start: left_span.start,
-            end: right_span.end,
-        };
-        self.report_error(
+        let error = Self::unbounded_ordering_error(op, param, left_span.start..right_span.end);
+        self.report_error(error.kind, &error.span, error.message);
+    }
+
+    fn unbounded_ordering_error(op: BinaryOp, param: crate::ParamHead, span: Span) -> TypeError {
+        TypeError::new(
             TypeErrorKind::NotComparable,
-            &span,
-            format!("`{op}` requires type parameter `{param_name}` to be bounded by `PartialOrd`"),
-        );
+            span,
+            format!(
+                "`{op}` requires type parameter `{}` to be bounded by `PartialOrd`",
+                param.spelling
+            ),
+        )
     }
 
     pub(super) fn same_type_param(left: &Ty, right: &Ty) -> Option<crate::ParamHead> {
@@ -200,60 +203,77 @@ impl Checker {
                 return;
             }
         }
-        // A bare type parameter is checked by `reject_unbounded_generic_ordering`;
-        // an unsettled type has nothing to check yet.
-        if matches!(left_resolved, Ty::Var(_) | Ty::Error | Ty::Never)
-            || Self::bare_param(left_resolved).is_some()
-            || left_resolved.has_inference_var()
-        {
-            return;
-        }
-        if self
-            .registry
-            .implements_marker(left_resolved, MarkerTrait::PartialOrd)
-        {
-            return;
-        }
         let span = left_span.start..right_span.end;
-        let type_name = left_resolved.user_facing().to_string();
-        let user_declared = matches!(
-            left_resolved,
-            Ty::Named { head, .. } if self.head_type_def(*head).is_some_and(|definition| {
-                matches!(
-                    definition.kind,
-                    TypeDefKind::Struct | TypeDefKind::Record | TypeDefKind::Enum
-                )
-            })
-        );
+        if left_resolved.has_inference_var() {
+            self.record_generic_requirement(
+                GenericRequirementKind::Ordering(op, self.active_param_bounds()),
+                left_resolved,
+                &span,
+            );
+            return;
+        }
+        // A bare type parameter is checked by `reject_unbounded_generic_ordering`.
+        if matches!(left_resolved, Ty::Error | Ty::Never)
+            || Self::bare_param(left_resolved).is_some()
+        {
+            return;
+        }
+        if let Some(error) = self.ordering_error(op, left_resolved, &span) {
+            self.report_error_with_suggestions(
+                error.kind,
+                &error.span,
+                error.message,
+                error.suggestions,
+            );
+        }
+    }
+
+    /// The refusal of `op` between two values of type `ty`, when it has no
+    /// ordering.
+    fn ordering_error(&mut self, op: BinaryOp, ty: &Ty, span: &Span) -> Option<TypeError> {
+        if self.registry.implements_marker(ty, MarkerTrait::PartialOrd)
+            && self.component_without_ordering(ty).is_none()
+        {
+            return None;
+        }
+        let type_name = ty.user_facing().to_string();
+        let user_declared = self.ty_type_def(ty).is_some_and(|definition| {
+            matches!(
+                definition.kind,
+                TypeDefKind::Struct | TypeDefKind::Record | TypeDefKind::Enum
+            )
+        });
         if user_declared
-            || matches!(left_resolved, Ty::Tuple(_))
-            || matches!(left_resolved, Ty::Named { head, .. }
+            || matches!(ty, Ty::Tuple(_))
+            || matches!(ty, Ty::Named { head, .. }
                 if matches!(head.builtin(), Some(BuiltinType::Option | BuiltinType::Result)))
         {
-            self.report_error(
-                TypeErrorKind::InvalidOperation,
-                &span,
+            let error = TypeError::new(
+                TypeErrorKind::NotComparable,
+                span.clone(),
                 format!(
                     "`{op}` requires `PartialOrd` for `{type_name}`; its components must \
                      support ordering or the type must provide `impl Ord` or `impl PartialOrd`"
                 ),
             );
-            return;
+            return Some(match self.ordering_advice(ty) {
+                Some(advice) => error.with_suggestion(advice),
+                None => error,
+            });
         }
-        let message = format!("`{type_name}` has no ordering; `{op}` does not apply to it");
-        let element_wise = matches!(left_resolved, Ty::Array(..) | Ty::Bytes)
-            || matches!(left_resolved, Ty::Named { head, .. }
+        let error = TypeError::new(
+            TypeErrorKind::NotComparable,
+            span.clone(),
+            format!("`{type_name}` has no ordering; `{op}` does not apply to it"),
+        );
+        let element_wise = matches!(ty, Ty::Array(..) | Ty::Bytes)
+            || matches!(ty, Ty::Named { head, .. }
                 if head.builtin().is_some_and(BuiltinType::is_collection));
-        if element_wise {
-            self.report_error_with_suggestions(
-                TypeErrorKind::InvalidOperation,
-                &span,
-                message,
-                vec!["compare its elements one by one".to_string()],
-            );
+        Some(if element_wise {
+            error.with_suggestion("compare its elements one by one".to_string())
         } else {
-            self.report_error(TypeErrorKind::InvalidOperation, &span, message);
-        }
+            error
+        })
     }
 
     fn select_user_comparison(
@@ -764,19 +784,22 @@ impl Checker {
     /// What makes a call of a conditional default valid when `subject` does not
     /// meet `bound`.
     fn unmet_default_help(
-        &self,
+        &mut self,
         pending: &PendingInstantiation,
         subject: &Ty,
         bound: &TraitRef,
     ) -> String {
+        let (subject, bound) = self
+            .unmet_impl_condition(subject, bound)
+            .unwrap_or_else(|| (subject.clone(), bound.clone()));
         let method = self.defs.name(pending.callee);
-        let implement = match subject {
+        let implement = match &subject {
             Ty::Named {
                 head: crate::TypeHead::Nominal(_),
                 ..
             } => format!(
                 "implement `{}` for `{}`, ",
-                self.trait_ref_display(bound),
+                self.trait_ref_display(&bound),
                 subject.user_facing()
             ),
             _ => String::new(),
@@ -920,11 +943,15 @@ impl Checker {
             if actor.kind != TypeDefKind::Actor || actor.type_params.is_empty() {
                 continue;
             }
-            for (_, callback) in self
-                .defs
-                .declarations()
-                .filter(|(_, callback)| self.defs.owner(*callback) == Some(nominal.declaration()))
-            {
+            for (_, callback) in self.defs.declarations().filter(|(_, callback)| {
+                self.defs.owner(*callback) == Some(nominal.declaration())
+                    && matches!(
+                        self.defs.kind(*callback),
+                        crate::DeclarationKind::ActorInit
+                            | crate::DeclarationKind::ActorReceive
+                            | crate::DeclarationKind::ActorMethod
+                    )
+            }) {
                 edges
                     .entry(nominal.declaration())
                     .or_default()
@@ -1188,6 +1215,10 @@ impl Checker {
             let concrete = self
                 .normalize_for_use(&requirement.ty)
                 .materialize_literal_defaults();
+            if let Some(error) = self.settled_unbounded_ordering(requirement, &concrete) {
+                new_errors.push(error);
+                continue;
+            }
             if concrete.contains_error()
                 || concrete.has_inference_var()
                 || concrete.contains_assoc_type()
@@ -1203,6 +1234,30 @@ impl Checker {
             resource_roots.extend(self.resource_close_pending(requirement, &concrete, None));
         }
         new_errors
+    }
+
+    /// The refusal of an ordering whose operand settled on a type parameter
+    /// that carries no `PartialOrd` bound.
+    fn settled_unbounded_ordering(
+        &mut self,
+        requirement: &GenericRequirement,
+        settled: &Ty,
+    ) -> Option<TypeError> {
+        let GenericRequirementKind::Ordering(op, bounds) = &requirement.kind else {
+            return None;
+        };
+        let param = Self::bare_param(settled)?;
+        self.current_type_param_bounds.push(bounds.clone());
+        let ordered = self.param_carries_trait(
+            param.id,
+            crate::DefTable::predicate(crate::Predicate::PartialOrd),
+        );
+        self.current_type_param_bounds.pop();
+        (!ordered).then(|| {
+            let mut error = Self::unbounded_ordering_error(*op, param, requirement.span.clone());
+            error.source_module.clone_from(&requirement.source_module);
+            error
+        })
     }
 
     fn generic_requirement_error(
@@ -1253,6 +1308,7 @@ impl Checker {
                     None => error,
                 }
             }
+            GenericRequirementKind::Ordering(op, _) => self.ordering_error(*op, concrete, span)?,
             GenericRequirementKind::CaptureSnapshot { root, method }
                 if !self.capture_is_cloneable(concrete) =>
             {
@@ -1480,6 +1536,7 @@ impl Checker {
         };
         match requirement.kind {
             GenericRequirementKind::Eq
+            | GenericRequirementKind::Ordering(..)
             | GenericRequirementKind::DefaultBounds
             | GenericRequirementKind::MachinePayload(_)
             | GenericRequirementKind::Service(_) => true,
@@ -1794,15 +1851,14 @@ impl Checker {
         root: &PendingInstantiation,
         graph: &mut InstanceGraph<'_>,
     ) -> Option<(Vec<crate::DefId>, String)> {
-        let oversized = root
-            .substitution
+        let substitution = self.project_actuals(&root.substitution);
+        let oversized = substitution
             .values()
             .find_map(ty_specialization_bound_violation);
         if let Some(reason) = oversized {
             return Some((vec![root.callee], reason));
         }
-        let start = match self.dispatched_instance(dispatch, root.callee, root.substitution.clone())
-        {
+        let start = match self.dispatched_instance(dispatch, root.callee, substitution) {
             Ok(Some(instance)) => graph.node(instance),
             Err(SelectionFailure::ProofLimit) => {
                 return Some((vec![root.callee], self.proof_limit_reason(root.callee)));
@@ -1903,13 +1959,26 @@ impl Checker {
         }
         calls
             .into_iter()
-            .map(|call| {
-                let oversized = call.1.values().find_map(ty_specialization_bound_violation);
+            .map(|(callee, actuals)| {
+                let actuals = self.project_actuals(&actuals);
+                let oversized = actuals.values().find_map(ty_specialization_bound_violation);
                 match oversized {
                     Some(reason) => Err(format!("{reason}: the type grows at each call")),
-                    None => Ok(graph.node(call)),
+                    None => Ok(graph.node((callee, actuals))),
                 }
             })
+            .collect()
+    }
+
+    /// `actuals` with every settled projection as the type it names, which is
+    /// what an instance is made for: `Pass<i64>.Item` is one `i64`.
+    fn project_actuals(
+        &self,
+        actuals: &HashMap<crate::ParamHead, Ty>,
+    ) -> HashMap<crate::ParamHead, Ty> {
+        actuals
+            .iter()
+            .map(|(parameter, ty)| (*parameter, self.project_assoc_types(ty)))
             .collect()
     }
 

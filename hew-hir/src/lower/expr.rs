@@ -16,6 +16,10 @@ impl LowerCtx<'_> {
         span: &Span,
         intent: IntentKind,
     ) -> HirExpr {
+        let lowered = self.stop_at_divergence(lowered);
+        if lowered.ty == ResolvedTy::Never {
+            return lowered;
+        }
         let value = self.coerce_expr_value(lowered, span, intent);
         if self.tail_ok_coercions.contains(&self.mk_key(span)) {
             self.wrap_tail_ok(value, span)
@@ -1733,7 +1737,7 @@ impl LowerCtx<'_> {
                         &result_ty,
                         &span,
                     );
-                    (lowered.into_parts().0, result_ty)
+                    lowered.into_parts()
                 } else {
                     (
                         HirExprKind::Unsupported(
@@ -1805,6 +1809,10 @@ impl LowerCtx<'_> {
             kind,
             span: span.clone(),
         };
+        inner = self.stop_at_divergence(inner);
+        if inner.ty == ResolvedTy::Never {
+            return inner;
+        }
         self.supply_actor_method_fields(&mut inner);
         let coercion_key = self.mk_key(&span);
         if let Some(coercion) = self.dyn_trait_coercions.get(&coercion_key).cloned() {

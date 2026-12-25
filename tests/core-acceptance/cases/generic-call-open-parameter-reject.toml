@@ -1,0 +1,25 @@
+[[case]]
+id = "generic-call-open-parameter-reject"
+intent = "A call that leaves a type parameter open is reported once"
+source = "cases/generic-call-open-parameter-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TYPE_ANNOTATION_NEEDED"
+line = 12
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TYPE_ANNOTATION_NEEDED"
+line = 13
+column = 13
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_TYPE_ANNOTATION_NEEDED"
+line = 14
+column = 13

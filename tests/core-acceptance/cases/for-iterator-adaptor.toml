@@ -1,0 +1,11 @@
+[[case]]
+id = "for-iterator-adaptor"
+intent = "A for loop drives an adaptor whose item is its inner iterator's item"
+source = "cases/for-iterator-adaptor.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "4\n5\nab\ncd\ndeep\n[x][y]\n"
+exit = 0

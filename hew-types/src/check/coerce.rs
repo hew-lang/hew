@@ -588,7 +588,9 @@ impl Checker {
                 vec!["omit `+ Clone` to transfer a single owner, or box a cloneable value".to_string()],
             );
         } else if *expected != Ty::Error && *actual != Ty::Error {
-            let help = self.mismatch_help(expected, actual);
+            let help = self
+                .mismatch_help(expected, actual)
+                .or_else(|| self.unmet_object_bound_help(expected, actual));
             self.report_error_with_spelling_suggestions(
                 kind,
                 span,
@@ -641,6 +643,20 @@ impl Checker {
              or `.expect(\"reason\")`"
                 .to_string()
         })
+    }
+
+    /// Say which trait of a `dyn` target the value does not satisfy, and why.
+    fn unmet_object_bound_help(&mut self, expected: &Ty, actual: &Ty) -> Option<String> {
+        let Ty::TraitObject { traits } = self.subst.resolve(expected) else {
+            return None;
+        };
+        let actual = self.subst.resolve(actual);
+        let unmet = traits
+            .iter()
+            .filter_map(TraitRef::from_object_bound)
+            .find(|bound| !self.type_satisfies_bound(&actual, bound))?;
+        let lines = self.diagnose_bound_failure_suggestions(&actual, &unmet);
+        (!lines.is_empty()).then(|| lines.join("; "))
     }
 
     fn reject_local_callback(&mut self, expected: &Ty, actual: &Ty, span: &Span) -> bool {
@@ -1010,7 +1026,10 @@ impl Checker {
         concrete_type: &Ty,
         span: &Span,
     ) -> bool {
-        let Some(coercion) = self.build_dyn_trait_coercion(traits, concrete_type, span) else {
+        let coercion = self.at_proof_site(span, |checker| {
+            checker.build_dyn_trait_coercion(traits, concrete_type, span)
+        });
+        let Some(coercion) = coercion else {
             return false;
         };
         self.dyn_trait_coercions

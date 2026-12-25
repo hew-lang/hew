@@ -983,6 +983,9 @@ impl LowerCtx<'_> {
     ) -> (HirExprKind, ResolvedTy) {
         let pattern_arms = pattern_arms_from_match(arms);
         let scrutinee_hir = self.lower_expr(scrutinee, self.scrutinee_intent(&pattern_arms));
+        if scrutinee_hir.ty == ResolvedTy::Never && !arms.is_empty() {
+            return scrutinee_hir.into_parts();
+        }
         let Some((hir_arms, _)) =
             self.lower_pattern_arms(&scrutinee_hir, &pattern_arms, &ResolvedTy::Unit)
         else {
@@ -1688,6 +1691,9 @@ impl LowerCtx<'_> {
                     })
                     .collect();
                 let scrutinee_hir = self.lower_expr(expr, self.scrutinee_intent(&arms));
+                if scrutinee_hir.ty == ResolvedTy::Never {
+                    return scrutinee_hir;
+                }
                 let Some((hir_arms, _)) = self.lower_pattern_arms(&scrutinee_hir, &arms, result_ty)
                 else {
                     let _ = self.lower_condition_fallthrough(fallthrough, span);
@@ -1716,18 +1722,17 @@ impl LowerCtx<'_> {
                 let then_expr =
                     self.lower_condition_chain(rest, body, body_span, fallthrough, result_ty, span);
                 let alternative = self.lower_condition_fallthrough(fallthrough, span);
-                HirExpr {
-                    node: self.ids.node(),
-                    site: self.ids.site(),
-                    ty: result_ty.clone(),
-                    intent: IntentKind::Read,
-                    kind: HirExprKind::If {
+                let branch = self.make_expr(
+                    HirExprKind::If {
                         condition: Box::new(condition),
                         then_expr: Box::new(then_expr),
                         else_expr: Some(Box::new(alternative)),
                     },
-                    span: span.clone(),
-                }
+                    result_ty.clone(),
+                    IntentKind::Read,
+                    span.clone(),
+                );
+                self.stop_at_divergence(branch)
             }
         }
     }

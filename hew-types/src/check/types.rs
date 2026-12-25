@@ -2877,6 +2877,9 @@ pub(super) struct GenericRequirement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
     Eq,
+    /// An ordering operator whose operand type inference had not settled, and
+    /// the bounds in force there.
+    Ordering(hew_parser::ast::BinaryOp, ParamBounds),
     MachinePayload(Box<super::machine_normalize::PayloadField>),
     CaptureSnapshot {
         root: String,
@@ -3571,6 +3574,11 @@ pub(super) const INSTANT_SELECTION_REASON: &str =
 pub(super) const INSTANT_SELECTION_HELP: &str =
     "use a record that holds the `instant`, such as `type Deadline { at: instant; }`";
 
+/// What to write instead of an impl for a type that holds an `instant`.
+pub(super) const INSTANT_IMPL_HELP: &str =
+    "an impl for a type that holds an `instant` is not supported yet; use a record that holds \
+     the value, such as `type Deadline { at: instant; }`, and write the impl for the record";
+
 /// What to write when an operator trait refuses an `instant`: its operators mix
 /// types, and those traits return the type of their operands.
 pub(super) const INSTANT_OPERATOR_HELP: &str =
@@ -4222,6 +4230,8 @@ pub struct Checker {
     /// than once records one obligation.
     pub(super) deferred_is_checks: BTreeMap<SpanKey, DeferredIsCheck>,
     pub(super) deferred_monomorphic_sites: Vec<DeferredMonomorphicSite>,
+    /// Inference variables an error has already told the program to settle.
+    pub(super) reported_inference_vars: HashSet<TypeVar>,
     /// Tracks the span and originating module where each function was first defined
     /// (for duplicate detection and dead-code source attribution).
     ///
@@ -5200,6 +5210,7 @@ impl Checker {
             deferred_range_bound_checks: Vec::new(),
             deferred_is_checks: BTreeMap::new(),
             deferred_monomorphic_sites: Vec::new(),
+            reported_inference_vars: HashSet::new(),
             fn_def_spans: HashMap::new(),
             fn_visibility: HashMap::new(),
             test_fn_names: HashSet::new(),

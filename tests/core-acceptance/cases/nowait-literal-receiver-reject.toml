@@ -1,0 +1,27 @@
+[[case]]
+id = "nowait-literal-receiver-reject"
+intent = "A waiting method on a literal receiver is refused in a nowait function"
+source = "cases/nowait-literal-receiver-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+kind = "reject"
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 22
+column = 1
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 27
+column = 1
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 32
+column = 1
+
+[[case.expected.diagnostics]]
+code = "InvalidOperation"
+line = 38
+column = 1

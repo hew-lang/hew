@@ -329,9 +329,9 @@ fn http_routing_stays_within_its_budget() {
                 // Includes the formatted appends the counter covers since #4307:
                 // the f-string segments, and the text they move when they grow it.
                 string_bytes: 2030,
-                string_retains: 247,
+                string_retains: 46,
                 slots: 0,
-                retains: 92,
+                retains: 10,
                 detaches: 0,
             },
         )],
@@ -339,8 +339,8 @@ fn http_routing_stays_within_its_budget() {
     assert_sites(
         "http_routing",
         &SiteBudget {
-            copies: 35,
-            detaches: 41,
+            copies: 20,
+            detaches: 39,
         },
     );
 }
@@ -367,7 +367,7 @@ fn frame_relay_stays_within_its_budget() {
         "frame_relay",
         &SiteBudget {
             copies: 19,
-            detaches: 16,
+            detaches: 14,
         },
     );
 }
@@ -385,7 +385,7 @@ fn query_loop_stays_within_its_budget() {
                 string_bytes: 0,
                 string_retains: 9,
                 slots: 0,
-                retains: 147,
+                retains: 19,
                 detaches: 0,
             },
         )],
@@ -393,8 +393,8 @@ fn query_loop_stays_within_its_budget() {
     assert_sites(
         "query_loop",
         &SiteBudget {
-            copies: 19,
-            detaches: 20,
+            copies: 12,
+            detaches: 18,
         },
     );
 }
@@ -442,7 +442,7 @@ fn row_loops_stay_within_their_budgets() {
         &[
             ("read_rows", 48, budget(0, 17)),
             ("move_rows", 16, budget(40, 0)),
-            ("edit_rows", 4, budget(40, 1)),
+            ("edit_rows", 4, budget(40, 0)),
         ],
     );
 }

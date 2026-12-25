@@ -8,6 +8,27 @@ use crate::env::{DeferredAction, DeferredConflict, DeferredConflictKind, PlaceUs
 use crate::BuiltinType;
 use std::sync::Arc;
 
+/// Finds whether a body may name one actor field, itself, through a method of
+/// the same actor or through a closure made earlier.
+struct StateReach<'a> {
+    checker: &'a Checker,
+    field: &'a str,
+    reached: bool,
+}
+
+impl super::lints::NodeVisitor for StateReach<'_> {
+    fn visit_expr(&mut self, expr: &Expr, _: &Span) {
+        if let Expr::Ident(name) = expr {
+            self.reached |= name.name.as_str() == self.field
+                || name.name.as_str() == "self"
+                || self.checker.enclosing_actor_method(*name).is_some()
+                || self.checker.env.lookup_ref(*name).is_some_and(|binding| {
+                    self.checker.subst.resolve(&binding.ty).contains_callable()
+                });
+        }
+    }
+}
+
 impl Checker {
     fn reject_deferred_loop_exit(&mut self, label: Option<&str>, span: &Span) -> bool {
         let Some((depth, labels)) = self.deferred_body else {
@@ -290,25 +311,7 @@ impl Checker {
             .discarded_values
             .insert(SpanKey::in_module(span, self.current_module_idx));
         let ty = self.synthesize(expr, span);
-        // Every Result carries a failure that a bare expression statement
-        // would silently discard. An explicit binding records that choice.
-        let resolved = self.subst.resolve(&ty);
-        if let Some((_, error)) = resolved.as_result() {
-            self.report_error_with_suggestions(
-                TypeErrorKind::ResultDropped,
-                span,
-                format!(
-                    "{}: discarded `Result` with error type `{}`",
-                    TypeErrorKind::ResultDropped.as_kind_str(),
-                    error.user_facing()
-                ),
-                vec![
-                    "handle it with `?`, `match` or `handle`, or discard it deliberately with \
-                     `let _ = <expr>;`"
-                        .to_string(),
-                ],
-            );
-        }
+        self.refuse_dropped_result(&ty, span);
         if stmt_span.end <= span.end {
             self.refuse_discarded_block_value(expr, &ty, span);
         }
@@ -318,6 +321,109 @@ impl Checker {
             self.record_expression_cleanup_effect(expr, span, &ty);
         }
         ty
+    }
+
+    /// Every `Result` carries a failure that a statement would silently
+    /// discard. An explicit binding records that choice.
+    fn refuse_dropped_result(&mut self, ty: &Ty, span: &Span) {
+        let resolved = self.subst.resolve(ty);
+        let Some((_, error)) = resolved.as_result() else {
+            return;
+        };
+        self.report_error_with_suggestions(
+            TypeErrorKind::ResultDropped,
+            span,
+            format!(
+                "{}: discarded `Result` with error type `{}`",
+                TypeErrorKind::ResultDropped.as_kind_str(),
+                error.user_facing()
+            ),
+            vec![
+                "handle it with `?`, `match` or `handle`, or discard it deliberately with \
+                 `let _ = <expr>;`"
+                    .to_string(),
+            ],
+        );
+    }
+
+    /// Refuse the `Result`s that end the branches of a statement whose value
+    /// nothing uses, such as `if ready { save() }`. The branches are checked
+    /// already; a statement inside one was refused when it was checked.
+    fn refuse_results_dropped_by_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.refuse_results_dropped_by_block(then_block);
+                if let Some(hew_parser::ast::ElseBlock { block, if_stmt, .. }) = else_block {
+                    if let Some(block) = block {
+                        self.refuse_results_dropped_by_block(block);
+                    }
+                    if let Some(if_stmt) = if_stmt {
+                        self.refuse_results_dropped_by_stmt(&if_stmt.0);
+                    }
+                }
+            }
+            Stmt::IfLet {
+                body, else_body, ..
+            } => {
+                self.refuse_results_dropped_by_block(body);
+                if let Some(else_body) = else_body {
+                    self.refuse_results_dropped_by_expr(else_body);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    self.refuse_results_dropped_by_expr(&arm.body);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn refuse_results_dropped_by_block(&mut self, block: &Block) {
+        if let Some(tail) = &block.trailing_expr {
+            self.refuse_results_dropped_by_expr(tail);
+        } else if let Some((stmt, _)) = block.stmts.last() {
+            self.refuse_results_dropped_by_stmt(stmt);
+        }
+    }
+
+    fn refuse_results_dropped_by_expr(&mut self, (expr, span): &Spanned<Expr>) {
+        match expr {
+            Expr::Block(block) => self.refuse_results_dropped_by_block(block),
+            Expr::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                self.refuse_results_dropped_by_expr(then_block);
+                if let Some(else_block) = else_block {
+                    self.refuse_results_dropped_by_expr(else_block);
+                }
+            }
+            Expr::IfLet {
+                body, else_body, ..
+            } => {
+                self.refuse_results_dropped_by_block(body);
+                if let Some(else_body) = else_body {
+                    self.refuse_results_dropped_by_expr(else_body);
+                }
+            }
+            Expr::Match { arms, .. } => {
+                for arm in arms {
+                    self.refuse_results_dropped_by_expr(&arm.body);
+                }
+            }
+            _ => {
+                let key = SpanKey::in_module(span, self.current_module_idx);
+                if let Some(ty) = self.expr_types.get(&key).cloned() {
+                    self.refuse_dropped_result(&ty, span);
+                }
+            }
+        }
     }
 
     /// A block-like form at statement start ends the statement at its `}`
@@ -569,7 +675,41 @@ impl Checker {
                 == Some(super::types::VecIterationMode::Borrow)
     }
 
-    fn check_for_iterable(&mut self, iterable: &Spanned<Expr>, span: &Span) -> Option<Ty> {
+    /// Whether the vector a loop walks stays with an owner the loop cannot
+    /// release, so a cursor would share every element instead of moving it out.
+    /// Stepping by index costs the same there, and lets an element that is only
+    /// read stay in the vector.
+    ///
+    /// A whole parameter is left to the cursor: its caller may hand over the
+    /// last use. So is actor state that the body may replace, because the
+    /// cursor then holds the only reference.
+    fn vector_outlives_loop(&self, iterable: &Expr, body: &Block) -> bool {
+        let Some((root, path)) = self.expr_place(iterable) else {
+            return false;
+        };
+        let Some(binding) = self.env.lookup_ref(root) else {
+            return false;
+        };
+        if self.actor_field_binding_ids.contains_key(&binding.id) {
+            let mut state = StateReach {
+                checker: self,
+                field: root.name.as_str(),
+                reached: false,
+            };
+            super::lints::walk_block(body, &mut state);
+            return !state.reached;
+        }
+        !binding.is_mutable
+            && !self.owns_scrutinee_place(root, &path)
+            && (!binding.is_param() || !path.is_empty())
+    }
+
+    fn check_for_iterable(
+        &mut self,
+        iterable: &Spanned<Expr>,
+        body: &Block,
+        span: &Span,
+    ) -> Option<Ty> {
         use crate::runtime_call::{ArrayValueOp, RuntimeCallFamily, VecValueOp};
         use crate::CheckedForLoopKind as Kind;
 
@@ -623,6 +763,16 @@ impl Checker {
                         args[0].clone(),
                         RuntimeCallFamily::Vector(VecValueOp::Len),
                         true,
+                    )
+                }
+                Ty::Named {
+                    head: crate::TypeHead::Builtin(BuiltinType::Vec),
+                    args,
+                } if args.len() == 1 && self.vector_outlives_loop(&iterable.0, body) => {
+                    Kind::sequence(
+                        args[0].clone(),
+                        RuntimeCallFamily::Vector(VecValueOp::Len),
+                        false,
                     )
                 }
                 Ty::Named {
@@ -1030,6 +1180,7 @@ impl Checker {
             match stmt {
                 Stmt::If { .. } | Stmt::IfLet { .. } | Stmt::Match { .. } => {
                     terminated = matches!(self.check_stmt_as_expr(stmt, span, None), Ty::Never);
+                    self.refuse_results_dropped_by_stmt(stmt);
                 }
                 Stmt::Return(_) | Stmt::Break { .. } | Stmt::Continue { .. } => {
                     self.check_stmt(stmt, span);
@@ -1125,7 +1276,7 @@ impl Checker {
                     &if_stmt.1,
                 )
             } else {
-                self.check_stmt(&if_stmt.0, &if_stmt.1);
+                self.check_stmt_inner(&if_stmt.0, &if_stmt.1);
                 false
             }
         } else if let Some(block) = &eb.block {
@@ -1374,6 +1525,13 @@ impl Checker {
 
     pub(super) fn check_stmt(&mut self, stmt: &Stmt, span: &Span) {
         self.check_stmt_inner(stmt, span);
+        match stmt {
+            Stmt::Loop { body, .. }
+            | Stmt::For { body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::WhileLet { body, .. } => self.refuse_results_dropped_by_block(body),
+            _ => self.refuse_results_dropped_by_stmt(stmt),
+        }
     }
 
     #[expect(
@@ -2311,10 +2469,12 @@ impl Checker {
                 iterable,
                 body,
             } => {
-                let elem_ty = self.check_for_iterable(iterable, span).unwrap_or_else(|| {
-                    self.report_not_iterable(iterable);
-                    Ty::Error
-                });
+                let elem_ty = self
+                    .check_for_iterable(iterable, body, span)
+                    .unwrap_or_else(|| {
+                        self.report_not_iterable(iterable);
+                        Ty::Error
+                    });
                 let key = SpanKey::in_module(span, self.current_module_idx);
                 self.env.push_scope();
                 // The pattern binds afresh on every iteration, so it opens

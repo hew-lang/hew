@@ -530,6 +530,8 @@ fn main() {
     let nums2 = nums;
     println(v[0]);
     println(arr[0]);
+    let kept = [v[0]];
+    let held = [arr[0]];
     println(m[\"a\"]);
     let _ = m.get(\"a\");
     let s1 = \"hello\";
@@ -550,7 +552,7 @@ fn main() {
     }
     let c = spawn C { a: spawn A, b: spawn A };
     let _ = c.pick(1);
-    println(m2.len() + ks.len() + set2.len() + v2.len() + dst.len() + sl.len() + arr2.len() + nums[0] + nums2[0] + s1.len() + s0.len() + s2.len() + b2.len() + b0.len() + rl.id + q.x + r.x + p.x);
+    println(kept.len() + held.len() + m2.len() + ks.len() + set2.len() + v2.len() + dst.len() + sl.len() + arr2.len() + nums[0] + nums2[0] + s1.len() + s0.len() + s2.len() + b2.len() + b0.len() + rl.id + q.x + r.x + p.x);
 }
 ";
     let (_dir, path) = write_fixture("cost_vs_ir.hew", source);
@@ -619,7 +621,7 @@ fn main() {
         },
         // Managed-read lines -> managed get-clone calls in defined IR
         IrCostCheck {
-            snippet: "println(v[0]);",
+            snippet: "let kept = [v[0]];",
             action: "retain",
             subject: Some("v"),
             ty: "string",
@@ -627,7 +629,7 @@ fn main() {
             ir_needle: "@hew_vec_get_clone_managed(",
         },
         IrCostCheck {
-            snippet: "println(arr[0]);",
+            snippet: "let held = [arr[0]];",
             action: "retain",
             subject: Some("arr"),
             ty: "string",
@@ -799,6 +801,22 @@ fn main() {
             .any(|(_, call)| call.contains("@hew_actor_call_free(")),
         "expected release helper to call @hew_actor_call_free("
     );
+
+    // An element that is only read is lent, so neither side shows a copy.
+    for snippet in ["println(v[0]);", "println(arr[0]);"] {
+        let line = line_of(source, snippet);
+        assert!(!has_ir_call_at_line(
+            &ir_calls,
+            line,
+            "@hew_vec_get_clone_managed("
+        ));
+        assert!(
+            !events
+                .iter()
+                .any(|event| event["action"] == "retain" && event["span"]["start_line"] == line),
+            "`{snippet}` copies nothing"
+        );
+    }
 
     for check in &checks {
         let expected_line = line_of(source, check.snippet);

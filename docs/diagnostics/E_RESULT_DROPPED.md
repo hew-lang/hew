@@ -8,6 +8,10 @@ return `Result<T, ActorError<E>>` because the actor can stop or refuse
 a request. Only rejected policy calls and mailbox submissions return
 a sealed request for retry.
 
+The same goes for a `Result` that ends a loop body or a branch of an `if` or
+`match` statement, as in `if ready { save("notes") }`: nothing uses the
+branch's value.
+
 ## Example
 
 ```hew,compile_fail

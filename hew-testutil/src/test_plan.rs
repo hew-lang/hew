@@ -267,6 +267,265 @@ const RULES: &[Rule] = &[
     rule(".github/workflows/observe-desktop-mac.yml", &[], Tests::None),
 ];
 
+/// Which Kani features and mutation controls a verified runtime or proof path needs.
+struct KaniRule {
+    /// A path prefix. The first matching rule wins.
+    prefix: &'static str,
+    /// `proofs/runtime_protocols/run.py` features to verify.
+    features: &'static [&'static str],
+    /// `proofs/runtime_protocols/check_mutations.py --feature` controls to run.
+    mutations: &'static [&'static str],
+}
+
+const fn kani_rule(
+    prefix: &'static str,
+    features: &'static [&'static str],
+    mutations: &'static [&'static str],
+) -> KaniRule {
+    KaniRule {
+        prefix,
+        features,
+        mutations,
+    }
+}
+
+/// Cross-cutting fast Kani/Loom features run on PRs that edit shared proof
+/// harness infrastructure (`lib.rs`, `environment.rs`, `run.py`, etc.), keeping
+/// the PR check within its 15-minute time budget while nightly runs everything.
+const PROOF_SHARED_FEATURES: &[&str] = &[
+    "waker",
+    "cancellation",
+    "await",
+    "read_slot",
+    "supervisor",
+    "managed_budget",
+    "root_driver",
+    "one_shot",
+    "deadline",
+    "heap",
+    "executor",
+    "reactor",
+    "restart",
+    "pipeline",
+    "channel",
+    "periodic",
+    "wait_slot",
+    "worker_wake",
+];
+
+const PROOF_SHARED_MUTATIONS: &[&str] = &[
+    "waker",
+    "cancellation",
+    "await",
+    "read_slot",
+    "supervisor",
+    "managed_budget",
+    "root_driver",
+    "one_shot",
+    "heap",
+    "executor",
+    "executor_loom",
+    "reactor_loom",
+    "restart",
+    "failure_properties",
+    "periodic_loom",
+    "wait_slot_loom",
+    "worker_wake_loom",
+];
+
+const KANI_RULES: &[KaniRule] = &[
+    // Timer family (`timer*`).
+    kani_rule("hew-runtime/src/timer_actor", &["one_shot"], &["one_shot"]),
+    kani_rule(
+        "hew-runtime/src/timer_periodic",
+        &["periodic"],
+        &["periodic_loom"],
+    ),
+    kani_rule(
+        "hew-runtime/src/timer_deadline.rs",
+        &["deadline", "restart"],
+        &["failure_properties"],
+    ),
+    kani_rule(
+        "hew-runtime/src/timer_wheel.rs",
+        &["timer", "reactor", "pipeline"],
+        &["timer", "reactor_loom", "await_race", "sleep_teardown"],
+    ),
+    kani_rule("hew-runtime/src/timer", &["timer", "pipeline"], &["timer"]),
+    // Vector family (`vec*`) and sized-block C-ABI allocator.
+    kani_rule(
+        "hew-runtime/src/vec/managed.rs",
+        &["vector"],
+        &["vector_width"],
+    ),
+    kani_rule(
+        "hew-runtime/src/vec",
+        &["vector"],
+        &["vector", "vector_width"],
+    ),
+    kani_rule(
+        "hew-cabi/src/mem.rs",
+        &["heap", "vector"],
+        &["heap", "vector"],
+    ),
+    // Mailbox family (`mailbox*`).
+    kani_rule(
+        "hew-runtime/src/mailbox",
+        &["read_slot", "waker"],
+        &["read_slot", "waker"],
+    ),
+    // Supervisor family (`supervisor/*`).
+    kani_rule(
+        "hew-runtime/src/supervisor/restart_policy.rs",
+        &["restart", "supervisor"],
+        &["failure_properties", "supervisor"],
+    ),
+    kani_rule(
+        "hew-runtime/src/supervisor/",
+        &["supervisor", "restart"],
+        &["supervisor", "restart", "failure_properties"],
+    ),
+    // Waker family (`wake*`).
+    kani_rule("hew-runtime/src/waker_target.rs", &["waker"], &["waker"]),
+    kani_rule(
+        "hew-runtime/src/wake",
+        &["waker", "worker_wake"],
+        &["waker", "worker_wake_loom"],
+    ),
+    // Cancellation family (`cancel_token*`).
+    kani_rule(
+        "hew-runtime/src/cancel_token",
+        &["cancellation"],
+        &["cancellation", "cancellation_delivery"],
+    ),
+    // Channel core (`channel_core.rs` and `channel_core/*`).
+    kani_rule(
+        "hew-runtime/src/channel_core",
+        &["channel"],
+        &["channel_loom"],
+    ),
+    // Specific proof harnesses and hosts under `proofs/runtime_protocols/`.
+    kani_rule(
+        "proofs/runtime_protocols/src/vector",
+        &["vector"],
+        &["vector", "vector_width"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/check_vector_widths.py",
+        &["vector"],
+        &["vector_width"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/wake.rs",
+        &["waker"],
+        &["waker"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/worker_wake",
+        &["worker_wake"],
+        &["worker_wake_loom"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/one_shot.rs",
+        &["one_shot"],
+        &["one_shot"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/periodic",
+        &["periodic"],
+        &["periodic_loom"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/reactor",
+        &["reactor"],
+        &["reactor_loom"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/executor",
+        &["executor"],
+        &["executor", "executor_loom"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/fault",
+        &["fault_records"],
+        &["fault_records", "fault_loom"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/restart",
+        &["restart"],
+        &["restart", "failure_properties"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/timer_deadline",
+        &["deadline", "restart"],
+        &["failure_properties"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/wheel_registration.rs",
+        &["timer"],
+        &["timer"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/channel",
+        &["channel"],
+        &["channel_loom"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/root_driver.rs",
+        &["root_driver"],
+        &["root_driver"],
+    ),
+    kani_rule("proofs/runtime_protocols/src/heap.rs", &["heap"], &["heap"]),
+    kani_rule(
+        "proofs/runtime_protocols/src/pin_release.rs",
+        &["supervisor"],
+        &["supervisor"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/wait_slot.rs",
+        &["wait_slot"],
+        &["wait_slot_loom"],
+    ),
+    kani_rule("proofs/runtime_protocols/src/pipeline", &["pipeline"], &[]),
+    kani_rule(
+        "proofs/runtime_protocols/src/concurrent.rs",
+        &["cancellation", "await", "timer"],
+        &["cancellation_delivery", "await_race", "sleep_teardown"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/lifecycle.rs",
+        &["semaphore", "read_slot", "supervisor", "managed_budget"],
+        &["semaphore", "read_slot", "supervisor", "managed_budget"],
+    ),
+    kani_rule(
+        "proofs/runtime_protocols/src/checks.rs",
+        &[
+            "waker",
+            "cancellation",
+            "await",
+            "timer",
+            "read_slot",
+            "supervisor",
+            "managed_budget",
+        ],
+        &[
+            "waker",
+            "cancellation",
+            "await",
+            "timer",
+            "read_slot",
+            "supervisor",
+            "managed_budget",
+        ],
+    ),
+    // Shared harness infrastructure under `proofs/runtime_protocols/`.
+    kani_rule(
+        "proofs/runtime_protocols/",
+        PROOF_SHARED_FEATURES,
+        PROOF_SHARED_MUTATIONS,
+    ),
+];
+
 /// The tests to run for one change.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -275,6 +534,10 @@ pub struct Plan {
     filters: BTreeSet<String>,
     /// Paths that selected the full plan because no rule names them.
     unknown: Vec<String>,
+    /// Targeted `proofs/runtime_protocols/run.py` features selected for PR verification.
+    kani_features: BTreeSet<&'static str>,
+    /// Targeted `proofs/runtime_protocols/check_mutations.py` features selected for PR verification.
+    kani_mutations: BTreeSet<&'static str>,
 }
 
 impl Plan {
@@ -286,6 +549,8 @@ impl Plan {
             lanes: Lane::ALL.into(),
             filters: BTreeSet::new(),
             unknown: Vec::new(),
+            kani_features: BTreeSet::new(),
+            kani_mutations: BTreeSet::new(),
         }
     }
 
@@ -296,6 +561,8 @@ impl Plan {
             lanes: BTreeSet::new(),
             filters: BTreeSet::new(),
             unknown: Vec::new(),
+            kani_features: BTreeSet::new(),
+            kani_mutations: BTreeSet::new(),
         };
         for path in paths {
             plan.add(path);
@@ -303,13 +570,26 @@ impl Plan {
         if !plan.unknown.is_empty() {
             plan = Self {
                 unknown: plan.unknown,
+                kani_features: plan.kani_features,
+                kani_mutations: plan.kani_mutations,
                 ..Self::full()
             };
         }
         plan
     }
 
+    fn add_kani(&mut self, path: &str) {
+        if Path::new(path).extension().is_some_and(|ext| ext == "md") {
+            return;
+        }
+        if let Some(rule) = KANI_RULES.iter().find(|rule| path.starts_with(rule.prefix)) {
+            self.kani_features.extend(rule.features);
+            self.kani_mutations.extend(rule.mutations);
+        }
+    }
+
     fn add(&mut self, path: &str) {
+        self.add_kani(path);
         if path.ends_with("/Cargo.toml") {
             // Holds the check that build scripts share the CLI's crates.
             self.filters.insert("package(hew-testutil)".to_owned());
@@ -365,6 +645,18 @@ impl Plan {
         self.lanes.contains(&lane)
     }
 
+    /// Targeted `proofs/runtime_protocols/run.py` features selected for this change.
+    #[must_use]
+    pub fn kani_features(&self) -> &BTreeSet<&'static str> {
+        &self.kani_features
+    }
+
+    /// Targeted `proofs/runtime_protocols/check_mutations.py` features selected for this change.
+    #[must_use]
+    pub fn kani_mutations(&self) -> &BTreeSet<&'static str> {
+        &self.kani_mutations
+    }
+
     /// The nextest filterset, `None` when no workspace test is needed.
     #[must_use]
     pub fn nextest(&self) -> Option<String> {
@@ -418,7 +710,11 @@ impl fmt::Display for Plan {
         let compiler = test_programs || self.lanes.iter().any(|lane| lane.needs_compiler());
         writeln!(f, "test_programs={test_programs}")?;
         writeln!(f, "compiler={compiler}")?;
-        writeln!(f, "nextest={}", nextest.unwrap_or_default())
+        writeln!(f, "nextest={}", nextest.unwrap_or_default())?;
+        let kani_features: Vec<_> = self.kani_features.iter().copied().collect();
+        let kani_mutations: Vec<_> = self.kani_mutations.iter().copied().collect();
+        writeln!(f, "kani_features={}", kani_features.join(" "))?;
+        writeln!(f, "kani_mutations={}", kani_mutations.join(" "))
     }
 }
 
@@ -523,6 +819,184 @@ mod tests {
                         .unknown()
                         .is_empty(),
                     "{name} has no test-plan rule"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn verified_runtime_modules_select_only_their_kani_features_and_mutants() {
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            (
+                "hew-runtime/src/timer_actor/protocol.rs",
+                &["one_shot"],
+                &["one_shot"],
+            ),
+            (
+                "hew-runtime/src/timer_periodic/entry.rs",
+                &["periodic"],
+                &["periodic_loom"],
+            ),
+            (
+                "hew-runtime/src/timer_deadline.rs",
+                &["deadline", "restart"],
+                &["failure_properties"],
+            ),
+            (
+                "hew-runtime/src/timer_wheel.rs",
+                &["pipeline", "reactor", "timer"],
+                &["await_race", "reactor_loom", "sleep_teardown", "timer"],
+            ),
+            (
+                "hew-runtime/src/timer_index.rs",
+                &["pipeline", "timer"],
+                &["timer"],
+            ),
+            (
+                "hew-runtime/src/vec.rs",
+                &["vector"],
+                &["vector", "vector_width"],
+            ),
+            (
+                "hew-runtime/src/vec/bounds.rs",
+                &["vector"],
+                &["vector", "vector_width"],
+            ),
+            (
+                "hew-runtime/src/vec/managed.rs",
+                &["vector"],
+                &["vector_width"],
+            ),
+            (
+                "hew-runtime/src/mailbox.rs",
+                &["read_slot", "waker"],
+                &["read_slot", "waker"],
+            ),
+            (
+                "hew-runtime/src/supervisor/restart_history.rs",
+                &["restart", "supervisor"],
+                &["failure_properties", "restart", "supervisor"],
+            ),
+            (
+                "hew-runtime/src/supervisor/restart_policy.rs",
+                &["restart", "supervisor"],
+                &["failure_properties", "supervisor"],
+            ),
+            ("hew-runtime/src/waker_target.rs", &["waker"], &["waker"]),
+            (
+                "hew-runtime/src/wake.rs",
+                &["waker", "worker_wake"],
+                &["waker", "worker_wake_loom"],
+            ),
+            (
+                "hew-runtime/src/cancel_token.rs",
+                &["cancellation"],
+                &["cancellation", "cancellation_delivery"],
+            ),
+            (
+                "hew-runtime/src/channel_core/typed.rs",
+                &["channel"],
+                &["channel_loom"],
+            ),
+            (
+                "proofs/runtime_protocols/src/vector.rs",
+                &["vector"],
+                &["vector", "vector_width"],
+            ),
+            (
+                "proofs/runtime_protocols/src/one_shot.rs",
+                &["one_shot"],
+                &["one_shot"],
+            ),
+        ];
+
+        for &(path, expected_features, expected_mutations) in cases {
+            let plan = Plan::for_paths([path]);
+            let features: Vec<_> = plan.kani_features().iter().copied().collect();
+            let mutations: Vec<_> = plan.kani_mutations().iter().copied().collect();
+            assert_eq!(features, expected_features, "kani_features for {path}");
+            assert_eq!(mutations, expected_mutations, "kani_mutations for {path}");
+        }
+    }
+
+    #[test]
+    fn unverified_paths_docs_and_full_plan_select_no_kani_checks() {
+        for path in [
+            "hew-cli/src/main.rs",
+            "hew-runtime/src/string.rs",
+            "proofs/runtime_protocols/README.md",
+            "CHANGELOG.md",
+        ] {
+            let plan = Plan::for_paths([path]);
+            assert!(
+                plan.kani_features().is_empty(),
+                "{path} should not select Kani features"
+            );
+            assert!(
+                plan.kani_mutations().is_empty(),
+                "{path} should not select Kani mutations"
+            );
+        }
+
+        let full = Plan::full();
+        assert!(full.kani_features().is_empty());
+        assert!(full.kani_mutations().is_empty());
+    }
+
+    #[test]
+    fn kani_selection_unions_multiple_files_and_survives_full_lane_fallback() {
+        let plan = Plan::for_paths([
+            ".github/workflows/ci.yml",
+            "hew-runtime/src/waker_target.rs",
+            "hew-runtime/src/cancel_token.rs",
+        ]);
+        assert!(plan.is_full(), "ci.yml promotes normal lanes to full");
+        let features: Vec<_> = plan.kani_features().iter().copied().collect();
+        let mutations: Vec<_> = plan.kani_mutations().iter().copied().collect();
+        assert_eq!(features, ["cancellation", "waker"]);
+        assert_eq!(
+            mutations,
+            ["cancellation", "cancellation_delivery", "waker"]
+        );
+
+        let rendered = plan.to_string();
+        assert!(rendered.contains("kani_features=cancellation waker\n"));
+        assert!(rendered.contains("kani_mutations=cancellation cancellation_delivery waker\n"));
+    }
+
+    #[test]
+    fn every_kani_rule_names_an_existing_path_and_can_match() {
+        for (index, rule) in KANI_RULES.iter().enumerate() {
+            let path = root().join(rule.prefix);
+            let (directory, name) = if rule.prefix.ends_with('/') {
+                (path.as_path(), "")
+            } else {
+                (
+                    path.parent().expect("parent"),
+                    path.file_name().and_then(|n| n.to_str()).expect("name"),
+                )
+            };
+            assert!(
+                std::fs::read_dir(directory).is_ok_and(|mut entries| entries.any(|entry| entry
+                    .is_ok_and(|entry| entry.file_name().to_string_lossy().starts_with(name)))),
+                "Kani rule for {} matches nothing",
+                rule.prefix
+            );
+            assert!(
+                !KANI_RULES[..index]
+                    .iter()
+                    .any(|earlier| rule.prefix.starts_with(earlier.prefix)),
+                "an earlier Kani rule hides {}",
+                rule.prefix
+            );
+            for token in rule.features.iter().chain(rule.mutations.iter()) {
+                assert!(
+                    !token.is_empty()
+                        && token
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                    "invalid Kani feature token {token:?} in rule {}",
+                    rule.prefix
                 );
             }
         }

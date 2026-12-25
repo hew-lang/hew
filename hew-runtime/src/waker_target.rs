@@ -1,4 +1,7 @@
 //! Retained callback ownership shared by native operations and verification.
+//!
+//! `proofs/runtime_protocols` verifies [`OwnedWaker`] retain, wake, and release
+//! invariants under Kani (`waker`) and rejects regressions via mutation controls.
 use std::ffi::c_void;
 
 /// Compiler-private readiness callback descriptor.

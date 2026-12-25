@@ -63,6 +63,8 @@ jobs:
       runtime_checks: ${{ steps.plan.outputs.runtime_checks }}
       compiler: ${{ steps.plan.outputs.compiler }}
       test_programs: ${{ steps.plan.outputs.test_programs }}
+      kani_features: ${{ steps.plan.outputs.kani_features }}
+      kani_mutations: ${{ steps.plan.outputs.kani_mutations }}
     steps:
       # A pull request's merge commit has the base branch as its first parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -529,6 +531,8 @@ jobs:
         playground,
         shared-runtime-arm64,
         stack-switch-asan,
+        runtime-kani-proofs,
+        runtime-kani-mutants,
         tooling,
       ]
     if: always()
@@ -685,9 +689,11 @@ jobs:
           WASM_HOST_NODE: ${{ needs.wasm-host-node.result }}/${{ needs.plan.outputs.wasm_host }}
           SHARED_RUNTIME_ARM64: ${{ needs.shared-runtime-arm64.result }}/${{ needs.plan.outputs.arm64 }}
           STACK_SWITCH_ASAN: ${{ needs.stack-switch-asan.result }}/${{ needs.plan.outputs.asan }}
+          RUNTIME_KANI_PROOFS: ${{ needs.runtime-kani-proofs.result }}/${{ needs.plan.outputs.kani_features != '' }}
+          RUNTIME_KANI_MUTANTS: ${{ needs.runtime-kani-mutants.result }}/${{ needs.plan.outputs.kani_mutations != '' }}
         run: |
           status=0
-          for leg in PLAN TOOLING SUITES NEXTEST COMPILED_HEW ACCEPTANCE DOC_EXAMPLES HEW_CORPUS NEXTEST_BUILD RUNTIME_CHECKS BROWSER_PACKAGE PLAYGROUND SANDBOX_PARITY WASM_CASES WASM_HOST WASM_HOST_NODE SHARED_RUNTIME_ARM64 STACK_SWITCH_ASAN; do
+          for leg in PLAN TOOLING SUITES NEXTEST COMPILED_HEW ACCEPTANCE DOC_EXAMPLES HEW_CORPUS NEXTEST_BUILD RUNTIME_CHECKS BROWSER_PACKAGE PLAYGROUND SANDBOX_PARITY WASM_CASES WASM_HOST WASM_HOST_NODE SHARED_RUNTIME_ARM64 STACK_SWITCH_ASAN RUNTIME_KANI_PROOFS RUNTIME_KANI_MUTANTS; do
             case "${!leg}" in
               success/* | skipped/false) ;;
               *)
@@ -697,6 +703,93 @@ jobs:
             esac
           done
           exit "$status"
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Targeted Kani proofs and mutation controls for pull requests that touch
+  # verified runtime modules or proofs/runtime_protocols/. Full nightly
+  # coverage runs in formal-verification.yml; PRs run only the features and
+  # mutation controls selected by hew-testutil/src/test_plan.rs within a
+  # 15-minute per-job budget.
+  # ─────────────────────────────────────────────────────────────────────────
+  runtime-kani-proofs:
+    name: Runtime proofs (Kani)
+    needs: plan
+    if: ${{ needs.plan.outputs.kani_features != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ubuntu-dns
+      - uses: ./.github/actions/setup-rust-build
+        with:
+          components: rustfmt
+          targets: wasm32-wasip1
+          cache-shared-key: runtime-proofs
+      - name: Install Kani 0.68.0
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+      - name: Verify affected runtime contracts
+        env:
+          KANI_FEATURES: ${{ needs.plan.outputs.kani_features }}
+        run: |
+          set -euo pipefail
+          read -ra features <<< "$KANI_FEATURES"
+          python3 proofs/runtime_protocols/run.py "${features[@]}"
+      - name: Save verification diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-kani-proof-diagnostics-${{ github.sha }}
+          path: |
+            proofs/runtime_protocols/target/proof-logs/*.log
+            proofs/runtime_protocols/target/proof-logs/vector-widths/**
+          if-no-files-found: ignore
+          retention-days: 7
+
+  runtime-kani-mutants:
+    name: Runtime proof mutations
+    needs: plan
+    if: ${{ needs.plan.outputs.kani_mutations != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ubuntu-dns
+      - uses: ./.github/actions/setup-rust-build
+        with:
+          components: rustfmt
+          targets: wasm32-wasip1
+          cache-shared-key: runtime-proofs
+      - name: Install Kani 0.68.0
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+      - name: Run affected mutation controls
+        env:
+          KANI_MUTATIONS: ${{ needs.plan.outputs.kani_mutations }}
+        run: |
+          set -euo pipefail
+          python3 proofs/runtime_protocols/check_mutations.py --anchors-only
+          read -ra features <<< "$KANI_MUTATIONS"
+          status=0
+          for feature in "${features[@]}"; do
+            python3 proofs/runtime_protocols/check_mutations.py --feature "$feature" || status=1
+          done
+          exit "$status"
+      - name: Save mutation diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-kani-mutant-diagnostics-${{ github.sha }}
+          path: |
+            proofs/runtime_protocols/target/proof-logs/mutant-*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The remaining pull-request gates consume the same compiler, xtask and static
   # archives. Make's -o flag marks the already-installed artefacts as current;

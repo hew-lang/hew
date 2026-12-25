@@ -508,6 +508,9 @@
 - On Windows, starting a child with a missing working directory returns
   `ProcessError.NotFound` rather than `LaunchFailed`, matching the other
   hosts and the `ProcessError` documentation.
+- On macOS 15, starting a child whose working directory is a file returns
+  `ProcessError.LaunchFailed` rather than `NotFound`, matching the other
+  hosts and the `ProcessError` documentation.
 - The browser and mobile sandbox stops a program once it has allocated
   512 MiB for strings, collections and output, with
   `allocation budget exhausted`. A program that kept doubling a string could

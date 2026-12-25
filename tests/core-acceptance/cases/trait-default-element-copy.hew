@@ -1,0 +1,85 @@
+// A trait default can copy a collection of `Self`, of a trait parameter or of
+// an associated type when the type an impl supplies has a copy operation.
+
+type Tag {
+    name: string;
+}
+
+trait Copier {
+    fn id(self) -> i64;
+
+    fn dupl(consume self) -> i64 {
+        let all = [self];
+        all.clone().len() + all.len()
+    }
+
+    fn kept(self, all: Vec<Self>) -> i64 {
+        all.filter(|one| one.id() > 1).len()
+    }
+
+    fn cloned(self, all: Vec<Self>) -> i64 {
+        var more = all.clone();
+        more.push(self);
+        more.len() * 10 + all.len()
+    }
+}
+
+impl Copier for Tag {
+    fn id(self) -> i64 {
+        self.name.len()
+    }
+}
+
+impl Copier for i64 {
+    fn id(self) -> i64 {
+        self
+    }
+}
+
+fn dupl_of<C: Copier>(consume c: C) -> i64 {
+    c.dupl()
+}
+
+fn cloned_of<C: Copier>(c: C, all: Vec<C>) -> i64 {
+    c.cloned(all) + c.kept(all)
+}
+
+trait Holder<T> {
+    fn held(self, all: Vec<T>) -> i64 {
+        all.clone().len()
+    }
+}
+
+impl Holder<Tag> for i64 {}
+
+fn held_of<H: Holder<Tag>>(h: H) -> i64 {
+    h.held([Tag { name: "a" }, Tag { name: "b" }])
+}
+
+trait Source {
+    type Item;
+
+    fn many(self, all: Vec<Self.Item>) -> i64 {
+        all.clone().len()
+    }
+}
+
+impl Source for i64 {
+    type Item = Tag;
+}
+
+fn main() {
+    println((Tag { name: "x" }).dupl());
+    println(dupl_of(Tag { name: "y" }));
+    println(dupl_of(3));
+    let tag = Tag { name: "abc" };
+    println(tag.cloned([tag, Tag { name: "z" }]));
+    println(tag.kept([tag, Tag { name: "z" }]));
+    println(cloned_of(5, [1, 2, 3]));
+    let copier: dyn Copier = Tag { name: "dyn" };
+    println(copier.id());
+    println(copier.dupl());
+    println(4.held([tag]));
+    println(held_of(4));
+    println(4.many([tag, tag, tag]));
+}

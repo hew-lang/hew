@@ -6,7 +6,8 @@ import std.process;
 // cancelled wait releases its watch and keeps no thread, so after a hundred
 // of them an ordinary blocking-pool call (the file write) still runs, and
 // the child is still there to stop and reap. Where the OS lists this
-// process's threads (Linux), the cancelled waits leave none behind.
+// process's threads (Linux), the cancelled waits leave none behind. The
+// child is this program run again in its sleeping role, so every host has it.
 fn threads() -> i64 {
     match fs.list_dir("/proc/self/task") {
         .Ok(tasks) => tasks.len(),
@@ -15,7 +16,12 @@ fn threads() -> i64 {
 }
 
 fn main() {
-    let child = process.start(process.command("sleep", ["30"])).expect("sleep starts");
+    let args = os.args();
+    if args.len() > 1 && args[1] == "sleep" {
+        sleep(30s);
+        return;
+    }
+    let child = process.start(process.command(args[0], ["sleep"])).expect("sleeping child starts");
     var deadlines = 0;
     var before = 0;
     for round in 0..101 {

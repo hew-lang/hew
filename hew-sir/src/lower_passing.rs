@@ -19,6 +19,9 @@ pub(super) struct Plan {
     // other parameter in the program needs an owning boundary.
     has_private_slots: bool,
     instances: HashMap<(DefId, Vec<ResolvedTy>), Summary>,
+    /// Parameter types whose copy runs an authored `Clone`, decided once
+    /// after discovery so both lowerings agree.
+    authored_copies: HashSet<ResolvedTy>,
 }
 
 #[derive(Default)]
@@ -159,6 +162,7 @@ impl<'a> InstanceService<'a> {
         boundaries.extend(self.value_capabilities.values().filter_map(|v| v.callable));
         boundaries.extend(self.structural_display.values().filter_map(|s| s.display));
         let mut graph = Uses::default();
+        let mut authored_copies = HashSet::new();
         for function in &self.functions {
             let header = &self.table.callables[function.callable.0 as usize];
             for op in function.blocks.iter().flat_map(crate::SemBlock::operations) {
@@ -176,11 +180,16 @@ impl<'a> InstanceService<'a> {
             }
             let mut params = HashMap::new();
             for (index, arg) in function.params.iter().enumerate() {
-                if header.signature.params[index].passing == SemParamPassing::Borrow
-                    && self.ordinary(&arg.ty)
+                if header.signature.params[index].passing != SemParamPassing::Borrow
+                    || !self.copyable_value(&arg.ty)
                 {
-                    params.insert(arg.value, (function.callable, index));
+                    continue;
                 }
+                if authored_copies.contains(&arg.ty) || self.copy_runs_authored_clone(&arg.ty) {
+                    authored_copies.insert(arg.ty.clone());
+                    continue;
+                }
+                params.insert(arg.value, (function.callable, index));
             }
             if !params.is_empty() {
                 graph.collect(
@@ -194,6 +203,7 @@ impl<'a> InstanceService<'a> {
         // without an owning use remains borrowed.
         let mut plan = Plan {
             has_private_slots: graph.has_private_slots,
+            authored_copies,
             ..Plan::default()
         };
         let mut seen = HashSet::new();
@@ -222,7 +232,14 @@ impl<'a> InstanceService<'a> {
         plan
     }
 
+    /// A borrowed parameter whose owner the plan may move across the call.
+    /// Moving its copy changes where the copy runs, so a copy that runs an
+    /// authored `Clone` keeps the declared passing.
     pub(super) fn ordinary(&self, ty: &ResolvedTy) -> bool {
+        self.copyable_value(ty) && !self.passing.authored_copies.contains(ty)
+    }
+
+    fn copyable_value(&self, ty: &ResolvedTy) -> bool {
         self.checked_facts
             .rows()
             .get(&TypeInstanceKey(ty.clone()))
@@ -230,6 +247,79 @@ impl<'a> InstanceService<'a> {
                 row.class == hew_types::ValueClass::CowValue
                     && row.clone != hew_types::CloneKind::None
             })
+    }
+
+    /// Whether copying `ty` runs an authored `Clone`, directly or through a
+    /// member that copies field by field: a record or variant field, a tuple
+    /// or array element, or a closure capture. A collection or shared handle
+    /// retains its backing, so its copy runs no code. Discovery has admitted
+    /// every shape and clone body the program reaches.
+    fn copy_runs_authored_clone(&self, ty: &ResolvedTy) -> bool {
+        self.copy_reaches_authored_clone(ty, &|| self.erased_callable_runs_authored_clone())
+    }
+
+    /// An erased callable copies whichever environment it holds. Only a
+    /// closure the program builds can be held, so the answer is whether any
+    /// of their captures runs an authored `Clone`.
+    fn erased_callable_runs_authored_clone(&self) -> bool {
+        self.checked_facts.rows().keys().any(|key| {
+            matches!(key.0.callable_body(), ResolvedTy::Closure { .. })
+                && self.copy_reaches_authored_clone(&key.0, &|| false)
+        })
+    }
+
+    fn copy_reaches_authored_clone(
+        &self,
+        ty: &ResolvedTy,
+        erased_callable: &dyn Fn() -> bool,
+    ) -> bool {
+        use hew_types::CloneKind;
+        let mut pending = vec![ty.clone()];
+        let mut seen = HashSet::new();
+        while let Some(ty) = pending.pop() {
+            if !seen.insert(ty.clone()) {
+                continue;
+            }
+            if self.clone_impls.contains_key(&ty) {
+                return true;
+            }
+            let Some(row) = self.checked_facts.rows().get(&TypeInstanceKey(ty.clone())) else {
+                continue;
+            };
+            if row.clone != CloneKind::FieldWise {
+                continue;
+            }
+            match ty.callable_body() {
+                ResolvedTy::Closure { captures, .. } => pending.extend(captures.iter().cloned()),
+                ResolvedTy::Function { .. } => {
+                    if erased_callable() {
+                        return true;
+                    }
+                }
+                ResolvedTy::Array(element, _) => pending.push((**element).clone()),
+                _ => {
+                    if let Some(id) = self.aggregate_shapes_by_type.get(&ty) {
+                        pending.extend(
+                            self.aggregate_shapes[id.0 as usize]
+                                .fields
+                                .iter()
+                                .map(|field| field.ty.clone()),
+                        );
+                    } else if let Some(id) = self.variant_shapes_by_type.get(&ty) {
+                        pending.extend(
+                            self.variant_shapes[id.0 as usize]
+                                .variants
+                                .iter()
+                                .flat_map(|variant| &variant.fields)
+                                .map(|field| field.ty.clone()),
+                        );
+                    } else {
+                        hew_types::push_type_components(&ty, &mut pending);
+                    }
+                }
+            }
+        }
+        false
     }
 
     pub(super) fn inferred(&self, callable: &SemCallable) -> bool {

@@ -549,8 +549,10 @@ pub fn inherited_options() -> SpawnOptions {
 /// comparison follows the host (case-insensitive on Windows). Empty names,
 /// names containing `=` or NUL, values containing NUL, and empty or NUL-containing
 /// working directories return `InvalidArguments` without launching a child.
-/// Other operating-system failures return `LaunchFailed`. Diagnostics never
-/// include environment values.
+/// A missing program or working directory returns `NotFound`, and a refused
+/// one `PermissionDenied`; other operating-system failures, such as a working
+/// directory that is a file, return `LaunchFailed`. Diagnostics never include
+/// environment values.
 ///
 /// Use an absolute program path with `cwd`: resolving a relative program path
 /// against a changed working directory is platform-dependent. Program lookup

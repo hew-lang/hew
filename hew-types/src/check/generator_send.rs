@@ -1,8 +1,6 @@
 //! Generator capture conditions and their exact value provenance.
 
-use super::{
-    effects, Checker, ClosureCaptureFact, HashMap, HashSet, IndirectCallCandidates, MarkerTrait, Ty,
-};
+use super::{effects, Checker, ClosureCaptureFact, HashMap, HashSet, IndirectCallCandidates, Ty};
 
 pub(super) struct GeneratorCaptureScope {
     depth: Option<usize>,
@@ -323,9 +321,7 @@ impl Checker {
             // A generator executes once and exclusively owns its capture frame,
             // so lowering extracts every field into the generator's entry scope.
             capture.consumption = crate::ClosureCaptureConsumption::Consumed;
-            capture.is_send = self
-                .registry
-                .implements_marker(&capture.ty, MarkerTrait::Send);
+            capture.is_send = self.type_is_send(&capture.ty);
             capture.is_sync = self.registry.is_sync(&capture.ty);
             // Only `gen { ... }` blocks capture bindings from an enclosing scope;
             // a `gen fn` owns its parameters inside the generator body itself, so

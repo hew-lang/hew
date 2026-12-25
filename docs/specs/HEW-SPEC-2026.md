@@ -2251,9 +2251,17 @@ that the callee changes, stores or returns hands its reference over, so
 `v = add(v, x)` writes in place inside `add` when `v` was unique, exactly as a
 `consume` parameter would. Inference never lends a value that escapes the call:
 a parameter the callee stores, returns, captures or sends receives a reference
-of its own. The inferred convention changes cost only. A parameter's declared
-contract, borrowed or `consume`, is what callers and callable types see, and
-inference never changes it (§3.7.2).
+of its own. The inferred convention changes cost only. A parameter whose type
+runs an authored `Clone` when copied, directly or through a field, variant,
+tuple or array element or closure capture, keeps its declared convention, so
+the `Clone` runs exactly where the body copies; declare it `consume` to take
+the caller's value instead. A receive handler already owns the copy of the
+message it was sent, so its body moves its parameters without a `Clone`;
+sending a value the caller keeps runs that `Clone` once, at the send. For
+such a type the in-place `v = add(v, x)` above therefore holds only when the
+parameter is declared `consume`; a borrowed one copies on every call. A
+parameter's declared contract, borrowed or `consume`, is what callers and
+callable types see, and inference never changes it (§3.7.2).
 
 ```hew
 fn add(items: Vec<i64>, item: i64) -> Vec<i64> {
@@ -4029,7 +4037,11 @@ Semantics:
    field must author its `close`.
 5. **A consuming method finishes its receiver.** Inside a method that takes
    `consume self` of its own linear type, an inherent method or a trait
-   impl's, the receiver is already being consumed. While the method's own
+   impl's, the receiver is already being consumed. A trait default is written
+   for any type, so for a linear one it must itself consume `self`, as by a
+   call of a required `consume self` method; a program
+   that calls one that does not is refused with `E_MUST_CONSUME`.
+   While the method's own
    frame holds the receiver itself, in `self` or another local it was moved
    to, a fault or cancellation inside the method, the abandonment action
    included, releases the receiver's fields without abandoning it a second

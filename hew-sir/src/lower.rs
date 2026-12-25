@@ -811,6 +811,10 @@ struct InstanceService<'a> {
     by_instance: HashMap<SirInstanceKey, CallableId>,
     closures: Vec<crate::SemClosure>,
     actors: Vec<crate::SemActor>,
+    /// Instances of the lambda actor templates a generic body declares.
+    lambda_instances: HashMap<(hew_types::DefId, Vec<ResolvedTy>), crate::ActorId>,
+    /// The current body addressed a lambda handle no instance answers yet.
+    awaiting_lambda: bool,
     actor_sources: HashMap<CallableId, ActorBodySource>,
     supervisors: Vec<crate::SemSupervisor>,
     /// Bodies the lowering synthesizes outside the HIR item table.

@@ -315,6 +315,79 @@ mod native_test_hooks {
         }
     }
 
+    // ── Free-path progress hook (test-only) ──────────────────────────────
+    //
+    // Reports two points of `hew_actor_free_inner` for one actor: the drain
+    // finding lifetime references still held after retirement (the free then
+    // blocks until the test releases it), and the start of finalization. A
+    // test learns which comes first without inspecting the reference count.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum FreeProgress {
+        WaitingForReferences,
+        Finalizing,
+    }
+
+    struct FreeProgressHook {
+        actor_id: u64,
+        events: std::sync::mpsc::Sender<FreeProgress>,
+        release: Option<std::sync::mpsc::Receiver<()>>,
+    }
+
+    static FREE_PROGRESS_HOOK: Mutex<Option<FreeProgressHook>> = Mutex::new(None);
+
+    pub(super) fn run_free_progress_hook(actor_id: u64, progress: FreeProgress) {
+        let (events, release) = {
+            let mut guard = FREE_PROGRESS_HOOK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(hook) = guard.as_mut().filter(|hook| hook.actor_id == actor_id) else {
+                return;
+            };
+            let release = match progress {
+                FreeProgress::WaitingForReferences => hook.release.take(),
+                FreeProgress::Finalizing => None,
+            };
+            (hook.events.clone(), release)
+        };
+        let _ = events.send(progress);
+        if let Some(release) = release {
+            let _ = release.recv();
+        }
+    }
+
+    pub(crate) struct FreeProgressHookGuard;
+
+    impl Drop for FreeProgressHookGuard {
+        fn drop(&mut self) {
+            *FREE_PROGRESS_HOOK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+    }
+
+    /// Install the progress hook for `actor_id`. Returns the guard, the event
+    /// stream and the sender that releases a free waiting for references.
+    pub(crate) fn install_free_progress_hook_for_test(
+        actor_id: u64,
+    ) -> (
+        FreeProgressHookGuard,
+        std::sync::mpsc::Receiver<FreeProgress>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (events, progress) = std::sync::mpsc::channel();
+        let (release_tx, release) = std::sync::mpsc::channel();
+        let mut hook = FREE_PROGRESS_HOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(hook.is_none(), "free progress hook already installed");
+        *hook = Some(FreeProgressHook {
+            actor_id,
+            events,
+            release: Some(release),
+        });
+        (FreeProgressHookGuard, progress, release_tx)
+    }
+
     // ── Drain target pin rendezvous hook (test-only) ─────────────────────
     //
     // `drain_actors` resolves actor IDs under `LIVE_ACTORS`, then calls the raw
@@ -395,17 +468,18 @@ use native_test_hooks::set_free_pre_detach_hook_for_test;
 use native_test_hooks::{
     install_drain_post_pin_pre_stop_hook_for_test,
     install_drain_post_state_pre_cleanup_hook_for_test, run_cleanup_post_prepare_hook,
-    run_free_post_latch_hook, run_free_pre_detach_hook, run_pre_queue_destroy_hook,
-    run_registration_retirement_hook, run_send_post_enqueue_pre_wake_hook,
-    set_cleanup_post_prepare_hook_for_test, set_free_post_latch_hook_for_test,
-    set_pre_queue_destroy_hook_for_test, DRAIN_POST_PIN_PRE_STOP_HOOK,
-    DRAIN_POST_STATE_PRE_CLEANUP_HOOK, FREE_POST_RETIRE_REGISTRATION_HOOK,
-    FREE_PRE_LATCH_REGISTRATION_HOOK,
+    run_free_post_latch_hook, run_free_pre_detach_hook, run_free_progress_hook,
+    run_pre_queue_destroy_hook, run_registration_retirement_hook,
+    run_send_post_enqueue_pre_wake_hook, set_cleanup_post_prepare_hook_for_test,
+    set_free_post_latch_hook_for_test, set_pre_queue_destroy_hook_for_test,
+    DRAIN_POST_PIN_PRE_STOP_HOOK, DRAIN_POST_STATE_PRE_CLEANUP_HOOK,
+    FREE_POST_RETIRE_REGISTRATION_HOOK, FREE_PRE_LATCH_REGISTRATION_HOOK,
 };
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use native_test_hooks::{
     install_free_post_retire_registration_hook_for_test,
-    install_free_pre_latch_registration_hook_for_test, SendPostEnqueueHookGuard,
+    install_free_pre_latch_registration_hook_for_test, install_free_progress_hook_for_test,
+    FreeProgress, SendPostEnqueueHookGuard,
 };
 
 // ── Thread-local local ask error ────────────────────────────────────────

@@ -1,0 +1,109 @@
+// A trait default that copies a collection of `Self`, of a trait parameter or
+// of an associated type needs a copy operation from the type an impl supplies.
+// A type without one is refused at the call, or at the coercion to `dyn`.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {
+        println(f"unlock {self.n}");
+    }
+}
+
+trait Copier {
+    fn id(self) -> i64;
+
+    fn dupl(consume self) -> i64 {
+        let all = [self];
+        all.clone().len() + all.len()
+    }
+}
+
+impl Copier for Lock {
+    fn id(self) -> i64 {
+        self.n
+    }
+}
+
+fn dupl_of<C: Copier>(consume c: C) -> i64 {
+    c.dupl()
+}
+
+trait Counter {
+    fn id(self) -> i64;
+
+    fn cloned(self, all: Vec<Self>) -> i64 {
+        all.clone().len()
+    }
+
+    fn kept(self, all: Vec<Self>) -> i64 {
+        all.filter(|_| true).len()
+    }
+
+    fn in_closure(self, all: Vec<Self>) -> i64 {
+        let count = |some: Vec<Self>| some.clone().len();
+        count(all)
+    }
+}
+
+impl Counter for Lock {
+    fn id(self) -> i64 {
+        self.n
+    }
+}
+
+fn cloned_of<C: Counter>(c: C, all: Vec<C>) -> i64 {
+    c.cloned(all)
+}
+
+trait Holder<T> {
+    fn id(self) -> i64;
+
+    fn held(self, all: Vec<T>) -> i64 {
+        all.clone().len()
+    }
+}
+
+impl Holder<Lock> for i64 {
+    fn id(self) -> i64 {
+        self
+    }
+}
+
+fn held_of<H: Holder<Lock>>(h: H) -> i64 {
+    h.held([Lock { n: 20 }])
+}
+
+trait Source {
+    type Item;
+
+    fn many(self, all: Vec<Self.Item>) -> i64 {
+        all.clone().len()
+    }
+}
+
+impl Source for i64 {
+    type Item = Lock;
+}
+
+fn main() {
+    println((Lock { n: 1 }).dupl());
+    println(dupl_of(Lock { n: 2 }));
+    let copier: dyn Copier = Lock { n: 3 };
+    println(copier.id());
+    let lock = Lock { n: 4 };
+    println(lock.cloned([Lock { n: 5 }]));
+    println(lock.kept([Lock { n: 6 }]));
+    println(lock.in_closure([Lock { n: 7 }]));
+    println(cloned_of(lock, [Lock { n: 8 }]));
+    let counter: dyn Counter = Lock { n: 9 };
+    println(counter.id());
+    println(4.held([Lock { n: 10 }]));
+    println(held_of(4));
+    let holder: dyn Holder<Lock> = 4;
+    println(holder.id());
+    println(4.many([Lock { n: 11 }]));
+}

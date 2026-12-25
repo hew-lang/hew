@@ -231,7 +231,7 @@ impl Checker {
     /// The refusal of `op` between two values of type `ty`, when it has no
     /// ordering.
     fn ordering_error(&mut self, op: BinaryOp, ty: &Ty, span: &Span) -> Option<TypeError> {
-        if self.registry.implements_marker(ty, MarkerTrait::PartialOrd)
+        if self.type_has_marker(ty, MarkerTrait::PartialOrd)
             && self.component_without_ordering(ty).is_none()
         {
             return None;
@@ -419,7 +419,7 @@ impl Checker {
         span: &Span,
     ) {
         let ty = self.subst.resolve(ty);
-        if ty.has_inference_var() || self.generic_obligation_owners(&[&ty]).is_empty() {
+        if ty.has_inference_var() || !ty.has_type_parameters() {
             return;
         }
         let bounded = self.promises_copy(&ty);

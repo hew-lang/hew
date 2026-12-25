@@ -1,4 +1,5 @@
-// A consuming default discharges a linear receiver's must-consume obligation.
+// A consuming default discharges a linear receiver by handing it to a method
+// its impl supplies.
 
 #[linear]
 type Ticket {
@@ -14,9 +15,11 @@ impl Ticket {
 
 trait Redeem {
     fn number(self) -> i64;
+    fn finish(consume self) -> i64;
+
     fn redeem(consume self) -> i64 {
-        println("redeemed");
-        self.number()
+        println(f"redeeming {self.number()}");
+        self.finish()
     }
 }
 
@@ -24,10 +27,20 @@ impl Redeem for Ticket {
     fn number(self) -> i64 {
         self.n
     }
+
+    fn finish(consume self) -> i64 {
+        println("finished");
+        self.n
+    }
+}
+
+fn redeem_of<R: Redeem>(consume value: R) -> i64 {
+    value.redeem()
 }
 
 fn main() {
     let ticket = Ticket { n: 7 };
     println(ticket.redeem());
+    println(redeem_of(Ticket { n: 8 }));
     println("end");
 }

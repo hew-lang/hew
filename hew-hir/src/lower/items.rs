@@ -509,7 +509,9 @@ impl LowerCtx<'_> {
                                 self.default_body_modules
                                     .insert(hir_method.id, module.clone());
                             }
-                            None if default_method.file_index == 0 => {
+                            None if default_method.file_index == 0
+                                && !self.lowering_injected_items =>
+                            {
                                 self.root_item_ids.insert(hir_method.id);
                             }
                             None => {}

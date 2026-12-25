@@ -1,0 +1,14 @@
+[[case]]
+id = "actor-stream-root-join-released"
+intent = "Tasks that wait in ordinary functions on a producer the root holds through a stream are served, with no wait cycle reported, when a sibling closes the stream after a timer, an ask or a join of its own."
+source = "cases/actor-stream-root-join-released.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 30
+engines = ["threads", "driver", "wasi", "vm"]
+workers = [1, 2, 8]
+deterministic = "schedule=fifo"
+
+[case.expected]
+stdout = "closer after timer: 20000\ncloser after ask: 20000\ncloser after join: 20000\n"
+exit = 0
+reports = ""

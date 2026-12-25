@@ -58,6 +58,7 @@ mod collections;
 mod consts;
 mod ctx;
 mod dispatch;
+mod divergence;
 mod expr;
 mod fork;
 mod gates;

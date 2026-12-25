@@ -1,0 +1,61 @@
+// A method satisfies a trait without an `impl` only with the trait's receiver.
+
+#[resource]
+type Lock {
+    n: i64;
+}
+
+impl Lock {
+    fn close(consume self) {}
+    fn release(self) -> i64 {
+        self.n
+    }
+    fn peek(consume self) -> i64 {
+        self.n
+    }
+}
+
+type Counter {
+    n: i64;
+}
+
+impl Counter {
+    fn next(var self) -> i64 {
+        self.n = self.n + 1;
+        self.n
+    }
+}
+
+trait Release {
+    fn release(consume self) -> i64;
+}
+
+trait Peek {
+    fn peek(self) -> i64;
+}
+
+trait Next {
+    fn next(self) -> i64;
+}
+
+fn released<R: Release>(consume value: R) -> i64 {
+    value.release()
+}
+
+fn peeked<P: Peek>(value: P) -> i64 {
+    value.peek()
+}
+
+fn stepped<N: Next>(value: N) -> i64 {
+    value.next()
+}
+
+fn main() {
+    println(released(Lock { n: 1 }));
+    println(peeked(Lock { n: 2 }));
+    println(stepped(Counter { n: 3 }));
+    let release: dyn Release = Lock { n: 4 };
+    println(release.release());
+    let next: dyn Next = Counter { n: 5 };
+    println(next.next());
+}

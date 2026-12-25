@@ -5054,6 +5054,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_coro_state_tail_cleanup_child( *const HewCoroState, ) -> *mut HewCoroState",
+        "wasm32-wasip1": "fn hew_coro_state_tail_cleanup_child( *const HewCoroState, ) -> *mut HewCoroState"
+      },
+      "symbol": "hew_coro_state_tail_cleanup_child"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_coro_state_token( *const HewCoroState, ) -> *mut HewCancellationToken",
         "wasm32-wasip1": "fn hew_coro_state_token( *const HewCoroState, ) -> *mut HewCancellationToken"
       },
@@ -17309,6 +17324,21 @@
       "nul": "not-applicable",
       "ownership": "unmeasured",
       "signature": {
+        "native": "fn hew_release_leave( *const HewCoroState, *mut HewReleaseCursor, ) -> i32",
+        "wasm32-wasip1": "fn hew_release_leave( *const HewCoroState, *mut HewReleaseCursor, ) -> i32"
+      },
+      "symbol": "hew_release_leave"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
         "native": "fn hew_release_next( *mut HewReleaseCursor) -> *mut c_void",
         "wasm32-wasip1": "fn hew_release_next( *mut HewReleaseCursor) -> *mut c_void"
       },
@@ -17343,6 +17373,21 @@
         "wasm32-wasip1": "fn hew_release_sync( *mut HewReleaseCursor)"
       },
       "symbol": "hew_release_sync"
+    },
+    {
+      "availability": [
+        "native",
+        "wasm32-wasip1"
+      ],
+      "classification": "non-declarable",
+      "extent": "no-in-signature-extent",
+      "nul": "not-applicable",
+      "ownership": "unmeasured",
+      "signature": {
+        "native": "fn hew_release_value_begin( *const c_void, *const HewValueLayout, ) -> *mut HewReleaseCursor",
+        "wasm32-wasip1": "fn hew_release_value_begin( *const c_void, *const HewValueLayout, ) -> *mut HewReleaseCursor"
+      },
+      "symbol": "hew_release_value_begin"
     },
     {
       "availability": [

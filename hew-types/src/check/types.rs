@@ -2883,6 +2883,9 @@ pub(super) struct GenericRequirement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GenericRequirementKind {
     Eq,
+    /// An ordering operator whose operand type inference had not settled, and
+    /// the bounds in force there.
+    Ordering(hew_parser::ast::BinaryOp, ParamBounds),
     MachinePayload(Box<super::machine_normalize::PayloadField>),
     CaptureSnapshot {
         root: String,
@@ -4138,6 +4141,8 @@ pub struct Checker {
     /// than once records one obligation.
     pub(super) deferred_is_checks: BTreeMap<SpanKey, DeferredIsCheck>,
     pub(super) deferred_monomorphic_sites: Vec<DeferredMonomorphicSite>,
+    /// Inference variables an error has already told the program to settle.
+    pub(super) reported_inference_vars: HashSet<TypeVar>,
     /// Tracks the span and originating module where each function was first defined
     /// (for duplicate detection and dead-code source attribution).
     ///
@@ -5106,6 +5111,7 @@ impl Checker {
             deferred_range_bound_checks: Vec::new(),
             deferred_is_checks: BTreeMap::new(),
             deferred_monomorphic_sites: Vec::new(),
+            reported_inference_vars: HashSet::new(),
             fn_def_spans: HashMap::new(),
             fn_visibility: HashMap::new(),
             test_fn_names: HashSet::new(),

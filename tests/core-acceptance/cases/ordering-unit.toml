@@ -1,0 +1,11 @@
+[[case]]
+id = "ordering-unit"
+intent = "Unit compares with every operator, alone, nested and through a bound"
+source = "cases/ordering-unit.hew"
+suites = ["acceptance"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "true false\nfalse true false true\nfalse true false\n"
+exit = 0

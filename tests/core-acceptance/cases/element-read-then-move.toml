@@ -1,0 +1,14 @@
+[[case]]
+id = "element-read-then-move"
+intent = "An element read out of a container is still whole after the container is passed on or consumed, and lending elements never makes a container copy itself or a drained vector copy its elements."
+source = "cases/element-read-then-move.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 60
+engines = ["threads", "wasi", "vm"]
+
+[case.env]
+HEW_OBSERVE = "hot"
+
+[case.expected]
+stdout = "8\n8\n10\n11\n9\nitem 0 101 0\n50 true\n"
+exit = 0

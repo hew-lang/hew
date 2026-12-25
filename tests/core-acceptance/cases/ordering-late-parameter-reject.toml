@@ -1,0 +1,13 @@
+[[case]]
+id = "ordering-late-parameter-reject"
+intent = "An ordering whose operand settles on an unbounded type parameter is refused"
+source = "cases/ordering-late-parameter-reject.hew"
+suites = ["acceptance"]
+timeout_seconds = 30
+kind = "check"
+
+[[case.expected.diagnostics]]
+severity = "error"
+code = "E_NOT_COMPARABLE"
+line = 14
+column = 35

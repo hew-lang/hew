@@ -1,0 +1,11 @@
+[[case]]
+id = "generic-bound-argument-inference"
+intent = "A call infers a type parameter that only another parameter's bound mentions"
+source = "cases/generic-bound-argument-inference.hew"
+suites = ["acceptance", "safety"]
+timeout_seconds = 15
+engines = ["threads", "wasi", "vm"]
+
+[case.expected]
+stdout = "3\nk6\n<k7>\n<k8>\n2\n3\n<1>\nboth 2\n"
+exit = 0

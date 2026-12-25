@@ -1168,8 +1168,11 @@ enter an interceptor.
 - A bare expression statement whose value is `Result<T, E>` is
   `E_RESULT_DROPPED`. Use `?`, `match` or `handle` to deal with the error, or
   `let _ = call();` to record a deliberate discard. This applies to every
-  Result, including actor delivery and standard-library calls. A Result used
-  as a block tail or passed to another expression is not discarded.
+  Result, including actor delivery and standard-library calls. A Result that
+  ends a block is the block's value. It is discarded when nothing uses that
+  value: at the end of a loop body, or of a branch of an `if` or `match`
+  statement, as in `if ready { save() }`, or as the action of a `defer`, as
+  in `defer save();`.
 - Unrecoverable failure is modelled as **trap** (panic). A trap:
   - terminates the current actor
   - is observed by its supervisor
@@ -3014,7 +3017,8 @@ by negating the reverse strict comparison.
   methods.
 - `Ord` and `PartialOrd` are derived lexicographically by field order when every
   field is itself ordered. Primitive numeric types (`i8`–`i64`, `u8`–`u64`,
-  `f32`, `f64`, `isize`, `usize`, `char`) are ordered.
+  `f32`, `f64`, `isize`, `usize`, `char`) are ordered. A recursive (indirect)
+  enum derives neither; an `impl` orders it, and every value that holds it.
 - Writing `impl Eq for T { … }` (likewise `Ord`, `PartialOrd`, `Hash`) is legal
   and **overrides** the derived implementation for `T`. A type with a real
   invariant — a case-insensitive key, a tolerance-based float comparison — states
@@ -4219,8 +4223,9 @@ order:
 The last strong owner of an `Rc` releases its payload in that owner's place in
 this order. Everything a `close` body drops is released before that body
 goes on. Because this order is observable, releasing values nested in one another
-uses stack for each level whose release runs a `close`. Vectors, maps, sets,
-`indirect enum` nodes and `Rc` payloads that run none may nest to any depth.
+may use stack for each level whose release runs a `close`. Vectors, maps, sets,
+`indirect enum` nodes, `Rc` payloads, `dyn` values and closures that run none
+may nest to any depth.
 
 A temporary that a statement creates without naming it, such as the value
 of `issue(1)` in `let n = issue(1).id;`, ends with that statement in every
@@ -4379,9 +4384,14 @@ fn render_all(shapes: Vec<dyn (Shape + Clone)>) {
 
 Trait satisfaction is structural, with one exception: the arithmetic traits
 (§3.6) are satisfied only by an explicit `impl`. Otherwise a type satisfies a
-trait when it declares every method the trait declares, with the trait's signature, whether those
+trait when it declares every method the trait declares, with the trait's
+signature and receiver (`self`, `var self` or `consume self`), whether those
 declarations come from an `impl Trait for T` block or from an inherent
-`impl T` block. A `dyn Trait` slot names the declaration that satisfies it,
+`impl T` block. A default is inherited only through `impl Trait for T`, so a
+type that declares only the required methods does not satisfy the trait. An
+actor's `receive fn` is a message handler, and the runtime supplies a built-in
+method such as `Vec.len`, so neither satisfies a trait method. A
+`dyn Trait` slot names the declaration that satisfies it,
 so an inherent method fills the slot exactly as an `impl Trait for T` method
 does. A trait with no required method of its own - a marker trait, or one
 whose methods all carry defaults - is not satisfied structurally and still
@@ -6947,8 +6957,11 @@ is rejected (§3.7.8). Actor state is not shared mutable capture storage.
 
 An unbound `fork` gives up direct access to the result, but its parent still
 drains the child. It is not detached work, and discarding its handle does not
-suppress a structured fault. If the child returns an ordinary Result, inspect
-that value when the application needs its error.
+suppress a structured fault. When the child's result is a Result, a bare
+`fork` statement is `E_RESULT_DROPPED`: await the task, or write
+`let _ = fork call();` to record a deliberate discard. A forked actor call
+whose handler declares no failure is exempt, because the runtime reports an
+actor that crashes.
 
 ### 4.4 Awaiting Tasks
 

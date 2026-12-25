@@ -25,6 +25,11 @@ impl Clone for CodeRoot {
 }
 
 impl CodeRoot {
+    /// Whether this roots nothing, because the code is never unloaded.
+    pub(crate) fn is_static(&self) -> bool {
+        self.lease.is_null()
+    }
+
     /// Transfer a root into a carrier whose descriptor records its lease.
     /// # Safety
     /// The slot obeys `acquire`; the carrier must later transfer that root back

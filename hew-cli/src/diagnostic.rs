@@ -169,7 +169,14 @@ fn named_absolutely(path: &std::path::Path) -> bool {
             && argument
                 .extension()
                 .is_some_and(|extension| extension == "hew")
-            && argument.parent().is_some_and(|dir| path.starts_with(dir))
+            && argument.parent().is_some_and(|dir| {
+                // An imported file is named by its resolved path, which may
+                // reach the argument's directory through a link (`/var` on
+                // macOS).
+                path.starts_with(dir)
+                    || std::fs::canonicalize(dir)
+                        .is_ok_and(|dir| path.starts_with(hew_compile::display_source_path(&dir)))
+            })
     })
 }
 

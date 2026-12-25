@@ -1,0 +1,295 @@
+# FreeBSD x86_64 build and test suites, run by freebsd.yml (nightly) and
+# release-gate.yml, so the two cannot partition the work differently.
+#
+# LLVM comes from FreeBSD `pkg` (llvm<major>, latest branch), so no source
+# build is needed. vmactions/freebsd-vm runs FreeBSD in QEMU on an Ubuntu host.
+
+name: FreeBSD suites
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: "Full commit SHA to build and test."
+        type: string
+        required: true
+      release_gate:
+        description: "Require every test to pass and prove the release library link."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  checks: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The suites run in partitions, as on the macOS and Windows nightly: each
+  # job boots its own guest and builds what it tests. Runner hosts differ in
+  # speed by about two to one, so the limit is set by the slowest of them.
+  build-and-test:
+    name: ${{ matrix.suite }} ${{ matrix.label }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # `shards` is the partition count of the entry's own suite; keep it
+        # equal to the number of entries for that suite. nextest numbers its
+        # partitions from 1, core acceptance from 0.
+        include:
+          - { suite: nextest, shard: 1, shards: 4, label: 1/4 }
+          - { suite: nextest, shard: 2, shards: 4, label: 2/4 }
+          - { suite: nextest, shard: 3, shards: 4, label: 3/4 }
+          - { suite: nextest, shard: 4, shards: 4, label: 4/4 }
+          - { suite: acceptance, shard: 0, shards: 2, label: 1/2 }
+          - { suite: acceptance, shard: 1, shards: 2, label: 2/2 }
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+      - uses: ./.github/actions/llvm-version
+
+      # A resumed release qualification tests an older commit with this
+      # workflow's runner setup.
+      - name: Checkout workflow DNS setup
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-actions
+          sparse-checkout: /.github/actions/setup-ubuntu-dns/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - uses: ./.workflow-actions/.github/actions/setup-ubuntu-dns
+
+      - name: Reserve host disk for the FreeBSD VM
+        # The guest disk grows as the workspace builds. The Ubuntu runner
+        # ran out of space writing its own log during the native suite.
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          df -h /
+
+      - name: Record FreeBSD VM host capacity
+        run: |
+          getconf _NPROCESSORS_ONLN
+          awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/' /proc/meminfo
+
+      - name: Build and test on FreeBSD
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          release: "15.1"
+          # Leave 2 GiB for the runner and QEMU. release.yml's FreeBSD build
+          # takes the same memory; both use release-compiler to bound
+          # link-time memory in the guest.
+          mem: 14336
+          # Return JUnit reports without copying the guest's build tree.
+          copyback: true
+          prepare: |
+            # Bound the ZFS cache before populating it with packages.
+            if sysctl -n vfs.zfs.arc.max >/dev/null 2>&1; then
+              sysctl vfs.zfs.arc.max=1073741824
+              sysctl kstat.zfs.misc.arcstats.c_max
+            fi
+            mkdir -p /usr/local/etc/pkg/repos
+            printf 'FreeBSD: { url: "pkg+https://pkg.FreeBSD.org/${ABI}/latest", mirror_type: "srv", enabled: yes }\n' \
+              > /usr/local/etc/pkg/repos/FreeBSD.conf
+            # Bootstrap pkg through the base utility before reading package catalogues.
+            /usr/sbin/pkg bootstrap -fy -r FreeBSD
+            pkg update -f -r FreeBSD
+            # Bring the image libraries onto the same catalogue as the build tools.
+            pkg upgrade -y -r FreeBSD
+            # wasmtime executes the eval_wasm_* / wasi_run_e2e modules.
+            # unpinned-by-design(wasmtime): the guest installs from pkg, which serves
+            # one wasmtime per package branch and takes no version selector. The
+            # alternative is building wasmtime from source inside a VM step that
+            # is long already. Every other runner takes the pinned release asset.
+            # node24 runs hew-wasm-host's side-module runner in wasi_run_e2e,
+            # matching the Node 24 that setup-node provides on the Linux gates.
+            pkg install -y -r FreeBSD llvm${{ env.LLVM_MAJOR }} gdb rustup-init python312 cmake ninja git gmake bash pkgconf libffi libxml2 wasmtime node24
+            pw useradd -n hew-ci -m -s /bin/sh
+
+          run: |
+            set -eux
+            id
+            test "$(id -u)" = 0
+
+            # The VM action connects as root. Finish privileged setup before
+            # handing the complete build and test workload to a normal user.
+            ln -sf /usr/local/llvm${{ env.LLVM_MAJOR }}/bin/wasm-ld /usr/local/bin/wasm-ld
+            chown -R hew-ci:hew-ci "$GITHUB_WORKSPACE"
+            test ! -e "$GITHUB_WORKSPACE/target"
+            mkdir -p /home/hew-ci/target
+            chown hew-ci:hew-ci /home/hew-ci/target
+            ln -s /home/hew-ci/target "$GITHUB_WORKSPACE/target"
+            # Repeated links of short-lived test programs grow the host's
+            # sparse VM image even after the guest removes the files.
+            mkdir /home/hew-ci/scratch
+            mount -t tmpfs -o size=2147483648 tmpfs /home/hew-ci/scratch
+            chown hew-ci:hew-ci /home/hew-ci/scratch
+            # A release requires every test to pass; the nightly holds the
+            # known failures in tests/expected-failures.tsv to their ledger.
+            if test "${{ inputs.release_gate }}" = true; then
+              nextest_report=target/nextest/ci/junit.xml
+            else
+              nextest_report=target/nextest/ci/ratchet.xml
+            fi
+            stage_reports() {
+              mkdir -p "$GITHUB_WORKSPACE/ci-reports"
+              for report in \
+                "$nextest_report" \
+                target/nextest/ci/distributed.xml \
+                target/nextest/ci-cabi/junit.xml \
+                target/hew-test-reports/hew-suite-ratchet.xml; do
+                if test -f "$report"; then
+                  cp "$report" "$GITHUB_WORKSPACE/ci-reports/$(echo "$report" | tr / -)"
+                fi
+              done
+            }
+            trap stage_reports EXIT
+            su -m hew-ci -c 'sh -s' <<'HEW_FREEBSD_CI'
+            set -eux
+            export HOME=/home/hew-ci
+            id
+            test "$(id -u)" -ne 0
+            command -v bash && bash --version
+
+            git config --global --add safe.directory "$(pwd)"
+            test "$(git rev-parse HEAD)" = "${{ inputs.source_sha }}"
+
+            export ${{ env.LLVM_SYS_PREFIX_VAR }}=/usr/local/llvm${{ env.LLVM_MAJOR }}
+            # Install the repository-pinned toolchain and WASI standard
+            # library through rustup, matching the other full-suite hosts.
+            RUST_CHANNEL="$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ { print $2; exit }' rust-toolchain.toml)"
+            test -n "$RUST_CHANNEL"
+            /usr/local/bin/rustup-init -y --no-modify-path --profile minimal \
+              --default-toolchain "$RUST_CHANNEL" --target wasm32-wasip1
+            # The debug libhew bootstrap starts the Python freshness helper,
+            # which then starts Cargo. Give both child-process levels absolute
+            # executables instead of depending on the SSH login environment.
+            export PATH="$HOME/.cargo/bin:/usr/local/llvm${{ env.LLVM_MAJOR }}/bin:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin"
+            export CARGO="$HOME/.cargo/bin/cargo"
+            export PYTHON=/usr/local/bin/python3.12
+            test -x "$CARGO"
+            test -x "$PYTHON"
+            case "$(rustup run "$RUST_CHANNEL" rustc --version)" in
+              "rustc ${RUST_CHANNEL} "*) ;;
+              *) echo "unexpected rustc version for toolchain ${RUST_CHANNEL}" >&2; exit 1 ;;
+            esac
+            rustup target list --toolchain "$RUST_CHANNEL" --installed | grep -qx wasm32-wasip1
+            /usr/local/llvm${{ env.LLVM_MAJOR }}/bin/llvm-config --version
+
+            export MAKE=gmake
+            command -v gdb || command -v lldb || {
+              echo "No debugger found: install the FreeBSD gdb package or LLVM's lldb package" >&2
+              exit 1
+            }
+
+            # The wasm codegen tests link with wasm-ld from the pkg LLVM tree.
+            command -v wasmtime && wasmtime --version
+            command -v wasm-ld && wasm-ld --version
+            command -v node && node --version
+
+            # The release library consumer link shares the shortest nextest
+            # partition's guest, ahead of its tests.
+            if test "${{ inputs.release_gate }}" = true &&
+              test "${{ matrix.suite }}-${{ matrix.shard }}" = nextest-3; then
+              if /usr/bin/time -l gmake test-release-lib-link; then
+                :
+              else
+                build_status=$?
+                # Preserve the build failure and collect evidence before copyback.
+                # A killed compiler alone does not establish an OOM diagnosis.
+                sysctl hw.physmem hw.usermem vm.swap_total vm.stats.vm.v_free_count vm.stats.vm.v_page_size || true
+                swapinfo -h || true
+                vmstat -s || true
+                dmesg -a || true
+                exit "$build_status"
+              fi
+
+              target/release/hew --version
+              target/release/hew lsp --version
+              target/release/hew observe --version
+
+              # Smoke test — compile and run a .hew program
+              echo 'fn main() { println("smoke-ok") }' > _smoke.hew
+              target/release/hew build _smoke.hew -o _smoke_bin
+              chmod +x _smoke_bin
+              OUTPUT=$(./_smoke_bin)
+              echo "$OUTPUT"
+              echo "$OUTPUT" | grep -q "smoke-ok"
+              rm -f _smoke.hew _smoke_bin
+            fi
+
+            # Keep permanent build products on disk. A single checkout
+            # needs neither incremental state nor Rust test debug sections.
+            export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+            export TMPDIR="$HOME/scratch"
+            df -h "$TMPDIR" target
+
+            # A failed suite does not stop the ones after it.
+            status=0
+            case "${{ matrix.suite }}" in
+              nextest)
+                # cargo-nextest is not in FreeBSD pkg yet.
+                cargo install cargo-nextest --locked --version 0.9.120
+                if test "${{ inputs.release_gate }}" = true; then
+                  whole=test-strict partition=test-weighted-strict
+                else
+                  whole=test partition=test-weighted
+                fi
+                # A second gmake can rebuild hew and invalidate a warmed
+                # fixture, so the two-process binary runs on its own, once,
+                # and every partition takes its share of the complement.
+                distributed='binary(=distributed_two_process_e2e)'
+                if test "${{ matrix.shard }}" = 1; then
+                  gmake "$whole" NEXTEST_WORKSPACE_FILTER="$distributed" || status=$?
+                  if test -f "$nextest_report"; then
+                    mv "$nextest_report" target/nextest/ci/distributed.xml
+                  fi
+                fi
+                # Default features include "full" (profiler + quic), so all
+                # QUIC transport tests run without an explicit flag.
+                gmake "$partition" NEXTEST_SHARD_BUILD=1 \
+                  NEXTEST_PLAN="all() - $distributed" \
+                  NEXTEST_SHARD=${{ matrix.shard }} NEXTEST_SHARDS=${{ matrix.shards }} || status=$?
+                # hew-cabi is excluded from the workspace run because its
+                # cfg(test) runtime stubs collide with hew-runtime's real
+                # symbols at link time.
+                if test "${{ matrix.shard }}" = 1; then
+                  gmake test-cabi || status=$?
+                fi
+                ;;
+              acceptance)
+                # Compiled Hew, including loopback network and resource
+                # surfaces. Workspace nextest alone does not execute these
+                # language-level gates.
+                gmake core-acceptance \
+                  CORE_ACCEPTANCE_ARGS="--partition ${{ matrix.shard }}/${{ matrix.shards }}" || status=$?
+                if test "${{ matrix.shard }}" = 0; then
+                  gmake test-hew-ratchet || status=$?
+                fi
+                ;;
+              *) echo "unknown suite ${{ matrix.suite }}" >&2; exit 1 ;;
+            esac
+            exit "$status"
+            HEW_FREEBSD_CI
+
+      - name: Upload test reports
+        # The guest stages only JUnit files for the action's copyback. Core
+        # acceptance writes none, so its second partition has no report.
+        if: always() && (matrix.suite == 'nextest' || matrix.shard == 0)
+        uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
+        with:
+          commit: ${{ inputs.source_sha }}
+          report_paths: "ci-reports/*.xml"
+          check_name: ${{ inputs.release_gate && 'Release Gate Test Results' || 'Test Results' }} (FreeBSD ${{ matrix.suite }} ${{ matrix.label }})
+          fail_on_failure: true
+          fail_on_parse_error: true
+          require_tests: true
